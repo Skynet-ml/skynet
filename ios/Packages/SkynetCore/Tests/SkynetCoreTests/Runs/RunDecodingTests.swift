@@ -238,7 +238,7 @@ struct RunDecodingTests {
         (409, "optimization.already_terminal", RunControlProblem.stateChanged),
         (409, "optimization.cancel_conflict", .stateChanged), (409, "optimization.pause_not_pausable", .notPausableYet),
         (409, "optimization.resume_not_resumable", .notResumable), (409, "optimization.resume_exhausted", .attemptsUsedUp),
-        (409, "optimization.resume_budget_projected", .limitTooLow), (402, "billing.insufficient_funds", .limitTooLow),
+        (409, "optimization.resume_budget_projected", .limitTooLow), (402, "billing.insufficient_funds", .balanceEmpty), (402, "budget.insufficient", .limitTooLow),
         (403, "optimization.insufficient_role", .notAllowed), (404, "optimization.not_found", .notFound),
         (409, "optimization.new_reason", .stateChanged), (500, "x", .other(status: 500)),
     ]

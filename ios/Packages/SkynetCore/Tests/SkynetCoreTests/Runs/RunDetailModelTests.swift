@@ -426,10 +426,10 @@ struct RunDetailModelTests {
         model.ask(control)
         #expect(model.state.prompt == control)
         model.dismissPrompt()
-        await model.confirmPrompt()
+        #expect(model.state.prompt == nil)
         #expect(!server.requests.contains { $0.hasPrefix("POST") })
         model.ask(control)
-        await model.confirmPrompt()
+        await model.confirm(control)
         #expect(server.requests.filter { $0.hasPrefix("POST") } == ["POST /optimizations/run-1/\(control.rawValue)"])
         #expect(status(model) == (control == .pause ? .paused : .cancelled))
         #expect(model.state.notice == nil)
@@ -443,7 +443,7 @@ struct RunDetailModelTests {
             return run.answer(request)
         }
         model.ask(.pause)
-        let confirm = Task { await model.confirmPrompt() }
+        let confirm = Task { await model.confirm(.pause) }
         await eventually("sent") { gate.isReached }
         #expect(status(model) == .running)
         #expect(model.state.busy == .pause)
@@ -458,7 +458,7 @@ struct RunDetailModelTests {
         (run.status, run.pausable, run.resumable) = ("paused", false, true)
         let model = await started()
         model.ask(.resume)
-        await model.confirmPrompt()
+        await model.confirm(.resume)
         #expect(status(model) == .pending)
         #expect(model.state.controls == [.cancel])
         await eventually("one stream") { server.open("/run-1/stream").count == 1 }
@@ -469,7 +469,7 @@ struct RunDetailModelTests {
         run.refusal = .error(409, "optimization.pause_wrong_status")
         run.status = "success"
         model.ask(.pause)
-        await model.confirmPrompt()
+        await model.confirm(.pause)
         #expect(model.state.notice == RunControlNotice(runID: "run-1", control: .pause, problem: .stateChanged))
         #expect(status(model) == .success)
         #expect(model.state.controls.isEmpty)
@@ -482,7 +482,7 @@ struct RunDetailModelTests {
             return request.method == .post ? nil : answer
         }
         model.ask(.pause)
-        await model.confirmPrompt()
+        await model.confirm(.pause)
         #expect(model.state.notice?.problem == .unconfirmed)
         #expect(status(model) == .paused)
         #expect(server.requests.filter { $0.hasPrefix("POST") }.count == 1)
@@ -494,7 +494,7 @@ struct RunDetailModelTests {
         run.status = "validating"
         server.open("/run-1/stream")[0].send("message", run.tick)
         await eventually("new state") { status(model) == .validating }
-        await model.confirmPrompt()
+        await model.confirm(.pause)
         #expect(!server.requests.contains { $0.hasPrefix("POST") })
         #expect(model.state.notice?.problem == .stateChanged)
     }

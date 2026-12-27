@@ -20,6 +20,8 @@ public final class RunListModel {
         /// The runs are older than the last start or the last failed load.
         public internal(set) var isStale = true
         public internal(set) var isOffline = false
+        /// Why the last load failed. The content stays on the screen.
+        public internal(set) var failure: RunFailure?
         /// The control that waits for the person's confirmation.
         public internal(set) var prompt: ControlPrompt?
         public internal(set) var busyRunID: String?
@@ -35,6 +37,9 @@ public final class RunListModel {
         public func controls(for run: RunSummary) -> Set<RunControl> {
             isOffline || isStale || busyRunID != nil ? [] : run.controls
         }
+
+        /// It grows with each page, also when the filter hides the new runs.
+        public var loadedCount: Int { held.count }
 
         fileprivate var isSearching: Bool { search.contains { !$0.isWhitespace } }
     }
@@ -138,8 +143,10 @@ public final class RunListModel {
         state.notice = nil
     }
 
-    public func confirmPrompt() async {
-        guard let prompt = state.prompt else { return }
+    /// Sends a control that the person confirmed.
+    ///
+    /// The dialog gives its own prompt back. It can clear `state.prompt` before this runs.
+    public func confirm(_ prompt: ControlPrompt) async {
         state.prompt = nil
         let id = prompt.run.id
         guard let run = state.held.first(where: { $0.id == id }), state.controls(for: run).contains(prompt.control)
@@ -210,6 +217,7 @@ public final class RunListModel {
                 state.hasAllRuns = next.reachedEnd
                 loadBackoff = RunBackoff()
                 state.phase = .ready
+                state.failure = nil
                 if reloads { state.isStale = false }
                 state.isOffline = false
             } catch {
@@ -217,6 +225,7 @@ public final class RunListModel {
                 let failure = RunFailure(error)
                 if failure == .unreachable { state.isOffline = true }
                 state.isStale = true
+                state.failure = failure
                 if state.held.isEmpty { state.phase = .failed(failure) }
                 loadBackoff.failed(at: pace.now())
                 wantsReload = false

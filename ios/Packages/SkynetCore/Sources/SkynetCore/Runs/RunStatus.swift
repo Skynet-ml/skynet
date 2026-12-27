@@ -72,6 +72,7 @@ public enum RunControlProblem: Sendable, Equatable {
     case attemptsUsedUp
     /// The run needs a higher spending limit, which the phone cannot set.
     case limitTooLow
+    case balanceEmpty
     case notAllowed
     case notFound
     /// No answer arrived, so the control may have worked. Only the reloaded state tells.
@@ -92,7 +93,8 @@ public enum RunControlProblem: Sendable, Equatable {
             case "optimization.resume_not_resumable", "optimization.resume_target_retired": .notResumable
             case "optimization.resume_exhausted": .attemptsUsedUp
             case "optimization.resume_budget_projected": .limitTooLow
-            case let code? where code.hasPrefix("billing."): .limitTooLow
+            case "billing.insufficient_funds": .balanceEmpty
+            case "budget.insufficient": .limitTooLow
             default:
                 switch status {
                 case 403: .notAllowed

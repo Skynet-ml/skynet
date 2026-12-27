@@ -23,6 +23,12 @@ public struct RunBudget: Sendable, Equatable {
     /// What the budget bar shows, the same as on the web.
     public var usedCents: Decimal { hasRun ? spentCents + reservedCents : spentCents }
 
+    /// The filled part of the budget bar, from 0 to 1. `nil` when the run has no limit.
+    public var usedShare: Double? {
+        guard !isUncapped, limitCents > 0 else { return nil }
+        return min(1, max(0, NSDecimalNumber(decimal: usedCents / limitCents).doubleValue))
+    }
+
     var isUsedUp: Bool { !isUncapped && limitCents <= spentCents + reservedCents }
 }
 
@@ -31,7 +37,10 @@ struct RunLive: Sendable, Equatable {
     var status: RunStatus
     var stopReason: String?
     var hasEvaluatedResult: Bool
+    /// More detail than `stopReason` about a run that stopped at its limit.
+    var stopCause: String?
     var isRecovering: Bool
+    var wasInterrupted: Bool
     var budget: RunBudget?
     var projectedCents: Decimal?
 
@@ -40,7 +49,9 @@ struct RunLive: Sendable, Equatable {
         self.status = RunStatus(status)
         stopReason = json["stop_reason"].string
         hasEvaluatedResult = json["result_availability"].string == "evaluated"
+        stopCause = json["terminal_evidence"]["stop_cause"].string
         isRecovering = json["recovery"]["state"].string == "recovering"
+        wasInterrupted = json["recovery"]["state"].string == "interrupted" || stopReason == "interrupted"
         budget = RunBudget(json["execution_budget"])
         projectedCents = json["terminal_evidence"]["budget_projection"]["projected_cents"].decimal
     }
@@ -246,12 +257,6 @@ public struct RunDetail: Sendable, Equatable, Identifiable {
     }
 
     public var status: RunStatus { live.status }
-    /// The worker went away and the server brings the run back by itself.
-    public var isRecovering: Bool { live.isRecovering }
-    /// The run ended because it used its whole limit.
-    public var stoppedAtLimit: Bool { live.status == .stopped && live.stopReason == "budget_reached" }
-    /// The run waits because it would go over its limit.
-    public var pausedBeforeLimit: Bool { live.status == .paused && live.stopReason == "budget_projected" }
     public var budget: RunBudget? { live.budget }
     public var pullRequest: RunPullRequest? { result?.pullRequest }
 

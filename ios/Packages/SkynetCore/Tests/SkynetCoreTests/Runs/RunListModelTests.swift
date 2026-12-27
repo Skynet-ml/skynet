@@ -231,9 +231,12 @@ struct RunListModelTests {
         model.ask(.pause, for: model.state.runs[0])
         #expect(model.state.prompt == nil)
         model.ask(.cancel, for: model.state.runs[0])
-        #expect(model.state.prompt?.control == .cancel)
+        let prompt = model.state.prompt!
+        #expect(prompt.control == .cancel)
+        // The dialog clears the prompt when it closes, also after a confirmation.
+        model.dismissPrompt()
         #expect(!server.requests.contains { $0.hasPrefix("POST") })
-        await model.confirmPrompt()
+        await model.confirm(prompt)
         #expect(server.requests.contains("POST /optimizations/r0/cancel"))
         #expect(model.state.runs[0].status == .cancelled)
         #expect(model.state.busyRunID == nil)

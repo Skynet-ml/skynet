@@ -9,6 +9,9 @@ public struct RunLogLine: Sendable, Equatable, Identifiable {
     public let message: String
     public let candidate: String?
 
+    public var isError: Bool { ["ERROR", "CRITICAL"].contains(level.uppercased()) }
+    public var isWarning: Bool { level.uppercased() == "WARNING" }
+
     init?(_ json: RunJSON) {
         guard let id = json["id"].int else { return nil }
         self.id = id

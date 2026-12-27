@@ -17,6 +17,10 @@ public final class RunDetailModel {
         /// The content is older than the last start or the last failed load.
         public internal(set) var isStale = true
         public internal(set) var isOffline = false
+        /// Why the last load failed. The content stays on the screen.
+        public internal(set) var failure: RunFailure?
+        /// When the server gave `run`, for the time of a run that still works.
+        public internal(set) var loadedAt = Date.distantPast
         /// The control that waits for the person's confirmation.
         public internal(set) var prompt: RunControl?
         public internal(set) var busy: RunControl?
@@ -53,7 +57,6 @@ public final class RunDetailModel {
     private var logTask: Task<Void, Never>?
     private var wantsLoad = false
     private var wantsWholeRun = false
-    private var lastLoad = Date.distantPast
     // Each lasts over the tasks that it slows down, because a failed load and a stream can start each other.
     private var loadBackoff = RunBackoff()
     private var updatesBackoff = RunBackoff()
@@ -119,8 +122,10 @@ public final class RunDetailModel {
         state.notice = nil
     }
 
-    public func confirmPrompt() async {
-        guard let control = state.prompt else { return }
+    /// Sends a control that the person confirmed.
+    ///
+    /// The dialog gives its own control back. It can clear `state.prompt` before this runs.
+    public func confirm(_ control: RunControl) async {
         state.prompt = nil
         guard state.controls.contains(control) else {
             state.notice = RunControlNotice(runID: runID, control: control, problem: .stateChanged)
@@ -255,6 +260,7 @@ public final class RunDetailModel {
                 }
                 if failure == .unreachable { state.isOffline = true }
                 state.isStale = true
+                state.failure = failure
                 if state.run == nil { state.phase = .failed(failure) }
                 loadBackoff.failed(at: pace.now())
                 wantsLoad = false
@@ -285,7 +291,8 @@ public final class RunDetailModel {
         } else {
             state.log.appendDelta(answer.log)
         }
-        lastLoad = pace.now()
+        state.loadedAt = pace.now()
+        state.failure = nil
         loadBackoff = RunBackoff()
         state.phase = .ready
         state.isStale = false
@@ -350,7 +357,7 @@ public final class RunDetailModel {
             // The "done" event follows and asks for the last load.
         } else if held.status != tick.live.status || state.isStale || tick.progressCount > held.progress.count {
             requestLoad()
-        } else if held.needsPauseCheck, pace.now().timeIntervalSince(lastLoad) >= RunPace.quietReload {
+        } else if held.needsPauseCheck, pace.now().timeIntervalSince(state.loadedAt) >= RunPace.quietReload {
             // No stream says when a run can pause.
             requestLoad()
         }
