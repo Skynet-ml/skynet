@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "您的 {provider} 密钥目前不可用。请在模型列表中测试，或选择其他模型。",
   "mobile.composer.notice.key_refused": "服务器无法使用您的 {provider} 密钥。您的消息仍在这里。请测试密钥，或选择其他模型。",
   "mobile.composer.notice.model_not_on_key": "此对话无法通过您的 {provider} 密钥使用此模型。您的消息仍在这里。请选择其他模型。",
+  "mobile.composer.notice.keeps_key": "此消息可能已通过您的 {provider} 密钥送达。重新发送仍使用该密钥。目前尚未发送任何内容。",
+  "mobile.composer.notice.keeps_credit": "此消息可能已通过 {term.appName} 额度送达。重新发送仍使用这些额度。目前尚未发送任何内容。",
   "mobile.composer.notice.key_turn_failed": "此工作使用了您的 {provider} 密钥，并以错误结束。请测试密钥，或选择其他模型。",
   "mobile.composer.model.credit": "{term.appName} 额度",
   "mobile.composer.model.label": "模型",

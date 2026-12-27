@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "La tua chiave {provider} ora non funziona. Provala nell'elenco dei modelli o scegli un altro modello.",
   "mobile.composer.notice.key_refused": "Il server non è riuscito a usare la tua chiave {provider}. Il tuo messaggio è ancora qui. Prova la chiave o scegli un altro modello.",
   "mobile.composer.notice.model_not_on_key": "Questa chat non può usare questo modello con la tua chiave {provider}. Il tuo messaggio è ancora qui. Scegli un altro modello.",
+  "mobile.composer.notice.keeps_key": "Questo messaggio potrebbe essere già arrivato con la tua chiave {provider}. Un nuovo invio resta su quella chiave. Non è stato ancora inviato nulla.",
+  "mobile.composer.notice.keeps_credit": "Questo messaggio potrebbe essere già arrivato con i crediti {term.appName}. Un nuovo invio resta su quei crediti. Non è stato ancora inviato nulla.",
   "mobile.composer.notice.key_turn_failed": "Questo lavoro ha usato la tua chiave {provider} ed è terminato con un errore. Prova la chiave o scegli un altro modello.",
   "mobile.composer.model.credit": "Crediti {term.appName}",
   "mobile.composer.model.label": "Modello",

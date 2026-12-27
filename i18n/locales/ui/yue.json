@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "你嘅 {provider} 金鑰而家用唔到。請喺模型清單測試佢，或者揀另一個模型。",
   "mobile.composer.notice.key_refused": "伺服器用唔到你嘅 {provider} 金鑰。你嘅訊息仲喺度。請測試金鑰，或者揀另一個模型。",
   "mobile.composer.notice.model_not_on_key": "呢個對話唔可以用你嘅 {provider} 金鑰行呢個模型。你嘅訊息仲喺度。請揀另一個模型。",
+  "mobile.composer.notice.keeps_key": "呢個訊息可能已經用你嘅 {provider} 金鑰送到。再送會繼續用嗰條金鑰。而家仲未送出任何嘢。",
+  "mobile.composer.notice.keeps_credit": "呢個訊息可能已經用 {term.appName} 額度送到。再送會繼續用嗰啲額度。而家仲未送出任何嘢。",
   "mobile.composer.notice.key_turn_failed": "呢項工作用咗你嘅 {provider} 金鑰，並且出錯結束。請測試金鑰，或者揀另一個模型。",
   "mobile.composer.model.credit": "{term.appName} 額度",
   "mobile.composer.model.label": "模型",

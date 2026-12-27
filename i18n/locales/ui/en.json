@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "Your {provider} key doesn't work now. Test it in the model list, or pick another model.",
   "mobile.composer.notice.key_refused": "The server couldn't use your {provider} key. Your message is still here. Test the key, or pick another model.",
   "mobile.composer.notice.model_not_on_key": "This chat can't use this model on your {provider} key. Your message is still here. Pick another model.",
+  "mobile.composer.notice.keeps_key": "This message may have arrived on your {provider} key. A repeat stays on that key. Nothing was sent yet.",
+  "mobile.composer.notice.keeps_credit": "This message may have arrived on {term.appName} credits. A repeat stays on them. Nothing was sent yet.",
   "mobile.composer.notice.key_turn_failed": "This work ran on your {provider} key and ended with an error. Test the key, or pick another model.",
   "mobile.composer.model.credit": "{term.appName} credits",
   "mobile.composer.model.label": "Model",

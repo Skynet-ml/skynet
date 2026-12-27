@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "Ваш ключ {provider} зараз не працює. Перевірте його у списку моделей або виберіть іншу модель.",
   "mobile.composer.notice.key_refused": "Сервер не зміг використати ваш ключ {provider}. Ваше повідомлення досі тут. Перевірте ключ або виберіть іншу модель.",
   "mobile.composer.notice.model_not_on_key": "Цей чат не може використовувати цю модель із вашим ключем {provider}. Ваше повідомлення досі тут. Виберіть іншу модель.",
+  "mobile.composer.notice.keeps_key": "Можливо, це повідомлення вже надійшло з вашим ключем {provider}. Повтор залишиться на цьому ключі. Ще нічого не надіслано.",
+  "mobile.composer.notice.keeps_credit": "Можливо, це повідомлення вже надійшло на кредитах {term.appName}. Повтор залишиться на них. Ще нічого не надіслано.",
   "mobile.composer.notice.key_turn_failed": "Ця робота виконувалася з вашим ключем {provider} і завершилася помилкою. Перевірте ключ або виберіть іншу модель.",
   "mobile.composer.model.credit": "Кредити {term.appName}",
   "mobile.composer.model.label": "Модель",

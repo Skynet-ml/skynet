@@ -50,8 +50,13 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
     var chats: [String] = []
     var activity: [String: String] = [:]
     var titles: [String: String] = [:]
+    var pinned: Set<String> = []
+    /// With a time for each chat, the list has the order of the server: pinned chats first, then the newest.
+    var updatedAt: [String: Date] = [:]
     var beforeList: @MainActor (_ query: [String: String]) async -> Void = { _ in }
     var changeStatus = 200
+    /// Holds a rename or a delete back, or changes something before its answer.
+    var beforeChange: @MainActor (_ method: String, _ id: String) async -> Void = { _, _ in }
 
     var source: CloudChatSource {
         let host = URL(string: "https://api.example.com")!
@@ -72,19 +77,22 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
         guard isOnline else { throw Offline() }
         if let body = request.httpBody { bodies.append(try JSONDecoder().decode(ChatJSON.self, from: body)) }
         let id = url.path.split(separator: "/").last.map(String.init) ?? ""
+        let title = bodies.last
         switch (request.httpMethod!, id) {
         case ("GET", "conversations"):
             // Python counts code points.
             guard (query["q"] ?? "").unicodeScalars.count <= 200 else { return (422, .object([:])) }
-            let found = chats.filter { matches($0, query["q"]) }
+            let found = sortedChats.filter { matches($0, query["q"]) }
             let answer = found.dropFirst(Int(query["offset"]!)!).prefix(Int(query["limit"]!)!).map(row)
             await beforeList(query)
             return (200, .array(answer))
         case ("PATCH", _):
+            await beforeChange("PATCH", id)
             guard changeStatus == 200 else { return (changeStatus, .object(["code": .string("x")])) }
-            titles[id] = bodies.last?.object?["title"]?.string
+            titles[id] = title?.object?["title"]?.string
             return (200, row(id))
         case ("DELETE", _):
+            await beforeChange("DELETE", id)
             guard changeStatus < 300 else { return (changeStatus, .object(["code": .string("x")])) }
             chats.removeAll { $0 == id }
             return (204, .null)
@@ -95,14 +103,22 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
         }
     }
 
+    var sortedChats: [String] {
+        guard !updatedAt.isEmpty else { return chats }
+        return chats.sorted { left, right in
+            if pinned.contains(left) != pinned.contains(right) { return pinned.contains(left) }
+            return updatedAt[left]! > updatedAt[right]!
+        }
+    }
+
     private func matches(_ id: String, _ search: String?) -> Bool {
         search.map { (titles[id] ?? "Chat \(id)").localizedCaseInsensitiveContains($0) } ?? true
     }
 
     private func row(_ id: String) -> ChatJSON {
         .object([
-            "id": .string(id), "title": .string(titles[id] ?? "Chat \(id)"), "pinned": .bool(false),
-            "updated_at": .string("2026-12-27T10:00:00.250000Z"), "activity": .string(activity[id] ?? "idle"),
+            "id": .string(id), "title": .string(titles[id] ?? "Chat \(id)"), "pinned": .bool(pinned.contains(id)),
+            "updated_at": .string(updatedAt[id].map { $0.formatted(.iso8601) } ?? "2026-12-27T10:00:00.250000Z"), "activity": .string(activity[id] ?? "idle"),
         ])
     }
 
@@ -172,8 +188,13 @@ final class FakeChatClock {
 
     var pace: ChatPace { ChatPace(now: { Self.start }, sleep: { [weak self] in try await self?.wait($0) }) }
 
+    private var sleepers = 0
+    var isSleeping: Bool { sleepers > 0 }
+
     private func wait(_ seconds: Double) async throws {
         sleeps.append(seconds)
+        sleepers += 1
+        defer { sleepers -= 1 }
         let (stream, continuation) = AsyncStream<Void>.makeStream()
         waiting.append(continuation)
         for await _ in stream {}

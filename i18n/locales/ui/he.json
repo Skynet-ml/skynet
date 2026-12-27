@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "המפתח שלך של {provider} לא עובד כרגע. בדקו אותו ברשימת המודלים, או בחרו מודל אחר.",
   "mobile.composer.notice.key_refused": "השרת לא הצליח להשתמש במפתח שלך של {provider}. ההודעה שלך עדיין כאן. בדקו את המפתח, או בחרו מודל אחר.",
   "mobile.composer.notice.model_not_on_key": "השיחה הזו לא יכולה להשתמש במודל הזה עם המפתח שלך של {provider}. ההודעה שלך עדיין כאן. בחרו מודל אחר.",
+  "mobile.composer.notice.keeps_key": "ייתכן שההודעה הזו כבר הגיעה עם המפתח שלך של {provider}. שליחה חוזרת נשארת עם המפתח הזה. עדיין לא נשלח דבר.",
+  "mobile.composer.notice.keeps_credit": "ייתכן שההודעה הזו כבר הגיעה עם קרדיטים של {term.appName}. שליחה חוזרת נשארת עם הקרדיטים. עדיין לא נשלח דבר.",
   "mobile.composer.notice.key_turn_failed": "העבודה הזו רצה עם המפתח שלך של {provider} והסתיימה בשגיאה. בדקו את המפתח, או בחרו מודל אחר.",
   "mobile.composer.model.credit": "קרדיטים של {term.appName}",
   "mobile.composer.model.label": "מודל",

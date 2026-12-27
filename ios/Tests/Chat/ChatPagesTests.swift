@@ -43,7 +43,10 @@ import Testing
         #expect(pages.chat("c-1") !== first)
         #expect(pages.newChat() === first)
         first.composer.setText("")
-        #expect(pages.newChat() !== first)
+        let second = pages.newChat()
+        #expect(second !== first)
+        second.composer.setRepository("acme/app")
+        #expect(pages.newChat() === second)
     }
 
     @Test func anOpenChatWithNoWorkIsLoadedAgain() {

@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "کلید {provider} شما اکنون کار نمی‌کند. آن را در فهرست مدل‌ها آزمایش کنید، یا مدل دیگری انتخاب کنید.",
   "mobile.composer.notice.key_refused": "سرور نتوانست از کلید {provider} شما استفاده کند. پیام شما هنوز اینجاست. کلید را آزمایش کنید، یا مدل دیگری انتخاب کنید.",
   "mobile.composer.notice.model_not_on_key": "این گفتگو نمی‌تواند از این مدل با کلید {provider} شما استفاده کند. پیام شما هنوز اینجاست. مدل دیگری انتخاب کنید.",
+  "mobile.composer.notice.keeps_key": "شاید این پیام با کلید {provider} شما رسیده باشد. ارسال دوباره با همان کلید می‌ماند. هنوز چیزی ارسال نشده است.",
+  "mobile.composer.notice.keeps_credit": "شاید این پیام با اعتبار {term.appName} رسیده باشد. ارسال دوباره با همان اعتبار می‌ماند. هنوز چیزی ارسال نشده است.",
   "mobile.composer.notice.key_turn_failed": "این کار با کلید {provider} شما اجرا شد و با خطا پایان یافت. کلید را آزمایش کنید، یا مدل دیگری انتخاب کنید.",
   "mobile.composer.model.credit": "اعتبار {term.appName}",
   "mobile.composer.model.label": "مدل",

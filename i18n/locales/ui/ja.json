@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "{provider}のキーは現在使えません。モデル一覧でテストするか、別のモデルを選んでください。",
   "mobile.composer.notice.key_refused": "サーバーが{provider}のキーを使えませんでした。メッセージはまだここにあります。キーをテストするか、別のモデルを選んでください。",
   "mobile.composer.notice.model_not_on_key": "このチャットでは、{provider}のキーでこのモデルを使えません。メッセージはまだここにあります。別のモデルを選んでください。",
+  "mobile.composer.notice.keeps_key": "このメッセージは{provider}のキーですでに届いている可能性があります。再送信も同じキーで行います。まだ何も送信していません。",
+  "mobile.composer.notice.keeps_credit": "このメッセージは{term.appName} クレジットですでに届いている可能性があります。再送信も同じクレジットで行います。まだ何も送信していません。",
   "mobile.composer.notice.key_turn_failed": "この作業は{provider}のキーで実行され、エラーで終了しました。キーをテストするか、別のモデルを選んでください。",
   "mobile.composer.model.credit": "{term.appName} クレジット",
   "mobile.composer.model.label": "モデル",
