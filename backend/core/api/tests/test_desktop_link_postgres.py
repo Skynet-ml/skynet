@@ -1055,3 +1055,182 @@ def test_desktop_call_during_account_deletion_reports_a_revoked_link(
     assert results["call"] == 401, results
     assert results["body"] == {"code": "desktop.link_revoked"}
     assert whoami().status_code == 401
+
+
+def _phone_link_pair(engine: Engine, scopes: str = "identity phone") -> tuple[TestClient, dict[str, Any]]:
+    """Link an iPhone for Alice.
+
+    Args:
+        engine: Engine bound to the test schema.
+        scopes: Space-separated scopes of the link.
+
+    Returns:
+        A client with the real token checks and the first token pair.
+    """
+    client = _client(engine)
+    served = client.app
+    assert isinstance(served, FastAPI)
+    served.include_router(create_account_data_router(job_store=_Store(engine)))
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    app = {"redirect_uri": "skynet-ios://link/callback", "client_id": "skynet-mobile"}
+    code = client.post(
+        "/desktop/link/authorize",
+        json={
+            **app,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+            "scope": scopes,
+            "device_name": "iPhone",
+        },
+    ).json()["code"]
+    pair = client.post(
+        "/desktop/link/token",
+        json={**app, "grant_type": "authorization_code", "code": code, "code_verifier": verifier},
+    ).json()
+    served.dependency_overrides.clear()
+    return client, pair
+
+
+def _together(*calls: Callable[[], Any]) -> list[Any]:
+    """Run each call in its own thread at the same moment.
+
+    Args:
+        *calls: The calls.
+
+    Returns:
+        The results, in the order of the calls.
+    """
+    results: list[Any] = [None] * len(calls)
+    start = threading.Barrier(len(calls))
+
+    def run(index: int) -> None:
+        """Wait for the other threads, then make one call.
+
+        Args:
+            index: Position of the call.
+        """
+        start.wait(timeout=10)
+        results[index] = calls[index]()
+
+    threads = [threading.Thread(target=run, args=(index,)) for index in range(len(calls))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+    return results
+
+
+def test_concurrent_phone_retries_leave_one_live_pair(database: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Retries of one lost refresh run in turn: each gets a pair, and only the last pair lives (SKY-1709)."""
+    notices: list[Any] = []
+    monkeypatch.setattr(desktop_link, "_limit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(desktop_link, "_send_notice", lambda *args: notices.append(args))
+    client, pair = _phone_link_pair(database)
+    notices.clear()
+    body = {"grant_type": "refresh_token", "refresh_token": pair["refresh_token"], "refresh_id": "r" * 32}
+
+    answers = _together(*[lambda: client.post("/desktop/link/token", json=body)] * 6)
+
+    assert [answer.status_code for answer in answers] == [200] * 6
+    assert notices == []
+    with Session(database) as session:
+        rows = session.query(DesktopTokenModel).filter(DesktopTokenModel.parent_hash.is_not(None)).all()
+        assert sorted(row.kind for row in rows if row.superseded_at is None) == ["access", "refresh"]
+        assert len([row for row in rows if row.superseded_at is not None]) == 5
+
+
+def test_a_first_use_and_a_phone_retry_never_both_win(database: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Either the call uses the pair and the retry is reuse, or the retry stops the pair first (SKY-1709)."""
+    monkeypatch.setattr(desktop_link, "_limit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(desktop_link, "_send_notice", lambda *args: None)
+    seen = set()
+    for _ in range(12):
+        client, pair = _phone_link_pair(database)
+        body = {"grant_type": "refresh_token", "refresh_token": pair["refresh_token"], "refresh_id": "r" * 32}
+        new = client.post("/desktop/link/token", json=body).json()
+        headers = {"Authorization": f"Bearer {new['access_token']}"}
+        use, retry = _together(
+            lambda client=client, headers=headers: client.get("/desktop/v1/whoami", headers=headers),
+            lambda client=client, body=body: client.post("/desktop/link/token", json=body),
+        )
+        seen.add((use.status_code, retry.status_code))
+    assert seen <= {(200, 401), (401, 200)}, seen
+
+
+def test_a_phone_code_deletes_the_account_one_time(full_database: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two deletions and a sign-in with one emailed code: the code works one time, with no deadlock (SKY-1709)."""
+    monkeypatch.setattr(desktop_link, "_limit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(desktop_link, "_send_notice", lambda *args: None)
+    client, pair = _phone_link_pair(full_database)
+    with Session(full_database) as session, session.begin():
+        code = issue_verification_code(session, ALICE)
+    headers = {"Authorization": f"Bearer {pair['access_token']}"}
+    sign_in_body = {
+        "email": ALICE,
+        "code": code,
+        "code_challenge": "c" * 43,
+        "code_challenge_method": "S256",
+        "scope": "identity",
+        "device_name": "Mac",
+    }
+
+    first, second, sign_in = _together(
+        lambda: client.post("/account/delete", headers=headers, json={"code": code}),
+        lambda: client.post("/account/delete", headers=headers, json={"code": code}),
+        lambda: client.post("/desktop/link/email/verify", json=sign_in_body),
+    )
+
+    statuses = [first.status_code, second.status_code, sign_in.status_code]
+    assert statuses.count(200) == 1, statuses
+    assert set(statuses) <= {200, 400, 401}, statuses
+    with Session(full_database) as session:
+        assert session.query(UserModel).count() == (1 if sign_in.status_code == 200 else 0)
+
+
+@pytest.mark.parametrize("stop", SIGN_IN_STOPS)
+def test_a_sign_in_during_a_phone_deletion_does_not_deadlock(
+    full_database: Engine, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """The phone deletion locks the code row first, as a sign-in does, so one waits for the other (SKY-1709).
+
+    A blocker parks the deletion while it holds the code row. The sign-in then
+    waits for that row and finds no code after the deletion.
+    """
+    monkeypatch.setattr(desktop_link, "_limit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(desktop_link, "_send_notice", lambda *args: None)
+    client, pair = _phone_link_pair(full_database)
+    with Session(full_database) as session, session.begin():
+        code = issue_verification_code(session, ALICE)
+        session.add(AgentConversationModel(id="chat-1", username=ALICE, title="t"))
+    results: dict[str, Any] = {}
+
+    def delete() -> None:
+        """Delete the account from the phone."""
+        headers = {"Authorization": f"Bearer {pair['access_token']}"}
+        results["delete"] = client.post("/account/delete", headers=headers, json={"code": code})
+
+    def sign_in() -> None:
+        """Sign in with the same code."""
+        body = {
+            "email": ALICE,
+            "code": code,
+            "code_challenge": "c" * 43,
+            "code_challenge_method": "S256",
+            "scope": "identity",
+            "device_name": "Mac",
+        }
+        results["sign_in"] = client.post("/desktop/link/email/verify", json=body)
+
+    threads = [threading.Thread(target=delete), threading.Thread(target=sign_in)]
+    with full_database.connect() as blocker:
+        blocker.execute(text(DELETION_STOPS[stop]), {"u": ALICE})
+        for thread in threads:
+            thread.start()
+            time.sleep(DELETION_HOLD_SECONDS)
+        blocker.rollback()
+    for thread in threads:
+        thread.join(timeout=20)
+    assert (results["delete"].status_code, results["sign_in"].status_code) == (200, 400)
+    with Session(full_database) as session:
+        assert session.query(UserModel).count() == 0
