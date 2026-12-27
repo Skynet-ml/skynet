@@ -106,7 +106,8 @@ final class ChatPages {
         return page
     }
 
-    private func source(_ id: String) -> any ChatSource {
-        CloudChatSource(conversationID: id, history: history, client: client)
+    /// A model keeps it, so it must not hold these pages: they would stay after the sign-out.
+    private var source: (String) -> any ChatSource {
+        { [history, client] id in CloudChatSource(conversationID: id, history: history, client: client) }
     }
 }

@@ -46,6 +46,17 @@ import Testing
         #expect(pages.newChat() === second)
     }
 
+    /// After a sign-out, nothing may keep the drafts and the connection of the old session.
+    @Test func aDraftDoesNotKeepItsPages() {
+        weak var kept: ChatPages?
+        do {
+            let pages = ChatPages(host: URL(string: "https://api.example.com")!, connection: ChatFakeServer())
+            pages.newChat().composer.setText("Not sent yet")
+            kept = pages
+        }
+        #expect(kept == nil)
+    }
+
     @Test func anOpenChatWithNoWorkIsLoadedAgain() {
         let first = pages.chat("c-1")
         #expect(first.id == "c-1")

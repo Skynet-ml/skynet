@@ -459,6 +459,12 @@ public final class ChatModel {
         state.phase = .notFound
     }
 
+    private func rename(_ title: String) {
+        chat.rename(title)
+        beforeTurn.rename(title)
+        state.title = title
+    }
+
     private func adopt(_ page: ChatPage) {
         let justEnded = turnJustEnded
         turnJustEnded = false
@@ -476,6 +482,7 @@ public final class ChatModel {
         if let runs = page.turnID, runs == turnID, chat.state == .streaming, place != nil || startsAgain {
             // The live turn is newer than the stored chat, which gets the reply only at its end.
             if followTask == nil, runs != unseenTurn { follow() }
+            rename(page.title)
             // Earlier messages wait for the end of the turn.
             openFrom = openFrom ?? page.openFrom
             return
@@ -490,6 +497,7 @@ public final class ChatModel {
             !endsEarlier, holdsTurns(of: page)
         {
             // The turn is whole on the screen. A second copy of it would only move the feed.
+            rename(page.title)
             state.phase = .ready
             return
         }
