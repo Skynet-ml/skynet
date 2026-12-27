@@ -14,6 +14,27 @@ public struct InboxSnapshot: Equatable, Sendable {
     public var hasMore: Bool
     public var loadingMore: Bool
     public var clearing: Bool
+
+    /// The state before the first answer.
+    public static let initial = InboxSnapshot(
+        status: .loading, items: [], unread: nil, hasMore: false, loadingMore: false, clearing: false)
+
+    /// What the screen shows.
+    public enum Content: Sendable {
+        case loading, failed, empty, items
+    }
+
+    public var content: Content {
+        switch status {
+        case .loading: .loading
+        case .failed: .failed
+        case .ready: items.isEmpty ? .empty : .items
+        }
+    }
+
+    public func canClear(isOffline: Bool) -> Bool {
+        !items.isEmpty && !clearing && !isOffline
+    }
 }
 
 /// The inbox of one account. Make a new one for each sign-in and `close` it at sign-out,

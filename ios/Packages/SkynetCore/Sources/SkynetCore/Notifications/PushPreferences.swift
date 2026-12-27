@@ -8,14 +8,24 @@ public actor PushPreferences {
     public struct Row: Equatable, Sendable {
         public let eventType: String
         public let isOn: Bool
+
+        public init(eventType: String, isOn: Bool) {
+            self.eventType = eventType
+            self.isOn = isOn
+        }
+
+        /// The catalog key of the event's name.
+        public var labelKey: String { PushPreferences.labelKey(eventType) }
     }
+
+    static let chatEventTypes = ["approval_needed", "question", "answer_ready"]
+
+    static func labelKey(_ eventType: String) -> String { "mobile.push.event.\(eventType)" }
 
     /// The order of the web grid, with the chat events first. `product_news` is absent
     /// because it never sends a push.
-    public static let eventTypes = [
-        "approval_needed", "question", "answer_ready",
-        "budget_near", "failed", "finished", "new_best", "stuck", "shared",
-    ]
+    public static let eventTypes =
+        chatEventTypes + ["budget_near", "failed", "finished", "new_best", "stuck", "shared"]
 
     private static let channel = "ios"
 
