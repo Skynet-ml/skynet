@@ -368,7 +368,14 @@ async def test_a_rejoin_at_any_event_has_no_gap_and_no_repeat(
     """Followers that join while the turn writes, after each number of events, get exactly the rest."""
 
     async def talk(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Write many small events, some of them in one step of the event loop."""
+        """Write many small events, some of them in one step of the event loop.
+
+        Args:
+            **_kwargs: The agent's arguments.
+
+        Yields:
+            The events.
+        """
         for number in range(300):
             yield {"event": "message_patch", "data": {"chunk": f"{number} "}}
             if number % 7 == 0:
@@ -486,7 +493,14 @@ async def test_the_log_keeps_the_newest_events_within_both_limits(store: Any, mo
     writing = asyncio.create_task(log.write())
 
     async def kept(*sizes: int) -> tuple[int, int]:
-        """Write events of these sizes, and return the first and the last kept number."""
+        """Write events of these sizes, and return the first and the last kept number.
+
+        Args:
+            *sizes: The number of characters of each event.
+
+        Returns:
+            Both numbers.
+        """
         for size in sizes:
             log.append("x" * size)
             await asyncio.sleep(0.01)
@@ -607,7 +621,15 @@ async def test_the_look_for_a_stored_stop_is_slow_and_ends_with_the_turn(
     take = stops.take_stored_stop
 
     def look(key: str, owner: str) -> bool:
-        """Note whether the read is on the event loop."""
+        """Note whether the read is on the event loop.
+
+        Args:
+            key: The turn's key.
+            owner: The user who stopped it.
+
+        Returns:
+            What the real read returns.
+        """
         with contextlib.suppress(RuntimeError):
             asyncio.get_running_loop()
             looks.append(True)
@@ -635,14 +657,28 @@ class _BrokenRedis(RedisTurnLogs):
     fails: str | None = None
 
     def __getattribute__(self, name: str) -> Any:
-        """Give a call that fails, or that never ends, while Redis is away."""
+        """Give a call that fails, or that never ends, while Redis is away.
+
+        Args:
+            name: The attribute.
+
+        Returns:
+            The real attribute, or the call for a method that talks to Redis.
+        """
         real = object.__getattribute__(self, name)
         fails = object.__getattribute__(self, "fails")
         if fails is None or name not in ("create", "write", "drop", "state", "read", "follow", "unfollow", "followers"):
             return real
 
         async def call(*_args: Any) -> Any:
-            """Fail as a closed connection does, or as the time limit of a Redis that hangs does."""
+            """Fail as a closed connection does, or as the time limit of a Redis that hangs does.
+
+            Args:
+                *_args: The arguments, which the error quotes.
+
+            Returns:
+                Never.
+            """
             if fails == "hangs":
                 await asyncio.sleep(1)
                 raise TimeoutError
@@ -785,7 +821,11 @@ async def test_a_turn_that_breaks_ends_its_log_and_frees_the_chat(
     """The failure comes before the agent starts, and the next message can go at once."""
 
     def broken(*_args: Any) -> None:
-        """Fail as a bug in the history code does."""
+        """Fail as a bug in the history code does.
+
+        Args:
+            *_args: The arguments of the replaced function.
+        """
         raise RuntimeError("detail".upper())
 
     with monkeypatch.context() as patch:
@@ -815,13 +855,29 @@ async def test_a_turn_whose_stages_never_start_frees_the_chat(
     detach = agent_mod._detach
 
     def stopped_first(response: Any, turn_id: str) -> Any:
-        """Stop the turn before its task runs."""
+        """Stop the turn before its task runs.
+
+        Args:
+            response: The turn.
+            turn_id: Its id.
+
+        Returns:
+            The real function's response.
+        """
         monkeypatch.setattr(agent_mod, "chat_deleted", lambda _chat: False)
         follower = detach(response, turn_id)
 
         @contextlib.contextmanager
         def cancelled(conversation_id: str | None, end: TurnEnd) -> Generator[anyio.CancelScope]:
-            """Enter the turn's scope with the stop already there."""
+            """Enter the turn's scope with the stop already there.
+
+            Args:
+                conversation_id: The turn's chat.
+                end: How the turn ends.
+
+            Yields:
+                The turn's scope.
+            """
             with stoppable_turn(conversation_id, end) as scope:
                 end.record("stopped")
                 scope.cancel()
@@ -862,7 +918,15 @@ async def test_a_turn_whose_start_fails_keeps_no_mark(chat: _RunningChat, monkey
     """Its message is stored before the start fails, and no turn may look as if it runs then."""
 
     def fail(*_args: Any, **_kwargs: Any) -> Any:
-        """Fail after the message is stored."""
+        """Fail after the message is stored.
+
+        Args:
+            *_args: The arguments of the replaced function.
+            **_kwargs: Its other arguments.
+
+        Returns:
+            Never.
+        """
         assert _marked_rows(chat) == ["slow"]
         raise RuntimeError("no start")
 
@@ -961,7 +1025,14 @@ async def test_a_deploy_ends_a_detached_turn_and_saves_what_it_has(
     """The open work shows that the server closed, and no stream holds the server's stop back."""
 
     async def works(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Leave a call open, then wait."""
+        """Leave a call open, then wait.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The events.
+        """
         yield {"event": "tool_start", "data": {"id": "s1", "tool": "Task", "arguments": {}, "kind": "subagent"}}
         async for event in chat.paid("slow", kwargs["usage_sink"]):
             yield event
@@ -1017,7 +1088,14 @@ async def test_the_turn_does_not_need_the_callers_token(
     seen: list[str] = []
 
     async def note(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Note the tools' token."""
+        """Note the tools' token.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The end of the turn.
+        """
         seen.append(kwargs["auth_header"])
         yield {"event": "done", "data": {"assistant_message": "ok", "model": "m"}}
 
@@ -1034,11 +1112,26 @@ async def test_the_present_limits_apply_with_no_listener(chat: _RunningChat, mon
     seen: list[Any] = []
 
     async def catalogue(*_args: Any, **_kwargs: Any) -> SubagentCatalog:
-        """List one model a subagent may use."""
+        """List one model a subagent may use.
+
+        Args:
+            *_args: The arguments of the replaced function.
+            **_kwargs: Its other arguments.
+
+        Returns:
+            The catalogue.
+        """
         return SubagentCatalog({"openai/gpt-test": ("low", "high")}, "openai/gpt-test")
 
     async def works(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
-        """Meet both limits after the client left."""
+        """Meet both limits after the client left.
+
+        Args:
+            **kwargs: The agent's arguments.
+
+        Yields:
+            The events.
+        """
         async for event in chat.paid("slow", kwargs["usage_sink"]):
             yield event
         registry = generalist.get_approval_registry()
