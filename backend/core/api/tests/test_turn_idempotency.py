@@ -32,6 +32,7 @@ from ..routers import generalist_agent as agent_mod
 from ..routers import turn_events
 from ..routers._chat_window import stored_window
 from ..routers.agent_history import TURN_RUNS_KEY
+from ..routers.turn_events import TURN_END
 from .test_generalist_persistence import _fund, _RunningChat, running_chat
 from .test_turn_events import (
     _KEY,
@@ -711,22 +712,24 @@ async def test_the_owner_stops_a_turn_with_only_its_id(
 
 
 @pytest.mark.usefixtures("store")
-async def test_the_owner_stops_an_editors_turn_and_does_not_steer_it(chat: _RunningChat) -> None:
-    """The turn uses the editor's wallet and rights, so only the editor puts text into it."""
+async def test_an_editors_turn_is_out_of_the_owners_reach_and_the_editors_repeat_joins_it(chat: _RunningChat) -> None:
+    """It uses the editor's wallet and rights. The editor gets no id of it, and the same send finds it."""
     _share(chat.engine, chat.conversation_id)
     _fund_too(chat.engine)
-    client = _start_as_editor(chat)
+    client = _start_as_editor(chat, client_turn_id=_ID)
     await client.until("partial")
-    detail = (await chat.request("GET", f"/agent/conversations/{chat.conversation_id}")).json()
-    key = f"turn:{detail['turn_id']}"
-    engine = chat.engine
-    assert agent_mod._turn_key(engine, key, "alice@example.com") == (_EDITOR, _KEY)
-    await chat.request("POST", "/optimizations/agent-steer", json={"steer_key": key, "text": "other"})
-    assert get_steer_store().withdraw(_EDITOR, _KEY, None)[0] == []
-    # The editor is not the owner of the chat, and has the key anyway.
-    assert agent_mod._turn_key(engine, key, _EDITOR) == (_EDITOR, key)
-    await chat.request("POST", _STOP, json={"steer_key": key})
-    await _ended()
+    (row,) = _rows(chat.engine)
+    key = f"turn:{row.id}"
+    for name in ("alice@example.com", _EDITOR):
+        assert agent_mod._turn_key(chat.engine, key, name) == key
+    since = time.monotonic()
+    again = _start_as_editor(chat, client_turn_id=_ID)
+    await again.until("partial")
+    assert time.monotonic() - since < 2
+    chat.gate.set()
+    assert again.text.startswith("event: turn_replay")
+    assert (await again.end()).endswith(TURN_END)
+    await client.end()
     assert chat.charged == [_EDITOR]
 
 

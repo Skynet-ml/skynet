@@ -866,16 +866,16 @@ async def join_running_turn(turn_id: str) -> StreamingResponse | None:
         return None
 
 
-def owns_turn(engine: Engine, turn_id: str, username: str, *, sent: bool = False) -> bool:
-    """Tell whether a turn exists in a chat of the user. A turn has the id of its user message.
+def owns_turn(engine: Engine, turn_id: str, username: str) -> bool:
+    """Tell whether a turn exists that the user sent in a chat of their own. A turn has the id of its user message.
+
+    The events hold what only the sender may see, as the costs and the account that paid. So the owner cannot follow
+    the turn of an editor, and nobody can follow one from before the chat went to them.
 
     Args:
         engine: The chat database.
         turn_id: The turn.
         username: The user.
-        sent: Whether the user also has to be its sender. The events hold what only the sender may see, as the
-            costs and the account that paid. So the owner cannot follow the turn of an editor, and nobody can
-            follow one from before the chat went to them.
 
     Returns:
         Whether it does.
@@ -888,9 +888,8 @@ def owns_turn(engine: Engine, turn_id: str, username: str, *, sent: bool = False
         if message is None or message.role != "user" or is_steer(message) or str(message.id) != turn_id:
             return False
         chat = session.get(AgentConversationModel, message.conversation_id)
-        if sent and (message.router_metadata or {}).get(AUTHOR_KEY) != author_mark(username):
-            return False
-        return chat is not None and chat.username == username
+        sent = (message.router_metadata or {}).get(AUTHOR_KEY) == author_mark(username)
+        return sent and chat is not None and chat.username == username
 
 
 def create_turn_events_router(*, job_store: Any) -> APIRouter:
@@ -931,7 +930,7 @@ def create_turn_events_router(*, job_store: Any) -> APIRouter:
             HTTPException: 410 when the events after ``Last-Event-ID`` are gone, so the client loads the chat.
         """
         engine = getattr(job_store, "engine", None)
-        if engine is None or not await asyncio.to_thread(owns_turn, engine, turn_id, current_user.username, sent=True):
+        if engine is None or not await asyncio.to_thread(owns_turn, engine, turn_id, current_user.username):
             raise DomainError("agent.conversation.not_found", status=404)
         return await join_turn(turn_id, last_event_id or last_id)
 

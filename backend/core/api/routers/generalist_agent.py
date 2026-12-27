@@ -925,7 +925,7 @@ class SubagentStopRequest(BaseModel):
     )
 
 
-_STEER_KEY_TEXT = "The turn's key, or ``turn:<turn_id>`` for a detached turn in the caller's own chat."
+_STEER_KEY_TEXT = "The turn's key, or ``turn:<turn_id>`` for a detached turn that the caller sent in their own chat."
 
 
 # The key is the ``steer_key`` of the turn's own request, because a new chat has no id yet.
@@ -2430,7 +2430,7 @@ def _first_send(engine: Engine, conversation_id: str | None, client_turn_id: str
         return _FirstSend(chat_id, str(message.id), runs, _STEER_KEY in metadata)
 
 
-def _turn_key(engine: Engine | None, key: str, username: str) -> tuple[str, str]:
+def _turn_key(engine: Engine | None, key: str, username: str) -> str:
     """Resolve the key with which a client stops or steers a turn.
 
     Args:
@@ -2439,21 +2439,15 @@ def _turn_key(engine: Engine | None, key: str, username: str) -> tuple[str, str]
         username: The caller.
 
     Returns:
-        The user who started the turn, and the turn's steer key. A key that names no turn of the
-        caller's own chat comes back unchanged, and it reaches nothing.
+        The turn's steer key. A key that names no turn that the caller sent in their own chat comes back
+        unchanged, and it reaches nothing.
     """
     turn_id = key.removeprefix(_TURN_KEY_PREFIX)
     if engine is None or turn_id == key or not owns_turn(engine, turn_id, username):
-        return username, key
+        return key
     with Session(engine) as session:
         message = session.get(AgentMessageModel, int(turn_id))
-        chat = session.get(AgentConversationModel, message.conversation_id) if message is not None else None
-        if message is None or chat is None:
-            return username, key
-        metadata = message.router_metadata or {}
-        # The mark is a hash, so the name comes from the users who may write in the chat.
-        by_mark = {author_mark(writer): writer for writer in chat_writers(session, chat)}
-        return by_mark.get(metadata.get(AUTHOR_KEY, ""), username), metadata.get(_STEER_KEY) or key
+        return (message.router_metadata or {}).get(_STEER_KEY, key) if message is not None else key
 
 
 def _may_have_helpers(session: Session, conversation_id: str) -> bool:
@@ -7437,12 +7431,11 @@ def create_generalist_agent_router(
 
         Args:
             req: The turn's key.
-            current_user: The authenticated caller; only their own turns stop, and with ``turn:<turn_id>``
-                the turns of their own chats.
+            current_user: The authenticated caller; only their own turns stop.
         """
-        starter, key = await asyncio.to_thread(_turn_key, engine, req.steer_key, current_user.username)
-        if not stop_turn(starter, key) and not settings.local_mode:
-            await asyncio.to_thread(get_pi_subagent_stops().store_turn_stop, key, starter)
+        key = await asyncio.to_thread(_turn_key, engine, req.steer_key, current_user.username)
+        if not stop_turn(current_user.username, key) and not settings.local_mode:
+            await asyncio.to_thread(get_pi_subagent_stops().store_turn_stop, key, current_user.username)
 
     @router.post(
         "/optimizations/generalist-agent/subagent-stop",
@@ -7518,21 +7511,6 @@ def create_generalist_agent_router(
             raise HTTPException(status_code=409, detail="The CLI did not confirm the subagent stop.")
         return SubagentStopResponse(outcome=outcome)
 
-    def _own_key(key: str, username: str) -> str:
-        """Resolve the key of a turn that the caller steers.
-
-        Another user's turn uses that user's tools and wallet, so no text of the chat's owner goes into it.
-
-        Args:
-            key: As for :func:`_turn_key`.
-            username: The caller.
-
-        Returns:
-            The steer key of the caller's own turn, else ``key``.
-        """
-        starter, steer_key = _turn_key(engine, key, username)
-        return steer_key if starter == username else key
-
     @router.post(
         "/optimizations/agent-steer",
         response_model=SteerMessageResponse,
@@ -7559,7 +7537,7 @@ def create_generalist_agent_router(
         try:
             message_id = get_steer_store().post(
                 current_user.username,
-                _own_key(req.steer_key, current_user.username),
+                _turn_key(engine, req.steer_key, current_user.username),
                 mark_model_text(req.text, req.model_parts),
             )
         except SteerInputError as exc:
@@ -7588,7 +7566,7 @@ def create_generalist_agent_router(
             Newly withdrawn ids and ids already read by the agent.
         """
         ids, delivered = get_steer_store().withdraw(
-            current_user.username, _own_key(req.steer_key, current_user.username), req.ids
+            current_user.username, _turn_key(engine, req.steer_key, current_user.username), req.ids
         )
         return SteerWithdrawResponse(ids=ids, delivered=delivered)
 
