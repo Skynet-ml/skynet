@@ -44,6 +44,47 @@ import Testing
         }
     }
 
+    @Test func aPhoneRemovedWhileTheAppWasAwayGoesToSignInOnReturn() async throws {
+        let launch = Launch()
+        try await launch.run {
+            try await launch.signIn()
+            await launch.server.set("/billing/wallet", 401, #"{"code": "desktop.link_revoked"}"#)
+            await launch.model.appBecameActive()
+            try await launch.wait { launch.model.screen == .signIn }
+            #expect(launch.model.notice == .revoked)
+        }
+    }
+
+    @Test func aReturnLoadsTheBalanceAgainAndKeepsTheOldNumberMeanwhile() async throws {
+        let path = "/billing/wallet"
+        let launch = Launch()
+        try await launch.run {
+            try await launch.signIn()
+            let balance = launch.model.signedIn!.balance
+            await balance.load()
+            await launch.server.hold(path)
+            let isBack = Task { await launch.model.appBecameActive() }
+            await launch.server.waitForHeld(path, 1)
+            #expect(balance.state == .available(Decimal(1234) / 100))
+            #expect(balance.failure == nil)
+            await launch.server.answer(path, call: 0, (200, #"{"balance_cents": 500}"#))
+            await isBack.value
+            #expect(balance.state == .available(5))
+        }
+    }
+
+    @Test func theFirstStartReadsTheSessionAndLeavesTheBalanceToTheTabs() async throws {
+        let first = Launch()
+        try await first.run { try await first.signIn() }
+        let next = Launch(server: first.server, store: first.store)
+        try await next.run {
+            await next.model.appBecameActive()
+            try await next.wait { next.model.screen == .tabs }
+            #expect(await !next.server.paths.contains("/billing/wallet"))
+            #expect(await next.server.paths.contains("/mobile/config"))
+        }
+    }
+
     @Test func signOutGoesToSignIn() async throws {
         let launch = Launch()
         try await launch.run {

@@ -70,6 +70,19 @@ final class AppModel {
         }
     }
 
+    /// Run it each time the app comes to the front, also at the first start.
+    func appBecameActive() async {
+        async let version: Void = checkVersion()
+        if let signedIn {
+            // The only call with the token on a return: it also finds out that the phone was removed meanwhile.
+            await signedIn.balance.load()
+        } else {
+            // The tabs load the balance when they appear.
+            await start()
+        }
+        await version
+    }
+
     /// Reads the saved session. On a locked phone this fails, so run it again when the app comes to the front.
     func start() async {
         do {

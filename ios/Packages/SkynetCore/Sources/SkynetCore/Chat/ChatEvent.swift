@@ -185,6 +185,11 @@ public struct ChatToolMedia: Sendable, Equatable {
     /// The card of a document in the message's text.
     var card: String?
 
+    /// A document that the server did not store: only the text of its message names it.
+    init(documentName: String) {
+        (name, kind) = (documentName, "document")
+    }
+
     init?(_ fields: inout ChatFields) {
         guard let kind = fields.string("kind") else { return nil }
         card = fields.text("card")

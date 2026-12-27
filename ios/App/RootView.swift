@@ -18,12 +18,12 @@ struct RootView: View {
                         .padding(.bottom, SpacingTokens.sm)
                 }
             }
+            .environment(connectivity)
             .task { await model.followSession() }
             .task { await connectivity.follow(Connectivity.changes()) }
             .onChange(of: scenePhase, initial: true) {
                 guard scenePhase == .active else { return }
-                Task { await model.start() }
-                Task { await model.checkVersion() }
+                Task { await model.appBecameActive() }
                 Task { await model.push.refresh() }
             }
             .onChange(of: connectivity.isOffline) {

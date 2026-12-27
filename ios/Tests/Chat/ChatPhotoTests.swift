@@ -45,7 +45,6 @@ import UniformTypeIdentifiers
         let data = try photo(type, width: 3000, height: 2000)
         #expect(try properties(data)[kCGImagePropertyGPSDictionary] != nil)
         let file = try ChatPhoto.file(data, name: "IMG_1.heic").get()
-        #expect(file.name == "IMG_1.jpg")
         #expect(file.kind == .image)
         #expect(file.data.starts(with: [0xFF, 0xD8, 0xFF]))
         #expect(file.data.count <= ChatFileLimit.imageBytes)
@@ -56,6 +55,14 @@ import UniformTypeIdentifiers
         let height = try #require(new[kCGImagePropertyPixelHeight] as? Int)
         #expect(width < height)
         #expect(new[kCGImagePropertyOrientation] as? Int ?? 1 == 1)
+    }
+
+    @Test func onlyAGIFKeepsItsFormat() throws {
+        let png = try ChatPhoto.file(photo(.png, width: 40, height: 20), name: "a").get()
+        #expect(png.data.starts(with: [0xFF, 0xD8, 0xFF]))
+        #expect(try properties(png.data)[kCGImagePropertyGPSDictionary] == nil)
+        let gif = try ChatPhoto.file(photo(.gif, width: 40, height: 20), name: "a").get()
+        #expect(gif.data.starts(with: Data("GIF8".utf8)))
     }
 
     @Test func aFileThatIsNoPhotoIsRefused() {

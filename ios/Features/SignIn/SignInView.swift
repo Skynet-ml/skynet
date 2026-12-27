@@ -46,7 +46,7 @@ struct SignInView: View {
             Task { await model.submitEmail() }
         }
         SkynetButton(Localized.text("mobile.signin.continue")) { Task { await model.submitEmail() } }
-            .accessibilityIdentifier("continue")
+            .accessibilityIdentifier("submit-email")
         SkynetText(Localized.text("mobile.signin.legal"), style: TypeTokens.secondary, color: ColorTokens.text2)
         LegalLinks()
     }

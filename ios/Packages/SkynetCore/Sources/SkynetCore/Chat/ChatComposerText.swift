@@ -210,9 +210,33 @@ public func chatTextParts(_ text: String, longest: Int = 2000) -> [String] {
 extension ChatMessage {
     /// The text of a message of the person without the blocks of its files, which the row names on their own.
     public var shownText: String {
-        guard role == .user, text.contains("<attached_file name=") else { return text }
-        return text.replacing(
-            #/<attached_file name="[^"]*"(?: id="[^"]*")?>\n?[\s\S]*?\n?</attached_file>\n*/#, with: ""
-        ).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard hasFileBlocks else { return text }
+        return text.replacing(Self.fileBlock, with: "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The stored files, then each file that only a block in the text names. Messages from before the server stored
+    /// the files have such blocks.
+    var shownFiles: [ChatToolMedia] {
+        guard hasFileBlocks else { return media }
+        // The writer of a block cleans the name in this way.
+        func clean(_ name: String?) -> String? { name?.replacing(#/["<>\r\n]/#, with: "_") }
+        var rest = media
+        let onlyInText = text.matches(of: Self.fileBlock).compactMap { block -> ChatToolMedia? in
+            let (name, card) = (String(block.name), block.card.map(String.init))
+            let stored =
+                rest.firstIndex { $0.card != nil && $0.card == card }
+                ?? rest.firstIndex { $0.card == nil && clean($0.name) == name }
+            guard let stored else { return ChatToolMedia(documentName: name) }
+            rest.remove(at: stored)
+            return nil
+        }
+        return media + onlyInText
+    }
+
+    private var hasFileBlocks: Bool { role == .user && text.contains("<attached_file name=") }
+
+    /// As on the web, in `pasted-text.ts`. A block of an old message has no id.
+    private static var fileBlock: Regex<(Substring, name: Substring, card: Substring?)> {
+        #/<attached_file name="(?<name>[^"]*)"(?: id="(?<card>[^"]*)")?>\n?[\s\S]*?\n?</attached_file>\n*/#
     }
 }

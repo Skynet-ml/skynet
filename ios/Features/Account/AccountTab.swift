@@ -72,6 +72,11 @@ struct AccountTab: View {
                 switch sheet {
                 case .licenses:
                     LicensesView()
+                        .safeAreaInset(edge: .bottom, spacing: 0) {
+                            SkynetButton(Localized.text("mobile.common.close"), kind: .plain) { self.sheet = nil }
+                                .frame(maxWidth: .infinity)
+                                .background(ColorTokens.background.color)
+                        }
                 case .export:
                     AccountExportView(model: AccountExportModel(client: session.client))
                 case .delete:
