@@ -15,9 +15,11 @@ import dspy
 import dspy.clients.lm as dspy_lm
 import httpx
 import litellm
+from openai import Omit
 from pydantic import BaseModel
 
 from ..api.model_catalog import default_effort_for
+from ..billing.byok_upstreams import NO_KEY
 from ..billing.model_gateway import ROUTE_KEY, raise_gateway_stop
 from ..billing.pricing import ModelUsage
 from ..billing.runtime import UsagePendingError
@@ -609,8 +611,14 @@ class MeteredLM(dspy.LM):
             kwargs: The per-call kwargs for ``dspy.LM.forward``.
 
         Returns:
-            The kwargs with one effort and well-formed text.
+            The kwargs with one effort and well-formed text, and no key for an
+            endpoint that has none.
         """
+        if self.kwargs.get("api_key") == NO_KEY:
+            # The OpenAI client needs a key value, and an empty one makes LiteLLM read OPENAI_API_KEY.
+            # So the client keeps the placeholder, and this removes the header that would carry it.
+            extra = {**(self.kwargs.get("extra_headers") or {}), **(kwargs.get("extra_headers") or {})}
+            kwargs = {**kwargs, "extra_headers": {**extra, "Authorization": Omit()}}
         text = {name: make_well_formed(kwargs[name]) for name in ("prompt", "messages", "tools") if name in kwargs}
         return self._one_wire_effort({**kwargs, **text})
 

@@ -315,7 +315,7 @@ void test("the list shows each server with its status, command or URL, and error
   assert.ok(!row("files").querySelector('[aria-label="Sign out of files"]'));
 });
 
-void test("each row shows the logo of its server, or a plug", async () => {
+void test("each row shows the logo of its server, or the MCP logo", async () => {
   const icon = "data:image/png;base64,iVBORw0KGgo=";
   servers = [server({ name: "with-logo" }), server({ name: "without-logo" })];
   extra = (call) =>
@@ -324,7 +324,7 @@ void test("each row shows the logo of its server, or a plug", async () => {
   await settle();
   assert.equal(row("with-logo").querySelector("img")?.getAttribute("src"), icon);
   assert.equal(row("without-logo").querySelector("img"), null);
-  assert.ok(row("without-logo").querySelector('svg[aria-hidden="true"]'));
+  assert.ok(row("without-logo").querySelector('span[aria-hidden="true"] > svg'));
 });
 
 void test("add a stdio server sends the command, arguments and variable names, then connects", async () => {
@@ -763,6 +763,24 @@ void test("the switch turns the server off with PATCH", async () => {
   assert.equal(byLabel("Use files in runs").getAttribute("aria-checked"), "false");
   assert.match(row("files").textContent ?? "", /Off/);
 });
+
+for (const status of ["error", "needs_auth"] as const) {
+  void test(`the switch also turns off a server with the status ${status}`, async () => {
+    servers = [server({ status, tools: null })];
+    extra = (call) =>
+      call.method === "PATCH"
+        ? { body: server({ enabled: false, status: "disabled" }) }
+        : undefined;
+    await mount();
+    assert.equal(byLabel("Use files in runs").getAttribute("aria-checked"), "true");
+    await click(byLabel("Use files in runs"));
+    assert.deepEqual(
+      calls.filter((c) => c.method === "PATCH").map((c) => c.body),
+      [{ enabled: false }],
+    );
+    assert.equal(byLabel("Use files in runs").getAttribute("aria-checked"), "false");
+  });
+}
 
 void test("a tool mode change sends the whole approval map and keeps the tools", async () => {
   servers = [server({ tool_approvals: { read_file: "auto" } })];

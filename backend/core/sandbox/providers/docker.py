@@ -55,7 +55,7 @@ from ..egress_record import LOG_LINES, PROXY_SOURCE, READY_MARKER, box_secrets, 
 from ..environment import JOB_TAG, ExecResult, NetworkPolicy, OutputSink, SandboxEnvironment
 from ..errors import SandboxInfraError
 from ..resources import ResourceMode, SandboxSpec
-from ..transfer import unpack
+from ..transfer import check_members
 
 if TYPE_CHECKING:
     # The worker relay imports the blackbox runtimes, which import this package.
@@ -795,7 +795,8 @@ class DockerEnvironment(SandboxEnvironment):
 
         Raises:
             SandboxInfraError: The box could not be read, or its archive is not
-                readable or holds no regular file under the expected name.
+                readable or does not hold exactly one member under the
+                expected name, a regular file.
             UnsafeArchiveError: The box sent an archive with an unsafe member.
         """
         name = self._require_running()
@@ -805,17 +806,22 @@ class DockerEnvironment(SandboxEnvironment):
             return None
         if result.returncode != 0:
             raise SandboxInfraError(f"Could not read {path!r} from the Docker sandbox: {result.error_line}")
+        file_name = posixpath.basename(target)
+        # The archive comes from the box, so nothing of it goes to the disk. Where
+        # Windows permits no links, an unpack would copy a link's target instead,
+        # and a link to itself would never end. The empty folder is only the root
+        # for the path checks.
         with tempfile.TemporaryDirectory(prefix="skynet-docker-") as scratch:
-            # The archive comes from the box, so the unpack checks every
-            # member before it writes anything.
             try:
-                unpack(result.stdout, scratch)
+                with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as archive:
+                    members = check_members(archive, Path(scratch), len(result.stdout))
+                    named = [m for m in members if posixpath.normpath(m.name) == file_name]
+                    content = archive.extractfile(named[0]) if len(named) == 1 and named[0].isreg() else None
+                    if content is None:
+                        raise SandboxInfraError(f"The Docker sandbox sent no regular file for {path!r}")
+                    data = content.read()
             except tarfile.ReadError as error:
                 raise SandboxInfraError(f"The Docker sandbox sent no readable archive for {path!r}: {error}") from error
-            member = Path(scratch) / posixpath.basename(target)
-            if member.is_symlink() or not member.is_file():
-                raise SandboxInfraError(f"The Docker sandbox sent no regular file for {path!r}")
-            data = member.read_bytes()
         return data.decode("utf-8", errors="replace")
 
     @classmethod

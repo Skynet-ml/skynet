@@ -4,7 +4,7 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
-import { ACCOUNTS_CHANGED_EVENT, noteSignIn } from "@/features/local-runtime";
+import { ACCOUNT_NAMES_CHANGED_EVENT, ACCOUNTS_CHANGED_EVENT, noteSignIn } from "@/features/local-runtime";
 import type {
   CliLoginResult,
   CliLogoutStatus,
@@ -190,11 +190,13 @@ export function useLocalCliUsage(): {
     window.addEventListener("focus", onVisible);
     // An added, renamed, removed or signed-in account changes the list of limits.
     window.addEventListener(ACCOUNTS_CHANGED_EVENT, load);
+    window.addEventListener(ACCOUNT_NAMES_CHANGED_EVENT, load);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
       window.removeEventListener(ACCOUNTS_CHANGED_EVENT, load);
+      window.removeEventListener(ACCOUNT_NAMES_CHANGED_EVENT, load);
       // Drop an answer that arrives after unmount.
       request.current += 1;
     };

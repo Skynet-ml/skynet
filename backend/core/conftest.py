@@ -205,6 +205,29 @@ def _offline_interview_model(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _no_real_cli_plugins(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep the plugins of this computer's CLIs out of the shared MCP manager.
+
+    The manager binds the real home folder and copies each plugin's servers into
+    its list and their values into the real Keychain. It also outlives a test.
+
+    Args:
+        monkeypatch: Pytest's patch fixture.
+
+    Yields:
+        Control to the test.
+    """
+    local_mcp = fast_test_setup.guarded_module("core.local.local_mcp")
+    if local_mcp is not None:
+        monkeypatch.setattr(local_mcp, "_manager", None)
+        monkeypatch.setattr(local_mcp.LocalMcpManager, "_sync_plugins", lambda _self, confirmed=None: None)
+    yield
+    # The lookup runs after the test, so it also finds a module that the test itself loaded.
+    if loaded := sys.modules.get("core.local.local_mcp"):
+        loaded._manager = None  # ty: ignore[invalid-assignment]
+
+
+@pytest.fixture(autouse=True)
 def _unbind_mcp_connections() -> Iterator[None]:
     """Unbind the MCP connection engine after each test.
 

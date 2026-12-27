@@ -16,12 +16,21 @@
 /** Whether a saved key has been checked against its provider. */
 export type KeyStatus = "verified" | "unverified" | "invalid";
 
-/** A provider a user can bring their own key for. `placeholder` hints the key shape. */
+/** The user's own OpenAI-compatible endpoint. The backend pins `BYOK_PROVIDERS`, so it is not in it. */
+export const CUSTOM_PROVIDER_SLUG = "custom";
+
+/** A provider a user can bring their own key for. */
 export interface ByokProviderInfo {
   slug: string;
   label: string;
-  placeholder: string;
+  /** How its keys start, or an empty string when they have no fixed start. */
+  keyPrefix: string;
+  /** A real address for the base URL field. */
+  baseUrl: string;
 }
+
+/** The most characters a masked key shows, so a very long key does not fill the row. */
+export const MASKED_KEY_LENGTH = 32;
 
 /** A saved provider connection as the UI sees it — never the secret, only its tail + state. */
 export interface ProviderKey {
@@ -33,6 +42,8 @@ export interface ProviderKey {
   label?: string | null;
   /** Last 4 characters of the secret, for recognition without revealing it. */
   last4: string;
+  /** How long the masked key looks. */
+  shownLength?: number;
   /** Optional custom endpoint the connection targets. */
   apiBase?: string | null;
   status: KeyStatus;
@@ -41,8 +52,8 @@ export interface ProviderKey {
 }
 
 /**
- * Names a deleted key while Undo is possible. The JSON import can put a new
- * secret under the id of a saved key, so the last digits tell the two apart.
+ * Names a deleted key while Undo is possible. A save can put a new secret
+ * under the id of a saved key, so the last digits tell the two apart.
  */
 export function heldKeyId(key: { id: string; last4: string }): string {
   return `key:${key.id}:${key.last4}`;
@@ -54,33 +65,153 @@ export function heldKeyId(key: { id: string; last4: string }): string {
  * OpenRouter) bills the tokens. Order and slugs mirror the backend
  * `BYOK_PROVIDER_SLUGS` registry exactly (a parity test pins the two); a
  * provider whose LiteLLM prefix differs from its slug is bridged below.
- * `placeholder` hints the key shape where the provider has a recognizable one.
+ * `baseUrl` mirrors the provider's address in the backend `UPSTREAMS`.
  */
 export const BYOK_PROVIDERS: ByokProviderInfo[] = [
-  { slug: "openrouter", label: "OpenRouter", placeholder: "sk-or-…" },
-  { slug: "openai", label: "OpenAI", placeholder: "sk-…" },
-  { slug: "anthropic", label: "Anthropic", placeholder: "sk-ant-…" },
-  { slug: "google", label: "Google Gemini", placeholder: "AIza…" },
-  { slug: "xai", label: "SpaceXAI (Grok)", placeholder: "xai-…" },
-  { slug: "groq", label: "Groq", placeholder: "gsk_…" },
-  { slug: "deepseek", label: "DeepSeek", placeholder: "sk-…" },
-  { slug: "together", label: "Together AI", placeholder: "…" },
-  { slug: "mistral", label: "Mistral", placeholder: "…" },
-  { slug: "moonshot", label: "Moonshot (Kimi)", placeholder: "sk-…" },
-  { slug: "cohere", label: "Cohere", placeholder: "…" },
-  { slug: "fireworks", label: "Fireworks AI", placeholder: "fw_…" },
-  { slug: "cerebras", label: "Cerebras", placeholder: "csk-…" },
-  { slug: "novita", label: "Novita AI", placeholder: "sk_…" },
-  { slug: "deepinfra", label: "DeepInfra", placeholder: "…" },
-  { slug: "sambanova", label: "SambaNova", placeholder: "…" },
-  { slug: "nebius", label: "Nebius AI Studio", placeholder: "…" },
-  { slug: "minimax", label: "MiniMax", placeholder: "…" },
-  { slug: "zai", label: "Z.AI (GLM)", placeholder: "…" },
-  { slug: "meta", label: "Meta Llama", placeholder: "…" },
-  { slug: "gmi", label: "GMI Cloud", placeholder: "…" },
-  { slug: "crusoe", label: "Crusoe", placeholder: "…" },
-  { slug: "friendliai", label: "FriendliAI", placeholder: "…" },
-  { slug: "morph", label: "Morph", placeholder: "…" },
+  {
+    slug: "openrouter",
+    label: "OpenRouter",
+    keyPrefix: "sk-or-",
+    baseUrl: "https://openrouter.ai/api/v1",
+  },
+  {
+    slug: "openai",
+    label: "OpenAI",
+    keyPrefix: "sk-",
+    baseUrl: "https://api.openai.com/v1",
+  },
+  {
+    slug: "anthropic",
+    label: "Anthropic",
+    keyPrefix: "sk-ant-",
+    baseUrl: "https://api.anthropic.com/v1",
+  },
+  {
+    slug: "google",
+    label: "Google Gemini",
+    keyPrefix: "AIza",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+  },
+  {
+    slug: "xai",
+    label: "SpaceXAI (Grok)",
+    keyPrefix: "xai-",
+    baseUrl: "https://api.x.ai/v1",
+  },
+  {
+    slug: "groq",
+    label: "Groq",
+    keyPrefix: "gsk_",
+    baseUrl: "https://api.groq.com/openai/v1",
+  },
+  {
+    slug: "deepseek",
+    label: "DeepSeek",
+    keyPrefix: "sk-",
+    baseUrl: "https://api.deepseek.com/v1",
+  },
+  {
+    slug: "together",
+    label: "Together AI",
+    keyPrefix: "",
+    baseUrl: "https://api.together.ai/v1",
+  },
+  {
+    slug: "mistral",
+    label: "Mistral",
+    keyPrefix: "",
+    baseUrl: "https://api.mistral.ai/v1",
+  },
+  {
+    slug: "moonshot",
+    label: "Moonshot (Kimi)",
+    keyPrefix: "sk-",
+    baseUrl: "https://api.moonshot.ai/v1",
+  },
+  {
+    slug: "cohere",
+    label: "Cohere",
+    keyPrefix: "",
+    baseUrl: "https://api.cohere.ai/compatibility/v1",
+  },
+  {
+    slug: "fireworks",
+    label: "Fireworks AI",
+    keyPrefix: "fw_",
+    baseUrl: "https://api.fireworks.ai/inference/v1",
+  },
+  {
+    slug: "cerebras",
+    label: "Cerebras",
+    keyPrefix: "csk-",
+    baseUrl: "https://api.cerebras.ai/v1",
+  },
+  {
+    slug: "novita",
+    label: "Novita AI",
+    keyPrefix: "sk_",
+    baseUrl: "https://api.novita.ai/v3/openai",
+  },
+  {
+    slug: "deepinfra",
+    label: "DeepInfra",
+    keyPrefix: "",
+    baseUrl: "https://api.deepinfra.com/v1/openai",
+  },
+  {
+    slug: "sambanova",
+    label: "SambaNova",
+    keyPrefix: "",
+    baseUrl: "https://api.sambanova.ai/v1",
+  },
+  {
+    slug: "nebius",
+    label: "Nebius AI Studio",
+    keyPrefix: "",
+    baseUrl: "https://api.studio.nebius.ai/v1",
+  },
+  {
+    slug: "minimax",
+    label: "MiniMax",
+    keyPrefix: "",
+    baseUrl: "https://api.minimax.io/v1",
+  },
+  {
+    slug: "zai",
+    label: "Z.AI (GLM)",
+    keyPrefix: "",
+    baseUrl: "https://api.z.ai/api/paas/v4",
+  },
+  {
+    slug: "meta",
+    label: "Meta Llama",
+    keyPrefix: "",
+    baseUrl: "https://api.llama.com/compat/v1",
+  },
+  {
+    slug: "gmi",
+    label: "GMI Cloud",
+    keyPrefix: "",
+    baseUrl: "https://api.gmi-serving.com/v1",
+  },
+  {
+    slug: "crusoe",
+    label: "Crusoe",
+    keyPrefix: "",
+    baseUrl: "https://managed-inference-api-proxy.crusoecloud.com/v1",
+  },
+  {
+    slug: "friendliai",
+    label: "FriendliAI",
+    keyPrefix: "",
+    baseUrl: "https://api.friendli.ai/serverless/v1",
+  },
+  {
+    slug: "morph",
+    label: "Morph",
+    keyPrefix: "",
+    baseUrl: "https://api.morphllm.com/v1",
+  },
 ];
 
 /**

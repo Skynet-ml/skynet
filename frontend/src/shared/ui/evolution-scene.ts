@@ -4,7 +4,11 @@
  *
  * The figure stays in the middle of its box and the world passes under it. The
  * camera follows the ground under the animal, so the ground line stays under the
- * feet while the sea surface drops, and the shore passes as the first legs form.
+ * feet. The sea falls away as the first legs form: the bed itself rises only a little,
+ * because a long animal on a steep beach is pulled out of shape.
+ *
+ * The world is a plate too: ruled lines, a scale of even ticks under the ground that shows
+ * the travel, and a few plants made of straight lines and circles.
  *
  * Each animal also moves the way it travels: the fish bend in a wave from head to
  * tail, the four-legged animals swing their legs in a trot, the upright ones stride.
@@ -58,7 +62,7 @@ const GAITS: Record<string, Gait> = {
     swing: 0,
     lift: 0,
     bob: 0.5,
-    wave: { amp: 2.8, from: 137, to: 57, length: 60 },
+    wave: { amp: 3, from: 140, to: 30, length: 88 },
   },
   eusthenopteron: {
     clearance: 8,
@@ -66,7 +70,7 @@ const GAITS: Record<string, Gait> = {
     swing: 14 * DEG,
     lift: 0,
     bob: 0.5,
-    wave: { amp: 3.4, from: 146, to: 46, length: 74 },
+    wave: { amp: 3.4, from: 140, to: 24, length: 92 },
   },
   tiktaalik: {
     clearance: 0,
@@ -74,7 +78,7 @@ const GAITS: Record<string, Gait> = {
     swing: 24 * DEG,
     lift: 0.1,
     bob: 0.5,
-    wave: { amp: 2.6, from: 96, to: 25, length: 64 },
+    wave: { amp: 2.6, from: 96, to: 20, length: 80 },
   },
   acanthostega: {
     clearance: 0,
@@ -82,7 +86,7 @@ const GAITS: Record<string, Gait> = {
     swing: 19 * DEG,
     lift: 0.1,
     bob: 0.6,
-    wave: { amp: 2.4, from: 84, to: 41, length: 52 },
+    wave: { amp: 2.6, from: 84, to: 12, length: 72 },
   },
   dimetrodon: {
     clearance: 0,
@@ -90,7 +94,7 @@ const GAITS: Record<string, Gait> = {
     swing: 15 * DEG,
     lift: 0.1,
     bob: 0.8,
-    wave: { amp: 1.8, from: 66, to: 18, length: 60 },
+    wave: { amp: 2.2, from: 62, to: 4, length: 72 },
   },
   thrinaxodon: {
     clearance: 0,
@@ -98,7 +102,7 @@ const GAITS: Record<string, Gait> = {
     swing: 21 * DEG,
     lift: 0.12,
     bob: 0.7,
-    wave: { amp: 1.4, from: 84, to: 48, length: 44 },
+    wave: { amp: 2, from: 56, to: 8, length: 56 },
   },
   morganucodon: {
     clearance: 0,
@@ -106,16 +110,16 @@ const GAITS: Record<string, Gait> = {
     swing: 24 * DEG,
     lift: 0.14,
     bob: 0.6,
-    wave: { amp: 1.6, from: 86, to: 49, length: 46 },
+    wave: { amp: 2.4, from: 58, to: 6, length: 56 },
   },
   proconsul: { clearance: 0, cycleMs: 400, swing: 13 * DEG, lift: 0.07, bob: 1 },
   australopithecus: {
     clearance: 0,
     cycleMs: 440,
-    swing: 13 * DEG,
+    swing: 12 * DEG,
     foreSwing: 8 * DEG,
     lift: 0.06,
-    bob: 1,
+    bob: 0.7,
   },
   "homo-sapiens": {
     clearance: 0,
@@ -142,21 +146,31 @@ const LIMB_PHASE: Partial<Record<PartRole, number>> = {
 };
 
 /** The durations of the morph timeline that the scene follows. */
-export type SceneTimeline = { firstHoldMs: number; holdMs: number; morphMs: number };
+type SceneTimeline = {
+  firstHoldMs: number;
+  holdMs: number;
+  morphMs: number;
+  /** The rest of each animal after the first, where it is not `holdMs`. */
+  holdsMs?: readonly number[];
+  /** The start of the first rest, when the fish is still being drawn and nothing moves. */
+  drawMs?: number;
+};
 
 // The animal travels this far for each millisecond, until the human slows down to stand.
 const SPEED = 0.3;
 // The human runs on for this long after it forms, and slows to a stand over the last part of it.
-const RUN_MS = 640;
-const SETTLE_MS = 260;
+const RUN_MS = 440;
+const SETTLE_MS = 240;
 // A knee starts to fold a little before its foot leaves the ground, and is straight again to land.
 const KNEE_LEAD = 0.5;
-// The movement starts from the still pose, so the server-drawn first frame does not jump.
+// The world and the animal start to move over this long, from the still first pose.
 const START_RAMP_MS = 140;
 
-// The sea bed lies this far under the land, and the sea surface a little under it.
-const SEA_BED = -48;
-const SEA_LEVEL = -1.2;
+// The sea bed lies this far under the land.
+export const SEA_BED = -18;
+// The sea surface over the bed at the start, and at the end, a little under the land.
+export const SEA_DEPTH = 86;
+export const SEA_LEVEL = -1.2;
 // The gentle rise and fall of the land.
 const HILL = 1.1;
 const HILL_LENGTH = 21;
@@ -166,20 +180,9 @@ export const SCENE_MARGIN = 86;
 
 const r = (v: number) => Math.round(v * 10) / 10;
 
-function smoothstep(u: number): number {
+export function smoothstep(u: number): number {
   const c = Math.min(1, Math.max(0, u));
   return c * c * (3 - 2 * c);
-}
-
-/** A small fixed random series, so the server and the client draw the same world. */
-function series(seed: number): () => number {
-  let a = seed;
-  return () => {
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
 }
 
 type Limb = {
@@ -194,6 +197,9 @@ type Limb = {
 /** The limb that holds something: its joint, its hand, and the parts that the hand holds. */
 type Hold = { role: PartRole; px: number; py: number; hx: number; hy: number; held: Set<Part> };
 
+// A hand is this wide: what it holds is not farther back than that from its tip.
+const HAND = 6;
+
 type Seated = {
   gait: Gait;
   /** How far down the animal moves to rest on the ground of the scene. */
@@ -202,7 +208,7 @@ type Seated = {
   hold?: Hold;
 };
 
-function lowest(animal: Animal): number {
+export function lowest(animal: Animal): number {
   let y = -Infinity;
   for (const p of animal.parts) {
     for (let i = 1; i < p.dense.length; i += 2) y = Math.max(y, p.dense[i]!);
@@ -249,10 +255,7 @@ function seat(animal: Animal, baseline: number): Seated {
   for (const p of animal.parts) {
     const phase = p.role ? LIMB_PHASE[p.role] : undefined;
     if (!p.role || phase === undefined) continue;
-    // A limb is drawn from the body and back to it, so its two ends mark the joint.
-    const n = p.bez.length;
-    const px = (p.bez[0]! + p.bez[n - 2]!) / 2;
-    const py = (p.bez[1]! + p.bez[n - 1]!) / 2;
+    const { x: px, y: py } = p.joint;
     if (p.role === gait.holds) {
       hold = { role: p.role, px, py, ...handOf(p, px, py), held: new Set() };
       continue;
@@ -272,23 +275,47 @@ function seat(animal: Animal, baseline: number): Seated {
     if (limb) limbs.set(p, limb);
   }
   // What the hand holds has no name and lies in front of the hand: the hand itself and the spear.
+  // The inner lines of a limb, the body or the head have no name either, but they stay on it.
   if (hold) {
-    for (const p of animal.parts) if (!p.role && p.cx > hold.hx - 2) hold.held.add(p);
+    const onLimb = (p: Part) => p.cls === "detail" && p.host !== null;
+    for (const p of animal.parts) {
+      if (p.role || onLimb(p) || p.cx <= hold.hx - HAND) continue;
+      hold.held.add(p);
+      // The shaft passes near the other arm, but it must not swing with it.
+      limbs.delete(p);
+    }
   }
   return { gait, dy: baseline - gait.clearance - lowest(animal), limbs, hold };
 }
 
-/** One layer of the drawn world. Paths are in world coordinates; `camera` gives the offset. */
-export type SceneArt = {
-  /** The body of the sea, to fill. */
+/**
+ * The timeline of the opening animation. The fish is drawn first, and the animals do not rest
+ * for an even beat: the finished fish, the sail of Dimetrodon and the ape hold long enough to
+ * be read in clean ink, and the animals between them pass. The human is complete at 2478 ms.
+ */
+export const EVOLUTION_TIMELINE = {
+  firstHoldMs: 740,
+  drawMs: 500,
+  holdMs: 16,
+  holdsMs: [16, 16, 16, 210, 16, 16, 190, 16],
+  morphMs: 138,
+} as const satisfies SceneTimeline;
+
+/** The drawn world. The sea parts are drawn from the surface down, and the rest from the land. */
+type SceneArt = {
+  /** The body of the sea, to fill. The land covers it below the bed. */
   water: string;
   /** The sea surface. */
   surface: string;
+  /** Short level marks in the water, which pass the fish as it swims. */
+  marks: string;
+  /** Everything under the ground line, to fill with the colour of the page. */
+  land: string;
   /** The ground line, from the sea bed up the beach and over the land. */
   ground: string;
-  /** Short marks under the ground line, so the ground reads as moving. */
-  strata: string;
-  /** Weeds, reeds, ferns, grass, stones and one tree. */
+  /** Even ticks under the ground line, so the ground reads as moving. */
+  ticks: string;
+  /** Weeds, reeds, ferns, grass, stones and one cycad. */
   plants: string;
 };
 
@@ -300,6 +327,8 @@ export type Scene = {
   art: SceneArt;
   /** The translation of the world layers at a time. */
   camera: (elapsedMs: number) => { x: number; y: number };
+  /** The height of the sea surface in the world at a time: it falls as the animals leave it. */
+  sea: (elapsedMs: number) => number;
   /**
    * The movement of animal `index` at a time, or nothing when it is at rest as authored.
    * `clockMs` is the real time since the start: a timeline that plays faster or slower
@@ -318,10 +347,14 @@ export type Scene = {
 
 export function buildScene(evolution: Evolution, timeline: SceneTimeline): Scene {
   const { animals } = evolution;
-  const { firstHoldMs, holdMs, morphMs } = timeline;
-  const period = morphMs + holdMs;
-  const lastStart = firstHoldMs + (animals.length - 2) * period;
-  const durationMs = lastStart + morphMs + RUN_MS;
+  const { firstHoldMs, morphMs, drawMs = 0 } = timeline;
+  const holdOf = (i: number) => timeline.holdsMs?.[i - 1] ?? timeline.holdMs;
+  // When each animal is complete.
+  const formed = [0];
+  for (let i = 1; i < animals.length; i++) {
+    formed.push(formed[i - 1]! + (i === 1 ? firstHoldMs : holdOf(i - 1)) + morphMs);
+  }
+  const durationMs = formed[animals.length - 1]! + RUN_MS;
   const settleStart = durationMs - SETTLE_MS;
 
   // The human is the reference: it ends as authored, so the still figure matches the last frame.
@@ -330,18 +363,22 @@ export function buildScene(evolution: Evolution, timeline: SceneTimeline): Scene
   const seated = animals.map((animal) => seat(animal, baseline));
 
   const travel = (e: number) => {
-    if (e <= settleStart) return SPEED * Math.max(0, e);
-    const u = Math.min(1, (e - settleStart) / SETTLE_MS);
-    return SPEED * (settleStart + SETTLE_MS * u * (1 - u / 2));
+    const go = Math.min(e, settleStart) - drawMs;
+    if (go <= 0) return 0;
+    const run = go < START_RAMP_MS ? go ** 2 / (2 * START_RAMP_MS) : go - START_RAMP_MS / 2;
+    const u = Math.min(1, Math.max(0, (e - settleStart) / SETTLE_MS));
+    return SPEED * (run + SETTLE_MS * u * (1 - u / 2));
   };
-  const stops = animals.map((_, i) =>
-    travel(i === 0 ? firstHoldMs / 2 : firstHoldMs + i * period - holdMs / 2),
+  const rests = animals.map((_, i) =>
+    i === 0
+      ? firstHoldMs / 2
+      : formed[i]! + (i < animals.length - 1 ? holdOf(i) : timeline.holdMs) / 2,
   );
+  const stops = rests.map(travel);
   const end = travel(durationMs);
-  const step = SPEED * period;
+  const step = (stops[4]! - stops[1]!) / 3;
 
-  // The beach starts under the second fish and reaches the land before the fifth animal:
-  // the third wades with its back out of the water, and the fourth stands at the water's edge.
+  // The beach starts under the second fish and reaches the land before the fifth animal.
   const beachFrom = stops[1]! - 0.48 * step;
   const beachTo = beachFrom + 3.57 * step;
   const elevation = (x: number) => {
@@ -359,12 +396,18 @@ export function buildScene(evolution: Evolution, timeline: SceneTimeline): Scene
     return { x: r(100 - x), y: r(groundY + elevation(x)) };
   };
 
+  // The third animal wades with its back out of the water, and the fourth stands at the water's edge.
+  const sea = (e: number) => {
+    const fallen = smoothstep((e - rests[1]!) / (rests[3]! - rests[1]!));
+    return r(SEA_BED + SEA_DEPTH + (SEA_LEVEL - SEA_BED - SEA_DEPTH) * fallen);
+  };
+
   const warp = (index: number, e: number, clockMs: number = e): Warp | undefined => {
     const { gait, dy, limbs, hold } = seated[index]!;
     // The movement dies away at the rate the human slows down, so the feet do not slide
     // and it ends in the authored pose.
     const slowing = Math.min(1, Math.max(0, (e - settleStart) / SETTLE_MS));
-    const k = smoothstep(clockMs / START_RAMP_MS) * (1 - slowing);
+    const k = smoothstep((clockMs - drawMs) / START_RAMP_MS) * (1 - slowing);
     if (index === animals.length - 1 && dy === 0 && k === 0) return undefined;
     const phase = (2 * Math.PI * clockMs) / gait.cycleMs;
     // A runner is in the air when its legs are apart, and lowest when a leg is under it.
@@ -422,7 +465,7 @@ export function buildScene(evolution: Evolution, timeline: SceneTimeline): Scene
           x = limb.px + lx * c - ly * s;
           y = limb.py + lx * s + ly * c;
         } else if (hold && raise) {
-          if (part.role === hold.role) {
+          if (part.role === hold.role || (part.cls === "detail" && part.host === hold.role)) {
             const lx = x - hold.px;
             const ly = y - hold.py;
             x = hold.px + lx * rc - ly * rs;
@@ -454,8 +497,9 @@ export function buildScene(evolution: Evolution, timeline: SceneTimeline): Scene
   return {
     groundY,
     durationMs,
-    art: drawWorld(elevation, shoreX, stops, end),
+    art: drawWorld(elevation, end, (kit) => plantJourney(kit, shoreX, stops, end)),
     camera,
+    sea,
     warp,
     travel,
     elevation,
@@ -464,79 +508,80 @@ export function buildScene(evolution: Evolution, timeline: SceneTimeline): Scene
   };
 }
 
+// The ticks of the ground scale: every fifth one is long.
+const TICK = 8;
+
+/** The things that stand on the ground, each drawn at a place in the world. */
+export type PlantKit = Record<"reeds" | "stone" | "fern", (x: number, size: number) => void> & {
+  cycad: (x: number, height: number, size: number) => void;
+};
+
 /** Draw the world once. Heights go down the page, so a height is the negative of an elevation. */
-function drawWorld(
+export function drawWorld(
   elevation: (x: number) => number,
-  shoreX: number,
-  stops: number[],
   end: number,
+  plant: (kit: PlantKit) => void,
 ): SceneArt {
   const left = -100 - SCENE_MARGIN - 20;
   const right = end + 100 + SCENE_MARGIN + 20;
   const y = (x: number) => -elevation(x);
-  const rnd = series(11);
 
   let ground = "";
   for (let x = left; x <= right; x += 4) ground += `${ground ? "L" : "M"}${r(x)} ${r(y(x))}`;
+  const land = `${ground}V200H${r(left)}Z`;
 
-  let bed = "";
-  for (let x = shoreX; x >= left; x -= 4) bed += `L${r(x)} ${r(y(x))}`;
-  const water = `M${r(left)} ${r(-SEA_LEVEL)}L${r(shoreX)} ${r(-SEA_LEVEL)}${bed}Z`;
+  // The first land comes into view while the sea is still high, so the sea spans the whole world.
+  const surface = `M${r(left)} 0H${r(right)}`;
+  const water = `${surface}V${SEA_DEPTH + 40}H${r(left)}Z`;
+  let marks = "";
+  for (let n = 0, x = left; x < right; n++, x += 26) marks += `M${r(x)} ${[14, 50, 32][n % 3]}h9`;
 
-  // Ripples that flatten toward the shore.
-  let surface = "";
-  for (let x = left; x <= shoreX; x += 2) {
-    const calm = Math.min(1, (shoreX - x) / 30);
-    surface += `${surface ? "L" : "M"}${r(x)} ${r(-SEA_LEVEL + 0.8 * calm * Math.sin(x / 3.1))}`;
-  }
-
-  let strata = "";
-  for (let x = left; x < right; x += 9 + rnd() * 16) {
-    const depth = 3.5 + rnd() * 6.5;
-    const length = 3 + rnd() * 6;
-    strata += `M${r(x)} ${r(y(x) + depth)}h${r(length)}`;
-  }
-  // Short lines of light in the water, which pass the fish as it swims.
-  for (let x = left; x < shoreX - 30; x += 12 + rnd() * 18) {
-    const depth = 5 + rnd() * Math.max(2, y(x) + SEA_LEVEL - 10);
-    strata += `M${r(x)} ${r(-SEA_LEVEL + depth)}h${r(4 + rnd() * 5)}`;
+  let ticks = "";
+  for (let n = Math.ceil(left / TICK); n * TICK <= right; n++) {
+    ticks += `M${n * TICK} ${r(y(n * TICK))}v${n % 5 ? 3 : 7}`;
   }
 
   let plants = "";
-  const weed = (x: number, height: number) => {
-    const y0 = y(x);
-    const lean = 2 + rnd() * 2;
-    plants +=
-      `M${r(x)} ${r(y0)}C${r(x - lean)} ${r(y0 - height * 0.35)} ${r(x + lean)} ${r(y0 - height * 0.65)} ${r(x - 0.5)} ${r(y0 - height)}` +
-      `M${r(x + 2.4)} ${r(y(x + 2.4))}C${r(x + 2.4 + lean)} ${r(y0 - height * 0.25)} ${r(x + 1)} ${r(y0 - height * 0.5)} ${r(x + 3.6)} ${r(y0 - height * 0.72)}`;
+  const line = (x: number, dx: number, height: number) => {
+    plants += `M${r(x)} ${r(y(x))}L${r(x + dx)} ${r(y(x) - height)}`;
+  };
+  const reeds = (x: number, height: number) => {
+    line(x, 0, height);
+    line(x + 5, 0, height * 0.6);
   };
   const stone = (x: number, size: number) => {
-    plants += `M${r(x - size)} ${r(y(x - size))}a${r(size)} ${r(size * 0.8)} 0 0 1 ${r(size * 2)} 0`;
-  };
-  const reed = (x: number, height: number) => {
-    const y0 = y(x);
-    plants += `M${r(x)} ${r(y0)}L${r(x + 1.2)} ${r(y0 - height)}M${r(x + 0.9)} ${r(y0 - height * 0.72)}l2.4 -2.6`;
+    plants += `M${r(x - size)} ${r(y(x))}a${size} ${size} 0 0 1 ${2 * size} 0`;
   };
   const fern = (x: number, size: number) => {
-    const y0 = y(x);
-    for (const lean of [-0.9, -0.45, 0, 0.45, 0.9]) {
-      const tip = size * (1 - 0.25 * Math.abs(lean));
-      plants += `M${r(x)} ${r(y0)}q${r(lean * tip * 0.3)} ${r(-tip * 0.75)} ${r(lean * tip)} ${r(-tip)}`;
+    for (const lean of [-0.8, 0, 0.8]) line(x, lean * size, size * (1 - 0.25 * Math.abs(lean)));
+  };
+  // A cycad: a stem and five fronds, each one arc of a circle.
+  const cycad = (x: number, height: number, size: number) => {
+    line(x, 0, height);
+    const crown = `M${r(x)} ${r(y(x) - height)}`;
+    for (const [out, down] of [
+      [-1, 0.9],
+      [-1.2, 0],
+      [0.35, -1.1],
+      [1.2, 0],
+      [1, 0.9],
+    ] as const) {
+      plants += `${crown}a${size} ${size} 0 0 ${out < 0 ? 0 : 1} ${r(out * size)} ${r(down * size)}`;
     }
   };
-  const grass = (x: number) => {
-    const y0 = y(x);
-    plants += `M${r(x - 1.6)} ${r(y0)}l-1.3 -4M${r(x)} ${r(y0)}l0.3 -5.4M${r(x + 1.6)} ${r(y0)}l1.6 -3.8`;
-  };
-  const tree = (x: number) => {
-    const y0 = y(x);
-    plants +=
-      `M${r(x)} ${r(y0)}C${r(x + 2)} ${r(y0 - 13)} ${r(x - 1.5)} ${r(y0 - 22)} ${r(x + 1.5)} ${r(y0 - 32)}` +
-      `M${r(x + 0.5)} ${r(y0 - 19)}q6 -5 10 -11M${r(x + 0.2)} ${r(y0 - 23)}q-6 -4.5 -11.5 -8` +
-      `M${r(x - 22)} ${r(y0 - 31)}q23 -12.5 45 -0.6`;
-  };
 
-  const [fish, lobeFin, wader, firstLegs, sail, burrower, shrew, ape, lucy] = stops as [
+  plant({ reeds, stone, fern, cycad });
+  return { water, surface, marks, land, ground, ticks, plants };
+}
+
+/** What the ten-animal journey passes. */
+function plantJourney(
+  { reeds, stone, fern, cycad }: PlantKit,
+  shoreX: number,
+  stops: number[],
+  end: number,
+) {
+  const [fish, lobeFin, , , sail, burrower, shrew, ape, lucy] = stops as [
     number,
     number,
     number,
@@ -547,37 +592,16 @@ function drawWorld(
     number,
     number,
   ];
-  weed(fish - 62, 17);
-  stone(fish - 24, 1.6);
-  weed(fish + 34, 13);
-  stone(fish + 70, 1.3);
-  weed(lobeFin - 18, 15);
-  stone(lobeFin + 22, 1.8);
-  weed(lobeFin + 44, 9);
-  stone(wader + 8, 1.4);
-  reed(shoreX - 17, 9);
-  reed(shoreX - 9, 12);
-  reed(shoreX + 4, 10);
-  stone(firstLegs + 34, 1.5);
-  fern(sail - 26, 9);
-  fern(sail + 38, 11);
-  stone(burrower - 12, 1.7);
-  fern(burrower + 26, 8);
-  grass(shrew - 20);
-  stone(shrew + 16, 1.3);
-  grass(shrew + 40);
-  grass(ape - 14);
-  tree(ape + 36);
-  grass(lucy - 22);
-  stone(lucy + 14, 1.4);
+  reeds(fish - 74, 22);
+  stone(fish + 66, 4);
+  reeds(lobeFin + 40, 16);
+  reeds(shoreX - 6, 18);
+  fern(sail + 30, 12);
+  stone(burrower + 34, 4);
+  fern(shrew + 44, 9);
+  cycad(ape + 112, 24, 13);
+  stone(lucy + 30, 3);
   // The open land that the human runs over.
-  grass(end - 168);
-  fern(end - 132, 7);
-  stone(end - 104, 1.6);
-  grass(end - 78);
-  grass(end - 46);
-  stone(end + 27, 1.5);
-  grass(end + 52);
-
-  return { water, surface, ground, strata, plants };
+  fern(end - 84, 9);
+  stone(end + 66, 4);
 }

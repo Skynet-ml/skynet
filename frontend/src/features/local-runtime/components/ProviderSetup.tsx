@@ -41,7 +41,7 @@ import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/shared/ui/primitives/dialog";
-import { Input } from "@/shared/ui/primitives/input";
+import { SearchInput } from "@/shared/ui/search-input";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { WizardStepper } from "@/shared/ui/wizard-stepper";
@@ -618,9 +618,9 @@ function RegistrySearch({
   const added = (row: HostCliProvider) => row.kind === "acp" && row.added;
   return (
     <div className="flex flex-col gap-2">
-      <Input
+      <SearchInput
         type="search"
-        dir="auto"
+        onClear={() => setQuery("")}
         aria-label={msg("local_providers.registry.search")}
         placeholder={msg("local_providers.registry.search")}
         value={query}

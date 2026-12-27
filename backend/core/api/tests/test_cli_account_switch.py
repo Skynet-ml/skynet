@@ -77,8 +77,10 @@ class _SwitchingChat(_WakingChat):
         super().__init__(app, "", engine)
         self.fed = fed
         self.folder = folder
-        self.work = cli_accounts.add(_CLAUDE, "Work").id
-        self.home = cli_accounts.add(_CLAUDE, "Home").id
+        self.work = cli_accounts.add(_CLAUDE).id
+        self.home = cli_accounts.add(_CLAUDE).id
+        cli_accounts.keep_email(_CLAUDE, self.work, "work@example.com")
+        cli_accounts.keep_email(_CLAUDE, self.home, "home@example.com")
         self.routed: list[dict[str, str]] = []
 
     async def turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -190,12 +192,12 @@ class _SwitchingChat(_WakingChat):
         """Read the stored notices.
 
         Returns:
-            For each notice the reply that shows it, its kind, and the account's name or else the message.
+            For each notice the reply that shows it, its kind, and the account's id or else the message.
         """
         with Session(self.engine) as session:
             rows = session.query(AgentMessageModel).order_by(AgentMessageModel.id).all()
             return [
-                (row.content, notice["kind"], notice.get("limit", {}).get("account", {}).get("name", notice["message"]))
+                (row.content, notice["kind"], notice.get("limit", {}).get("account", {}).get("id", notice["message"]))
                 for row in rows
                 for notice in (row.router_metadata or {}).get("notices") or []
             ]
@@ -306,12 +308,18 @@ async def test_a_due_reply_ends_on_its_own_account_before_the_switch(
     lost = "The account was signed out." if action in ("remove", "sign_out") else "The settings changed."
     expected = {
         "fails": [("own", "other", agent_mod._WAKE_FAILED)],
-        "limit": [("own", "rate_limit", "Claude usage limit reached."), ("own", "account_limit", "Work")],
+        "limit": [("own", "rate_limit", "Claude usage limit reached."), ("own", "account_limit", chat.work)],
         "never": [("first", "other", f"{lost} Claude Code may not have replied")],
     }.get(due, [])
     found = chat.notices()
     assert [notice[:2] for notice in found] == [notice[:2] for notice in expected]
     assert all(real[2].startswith(want[2]) for real, want in zip(found, expected, strict=True))
+
+    # The accounts have emails; the stored chat and the text for the model must not.
+    with Session(chat.engine) as session:
+        stored = [(row.content, row.router_metadata) for row in session.query(AgentMessageModel)]
+    assert "@example.com" not in json.dumps([stored, chat.given()], default=str)
+    assert cli_accounts.find(_CLAUDE, chat.home).email == "home@example.com"
 
     new = chat.home if action == "second_switch" else cli_accounts.FIRST
     assert chat.account() == (new if sessions else chat.work)
@@ -375,7 +383,7 @@ async def test_a_reply_of_background_work_keeps_the_picked_subagent_accounts(swi
     Args:
         switching: The chat.
     """
-    picks = {"codex-cli": cli_accounts.add("codex-cli", "Work").id}
+    picks = {"codex-cli": cli_accounts.add("codex-cli").id}
     await switching.owe(subagent_accounts=picks)
     await switching.begin_reply()
     switching.fed.feed(_RESULT, _SUGGESTION, cli=0)
@@ -541,7 +549,7 @@ def test_a_subagent_call_lists_the_models_of_the_chats_codex_account(
         monkeypatch: Replaces the model list and the agent.
         chat: The kind of chat that asks.
     """
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     asked: list[tuple[bool, str | None]] = []
 
     async def menu(
@@ -620,7 +628,7 @@ def test_a_codex_pick_reaches_the_subagents_of_a_claude_turn(
         monkeypatch: Replaces the model list and the agent.
         stored: Whether the chat is stored.
     """
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     asked: list[str | None] = []
     routed: list[dict[str, str]] = []
 

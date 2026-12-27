@@ -259,7 +259,7 @@
   "agent.input.hint_link": "Abra o link, depois volte e pressione Concluído",
   "cli_settings.load_failed": "Não foi possível carregar as configurações.",
   "cli_settings.chrome.hint": "Precisa da extensão Claude no Chrome, com login na mesma conta.",
-  "cli_settings.autoCompactTokens.hint": "Tokens no chat antes de o Claude Code encurtá-lo. Deixe vazio para usar o valor padrão.",
+  "cli_settings.autoCompactTokens.hint": "Tokens no chat antes de o Claude Code encurtá-lo. Deixe vazio para usar o valor padrão: 400.000 nos modelos atuais.",
   "cli_settings.launchFlags.title": "Opções de inicialização",
   "cli_settings.serverPassword.title": "Senha do servidor",
   "cli_settings.serverPassword.stored": "Salva. Insira uma nova senha para substituí-la.",

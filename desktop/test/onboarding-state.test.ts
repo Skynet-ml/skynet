@@ -146,3 +146,49 @@ describe("setup to welcome transition trigger", () => {
     expect(load(true).movesToWelcome(starting, welcome, false)).toBe(false);
   });
 });
+
+describe("a sign-in call that throws", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "main", "index.ts"), "utf8");
+  const functions = ["signIn", "handleAppLink"].map((name) => new RegExp(`\\nasync function ${name}\\([\\s\\S]*?\\n}\\n`).exec(source)?.[0] ?? "").join("");
+  const waiting = { kind: "sign_in", signIn: "waiting" };
+
+  it.each([
+    ["signIn", undefined],
+    ["handleAppLink", { kind: "callback", code: "c", state: "s" }],
+  ])("shows the normal message, and the system error only in the log (%s)", async (name, argument) => {
+    const states: object[] = [];
+    const logged: string[] = [];
+    const down = () => Promise.reject(new Error("connect ECONNREFUSED 127.0.0.1"));
+    const run = new Function(
+      "state", "hostedLink", "log", "setState", "stopReconnect",
+      `let linkEpoch = 0, finishingSignIn = false, signInUrl = "https://skynetml.com/link?state=s";
+      ${transformSync(functions, { loader: "ts" }).code}; return ${name};`,
+    )(waiting, { start: down, finish: down }, (line: string) => logged.push(line), (next: object) => states.push(next), () => {}) as (argument: unknown) => Promise<void>;
+    await run(argument);
+    expect(states).toEqual([{ kind: "sign_in", signIn: "failed", error: undefined }]);
+    expect(logged.join()).toContain("ECONNREFUSED");
+  });
+});
+
+describe("a browser that does not open", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "main", "index.ts"), "utf8");
+  const body = /\nasync function openSignInPage\([\s\S]*?\n}\n/.exec(source)?.[0] ?? "";
+
+  it("shows the normal sign-in message, and the system error only in the log", async () => {
+    const states: { signIn?: string; error?: string }[] = [];
+    const logged: string[] = [];
+    const open = new Function(
+      "signInUrl", "shell", "log", "state", "setState",
+      `${transformSync(body, { loader: "ts" }).code}; return openSignInPage;`,
+    )(
+      "https://skynetml.com/link",
+      { openExternal: () => Promise.reject(new Error("Failed to open: 0x483")) },
+      (line: string) => logged.push(line),
+      { kind: "sign_in", signIn: "waiting" },
+      (next: object) => states.push(next),
+    ) as () => Promise<void>;
+    await open();
+    expect(states).toEqual([{ kind: "sign_in", signIn: "failed", error: undefined }]);
+    expect(logged.join()).toContain("0x483");
+  });
+});

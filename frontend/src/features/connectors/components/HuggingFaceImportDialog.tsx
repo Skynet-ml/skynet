@@ -301,6 +301,7 @@ export function HuggingFaceImportDialog({
         {repoId === null ? (
           <div key="list" className={cn("flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4", slide)}>
             <SearchInput
+              onClear={() => setQuery("")}
               dir="ltr"
               autoFocus
               placeholder={msg("hf_import.search_placeholder")}

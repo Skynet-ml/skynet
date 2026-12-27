@@ -3,7 +3,8 @@
 import * as React from "react";
 import { formatMsg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { ArrowsClockwise, Plug } from "@/shared/ui/icons";
+import { Plug } from "@/shared/ui/icons";
+import { ReconnectIcon } from "@/shared/ui/reconnect-icon";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { Button } from "@/shared/ui/primitives/button";
@@ -58,7 +59,7 @@ export function ConnectAction({
       ) : first ? (
         <Plug className="size-4 group-hover/btn:-rotate-45 group-active/btn:scale-75" />
       ) : (
-        <ArrowsClockwise className="size-4 group-hover/btn:rotate-90 group-active/btn:rotate-180" />
+        <ReconnectIcon />
       )}
     </RowAction>
   );

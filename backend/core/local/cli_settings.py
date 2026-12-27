@@ -33,6 +33,8 @@ ENV_MAX_COUNT = 64
 # Claude Code's own limits for its auto-compact window, as T3 checks them.
 AUTO_COMPACT_MIN = 100_000
 AUTO_COMPACT_MAX = 1_000_000
+# What Claude Code uses with no value, on its models with a 1M window. Older models use 200K.
+AUTO_COMPACT_DEFAULT = 400_000
 
 # The binary that each built-in CLI runs; ``find_cli`` looks up a saved program path by it.
 PROGRAM_IDS = {
@@ -58,7 +60,13 @@ ANTIGRAVITY_SIGN_INS = ("oauth-personal", "oauth-business", "gemini-api-key", "a
 FIELDS: dict[str, tuple[dict[str, Any], ...]] = {
     "claude-code": (
         {"key": "chrome", "kind": "toggle"},
-        {"key": "autoCompactTokens", "kind": "number", "min": AUTO_COMPACT_MIN, "max": AUTO_COMPACT_MAX},
+        {
+            "key": "autoCompactTokens",
+            "kind": "number",
+            "min": AUTO_COMPACT_MIN,
+            "max": AUTO_COMPACT_MAX,
+            "default": AUTO_COMPACT_DEFAULT,
+        },
         {"key": "extraFolders", "kind": "paths"},
         {"key": "configFolder", "kind": "path"},
         {"key": "launchFlags", "kind": "flags"},

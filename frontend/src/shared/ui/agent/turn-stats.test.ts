@@ -59,11 +59,13 @@ test("reads the payer of a turn, and drops an account it does not know", () => {
   assert.deepEqual(parseTurnStats({ account: { kind: "own_key", provider: "openai", label: 7 } })?.account, {
     kind: "own_key",
     provider: "openai",
+    id: null,
     label: null,
     name: null,
     email: null,
     plan: null,
   });
+  assert.equal(parseTurnStats({ account: { kind: "cli", provider: "codex-cli", id: "a1" } })?.account?.id, "a1");
   for (const account of [undefined, null, "managed", { kind: "other" }]) {
     assert.equal(parseTurnStats({ account })?.account, null);
   }

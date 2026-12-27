@@ -320,7 +320,7 @@ void test("each status shows its badge, the host and the last error", async () =
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
   assert.match(row(LINEAR_ID).textContent ?? "", /mcp\.linear\.app/);
   assert.match(row("a").textContent ?? "", /Needs sign-in/);
-  assert.match(row("a").textContent ?? "", /Sign in to the MCP server Needs again\./);
+  assert.doesNotMatch(row("a").textContent ?? "", /Sign in to the MCP server/);
   assert.match(row("b").textContent ?? "", /Failed/);
   assert.match(row("b").textContent ?? "", /b\.example\.com/);
   assert.match(row("b").textContent ?? "", /did not complete the sign-in/);
@@ -529,6 +529,36 @@ void test("the switch turns the connection off with PATCH", async () => {
   assert.deepEqual(patch?.body, { enabled: false });
   assert.equal(byLabel("Use Linear in runs").getAttribute("aria-checked"), "false");
   assert.match(row(LINEAR_ID).textContent ?? "", /Off/);
+});
+
+void test("the switch also turns off a connection that is not connected", async () => {
+  // A retired dataset connector has no address, so its row cannot connect again.
+  connections = [connection({ name: "retired", status: "error", server_url: "" })];
+  extra = (call) =>
+    call.method === "PATCH" ? { body: { ...connections[0], enabled: false } } : undefined;
+  await mount();
+  const toggle = byLabel("Use Linear in runs") as HTMLButtonElement;
+  assert.equal(toggle.getAttribute("aria-checked"), "true");
+  assert.equal(toggle.disabled, false);
+  await click(toggle);
+  assert.deepEqual(
+    calls.filter((c) => c.method === "PATCH").map((c) => c.body),
+    [{ enabled: false }],
+  );
+  assert.equal(byLabel("Use Linear in runs").getAttribute("aria-checked"), "false");
+});
+
+void test("a switch that fails starts no sign-in", async () => {
+  connections = [connection({ enabled: false, status: "needs_auth" })];
+  extra = (call) => (call.method === "PATCH" ? { status: 500, body: {} } : undefined);
+  await mount();
+  await click(byLabel("Use Linear in runs"));
+  assert.deepEqual(
+    calls.filter((c) => c.method !== "GET").map((c) => c.method),
+    ["PATCH"],
+  );
+  assert.equal(opened.length, 0);
+  assert.equal(toastErrors.length, 1);
 });
 
 void test("a tool mode change calls PATCH with that tool only", async () => {
@@ -2137,7 +2167,8 @@ for (const [kind, status, authorize_url] of [
     assert.equal(opened.length, 0, "no sign-in starts");
     assert.equal(toastErrors.length, 1);
     assert.deepEqual(deletes(), []);
-    assert.ok(macRow());
+    // One row for the server; its Mac copy is not removed.
+    assert.ok(!macRow());
   });
 }
 
@@ -2245,7 +2276,8 @@ void test("move to the account: a connection that another device added is not ch
   assert.deepEqual(changes(), []);
   assert.equal(toastErrors.length, 1);
   assert.match(toastErrors[0]!, /notes/);
-  assert.ok(macRow());
+  // The account and the Mac hold the same server, so the list shows it once.
+  assert.ok(!macRow());
   assert.match(row(LINEAR_ID).textContent ?? "", /Connected/);
 });
 
@@ -2341,7 +2373,8 @@ void test("move to the account: a failed removal keeps the Mac server, shows one
   await send(signedIn);
   await React.act(flush);
   assert.deepEqual(deletes(), [NOTES_PATH]);
-  assert.ok(macRow());
+  // The account and the Mac hold the same server, so the list shows it once.
+  assert.ok(!macRow());
   assert.equal(toastErrors.length, 1);
 });
 
@@ -2402,7 +2435,8 @@ void test("move to the account: a change on the Mac that the open list does not 
   await send(signedIn);
   await React.act(flush);
   assert.deepEqual(deletes(), []);
-  assert.ok(macRow());
+  // The account and the Mac hold the same server, so the list shows it once.
+  assert.ok(!macRow());
 });
 
 void test("move to the account: a list that changes during the last check removes the Mac server once", async () => {
@@ -2469,7 +2503,8 @@ void test("a Mac server that the user adds after a hand removal is not part of a
   state.servers = [macServer({ source: null })];
   await mount();
   assert.deepEqual(deletes(), []);
-  assert.ok(macRow());
+  // The account and the Mac hold the same server, so the list shows it once.
+  assert.ok(!macRow());
 });
 
 void test("the account takes only a server that needs nothing but its URL and has no limits", async () => {
@@ -2505,7 +2540,8 @@ void test("a server whose name the account already has, and an unlinked Mac, off
   fakeMacServers([macServer()]);
   connections = [notesConnection({ status: "connected" })];
   await mount();
-  assert.ok(macRow());
+  // The account and the Mac hold the same server, so the list shows it once.
+  assert.ok(!macRow());
   assert.ok(!document.querySelector(`[aria-label="${MOVE_NOTES}"]`));
   assert.deepEqual(deletes(), [], "only a started move removes a Mac server");
   unmount?.();
@@ -2517,4 +2553,41 @@ void test("a server whose name the account already has, and an unlinked Mac, off
   await mount();
   assert.ok(macRow());
   assert.ok(!document.querySelector(`[aria-label="${MOVE_NOTES}"]`));
+});
+
+void test("a row that the search hides goes at once, and a removed row fades", async () => {
+  const faded: Element[] = [];
+  const proto = dom.window.Element.prototype;
+  const before = proto.animate;
+  proto.animate = function (this: Element) {
+    faded.push(this);
+    return { cancel() {} } as unknown as Animation;
+  } as typeof proto.animate;
+  try {
+    connections = [
+      connection(),
+      connection({ id: SENTRY_ID, name: "acme", title: "acme", server_url: "https://a.example/mcp" }),
+    ];
+    extra = (call) => {
+      if (call.method !== "DELETE") return undefined;
+      connections = connections.slice(1);
+      return { status: 204, body: null };
+    };
+    await mount();
+    await type(byLabel("Search your servers"), "acme");
+    await React.act(flush);
+    assert.ok(!document.querySelector(`[data-mcp-connection="${LINEAR_ID}"]`));
+    assert.deepEqual(faded, []);
+    await type(byLabel("Search your servers"), "");
+    const leaving = row(LINEAR_ID);
+    await click(byLabel("Disconnect Linear"));
+    await click(
+      [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(
+        (b) => b.textContent?.trim() === "Disconnect",
+      )!,
+    );
+    assert.deepEqual(faded, [leaving]);
+  } finally {
+    proto.animate = before;
+  }
 });

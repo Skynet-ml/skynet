@@ -14,7 +14,7 @@
 export const WEB_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["security"]);
 
 /** Settings tabs only the Mac app shows: they act on the programs of this Mac. */
-export const MAC_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["clis"]);
+export const MAC_ONLY_SETTINGS_TABS: ReadonlySet<string> = new Set(["clis", "plugins"]);
 
 /**
  * Settings tabs that need a hosted account: the Mac app shows them once linked.

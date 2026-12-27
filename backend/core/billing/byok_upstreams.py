@@ -8,8 +8,12 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from ..api.errors import DomainError
+from ..config import settings
 from ..provider_registry import LITELLM_TO_BYOK_PROVIDER
 from .operation_pricing import UnpricedOperationError
+
+# The saved value of a custom endpoint with no key, such as a local Ollama. The key column needs a value.
+NO_KEY = "no-key"
 
 
 @dataclass(frozen=True)
@@ -70,7 +74,11 @@ UPSTREAMS = {
 
 
 def validate_custom_base(base: str) -> None:
-    """Reject endpoint forms that cannot be safely scoped to one HTTPS origin.
+    """Reject endpoint forms that cannot be safely scoped to one origin.
+
+    The desktop app also accepts plain HTTP: a model server on the user's own
+    machine or network, such as Ollama, has no certificate. A known provider
+    always needs HTTPS, so a wrong scheme cannot send a real key in clear text.
 
     Args:
         base: Custom provider endpoint.
@@ -79,12 +87,13 @@ def validate_custom_base(base: str) -> None:
         None when the endpoint is valid.
 
     Raises:
-        ValueError: When the endpoint is not a safe HTTPS URL.
+        ValueError: When the endpoint is not a safe URL.
     """
+    schemes = {"http", "https"} if settings.local_mode else {"https"}
     try:
         parsed = urlsplit(base)
         if (
-            parsed.scheme != "https"
+            parsed.scheme not in schemes
             or not parsed.hostname
             or parsed.username is not None
             or parsed.password is not None
@@ -94,7 +103,41 @@ def validate_custom_base(base: str) -> None:
             raise ValueError
         _ = parsed.port
     except ValueError as error:
-        raise ValueError("Custom provider endpoints require HTTPS without credentials, query or fragment.") from error
+        allowed = "HTTP or HTTPS" if settings.local_mode else "HTTPS"
+        raise ValueError(
+            f"Custom provider endpoints require {allowed} without credentials, query or fragment."
+        ) from error
+    if parsed.scheme == "http" and is_hosted_provider_base(base):
+        raise ValueError("The endpoint of a known provider requires HTTPS.")
+
+
+# Other host names of the providers above.
+_HOST_ALIASES = frozenset({"api.together.xyz", "api.cohere.com"})
+
+
+def bearer_headers(secret: str) -> dict[str, str]:
+    """Return the authorization header for a saved key.
+
+    Args:
+        secret: The saved key, or ``NO_KEY``.
+
+    Returns:
+        The bearer header, or no header for an endpoint with no key.
+    """
+    return {} if secret == NO_KEY else {"Authorization": f"Bearer {secret}"}
+
+
+def is_hosted_provider_base(base: str) -> bool:
+    """Return whether an endpoint is on the host of a known provider.
+
+    Args:
+        base: Custom provider endpoint.
+
+    Returns:
+        True when a fixed provider destination has the same host.
+    """
+    hosts = {urlsplit(upstream.base_url).hostname for upstream in UPSTREAMS.values()}
+    return (urlsplit(base).hostname or "").rstrip(".") in hosts | _HOST_ALIASES
 
 
 def byok_model_prefix(name: str, explicit_provider: str | None, *, custom: bool = False) -> str | None:

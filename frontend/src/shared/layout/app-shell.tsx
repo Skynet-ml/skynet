@@ -18,6 +18,7 @@ import { PageContainer } from "@/shared/layout/page-container";
 import { MobileShell } from "@/shared/layout/mobile-shell";
 import { SessionGate } from "@/shared/layout/session-gate";
 import { isLocalMode } from "@/shared/lib/runtime-env";
+import { whenOnline } from "@/shared/lib/when-online";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { BalanceChip } from "@/features/billing";
 import { NotificationBell } from "@/features/notifications";
@@ -32,16 +33,23 @@ import { IntakeHost } from "@/features/experience";
 
 // The rail's surface holds its place (the width .app-main already reserves)
 // while the chunk loads, so the md+ rail doesn't pop in beside the page.
-const Sidebar = dynamic(() => import("@/features/sidebar").then((m) => m.Sidebar), {
-  ssr: false,
-  loading: () => (
-    <div
-      aria-hidden="true"
-      className="hidden h-full border-e border-sidebar-border/60 bg-sidebar md:block"
-      style={{ width: "var(--app-sidebar-width, min(291px, 40vw, 92vw))" }}
-    />
-  ),
-});
+const Sidebar = dynamic(
+  async () => {
+    // Offline this load fails, and the error page then replaces the offline page.
+    await whenOnline();
+    return (await import("@/features/sidebar")).Sidebar;
+  },
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        aria-hidden="true"
+        className="hidden h-full border-e border-sidebar-border/60 bg-sidebar md:block"
+        style={{ width: "var(--app-sidebar-width, min(291px, 40vw, 92vw))" }}
+      />
+    ),
+  },
+);
 
 const HEADER_HEIGHT_PX = 53;
 const SIDEBAR_ID = "app-sidebar";

@@ -9,7 +9,7 @@ import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 
 import { AgentBubble } from "./agent-bubble";
 import { compactionSlots, placeSlots, type CompactionSlot, type SlotPlace } from "./compaction-slots";
-import { MessageActions } from "./message-actions";
+import { CliAccountTextContext, MessageActions, storedAccountText } from "./message-actions";
 import { minuteClockNow, separatorTimes, subscribeMinuteClock } from "./message-time";
 import { pairMessages, type Pair as TranscriptPair } from "./transcript-pairs";
 import { TimestampSeparator } from "./timestamp-separator";
@@ -25,6 +25,7 @@ import type {
   AnsweredItem,
   ChatCompaction,
   ModelTag,
+  TurnAccount,
 } from "./types";
 
 type Pair = TranscriptPair<AgentMessage>;
@@ -77,6 +78,8 @@ interface ChatTranscriptProps {
   ) => { answers: AnsweredItem[]; note: string; declined?: boolean } | null;
   /** The tools that show with their icon and readable name where the agent's text names one. */
   toolNames?: ToolNameLookup;
+  /** What the message details show for a turn's CLI account; see `CliAccountTextContext`. */
+  cliAccountText?: (account: TurnAccount) => string | null;
 }
 
 // The server and the hydrating client both see a time of 0, so no
@@ -89,6 +92,7 @@ const serverNow = () => 0;
 export function ChatTranscript({
   trailing,
   toolNames,
+  cliAccountText = storedAccountText,
   editAndResend,
   onRewind,
   onFork,
@@ -110,18 +114,20 @@ export function ChatTranscript({
   });
   return (
     <ToolNamesContext.Provider value={toolNames ?? null}>
-      <Turns
-        {...turns}
-        onRegenerate={handlers.regenerate}
-        onRewind={onRewind && !streaming ? handlers.rewind : undefined}
-        onFork={onFork && handlers.fork}
-      />
+      <CliAccountTextContext.Provider value={cliAccountText}>
+        <Turns
+          {...turns}
+          onRegenerate={handlers.regenerate}
+          onRewind={onRewind && !streaming ? handlers.rewind : undefined}
+          onFork={onFork && handlers.fork}
+        />
+      </CliAccountTextContext.Provider>
       {trailing}
     </ToolNamesContext.Provider>
   );
 }
 
-type TurnsProps = Omit<ChatTranscriptProps, "trailing" | "toolNames" | "editAndResend"> & {
+type TurnsProps = Omit<ChatTranscriptProps, "trailing" | "toolNames" | "cliAccountText" | "editAndResend"> & {
   onRegenerate: (index: number) => void;
 };
 

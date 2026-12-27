@@ -21,11 +21,25 @@ Object.assign(globalThis, {
   Element: dom.window.Element,
   Node: dom.window.Node,
   Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  DocumentFragment: dom.window.DocumentFragment,
+  NodeFilter: dom.window.NodeFilter,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  MouseEvent: dom.window.MouseEvent,
+  MutationObserver: dom.window.MutationObserver,
+  customElements: dom.window.customElements,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
   sessionStorage: dom.window.sessionStorage,
   localStorage: dom.window.localStorage,
   IS_REACT_ACT_ENVIRONMENT: true,
 });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+const matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+Object.assign(dom.window, { matchMedia });
+Object.assign(globalThis, { matchMedia });
 type TestWindow = { __APP_MESSAGES__: unknown; __APP_ENV__?: { localMode?: true } };
 const testWindow = dom.window as unknown as TestWindow;
 testWindow.__APP_MESSAGES__ = buildActiveCatalog("en");
@@ -94,13 +108,13 @@ async function mount(...logos: React.ReactElement[]) {
     unmount,
     render: (...nodes: React.ReactElement[]) => render(nodes),
     image: () => container.querySelector("img")?.getAttribute("src") ?? null,
-    plugs: () => container.querySelectorAll('svg[aria-hidden="true"]').length,
+    mcpLogos: () => container.querySelectorAll('span[aria-hidden="true"] > svg').length,
   };
 }
 
-void test("a plug shows until the logo of a server on this Mac arrives", async () => {
+void test("a row stays empty until the logo of a server on this Mac arrives", async () => {
   const view = await mount(<ServerLogo name="my files" />);
-  assert.equal(view.plugs(), 1);
+  assert.equal(view.mcpLogos(), 0);
   assert.deepEqual(
     asked.map((request) => request.path),
     ["/local/mcp/servers/my%20files/icon"],
@@ -108,7 +122,7 @@ void test("a plug shows until the logo of a server on this Mac arrives", async (
   await asked[0]!.answer(PNG);
   assert.equal(view.image(), PNG);
   assert.equal(view.container.querySelector("img")?.getAttribute("alt"), "");
-  assert.equal(view.plugs(), 0);
+  assert.equal(view.mcpLogos(), 0);
 });
 
 void test("an account server is asked by its host only", async () => {
@@ -121,10 +135,10 @@ void test("an account server is asked by its host only", async () => {
 
 void test("the web app and a row with no server ask for nothing", async () => {
   const empty = await mount(<ServerLogo />);
-  assert.equal(empty.plugs(), 1);
+  assert.equal(empty.mcpLogos(), 1);
   delete testWindow.__APP_ENV__;
   const web = await mount(<ServerLogo host="web.acme.com" />, <ServerLogo name="web" />);
-  assert.equal(web.plugs(), 2);
+  assert.equal(web.mcpLogos(), 2);
   assert.equal(asked.length, 0);
 });
 
@@ -135,25 +149,25 @@ void test("an SVG shows only inside an image, so its script cannot run", async (
   assert.equal(view.container.querySelectorAll("svg, script").length, 0);
 });
 
-void test("a logo that the browser cannot show becomes the plug", async () => {
+void test("a logo that the browser cannot show becomes the MCP logo", async () => {
   const view = await mount(<ServerLogo name="damaged" />);
   await asked[0]!.answer(PNG);
   await React.act(async () => {
     view.container.querySelector("img")!.dispatchEvent(new dom.window.Event("error"));
   });
   assert.equal(view.image(), null);
-  assert.equal(view.plugs(), 1);
+  assert.equal(view.mcpLogos(), 1);
 });
 
 for (const [title, status] of [
   ["no logo", 200],
   ["a failed read", 500],
 ] as const) {
-  void test(`${title} shows the plug, and the next visit asks again`, async () => {
+  void test(`${title} shows the MCP logo, and the next visit asks again`, async () => {
     const name = `retry-${status}`;
     const first = await mount(<ServerLogo name={name} />);
     await asked.shift()!.answer(null, status);
-    assert.equal(first.plugs(), 1);
+    assert.equal(first.mcpLogos(), 1);
     assert.equal(asked.length, 0);
     first.unmount();
     const second = await mount(<ServerLogo name={name} />);
@@ -189,7 +203,7 @@ void test("a new version of a server keeps the old logo until its own search end
   assert.equal(view.image(), PNG);
   await asked[0]!.answer(null);
   assert.equal(view.image(), null);
-  assert.equal(view.plugs(), 1);
+  assert.equal(view.mcpLogos(), 1);
 });
 
 void test("a late answer for an old version does not replace the new result", async () => {

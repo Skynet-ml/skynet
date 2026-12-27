@@ -81,7 +81,7 @@ async def test_a_new_shell_opens_on_the_chats_account(
 ) -> None:
     """A ``codex`` typed in the chat's terminal uses the account of the chat, not the default."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     cli_accounts.remember("codex-cli", work, tmp_path / "chat")
     shell = app_terminal.ensure(chat, chat_folder=tmp_path / "chat")
     shell.write("stty cols 500; echo home=$CODEX_HOME.\r")
@@ -94,7 +94,7 @@ async def test_a_drafts_shell_opens_on_the_picked_account(
 ) -> None:
     """A draft has no folder yet, so the pick comes with the request."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     shell = app_terminal.ensure(chat, accounts={"codex-cli": work})
     shell.write("stty cols 500; echo home=$CODEX_HOME.\r")
     await app_terminal.settle(shell, 5.0)
@@ -107,7 +107,7 @@ def test_no_shell_starts_on_an_account_that_cannot_be_used(
 ) -> None:
     """A shell with no folder variable would silently use the first account."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     if fault == "folder":
         cli_accounts.update("codex-cli", work, default=True)
         cli_accounts.folder("codex-cli", work).rmdir()

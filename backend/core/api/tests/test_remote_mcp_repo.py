@@ -33,6 +33,7 @@ from ...config import settings
 from ...connectors.github_repo import LoadedToken, RepoFetchError
 from ...models.hardening import HardeningJobModel
 from ...service_gateway.agents.workspace_tools import ASCENT_TOML_EXAMPLE, METRIC_GUIDE
+from ...service_gateway.optimization.blackbox import service as _bb_service
 from ...service_gateway.optimization.blackbox.repo_constraints import CONSTRAINTS_REQUIRED
 from ...storage.models import Base, BillingProviderKeyModel, JobModel, McpRunDraftModel, UserModel
 from .. import remote_mcp_repo, submission_idempotency
@@ -915,6 +916,8 @@ def test_local_preflight_with_a_limit_makes_a_capped_budget(preflight: Any, monk
     """Cap a Mac app run's budget at the limit the agent gives, as the wizard submit does (SKY-1144)."""
     client, engine, record = preflight
     monkeypatch.setattr(settings, "local_mode", True)
+    # A local run of any engine needs the Docker of the computer, and this test is about the budget.
+    monkeypatch.setattr(_bb_service, "agent_target_unavailable_reason", lambda _settings: None)
     monkeypatch.setattr(remote_mcp_repo.git_access, "method_for", lambda provider: "gh")
     key = Fernet.generate_key()
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(key.decode("utf-8")))

@@ -128,6 +128,8 @@ import { useHiddenColors } from "../lib/color-removal";
 import { prefetchMods } from "../lib/mods-resource";
 import { ModsTab } from "./ModsTab";
 import { prefetchAccountSkills } from "@/shared/lib/account-skills";
+import { InstalledPlugins, prefetchPlugins } from "./InstalledPlugins";
+import { InstalledSkills, prefetchInstalledSkills } from "./InstalledSkills";
 import { SkillsSync } from "./SkillsSync";
 import { SkillsTab } from "./SkillsTab";
 import { OptimizationDefaults } from "./OptimizationDefaults";
@@ -1364,7 +1366,11 @@ export function SettingsModal() {
       setQuery("");
       // Read the tabs' data now, so each tab shows it at once when it opens.
       if (tabs.includes("mods")) prefetchMods();
-      if (tabs.includes("skills") && !isLocalMode()) prefetchAccountSkills();
+      if (tabs.includes("skills")) {
+        if (isLocalMode()) prefetchInstalledSkills();
+        else prefetchAccountSkills();
+      }
+      if (tabs.includes("plugins")) prefetchPlugins();
       if (tabs.includes("security")) prefetchSecurity();
       if (tabs.includes("secrets")) prefetchSavedSecrets();
       // The signed-out tabs read nothing, so they need no read ahead.
@@ -1568,7 +1574,18 @@ export function SettingsModal() {
                   <ModsTab />
                 </TabsContent>
                 <TabsContent value="skills">
-                  {isLocalMode() ? <SkillsSync /> : <SkillsTab />}
+                  {isLocalMode() ? (
+                    <div className="flex flex-col gap-8">
+                      <SkillsSync />
+                      <InstalledSkills />
+                    </div>
+                  ) : (
+                    <SkillsTab />
+                  )}
+                </TabsContent>
+
+                <TabsContent value="plugins">
+                  <InstalledPlugins />
                 </TabsContent>
                 <TabsContent value="secrets">
                   <SavedSecretsSection />

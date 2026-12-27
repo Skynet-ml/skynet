@@ -26,7 +26,15 @@ from .model_dispatch import ModelHTTPResult
 from .runtime import UsagePendingError
 from .signals import BudgetReached
 
-_METADATA_ADDRESSES = frozenset({ipaddress.ip_address("169.254.169.254"), ipaddress.ip_address("fd00:ec2::254")})
+# Addresses that hand out a machine's cloud credentials: AWS, Google Cloud and Azure (also over
+# IPv6), the AWS container endpoint, and Alibaba Cloud.
+_METADATA_ADDRESSES = frozenset(
+    ipaddress.ip_address(address)
+    for address in ("169.254.169.254", "169.254.170.2", "100.100.100.200", "fd00:ec2::254", "fd20:ce::254")
+)
+_NAT64 = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
+_IPV4_COMPATIBLE = ipaddress.IPv6Network("::/96")
 ALLOWED_METHODS = frozenset({"initialize", "notifications/initialized", "tools/list", "tools/call"})
 # The model gateway caps each guest request with it, and the hosted proxy
 # (SKY-1233) caps each body with it, so both entry points accept the same bodies.
@@ -232,6 +240,62 @@ def _rpc_method(request: httpx.Request) -> str:
     return str(body.get("method") or "") if isinstance(body, dict) else ""
 
 
+def address_forms(
+    address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """Return an address and each IPv4 address that a gateway or the system can read from it.
+
+    Python calls the NAT64, 6to4 and IPv4-compatible forms public, whatever
+    IPv4 address they hold.
+
+    Args:
+        address: A resolved address.
+
+    Returns:
+        The address without its scope, then its embedded IPv4 addresses.
+    """
+    if isinstance(address, ipaddress.IPv4Address):
+        return [address]
+    packed = address.packed
+    plain = ipaddress.IPv6Address(packed)
+    embedded = [plain.ipv4_mapped, plain.sixtofour]
+    if plain in _NAT64 or plain in _IPV4_COMPATIBLE:
+        embedded.append(ipaddress.IPv4Address(packed[12:]))
+    elif plain in _NAT64_LOCAL:
+        # The operator selects the prefix length here, and RFC 6052 moves the IPv4 address with
+        # it. In the /48, /56 and /64 layouts the address skips the ninth octet.
+        joined = packed[:8] + packed[9:]
+        embedded += [ipaddress.IPv4Address(part) for part in (packed[12:], joined[6:10], joined[7:11], joined[8:12])]
+    return [plain, *(part for part in embedded if part is not None)]
+
+
+def is_public_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return whether an address and each IPv4 address in it are public.
+
+    Args:
+        address: A resolved address.
+
+    Returns:
+        False when a connection to the address can reach a private network.
+    """
+    # Python calls most multicast addresses global, but they reach hosts on the local network.
+    return all(form.is_global and not form.is_multicast for form in address_forms(address))
+
+
+def is_metadata_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Return whether an address is a cloud metadata service, also as an IPv4 address inside IPv6.
+
+    A caller that permits private addresses has no other check that stops the embedded forms.
+
+    Args:
+        address: A resolved address.
+
+    Returns:
+        True when a connection to the address reaches a metadata service.
+    """
+    return not _METADATA_ADDRESSES.isdisjoint(address_forms(address))
+
+
 def _pinned_address(url: str, allow_private: bool, *, label: str = "MCP endpoint") -> str:
     """Apply endpoint-discovery policy once and pin its permitted destination address.
 
@@ -260,9 +324,9 @@ def _pinned_address(url: str, allow_private: bool, *, label: str = "MCP endpoint
         raise EndpointResolutionError(f"The {label} hostname has no resolved addresses.")
     for info in infos:
         address = ipaddress.ip_address(info[4][0])
-        if address in _METADATA_ADDRESSES:
+        if is_metadata_address(address):
             raise ValueError(f"The {label} resolves to a blocked metadata-service address.")
-        if not allow_private and not address.is_global:
+        if not allow_private and not is_public_address(address):
             raise ValueError(f"This deployment does not permit a private {label}.")
     return str(infos[0][4][0])
 

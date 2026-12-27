@@ -336,7 +336,7 @@ def _exchange_and_save(engine: Engine, username: str, *, code: str, verifier: st
         logger.info("Hosted refused the link code (status %s, %s)", response.status_code, _hosted_code(response))
         raise DomainError("hosted_link.failed", status=400)
     view = _save_pair(engine, username, response.json())
-    logger.info("Linked the Mac app to a hosted account")
+    logger.info("Linked the desktop app to a hosted account")
     return view
 
 
@@ -824,5 +824,5 @@ def unlink(engine: Engine, username: str) -> bool:
             except (httpx.HTTPError, DomainError):
                 revoked = False
         clear_link(engine, username)
-    logger.info("Unlinked the Mac app (hosted revoke confirmed: %s)", revoked)
+    logger.info("Unlinked the desktop app (hosted revoke confirmed: %s)", revoked)
     return revoked

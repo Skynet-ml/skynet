@@ -29,7 +29,6 @@ import { readPref, useUserPrefs } from "@/features/settings";
 import {
   getJob,
   getOptimizationPayload,
-  getOptimizerCatalog,
   getLatestHardeningJob,
   checkAscentToml,
   hostedRunsAvailable,
@@ -57,7 +56,7 @@ import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error
 import { getActiveMessages } from "@/shared/lib/runtime-messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import type { BlackboxRunRequest, ModelConfig } from "@/shared/types/api";
-import { resolveOptimizer, type OptimizerCatalogResponse } from "@/shared/types/unified-run";
+import { resolveOptimizer } from "@/shared/types/unified-run";
 import type { ColumnRole } from "@/shared/ui/column-role-row";
 import { SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 
@@ -157,6 +156,7 @@ import {
 } from "../lib/wizard-v2";
 import { useAgentPulse, useChatDraft } from "./use-chat-draft";
 import { useExecutionBudget } from "./use-execution-budget";
+import { useOptimizerCatalog } from "./use-optimizer-catalog";
 import { useRepoSetupFiles } from "./use-repo-setup-files";
 import { loadStagedRows, tableRows } from "./use-inputs-data";
 import { useModelCallHolds, useModelCatalog, useSandboxProviders } from "./use-submit-wizard-data";
@@ -752,33 +752,12 @@ export function WizardV2Provider({
       window.removeEventListener(SAVED_SECRETS_CHANGED_EVENT, read);
     };
   }, []);
-  const [catalogEntry, setCatalogEntry] = useState<{
-    source: ApiSource;
-    catalog: OptimizerCatalogResponse;
-  } | null>(null);
-  const optimizerCatalog = catalogEntry?.source === runSource ? catalogEntry.catalog : null;
-  const [optimizerCatalogLoading, setOptimizerCatalogLoading] = useState(false);
-  const [catalogFailedOn, setCatalogFailedOn] = useState<ApiSource | null>(null);
-  const [catalogLoads, setCatalogLoads] = useState(0);
-  const retryHostedCatalog = useCallback(() => setCatalogLoads((count) => count + 1), []);
-  useEffect(() => {
-    if (!mode) return;
-    const controller = new AbortController();
-    setOptimizerCatalogLoading(true);
-    setCatalogFailedOn(null);
-    getOptimizerCatalog(mode, controller.signal, runSource)
-      .then((catalog) => {
-        if (!controller.signal.aborted) setCatalogEntry({ source: runSource, catalog });
-      })
-      // The Web choice states this failure and offers a retry.
-      .catch(() => {
-        if (!controller.signal.aborted) setCatalogFailedOn(runSource);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setOptimizerCatalogLoading(false);
-      });
-    return () => controller.abort();
-  }, [mode, runSource, catalogLoads]);
+  const {
+    optimizerCatalog,
+    optimizerCatalogLoading,
+    catalogFailedOn,
+    reloadCatalog: retryHostedCatalog,
+  } = useOptimizerCatalog(mode, runSource);
 
   // A contract whose [metric] entry is a command needs no metric.py, and one
   // whose [proposer] entry names a command offers it in the agent picker. The
