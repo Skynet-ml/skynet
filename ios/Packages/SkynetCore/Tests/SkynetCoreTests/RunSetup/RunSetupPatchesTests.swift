@@ -109,6 +109,25 @@ struct RunSetupPatchesTests {
         #expect(server.saves.count == 2)
     }
 
+    /// The agent knows the repository from the chat, so it writes only the other parts.
+    @Test(arguments: [false, true]) func theFirstSetupHasThePickedRepository(appRestarts: Bool) async {
+        var phone = RunSetupPatches(
+            conversationID: "chat-1", pick: .init(repository: "example/site", branch: "dev"), connection: server,
+            store: store, pace: clock.pace)
+        phone.open()
+        chat.begin()
+        await show(phone)
+        #expect(server.state == nil)
+        if appRestarts { phone = self.phone() }
+        chat.write("call-1", ["job_name": "Site"])
+        chat.end()
+        await show(phone)
+        let repo = server["task", "repo"] as? [String: Any]
+        #expect(repo?["repository"] as? String == "example/site")
+        #expect(repo?["branch"] as? String == "dev")
+        #expect(server["meta", "name"] as? String == "Site")
+    }
+
     @Test func aCallThatStillRunsOrHasNoPatchChangesNothing() async {
         let phone = phone()
         chat.begin()

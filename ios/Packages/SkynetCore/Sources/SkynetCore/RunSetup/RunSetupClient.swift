@@ -105,11 +105,11 @@ actor RunSetupClient {
     /// Reads the stored setup and decides what the agent's changes make of it. Nothing is saved yet.
     func plan(
         _ patches: [RunSetupPatch], after record: RunSetupPatchRecord?, in conversationID: String,
-        account: String, writer: String, now: Date
+        account: String, pick: RunSetupPick?, writer: String, now: Date
     ) async throws -> RunSetupPatchPlan {
         let slot = try await draft(conversationID)
         guard slot.draft != nil || slot.revision == 0 else { return RunSetupPatchPlan(endedAt: slot.revision) }
-        var session = RunSetupSession(newFor: account)
+        var session = RunSetupSession(newFor: account, pick: pick)
         if let draft = slot.draft { session = try RunSetupSession(draft) }
         var plan = RunSetupPatchPlan(
             patches, after: record, state: &session.state, revision: slot.revision,

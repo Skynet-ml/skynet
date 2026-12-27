@@ -48,11 +48,18 @@ struct RunSetupSession {
     }
 
     /// The first setup of a chat.
-    init(newFor account: String) {
+    init(newFor account: String, pick: RunSetupPick? = nil) {
         draft = ["values": [String: Any](), "chat": NSNull(), "staged_dataset_id": NSNull()]
         // The web app opens only a setup with this form of the account.
         session = ["account": account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
-        state = RunSetupState.new
+        var setup = RunSetupState(RunSetupState.new)
+        if let pick {
+            setup.apply(
+                RunSetupPatch(
+                    id: "", turnBegan: nil,
+                    fields: ["repository": .string(pick.repository), "repo_branch": .string(pick.branch)]))
+        }
+        state = setup.json
     }
 
     /// When a device last changed the setup, by its own clock.

@@ -63,7 +63,7 @@ public final class RunSetupFlow {
     }
 
     private let chat: any RunSetupChat
-    private let makePatches: (String) -> RunSetupPatches
+    private let makePatches: (String, RunSetupPick?) -> RunSetupPatches
     private var patches: RunSetupPatches?
     private let makeReview: (String) -> RunSetupReviewModel
     private var pick: RunSetupPick?
@@ -76,7 +76,7 @@ public final class RunSetupFlow {
     public init(
         gitHub: GitHubConnectModel, picker: RepositoryPickerModel, chat: any RunSetupChat,
         conversationID: String? = nil, opensChat: Bool = false,
-        makePatches: @escaping (String) -> RunSetupPatches,
+        makePatches: @escaping (String, RunSetupPick?) -> RunSetupPatches,
         makeReview: @escaping (String) -> RunSetupReviewModel
     ) {
         self.gitHub = gitHub
@@ -223,7 +223,7 @@ public final class RunSetupFlow {
     }
 
     private func followPatches(_ id: String) {
-        let patches = makePatches(id)
+        let patches = makePatches(id, pick)
         patches.onChange = { [weak self] in self?.state.patches = $0 }
         self.patches = patches
         state.patches = patches.state

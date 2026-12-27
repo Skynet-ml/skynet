@@ -140,6 +140,7 @@ public final class RunSetupPatches {
     private let store: RunSetupStore
     private let pace: RunSetupPace
     private let now: () -> Date
+    private let pick: RunSetupPick?
     private var record: RunSetupPatchRecord?
     /// The changes that are not in the setup yet, oldest first.
     private var queue: [RunSetupPatch] = []
@@ -149,8 +150,11 @@ public final class RunSetupPatches {
     private var needsLook = false
     private var work: Task<Void, Never>?
 
+    /// - Parameter pick: The repository of a new setup. The agent knows it from the chat, and the server drops a
+    ///   write of a value that the agent knows, so no patch brings it.
     public init(
-        conversationID: String, connection: any RunSetupConnection, store: RunSetupStore, pace: RunSetupPace = .live,
+        conversationID: String, pick: RunSetupPick? = nil, connection: any RunSetupConnection, store: RunSetupStore,
+        pace: RunSetupPace = .live,
         now: @escaping () -> Date = Date.init
     ) {
         self.conversationID = conversationID
@@ -158,6 +162,8 @@ public final class RunSetupPatches {
         self.store = store
         self.pace = pace
         self.now = now
+        let open = store.openSetup
+        self.pick = pick ?? (open?.conversationID == conversationID ? open?.pick : nil)
         record = store.patchRecord(conversationID)
         state.unsaved = record?.unsaved ?? []
         state.otherDeviceWon = record?.otherDeviceWon ?? false
@@ -165,7 +171,7 @@ public final class RunSetupPatches {
 
     public func open() {
         isOpen = true
-        store.openSetup = conversationID
+        store.openSetup = RunSetupOpen(conversationID: conversationID, pick: pick)
         // The person can have changed the setup since then, here on the review or on another device.
         if state.status != .unknown, !state.isAgentWorking { needsLook = true }
         run()
@@ -235,7 +241,8 @@ public final class RunSetupPatches {
             if !batch.isEmpty, !isWaiting { state.status = .saving }
             do {
                 let plan = try await client.plan(
-                    batch, after: record, in: conversationID, account: store.account, writer: store.writer, now: now())
+                    batch, after: record, in: conversationID, account: store.account,
+                    pick: pick, writer: store.writer, now: now())
                 guard let save = plan.save else {
                     finish(batch, plan, revision: plan.revision)
                     continue

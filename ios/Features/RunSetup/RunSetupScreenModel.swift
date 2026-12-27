@@ -33,7 +33,7 @@ final class RunSetupScreenModel {
         let picker = RepositoryPickerModel(connection: connection, recent: store.recent)
         flow = RunSetupFlow(
             gitHub: gitHub, picker: picker, chat: chat, conversationID: conversationID, opensChat: opensChat,
-            makePatches: { RunSetupPatches(conversationID: $0, connection: connection, store: store) }
+            makePatches: { RunSetupPatches(conversationID: $0, pick: $1, connection: connection, store: store) }
         ) { id in
             RunSetupReviewModel(
                 conversationID: id, connection: connection, writer: store.writer,

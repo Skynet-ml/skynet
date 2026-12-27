@@ -1,5 +1,12 @@
 import Foundation
 
+/// A setup with no run yet.
+struct RunSetupOpen: Codable, Equatable {
+    let conversationID: String
+    /// What the person picked before the chat. `nil` for a chat that already had a setup.
+    let pick: RunSetupPick?
+}
+
 /// What the run setup keeps on the phone between two app starts.
 @MainActor
 public final class RunSetupStore {
@@ -55,7 +62,7 @@ public final class RunSetupStore {
     }
 
     /// The chat of the last setup, until its run starts. The app can end in the middle of a turn.
-    var openSetup: String? {
+    var openSetup: RunSetupOpen? {
         get { read("open") }
         set { write(newValue, "open") }
     }
@@ -63,7 +70,7 @@ public final class RunSetupStore {
     /// The setup has a run now, or it is gone.
     func endSetup(_ conversationID: String) {
         keepPatches(nil, conversationID: conversationID)
-        if openSetup == conversationID { openSetup = nil }
+        if openSetup?.conversationID == conversationID { openSetup = nil }
     }
 
     /// Sign-out and account deletion call this.

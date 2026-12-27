@@ -82,7 +82,7 @@ public final class RunSetupStarts {
     private func update() {
         var all = known
         for id in store.pendingStarts.keys where all[id] == nil { all[id] = .noAnswer }
-        if all.isEmpty, let id = store.openSetup { all[id] = .unfinished }
+        if all.isEmpty, let id = store.openSetup?.conversationID { all[id] = .unfinished }
         // News first, then the start that needs the person.
         func rank(_ status: Status) -> Int {
             switch status {

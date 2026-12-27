@@ -31,8 +31,8 @@ struct RunSetupFlowTests {
                 connection: server, callback: GitHubCallback(urlScheme: "skynet-ios")!, sheet: sheet),
             picker: RepositoryPickerModel(connection: server, pace: clock.pace), chat: chat,
             conversationID: conversationID, opensChat: opensChat,
-            makePatches: { [server, clock, store] id in
-                RunSetupPatches(conversationID: id, connection: server, store: store, pace: clock.pace)
+            makePatches: { [server, clock, store] id, pick in
+                RunSetupPatches(conversationID: id, pick: pick, connection: server, store: store, pace: clock.pace)
             }
         ) { [server, clock] id in
             RunSetupReviewModel(
