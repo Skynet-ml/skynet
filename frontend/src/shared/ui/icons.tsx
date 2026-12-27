@@ -97,6 +97,7 @@ import {
   CloudArrowUpBold,
   DesktopBold,
   DeviceMobileBold,
+  DeviceMobileFill,
   DevicesBold,
   DiceFiveBold,
   DotsSixVerticalBold,
@@ -426,7 +427,7 @@ export const Cloud = /* @__PURE__ */ bold("Cloud", CloudBold);
 export const CloudArrowDown = /* @__PURE__ */ bold("CloudArrowDown", CloudArrowDownBold);
 export const CloudArrowUp = /* @__PURE__ */ bold("CloudArrowUp", CloudArrowUpBold);
 export const Desktop = /* @__PURE__ */ bold("Desktop", DesktopBold);
-export const DeviceMobile = /* @__PURE__ */ bold("DeviceMobile", DeviceMobileBold);
+export const DeviceMobile = /* @__PURE__ */ fillable("DeviceMobile", DeviceMobileBold, DeviceMobileFill);
 export const Devices = /* @__PURE__ */ bold("Devices", DevicesBold);
 export const DiceFive = /* @__PURE__ */ bold("DiceFive", DiceFiveBold);
 export const DotsSixVertical = /* @__PURE__ */ bold("DotsSixVertical", DotsSixVerticalBold);

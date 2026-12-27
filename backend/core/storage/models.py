@@ -469,6 +469,29 @@ class PushSubscriptionModel(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class MobileDeviceModel(Base):
+    """One iPhone that gets push notifications, owned by one phone link (SKY-1737).
+
+    Each registration makes a new row, so ``created_at`` is the time when the
+    phone last registered its token. ``token`` addresses the phone at Apple;
+    never log or export it.
+    """
+
+    __tablename__ = "mobile_devices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    token: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    environment: Mapped[str] = mapped_column(String(16), nullable=False)
+    locale: Mapped[str] = mapped_column(String(35), nullable=False)
+    app_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    link_id: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ImageBuildModel(Base):
     """One build of a user's box image from a Dockerfile (SKY-737).
 

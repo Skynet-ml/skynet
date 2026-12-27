@@ -1192,6 +1192,7 @@
   "notifications.channel.email": "E-posta",
   "notifications.channel.chrome": "Chrome",
   "notifications.channel.slack": "Slack",
+  "notifications.channel.ios": "iPhone",
   "notifications.channel.macos": "macOS",
   "notifications.local.not_configured": "Bu bilgisayarda ayarlanmadı",
   "notifications.push.prompt": "Bittiğinde haber verelim mi?",

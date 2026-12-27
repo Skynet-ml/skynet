@@ -1364,6 +1364,7 @@
   "notifications.channel.email": "Email",
   "notifications.channel.chrome": "Chrome",
   "notifications.channel.slack": "Slack",
+  "notifications.channel.ios": "iPhone",
   "notifications.channel.macos": "macOS",
   "notifications.local.not_configured": "Not set up on this computer",
   "notifications.push.prompt": "Tell me when it's done?",

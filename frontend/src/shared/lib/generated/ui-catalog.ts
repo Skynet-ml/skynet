@@ -3309,6 +3309,7 @@ export type MessageKey =
   | "notifications.channel.chrome"
   | "notifications.channel.email"
   | "notifications.channel.inbox"
+  | "notifications.channel.ios"
   | "notifications.channel.macos"
   | "notifications.channel.slack"
   | "notifications.clear.everything"

@@ -268,6 +268,7 @@
     "auth.not_configured": "A autenticação do backend não está configurada.",
     "auth.desktop_token_not_allowed": "A ligação da app para computador não pode fazer esta ação. Faça-a no site do {term.appName}.",
     "auth.phone_route_not_allowed": "A app para iPhone não pode fazer esta ação. Faça-a no site do {term.appName}.",
+    "auth.phone_session_required": "Só a app para iPhone pode fazer esta ação.",
     "desktop.scope_missing": "A ligação da app para computador não tem a permissão {scope}. Associe novamente a app para computador.",
     "dataset.column_roles_invalid": "Valores de função inválidos (devem ser 'input', 'output' ou 'ignore'): {bad}",
     "dataset.column_roles_need_input": "Pelo menos uma coluna deve ter a função 'input'.",

@@ -1192,6 +1192,7 @@
   "notifications.channel.email": "Пошта",
   "notifications.channel.chrome": "Chrome",
   "notifications.channel.slack": "Slack",
+  "notifications.channel.ios": "iPhone",
   "notifications.channel.macos": "macOS",
   "notifications.local.not_configured": "Не налаштовано на цьому комп’ютері",
   "notifications.push.prompt": "Повідомити, коли завершиться?",

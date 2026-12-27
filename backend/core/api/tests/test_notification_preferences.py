@@ -67,18 +67,25 @@ def test_patch_merges_grid_cells_and_hold_settings() -> None:
     response = client.patch(
         "/account/notification-preferences",
         json={
-            "grid": {"finished": {"email": False}, "stuck": {"slack": True}},
+            "grid": {"finished": {"email": False}, "stuck": {"slack": True, "ios": True}},
             "hold_minutes": 3,
-            "held_channels": ["slack", "email"],
+            "held_channels": ["ios", "slack", "email"],
         },
     )
 
     assert response.status_code == 200
     body = response.json()
-    assert body["grid"]["finished"] == {"inbox": True, "email": False, "chrome": True, "slack": False}
+    assert body["grid"]["finished"] == {
+        "inbox": True,
+        "email": False,
+        "chrome": True,
+        "slack": False,
+        "ios": True,
+    }
     assert body["grid"]["stuck"]["slack"] is True
+    assert body["grid"]["stuck"]["ios"] is True
     assert body["grid"]["failed"] == DEFAULT_GRID["failed"]
-    assert (body["hold_minutes"], body["held_channels"]) == (3, ["email", "slack"])
+    assert (body["hold_minutes"], body["held_channels"]) == (3, ["email", "slack", "ios"])
     assert client.get("/account/notification-preferences").json() == body
 
     second = client.patch("/account/notification-preferences", json={"grid": {"failed": {"email": False}}})
@@ -92,7 +99,9 @@ def test_patch_cannot_route_product_news_outside_the_inbox() -> None:
     """Product news stays inbox-only whatever the patch says."""
     client, _ = _harness()
 
-    response = client.patch("/account/notification-preferences", json={"grid": {"product_news": {"email": True}}})
+    response = client.patch(
+        "/account/notification-preferences", json={"grid": {"product_news": {"email": True, "ios": True}}}
+    )
 
     assert response.json()["grid"]["product_news"] == DEFAULT_GRID["product_news"]
 

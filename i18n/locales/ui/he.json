@@ -1220,6 +1220,7 @@
   "notifications.channel.email": "אימייל",
   "notifications.channel.chrome": "Chrome",
   "notifications.channel.slack": "Slack",
+  "notifications.channel.ios": "iPhone",
   "notifications.channel.macos": "macOS",
   "notifications.local.not_configured": "לא מוגדר במחשב הזה",
   "notifications.push.prompt": "להודיע לך כשזה מסתיים?",

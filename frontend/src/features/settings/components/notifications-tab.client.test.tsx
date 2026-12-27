@@ -121,7 +121,7 @@ function prefs(hold: number): NotificationPreferences {
   return {
     hold_minutes: hold, held_channels: [], stuck_fraction: 0.5, budget_alert_fraction: 0.8,
     grid: Object.fromEntries(EVENT_TYPES.map((event) => [event, {
-      inbox: true, email: hold === 11 || hold === 21 || hold === 99, chrome: false, slack: false,
+      inbox: true, email: hold === 11 || hold === 21 || hold === 99, chrome: false, slack: false, ios: false,
     }])) as NotificationPreferences["grid"],
   };
 }
@@ -146,6 +146,11 @@ void test("focus keeps the grid; late saves cannot replace a newly linked accoun
     await React.act(async () => gets[0]!.resolve(prefs(10)));
     const grid = container.querySelector('[data-setup="notification-grid"]')!;
     assert.deepEqual(skeleton, shape(grid), "the skeleton has the same rows and cells as the grid");
+    assert.equal(
+      grid.querySelectorAll('[role="switch"][aria-label$=": iPhone"]').length,
+      EVENT_TYPES.length - 1,
+      "each event but product news has an iPhone switch",
+    );
     const hold = () => container.querySelector<HTMLInputElement>("#notification-hold-minutes")!;
     assert.equal(hold().value, "10");
     await React.act(async () => window.dispatchEvent(new Event("focus")));
@@ -205,7 +210,7 @@ void test("fast picks of the held channels build on each other, and a save start
       items()[0]!.click();
       items()[1]!.click();
     });
-    const both = [!start[0], !start[1], start[2]];
+    const both = [!start[0], !start[1], ...start.slice(2)];
     assert.deepEqual(held(), both);
     assert.equal(saves.length, first + 1, "the second save waits for the first");
     const picked = (patch: Partial<NotificationPreferences>) =>

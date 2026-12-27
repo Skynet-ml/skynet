@@ -1975,6 +1975,7 @@
   "notifications.channel.email": "電郵",
   "notifications.channel.chrome": "Chrome",
   "notifications.channel.slack": "Slack",
+  "notifications.channel.ios": "iPhone",
   "notifications.channel.macos": "macOS",
   "notifications.local.not_configured": "呢部電腦未設定",
   "notifications.push.prompt": "完成嗰陣通知你？",

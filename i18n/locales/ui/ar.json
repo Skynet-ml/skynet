@@ -1192,6 +1192,7 @@
   "notifications.channel.email": "البريد الإلكتروني",
   "notifications.channel.chrome": "Chrome",
   "notifications.channel.slack": "Slack",
+  "notifications.channel.ios": "iPhone",
   "notifications.channel.macos": "macOS",
   "notifications.local.not_configured": "غير مُعدّ على هذا الكمبيوتر",
   "notifications.push.prompt": "هل نُعلمك عند الانتهاء؟",

@@ -40,6 +40,9 @@ locals {
   shared_app_secret_keys = [
     "ALERT_EMAIL",
     "ALERT_ENVIRONMENT",
+    "APNS_KEY_ID",
+    "APNS_PRIVATE_KEY",
+    "APNS_TEAM_ID",
     "BACKEND_AUTH_SECRET",
     "BROWSERBASE_API_KEY",
     "BYOK_VAULT_KEY",

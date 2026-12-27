@@ -18,8 +18,8 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 
 
 EventTypeValue = Literal["budget_near", "failed", "finished", "new_best", "stuck", "shared", "product_news"]
-ChannelValue = Literal["inbox", "email", "chrome", "slack"]
-HeldChannelValue = Literal["email", "chrome", "slack"]
+ChannelValue = Literal["inbox", "email", "chrome", "slack", "ios"]
+HeldChannelValue = Literal["email", "chrome", "slack", "ios"]
 
 
 class NotificationPreferencesResponse(BaseModel):

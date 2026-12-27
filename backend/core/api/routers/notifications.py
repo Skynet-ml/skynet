@@ -12,15 +12,17 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...notifications import slack
+from ...notifications.apns import register_device
 from ...notifications.catalog import FOCUSED_EVENTS, URGENT_EVENTS
 from ...notifications.channels import vapid_public_key
 from ...notifications.inbox import list_page, mark_all_read, mark_read, remove, remove_all, unread_counts
 from ...notifications.news import ensure_news
-from ...storage.models import NotificationModel, PushSubscriptionModel, SlackConnectionModel
+from ...storage.models import MobileDeviceModel, NotificationModel, PushSubscriptionModel, SlackConnectionModel
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 
@@ -90,6 +92,25 @@ class PushSubscriptionDelete(BaseModel):
 
 class PushSubscriptionState(BaseModel):
     subscribed: bool = Field(description="Whether this endpoint now receives the caller's web pushes.")
+
+
+class PushDeviceRegister(BaseModel):
+    token: str = Field(
+        min_length=16, max_length=255, pattern=r"^([0-9A-Fa-f]{2})+$", description="APNs device token in hex."
+    )
+    environment: Literal["sandbox", "production"] = Field(description="APNs environment that issued the token.")
+    locale: str = Field(
+        max_length=35,
+        pattern=r"^[A-Za-z]{2,3}([-_][A-Za-z0-9]{2,8})*$",
+        description="Language tag of the app; push texts use it.",
+    )
+    app_version: str | None = Field(
+        default=None, max_length=32, pattern=r"^[0-9A-Za-z.+() -]+$", description="Version of the app."
+    )
+
+
+class PushDeviceState(BaseModel):
+    registered: bool = Field(description="Whether this phone now receives the caller's pushes.")
 
 
 class SlackOAuthStart(BaseModel):
@@ -210,6 +231,23 @@ def _slack_error(exc: slack.SlackApiError | slack.SlackUnreachableError) -> Doma
         if exc.code in slack.TOKEN_ERRORS:
             return DomainError("notifications.slack_reconnect", status=409)
     return DomainError("notifications.slack_failed", status=502)
+
+
+def _phone_link_id(user: AuthenticatedUser) -> str:
+    """Return the link of the calling phone; no other caller has a phone to register.
+
+    Args:
+        user: Authenticated caller.
+
+    Returns:
+        The id of the phone link.
+
+    Raises:
+        DomainError: 403 ``auth.phone_session_required`` for a web session, an API token or a computer.
+    """
+    if not user.phone or user.link_id is None:
+        raise DomainError("auth.phone_session_required", status=403)
+    return user.link_id
 
 
 def create_notifications_router(*, job_store) -> APIRouter:
@@ -384,6 +422,75 @@ def create_notifications_router(*, job_store) -> APIRouter:
             )
             session.commit()
         return PushSubscriptionState(subscribed=False)
+
+    @router.put(
+        "/notifications/push/devices",
+        response_model=PushDeviceState,
+        summary="Register the calling iPhone for push",
+    )
+    def register_push_device(body: PushDeviceRegister, user: AuthenticatedUserDep) -> PushDeviceState:
+        """Save the token of the calling phone; it replaces the phone's old token.
+
+        A token that another account had moves to the caller.
+
+        Args:
+            body: The token and the language of the phone.
+            user: Authenticated caller; must be a phone.
+
+        Returns:
+            ``registered=true``.
+
+        Raises:
+            DomainError: 403 ``auth.phone_session_required`` for any other caller, or
+                401 ``desktop.link_revoked`` when the link ended meanwhile.
+            RuntimeError: The database failed.
+        """
+        link_id = _phone_link_id(user)
+        try:
+            with Session(job_store.engine) as session:
+                registered = register_device(
+                    session,
+                    link_id,
+                    user.username,
+                    token=body.token.lower(),
+                    environment=body.environment,
+                    locale=body.locale,
+                    app_version=body.app_version,
+                )
+                session.commit()
+        except SQLAlchemyError as exc:
+            # The message of a database error holds the statement's values, so the token.
+            raise RuntimeError(f"push device registration failed: {type(exc).__name__}") from None
+        if not registered:
+            raise DomainError("desktop.link_revoked", status=401)
+        return PushDeviceState(registered=True)
+
+    @router.delete(
+        "/notifications/push/devices",
+        response_model=PushDeviceState,
+        summary="Forget the calling iPhone",
+    )
+    def forget_push_device(user: AuthenticatedUserDep) -> PushDeviceState:
+        """Delete the device of the calling phone; repeating it is harmless.
+
+        Args:
+            user: Authenticated caller; must be a phone.
+
+        Returns:
+            ``registered=false``.
+
+        Raises:
+            DomainError: 403 ``auth.phone_session_required`` for any other caller.
+        """
+        link_id = _phone_link_id(user)
+        with Session(job_store.engine) as session:
+            session.execute(
+                delete(MobileDeviceModel).where(
+                    MobileDeviceModel.link_id == link_id, MobileDeviceModel.username == user.username
+                )
+            )
+            session.commit()
+        return PushDeviceState(registered=False)
 
     def _slack_redirect_uri(request: Request) -> str:
         """Resolve the Slack OAuth callback URL for this deployment.

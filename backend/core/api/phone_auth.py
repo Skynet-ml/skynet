@@ -78,6 +78,9 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/notifications/{notification_id}/read"),
         ("DELETE", "/notifications/{notification_id}"),
         ("DELETE", "/notifications"),
+        # The phone registers itself for push (SKY-1737).
+        ("PUT", "/notifications/push/devices"),
+        ("DELETE", "/notifications/push/devices"),
         ("GET", "/account/notification-preferences"),
         ("PATCH", "/account/notification-preferences"),
         # Account. The delete also needs a fresh email code and the second factor.

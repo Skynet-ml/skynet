@@ -1192,6 +1192,7 @@
   "notifications.channel.email": "ایمیل",
   "notifications.channel.chrome": "Chrome",
   "notifications.channel.slack": "Slack",
+  "notifications.channel.ios": "iPhone",
   "notifications.channel.macos": "macOS",
   "notifications.local.not_configured": "روی این رایانه تنظیم نشده است",
   "notifications.push.prompt": "وقتی تمام شد به شما خبر بدهیم؟",

@@ -1192,6 +1192,7 @@
   "notifications.channel.email": "ईमेल",
   "notifications.channel.chrome": "Chrome",
   "notifications.channel.slack": "Slack",
+  "notifications.channel.ios": "iPhone",
   "notifications.channel.macos": "macOS",
   "notifications.local.not_configured": "इस कंप्यूटर पर सेट नहीं है",
   "notifications.push.prompt": "पूरा होने पर आपको बताएँ?",

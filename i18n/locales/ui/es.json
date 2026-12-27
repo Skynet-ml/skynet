@@ -1192,6 +1192,7 @@
   "notifications.channel.email": "Correo",
   "notifications.channel.chrome": "Chrome",
   "notifications.channel.slack": "Slack",
+  "notifications.channel.ios": "iPhone",
   "notifications.channel.macos": "macOS",
   "notifications.local.not_configured": "No configurado en este ordenador",
   "notifications.push.prompt": "¿Te avisamos cuando termine?",

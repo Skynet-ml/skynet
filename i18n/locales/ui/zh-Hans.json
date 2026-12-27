@@ -1192,6 +1192,7 @@
   "notifications.channel.email": "邮件",
   "notifications.channel.chrome": "Chrome",
   "notifications.channel.slack": "Slack",
+  "notifications.channel.ios": "iPhone",
   "notifications.channel.macos": "macOS",
   "notifications.local.not_configured": "这台电脑上未设置",
   "notifications.push.prompt": "完成时通知你？",

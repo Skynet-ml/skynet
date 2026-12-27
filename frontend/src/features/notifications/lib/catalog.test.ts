@@ -59,6 +59,7 @@ test("run events can be edited on the live channels only", () => {
     assert.equal(cellEditable(event, "inbox"), true);
     assert.equal(cellEditable(event, "email"), true);
     assert.equal(cellEditable(event, "chrome"), true);
+    assert.equal(cellEditable(event, "ios"), true);
     assert.equal(cellEditable(event, "slack"), false);
     assert.equal(cellEditable(event, "slack", true), true);
   }

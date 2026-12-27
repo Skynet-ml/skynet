@@ -30,7 +30,13 @@ const TRAFFIC_CAUSES: ReadonlySet<string> = new Set([
   "sandbox_traffic_unmeasured",
 ]);
 
-export const CHANNELS: readonly NotificationChannel[] = ["inbox", "email", "chrome", "slack"];
+export const CHANNELS: readonly NotificationChannel[] = [
+  "inbox",
+  "email",
+  "chrome",
+  "slack",
+  "ios",
+];
 
 /** A grid column: the hosted channels, plus macOS in the Mac app. */
 export type GridChannel = NotificationChannel | "macos";
@@ -38,7 +44,7 @@ export type GridChannel = NotificationChannel | "macos";
 /** The Mac app's columns: every hosted channel stays, macOS is added. */
 export const LOCAL_CHANNELS: readonly GridChannel[] = [...CHANNELS, "macos"];
 
-export const HELD_CHANNELS: readonly NotificationHeldChannel[] = ["email", "chrome", "slack"];
+export const HELD_CHANNELS: readonly NotificationHeldChannel[] = ["email", "chrome", "slack", "ios"];
 
 /** The channels the hold can apply to: every delivery channel, so macOS too in the Mac app. */
 export function heldChannels(local: LocalNotificationChannels | null): readonly GridChannel[] {
@@ -59,7 +65,7 @@ export function channelHeld(
  * Channels every server delivers on. Slack is live only where the server has
  * a Slack app set up; elsewhere its column stays visible and disabled.
  */
-const LIVE_CHANNELS: ReadonlySet<GridChannel> = new Set(["inbox", "email", "chrome"]);
+const LIVE_CHANNELS: ReadonlySet<GridChannel> = new Set(["inbox", "email", "chrome", "ios"]);
 
 /** Whether a channel's column is usable on this server. */
 export function channelLive(channel: GridChannel, slackConfigured: boolean): boolean {
@@ -164,6 +170,7 @@ export const CHANNEL_KEYS: Record<GridChannel, MessageKey> = {
   email: "notifications.channel.email",
   chrome: "notifications.channel.chrome",
   slack: "notifications.channel.slack",
+  ios: "notifications.channel.ios",
   macos: "notifications.channel.macos",
 };
 
