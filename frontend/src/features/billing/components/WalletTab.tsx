@@ -479,7 +479,7 @@ function EditPaymentMethodDialog({
   const [holderName, setHolderName] = React.useState("");
   const [month, setMonth] = React.useState("");
   const [year, setYear] = React.useState("");
-  // The expiry shows its error when the user leaves the field, not at each key.
+  // The expiry shows its error when the user leaves the field or presses Enter, not at each key.
   const [typing, setTyping] = React.useState(false);
   const [makeDefault, setMakeDefault] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
@@ -489,6 +489,7 @@ function EditPaymentMethodDialog({
     setHolderName(method.holder_name ?? "");
     setMonth(method.exp_month != null ? String(method.exp_month) : "");
     setYear(method.exp_year != null ? String(method.exp_year) : "");
+    setTyping(false);
     setMakeDefault(false);
     setBusy(false);
   }, [method]);
@@ -573,6 +574,7 @@ function EditPaymentMethodDialog({
                     setTyping(true);
                   }}
                   onBlur={() => setTyping(false)}
+                  onKeyDown={(e) => e.key === "Enter" && setTyping(false)}
                   placeholder="MM"
                   inputMode="numeric"
                   autoComplete="cc-exp-month"
@@ -594,6 +596,7 @@ function EditPaymentMethodDialog({
                     setTyping(true);
                   }}
                   onBlur={() => setTyping(false)}
+                  onKeyDown={(e) => e.key === "Enter" && setTyping(false)}
                   placeholder="YYYY"
                   inputMode="numeric"
                   autoComplete="cc-exp-year"

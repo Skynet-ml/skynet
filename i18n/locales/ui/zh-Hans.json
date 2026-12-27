@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "无法全部标为已读，请重试。",
   "notifications.open_settings": "通知设置",
   "notifications.remove": "从收件箱移除",
-  "notifications.removed": "通知已移除。",
   "notifications.remove_error": "无法移除通知，请重试。",
   "notifications.clear.focused": "清空“重点”",
   "notifications.clear.everything": "清空整个收件箱",

@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "Impossibile segnare tutto come letto. Riprova.",
   "notifications.open_settings": "Impostazioni notifiche",
   "notifications.remove": "Rimuovi dalla posta",
-  "notifications.removed": "Notifica rimossa.",
   "notifications.remove_error": "Impossibile rimuovere la notifica. Riprova.",
   "notifications.clear.focused": "Svuota In evidenza",
   "notifications.clear.everything": "Svuota tutta la posta",

@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "すべて既読にできませんでした。もう一度お試しください。",
   "notifications.open_settings": "通知設定",
   "notifications.remove": "受信箱から削除",
-  "notifications.removed": "通知を削除しました。",
   "notifications.remove_error": "通知を削除できませんでした。もう一度お試しください。",
   "notifications.clear.focused": "「重要」を消去",
   "notifications.clear.everything": "受信箱をすべて消去",

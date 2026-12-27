@@ -1161,7 +1161,6 @@
   "notifications.read_all_error": "לא הצלחנו לסמן הכול כנקרא. נסו שוב.",
   "notifications.open_settings": "הגדרות התראות",
   "notifications.remove": "הסרה מהתיבה",
-  "notifications.removed": "ההתראה הוסרה.",
   "notifications.remove_error": "לא הצלחנו להסיר את ההתראה. נסו שוב.",
   "notifications.clear.focused": "ניקוי 'ממוקד'",
   "notifications.clear.everything": "ניקוי כל התיבה",

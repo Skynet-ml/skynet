@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "Не удалось отметить все как прочитанные. Попробуйте ещё раз.",
   "notifications.open_settings": "Настройки уведомлений",
   "notifications.remove": "Убрать из входящих",
-  "notifications.removed": "Уведомление убрано.",
   "notifications.remove_error": "Не удалось убрать уведомление. Попробуйте ещё раз.",
   "notifications.clear.focused": "Очистить «Важное»",
   "notifications.clear.everything": "Очистить все входящие",

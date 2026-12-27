@@ -77,6 +77,7 @@ let stored = [mod("one", false), mod("two", false)];
 let lists = 0;
 /** The colors that the account holds. */
 let serverTheme: unknown = null;
+let themeFails = false;
 // Each change waits here until the test answers it.
 const changes: Array<{
   path: string;
@@ -92,7 +93,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     return json({ mods: stored, limit: 20 });
   }
   if (path.endsWith("/account/app-theme") && init?.method !== "DELETE") {
-    return json({ custom_theme: serverTheme });
+    return themeFails ? json({ detail: "down" }, 500) : json({ custom_theme: serverTheme });
   }
   if (!path.includes("/agent/mods/") && init?.method !== "DELETE") throw new Error(`unexpected request ${path}`);
   return new Promise<Response>((done) => {
@@ -414,6 +415,38 @@ void test("a mod that was saved again in the Undo time stays", async () => {
     assert.equal(changes.length, 0);
     assert.deepEqual(view.names(), ["one", "two"]);
   } finally {
+    await view.end();
+  }
+});
+
+void test("a mod that is turned on elsewhere in the Undo time stays", async () => {
+  const view = await mountColored();
+  try {
+    await view.press("Delete two");
+    stored = [mod("one", false), mod("two", true)];
+    await view.timeEnds();
+    assert.equal(changes.length, 0);
+    assert.deepEqual(view.names(), ["one", "two"]);
+  } finally {
+    await view.end();
+  }
+});
+
+void test("a delete that worked is no failure when the read of the colors fails", async () => {
+  const view = await mountColored();
+  try {
+    await view.press("Delete one");
+    await view.timeEnds();
+    stored = [mod("two", false)];
+    themeFails = true;
+    const before = lists;
+    await view.answer({ ok: true, client_patch: { custom_theme: null } });
+    assert.ok(lists > before, "the mods are read again");
+    assert.deepEqual(view.names(), ["two"]);
+    assert.equal(view.colors(), false);
+    assert.doesNotMatch(view.message(), /Couldn't/);
+  } finally {
+    themeFails = false;
     await view.end();
   }
 });

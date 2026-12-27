@@ -150,15 +150,19 @@ export function ModsTab() {
       send: async () => {
         const now = (await listMods()).mods.find(({ name }) => name === mod.name);
         if (!isDeleteHeld(id)) return;
-        // Saved again meanwhile, for example from a chat: the new one stays.
-        if (now && heldId(now) !== id) cancelDelete(id);
+        // Saved again or turned on meanwhile, for example from a chat: the mod stays.
+        if (now && (heldId(now) !== id || (now.on && !mod.on))) cancelDelete(id);
         else if (now) {
           const { client_patch: colorsWent } = await deleteMod(mod.name);
           // Another mod can be on by now, so read the colors and do not just clear them.
           if (colorsWent) {
             forgetColors();
-            const { custom_theme } = await getAppTheme();
-            if (!stale()) setCustomTheme(parseCustomTheme(custom_theme));
+            try {
+              const { custom_theme } = await getAppTheme();
+              if (!stale()) setCustomTheme(parseCustomTheme(custom_theme));
+            } catch {
+              // The mod is gone, so a failed read of the colors is not a failed delete.
+            }
           }
         }
         load();

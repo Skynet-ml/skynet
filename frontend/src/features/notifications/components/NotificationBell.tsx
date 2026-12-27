@@ -91,7 +91,7 @@ function ItemRow({
 }: {
   item: NotificationItem;
   onOpen: (item: NotificationItem) => void;
-  onRemove: Inbox["remove"];
+  onRemove: (item: NotificationItem) => void;
 }) {
   const reduceMotion = useReducedMotion();
   const rowRef = React.useRef<HTMLLIElement>(null);
@@ -151,7 +151,7 @@ function ItemRow({
         <button
           type="button"
           aria-label={msg("notifications.remove")}
-          onClick={(event) => onRemove(item, event)}
+          onClick={() => onRemove(item)}
           className={cn(
             RINGED_ICON_BUTTON,
             "me-2 mt-2 size-7 shrink-0 opacity-0 any-pointer-coarse:size-10 any-pointer-coarse:mt-1",

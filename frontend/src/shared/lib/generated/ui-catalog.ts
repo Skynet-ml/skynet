@@ -3351,7 +3351,6 @@ export type MessageKey =
   | "notifications.read_all_error"
   | "notifications.remove"
   | "notifications.remove_error"
-  | "notifications.removed"
   | "notifications.retry"
   | "notifications.slack.add"
   | "notifications.slack.broken"

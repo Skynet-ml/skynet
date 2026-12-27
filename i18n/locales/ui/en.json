@@ -1305,7 +1305,6 @@
   "notifications.read_all_error": "Couldn't mark all as read. Try again.",
   "notifications.open_settings": "Notification settings",
   "notifications.remove": "Remove from inbox",
-  "notifications.removed": "Notification removed.",
   "notifications.remove_error": "Couldn't remove the notification. Try again.",
   "notifications.clear.focused": "Clear Focused",
   "notifications.clear.everything": "Clear the whole inbox",

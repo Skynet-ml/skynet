@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "सभी को पढ़ा हुआ चिह्नित नहीं किया जा सका। फिर से कोशिश करें।",
   "notifications.open_settings": "सूचना सेटिंग्स",
   "notifications.remove": "इनबॉक्स से हटाएँ",
-  "notifications.removed": "सूचना हटाई गई।",
   "notifications.remove_error": "सूचना हटाई नहीं जा सकी। फिर से कोशिश करें।",
   "notifications.clear.focused": "ज़रूरी साफ़ करें",
   "notifications.clear.everything": "पूरा इनबॉक्स साफ़ करें",

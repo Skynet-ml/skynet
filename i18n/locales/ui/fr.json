@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "Impossible de tout marquer comme lu. Réessayez.",
   "notifications.open_settings": "Paramètres des notifications",
   "notifications.remove": "Retirer de la boîte",
-  "notifications.removed": "Notification retirée.",
   "notifications.remove_error": "Impossible de retirer la notification. Réessayez.",
   "notifications.clear.focused": "Vider Prioritaires",
   "notifications.clear.everything": "Vider toute la boîte",

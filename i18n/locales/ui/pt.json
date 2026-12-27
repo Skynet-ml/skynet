@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "Não foi possível marcar tudo como lido. Tente novamente.",
   "notifications.open_settings": "Definições de notificações",
   "notifications.remove": "Remover da caixa",
-  "notifications.removed": "Notificação removida.",
   "notifications.remove_error": "Não foi possível remover a notificação. Tente novamente.",
   "notifications.clear.focused": "Limpar Prioritárias",
   "notifications.clear.everything": "Limpar toda a caixa",

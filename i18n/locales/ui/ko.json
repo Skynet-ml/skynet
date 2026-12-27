@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "모두 읽음으로 표시하지 못했어요. 다시 시도해 주세요.",
   "notifications.open_settings": "알림 설정",
   "notifications.remove": "받은함에서 삭제",
-  "notifications.removed": "알림을 삭제했어요.",
   "notifications.remove_error": "알림을 삭제하지 못했어요. 다시 시도해 주세요.",
   "notifications.clear.focused": "중요 항목 비우기",
   "notifications.clear.everything": "받은함 전체 비우기",

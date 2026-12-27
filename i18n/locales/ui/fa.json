@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "همه به‌عنوان خوانده‌شده علامت‌گذاری نشدند. دوباره امتحان کنید.",
   "notifications.open_settings": "تنظیمات اعلان",
   "notifications.remove": "حذف از صندوق",
-  "notifications.removed": "اعلان حذف شد.",
   "notifications.remove_error": "اعلان حذف نشد. دوباره امتحان کنید.",
   "notifications.clear.focused": "پاک کردن «مهم»",
   "notifications.clear.everything": "پاک کردن کل صندوق",

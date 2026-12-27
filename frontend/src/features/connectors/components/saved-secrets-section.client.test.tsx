@@ -213,6 +213,28 @@ void test("a wrong name turns red when the user leaves it, and a new form starts
   }
 });
 
+void test("Enter in a field with a bad value shows the reason", async () => {
+  saved = [];
+  const { field, unmount } = await mount();
+  try {
+    const enter = (input: HTMLInputElement) =>
+      React.act(async () => {
+        input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+    for (const [id, bad] of [
+      ["saved-secret-name", "2_KEY"],
+      ["saved-secret-host", "not a host!"],
+    ] as const) {
+      await React.act(async () => type(field(id), bad));
+      assert.equal(field(id).getAttribute("aria-invalid"), null);
+      await enter(field(id));
+      assert.equal(field(id).getAttribute("aria-invalid"), "true", id);
+    }
+  } finally {
+    await unmount();
+  }
+});
+
 void test("Edit fills the name and every host, and saving replaces the hosts", async () => {
   saved = [
     {

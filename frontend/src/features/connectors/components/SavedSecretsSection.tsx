@@ -131,7 +131,8 @@ export function SavedSecretsSection() {
   // The hosts are optional (SKY-994): a secret with no host reaches a run only
   // as an environment variable.
   const validHost = hosts.length <= MAX_SECRET_HOSTS && hosts.every(isSecretHost);
-  // The reason waits until the user leaves the field, so it does not move the form at each key.
+  // The reason waits until the user leaves the field or presses Enter, so it does not move the
+  // form at each key.
   const [hostLeft, setHostLeft] = React.useState(false);
   const [nameLeft, setNameLeft] = React.useState(false);
   React.useEffect(() => {
@@ -357,6 +358,7 @@ export function SavedSecretsSection() {
                   if (validName) setNameLeft(false);
                 }}
                 onBlur={() => leave(setNameLeft)}
+                onKeyDown={(event) => event.key === "Enter" && setNameLeft(true)}
                 aria-invalid={showNameReason || undefined}
                 aria-describedby={showNameReason ? "saved-secret-name-reason" : undefined}
                 placeholder="MAPS_KEY"
@@ -433,6 +435,7 @@ export function SavedSecretsSection() {
                 if (validHost) setHostLeft(false);
               }}
               onBlur={() => leave(setHostLeft)}
+              onKeyDown={(event) => event.key === "Enter" && setHostLeft(true)}
               aria-invalid={showHostReason || undefined}
               aria-describedby="saved-secret-host-hint"
               placeholder="maps.googleapis.com"

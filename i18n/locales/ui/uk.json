@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "Не вдалося позначити все прочитаним. Спробуйте ще раз.",
   "notifications.open_settings": "Налаштування сповіщень",
   "notifications.remove": "Прибрати з вхідних",
-  "notifications.removed": "Сповіщення прибрано.",
   "notifications.remove_error": "Не вдалося прибрати сповіщення. Спробуйте ще раз.",
   "notifications.clear.focused": "Очистити «Важливе»",
   "notifications.clear.everything": "Очистити всі вхідні",

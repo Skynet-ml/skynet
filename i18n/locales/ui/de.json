@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "Es konnten nicht alle als gelesen markiert werden. Bitte erneut versuchen.",
   "notifications.open_settings": "Benachrichtigungseinstellungen",
   "notifications.remove": "Aus dem Posteingang entfernen",
-  "notifications.removed": "Benachrichtigung entfernt.",
   "notifications.remove_error": "Die Benachrichtigung konnte nicht entfernt werden. Bitte erneut versuchen.",
   "notifications.clear.focused": "Fokussiert leeren",
   "notifications.clear.everything": "Ganzen Posteingang leeren",

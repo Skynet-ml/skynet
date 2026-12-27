@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "No se pudo marcar todo como leído. Inténtalo de nuevo.",
   "notifications.open_settings": "Ajustes de notificaciones",
   "notifications.remove": "Quitar de la bandeja",
-  "notifications.removed": "Notificación quitada.",
   "notifications.remove_error": "No se pudo quitar la notificación. Inténtalo de nuevo.",
   "notifications.clear.focused": "Vaciar Prioritarias",
   "notifications.clear.everything": "Vaciar toda la bandeja",

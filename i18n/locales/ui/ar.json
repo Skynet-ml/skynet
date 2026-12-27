@@ -1137,7 +1137,6 @@
   "notifications.read_all_error": "تعذّر تعليم الكل كمقروء. حاول مرة أخرى.",
   "notifications.open_settings": "إعدادات الإشعارات",
   "notifications.remove": "إزالة من الصندوق",
-  "notifications.removed": "أُزيل الإشعار.",
   "notifications.remove_error": "تعذّرت إزالة الإشعار. حاول مرة أخرى.",
   "notifications.clear.focused": "مسح «المهم»",
   "notifications.clear.everything": "مسح الصندوق بالكامل",

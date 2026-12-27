@@ -1919,7 +1919,6 @@
   "notifications.read_all_error": "標唔到全部為已讀，請再試一次。",
   "notifications.open_settings": "通知設定",
   "notifications.remove": "喺收件匣移除",
-  "notifications.removed": "已移除通知。",
   "notifications.remove_error": "移除唔到通知，請再試一次。",
   "notifications.clear.focused": "清空「重點」",
   "notifications.clear.everything": "清空成個收件匣",
