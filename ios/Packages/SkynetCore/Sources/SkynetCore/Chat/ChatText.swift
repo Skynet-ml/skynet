@@ -213,9 +213,13 @@ extension ChatToolRow {
 
     /// What the call works on, in one line: a path, a command or a question to a search.
     public var target: String? {
+        wholeTarget.map { $0.count > 80 ? "\($0.prefix(80))…" : $0 }
+    }
+
+    private var wholeTarget: String? {
         for name in ["path", "file_path", "cmd", "command", "query", "pattern", "url", "task", "title", "name"] {
             guard let line = call.arguments[name]?.string?.split(whereSeparator: \.isNewline).first else { continue }
-            return line.count > 80 ? "\(line.prefix(80))…" : String(line)
+            return String(line)
         }
         return nil
     }
@@ -225,12 +229,32 @@ extension ChatToolRow {
     /// The language for the colors of `result`: a word that a code block takes, or empty.
     public var resultLanguage: String {
         if call.result.string == nil, call.result != .null { return "json" }
-        // Only the result of a read is the text of the file that `target` names.
-        guard kind == .read, let path = target, let dot = path.lastIndex(of: "."), dot > path.startIndex else {
-            return ""
+        // Only the result of a read is the text of the file that the call names.
+        guard kind == .read, let target = wholeTarget else { return "" }
+        return Self.language(ofFile: target)
+    }
+
+    /// The endings of files that a code block has colors for. It shows any other word as its title, so
+    /// `example.com` or `v1.2` must not give one.
+    static let languageEndings: Set<String> = [
+        "py", "js", "jsx", "mjs", "cjs", "ts", "tsx", "swift", "json", "jsonc", "json5", "yaml", "yml", "toml", "ini",
+        "sh", "bash", "zsh", "sql", "go", "rs", "c", "h", "cc", "cpp", "hpp", "java", "cs", "kt", "css", "scss",
+        "less", "html", "xml", "svg", "vue", "diff", "patch",
+    ]
+
+    private static func language(ofFile target: String) -> String {
+        var path = target[...]
+        if let scheme = path.range(of: "://") {
+            let address = path[scheme.upperBound...].prefix { $0 != "?" && $0 != "#" }
+            // The host is no file.
+            guard let host = address.firstIndex(of: "/") else { return "" }
+            path = address[host...]
         }
-        let name = path[path.index(after: dot)...]
-        return name.count <= 12 && name.allSatisfy { $0.isLetter || $0.isNumber } ? name.lowercased() : ""
+        let name = path.split(omittingEmptySubsequences: false) { $0 == "/" || $0 == "\\" }.last ?? ""
+        // A name that begins with its only dot, such as ".env", has no ending.
+        guard let dot = name.lastIndex(of: "."), dot > name.startIndex else { return "" }
+        let ending = name[name.index(after: dot)...].lowercased()
+        return languageEndings.contains(ending) ? ending : ""
     }
 }
 

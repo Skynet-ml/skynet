@@ -183,27 +183,54 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
 @MainActor
 final class FakeChatClock {
     nonisolated static let start = Date(timeIntervalSince1970: 1_798_365_660)  // 10:01:00
+    /// Each wait that began, also one that ended or was cancelled.
     private(set) var sleeps: [Double] = []
-    private var waiting: [AsyncStream<Void>.Continuation] = []
+    private var sleepers: [Sleeper] = []
+
+    /// The waits that `wake()` ends. A cancelled one is gone at once, also before its task ran again.
+    var sleeping: [Double] { sleepers.filter { !$0.isCancelled }.map(\.seconds) }
+    var isSleeping: Bool { !sleeping.isEmpty }
 
     var pace: ChatPace { ChatPace(now: { Self.start }, sleep: { [weak self] in try await self?.wait($0) }) }
 
-    private var sleepers = 0
-    var isSleeping: Bool { sleepers > 0 }
+    private final class Sleeper: @unchecked Sendable {
+        let seconds: Double
+        private let events: AsyncStream<Void>
+        private let end: AsyncStream<Void>.Continuation
+        private let lock = NSLock()
+        private var cancelled = false
+
+        init(_ seconds: Double) {
+            self.seconds = seconds
+            (events, end) = AsyncStream<Void>.makeStream()
+        }
+
+        var isCancelled: Bool { lock.withLock { cancelled } }
+
+        func finish() { end.finish() }
+
+        func wait() async throws {
+            await withTaskCancellationHandler {
+                for await _ in events {}
+            } onCancel: {
+                lock.withLock { cancelled = true }
+            }
+            try Task.checkCancellation()
+        }
+    }
 
     private func wait(_ seconds: Double) async throws {
         sleeps.append(seconds)
-        sleepers += 1
-        defer { sleepers -= 1 }
-        let (stream, continuation) = AsyncStream<Void>.makeStream()
-        waiting.append(continuation)
-        for await _ in stream {}
-        try Task.checkCancellation()
+        let sleeper = Sleeper(seconds)
+        // A task that was cancelled before never waits, so no test must see it.
+        if !Task.isCancelled { sleepers.append(sleeper) }
+        defer { sleepers.removeAll { $0 === sleeper } }
+        try await sleeper.wait()
     }
 
     func wake() {
-        waiting.forEach { $0.finish() }
-        waiting = []
+        sleepers.forEach { $0.finish() }
+        sleepers = []
     }
 }
 
@@ -223,7 +250,9 @@ final class ChatGate {
 
 @MainActor
 func chatEventually(_ what: Comment, sourceLocation: SourceLocation = #_sourceLocation, _ check: () -> Bool) async {
-    for _ in 0..<4000 {
+    // Long, because a full suite on a busy machine can hold each test back for seconds.
+    let end = ContinuousClock.now + .seconds(30)
+    while ContinuousClock.now < end {
         if check() { return }
         try? await Task.sleep(for: .milliseconds(1))
     }

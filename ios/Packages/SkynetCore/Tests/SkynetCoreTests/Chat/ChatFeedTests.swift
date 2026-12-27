@@ -190,9 +190,26 @@ import Testing
         #expect(language(read, .string("let a = 1")) == "swift")
         #expect(language(read, .object(["a": .integer(1)])) == "json")
         #expect(language(read, .null) == "swift")
-        #expect(language(call("read_file", ["path": .string("a.b/c d")]), .string("x")) == "")
-        #expect(language(call("read_file", ["path": .string(".env")]), .string("x")) == "")
         #expect(language(call("exec_command", ["cmd": .string("cat a.py")]), .string("x")) == "")
+    }
+
+    /// The word is also the title of the result, so a word that is no language must not show.
+    @Test(arguments: [
+        ("https://example.com", ""), ("https://example.com/", ""), ("https://github.com?tab=a.py", ""),
+        ("https://example.com/data/v1.2/items.json", "json"), ("https://example.com/a.py?file=b.js&x=1#c.css", "py"),
+        ("https://example.com/page?file=b.js", ""), ("https://example.com/page#b.js", ""),
+        ("https://example.com/docs.v2/page", ""), ("https://x.io/%D7%A9.ts", "ts"),
+        ("https://user@example.com:8080/a.go", "go"), ("HTTP://EXAMPLE.PY", ""),
+        (".github/workflows", ""), (".github/ci.yml", "yml"), ("a.py/README", ""), (".env", ""), ("a/.py", ""),
+        ("Makefile", ""), ("src/main", ""), ("dir/", ""), ("a.py/", ""), ("", ""), ("a.", ""),
+        ("docs/v1.2", ""), ("v1.2", ""), ("notes.com", ""), ("a.b/c d", ""), ("archive.tar.gz", ""),
+        ("my file.SWIFT", "swift"), ("a#b.rs", "rs"), ("C:\\src\\a.py", "py"), ("lib.min.js", "js"),
+        (String(repeating: "long/", count: 40) + "a.py", "py"),
+    ])
+    func onlyTheEndingOfAFileIsALanguage(_ target: String, _ language: String) {
+        var read = call("read_file", ["path": .string(target)]).call
+        read.result = .string("x")
+        #expect(ChatToolRow(call: read, awaitsApproval: false, children: []).resultLanguage == language)
     }
 
     @Test func aLongResultShowsItsStart() {

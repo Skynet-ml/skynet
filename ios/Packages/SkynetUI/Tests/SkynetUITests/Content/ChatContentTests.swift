@@ -208,6 +208,10 @@ extension MarkdownDocument.Section: ChatMarkdownSection {}
         #expect(patch.raw == "-1\n+2\n")
     }
 
+    @Test func aCodeBlockKnowsEachLanguageOfAResult() {
+        for ending in ChatToolRow.languageEndings { #expect(CodeLanguage.named(ending) != nil, "\(ending)") }
+    }
+
     // MARK: The cost
 
     private func answer(bytes: Int) -> String {
