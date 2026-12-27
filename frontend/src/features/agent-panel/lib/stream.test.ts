@@ -653,19 +653,23 @@ test("410, 403 and 404 load the saved chat once, and a 401 shows the lost connec
   }
 });
 
-test("an editor of a shared chat goes on with the same request, and sees each event once", async () => {
-  const events = turnEvents();
-  const send = { ...SEND, conversation_id: "c1" };
-  const whole = await follow(async () => new Response(events.join("")), send);
-  const calls: string[] = [];
-  const seen = await follow(async (_url, init) => {
-    calls.push(String(init.method));
-    if (init.method === "GET") return new Response("", { status: 404 });
-    return calls.length === 1 ? cut(events.slice(0, 3).join("")) : new Response(`event: turn_replay\ndata: {"last": 5}\n\n${events.join("")}`);
-  }, send);
-  assert.deepEqual(seen, whole);
-  assert.deepEqual(calls, ["POST", "GET", "POST"]);
-});
+for (const [reader, meta] of [["editor", '{"conversation_id":"c1"}'], ["owner", null]] as const) {
+  test(`a turn that the ${reader} cannot follow again loads the saved chat and is not sent again`, async () => {
+    const events = turnEvents();
+    // The server names the turn only to the owner, who gets a 404 when the message was edited or deleted.
+    if (meta) events[0] = events[0]!.replace(/data: .*/, `data: ${meta}`);
+    const calls: string[] = [];
+    const seen = await follow(
+      async (_url, init) => {
+        calls.push(String(init.method));
+        return init.method === "GET" ? new Response("", { status: 404 }) : cut(events.slice(0, 3).join(""));
+      },
+      { ...SEND, conversation_id: "c1" },
+    );
+    assert.equal(seen.at(-1), 'gone {"hadEvents":true}');
+    assert.deepEqual(calls, reader === "owner" ? ["POST", "GET"] : ["POST"]);
+  });
+}
 
 test("a new log loads the saved chat, and none of its events is added to the old ones", async () => {
   const seen = await follow(async (url) =>

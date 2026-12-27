@@ -410,7 +410,8 @@ function watched(body: ReadableStream<Uint8Array>, onSilent: () => void): Readab
  *
  * The contract is in the backend's `turn_events.py`. The turn goes on without this client, so a lost
  * connection only joins it again after the last event. Before the first event the client does not know
- * the turn, so it sends the same request again: its `client_turn_id` starts no second turn.
+ * the turn, so it sends the same request again: its `client_turn_id` starts no second turn. After the
+ * first event it never sends the request again.
  */
 async function followTurn(
   req: GeneralistAgentRequest | null,
@@ -429,8 +430,6 @@ async function followTurn(
   let newLog = false;
   // A server that does not know detached turns sends events without an id. No request can go on after them.
   let plain = false;
-  // Only the chat's owner can follow a turn by its id. An editor repeats the request, which returns the same events.
-  let byRequest = false;
   let replayUntil = 0;
   let failures = 0;
   let noticed = false;
@@ -487,7 +486,7 @@ async function followTurn(
   };
   const connect = (): Promise<Response> => {
     const at = last ? `?last_event_id=${last.log}:${last.n}` : "";
-    return (turnId && !byRequest) || !req
+    return turnId || !req
       ? fetchWithAuthRetry(
           agentUrl(`/optimizations/generalist-agent/turns/${encodeURIComponent(turnId ?? "")}/events${at}`, source),
           { method: "GET", headers: { Accept: "text/event-stream" }, signal: connection.signal },
@@ -512,7 +511,7 @@ async function followTurn(
       }
       failures += 1;
       connection = new AbortController();
-      const joining = turnId !== null && !byRequest;
+      const joining = turnId !== null;
       let since = Date.now();
       let answered = false;
       const offlineBeforeSend = offline();
@@ -524,12 +523,6 @@ async function followTurn(
           if (joining) {
             // A 401 stays after the session was renewed. Any other refusal is about this turn.
             if (res.status === 401) return lost();
-            // Without a chat in the request, it would make a new one after a delete of the first.
-            if (res.status === 404 && req?.conversation_id) {
-              byRequest = true;
-              failures = 0;
-              continue;
-            }
             if (res.status >= 400 && res.status < 500 && res.status !== 429) return await gone();
             continue;
           }
@@ -561,6 +554,9 @@ async function followTurn(
       if (!answered && !joining && failures === 1 && !last && !offlineBeforeSend && !offline()) return lost();
       if (newLog) return await gone();
       if (plain) return lost();
+      // Only the chat's owner gets the id of a turn. The same request again could start a second turn here, when the
+      // message was edited or deleted meanwhile, so an editor reads the saved chat.
+      if (last && turnId === null) return await gone();
       // A quiet turn sends no event for a long time, so a connection that held counts as a success too.
       if (Date.now() - since > MAX_REJOIN_DELAY_MS) failures = 0;
     }

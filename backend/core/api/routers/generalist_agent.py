@@ -761,9 +761,9 @@ class GeneralistAgentRequest(BaseModel):
         default=False,
         description=(
             "Whether the turn goes on when the client leaves. Its events then have an ``id``, and ``turn_end`` is the "
-            "last one. ``conversation_meta`` names the ``turn_id`` with which a client can follow the turn again. "
-            "It always needs a ``steer_key``. Stop and steer also take ``turn:<turn_id>`` as the key of such a turn. A "
-            "turn that is not saved, and the desktop app, end with their client all the same."
+            "last one. ``conversation_meta`` names the ``turn_id`` with which the chat's owner can follow the turn "
+            "again. It always needs a ``steer_key``. Stop and steer also take ``turn:<turn_id>`` as the key of such a "
+            "turn. A turn that is not saved, and the desktop app, end with their client all the same."
         ),
     )
     client_turn_id: str | None = Field(
@@ -6382,7 +6382,6 @@ def create_generalist_agent_router(
             await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
             raise _ChatWorksError
         owner = claim.owner
-        user_message_id: int | None = None
         # The claim's ``working`` mark keeps an ownership transfer out until the
         # persistence wrapper takes it over; a turn that stops before then puts it
         # back, here or in the response when the stream never starts.
@@ -7081,7 +7080,8 @@ def create_generalist_agent_router(
             saved_times=saved_times,
             turn_end=turn_end,
             # Clients that do not send ``detach`` compare on the stream as it was, and their turn has no events to follow.
-            turn_id=turn_id if uses_turn_log(req.detach) else None,
+            # Only the chat's owner can follow a turn.
+            turn_id=turn_id if uses_turn_log(req.detach) and not guest else None,
         )
         if title_task is not None and conversation_id:
             if cli_title:
