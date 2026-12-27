@@ -45,6 +45,7 @@ from ...storage.models import (
     EmailVerificationCodeModel,
     UserModel,
 )
+from .. import phone_auth
 from ..account_data_service import AccountRunsActiveError, export_account
 from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user, is_admin, refuse_phone_off_list
@@ -355,15 +356,27 @@ def test_the_list_holds_only_live_routes_and_no_closed_one(full_app: FastAPI) ->
     assert [call for call in PHONE_ROUTES if "byok" in call[1]] == []
 
 
-def test_phone_control_opens_only_the_list_and_the_own_removal(full_app: FastAPI) -> None:
+def test_phone_control_opens_only_the_list_the_relay_and_the_own_removal(full_app: FastAPI) -> None:
     """The routes of the computer and of the web stay closed to a phone, and its scopes hold no ``remote`` (SKY-1736)."""
     served = {(method, path) for method, path, _ in _calls(full_app) if path.startswith("/remote-control/")}
-    assert len(served) == 9
+    assert len(served) == 14
     assert served & PHONE_ROUTES == {
         ("GET", "/remote-control/computers"),
+        # The relay (SKY-1700). The same paths with the other method belong to the computer.
+        ("GET", "/remote-control/pairing"),
+        ("GET", "/remote-control/computers/{computer_id}/events"),
+        ("POST", "/remote-control/computers/{computer_id}/commands"),
         ("DELETE", "/remote-control/phones/{phone_id}"),
     }
     assert "remote" not in PHONE_SCOPES
+
+
+def test_no_phone_has_ai_consent_before_the_consent_exists() -> None:
+    """The check refuses each phone until SKY-1740 replaces it, and it names the commands that need it (SKY-1700)."""
+    with pytest.raises(DomainError) as refused:
+        phone_auth.require_ai_consent(MagicMock(), ALICE)
+    assert (refused.value.status_code, refused.value.code) == (403, "ai_consent.required")
+    assert {"chats.stop", "chats.deny", "chats.follow", "chats.approve"}.isdisjoint(phone_auth.AI_CONSENT_COMMANDS)
 
 
 def test_the_template_decides_and_not_the_url(walk: Any) -> None:

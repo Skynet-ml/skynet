@@ -45,3 +45,18 @@ async def test_the_full_document_is_built_one_time_and_not_on_the_event_loop(app
     assert on_loop == [False]
     assert full.json() == again.json() == app.openapi()
     assert [public.status_code, head.status_code] == [200, 200]
+
+
+def test_the_relay_routes_describe_their_streams_and_batches(app_client) -> None:
+    """The relay reads its bodies itself and streams, so its routes must name both forms (SKY-1700).
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    paths = app_client[0].app.openapi()["paths"]
+    for path in ("commands", "events"):
+        route = paths[f"/remote-control/computers/{{computer_id}}/{path}"]
+        assert list(route["get"]["responses"]["200"]["content"]) == ["text/event-stream"]
+        assert "Last-Event-ID" in {parameter["name"] for parameter in route["get"]["parameters"]}
+        assert route["post"]["requestBody"]["content"]["application/json"]["schema"]["required"] == ["messages"]
+    assert list(paths["/remote-control/pairing"]["get"]["responses"]["200"]["content"]) == ["text/event-stream"]

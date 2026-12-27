@@ -95,7 +95,17 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # Phone control (SKY-1736): the computers of the account, and the end of the phone's own pairing.
         ("GET", "/remote-control/computers"),
         ("DELETE", "/remote-control/phones/{phone_id}"),
+        # The relay (SKY-1700): pair, read the answers of a computer and send it commands.
+        ("GET", "/remote-control/pairing"),
+        ("GET", "/remote-control/computers/{computer_id}/events"),
+        ("POST", "/remote-control/computers/{computer_id}/commands"),
     }
+)
+
+# The remote control commands that send new content to a model, so a phone needs the person's consent to outside AI
+# for them (SKY-1700). All commands use one route, so the command type in the message header decides.
+AI_CONSENT_COMMANDS: frozenset[str] = frozenset(
+    {"chats.send", "chats.steer", "chats.answer", "chats.compact", "new_chat.start", "controls.answer_plan"}
 )
 
 # A line of the list opens only for these exact values of its path parameters.
@@ -148,3 +158,20 @@ def require_phone_route(request: Request) -> None:
     """
     if not phone_route_allowed(request):
         raise DomainError("auth.phone_route_not_allowed", status=403)
+
+
+def require_ai_consent(request: Request, username: str) -> None:
+    """Refuse a phone whose person did not accept the present consent text.
+
+    Nobody can consent before SKY-1740, so this refuses each phone. SKY-1740
+    has a function with the same name and arguments that reads the stored
+    consent. Keep only that one when the two branches meet.
+
+    Args:
+        request: Incoming request, used to reach ``app.state.job_store``.
+        username: The account of the phone.
+
+    Raises:
+        DomainError: 403 ``ai_consent.required``.
+    """
+    raise DomainError("ai_consent.required", status=403)

@@ -250,8 +250,20 @@ COMPUTER_CALLS = [
     ("GET", "/remote-control/computers/x/phones"),
     ("POST", "/remote-control/computers/x/phones"),
     ("POST", "/remote-control/computers/x/phones/y/removed"),
+    # The relay (SKY-1700). The devices use the same two paths in opposite directions.
+    ("GET", "/remote-control/computers/x/commands"),
+    ("POST", "/remote-control/computers/x/events"),
 ]
-PHONE_CALLS = [("GET", "/remote-control/computers"), ("DELETE", "/remote-control/phones/y")]
+RELAY_PHONE_CALLS = [
+    ("GET", "/remote-control/pairing"),
+    ("GET", "/remote-control/computers/x/events"),
+    ("POST", "/remote-control/computers/x/commands"),
+]
+PHONE_CALLS = [
+    ("GET", "/remote-control/computers"),
+    *RELAY_PHONE_CALLS,
+    ("DELETE", "/remote-control/phones/y"),
+]
 WEB_CALLS = [("GET", "/remote-control/devices"), ("DELETE", "/remote-control/phones/y")]
 
 
@@ -304,7 +316,7 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
         "phone": {"computer": off_list, "web": off_list},
         "phone_chat": {"computer": off_list, "web": off_list},
     }
-    calls = {"computer": COMPUTER_CALLS, "phone": PHONE_CALLS[:1], "web": WEB_CALLS[:1]}
+    calls = {"computer": COMPUTER_CALLS, "phone": PHONE_CALLS[:-1], "web": WEB_CALLS[:1]}
     for caller, refused in refusals.items():
         for group, expected in refused.items():
             for method, path in calls[group]:
