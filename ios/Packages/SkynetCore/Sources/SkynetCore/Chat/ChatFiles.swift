@@ -15,13 +15,11 @@ public enum ChatFileLimit {
     static func bytes(_ kind: ChatFile.Kind) -> Int { kind == .image ? imageBytes : bytes }
 }
 
-/// The rule for a photo before it becomes a `ChatFile`. The app does the work, because only Apple's systems have
-/// the code for it.
+/// The rule for a photo before it becomes a `ChatFile`. Each format can hold a location, so no photo goes up with
+/// the bytes that the person picked. A GIF can move, so it stays a GIF: `gifWithoutMetadata` copies it. The app
+/// writes each other photo again as a JPEG, because only Apple's systems have the code for it. That JPEG has only
+/// the pixels, and only the first picture of a photo that moves.
 public enum ChatPhotoRule {
-    /// Whether the app must write the photo again as a JPEG with no metadata. A GIF stays as it is, because it can
-    /// move. Each other format can hold a location.
-    public static func mustRewrite(_ data: Data) -> Bool { !data.starts(with: Data("GIF8".utf8)) }
-
     /// One try to write the photo: its longest side in pixels, and the JPEG quality from 0 to 1.
     public struct Step: Sendable, Equatable {
         public let longestSide: Int
