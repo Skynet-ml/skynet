@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   AppleLogo,
@@ -10,6 +10,7 @@ import {
   CaretDown,
   Globe,
   Plug,
+  WindowsLogo,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -27,7 +28,7 @@ import { docsPathForLocale } from "@/shared/lib/locale";
 import { hostedAppUrl } from "@/shared/lib/share-link";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
-import { macDownloadUrl } from "../lib/download-platforms";
+import { downloadUrl, fetchLatestRelease, type DesktopRelease } from "../lib/download-platforms";
 
 // Intel wordmark from Simple Icons 16.38.1 (CC0-1.0), icons/intel.svg.
 const INTEL_MARK =
@@ -42,8 +43,8 @@ function IntelLogo({ className }: { className?: string }) {
 }
 
 const MAC_BUILDS = [
-  { arch: "arm64", icon: AppleLogo, label: "downloads.mac_arm64" },
-  { arch: "x64", icon: IntelLogo, label: "downloads.mac_x64" },
+  { file: "arm64.dmg", icon: AppleLogo, label: "downloads.mac_arm64" },
+  { file: "x64.dmg", icon: IntelLogo, label: "downloads.mac_x64" },
 ] as const;
 
 function FeaturedCard({
@@ -78,6 +79,14 @@ function FeaturedCard({
 function DownloadsContent({ headingId }: { headingId: string }) {
   const { locale } = useLocale();
   const local = isLocalMode();
+  const [release, setRelease] = useState<DesktopRelease | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchLatestRelease(controller.signal).then((latest) => {
+      if (latest) setRelease(latest);
+    });
+    return () => controller.abort();
+  }, []);
   // The Mac app's own /explore is not the web app, so it opens the hosted app in the browser.
   const hostedWebApp = local ? hostedAppUrl("/explore") : null;
   const actionClass =
@@ -102,10 +111,19 @@ function DownloadsContent({ headingId }: { headingId: string }) {
           >
             {msg("downloads.hero")}
           </h1>
+          {release && (
+            <a
+              href={release.url}
+              dir="ltr"
+              className="mt-4 inline-block rounded text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            >
+              {`v${release.version}`}
+            </a>
+          )}
         </div>
       </section>
       <section id="platforms" className="scroll-mt-20 pb-12 sm:pb-16">
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <FeaturedCard
             id="web"
             icon={<Globe className="size-6" aria-hidden="true" />}
@@ -143,9 +161,9 @@ function DownloadsContent({ headingId }: { headingId: string }) {
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent className="w-(--radix-dropdown-menu-trigger-width)">
-                {MAC_BUILDS.map(({ arch, icon: Icon, label }) => (
-                  <DropdownMenuItem key={arch} asChild>
-                    <a href={macDownloadUrl(arch)}>
+                {MAC_BUILDS.map(({ file, icon: Icon, label }) => (
+                  <DropdownMenuItem key={file} asChild>
+                    <a href={downloadUrl(release, file)}>
                       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                       {msg(label)}
                     </a>
@@ -153,6 +171,16 @@ function DownloadsContent({ headingId }: { headingId: string }) {
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
+          </FeaturedCard>
+          <FeaturedCard
+            id="windows"
+            icon={<WindowsLogo className="size-6" aria-hidden="true" />}
+            title={msg("downloads.windows_app")}
+            description={msg("downloads.windows_description")}
+          >
+            <Button asChild size="lg" className={actionClass}>
+              <a href={downloadUrl(release, "x64.exe")}>{msg("downloads.download")}</a>
+            </Button>
           </FeaturedCard>
           <FeaturedCard
             id="mcp"
