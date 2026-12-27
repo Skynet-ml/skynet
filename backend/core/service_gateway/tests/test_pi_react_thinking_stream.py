@@ -134,6 +134,34 @@ async def test_native_route_moves_inline_think_into_thinking() -> None:
     assert "".join(delta.get("content") or "" for delta in relayed) == "Answer"
 
 
+@pytest.mark.parametrize("tag", ["</mm:think>", "</think>", "</thinking>"])
+async def test_native_route_drops_a_leading_closing_tag_with_no_opening_tag(tag: str) -> None:
+    """A host that moves the thinking to its own field can leave the closing tag in front of the reply (SKY-1747)."""
+    relayed = await _deltas(
+        _DeltaNativeLM(
+            [Delta(reasoning_content="I need a."), Delta(content=tag[:4]), Delta(content=f"{tag[4:]}Answer")]
+        )
+    )
+
+    assert "".join(_thinking(relayed)) == "I need a."
+    assert "".join(delta.get("content") or "" for delta in relayed) == "Answer"
+
+
+async def test_native_route_moves_a_minimax_think_block_into_thinking() -> None:
+    """The ``<mm:think>`` form of an inline block is thinking too."""
+    relayed = await _deltas(_DeltaNativeLM([Delta(content="<mm:th"), Delta(content="ink>I need a.</mm:think>Answer")]))
+
+    assert "".join(_thinking(relayed)) == "I need a."
+    assert "".join(delta.get("content") or "" for delta in relayed) == "Answer"
+
+
+async def test_a_closing_tag_later_in_the_reply_stays() -> None:
+    """Only a tag in front of the reply is a leftover; one in the text is the reply's own."""
+    relayed = await _deltas(_DeltaNativeLM([Delta(content="Use </think> to end.")]))
+
+    assert "".join(delta.get("content") or "" for delta in relayed) == "Use </think> to end."
+
+
 async def test_held_text_reaches_pi_when_the_stream_ends_with_no_finish_reason() -> None:
     """A short reply that looks like the start of a tag is not lost when the host sends no finish_reason."""
     relayed = await _deltas(_DeltaNativeLM([Delta(content="<")]))
@@ -386,3 +414,13 @@ async def test_native_route_keeps_a_plain_reply_unchanged() -> None:
 
     assert [delta.get("content") for delta in relayed] == ["Plain ", "answer"]
     assert _thinking(relayed) == []
+
+
+async def test_unstreamed_reply_drops_a_leading_closing_tag_with_no_opening_tag() -> None:
+    """A whole reply loses the leftover tag too, and keeps its native thinking."""
+    handlers, _ = _handlers(_NativeAndInlineLM(["</mm:think>Answer"]))
+    relayed = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
+    deltas = [chunk["choices"][0]["delta"] for chunk in relayed]
+
+    assert "".join(delta.get("content") or "" for delta in deltas) == "Answer"
+    assert "".join(delta.get("reasoning_content") or "" for delta in deltas) == "Native plan."

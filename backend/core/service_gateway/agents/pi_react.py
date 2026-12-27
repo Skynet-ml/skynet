@@ -376,7 +376,7 @@ def output_chunk(output: Any) -> str:
 
 
 # Longest first: "<think>" is not a prefix of "<thinking>", but both share "<think".
-_THINK_TAGS = (("<thinking>", "</thinking>"), ("<think>", "</think>"))
+_THINK_TAGS = (("<thinking>", "</thinking>"), ("<think>", "</think>"), ("<mm:think>", "</mm:think>"))
 
 
 class _InlineThinking:
@@ -385,6 +385,8 @@ class _InlineThinking:
     Some hosts (Fireworks and OpenRouter MiniMax, many OpenAI-compatible
     BYOK endpoints) send the thinking inline in the content. LiteLLM strips
     it only from a whole reply, so a streamed reply keeps it in the content.
+    A host that moves the thinking to its own field can leave the closing
+    tag at the start of the content; that tag is dropped (SKY-1747).
     Text that may be the start of a tag waits for the next chunk.
     """
 
@@ -411,9 +413,11 @@ class _InlineThinking:
             head = self._pending.lstrip()
             tag = next(((open_, close) for open_, close in _THINK_TAGS if head.startswith(open_)), None)
             if tag is None:
-                if any(open_.startswith(head) for open_, _ in _THINK_TAGS):
+                if any(mark.startswith(head) for pair in _THINK_TAGS for mark in pair):
                     return "", ""
-                self._state, content, self._pending = "done", self._pending, ""
+                stray = next((close for _, close in _THINK_TAGS if head.startswith(close)), None)
+                content = self._pending if stray is None else head[len(stray) :].lstrip()
+                self._state, self._pending = "done", ""
                 return "", content
             self._state, self._close, self._pending = "inside", tag[1], head[len(tag[0]) :]
         end = self._pending.find(self._close)
@@ -1235,7 +1239,7 @@ class ReactOnPi:
                 output = {"text": output}
             if isinstance(output, dict) and output.get("text"):
                 thinking, text = _split_inline_thinking(output["text"])
-                if thinking:
+                if text != output["text"]:
                     joined = "\n".join(part for part in (output.get("reasoning_content"), thinking) if part)
                     output = {**output, "text": text, "reasoning_content": joined}
                     inline.thought = thinking
