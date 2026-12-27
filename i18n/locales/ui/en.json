@@ -6000,7 +6000,10 @@
   "settings.phone.pair.description": "Pair only your own phone.",
   "agent.phone.from": "From {name}",
   "agent.phone.answered": "Answered on {name}",
-  "settings.phone.offline_note": "When this computer sleeps, is off, or {term.appName} is closed, the phone shows it as offline.",
+  "settings.phone.offline_note": "While phone control is on, {term.appName} stays in the menu bar or the system tray after you close its window. When this computer sleeps, is off, or you quit {term.appName}, the phone shows it as offline.",
   "agent.phone.answered_elsewhere": "Another device already answered this.",
-  "app.shell.search.kw.phone_control": "security phone control remote mobile pair terminal files awake sleep"
+  "app.shell.search.kw.phone_control": "security phone control remote mobile pair terminal files awake sleep",
+  "desktop.tray.open": "Open {term.appName}",
+  "desktop.tray.quit": "Quit {term.appName}",
+  "desktop.tray.status": "Phone control is on, so {term.appName} runs with no window"
 }

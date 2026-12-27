@@ -24,6 +24,7 @@ from ...local.chat_providers.base import ChatMode
 from ...local.remote import command_log, dialog_proof, policy
 from ...local.remote.bridge import Bridge
 from ...local.remote.dialog_proof import WaitingChange
+from ...local.remote.turns import live_turns
 from ...service_gateway.agents.chat_stop import turn_runs
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -126,9 +127,12 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
 
         Returns:
             Each limit, the folders, the chosen chats and the phones without their keys. Then the state of the
-            connection, and ``turn_running``, which the desktop app reads for its awake lock.
+            connection, and ``turn_running``, which the desktop app reads for its awake lock. A turn that waits for
+            the person does not count.
         """
         limits = policy.read_limits(engine, username)
+        # Such a turn can wait for days, and the computer must not stay awake for it.
+        waiting = [turn.end for turn in live_turns.all_running() if turn.approvals or turn.questions]
         return {
             "enabled": limits.enabled,
             "all_chats": limits.all_chats,
@@ -145,7 +149,7 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
             "supported_groups": bridge.supported_groups if bridge else [],
             "connection": bridge.connection if bridge else "off",
             "connected": bridge.connected() if bridge else [],
-            "turn_running": turn_runs(),
+            "turn_running": turn_runs(but_not=waiting),
         }
 
     def apply() -> None:

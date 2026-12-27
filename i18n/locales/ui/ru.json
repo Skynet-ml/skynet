@@ -6000,7 +6000,10 @@
   "settings.phone.pair.description": "Подключайте только свой телефон.",
   "agent.phone.from": "С устройства {name}",
   "agent.phone.answered": "Ответ дан на {name}",
-  "settings.phone.offline_note": "Когда компьютер спит или выключен либо {term.appName} закрыт, телефон показывает его не в сети.",
+  "settings.phone.offline_note": "Пока управление с телефона включено, {term.appName} остаётся в строке меню или в области уведомлений после закрытия окна. Когда компьютер спит или выключен либо вы завершили {term.appName}, телефон показывает его не в сети.",
   "agent.phone.answered_elsewhere": "На другом устройстве уже ответили.",
-  "app.shell.search.kw.phone_control": "безопасность управление с телефона удалённо мобильный сопряжение терминал файлы сон security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "безопасность управление с телефона удалённо мобильный сопряжение терминал файлы сон security phone remote pair terminal",
+  "desktop.tray.open": "Открыть {term.appName}",
+  "desktop.tray.quit": "Завершить {term.appName}",
+  "desktop.tray.status": "Управление с телефона включено, поэтому {term.appName} работает без окна"
 }

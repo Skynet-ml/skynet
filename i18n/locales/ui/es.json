@@ -6000,7 +6000,10 @@
   "settings.phone.pair.description": "Vincula solo tu propio teléfono.",
   "agent.phone.from": "Desde {name}",
   "agent.phone.answered": "Respondido en {name}",
-  "settings.phone.offline_note": "Cuando este ordenador está en reposo o apagado, o {term.appName} está cerrado, el teléfono lo muestra sin conexión.",
+  "settings.phone.offline_note": "Mientras el control desde el teléfono está activado, {term.appName} sigue en la barra de menús o en la bandeja del sistema después de cerrar su ventana. Cuando este ordenador está en reposo o apagado, o sales de {term.appName}, el teléfono lo muestra sin conexión.",
   "agent.phone.answered_elsewhere": "Otro dispositivo ya ha respondido.",
-  "app.shell.search.kw.phone_control": "seguridad control desde el teléfono remoto móvil vincular terminal archivos reposo security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "seguridad control desde el teléfono remoto móvil vincular terminal archivos reposo security phone remote pair terminal",
+  "desktop.tray.open": "Abrir {term.appName}",
+  "desktop.tray.quit": "Salir de {term.appName}",
+  "desktop.tray.status": "El control desde el teléfono está activado, así que {term.appName} funciona sin ventana"
 }

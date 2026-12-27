@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
-from collections.abc import Generator
+from collections.abc import Collection, Generator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -170,9 +170,16 @@ def stop_ending(end: TurnEnd) -> bool:
     return bool(turns)
 
 
-def turn_runs() -> bool:
-    """Tell whether this process streams any turn now."""
-    return bool(_TURNS)
+def turn_runs(but_not: Collection[TurnEnd] = ()) -> bool:
+    """Tell whether this process streams any turn now.
+
+    Args:
+        but_not: The ends of the turns that do not count.
+
+    Returns:
+        True when another turn runs.
+    """
+    return any(all(turn.end is not end for end in but_not) for turn in tuple(_TURNS))
 
 
 def lose_turns() -> None:

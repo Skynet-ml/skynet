@@ -6000,7 +6000,10 @@
   "settings.phone.pair.description": "Yalnızca kendi telefonunuzu eşleştirin.",
   "agent.phone.from": "Gönderen: {name}",
   "agent.phone.answered": "{name} üzerinde yanıtlandı",
-  "settings.phone.offline_note": "Bu bilgisayar uykuda veya kapalıyken ya da {term.appName} kapalıyken telefon onu çevrimdışı gösterir.",
+  "settings.phone.offline_note": "Telefondan kontrol açıkken penceresini kapattığınızda {term.appName} menü çubuğunda veya sistem tepsisinde kalır. Bu bilgisayar uykuda veya kapalıyken ya da {term.appName}’ten çıktığınızda telefon onu çevrimdışı gösterir.",
   "agent.phone.answered_elsewhere": "Başka bir cihaz zaten yanıtladı.",
-  "app.shell.search.kw.phone_control": "güvenlik telefondan kontrol uzaktan mobil eşleştirme terminal dosyalar uyku security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "güvenlik telefondan kontrol uzaktan mobil eşleştirme terminal dosyalar uyku security phone remote pair terminal",
+  "desktop.tray.open": "{term.appName}’i aç",
+  "desktop.tray.quit": "{term.appName}’ten çık",
+  "desktop.tray.status": "Telefondan kontrol açık, bu yüzden {term.appName} penceresiz çalışıyor"
 }

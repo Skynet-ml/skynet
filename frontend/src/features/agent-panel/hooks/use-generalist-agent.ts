@@ -89,7 +89,7 @@ import {
   withSideCents,
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
-import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
+import { endComputerChat, endComputerTurn, reportWorkingChat, startComputerTurn } from "../lib/computer-state";
 import { withBackgroundEnd, withSubagentWaiting } from "../lib/background-end";
 import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
@@ -3091,6 +3091,19 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     }
     return out;
   }, [sessions]);
+
+  const workingChatsRef = React.useRef<ReadonlySet<string>>(new Set());
+  const reportWorkingChats = React.useCallback((next: ReadonlySet<string>) => {
+    for (const id of workingChatsRef.current) if (!next.has(id)) reportWorkingChat(id, false);
+    for (const id of next) if (!workingChatsRef.current.has(id)) reportWorkingChat(id, true);
+    workingChatsRef.current = next;
+  }, []);
+  React.useEffect(() => {
+    reportWorkingChats(
+      new Set([...busyConversationIds].filter((id) => !waitingConversationIds.has(id))),
+    );
+  }, [reportWorkingChats, busyConversationIds, waitingConversationIds]);
+  React.useEffect(() => () => reportWorkingChats(new Set()), [reportWorkingChats]);
 
   // Claude Desktop starts a draft's CLI as soon as the new chat opens, and again when a pick
   // changes, so the first message skips the CLI's start-up. The server keeps one such CLI.

@@ -6000,7 +6000,10 @@
   "settings.phone.pair.description": "自分のスマートフォンだけをペアリングしてください。",
   "agent.phone.from": "{name} から",
   "agent.phone.answered": "{name} で回答済み",
-  "settings.phone.offline_note": "このコンピューターがスリープ中か電源オフのとき、または {term.appName} を閉じているとき、スマートフォンにはオフラインと表示されます。",
+  "settings.phone.offline_note": "スマートフォンからの操作がオンの間、ウィンドウを閉じても {term.appName} はメニューバーまたはシステムトレイに残ります。このコンピューターがスリープ中か電源オフのとき、または {term.appName} を終了したとき、スマートフォンにはオフラインと表示されます。",
   "agent.phone.answered_elsewhere": "別のデバイスがすでに回答しました。",
-  "app.shell.search.kw.phone_control": "セキュリティ スマートフォンからの操作 リモート 携帯 ペアリング ターミナル ファイル スリープ security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "セキュリティ スマートフォンからの操作 リモート 携帯 ペアリング ターミナル ファイル スリープ security phone remote pair terminal",
+  "desktop.tray.open": "{term.appName} を開く",
+  "desktop.tray.quit": "{term.appName} を終了",
+  "desktop.tray.status": "スマートフォンからの操作がオンのため、{term.appName} はウィンドウなしで動作しています"
 }

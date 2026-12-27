@@ -376,6 +376,9 @@ class Bridge:
 
     async def _apply(self) -> None:
         """Bring the connections, sessions and commands in line with the limits."""
+        if self._limits is None or not self._limits.enabled:
+            # Not behind the lock: phone control can be on again before this change has its turn.
+            self.pairings.end("failed")
         async with self._applying:
             limits = self._limits
             is_on = limits is not None and limits.enabled
@@ -400,7 +403,6 @@ class Bridge:
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
                 self._on = [asyncio.create_task(work) for work in (self.relay.run(), self._keep_house(), watch)]
             elif not is_on and self._on:
-                self.pairings.end("failed")
                 for task in self._on:
                     task.cancel()
                 await asyncio.gather(*self._on, return_exceptions=True)

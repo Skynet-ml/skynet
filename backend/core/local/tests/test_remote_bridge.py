@@ -794,6 +794,40 @@ async def test_an_unknown_mode_is_the_narrowest_one(world: World) -> None:
     assert (world.calls[0]["trust_mode"], world.calls[0]["model_config"].name) == ("supervised", MODEL)
 
 
+async def test_a_turn_that_waits_for_the_person_does_not_keep_the_computer_awake(world: World) -> None:
+    """Nobody can answer for days, so such a turn counts only until it asks, and again after the answer."""
+    release = asyncio.Event()
+
+    async def script(config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[Any]:
+        """Ask for one command, and work on after the answer."""
+        async for event in asks(config, provider):
+            if isinstance(event, TextDelta):
+                await release.wait()
+            yield event
+
+    world.script = script
+
+    async def runs() -> bool:
+        """Read what the desktop app reads for its awake lock."""
+        return (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["turn_running"]
+
+    phone = await world.phone()
+    await phone.ask("chats.send", {"client_turn_id": "t", "text": "x"}, chat=CHAT)
+    turn = await world.turn()
+    await until(lambda: turn.approvals)
+    assert await runs() is False
+    call_id = next(iter(turn.approvals))
+    status, _ = await desk_answers(
+        world.app, "/optimizations/generalist-agent/confirm", {"call_id": call_id, "approved": True}
+    )
+    assert status == 200
+    await until(lambda: not turn.approvals)
+    assert await runs() is True
+    release.set()
+    await until(lambda: not live_turns.running(CHAT))
+    assert await runs() is False
+
+
 async def test_a_closed_window_does_not_end_the_turn(world: World) -> None:
     """The window and the phone follow one turn. The turn goes on after the window closes, and is stored one time."""
     release = asyncio.Event()
@@ -2802,6 +2836,41 @@ async def test_a_pairing_needs_phone_control(world: World) -> None:
         dialog_proof.read(USER, change_id)
     with pytest.raises(policy.LimitError):
         await on_thread(world.bridge.start_pairing)
+    assert world.rows(RemoteControlPhoneModel) == []
+
+
+@pytest.mark.parametrize("way", ["off", "off while a change is applied", "sign out", "other account"])
+async def test_an_open_code_is_dead_after_phone_control_was_off(world: World, way: str) -> None:
+    """Off and a sign-out end the open code, and it does not work again after phone control goes on."""
+    await until(lambda: world.bridge.connection == "online")
+    code, offer = await start_pairing(world)
+    request = phone_pairing(code).request(offer)
+    if way == "off":
+        await desk_answers(world.app, "/local/remote-control/switches/enabled", {"on": False}, "PUT")
+    elif way == "off while a change is applied":
+        async with world.bridge._applying:
+            # The off waits behind another change, and phone control is on again before its turn comes.
+            off = asyncio.create_task(world.change(enabled=False))
+            await until(lambda: world.bridge._limits is not None and not world.bridge._limits.enabled)
+            await asyncio.sleep(0.05)
+            on = asyncio.create_task(world.change(enabled=True))
+            await until(lambda: world.bridge._limits is not None and world.bridge._limits.enabled)
+        await asyncio.gather(off, on)
+    elif way == "sign out":
+        await on_thread(hosted_link.clear_link, world.engine, USER)
+    else:
+        pair = {"access_token": "skyl_at_x", "refresh_token": "skyl_rt_x", "expires_in": 60, "scope": ""}
+        other = {**pair, "account": {"email": "other-test-account"}}
+        await on_thread(hosted_link._save_pair, world.engine, USER, other)
+    await world.change(enabled=True)
+    status, view = await desk_answers(world.app, f"/local/remote-control/pairing/{code['id']}", method="GET")
+    assert (status, view["state"]) == (200, "failed")
+    world.relay.frames_in.put_nowait(PairingText(LINK, request))
+    # A phone that asks for the offer gets none either.
+    world.relay.frames_in.put_nowait(PairingWanted(LINK))
+    await asyncio.sleep(0.1)
+    assert world.bridge.pairings.view(code["id"])["state"] == "failed"
+    assert world.relay.posted[LINK].empty()
     assert world.rows(RemoteControlPhoneModel) == []
 
 

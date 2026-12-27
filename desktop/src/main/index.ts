@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { app, autoUpdater, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, Menu, nativeImage, nativeTheme, powerMonitor, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, Tray, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
@@ -37,6 +37,7 @@ import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
 import { killTree, pythonCommand } from "./platform/process-control";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
 import { type ConsentBackend, createConsent, readRemoteControl } from "./remote-consent";
+import { createTray, PhoneBackground, trayIcon, trayTexts } from "./phone-background";
 import { endTurnsWithPage, handlePowerIpc, KeepAwake, REMOTE_POWER_FILE, RemoteTurns } from "./remote-power";
 import { ensurePrivateDir, loadDevSecrets, loadOrCreateSecrets, WEB_SECRETS_FILE, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
@@ -132,7 +133,25 @@ const keepAwake = new KeepAwake(
   { start: (type) => powerSaveBlocker.start(type), stop: (id) => powerSaveBlocker.stop(id) },
   path.join(dataDir, REMOTE_POWER_FILE),
 );
-const remoteTurns = new RemoteTurns(async () => consentBackend && readRemoteControl(consentBackend), keepAwake);
+const readPhoneControl = async () => consentBackend && readRemoteControl(consentBackend);
+const remoteTurns = new RemoteTurns(readPhoneControl, keepAwake);
+const dockIcon = () => path.join(__dirname, "..", "icons", currentTheme() === "dark" ? "dock-dark.png" : "dock-light.png");
+const phoneBackground = new PhoneBackground({
+  window: () => win,
+  read: readPhoneControl,
+  showTray: async (actions) => {
+    const texts = trayTexts(await appLocale(), app.name);
+    return createTray({ Tray, Menu }, trayIcon(nativeImage, dockIcon()), texts, actions);
+  },
+  onHide: closeAbout,
+  quit: () => app.quit(),
+  log,
+});
+/** Phone control or the backend changed, or the computer woke up. */
+function phoneControlChanged(): void {
+  remoteTurns.poke();
+  void phoneBackground.refresh();
+}
 let stopLinkWatch: (() => void) | null = null;
 let signInUrl: string | null = null;
 let finishingSignIn = false;
@@ -275,7 +294,7 @@ function nodeBinary(): string {
 
 /** The Dock icon follows the app theme; the .icns in Finder stays light. */
 function applyTheme(): void {
-  app.dock?.setIcon(path.join(__dirname, "..", "icons", currentTheme() === "dark" ? "dock-dark.png" : "dock-light.png"));
+  app.dock?.setIcon(dockIcon());
   win?.setBackgroundColor(windowBackground());
   if (isWindows()) win?.setTitleBarOverlay(titleBarOverlay(currentTheme()));
 }
@@ -612,7 +631,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   // the link, because the local link row can outlive a revoked link (SKY-329).
   hostedLink = new HostedLinkClient(apiOrigin, secrets.backendAuthSecret);
   consentBackend = { origin: apiOrigin, authSecret: secrets.backendAuthSecret, consentSecret: secrets.remoteConsentSecret };
-  remoteTurns.poke();
+  phoneControlChanged();
   await hostedLink.ensureLocalUser();
   let result: LinkCheck = "unreachable";
   try {
@@ -878,7 +897,7 @@ async function stopStack(): Promise<void> {
   stopReconnect();
   hostedLink = null;
   consentBackend = null;
-  remoteTurns.poke();
+  phoneControlChanged();
   signInUrl = null;
   const fe = frontend;
   const be = api;
@@ -913,6 +932,7 @@ async function stopStack(): Promise<void> {
  * ends its open requests, so the web server does not wait for them to stop.
  */
 function hideForQuit(): void {
+  phoneBackground.end();
   for (const w of BrowserWindow.getAllWindows()) {
     // The main window takes the About window with it, and a second destroy() throws.
     if (!w.isDestroyed()) w.destroy();
@@ -1010,6 +1030,9 @@ function createWindow(): void {
   win.webContents.on("will-redirect", (event) => {
     if (event.isMainFrame) guardNavigation(event, event.url);
   });
+  win.on("close", (event) => phoneBackground.onClose(event));
+  // Windows ends the session: the app must not hold it with a window that only hides.
+  win.on("session-end", () => phoneBackground.end());
   win.on("closed", () => {
     win = null;
     // An open About window would keep the app running without its main window.
@@ -1139,21 +1162,25 @@ onUpdateStatus((status) => {
   if (showsWebApp()) win?.webContents.send("updates:status", status);
 });
 /** The language of the web app: its saved choice, or Chromium's language, which the web app uses with no choice. */
-async function appLanguage(): Promise<"en" | "he"> {
+async function appLocale(): Promise<string> {
   const saved = win && frontendUrl ? await win.webContents.session.cookies.get({ url: frontendUrl, name: "app_locale" }) : [];
-  return (saved[0]?.value || app.getLocale()).toLowerCase().startsWith("he") ? "he" : "en";
+  return saved[0]?.value || app.getLocale();
 }
 const confirmRemoteChange = createConsent({
   backend: () => consentBackend,
-  language: appLanguage,
-  show: (options) => (win ? dialog.showMessageBox(win, options) : Promise.reject(new Error("the window is closed"))),
+  language: async () => ((await appLocale()).toLowerCase().startsWith("he") ? "he" : "en"),
+  show: (options) => {
+    // On a Mac the dialog is a part of the window, so nobody would see it on a hidden one.
+    phoneBackground.open();
+    return win ? dialog.showMessageBox(win, options) : Promise.reject(new Error("the window is closed"));
+  },
   log,
 });
 // The page sends only the id of the change. The main process reads the change from the backend.
 ipcMain.handle("remote:confirm", async (event, id: unknown) => {
   if (!fromAppPage(event)) return "failed";
   const result = await confirmRemoteChange(id);
-  if (result === "confirmed") remoteTurns.poke();
+  if (result === "confirmed") phoneControlChanged();
   return result;
 });
 handlePowerIpc(ipcMain, fromAppPage, keepAwake, remoteTurns, app);
@@ -1208,7 +1235,10 @@ if (!app.requestSingleInstanceLock()) {
   // Registered before ready: macOS sends the URL of a cold launch early.
   receiveAppLinks({
     app,
-    appWindow: () => win,
+    appWindow: () => {
+      phoneBackground.open();
+      return win;
+    },
     onLink: (link) => void handleAppLink(link),
     onSecondLaunch: (secondArgv) => {
       // The window is already gone while the stack stops. Open a new app after
@@ -1222,7 +1252,10 @@ if (!app.requestSingleInstanceLock()) {
   app.whenReady().then(() => {
     log(`Skynet desktop ${app.getVersion()} starting`);
     registerAppScheme();
-    powerMonitor.on("resume", () => remoteTurns.poke());
+    powerMonitor.on("resume", phoneControlChanged);
+    app.on("activate", () => phoneBackground.open());
+    // An update closes the windows before the app hears that it quits. Windows has no such updates.
+    if (!isWindows()) autoUpdater.on("before-quit-for-update", () => phoneBackground.end());
     clearCopiedFiles(copiedFilesDir);
     // Secure DNS first, the system resolver as fallback: some networks fail to
     // resolve the hosted sign-in page through the system resolver.

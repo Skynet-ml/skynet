@@ -6000,7 +6000,10 @@
   "settings.phone.pair.description": "Koppeln Sie nur Ihr eigenes Telefon.",
   "agent.phone.from": "Von {name}",
   "agent.phone.answered": "Beantwortet auf {name}",
-  "settings.phone.offline_note": "Wenn dieser Computer schläft oder aus ist oder {term.appName} geschlossen ist, zeigt das Telefon ihn als offline an.",
+  "settings.phone.offline_note": "Solange die Steuerung per Telefon an ist, bleibt {term.appName} nach dem Schließen des Fensters in der Menüleiste oder im Infobereich. Wenn dieser Computer schläft oder aus ist oder Sie {term.appName} beenden, zeigt das Telefon ihn als offline an.",
   "agent.phone.answered_elsewhere": "Ein anderes Gerät hat bereits geantwortet.",
-  "app.shell.search.kw.phone_control": "Sicherheit Steuerung per Telefon Fernsteuerung Handy koppeln Terminal Dateien Ruhezustand security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "Sicherheit Steuerung per Telefon Fernsteuerung Handy koppeln Terminal Dateien Ruhezustand security phone remote pair terminal",
+  "desktop.tray.open": "{term.appName} öffnen",
+  "desktop.tray.quit": "{term.appName} beenden",
+  "desktop.tray.status": "Die Steuerung per Telefon ist an, daher läuft {term.appName} ohne Fenster"
 }

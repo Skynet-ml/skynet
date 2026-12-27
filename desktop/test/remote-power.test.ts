@@ -31,7 +31,14 @@ const awakeOn = () => {
   return awake;
 };
 
+const GRACE = 60_000;
+/** The space between two turns is over. */
+const graceEnds = () => vi.advanceTimersByTime(GRACE);
+
 describe("KeepAwake", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
   it("is off by default, and keeps the wish of the person", () => {
     expect(new KeepAwake(blocker, file).enabled).toBe(false);
     awakeOn();
@@ -52,8 +59,35 @@ describe("KeepAwake", () => {
     // A failed or stopped turn reports its end in the same way, and can report it two times.
     awake.turn("b", false);
     awake.turn("b", false);
+    graceEnds();
     expect(locks.size).toBe(0);
     expect(blocker.stop).toHaveBeenCalledOnce();
+  });
+
+  it("holds the same lock over the space between two turns, and each end gets a full minute", () => {
+    const awake = awakeOn();
+    awake.turn("a", true);
+    awake.turn("a", false);
+    vi.advanceTimersByTime(GRACE - 1);
+    expect(locks.size).toBe(1);
+    // A queued message starts the next turn.
+    awake.turn("a", true);
+    vi.advanceTimersByTime(10 * GRACE);
+    expect(locks.size).toBe(1);
+    awake.turn("a", false);
+    vi.advanceTimersByTime(GRACE - 1);
+    // A second report of the end does not start the minute again.
+    awake.turn("a", false);
+    expect(locks.size).toBe(1);
+    vi.advanceTimersByTime(1);
+    expect(locks.size).toBe(0);
+    expect(blocker.start).toHaveBeenCalledOnce();
+  });
+
+  it("takes no lock for the end of a turn", () => {
+    awakeOn().turn("a", false);
+    graceEnds();
+    expect(blocker.start).not.toHaveBeenCalled();
   });
 
   it("holds no lock while the setting is off, and follows a change of it during a turn", () => {
@@ -90,8 +124,10 @@ describe("KeepAwake", () => {
     // A cancelled load and a load in a frame leave the page where it is.
     listeners.get("did-fail-load")?.({}, -3, "", "", true);
     listeners.get("did-fail-load")?.({}, -105, "", "", false);
+    graceEnds();
     expect(locks.size).toBe(1);
     listeners.get(event)?.(...args);
+    graceEnds();
     expect(locks.size).toBe(0);
   });
 });
@@ -123,6 +159,9 @@ describe("RemoteTurns", () => {
     backend.answer = quiet;
     await wait(1_000);
     expect(read).toHaveBeenCalledTimes(2);
+    await wait(GRACE - 1);
+    expect(locks.size).toBe(1);
+    await wait(1);
     expect(locks.size).toBe(0);
   });
 
@@ -132,16 +171,17 @@ describe("RemoteTurns", () => {
     await wait(0);
     awake.turn("a", true);
     backend.answer = quiet;
-    await wait(15_000);
+    await wait(15_000 + GRACE);
     expect(locks.size).toBe(1);
     backend.answer = running;
     await wait(15_000);
     awake.turn("a", false);
     // The page reloads, and the turn of the phone goes on.
     awake.endAll();
+    await wait(GRACE);
     expect(locks.size).toBe(1);
     backend.answer = quiet;
-    await wait(15_000);
+    await wait(15_000 + GRACE);
     expect(locks.size).toBe(0);
     expect(blocker.start).toHaveBeenCalledOnce();
   });
@@ -174,6 +214,7 @@ describe("RemoteTurns", () => {
     expect(read).toHaveBeenCalledOnce();
     expect(locks.size).toBe(1);
     awake.turn("a", false);
+    await wait(GRACE);
     expect(locks.size).toBe(0);
   });
 

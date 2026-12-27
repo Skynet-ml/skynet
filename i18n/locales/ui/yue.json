@@ -6000,7 +6000,10 @@
   "settings.phone.pair.description": "只可以配對你自己嘅手機。",
   "agent.phone.from": "嚟自 {name}",
   "agent.phone.answered": "已經喺 {name} 回答",
-  "settings.phone.offline_note": "呢部電腦瞓覺、熄機或者 {term.appName} 閂咗嗰陣，手機會顯示佢離線。",
+  "settings.phone.offline_note": "手機控制開住嗰陣，閂咗視窗之後 {term.appName} 會留喺選單列或者系統匣。呢部電腦瞓覺、熄機或者你結束 {term.appName} 之後，手機會顯示佢離線。",
   "agent.phone.answered_elsewhere": "另一部裝置已經答咗。",
-  "app.shell.search.kw.phone_control": "安全 手機控制 遙距 流動裝置 配對 終端機 檔案 睡眠 security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "安全 手機控制 遙距 流動裝置 配對 終端機 檔案 睡眠 security phone remote pair terminal",
+  "desktop.tray.open": "打開 {term.appName}",
+  "desktop.tray.quit": "結束 {term.appName}",
+  "desktop.tray.status": "手機控制已開啟，所以 {term.appName} 喺冇視窗嘅情況下運行"
 }

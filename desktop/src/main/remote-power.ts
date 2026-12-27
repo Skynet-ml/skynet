@@ -4,18 +4,22 @@ import { isWindows, type Platform } from "./platform";
 
 /** "Keep this computer awake while an agent works" and "Start at login" (SKY-1710). */
 
+const GRACE_MS = 60_000;
+
 /** The file in the data folder that keeps the wish. It is not a limit of the phone, so it needs no dialog. */
 export const REMOTE_POWER_FILE = "remote-power.json";
 
 /**
  * Keep the computer awake while a turn runs. The web app reports the start and the end of each turn, also of a
  * turn that fails or that the user stops. When its page goes away, nobody reports the end, so `endAll` ends them all.
- * `RemoteTurns` reports the turns that no window follows. The lock ends when neither one says that a turn runs.
+ * `RemoteTurns` reports the turns that no window follows. A turn that waits for the person does not count, for both.
+ * The lock ends a minute after neither one says that a turn works, because a queued message can start next.
  */
 export class KeepAwake {
   private readonly turns = new Set<string>();
   private remote = false;
   private lock: number | null = null;
+  private grace: NodeJS.Timeout | undefined;
   private on: boolean;
 
   constructor(
@@ -59,6 +63,13 @@ export class KeepAwake {
     this.update();
   }
 
+  /** Let the computer sleep now. */
+  release(): void {
+    this.turns.clear();
+    this.remote = false;
+    this.unlock();
+  }
+
   private apply(on: boolean): void {
     this.on = on;
     this.update();
@@ -67,11 +78,19 @@ export class KeepAwake {
   private update(): void {
     const needed = this.on && (this.turns.size > 0 || this.remote);
     // The screen can still turn off. A closed laptop sleeps in any case.
-    if (needed && this.lock === null) this.lock = this.blocker.start("prevent-app-suspension");
-    else if (!needed && this.lock !== null) {
-      this.blocker.stop(this.lock);
-      this.lock = null;
-    }
+    if (needed) {
+      clearTimeout(this.grace);
+      this.grace = undefined;
+      this.lock ??= this.blocker.start("prevent-app-suspension");
+    } else if (!this.on) this.unlock();
+    else if (this.lock !== null) this.grace ??= setTimeout(() => this.unlock(), GRACE_MS);
+  }
+
+  private unlock(): void {
+    clearTimeout(this.grace);
+    this.grace = undefined;
+    if (this.lock !== null) this.blocker.stop(this.lock);
+    this.lock = null;
   }
 }
 
@@ -117,10 +136,7 @@ export class RemoteTurns {
   /** Give the backend a new minute. After it, no turn of a silent backend holds the lock. */
   private listen(): void {
     clearTimeout(this.silence);
-    this.silence = setTimeout(() => {
-      this.awake.endAll();
-      this.awake.setRemote(false);
-    }, SILENCE_MS);
+    this.silence = setTimeout(() => this.awake.release(), SILENCE_MS);
   }
 
   private stop(): void {

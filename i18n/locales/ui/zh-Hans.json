@@ -6000,7 +6000,10 @@
   "settings.phone.pair.description": "只配对你自己的手机。",
   "agent.phone.from": "来自 {name}",
   "agent.phone.answered": "已在 {name} 上回答",
-  "settings.phone.offline_note": "这台电脑睡眠、关机或 {term.appName} 关闭时，手机会将其显示为离线。",
+  "settings.phone.offline_note": "手机控制开启时，关闭窗口后 {term.appName} 会留在菜单栏或系统托盘中。这台电脑睡眠、关机或你退出 {term.appName} 时，手机会将其显示为离线。",
   "agent.phone.answered_elsewhere": "另一台设备已对此作出回答。",
-  "app.shell.search.kw.phone_control": "安全 手机控制 远程 移动设备 配对 终端 文件 睡眠 security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "安全 手机控制 远程 移动设备 配对 终端 文件 睡眠 security phone remote pair terminal",
+  "desktop.tray.open": "打开 {term.appName}",
+  "desktop.tray.quit": "退出 {term.appName}",
+  "desktop.tray.status": "手机控制已开启，{term.appName} 在无窗口状态下运行"
 }
