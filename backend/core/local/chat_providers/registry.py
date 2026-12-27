@@ -43,11 +43,13 @@ _CODEX = "codex-cli"
 _ANTIGRAVITY = "antigravity"
 # Their model lists hold only what the account's own sign-ins give.
 _BY_SIGN_IN = frozenset({"pi", "opencode", "fx"})
+# The CLIs whose models depend on the account. Claude Code has the same models for each account.
+BY_ACCOUNT = _BY_SIGN_IN | {_CODEX}
 # A listing starts ``agy acp``, which opens a browser sign-in when it is signed out. So only a user action
 # starts it, and until then the menu has this one row, which runs the CLI's own default model.
 _ANTIGRAVITY_DEFAULT = ProviderModel("default", "Default")
-# The last Codex rows of each account, by account id.
-_codex_rows: dict[str, list[dict[str, Any]]] = {}
+# The last rows of each account of the CLIs in ``BY_ACCOUNT``, by provider id and account id.
+_account_rows: dict[tuple[str, str], list[dict[str, Any]]] = {}
 
 
 def _load() -> dict[str, ProviderFactory]:
@@ -287,14 +289,21 @@ async def host_cli_listing(
         if await asyncio.to_thread(_shows, provider, choice):
             shown.append((provider, choice.label if choice else None))
     asked = {**(accounts or {}), _CODEX: codex_account, "claude-code": claude_account}
-    codex_key = await asyncio.to_thread(_account_key, _CODEX, codex_account)
+    keys = {
+        provider.provider_id: await asyncio.to_thread(
+            _account_key, provider.provider_id, asked.get(provider.provider_id)
+        )
+        for provider, _ in shown
+        if provider.provider_id in BY_ACCOUNT
+    }
     groups = await asyncio.gather(
         *(_rows(provider, label, asked.get(provider.provider_id), user_asked) for provider, label in shown)
     )
     for (provider, _), (rows, out) in zip(shown, groups, strict=True):
+        account = keys.get(provider.provider_id)
         # An empty answer can be a failure, which must not lose the models.
-        if provider.provider_id == _CODEX and (rows or out or codex_key not in _codex_rows):
-            _codex_rows[codex_key] = rows
+        if account and (rows or out or (provider.provider_id, account) not in _account_rows):
+            _account_rows[provider.provider_id, account] = rows
     signed_out = [
         {"provider": provider.provider_id, "provider_label": label or provider.label}
         for (provider, label), (_, out) in zip(shown, groups, strict=True)
@@ -317,50 +326,71 @@ def runnable(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [row for row in rows if row["provider"] != _ANTIGRAVITY]
 
 
-async def known_rows(rows: list[dict[str, Any]], codex_account: str | None) -> list[dict[str, Any]]:
+async def are_default(accounts: Mapping[str, str]) -> bool:
+    """Tell whether a listing for a chat's accounts gives the same rows as one for the default accounts.
+
+    Args:
+        accounts: The chat's account of each CLI in ``BY_ACCOUNT`` that has one, by provider id.
+
+    Returns:
+        Whether each account is the default of its CLI.
+    """
+    for provider_id, account in accounts.items():
+        if account != await asyncio.to_thread(_account_key, provider_id, None):
+            return False
+    return True
+
+
+async def known_rows(rows: list[dict[str, Any]], accounts: Mapping[str, str]) -> list[dict[str, Any]]:
     """Keep the rows of an earlier listing that a chat can run now, and start no CLI.
 
     Args:
-        rows: Rows of an earlier listing, which can be of another Codex account.
-        codex_account: The chat's Codex account, or ``None`` for the default.
+        rows: Rows of an earlier listing, which can be of other accounts.
+        accounts: The chat's account of each CLI in ``BY_ACCOUNT``. A CLI without one gets its default.
 
     Returns:
-        The rows, with only the Codex rows that are known for the chat's account.
+        The rows, where each CLI in ``BY_ACCOUNT`` has only the rows that are known for the chat's account.
     """
-    if any(row["provider"] == _CODEX for row in rows):
-        own = _codex_rows.get(await asyncio.to_thread(_account_key, _CODEX, codex_account), [])
-        rows = [*own, *(row for row in rows if row["provider"] != _CODEX)]
-    return runnable(rows)
+    kept: list[dict[str, Any]] = []
+    for provider_id in dict.fromkeys(row["provider"] for row in rows):
+        if provider_id in BY_ACCOUNT:
+            account = await asyncio.to_thread(_account_key, provider_id, accounts.get(provider_id))
+            kept.extend(_account_rows.get((provider_id, account), []))
+        else:
+            kept.extend(row for row in rows if row["provider"] == provider_id)
+    return runnable(kept)
 
 
-async def tagged_rows(provider_id: str, codex_account: str | None = None) -> list[dict[str, Any]]:
+async def tagged_rows(provider_id: str, accounts: Mapping[str, str]) -> list[dict[str, Any]]:
     """Return one provider's rows for a tagged model that the last full listing missed.
 
     Args:
         provider_id: The provider.
-        codex_account: The chat's Codex account, or ``None`` for the default.
+        accounts: The chat's account of each CLI in ``BY_ACCOUNT``. A CLI without one gets its default.
 
     Returns:
-        The rows that this process has; Codex lists itself once for an account with none.
+        The rows that this process has; a CLI in ``BY_ACCOUNT`` lists itself once for an account with none.
     """
-    if provider_id == _CODEX:
-        rows = _codex_rows.get(await asyncio.to_thread(_account_key, _CODEX, codex_account))
+    if provider_id in BY_ACCOUNT:
+        account = await asyncio.to_thread(_account_key, provider_id, accounts.get(provider_id))
+        rows = _account_rows.get((provider_id, account))
         if rows is not None:
             return rows
-    rows, _ = await host_cli_listing(codex_account, provider_id=provider_id)
+    rows, _ = await host_cli_listing(accounts.get(_CODEX), provider_id=provider_id, accounts=accounts)
     return runnable(rows)
 
 
-async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
+async def host_cli_models(accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
     """List the model rows of :func:`host_cli_listing` that a subagent can run.
 
     Args:
-        codex_account: The chat's Codex account, or ``None`` for the default.
+        accounts: The chat's account of each CLI in ``BY_ACCOUNT``. A CLI without one gets its default.
 
     Returns:
         The rows.
     """
-    rows, _ = await host_cli_listing(codex_account)
+    accounts = accounts or {}
+    rows, _ = await host_cli_listing(accounts.get(_CODEX), accounts=accounts)
     return runnable(rows)
 
 

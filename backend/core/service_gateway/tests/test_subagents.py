@@ -9,7 +9,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -323,11 +323,11 @@ def _mac_menu(
         cli: The signed-in host CLIs' model rows; ``None`` for none.
     """
 
-    async def host_cli_models(codex_account: str | None = None) -> list[dict[str, Any]]:
+    async def host_cli_models(accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
         """List the faked host CLI models.
 
         Args:
-            codex_account: The chat's Codex account.
+            accounts: The chat's accounts.
 
         Returns:
             The rows.
@@ -500,18 +500,18 @@ def test_the_subagent_catalogue_asks_for_the_chats_codex_account(
     """
     asked: list[str | None] = []
 
-    async def menu(*_args: Any, codex_account: str | None = None, **_kwargs: Any) -> list[CatalogModel]:
+    async def menu(*_args: Any, accounts: Mapping[str, str], **_kwargs: Any) -> list[CatalogModel]:
         """Record the account.
 
         Args:
             *_args: Unused.
-            codex_account: The account asked for.
+            accounts: The accounts asked for.
             **_kwargs: Unused.
 
         Returns:
             No models.
         """
-        asked.append(codex_account)
+        asked.append(accounts.get("codex-cli"))
         return []
 
     monkeypatch.setattr(settings, "local_mode", True)
@@ -2780,11 +2780,11 @@ async def test_a_turn_start_lists_no_host_cli_and_a_subagent_call_still_reads_th
     listings: list[int] = []
     listing = local_model_menu.registry.host_cli_models
 
-    async def counted_listing(codex_account: str | None = None) -> list[dict[str, Any]]:
+    async def counted_listing(accounts: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
         """Count a host CLI listing, then list the faked rows.
 
         Args:
-            codex_account: The chat's Codex account.
+            accounts: The chat's accounts.
 
         Returns:
             The rows.
