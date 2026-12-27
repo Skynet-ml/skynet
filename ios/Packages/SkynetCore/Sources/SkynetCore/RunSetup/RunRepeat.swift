@@ -1,0 +1,138 @@
+import Foundation
+
+/// Restart and copy of one run.
+@MainActor
+public final class RunRepeatModel {
+    public enum Prompt: Sendable, Equatable {
+        /// A restart deletes the old result, and it uses the balance again.
+        case restart
+        /// The chat already has a setup that the copy would replace.
+        case replaceSetup
+    }
+
+    public enum Outcome: Sendable, Equatable {
+        case restarted
+        /// The copy is in this chat. The run setup opens at the review.
+        case copied(conversationID: String)
+    }
+
+    public enum Problem: Sendable, Equatable {
+        /// The run is in another state than the person saw.
+        case stateChanged
+        /// The server refuses a restart of a run with its own budget. A copy works.
+        case restartNeedsCopy
+        case cannotRestart
+        case cannotCopy
+        /// The run has no chat of the person. The copy needs a chat: call `copy(into:)`.
+        case needsChat
+        /// No answer arrived, so the restart may have worked. Only the reloaded run tells.
+        case unconfirmed
+        case other(RunSetupProblem)
+    }
+
+    public struct State: Sendable, Equatable {
+        public internal(set) var prompt: Prompt?
+        public internal(set) var isBusy = false
+        public internal(set) var problem: Problem?
+        public internal(set) var outcome: Outcome?
+    }
+
+    public private(set) var state = State() {
+        didSet { onChange?(state) }
+    }
+    public var onChange: ((State) -> Void)?
+
+    public let runID: String
+    private let client: RunSetupClient
+    private var conversationID: String?
+
+    public init(runID: String, connection: any RunSetupConnection) {
+        self.runID = runID
+        client = RunSetupClient(connection: connection)
+    }
+
+    /// The server restarts only a run in one of these states.
+    public nonisolated static func canRestart(status: String) -> Bool {
+        status == "failed" || status == "cancelled"
+    }
+
+    public func askRestart() {
+        guard !state.isBusy else { return }
+        state.problem = nil
+        state.outcome = nil
+        state.prompt = .restart
+    }
+
+    public func dismissPrompt() {
+        state.prompt = nil
+    }
+
+    public func confirmPrompt() async {
+        guard !state.isBusy, let prompt = state.prompt else { return }
+        state.prompt = nil
+        switch prompt {
+        case .restart: await restart()
+        case .replaceSetup: await copy(replace: true)
+        }
+    }
+
+    /// Copies into the run's own setup chat, or into `conversationID`.
+    public func copy(into conversationID: String? = nil) async {
+        guard !state.isBusy else { return }
+        self.conversationID = conversationID
+        await copy(replace: false)
+    }
+
+    private func restart() async {
+        state.isBusy = true
+        do {
+            try await client.restart(runID)
+            state.outcome = .restarted
+        } catch {
+            state.problem = Self.restartProblem(RunSetupFailure(error))
+        }
+        state.isBusy = false
+    }
+
+    private static func restartProblem(_ failure: RunSetupFailure) -> Problem {
+        guard !failure.leavesResultOpen, case .refused(_, let code) = failure else { return .unconfirmed }
+        switch code {
+        case "optimization.cannot_resubmit_payload": return .restartNeedsCopy
+        case "optimization.retry_wrong_status": return .stateChanged
+        case "optimization.restart_target_retired", "optimization.retry_no_payload": return .cannotRestart
+        default: return .other(RunSetupProblem(failure))
+        }
+    }
+
+    private func copy(replace: Bool) async {
+        state.isBusy = true
+        state.problem = nil
+        state.outcome = nil
+        do {
+            let id: String
+            if let conversationID {
+                id = conversationID
+            } else {
+                do {
+                    id = try await client.chatID(ofRun: runID)
+                } catch where RunSetupFailure(error).isNotFound {
+                    state.isBusy = false
+                    state.problem = .needsChat
+                    return
+                }
+                conversationID = id
+            }
+            switch try await client.copy(runID, into: id, replace: replace) {
+            case nil: state.outcome = .copied(conversationID: id)
+            case "setup_in_progress": state.prompt = .replaceSetup
+            case "chat_not_found": state.problem = .needsChat
+            case "clone_not_found": state.problem = .cannotCopy
+            case "storage_full", "setup_too_large": state.problem = .other(.storageFull)
+            case .some: state.problem = .other(.other(status: nil))
+            }
+        } catch {
+            state.problem = .other(RunSetupProblem(RunSetupFailure(error)))
+        }
+        state.isBusy = false
+    }
+}

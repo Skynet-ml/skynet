@@ -1,0 +1,501 @@
+import Foundation
+import Testing
+
+@testable import SkynetCore
+
+@MainActor
+struct RunSetupReviewTests {
+    let server = FakeSetupServer()
+    let clock = SetupClock()
+
+    private func model(pendingStart: RunSetupPendingStart? = nil) -> RunSetupReviewModel {
+        var count = 0
+        return RunSetupReviewModel(
+            conversationID: "chat-1", connection: server, writer: "phone-1", pendingStart: pendingStart,
+            pace: clock.pace,
+            newKey: {
+                count += 1
+                return "key-\(count)"
+            })
+    }
+
+    private func opened() async -> RunSetupReviewModel {
+        let model = model()
+        await open(model)
+        return model
+    }
+
+    /// Waits for the first look at the lease and the review.
+    private func open(_ model: RunSetupReviewModel) async {
+        let sleeps = clock.sleeps.count
+        model.open()
+        await setupEventually("the review opens") { clock.sleeps.count > sleeps }
+    }
+
+    /// Waits for the next look at the lease.
+    private func nextLook() async {
+        let sleeps = clock.sleeps.count
+        clock.wake()
+        await setupEventually("the lease is read again") { clock.sleeps.count > sleeps }
+    }
+
+    private var keys: [String?] { server.submits.map(\.idempotencyKey) }
+
+    // MARK: Review
+
+    @Test func aReadySetupCanStart() async {
+        let model = await opened()
+        let review = model.state.review
+        #expect(review?.goal == "Make the parser faster")
+        #expect(review?.repository == "octo/parser")
+        #expect(review?.branch == "main")
+        #expect(review?.editablePaths == ["src"])
+        #expect(review?.metric == "def score(): ...")
+        #expect(review?.inputs == RunSetupInputs(rowCount: 12, label: "cases", fields: ["text"]))
+        #expect(review?.engine == "auto")
+        #expect(model.state.payments == ["reflection": .credit])
+        #expect(model.state.limitCents == 300)
+        #expect(model.state.blockers.isEmpty)
+        #expect(model.state.canStart)
+    }
+
+    @Test(arguments: [
+        ("task_objective", RunSetupField.goal), ("repository", .repository), ("dataset", .inputs),
+        ("reflection_model_config", .model), ("metric_code", .metric), ("new_field", .other("new_field")),
+    ])
+    func aMissingFieldBlocksTheStart(name: String, field: RunSetupField) async {
+        server.missing = [name]
+        let model = await opened()
+        #expect(model.state.blockers == [.missing(field)])
+        #expect(!model.state.canStart)
+        await model.start()
+        #expect(server.submits.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("metric_code", RunSetupDesktopPart.metricCode), ("metric_hardening", .metricHardening),
+        ("dataset_upload", .datasetUpload), ("column_mapping", .columnMapping), ("local_folder", .localFolder),
+        ("local_cli", .localCLI), ("shinka_evolve", .shinkaEvolve), ("engine_settings", .engineSettings),
+        ("later", .other("later")),
+    ])
+    func aPartThatStaysOnTheComputerIsNamed(code: String, part: RunSetupDesktopPart) async {
+        server.unsupported = [["code": code], code]
+        let model = await opened()
+        #expect(model.state.blockers == [.onComputer(part)])
+        #expect(!model.state.canStart)
+    }
+
+    @Test func thePhoneFindsPartsForTheComputerByItself() async {
+        server.engine = "shinka_evolve"
+        server.missing = ["repo_path"]
+        server.secrets = [["name": "API_TOKEN"], ["name": "SAVED", "id": "s1"]]
+        let model = await opened()
+        #expect(
+            model.state.blockers == [
+                .missing(.localFolder), .onComputer(.localFolder), .onComputer(.newSecret(name: "API_TOKEN")),
+                .onComputer(.shinkaEvolve),
+            ])
+    }
+
+    @Test func aReviewWithUnknownPartsStillReads() throws {
+        let review = try RunSetupContract.review(SetupJSON(["revision": 1, "models": [["role": 1]], "missing": "x"]))
+        #expect(review.models.isEmpty)
+        #expect(throws: RunSetupFailure.unreadable) { try RunSetupContract.review(SetupJSON(["goal": "x"])) }
+    }
+
+    @Test func aSetupThatIsGoneIsNotAnError() async {
+        server.hasSetup = false
+        let model = await opened()
+        #expect(model.state.phase == .noSetup)
+        #expect(!model.state.canStart)
+    }
+
+    @Test func aFailedLoadCanBeRepeated() async {
+        server.isOnline = false
+        let model = await opened()
+        #expect(model.state.phase == .failed(.noConnection))
+        #expect(model.state.isOffline)
+        server.isOnline = true
+        await nextLook()
+        #expect(model.state.phase == .ready)
+        #expect(model.state.canStart)
+    }
+
+    // MARK: Money
+
+    @Test func aBudgetIsAFactWithNoAmount() async {
+        server.limit = nil
+        let model = await opened()
+        #expect(model.state.blockers == [.limitMissing])
+        model.setLimit(cents: 2000)
+        #expect(model.state.blockers == [.limitAboveBalance])
+        #expect(!model.state.canStart)
+        model.setLimit(cents: 1000)
+        #expect(model.state.canStart)
+        model.setLimit(cents: 0)
+        #expect(model.state.blockers == [.limitMissing])
+    }
+
+    @Test func anEmptyBalanceBlocksTheStart() async {
+        server.balance = 0
+        let model = await opened()
+        #expect(model.state.blockers == [.balanceEmpty])
+        #expect(!model.state.canStart)
+    }
+
+    @Test(arguments: [
+        (402, "billing.insufficient_funds", RunSetupProblem.balanceEmpty),
+        (402, "budget.insufficient", .limitAboveBalance), (402, "new.code", .balanceEmpty),
+        (422, "budget.invalid", .limitTooLow), (400, "billing.byok_model_not_served", .keyFailed),
+        (400, "submission.byok_provider_unsupported", .keyFailed), (400, "submission.validation_failed", .checkFailed),
+        (409, "quota.reached", .tooManyRuns), (429, "quota.concurrent_reached", .tooManyRuns),
+        (409, "wizard.setup_draft.unsupported", .onComputer), (409, "wizard.setup_draft.incomplete", .fieldMissing),
+        (403, "ai_consent.required", .consentNeeded), (409, "user.storage.quota_exceeded", .storageFull),
+        (418, "x", .other(status: 418)),
+    ])
+    func aRefusalHasNoServerText(status: Int, code: String, problem: RunSetupProblem) async {
+        let model = await opened()
+        server.intercept = { $0.target.contains("/submit") ? .error(status, code) : nil }
+        await model.start()
+        #expect(model.state.notice == .problem(problem))
+        #expect(model.state.startedRunID == nil)
+        #expect(model.state.pendingStart == nil)
+        let shown = String(describing: model.state).lowercased()
+        #expect(!shown.contains("$") && !shown.contains("http") && !shown.contains("add funds"))
+    }
+
+    // MARK: Payment
+
+    @Test func aRunWithAKeySendsTheKey() async throws {
+        server.secrets = [["name": "TOKEN", "id": "s1"]]
+        let model = await opened()
+        model.setPayment(.key(provider: "other"), role: "reflection")
+        #expect(model.state.payments["reflection"] == .credit)
+        model.setPayment(.key(provider: "openai"), role: "reflection")
+        await model.start()
+        #expect(model.state.startedRunID == "run-1")
+        let body = try SetupJSON(data: server.submits[0].body!)
+        #expect(body["conversation_id"].string == "chat-1")
+        #expect(body["revision"].int == 3)
+        #expect(body["max_cost_cents"].int == 300)
+        #expect(body["secret_ids"].strings == ["s1"])
+        let sent = body["models"].array![0]
+        #expect(sent["role"].string == "reflection")
+        #expect(sent["name"].string == "openai/gpt-mini")
+        #expect(sent["token_source"].string == "byok")
+        #expect(sent["byok_provider"].string == "openai")
+        #expect(body["username"].string == nil)
+    }
+
+    @Test func aKeyThatFailsAtTheStartDoesNotBecomeCredit() async {
+        let model = await opened()
+        model.setPayment(.key(provider: "openai"), role: "reflection")
+        server.keyWorks = false
+        await model.start()
+        #expect(model.state.notice == .problem(.keyFailed))
+        #expect(model.state.payments["reflection"] == .key(provider: "openai"))
+        #expect(model.state.blockers == [.keyFails(role: "reflection", provider: "openai")])
+        await model.start()
+        #expect(server.submits.count == 1)
+        #expect(server.runs.isEmpty)
+        // Only the person moves it to credit.
+        model.setPayment(.credit, role: "reflection")
+        await model.start()
+        #expect(model.state.startedRunID == "run-1")
+    }
+
+    @Test func aNewModelKeepsTheKeyOfTheOtherModel() async {
+        let key: [String: Any] = ["token_source": "byok", "byok_provider": "openai"]
+        server.otherModels = [
+            ["role": "metric", "name": "openai/judge", "token_source": "managed", "payment_choices": [key]]
+        ]
+        let model = await opened()
+        model.setPayment(.key(provider: "openai"), role: "metric")
+        model.setPayment(.key(provider: "openai"), role: "reflection")
+        await model.setModel(.init(name: "openai/gpt-mini", label: "GPT", payment: .credit))
+        #expect(model.state.payments == ["metric": .key(provider: "openai"), "reflection": .credit])
+    }
+
+    @Test func aKeyInTheSetupThatIsGoneBlocksTheStart() async {
+        server.payment = ["token_source": "byok", "byok_provider": "gone"]
+        let model = await opened()
+        #expect(model.state.blockers == [.keyFails(role: "reflection", provider: "gone")])
+    }
+
+    @Test func anUnknownPaymentAsksThePerson() async {
+        server.payment = ["token_source": "subscription"]
+        let model = await opened()
+        #expect(model.state.blockers == [.choosePayment(role: "reflection")])
+        model.setPayment(.credit, role: "reflection")
+        #expect(model.state.canStart)
+    }
+
+    // MARK: Engine and model
+
+    @Test func aNewModelChangesOnlyItsFieldsInTheSetup() async throws {
+        let model = await opened()
+        model.setLimit(cents: 500)
+        await model.setModel(.init(name: "anthropic/claude", label: "Claude", payment: .key(provider: "anthropic")))
+        #expect(model.state.review?.revision == 4)
+        #expect(model.state.review?.models.first?.name == "anthropic/claude")
+        #expect(model.state.payments["reflection"] == .key(provider: "anthropic"))
+        #expect(model.state.limitCents == 500)
+        let put = server.sent("PUT /wizard/setup-draft")[0]
+        #expect(query(put, "base_revision") == "3")
+        #expect(query(put, "writer") == "phone-1")
+        let body = try SetupJSON(data: put.body!)
+        #expect(body["left_at"].int == 1_766_000_000_000)
+        #expect(body["chat"]["id"].string == "c")
+        #expect(body["values"]["skynet.wizard.screen.v1"].string == "task")
+        let text = body["values"]["skynet.wizard.session.v1"].string!
+        #expect(text.contains(#""shuffle":true"#) && text.contains(#""budgetUncapped":false"#))
+        #expect(text.contains(#""rowCount":1"#) && text.contains(#""maxCostCents":null"#))
+        let state = FakeSetupServer.wizardState(body)
+        #expect(state["inputs"]["split"]["train"].value as? Double == 0.7)
+        #expect(state["optimizer"]["choice"].string == "auto")
+        #expect(state["optimizer"]["reflectionModel"].object?.count == 3)
+        #expect(state["optimizer"]["followsDefaults"]["reflectionModel"].bool == false)
+        #expect(state["optimizer"]["followsDefaults"]["taskModel"].bool == true)
+    }
+
+    @Test func anEngineChangeGivesANewReview() async {
+        let model = await opened()
+        await model.setEngine(.init(id: "gepa", label: "GEPA", isAvailable: false))
+        #expect(server.sent("PUT /wizard/setup-draft").isEmpty)
+        await model.setEngine(.init(id: "gepa", label: "GEPA", isAvailable: true))
+        #expect(model.state.review?.engine == "gepa")
+        #expect(model.state.canStart)
+    }
+
+    @Test func aChangeOnAnOldRevisionIsNotMade() async {
+        let model = await opened()
+        server.revision = 9
+        await model.setEngine(.init(id: "gepa", label: "GEPA", isAvailable: true))
+        #expect(model.state.notice == .setupChanged)
+        #expect(model.state.review?.revision == 9)
+        #expect(server.engine == "auto")
+        #expect(server.sent("PUT /wizard/setup-draft").isEmpty)
+    }
+
+    @Test func aLostChangeShowsWhatTheServerHas() async {
+        let model = await opened()
+        server.losesReply = { $0.method == .put }
+        await model.setEngine(.init(id: "gepa", label: "GEPA", isAvailable: true))
+        #expect(model.state.notice == .changeUnconfirmed)
+        #expect(model.state.review?.engine == "gepa")
+    }
+
+    @Test func theOptionsLeaveOutWhatThePhoneCannotSet() async {
+        server.intercept = { request in
+            switch request.target {
+            case "/blackbox/engines":
+                .ok([
+                    "auto_available": true,
+                    "engines": [
+                        ["id": "gepa", "label": "GEPA", "available": true],
+                        ["id": "shinka_evolve", "label": "ShinkaEvolve", "available": true],
+                        ["id": "autoresearch", "label": "AutoResearch", "available": false],
+                    ],
+                ])
+            case "/models":
+                .ok([
+                    "models": [
+                        ["value": "openai/gpt", "label": "GPT", "available": true],
+                        ["value": "x/off", "label": "Off", "available": false],
+                    ]
+                ])
+            case "/billing/byok/models":
+                .ok(["models": [["value": "gemini/pro", "label": "Pro", "provider": "gemini", "byok_provider": "google"]]])
+            default: nil
+            }
+        }
+        let model = model()
+        await model.loadOptions()
+        #expect(model.state.options?.engines.map(\.id) == ["auto", "gepa", "autoresearch"])
+        #expect(model.state.options?.engines.map(\.isAvailable) == [true, true, false])
+        #expect(model.state.options?.creditModels.map(\.name) == ["openai/gpt"])
+        #expect(
+            model.state.options?.keyModels
+                == [.init(name: "gemini/pro", label: "Pro", payment: .key(provider: "google"))])
+    }
+
+    // MARK: Start
+
+    @Test func aDoubleSlideGivesOneRun() async {
+        let model = await opened()
+        async let first: Void = model.start()
+        async let second: Void = model.start()
+        _ = await (first, second)
+        await model.start()
+        #expect(server.submits.count == 1)
+        #expect(model.state.startedRunID == "run-1")
+        #expect(!model.state.canStart)
+    }
+
+    @Test func aLostReplyGivesOneRun() async {
+        let model = await opened()
+        server.losesReply = { $0.target.contains("/submit") }
+        await model.start()
+        #expect(model.state.notice == .startUnconfirmed)
+        #expect(model.state.startedRunID == nil)
+        #expect(!model.state.canChange)
+        #expect(model.state.canStart)
+        model.setLimit(cents: 900)
+        model.dismissNotice()
+        await model.refresh()
+        await nextLook()
+        #expect(model.state.notice == .startUnconfirmed)
+        #expect(model.state.limitCents == 300)
+
+        server.losesReply = { _ in false }
+        await model.start()
+        #expect(model.state.startedRunID == "run-1")
+        #expect(server.runs.count == 1)
+        #expect(server.submits.count == 2)
+        #expect(server.submits[0] == server.submits[1])
+    }
+
+    @Test(arguments: [401, 403, 429, 500, 503])
+    func anAnswerThatSaysNothingKeepsTheOpenStart(status: Int) async {
+        let model = await opened()
+        server.losesReply = { $0.target.contains("/submit") }
+        await model.start()
+        server.losesReply = { _ in false }
+        server.intercept = { $0.target.contains("/submit") ? .error(status, "x") : nil }
+        await model.start()
+        #expect(model.state.notice == .startUnconfirmed)
+        server.intercept = { _ in nil }
+        await model.start()
+        #expect(model.state.startedRunID == "run-1")
+        #expect(server.runs.count == 1)
+    }
+
+    @Test func aStartThatStillWorksOnTheServerStaysOpen() async {
+        let model = await opened()
+        server.intercept = { $0.target.contains("/submit") ? .error(409, "budget.pending") : nil }
+        await model.start()
+        #expect(model.state.notice == .startUnconfirmed)
+    }
+
+    @Test func theAppCanEndBetweenTwoSends() async throws {
+        let first = await opened()
+        var kept: RunSetupPendingStart?
+        first.onChange = { kept = $0.pendingStart }
+        server.losesReply = { $0.target.contains("/submit") }
+        await first.start()
+        let data = try JSONEncoder().encode(#require(kept))
+        server.losesReply = { _ in false }
+
+        let second = model(pendingStart: try JSONDecoder().decode(RunSetupPendingStart.self, from: data))
+        await open(second)
+        #expect(second.state.notice == .startUnconfirmed)
+        await second.start()
+        #expect(second.state.startedRunID == "run-1")
+        #expect(server.runs.count == 1)
+        #expect(second.state.pendingStart == nil)
+    }
+
+    @Test func aChangedRevisionGoesBackToTheReview() async {
+        let model = await opened()
+        var again = 0
+        model.onReviewAgain = { again += 1 }
+        server.revision = 7
+        await model.start()
+        #expect(model.state.notice == .setupChanged)
+        #expect(model.state.review?.revision == 7)
+        #expect(again >= 1)
+        #expect(model.state.startedRunID == nil)
+        await model.start()
+        #expect(model.state.startedRunID == "run-1")
+        #expect(keys.count == 2)
+        #expect(keys[0] != keys[1])
+    }
+
+    @Test func eachReviewHasItsOwnKey() async {
+        let model = await opened()
+        await model.refresh()
+        server.balance = 0
+        await model.start()
+        server.balance = 1000
+        await model.refresh()
+        await model.start()
+        #expect(keys.count == 2)
+        #expect(Set(keys).count == 2)
+        #expect(model.state.startedRunID == "run-1")
+    }
+
+    // MARK: Lease
+
+    @Test(arguments: [("page-web", RunSetupLease.otherDevice), ("agent:turn", .agent)])
+    func aLeaseOfAnotherClientMakesItReadOnly(holder: String, lease: RunSetupLease) async throws {
+        server.holder = holder
+        let model = await opened()
+        #expect(model.state.lease == lease)
+        #expect(model.state.phase == .ready)
+        #expect(!model.state.canChange && !model.state.canStart)
+        model.setLimit(cents: 1)
+        await model.setEngine(.init(id: "gepa", label: "GEPA", isAvailable: true))
+        await model.start()
+        #expect(model.state.limitCents == 300)
+        #expect(server.submits.isEmpty && server.sent("GET /wizard/setup-draft").isEmpty)
+        let body = try SetupJSON(data: server.sent("POST /wizard/setup-draft/lock")[0].body!)
+        #expect(body["take_over"].bool == nil)
+
+        // The other client changed the setup before its lease ended.
+        server.holder = nil
+        server.revision = 8
+        await nextLook()
+        #expect(model.state.lease == .held)
+        #expect(model.state.review?.revision == 8)
+        #expect(model.state.canStart)
+    }
+
+    @Test func theLeaseIsRenewedUntilTheReviewCloses() async {
+        let model = await opened()
+        await nextLook()
+        #expect(clock.sleeps == [10, 10])
+        #expect(server.sent("GET /wizard/setup-draft/review").count == 1)
+        model.close()
+        clock.wake()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(server.sent("POST /wizard/setup-draft/lock").count == 2)
+        #expect(!model.state.canStart)
+    }
+
+    @Test func aLostLeaseIsFoundAtTheStart() async {
+        let model = await opened()
+        server.holder = "page-web"
+        server.intercept = { $0.target.contains("/submit") ? .error(409, "wizard.setup_draft.locked") : nil }
+        await model.start()
+        #expect(model.state.notice == .problem(.openOnAnotherDevice))
+        #expect(model.state.lease == .otherDevice)
+        #expect(!model.state.canStart)
+    }
+
+    @Test func aReturnToTheAppReadsTheReviewAgain() async {
+        let model = await opened()
+        model.close()
+        server.revision = 5
+        await open(model)
+        #expect(model.state.review?.revision == 5)
+        #expect(model.state.canStart)
+    }
+
+    @Test func aLateReviewDoesNotReplaceTheNewOne() async {
+        let model = await opened()
+        let gate = SetupGate()
+        server.intercept = { request in
+            guard request.target.contains("/review"), !gate.isReached else { return nil }
+            await gate.pass()
+            return .ok(["revision": 1, "goal": "old"])
+        }
+        let old = Task { await model.refresh() }
+        await setupEventually("the old review is on its way") { gate.isReached }
+        server.revision = 6
+        await model.refresh()
+        gate.open()
+        await old.value
+        #expect(model.state.review?.revision == 6)
+        #expect(model.state.canStart)
+    }
+}
