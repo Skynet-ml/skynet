@@ -272,11 +272,11 @@ class LiveTurn:
         Returns:
             Its JSON text for a phone.
         """
-        name, data = event.get("event"), event.get("data")
-        if name == "conversation_meta" and isinstance(data, dict):
+        name = event.get("event")
+        if name == "conversation_meta" and isinstance(event.get("data"), dict):
             # A phone knows the turn by this id in each other message.
-            data = {**data, "turn_id": self.id}
-        text = json.dumps({"event": name, "data": data}, ensure_ascii=False, default=str)
+            event = {**event, "data": {**event["data"], "turn_id": self.id}}
+        text = json.dumps(event, ensure_ascii=False, default=str)
         # A lone surrogate from a tool cannot go into UTF-8.
         text = text.encode("utf-8", "replace").decode()
         self.texts.append(text)
