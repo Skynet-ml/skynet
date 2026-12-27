@@ -39,6 +39,7 @@ UNTYPED_ROUTES: dict[Route, str] = {
     ("GET", "/models/logos/{slug}"): _BYTES,
     ("GET", "/account/export"): "a file that the person saves; the app does not read it",
     ("GET", "/optimizations/{optimization_id}/usage"): "a free object with no response model",
+    ("POST", "/agent/optimization/start"): "a free object with no response model",
 }
 
 _LIMITS = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
