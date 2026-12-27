@@ -851,7 +851,7 @@ def test_one_computer_under_two_accounts_is_two_rows(harness: Any) -> None:
 
 
 def test_a_sixth_computer_is_refused(harness: Any) -> None:
-    """The present five can prove their key again, and a computer that signed out frees its place."""
+    """The present five can prove their key again, and one that signs out or turns off frees its place."""
     client, engine = harness
     computers = [_computer(client, engine) for _ in range(5)]
     sixth = Link(engine)
@@ -862,6 +862,11 @@ def test_a_sixth_computer_is_refused(harness: Any) -> None:
     assert _register(client, sixth, Key()).status_code == 200
     # The computer that signed out needs a free place again too.
     assert _answer(_register(client, Link(engine), computers[1][1])) == (409, "remote.computer_limit")
+    link, key = computers[2]
+    assert client.post(f"/remote-control/computers/{key.id}/off", headers=link.headers).status_code == 204
+    assert _register(client, Link(engine), computers[1][1]).status_code == 200
+    # To turn phone control on again, a computer needs a free place.
+    assert _answer(_register(client, link, key)) == (409, "remote.computer_limit")
 
 
 def test_a_sixth_phone_is_refused(harness: Any) -> None:

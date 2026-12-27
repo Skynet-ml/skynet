@@ -387,13 +387,14 @@ def register_computer(
 
     _lock_account(session, username)
     _detach_other_computers(session, username, link_id, computer, now)
-    # A computer that signed out frees its place: its link ended, so no phone can use it.
+    # A computer that signed out or turned phone control off frees its place: no phone can use it.
     others = session.scalar(
         select(func.count())
         .select_from(RemoteComputerModel)
         .where(
             RemoteComputerModel.username == username,
             RemoteComputerModel.id != computer,
+            RemoteComputerModel.enabled.is_(True),
             _computer_linked(now),
         )
     )
