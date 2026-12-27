@@ -63,15 +63,19 @@ final class FakePanel: ComputerPanelEntry {
     var badge = 0
     var changes = 0
     var items: [String] = []
+    var folderIDs: [String?] = []
 
     init(context: ComputerPanelContext) { self.context = context }
     func contextChanged() { changes += 1 }
-    func show(_ item: String) { items.append(item) }
+    func show(_ item: String, in folderID: String?) {
+        items.append(item)
+        folderIDs.append(folderID)
+    }
 }
 
 @MainActor
 final class FakeFiles: ComputerDraftFiles {
     var mediaIDs: [String] = []
     var isReady = true
-    func removeAll() { mediaIDs = [] }
+    func remove(mediaIDs sent: [String]) { mediaIDs.removeAll { sent.contains($0) } }
 }

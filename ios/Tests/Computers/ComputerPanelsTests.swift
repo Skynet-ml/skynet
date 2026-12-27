@@ -18,7 +18,9 @@ struct ComputerPanelsTests {
         supported: Set<ComputerCommandGroup> = Set(ComputerCommandGroup.allCases),
         allowed: Set<ComputerCommandGroup> = Set(ComputerCommandGroup.allCases)
     ) -> ComputerPolicy {
-        ComputerPolicy(highestMode: .supervised, supportedGroups: supported, allowedGroups: allowed)
+        ComputerPolicy(
+            highestMode: .supervised, supportedGroups: supported, allowedGroups: allowed,
+            folders: [.init(id: "f1", name: "web"), .init(id: "f2", name: "api")])
     }
 
     @Test func aPanelThatIsOffIsNotThere() {
@@ -36,6 +38,7 @@ struct ComputerPanelsTests {
     @Test func aPanelThatIsTurnedOffClosesAndForgets() throws {
         let panels = fakePanels()
         panels.update(policy: policy())
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f2"))
         panels.context.draftFiles = FakeFiles()
         let changes = try #require(panels.entry(.changes) as? FakePanel)
         let files = try #require(panels.entry(.files) as? FakePanel)
@@ -46,6 +49,27 @@ struct ComputerPanelsTests {
         #expect(panels.current == nil)
         #expect(panels.context.draftFiles == nil)
         #expect(panels.entry(.changes) === changes)
+    }
+
+    @Test func aFileOpensOnlyInItsOwnFolder() throws {
+        let panels = fakePanels()
+        panels.update(policy: policy())
+        let files = try #require(panels.entry(.files) as? FakePanel)
+        let context = panels.context
+        // Nobody knows the folder, so only the panel opens.
+        context.open(.files, item: "a")
+        #expect(panels.current == .files)
+        #expect(files.items.isEmpty)
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f2"))
+        context.open(.files, item: "b")
+        context.open(.files, item: "c", in: "f1")
+        // The person did not approve this folder, or took it back.
+        context.open(.files, item: "d", in: "f3")
+        #expect(files.items == ["b", "c"])
+        #expect(files.folderIDs == ["f2", "f1"])
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f3"))
+        context.open(.files, item: "e")
+        #expect(files.items == ["b", "c"])
     }
 
     @Test func aPanelHearsOnlyTheChangesThatItCanUse() throws {
@@ -65,6 +89,14 @@ struct ComputerPanelsTests {
         #expect(tasks.context.status == status)
         panels.update(hasConsent: false)
         #expect(tasks.changes == 4)
+        status.folderID = "f1"
+        panels.update(status: status)
+        #expect(tasks.changes == 5)
+        #expect(tasks.context.folderID == "f1")
+        status.title = "Fix the login"
+        panels.update(status: status)
+        #expect(tasks.changes == 6)
+        #expect(tasks.context.title == "Fix the login")
         tasks.badge = 2
         (panels.entry(.changes) as? FakePanel)?.badge = 1
         #expect(panels.badge == 3)
@@ -82,5 +114,10 @@ struct ComputerPanelsTests {
         #expect(stubs.entry(.terminal) is ComputerTerminalEntry)
         #expect(stubs.entry(.files) is ComputerFilesEntry)
         #expect(stubs.entry(.git) is ComputerGitEntry)
+    }
+
+    @Test func aLockedPanelSaysWhy() {
+        #expect(UnlockFailure.cancelled.lockedTextKey == "mobile.computers.locked.text")
+        #expect(UnlockFailure.noPasscode.lockedTextKey == "mobile.computers.locked.no_passcode")
     }
 }

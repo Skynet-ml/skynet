@@ -160,6 +160,9 @@ public struct ComputerChatQueuedMessage: Identifiable, Equatable, Sendable {
 /// Everything around the transcript: what runs, what waits, and in which mode.
 public struct ComputerChatStatus: Equatable, Sendable {
     public var mode: ComputerChatMode
+    /// The id of the approved folder of the chat. Nothing when the computer does not send it.
+    public var folderID: String?
+    public var title: String?
     /// Nothing when no turn runs.
     public var turnID: String?
     public var approvals: [ComputerChatApproval]
@@ -169,11 +172,13 @@ public struct ComputerChatStatus: Equatable, Sendable {
     public var answeredBy: [String: String]
 
     public init(
-        mode: ComputerChatMode, turnID: String? = nil, approvals: [ComputerChatApproval] = [],
-        questions: [ComputerChatQuestion] = [], queue: [ComputerChatQueuedMessage] = [],
-        answeredBy: [String: String] = [:]
+        mode: ComputerChatMode, folderID: String? = nil, title: String? = nil, turnID: String? = nil,
+        approvals: [ComputerChatApproval] = [], questions: [ComputerChatQuestion] = [],
+        queue: [ComputerChatQueuedMessage] = [], answeredBy: [String: String] = [:]
     ) {
         self.mode = mode
+        self.folderID = folderID
+        self.title = title
         self.turnID = turnID
         self.approvals = approvals
         self.questions = questions
