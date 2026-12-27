@@ -14,7 +14,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -276,7 +276,7 @@ def _reason(
     *,
     phone_id: str = PHONE,
     mode: str | None = "supervised",
-    queued_mode: str | None = "supervised",
+    queued_modes: Sequence[str | None] | None = ("supervised",),
     folder: str | None = None,
     **changes: Any,
 ) -> str | None:
@@ -288,7 +288,7 @@ def _reason(
         chat: Its chat, see :func:`_command`.
         phone_id: The phone.
         mode: The mode of the chat.
-        queued_mode: The mode of the queued message.
+        queued_modes: The mode of each queued message that the command can start or edit.
         folder: The path of a place without a folder id.
         changes: Fields of the body.
 
@@ -302,7 +302,7 @@ def _reason(
             phone_id,
             _command(command, chat, **changes),
             mode=mode,
-            queued_mode=queued_mode,
+            queued_modes=queued_modes,
             folder=folder,
         )
     except LimitError as refused:
@@ -601,7 +601,7 @@ def test_each_mode_and_each_old_name_follows_the_limit(ready: Engine, limit: int
             assert _reason(ready, "controls.answer_plan", **asked) == wanted
 
 
-@pytest.mark.parametrize("command", ["chats.edit_queued", "chats.send_queued"])
+@pytest.mark.parametrize("command", ["chats.edit_queued", "chats.send_queued", "chats.resume_queue"])
 @pytest.mark.parametrize("limit", [ChatMode.SUPERVISED, ChatMode.AUTO])
 def test_a_queued_message_with_a_wider_mode_is_refused(ready: Engine, command: str, limit: ChatMode) -> None:
     """A message keeps its own mode. The phone cannot change or start one above the limit, also in a narrow chat."""
@@ -609,14 +609,24 @@ def test_a_queued_message_with_a_wider_mode_is_refused(ready: Engine, command: s
         _agree(ready, policy.set_max_mode(ready, USER, limit))
     for mode, width in MODE_NAMES.items():
         wanted = None if width <= policy._MODES.index(limit) else "mode"
-        assert _reason(ready, command, queued_mode=mode) == wanted, mode
+        assert _reason(ready, command, queued_modes=[mode]) == wanted, mode
         # A narrow message does not open a chat that runs in a wide mode.
         assert _reason(ready, command, mode=mode) == wanted, mode
-    # The caller must name it, or the policy refuses.
-    assert _reason(ready, command, queued_mode=None) == "mode"
+    # The caller must name the modes, or the policy refuses. A mode that is not known is too wide.
+    assert _reason(ready, command, queued_modes=None) == "mode"
+    assert _reason(ready, command, queued_modes=[None]) == "mode"
+
+
+def test_the_queue_goes_on_only_when_each_message_is_within_the_limit(ready: Engine) -> None:
+    """One wide message holds the whole queue. An empty queue has nothing to refuse, but an edit needs its message."""
+    resume = "chats.resume_queue"
+    assert _reason(ready, resume, queued_modes=["supervised", "ask"]) is None
+    assert _reason(ready, resume, queued_modes=["supervised", "auto", "supervised"]) == "mode"
+    assert _reason(ready, resume, queued_modes=[]) is None
+    for command in ("chats.edit_queued", "chats.send_queued"):
+        assert _reason(ready, command, queued_modes=[]) == "mode"
     # To take a message back starts nothing.
-    assert _reason(ready, "chats.take_back", mode="full_access", queued_mode="full_access") is None
-    assert _reason(ready, "chats.take_back", queued_mode=None) is None
+    assert _reason(ready, "chats.take_back", mode="full_access", queued_modes=None) is None
 
 
 @pytest.mark.parametrize("mode", [None, "", "AUTO", "unknown"])
