@@ -52,6 +52,7 @@ from .relay import (
     PhonePresence,
     PhoneText,
     RelayConnection,
+    RelayError,
     RelayLink,
     RelayState,
     SessionWanted,
@@ -357,7 +358,19 @@ class Bridge:
                 self._turns.listener = None
             if is_on and limits is not None:
                 await self._show_limits(limits)
+                if self.relay.state == "online":
+                    self._run(self._tell_phones())
             self.on_change()
+
+    async def _tell_phones(self) -> None:
+        """Tell the server which phones are paired, so that it drops one that the person removed here.
+
+        Each new connection does it too, so an error here needs no second try.
+        """
+        try:
+            await self._transport.keep_phones(self.paired_ids())
+        except RelayError as error:
+            logger.info("The server did not take the list of phones (%s)", error.code)
 
     async def _stop_refused(self) -> None:
         """Cancel each running command that the limits do not allow any more."""

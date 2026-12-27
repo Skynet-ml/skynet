@@ -1274,6 +1274,8 @@ async def test_a_removed_phone_loses_everything_at_once(world: World) -> None:
     await until(lambda: not live_turns.running(CHAT) and ended)
     await asyncio.sleep(0.1)
     assert ended == [(phone.id, "removed")]
+    # The server hears it at once, and not only at the next connection.
+    assert world.relay.kept[-1] == []
     assert [row.content for row in world.messages() if row.role == "user"] == ["one"]
     assert world.relay.posted[phone.id].empty()
 
