@@ -383,7 +383,7 @@ def test_phone_control_opens_only_the_list_the_relay_and_the_removals(full_app: 
         ("GET", "/remote-control/pairing"),
         ("GET", "/remote-control/computers/{computer_id}/events"),
         ("POST", "/remote-control/computers/{computer_id}/commands"),
-        ("DELETE", "/remote-control/phones/{phone_id}"),
+        ("DELETE", "/remote-control/phones/{pairing_id}"),
         ("DELETE", "/remote-control/computers/{removal_id}"),
     }
     assert "remote" not in PHONE_SCOPES

@@ -306,7 +306,7 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
         (
             method,
             path.replace("/x", "/{computer_id}")
-            .replace("/y", "/{phone_id}")
+            .replace("/y", "/{pairing_id}")
             .replace("/z", "/{removal_id}")
             .replace("/w", "/{offer_id}"),
         )
