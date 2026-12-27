@@ -316,7 +316,7 @@ export function useInbox({
     void sendRead([item], () => markNotificationRead(item.id), () => void refreshCounts());
   }, [sendRead, refreshCounts]);
 
-  const markAllRead = React.useCallback(() => {
+  const markAllRead = React.useCallback((onRefused: () => void) => {
     setCounts((prev) =>
       tab === "everything"
         ? NO_UNREAD
@@ -325,7 +325,10 @@ export function useInbox({
     void sendRead(
       items.filter((item) => !item.read_at),
       () => markAllNotificationsRead(tab),
-      () => toast.error(msg("notifications.read_all_error")),
+      () => {
+        onRefused();
+        toast.error(msg("notifications.read_all_error"));
+      },
     ).finally(refreshCounts);
   }, [items, tab, sendRead, refreshCounts]);
 
@@ -438,11 +441,19 @@ export function useInbox({
     markRead,
     markAllRead: () => {
       // The server marks the cleared items read too, so its next counts are without them.
-      for (const { unread } of standing) {
-        unread.everything = tab === "everything" ? 0 : unread.everything - unread.focused;
-        unread.focused = 0;
-      }
-      markAllRead();
+      const marked = standing.map(({ unread }) => {
+        const { focused } = unread;
+        const everything = tab === "everything" ? unread.everything : focused;
+        unread.focused -= focused;
+        unread.everything -= everything;
+        return { unread, focused, everything };
+      });
+      markAllRead(() => {
+        for (const { unread, focused, everything } of marked) {
+          unread.focused += focused;
+          unread.everything += everything;
+        }
+      });
     },
     remove,
     clearAll,

@@ -174,6 +174,25 @@ void test("a host that is not a host name disables Save (SKY-994)", async () => 
   }
 });
 
+void test("the host reason goes with a correct host and waits for the next leave", async () => {
+  saved = [];
+  const { container, field, unmount } = await mount();
+  try {
+    const reason = () => container.querySelector("#saved-secret-host-hint:not(.sr-only)");
+    const enter = (text: string) => React.act(async () => type(field("saved-secret-host"), text));
+    await React.act(async () => field("saved-secret-host").focus());
+    await enter("bad host");
+    assert.equal(reason(), null);
+    await React.act(async () => field("saved-secret-host").blur());
+    assert.ok(reason());
+    await enter("api.example.com");
+    await enter("api.example.com x");
+    assert.equal(reason(), null);
+  } finally {
+    await unmount();
+  }
+});
+
 void test("Edit fills the name and every host, and saving replaces the hosts", async () => {
   saved = [
     {
