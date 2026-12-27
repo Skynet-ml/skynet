@@ -640,6 +640,27 @@ struct RunSetupReviewTests {
         #expect(model.state.canStart)
     }
 
+    /// The server holds the setup under an id of its own while it checks the start.
+    @Test func theStartOfThisPhoneIsNotAnotherDevice() async {
+        let gate = SetupGate()
+        server.intercept = { request in
+            guard request.target.contains("/submit") else { return nil }
+            await gate.pass()
+            return .error(402, "billing.insufficient_funds")
+        }
+        let model = await opened()
+        let start = Task { await model.start() }
+        await setupEventually("the start is on its way") { gate.isReached }
+        server.holder = "submit-1"
+        await nextLook()
+        #expect(model.state.lease == .held)
+        server.holder = nil
+        gate.open()
+        await start.value
+        #expect(model.state.lease == .held)
+        #expect(!model.state.isStale)
+    }
+
     @Test func aLateReviewDoesNotReplaceTheNewOne() async {
         let model = await opened()
         let gate = SetupGate()

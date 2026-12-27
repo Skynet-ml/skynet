@@ -289,12 +289,14 @@ public final class RunSetupReviewModel {
 
     private func follow(_ epoch: Int) async {
         while epoch == self.epoch {
+            let hadStart = state.pendingStart != nil
             do {
                 let lease = try await client.lease(conversationID, writer: writer)
                 guard epoch == self.epoch else { return }
                 state.isOffline = false
                 let isNew = lease == .held && state.lease != .held
-                state.lease = lease
+                // The server holds the setup itself while it checks a start of this phone.
+                if lease == .held || !(hadStart || state.pendingStart != nil) { state.lease = lease }
                 // While another client held the lease, it can have changed the setup.
                 if state.busy == nil, state.pendingStart == nil, isNew || state.isStale { await load() }
             } catch {
