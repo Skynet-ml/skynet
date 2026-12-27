@@ -32,14 +32,12 @@ struct ProviderKeysChatTests {
 
     private let onKey = ProviderKeysChatTests.model("openai/gpt-x", "openai")!
 
-    private func composer(isNew: Bool = false, repeatsSends: Bool = true) async -> ChatComposer {
-        let chat =
-            isNew
-            ? ChatModel(newChat: { server.source($0) }, pace: clock.pace)
-            : ChatModel(source: server.source("c-1"), pace: clock.pace)
-        if !isNew, server.rows.isEmpty { server.rows = FakeChatBackend.turns(1) }
+    private func composer(on other: FakeTurnServer? = nil) async -> ChatComposer {
+        let server = other ?? server
+        let chat = ChatModel(source: server.source("c-1"), pace: clock.pace)
+        if server.rows.isEmpty { server.rows = FakeChatBackend.turns(1) }
         let composer = ChatComposer(
-            chat: chat, client: server.client(repeatsSends: repeatsSends), locale: { "en" }, timeZone: { "UTC" },
+            chat: chat, client: server.client(repeatsSends: true), locale: { "en" }, timeZone: { "UTC" },
             keys: { [saved] in saved.keys })
         composer.start()
         await chatEventually("loaded") { chat.state.phase == .ready }
@@ -152,8 +150,10 @@ struct ProviderKeysChatTests {
     }
 
     /// 422 is the answer of a server without SKY-1708. 400 is a key that it does not have or that does not work.
+    /// 409 is a busy chat, newer messages or a full storage, so it must not blame a key that works.
     @Test(arguments: [
-        (422, .modelNotOnKey("OpenAI")), (400, .keyRefused("OpenAI")), (409, .keyRefused("OpenAI")),
+        (422, .modelNotOnKey("OpenAI")), (400, .keyRefused("OpenAI")),
+        (409, .refused(.refused(status: 409, code: nil))),
         (402, .emptyBalance), (403, .refused(.refused(status: 403, code: nil))),
     ] as [(Int, ChatComposer.Notice)])
     func aRefusedKeyKeepsThePickAndTheDraft(status: Int, notice: ChatComposer.Notice) async {
@@ -193,6 +193,62 @@ struct ProviderKeysChatTests {
         #expect(composer.state.notice?.isAboutKey == true)
         #expect(server.sends.count == 1)
         composer.stop()
+    }
+
+    private static func holdMainActor() { Thread.sleep(forTimeInterval: 0.002) }
+
+    /// The error can come before the send has its answer. That order is rare, so this looks at many turns.
+    @Test func aTurnThatFailsAtOnceNamesItsKey() async {
+        saved.keys = [Self.key("a")]
+        var notices: [ChatComposer.Notice?] = []
+        for _ in 0..<150 {
+            let server = FakeTurnServer()
+            server.rows = FakeChatBackend.turns(1)
+            server.beforeStream = {
+                server.emit("error", #"{"error":"Server text","code":"provider_quota"}"#)
+                // The main actor is busy, so both events wait for it together.
+                Task { Self.holdMainActor() }
+            }
+            let composer = await composer(on: server)
+            composer.setModel(onKey)
+            composer.setText("Hello")
+            await composer.tap()
+            await chatEventually("failed") { !composer.chat.state.isWorking }
+            notices.append(composer.state.notice)
+            composer.stop()
+        }
+        #expect(notices.filter { $0 != .keyTurnFailed("OpenAI") } == [])
+    }
+
+    @Test func aFailedTurnOnCreditNamesNoKey() async {
+        let composer = await composer()
+        saved.keys = [Self.key("a")]
+        composer.setModel(onKey)
+        composer.setText("Hello")
+        await composer.tap()
+        server.finish()
+        await chatEventually("ended") { composer.chat.state.turnID == nil && !composer.chat.state.isWorking }
+        composer.setModel(nil)
+        composer.setText("Again")
+        await composer.tap()
+        server.emit("error", #"{"error":"Server text","code":"provider_quota"}"#)
+        await chatEventually("failed") { !composer.chat.state.isWorking }
+        #expect(server.sends.count == 2)
+        #expect(composer.state.notice == nil)
+        composer.stop()
+    }
+
+    /// An answer with a code says more than its status.
+    @Test(arguments: [
+        (409, "billing.byok_key_undecryptable", .keyRefused("OpenAI")),
+        (400, "billing.byok_model_not_served", .modelNotOnKey("OpenAI")),
+        (422, "models.unknown_model", .modelNotOnKey("OpenAI")),
+        (409, "agent.schedule.running", nil), (400, "agent.other", nil), (422, "agent.other", nil),
+        (400, nil, .keyRefused("OpenAI")), (409, nil, nil), (422, nil, .modelNotOnKey("OpenAI")), (500, nil, nil),
+    ] as [(Int, String?, ChatComposer.Notice?)])
+    func onlyARefusalAboutTheKeyNamesIt(status: Int, code: String?, notice: ChatComposer.Notice?) {
+        #expect(ChatComposer.Notice(refusal: .refused(status: status, code: code), key: "OpenAI") == notice)
+        #expect(ChatComposer.Notice(refusal: .refused(status: status, code: code), key: nil) == nil)
     }
 
     // MARK: Stored chat

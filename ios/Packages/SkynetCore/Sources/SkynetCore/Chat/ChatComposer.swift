@@ -126,6 +126,8 @@ public final class ChatComposer {
     private var hasPickedModel = false
     /// The names of the keys that pay for turns of this phone, by the turn's id.
     private var turnPayers: [String: String] = [:]
+    /// The key of the message that is on its way. Its turn can fail before the send has its answer.
+    private var payerOnItsWay: String?
     private var isStarted = false
 
     /// The newest message that is not accepted. A send with the same content is the same message.
@@ -413,6 +415,8 @@ public final class ChatComposer {
             return ChatToolMedia(&fields)
         }
         let isNew = chat.state.conversationID == nil
+        payerOnItsWay = options.model?.keyName
+        defer { payerOnItsWay = nil }
         do {
             let turnID = try await chat.send(
                 row, replacesLast: sent.replacesLast, client.send(request(sent, row.media, options)))
@@ -526,14 +530,10 @@ public final class ChatComposer {
             let newest = chat.newestMessageID
             await chat.refresh()
             state.notice =
-                chat.newestMessageID == newest ? key.map(Notice.keyRefused) ?? .refused(failure) : .newerMessages
-        // The refusal of a stream has no code, so only the status tells these two apart.
-        case .refused(400, _) where key != nil:
-            state.notice = key.map(Notice.keyRefused)
-        case .refused(422, _) where key != nil:
-            state.notice = key.map(Notice.modelNotOnKey)
+                chat.newestMessageID == newest
+                ? Notice(refusal: failure, key: key) ?? .refused(failure) : .newerMessages
         case .refused:
-            state.notice = .refused(failure)
+            state.notice = Notice(refusal: failure, key: key) ?? .refused(failure)
         }
     }
 
@@ -810,7 +810,9 @@ public final class ChatComposer {
             if let index { confirmSteer(index) }
         case let .failure(code, _, _):
             // The balance pays for the sandbox, also in a turn on a key.
-            if code != "billing.insufficient_funds", let id = chat.state.turnID, let key = turnPayers[id] {
+            if code != "billing.insufficient_funds", let id = chat.state.turnID,
+                let key = turnPayers[id] ?? payerOnItsWay
+            {
                 state.notice = .keyTurnFailed(key)
             }
         case let .mediaNotice(ids) where !ids.isEmpty:

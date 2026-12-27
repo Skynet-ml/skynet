@@ -80,6 +80,18 @@ extension ChatComposer.Notice {
 }
 
 extension ChatComposer.Notice {
+    /// Names the key only when the refusal is about it. Nil for each other refusal, such as a busy chat.
+    init?(refusal failure: ChatFailure, key: String?) {
+        guard let key, case let .refused(status, code) = failure else { return nil }
+        switch (status, code) {
+        // The refusal of a stream has no code. The app's own send gets 400 and 422 only for its key and model.
+        case (422, nil), (_, "models.unknown_model"), (_, "billing.byok_model_not_served"): self = .modelNotOnKey(key)
+        case (400, nil): self = .keyRefused(key)
+        case let (_, code?) where code.hasPrefix("billing.byok_"): self = .keyRefused(key)
+        default: return nil
+        }
+    }
+
     /// The app must read the keys again: another device can have changed one.
     public var isAboutKey: Bool {
         switch self {
