@@ -415,7 +415,7 @@ The encrypted text is about one third larger.
   has the hash of each file. `git.make_branch` makes the branch and switches to it. `git.commit` gives the id of the new
   commit. `git.open_pull_request` gives the pull request. `git.diff` gives the change of one file with the hash from
   the status. If something changed since the status, the refusal has the new `status` in its body. Pull, commit, switch
-  and make a branch are refused with `agent_working` while an agent works in the folder. A refusal has a fixed reason and
+  and make a branch are refused with `agent_works` while an agent works in the folder. A refusal has a fixed reason and
   our own text. It never has the output of Git or of a hook.
 
 ## Error codes
