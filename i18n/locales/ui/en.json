@@ -1,5 +1,5 @@
 {
-  "downloads.search_keywords": "download app install desktop macOS Mac",
+  "downloads.search_keywords": "download app install desktop macOS Mac Windows",
   "downloads.title": "Downloads",
   "downloads.back": "Back to {term.appName}",
   "downloads.hero": "{term.appName}, wherever you work.",
@@ -12,6 +12,8 @@
   "downloads.web_description": "Optimize in your browser. Nothing to install.",
   "downloads.browser": "Open the web app",
   "downloads.mac_app": "Mac app",
+  "downloads.windows_app": "Windows app",
+  "downloads.windows_description": "Run the full stack locally, with model calls on your coding CLI plan. Runs need Docker Desktop or Rancher Desktop.",
   "downloads.connect_agent": "Connect your agent",
   "downloads.docs": "Docs",
   "agent.greeting.welcome": "Good to see you.",
