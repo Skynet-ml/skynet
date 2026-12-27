@@ -22,7 +22,7 @@ final class SmokeTests: XCTestCase {
 
     @MainActor private func signIn(_ app: XCUIApplication) {
         type("person@example.com", in: app)
-        app.buttons["continue"].tap()
+        app.buttons["submit-email"].tap()
         XCTAssertTrue(app.buttons["submit-code"].waitForExistence(timeout: Self.wait))
         type("123456", in: app)
         app.buttons["submit-code"].tap()
@@ -38,7 +38,7 @@ final class SmokeTests: XCTestCase {
         }
         app.scrollUntilHittable("sign-out").tap()
         app.alerts.buttons["Sign out"].tap()
-        XCTAssertTrue(app.buttons["continue"].waitForExistence(timeout: Self.wait))
+        XCTAssertTrue(app.buttons["submit-email"].waitForExistence(timeout: Self.wait))
     }
 
     @MainActor func testAPersonDeletesTheAccount() {
@@ -63,13 +63,13 @@ final class SmokeTests: XCTestCase {
         XCUIDevice.shared.press(.home)
         app.activate()
         XCTAssertTrue(app.element(saying: "This phone is no longer signed in.").waitForExistence(timeout: Self.wait))
-        XCTAssertTrue(app.buttons["continue"].exists)
+        XCTAssertTrue(app.buttons["submit-email"].exists)
     }
 
     @MainActor func testAnOldVersionSeesOnlyTheUpdateScreen() {
         let app = launch("-fakeMinimumVersion", "999.0.0")
         XCTAssertTrue(app.staticTexts["Update required"].waitForExistence(timeout: Self.wait))
-        XCTAssertFalse(app.buttons["continue"].exists)
+        XCTAssertFalse(app.buttons["submit-email"].exists)
     }
 
     /// Each money code of the backend and one unknown code. `BalanceTests` in SkynetCore has the same codes.
