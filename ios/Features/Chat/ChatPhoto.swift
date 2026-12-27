@@ -5,11 +5,11 @@ import SkynetCore
 import UniformTypeIdentifiers
 
 /// Writes a photo again as a JPEG that the server takes. The new file has only the pixels: no location, no time
-/// and no camera.
+/// and no camera. A GIF that is not broken stays a GIF, without its metadata.
 enum ChatPhoto {
     static func file(_ data: Data, name: String) -> Result<ChatFile, ChatDraftFile.Problem> {
-        guard ChatPhotoRule.mustRewrite(data) else {
-            return .success(ChatFile(name: name, kind: .image, data: data))
+        if let gif = ChatPhotoRule.gifWithoutMetadata(data) {
+            return .success(ChatFile(name: name, kind: .image, data: gif))
         }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],

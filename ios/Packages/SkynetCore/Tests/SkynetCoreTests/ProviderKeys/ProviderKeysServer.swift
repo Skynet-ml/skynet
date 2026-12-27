@@ -10,6 +10,8 @@ actor ProviderKeysServer: SessionTransport {
         case answerIsLost
         case requestIsLost
         case answer(Int, String)
+        /// The server does the work, and then a gateway answers with this status and no code.
+        case gateway(Int)
     }
 
     struct Saved: Equatable {
@@ -62,6 +64,7 @@ actor ProviderKeysServer: SessionTransport {
         let response = answer(request)
         if isHeld.contains(name) { await withCheckedContinuation { held.append((name, $0)) } }
         if case .answerIsLost = fault { throw URLError(.networkConnectionLost) }
+        if case .gateway(let status) = fault { return Self.json(status, "<html>") }
         return response
     }
 

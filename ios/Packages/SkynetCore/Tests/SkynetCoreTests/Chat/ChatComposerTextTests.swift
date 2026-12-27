@@ -67,11 +67,6 @@ struct ChatPhotoRuleTests {
         #expect(ChatPhotoRule.firstThatFits(longestSide: 100) { _ in nil } == nil)
     }
 
-    @Test func onlyAGIFKeepsItsBytes() {
-        #expect(!ChatPhotoRule.mustRewrite(Data("GIF89a".utf8)))
-        #expect(ChatPhotoRule.mustRewrite(Data([0xFF, 0xD8, 0xFF])))
-    }
-
     /// The expected names are the answers of `_safe_filename` in `chat_media.py`, but for the ones with a comment.
     private static let names: [(String, String)] = [
         ("notes.md", "notes.md"), ("a\"b.md", "ab.md"), ("dir/notes.md", "notes.md"), ("C:\\dir\\notes.md", "notes.md"),

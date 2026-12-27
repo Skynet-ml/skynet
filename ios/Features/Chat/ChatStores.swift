@@ -1,6 +1,14 @@
 import Foundation
 import Observation
 import SkynetCore
+import SkynetUI
+
+// Neither package knows the other one. ChatContentTests of SkynetUI checks this pair.
+extension MarkdownDocument: @retroactive ChatMarkdownDocument {}
+extension MarkdownDocument.Section: @retroactive ChatMarkdownSection {}
+
+/// One row of the transcript, with a Markdown block of SkynetUI.
+typealias ChatItem = ChatFeedItem<MarkdownBlock>
 
 /// Lets SwiftUI follow a `ChatListModel`.
 @MainActor @Observable
@@ -25,13 +33,13 @@ final class ChatStore {
     struct Detail {
         let title: String
         /// What the row showed at the tap. The live row can go when the stored chat replaces it.
-        let item: ChatFeedItem
+        let item: ChatItem
     }
 
     /// All but the rows: `earlierRows` and `turnRows` are empty here.
     private(set) var page: ChatModel.State
-    private(set) var earlier: [ChatFeedItem] = []
-    private(set) var turn: [ChatFeedItem] = []
+    private(set) var earlier: [ChatItem] = []
+    private(set) var turn: [ChatItem] = []
     /// Counts the changes of the rows.
     private(set) var changes = 0
     /// Where the list must stay after older messages came.
@@ -45,7 +53,7 @@ final class ChatStore {
     @ObservationIgnored let model: ChatModel
     /// Sends the newest message again. Nil until the composer sets it; the row of a failed turn then has no button.
     @ObservationIgnored var onSendAgain: (() -> Void)?
-    @ObservationIgnored private var feed = ChatFeed()
+    @ObservationIgnored private var feed = ChatFeed<MarkdownDocument>()
     @ObservationIgnored private var end = ChatEndTracker()
     /// The newest places on the screen. No view reads them, so a scroll updates no view.
     @ObservationIgnored private var places: [String: CGRect] = [:]
@@ -83,13 +91,13 @@ final class ChatStore {
         takeRows()
     }
 
-    func openDetail(_ item: ChatFeedItem, title: String) {
+    func openDetail(_ item: ChatItem, title: String) {
         detail = Detail(title: title, item: item)
         showsDetail = true
     }
 
     /// The newest state of the open step.
-    var detailItem: ChatFeedItem? {
+    var detailItem: ChatItem? {
         guard let detail else { return nil }
         return (turn.first { $0.id == detail.item.id } ?? earlier.first { $0.id == detail.item.id }) ?? detail.item
     }

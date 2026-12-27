@@ -118,7 +118,50 @@ public struct ChatToolRow: Sendable, Equatable, Identifiable {
     public var input: String { call.arguments.isEmpty ? "" : ChatJSON.object(call.arguments).readable }
 
     /// The result, or the live output of a call that runs.
-    public var result: String { call.result == .null ? call.output : call.result.readable }
+    public var result: String {
+        guard call.result != .null else { return call.output }
+        let text = call.result.readable
+        return text.jsonOnMoreLines ?? text
+    }
+}
+
+extension String {
+    /// JSON that a tool wrote as one line, with a line for each value. Nil for any other text, and for a very
+    /// long one. Only the spaces change: a parser would round large numbers and lose the order.
+    var jsonOnMoreLines: String? {
+        let text = utf8.drop { $0 == 32 }
+        guard let first = text.first, first == UInt8(ascii: "{") || first == UInt8(ascii: "["),
+            text.count <= 100_000, !text.contains(10), (try? JSONSerialization.jsonObject(with: Data(text))) != nil
+        else { return nil }
+        var result: [UInt8] = []
+        var (depth, isInString, isEscaped, isOpen) = (0, false, false, false)
+        func startLine() { result += [10] + Array(repeating: 32, count: 2 * depth) }
+        for byte in text {
+            if isInString {
+                result.append(byte)
+                if isEscaped {
+                    isEscaped = false
+                } else if byte == UInt8(ascii: "\\") {
+                    isEscaped = true
+                } else if byte == UInt8(ascii: "\"") {
+                    isInString = false
+                }
+                continue
+            }
+            if byte == 32 || byte == 9 || byte == 13 { continue }
+            let closes = byte == UInt8(ascii: "}") || byte == UInt8(ascii: "]")
+            if closes { depth -= 1 }
+            // An empty object or list stays on its line.
+            if closes != isOpen, closes || isOpen { startLine() }
+            isOpen = byte == UInt8(ascii: "{") || byte == UInt8(ascii: "[")
+            if isOpen { depth += 1 }
+            isInString = byte == UInt8(ascii: "\"")
+            result.append(byte)
+            if byte == UInt8(ascii: ",") { startLine() }
+            if byte == UInt8(ascii: ":") { result.append(32) }
+        }
+        return String(decoding: result, as: UTF8.self)
+    }
 }
 
 extension ChatJSON {

@@ -456,11 +456,11 @@ struct ChatComposerTests {
         #expect(!composer.chat.state.isWorking)
         #expect(composer.action == .none(.empty))
         // The server still ends it, and the chat does not start it again.
-        await chatEventually("waits") { clock.sleeps.last == 5 }
+        await chatEventually("waits") { clock.sleeping == [5] }
         #expect(!composer.chat.state.isWorking)
         server.finish("I start", isStop: true)
         clock.wake()
-        await chatEventually("quiet") { clock.sleeps.last == 15 }
+        await chatEventually("quiet") { clock.sleeping == [15] }
         #expect(texts(composer).suffix(2) == ["Fix the test", "I start"])
         composer.stop()
     }
@@ -469,7 +469,7 @@ struct ChatComposerTests {
         let composer = await running()
         server.routes[FakeTurnServer.root + "/stop"] = { _ in (204, .null) }
         await composer.stopTurn()
-        await chatEventually("waits") { clock.sleeps.last == 5 }
+        await chatEventually("waits") { clock.sleeping == [5] }
         clock.wake()
         await chatEventually("again") { composer.chat.state.isWorking }
         // The person can stop it again.
@@ -993,6 +993,42 @@ struct ChatComposerTests {
         await composer.chat.refresh()
         #expect(composer.state.text == "My draft")
         #expect(composer.state.files.count == 1)
+        composer.stop()
+    }
+
+    /// A load that waits for its first moment must not take the place of the load that looks for the message.
+    @Test func aLookDuringAnotherLoadFindsTheLostMessage() async {
+        let composer = await lostDraft(.neverArrives)
+        server.startElsewhere("My draft")
+        server.finish()
+        composer.stop()
+        // The load of this start did not begin yet at the tap.
+        composer.start()
+        await composer.tap()
+        #expect(draftSends.count == 1)
+        #expect(server.charges == 2)
+        #expect(composer.state.text == "")
+        composer.stop()
+    }
+
+    /// The lost message is stored before a newer one of this phone. The screen keeps the newer turn as it is and
+    /// does not show the lost message yet, but the server's answer has it.
+    @Test func aLostMessageBeforeANewerTurnIsFound() async {
+        let composer = await lostDraft(.neverArrives)
+        let place = server.rows.count
+        server.rows.append(FakeChatBackend.message(place + 1, "assistant", "A note"))
+        await write("Another text", composer)
+        #expect(server.turnID != nil)
+        server.rows[place] = FakeChatBackend.message(place + 1, "user", "My draft")
+        server.finish()
+        // The load at the end of the turn fails.
+        server.isOnline = false
+        await ended(composer)
+        await chatEventually("failed") { composer.chat.state.isOffline }
+        server.isOnline = true
+        await write("My draft", composer)
+        #expect(draftSends.count == 1)
+        #expect(composer.state.text == "")
         composer.stop()
     }
 

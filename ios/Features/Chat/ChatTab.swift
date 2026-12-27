@@ -18,6 +18,7 @@ struct ChatRoot: View {
     @State private var list: ChatListStore
     @State private var pages: ChatPages
     @State private var path: [ChatPageStore] = []
+    @Environment(Connectivity.self) private var connectivity
 
     // It has no account: each call brings its own token.
     private static let streams = URLSessionEventStreamConnection()
@@ -58,6 +59,9 @@ struct ChatRoot: View {
                 }
         }
         .environment(\.setupConnection, session.setupConnection)
+        .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
+            list.model.networkChanged(isOnline: !isOffline)
+        }
         .onChange(of: ChatOpener.shared.request, initial: true) {
             guard let id = ChatOpener.shared.take(for: session.account) else { return }
             path = [pages.chat(id)]
@@ -69,6 +73,7 @@ struct ChatRoot: View {
 struct ChatPageView: View {
     let page: ChatPageStore
     let balance: BalanceModel
+    @Environment(Connectivity.self) private var connectivity
 
     var body: some View {
         ChatTranscriptScreen(store: page.chat) {
@@ -83,6 +88,9 @@ struct ChatPageView: View {
             }
         }
         .chatWhileOnScreen(start: { page.composer.start() }, stop: { page.composer.stop() })
+        .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
+            page.composer.chat.networkChanged(isOnline: !isOffline)
+        }
         .onChange(of: page.input.state.notice) { _, notice in
             if notice == .emptyBalance { Task { await balance.load() } }
             if notice?.isAboutKey == true { Task { await page.keys?.flow.load() } }

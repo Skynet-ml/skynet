@@ -23,7 +23,7 @@ import Testing
     }
 
     @Test func theWorkOpensAndFolds() throws {
-        var feed = ChatFeed()
+        var feed = ChatFeed<FakeMarkdown>()
         feed.update(state(turn: try rows("subagents")))
         #expect(feed.turn.map(\.id) == ["m101/user", "m102/work", "m102/answer"])
         feed.toggle("m102/work")
@@ -45,7 +45,7 @@ import Testing
     @Test func theAnchorIsTheFirstRowOnTheScreen() {
         func answer(_ id: String) -> ChatRow { ChatRow(id: id, content: .answer(id)) }
         let hidden = ChatRow(id: "steps", content: .startSteps([]))
-        var feed = ChatFeed()
+        var feed = ChatFeed<FakeMarkdown>()
         feed.update(state(earlier: [hidden, answer("b")], turn: [answer("c")]))
         #expect(feed.earlier.map(\.id) == ["b"])
         var next = state(earlier: [answer("a"), hidden, answer("b")], turn: [answer("c")])
@@ -178,6 +178,68 @@ import Testing
         #expect(ChatEnding.failed(code: nil).retry == .send)
         #expect(ChatEnding.lost.retry == .load)
         #expect(ChatEnding.cut.retry == nil)
+    }
+
+    @Test func aResultNamesItsLanguage() {
+        func language(_ row: ChatToolRow, _ result: ChatJSON) -> String {
+            var call = row.call
+            call.result = result
+            return ChatToolRow(call: call, awaitsApproval: false, children: []).resultLanguage
+        }
+        let read = call("read_file", ["path": .string("src/App.SWIFT")])
+        #expect(language(read, .string("let a = 1")) == "swift")
+        #expect(language(read, .object(["a": .integer(1)])) == "json")
+        #expect(language(read, .null) == "swift")
+        #expect(language(call("exec_command", ["cmd": .string("cat a.py")]), .string("x")) == "")
+    }
+
+    /// The word is also the title of the result, so a word that is no language must not show.
+    @Test(arguments: [
+        ("https://example.com", ""), ("https://example.com/", ""), ("https://github.com?tab=a.py", ""),
+        ("https://example.com/data/v1.2/items.json", "json"), ("https://example.com/a.py?file=b.js&x=1#c.css", "py"),
+        ("https://example.com/page?file=b.js", ""), ("https://example.com/page#b.js", ""),
+        ("https://example.com/docs.v2/page", ""), ("https://x.io/%D7%A9.ts", "ts"),
+        ("https://user@example.com:8080/a.go", "go"), ("HTTP://EXAMPLE.PY", ""),
+        (".github/workflows", ""), (".github/ci.yml", "yml"), ("a.py/README", ""), (".env", ""), ("a/.py", ""),
+        ("Makefile", ""), ("src/main", ""), ("dir/", ""), ("a.py/", ""), ("", ""), ("a.", ""),
+        ("docs/v1.2", ""), ("v1.2", ""), ("notes.com", ""), ("a.b/c d", ""), ("archive.tar.gz", ""),
+        ("my file.SWIFT", "swift"), ("a#b.rs", "rs"), ("C:\\src\\a.py", "py"), ("lib.min.js", "js"),
+        (String(repeating: "long/", count: 40) + "a.py", "py"),
+    ])
+    func onlyTheEndingOfAFileIsALanguage(_ target: String, _ language: String) {
+        var read = call("read_file", ["path": .string(target)]).call
+        read.result = .string("x")
+        #expect(ChatToolRow(call: read, awaitsApproval: false, children: []).resultLanguage == language)
+    }
+
+    /// A tool often gives JSON as one line of text. The numbers and the order stay as they are.
+    @Test func jsonOnOneLineGetsLines() {
+        func read(_ text: String) -> ChatToolRow {
+            var call = call("x_tool").call
+            call.result = .string(text)
+            return ChatToolRow(call: call, awaitsApproval: false, children: [])
+        }
+        let row = read(#" {"z":[1,2.50,12345678901234567890],"a":{},"b": "x, {\"y\": [1]} \\","c":[ ]} "#)
+        #expect(
+            row.result == #"""
+                {
+                  "z": [
+                    1,
+                    2.50,
+                    12345678901234567890
+                  ],
+                  "a": {},
+                  "b": "x, {\"y\": [1]} \\",
+                  "c": []
+                }
+                """#)
+        #expect(row.resultLanguage == "json")
+        for text in ["[draft] done", "{\n\"a\": 1}", "{\"a\":", "12", "plain", "[1] [2]", ""] {
+            #expect(read(text).result == text)
+            #expect(read(text).resultLanguage == "")
+        }
+        let large = "[" + String(repeating: "1,", count: 60_000) + "1]"
+        #expect(read(large).result == large)
     }
 
     @Test func aLongResultShowsItsStart() {
