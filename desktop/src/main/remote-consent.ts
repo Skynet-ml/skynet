@@ -279,12 +279,15 @@ function callBackend(backend: ConsentBackend, method: string, route = "", body?:
   });
 }
 
+/** What this process reads from the state of phone control. */
+export type RemoteControlAnswer = { enabled?: unknown; connection?: unknown; turn_running?: unknown };
+
 /** Read the state of phone control. An empty object is a backend with no phone control. */
-export async function readRemoteControl(backend: ConsentBackend): Promise<{ enabled?: unknown; turn_running?: unknown }> {
+export async function readRemoteControl(backend: ConsentBackend): Promise<RemoteControlAnswer> {
   const answer = await callBackend(backend, "GET");
   if (answer.status === 404) return {};
   if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
-  return ((await answer.json()) ?? {}) as { enabled?: unknown; turn_running?: unknown };
+  return ((await answer.json()) ?? {}) as RemoteControlAnswer;
 }
 
 export interface ConsentDeps {
@@ -293,6 +296,8 @@ export interface ConsentDeps {
   language: () => Promise<Language>;
   show: (options: MessageBoxOptions) => Promise<MessageBoxReturnValue>;
   log: (line: string) => void;
+  /** The person turned phone control on, and the backend stored it. */
+  onTurnOn?: () => void;
 }
 
 /** Build the function that asks the person about one change. It shows one dialog at a time. */
@@ -328,7 +333,10 @@ export function createConsent(deps: ConsentDeps): (id: unknown) => Promise<Conse
     }
     if (ended()) return "change_ended";
     const stored = await call("POST", "/confirm", { proof: proveChange(backend.consentSecret, change) });
-    if (stored.ok) return "confirmed";
+    if (stored.ok) {
+      if (change.action === "turn_on" && change.fields[0].value === "enabled") deps.onTurnOn?.();
+      return "confirmed";
+    }
     deps.log(`phone control: the backend refused an answer (HTTP ${stored.status})`);
     if (stored.status === 410) return "change_ended";
     // Only these two need another step of the person. The text for them is in the web app.

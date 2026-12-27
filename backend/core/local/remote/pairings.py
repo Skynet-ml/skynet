@@ -94,6 +94,12 @@ class Pairings:
         self._username = ""
         self._tasks: set[asyncio.Task[None]] = set()
 
+    @property
+    def open_id(self) -> str:
+        """Return the id of the last pairing, or an empty text. Safe to read from any thread."""
+        now = self._now
+        return now.id if now is not None else ""
+
     def start(self, username: str, computer_key: bytes, account: str) -> dict[str, Any]:
         """Make a new code.
 

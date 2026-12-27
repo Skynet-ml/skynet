@@ -5944,6 +5944,10 @@
   "settings.phone.state.connecting": "Подключение…",
   "settings.phone.state.online": "Готов к работе с телефоном",
   "settings.phone.state.offline": "Не в сети. Телефон сейчас не может связаться с этим компьютером.",
+  "settings.phone.state.unapproved": "Нет одобрения. Этому компьютеру нужно ваше одобрение, прежде чем телефон сможет с ним связаться.",
+  "settings.phone.state.other_account": "Нет одобрения. Одобрение пришло из другого аккаунта. Используйте в браузере аккаунт этого компьютера.",
+  "settings.phone.approve": "Одобрить в браузере",
+  "settings.phone.approve_failed": "Не удалось открыть страницу одобрения. Повторите попытку.",
   "settings.phone.connected": "Подключён: {name}",
   "settings.phone.disconnect": "Отключить сейчас",
   "settings.phone.disconnect_aria": "Отключить {name} сейчас",
@@ -6000,10 +6004,15 @@
   "settings.phone.pair.description": "Подключайте только свой телефон.",
   "agent.phone.from": "С устройства {name}",
   "agent.phone.answered": "Ответ дан на {name}",
-  "settings.phone.offline_note": "Когда компьютер спит или выключен либо {term.appName} закрыт, телефон показывает его не в сети.",
+  "agent.phone.lost_request": "Нет ответа до закрытия {term.appName}: {title}",
+  "settings.phone.offline_note": "Пока управление с телефона включено, {term.appName} остаётся в строке меню или в области уведомлений после закрытия окна. Когда компьютер спит или выключен либо вы завершили {term.appName}, телефон показывает его не в сети.",
   "agent.phone.answered_elsewhere": "На другом устройстве уже ответили.",
   "agent.phone.terminal_open": "Открыт терминал с телефона: {name}",
   "agent.phone.end_terminal": "Завершить",
   "agent.phone.end_terminal_aria": "Завершить терминал {name}",
-  "app.shell.search.kw.phone_control": "безопасность управление с телефона удалённо мобильный сопряжение терминал файлы сон security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "безопасность управление с телефона удалённо мобильный сопряжение терминал файлы сон security phone remote pair terminal",
+  "desktop.tray.open": "Открыть {term.appName}",
+  "desktop.tray.quit": "Завершить {term.appName}",
+  "desktop.tray.status": "Управление с телефона включено, поэтому {term.appName} работает без окна",
+  "desktop.tray.waiting": "Управление с телефона ожидает вашего одобрения. {term.appName} работает без окна"
 }

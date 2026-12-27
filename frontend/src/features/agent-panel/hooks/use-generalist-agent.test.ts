@@ -1343,6 +1343,73 @@ test("an approval and a question that a phone answered leave a line that names i
   }
 });
 
+test("the desktop app hears which chats work, and a chat that waits for the person does not work", async () => {
+  const reports: unknown[] = [];
+  // Each mount makes a new window.
+  const { agent, calls, act, unmount } = await mount();
+  const win = window as unknown as { skynetDesktop?: unknown };
+  win.skynetDesktop = { phoneControl: { setWorking: async (...args: unknown[]) => void reports.push(args) } };
+  const next = () => reports.splice(0);
+  const ask = { id: "a1", tool: "Bash", arguments: {}, kind: "command" as const, title: "ls" };
+  const question = { requestId: "q1", questions: [{ id: "x", question: "Which?", header: "", options: [], multiSelect: false }] };
+  let mounted = true;
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onConversationMeta!({ conversation_id: "c1", title: "" }));
+    assert.deepEqual(next(), [["c1", true]]);
+    await act(() => h.onPendingApproval!(ask));
+    assert.deepEqual(next(), [["c1", false]]);
+    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true }));
+    assert.deepEqual(next(), [["c1", true]]);
+    await act(() => h.onUserInputRequest!(question));
+    await act(() => h.onUserInputResolved!("q1", false));
+    assert.deepEqual(next(), [["c1", false], ["c1", true]]);
+    await act(() => h.onMessagePatch!("still working"));
+    assert.deepEqual(next(), [], "a token reports nothing");
+
+    // A request of one subagent does not end the work of another one.
+    const command = { command: "ls" };
+    await act(() => h.onToolStart!({ id: "s1", tool: "Task", reason: "", arguments: {}, kind: "subagent" }));
+    await act(() => h.onToolStart!({ id: "s2", tool: "Task", reason: "", arguments: {}, kind: "subagent" }));
+    await act(() => h.onToolStart!({ id: "c1", tool: "Bash", reason: "", arguments: command, kind: "command", parentId: "s1" }));
+    await act(() => h.onPendingApproval!({ ...ask, arguments: command }));
+    assert.deepEqual(next(), []);
+    await act(() => h.onToolEnd!({ id: "s2", tool: "Task", status: "ok", result: "" }));
+    assert.deepEqual(next(), [["c1", false]], "only the subagent that waits is left");
+
+    // A steer starts a new reply, and the work from before it still counts.
+    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true }));
+    await act(() => h.onToolStart!({ id: "b1", tool: "Bash", reason: "", arguments: { command: "npm test" }, kind: "command" }));
+    await act(() => h.onToolEnd!({ id: "b1", tool: "Bash", status: "ok", result: "", background: true }));
+    await act(() => h.onSteerApplied!({ ids: ["steer-1"], text: "also this" }));
+    next();
+    await act(() => h.onPendingApproval!({ ...ask, arguments: command }));
+    assert.deepEqual(next(), [], "the background command works");
+    await act(() => h.onBackgroundEnd!({ id: "b1", backgroundEnd: "completed", backgroundEndedAt: 7 }));
+    assert.deepEqual(next(), [["c1", false]], "the call from before the steer waits");
+    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true }));
+    await act(() => h.onToolEnd!({ id: "c1", tool: "Bash", status: "ok", result: "" }));
+    await act(() => h.onToolEnd!({ id: "s1", tool: "Task", status: "ok", result: "" }));
+    assert.deepEqual(next(), [["c1", true]]);
+    await act(() => {
+      h.onDone!(done);
+      calls[0]!.close();
+    });
+    assert.deepEqual(next(), [["c1", false]]);
+
+    await act(() => agent().send("again"));
+    await act(() => calls[1]!.handlers.onConversationMeta!({ conversation_id: "c1", title: "" }));
+    next();
+    await unmount();
+    mounted = false;
+    assert.deepEqual(next().at(-1), ["c1", false], "a panel that goes away leaves no chat at work");
+  } finally {
+    delete win.skynetDesktop;
+    if (mounted) await unmount();
+  }
+});
+
 test("Cancel turn declines the approval and stops the turn; a subagent stop stops only that running subagent", async () => {
   const { agent, calls, act, unmount } = await mount();
   const g = globalThis as { approvalCalls?: unknown[][]; subagentStops?: string[]; subagentStopOutcome?: string };

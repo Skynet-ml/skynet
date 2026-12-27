@@ -5944,6 +5944,10 @@
   "settings.phone.state.connecting": "جارٍ الاتصال…",
   "settings.phone.state.online": "جاهز لهاتفك",
   "settings.phone.state.offline": "لا يوجد اتصال. لا يمكن لهاتفك الوصول إلى هذا الكمبيوتر الآن.",
+  "settings.phone.state.unapproved": "لا توجد موافقة. يحتاج هذا الكمبيوتر إلى موافقتك قبل أن يتمكن هاتفك من الوصول إليه.",
+  "settings.phone.state.other_account": "لا توجد موافقة. جاءت الموافقة من حساب آخر. استخدم في المتصفح حساب هذا الكمبيوتر.",
+  "settings.phone.approve": "الموافقة في المتصفح",
+  "settings.phone.approve_failed": "تعذر فتح صفحة الموافقة. حاول مرة أخرى.",
   "settings.phone.connected": "متصل: {name}",
   "settings.phone.disconnect": "قطع الاتصال الآن",
   "settings.phone.disconnect_aria": "قطع اتصال {name} الآن",
@@ -6000,10 +6004,15 @@
   "settings.phone.pair.description": "أقرن هاتفك أنت فقط.",
   "agent.phone.from": "من {name}",
   "agent.phone.answered": "تمت الإجابة على {name}",
-  "settings.phone.offline_note": "عندما يكون هذا الكمبيوتر في وضع السكون أو مطفأً، أو يكون {term.appName} مغلقًا، يعرضه الهاتف كغير متصل.",
+  "agent.phone.lost_request": "لم تصل إجابة قبل إغلاق {term.appName}: {title}",
+  "settings.phone.offline_note": "أثناء تشغيل التحكم من الهاتف، يبقى {term.appName} في شريط القوائم أو علبة النظام بعد إغلاق نافذته. عندما يكون هذا الكمبيوتر في وضع السكون أو مطفأً، أو بعد إنهاء {term.appName}، يعرضه الهاتف كغير متصل.",
   "agent.phone.answered_elsewhere": "تمت الإجابة على هذا بالفعل من جهاز آخر.",
   "agent.phone.terminal_open": "طرفية مفتوحة من الهاتف: {name}",
   "agent.phone.end_terminal": "إنهاء",
   "agent.phone.end_terminal_aria": "إنهاء طرفية {name}",
-  "app.shell.search.kw.phone_control": "الأمان التحكم من الهاتف عن بُعد جوال إقران الطرفية الملفات السكون security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "الأمان التحكم من الهاتف عن بُعد جوال إقران الطرفية الملفات السكون security phone remote pair terminal",
+  "desktop.tray.open": "فتح {term.appName}",
+  "desktop.tray.quit": "إنهاء {term.appName}",
+  "desktop.tray.status": "التحكم من الهاتف قيد التشغيل، لذا يعمل {term.appName} بلا نافذة",
+  "desktop.tray.waiting": "التحكم من الهاتف في انتظار موافقتك. يعمل {term.appName} بلا نافذة"
 }

@@ -180,6 +180,23 @@ function phoneAnswers(raw: unknown, calls: readonly AgentToolCall[]): ProviderNo
   return [...lines.values()];
 }
 
+/** The requests of a turn that ended with the app. The server keeps them on the user row, because the turn has no reply. */
+function lostRequests(raw: unknown): ProviderNotice[] {
+  const lost = (Array.isArray(raw) ? raw : []) as Array<{ title?: unknown; outcome?: unknown } | null>;
+  return lost.flatMap((request) =>
+    request?.outcome === "expired" && typeof request.title === "string" && request.title
+      ? [
+          {
+            level: "info",
+            kind: "lost_request",
+            message: msg("agent.phone.lost_request", { title: `\u2068${request.title}\u2069` }),
+            retryInS: null,
+          },
+        ]
+      : [],
+  );
+}
+
 function toMessage(raw: RawMessage): AgentMessage {
   const toolCalls = Array.isArray(raw.tool_calls)
     ? raw.tool_calls.map(rawToToolCall).filter((tc): tc is AgentToolCall => tc !== null)
@@ -250,6 +267,8 @@ function toMessages(rows: RawMessage[]): AgentMessage[] {
       if (startSteps) messages.push({ role: "assistant", content: "", startSteps });
       messages.push(message);
     }
+    const notices = message.role === "user" ? lostRequests(row.answers) : [];
+    if (notices.length) messages.push({ role: "assistant", content: "", notices });
     const saved = message.role === "user" ? parseStartSteps(row.start_steps) : [];
     startSteps = saved.length ? saved : undefined;
   }

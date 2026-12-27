@@ -5944,6 +5944,10 @@
   "settings.phone.state.connecting": "Connexion…",
   "settings.phone.state.online": "Prêt pour votre téléphone",
   "settings.phone.state.offline": "Hors ligne. Votre téléphone ne peut pas joindre cet ordinateur pour le moment.",
+  "settings.phone.state.unapproved": "Non approuvé. Cet ordinateur a besoin de votre approbation avant que votre téléphone puisse le joindre.",
+  "settings.phone.state.other_account": "Non approuvé. L’approbation venait d’un autre compte. Dans le navigateur, utilisez le compte de cet ordinateur.",
+  "settings.phone.approve": "Approuver dans le navigateur",
+  "settings.phone.approve_failed": "Impossible d’ouvrir la page d’approbation. Réessayez.",
   "settings.phone.connected": "Connecté : {name}",
   "settings.phone.disconnect": "Déconnecter maintenant",
   "settings.phone.disconnect_aria": "Déconnecter {name} maintenant",
@@ -6000,10 +6004,15 @@
   "settings.phone.pair.description": "Associez seulement votre propre téléphone.",
   "agent.phone.from": "Depuis {name}",
   "agent.phone.answered": "Réponse donnée sur {name}",
-  "settings.phone.offline_note": "Quand cet ordinateur est en veille ou éteint, ou que {term.appName} est fermé, le téléphone l’affiche hors ligne.",
+  "agent.phone.lost_request": "Pas de réponse avant la fermeture de {term.appName} : {title}",
+  "settings.phone.offline_note": "Tant que le contrôle par téléphone est activé, {term.appName} reste dans la barre des menus ou la zone de notification après la fermeture de sa fenêtre. Quand cet ordinateur est en veille ou éteint, ou que vous quittez {term.appName}, le téléphone l’affiche hors ligne.",
   "agent.phone.answered_elsewhere": "Un autre appareil y a déjà répondu.",
   "agent.phone.terminal_open": "Terminal ouvert depuis le téléphone : {name}",
   "agent.phone.end_terminal": "Terminer",
   "agent.phone.end_terminal_aria": "Terminer le terminal de {name}",
-  "app.shell.search.kw.phone_control": "sécurité contrôle par téléphone à distance mobile associer terminal fichiers veille security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "sécurité contrôle par téléphone à distance mobile associer terminal fichiers veille security phone remote pair terminal",
+  "desktop.tray.open": "Ouvrir {term.appName}",
+  "desktop.tray.quit": "Quitter {term.appName}",
+  "desktop.tray.status": "Le contrôle par téléphone est activé, donc {term.appName} fonctionne sans fenêtre",
+  "desktop.tray.waiting": "Le contrôle par téléphone attend votre approbation. {term.appName} fonctionne sans fenêtre"
 }

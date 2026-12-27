@@ -8,6 +8,7 @@ all that this module knows about the server, so the tests use a fake one.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import random
 import time
@@ -22,7 +23,8 @@ from ...remote_control.protocol import MAX_PARTS, MAX_WIRE_BYTES
 
 logger = logging.getLogger(__name__)
 
-RelayState = Literal["off", "connecting", "online", "offline"]
+# ``unapproved``: the sign-in of this computer has no approval for phone control, or a person removed the computer.
+RelayState = Literal["off", "connecting", "online", "offline", "unapproved"]
 # The server sends a heartbeat after 20 silent seconds. A computer that misses two of them has no connection: a change
 # of the network can leave the stream open with no data and no error.
 SILENCE_SECONDS = 45.0
@@ -245,6 +247,7 @@ class RelayConnection:
         self.lost_at: float | None = None
         self.list_at: float | None = None
         self._online = asyncio.Event()
+        self._again = asyncio.Event()
         self._waiting: OrderedDict[tuple[Receiver, str], deque[str]] = OrderedDict()
         self._sizes: dict[tuple[Receiver, str], int] = {}
         self._news = asyncio.Event()
@@ -259,7 +262,9 @@ class RelayConnection:
         failures = 0
         try:
             while True:
-                self._set("connecting")
+                if self.state != "unapproved":
+                    # Else the screen would lose the reason at each try.
+                    self._set("connecting")
                 started = time.monotonic()
                 code = "ended"
                 try:
@@ -270,11 +275,15 @@ class RelayConnection:
                     # Without the text: an error of a parser can quote what the relay sent.
                     code = type(error).__name__
                 self._online.clear()
-                self._set("offline")
+                self._set("unapproved" if code == "desktop.scope_missing" else "offline")
                 # A server that ends each connection at once must not get a new one at once.
                 failures = 0 if time.monotonic() - started >= _STABLE_SECONDS else failures + 1
                 logger.info("The connection to the relay ended (%s)", code)
-                await asyncio.sleep(self._delay(failures))
+                with contextlib.suppress(TimeoutError):
+                    async with asyncio.timeout(self._delay(failures)):
+                        await self._again.wait()
+                        failures = 0
+                self._again.clear()
         finally:
             sender.cancel()
             self._online.clear()
@@ -282,6 +291,13 @@ class RelayConnection:
             self._sizes.clear()
             self._full.clear()
             self._set("off")
+
+    def retry(self) -> None:
+        """Try to connect now, because the person approved this computer. Nothing changes while it is connected."""
+        if self.state not in ("off", "online"):
+            # Also during a try, which can still use the old sign-in.
+            self._set("connecting")
+            self._again.set()
 
     def _delay(self, failures: int) -> float:
         """Return how long to wait before the next try.
@@ -323,6 +339,8 @@ class RelayConnection:
                     if not self._online.is_set():
                         await self.transport.keep_phones(self._host.paired_ids())
                         self._online.set()
+                        # A retry that came during this try is done, so it must not skip a later wait.
+                        self._again.clear()
                         self._set("online")
                 elif self._online.is_set():
                     self._host.relay_frame(frame)

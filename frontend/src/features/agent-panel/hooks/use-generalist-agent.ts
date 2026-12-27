@@ -89,7 +89,7 @@ import {
   withSideCents,
 } from "../lib/compaction";
 import { deleteChatMedia } from "../lib/chat-media";
-import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
+import { endComputerChat, endComputerTurn, reportWorkingChat, startComputerTurn } from "../lib/computer-state";
 import { withBackgroundEnd, withSubagentWaiting } from "../lib/background-end";
 import { liveContextReport } from "../lib/live-context";
 import { loadConversation } from "../lib/conversation-api";
@@ -726,6 +726,47 @@ function isBusy(session: SessionView): boolean {
 /** Whether the server ended or refused the work because the chat no longer exists. */
 function isChatGone(code: string | undefined): boolean {
   return code === CHAT_DELETED || code === "agent.conversation.not_found";
+}
+
+/** Whether a busy chat's turn only waits for the person. It works when a call runs that no open request explains. */
+function onlyWaits(session: SessionView): boolean {
+  const asks = [
+    ...session.pendingApprovals.map((card) => ({ ...card, questions: null })),
+    ...requestsIn(session.inputs, "open").map((ask) => ({ ...ask, id: ask.requestId, arguments: null, detail: null })),
+  ];
+  // A steer cuts the turn into more replies.
+  const start = session.messages.findLastIndex((m) => m.role === "user" && !m.steer);
+  const turn = session.messages.slice(Math.max(0, start));
+  if (asks.length === 0 || leftRunning(turn).length > 0) return false;
+  const calls = new Map(
+    turn.flatMap((m) => m.toolCalls ?? []).filter((c) => c.status === "running").map((c) => [c.id, c]),
+  );
+  const waiting = new Set<string>();
+  for (const ask of asks) {
+    // The request of a local CLI has another id than its call. Codex names the call; each other CLI sends the same
+    // arguments, or only the command.
+    const own = [...calls.values()].find((call) => {
+      if (waiting.has(call.id)) return false;
+      if (call.id === ask.id) return true;
+      const given = (call.payload?.arguments ?? {}) as Record<string, unknown>;
+      if (ask.questions) {
+        const shown = Array.isArray(given.questions) ? (given.questions as Array<{ question?: unknown }>) : [];
+        const texts = shown.map((q) => String(q?.question).trim());
+        return texts.length > 0 && JSON.stringify(texts) === JSON.stringify(ask.questions.map((q) => q.question));
+      }
+      if (ask.arguments?.itemId) return ask.arguments.itemId === call.id;
+      if (Object.keys(given).length === 0) return false;
+      return JSON.stringify(given) === JSON.stringify(ask.arguments) || (!!ask.detail && given.command === ask.detail);
+    });
+    // A subagent waits for its call, and the agent that started it waits for the subagent.
+    for (let id of [own?.id, ask.parentId] as unknown[]) {
+      while (typeof id === "string" && calls.has(id) && !waiting.has(id)) {
+        waiting.add(id);
+        id = calls.get(id)?.payload?.parentId;
+      }
+    }
+  }
+  return waiting.size === calls.size;
 }
 
 /** The ids of the calls whose work still runs after the call itself ended. */
@@ -3091,6 +3132,21 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     }
     return out;
   }, [sessions]);
+
+  const workingChatsRef = React.useRef<ReadonlySet<string>>(new Set());
+  const reportWorkingChats = React.useCallback((next: ReadonlySet<string>) => {
+    for (const id of workingChatsRef.current) if (!next.has(id)) reportWorkingChat(id, false);
+    for (const id of next) if (!workingChatsRef.current.has(id)) reportWorkingChat(id, true);
+    workingChatsRef.current = next;
+  }, []);
+  React.useEffect(() => {
+    const working = new Set<string>();
+    for (const session of sessions.values()) {
+      if (session.conversationId && isBusy(session) && !onlyWaits(session)) working.add(session.conversationId);
+    }
+    reportWorkingChats(working);
+  }, [reportWorkingChats, sessions]);
+  React.useEffect(() => () => reportWorkingChats(new Set()), [reportWorkingChats]);
 
   // Claude Desktop starts a draft's CLI as soon as the new chat opens, and again when a pick
   // changes, so the first message skips the CLI's start-up. The server keeps one such CLI.

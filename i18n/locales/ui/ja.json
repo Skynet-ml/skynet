@@ -5944,6 +5944,10 @@
   "settings.phone.state.connecting": "接続中…",
   "settings.phone.state.online": "スマートフォンの接続を待っています",
   "settings.phone.state.offline": "オフラインです。現在、スマートフォンからこのコンピューターに接続できません。",
+  "settings.phone.state.unapproved": "承認されていません。スマートフォンから接続するには、このコンピューターの承認が必要です。",
+  "settings.phone.state.other_account": "承認されていません。別のアカウントで承認されました。ブラウザーでは、このコンピューターのアカウントを使ってください。",
+  "settings.phone.approve": "ブラウザーで承認",
+  "settings.phone.approve_failed": "承認ページを開けませんでした。もう一度お試しください。",
   "settings.phone.connected": "接続中: {name}",
   "settings.phone.disconnect": "今すぐ切断",
   "settings.phone.disconnect_aria": "{name} を今すぐ切断",
@@ -6000,10 +6004,15 @@
   "settings.phone.pair.description": "自分のスマートフォンだけをペアリングしてください。",
   "agent.phone.from": "{name} から",
   "agent.phone.answered": "{name} で回答済み",
-  "settings.phone.offline_note": "このコンピューターがスリープ中か電源オフのとき、または {term.appName} を閉じているとき、スマートフォンにはオフラインと表示されます。",
+  "agent.phone.lost_request": "{term.appName} が終了するまでに回答がありませんでした: {title}",
+  "settings.phone.offline_note": "スマートフォンからの操作がオンの間、ウィンドウを閉じても {term.appName} はメニューバーまたはシステムトレイに残ります。このコンピューターがスリープ中か電源オフのとき、または {term.appName} を終了したとき、スマートフォンにはオフラインと表示されます。",
   "agent.phone.answered_elsewhere": "別のデバイスがすでに回答しました。",
   "agent.phone.terminal_open": "スマートフォンのターミナルが開いています: {name}",
   "agent.phone.end_terminal": "終了",
   "agent.phone.end_terminal_aria": "{name} のターミナルを終了",
-  "app.shell.search.kw.phone_control": "セキュリティ スマートフォンからの操作 リモート 携帯 ペアリング ターミナル ファイル スリープ security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "セキュリティ スマートフォンからの操作 リモート 携帯 ペアリング ターミナル ファイル スリープ security phone remote pair terminal",
+  "desktop.tray.open": "{term.appName} を開く",
+  "desktop.tray.quit": "{term.appName} を終了",
+  "desktop.tray.status": "スマートフォンからの操作がオンのため、{term.appName} はウィンドウなしで動作しています",
+  "desktop.tray.waiting": "スマートフォンからの操作は承認待ちです。{term.appName} はウィンドウなしで動作しています"
 }

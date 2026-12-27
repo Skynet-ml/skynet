@@ -5944,6 +5944,10 @@
   "settings.phone.state.connecting": "Connessione…",
   "settings.phone.state.online": "Pronto per il tuo telefono",
   "settings.phone.state.offline": "Offline. Il telefono non può raggiungere questo computer ora.",
+  "settings.phone.state.unapproved": "Non approvato. Questo computer ha bisogno della tua approvazione prima che il telefono possa raggiungerlo.",
+  "settings.phone.state.other_account": "Non approvato. L’approvazione è arrivata da un altro account. Nel browser usa l’account di questo computer.",
+  "settings.phone.approve": "Approva nel browser",
+  "settings.phone.approve_failed": "Impossibile aprire la pagina di approvazione. Riprova.",
   "settings.phone.connected": "Connesso: {name}",
   "settings.phone.disconnect": "Disconnetti ora",
   "settings.phone.disconnect_aria": "Disconnetti {name} ora",
@@ -6000,10 +6004,15 @@
   "settings.phone.pair.description": "Associa solo il tuo telefono.",
   "agent.phone.from": "Da {name}",
   "agent.phone.answered": "Risposta data su {name}",
-  "settings.phone.offline_note": "Quando questo computer è in stop o spento, o {term.appName} è chiuso, il telefono lo mostra offline.",
+  "agent.phone.lost_request": "Nessuna risposta prima della chiusura di {term.appName}: {title}",
+  "settings.phone.offline_note": "Mentre il controllo dal telefono è attivo, {term.appName} resta nella barra dei menu o nell’area di notifica dopo la chiusura della finestra. Quando questo computer è in stop o spento, o esci da {term.appName}, il telefono lo mostra offline.",
   "agent.phone.answered_elsewhere": "Un altro dispositivo ha già risposto.",
   "agent.phone.terminal_open": "Terminale aperto dal telefono: {name}",
   "agent.phone.end_terminal": "Termina",
   "agent.phone.end_terminal_aria": "Termina il terminale di {name}",
-  "app.shell.search.kw.phone_control": "sicurezza controllo dal telefono remoto cellulare associare terminale file stop security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "sicurezza controllo dal telefono remoto cellulare associare terminale file stop security phone remote pair terminal",
+  "desktop.tray.open": "Apri {term.appName}",
+  "desktop.tray.quit": "Esci da {term.appName}",
+  "desktop.tray.status": "Il controllo dal telefono è attivo, quindi {term.appName} funziona senza finestra",
+  "desktop.tray.waiting": "Il controllo dal telefono attende la tua approvazione. {term.appName} funziona senza finestra"
 }

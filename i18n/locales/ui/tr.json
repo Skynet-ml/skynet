@@ -5944,6 +5944,10 @@
   "settings.phone.state.connecting": "Bağlanıyor…",
   "settings.phone.state.online": "Telefonunuz için hazır",
   "settings.phone.state.offline": "Çevrimdışı. Telefonunuz şu anda bu bilgisayara ulaşamıyor.",
+  "settings.phone.state.unapproved": "Onaylanmadı. Telefonunuzun bu bilgisayara ulaşabilmesi için önce onayınız gerekiyor.",
+  "settings.phone.state.other_account": "Onaylanmadı. Onay başka bir hesaptan geldi. Tarayıcıda bu bilgisayarın hesabını kullanın.",
+  "settings.phone.approve": "Tarayıcıda onayla",
+  "settings.phone.approve_failed": "Onay sayfası açılamadı. Tekrar deneyin.",
   "settings.phone.connected": "Bağlı: {name}",
   "settings.phone.disconnect": "Bağlantıyı şimdi kes",
   "settings.phone.disconnect_aria": "{name} bağlantısını şimdi kes",
@@ -6000,10 +6004,15 @@
   "settings.phone.pair.description": "Yalnızca kendi telefonunuzu eşleştirin.",
   "agent.phone.from": "Gönderen: {name}",
   "agent.phone.answered": "{name} üzerinde yanıtlandı",
-  "settings.phone.offline_note": "Bu bilgisayar uykuda veya kapalıyken ya da {term.appName} kapalıyken telefon onu çevrimdışı gösterir.",
+  "agent.phone.lost_request": "{term.appName} kapanmadan önce yanıt verilmedi: {title}",
+  "settings.phone.offline_note": "Telefondan kontrol açıkken penceresini kapattığınızda {term.appName} menü çubuğunda veya sistem tepsisinde kalır. Bu bilgisayar uykuda veya kapalıyken ya da {term.appName}’ten çıktığınızda telefon onu çevrimdışı gösterir.",
   "agent.phone.answered_elsewhere": "Başka bir cihaz zaten yanıtladı.",
   "agent.phone.terminal_open": "Telefondan açık terminal: {name}",
   "agent.phone.end_terminal": "Sonlandır",
   "agent.phone.end_terminal_aria": "{name} terminalini sonlandır",
-  "app.shell.search.kw.phone_control": "güvenlik telefondan kontrol uzaktan mobil eşleştirme terminal dosyalar uyku security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "güvenlik telefondan kontrol uzaktan mobil eşleştirme terminal dosyalar uyku security phone remote pair terminal",
+  "desktop.tray.open": "{term.appName}’i aç",
+  "desktop.tray.quit": "{term.appName}’ten çık",
+  "desktop.tray.status": "Telefondan kontrol açık, bu yüzden {term.appName} penceresiz çalışıyor",
+  "desktop.tray.waiting": "Telefondan kontrol onayınızı bekliyor. {term.appName} penceresiz çalışıyor"
 }

@@ -5944,6 +5944,10 @@
   "settings.phone.state.connecting": "Connecting…",
   "settings.phone.state.online": "Ready for your phone",
   "settings.phone.state.offline": "Offline. Your phone cannot reach this computer now.",
+  "settings.phone.state.unapproved": "Not approved. This computer needs your approval before your phone can reach it.",
+  "settings.phone.state.other_account": "Not approved. The approval came from another account. In the browser, use the account of this computer.",
+  "settings.phone.approve": "Approve in the browser",
+  "settings.phone.approve_failed": "Could not open the approval page. Try again.",
   "settings.phone.connected": "Connected: {name}",
   "settings.phone.disconnect": "Disconnect now",
   "settings.phone.disconnect_aria": "Disconnect {name} now",
@@ -6000,10 +6004,15 @@
   "settings.phone.pair.description": "Pair only your own phone.",
   "agent.phone.from": "From {name}",
   "agent.phone.answered": "Answered on {name}",
-  "settings.phone.offline_note": "When this computer sleeps, is off, or {term.appName} is closed, the phone shows it as offline.",
+  "agent.phone.lost_request": "No answer before {term.appName} closed: {title}",
+  "settings.phone.offline_note": "While phone control is on, {term.appName} stays in the menu bar or the system tray after you close its window. When this computer sleeps, is off, or you quit {term.appName}, the phone shows it as offline.",
   "agent.phone.answered_elsewhere": "Another device already answered this.",
   "agent.phone.terminal_open": "Phone terminal open: {name}",
   "agent.phone.end_terminal": "End",
   "agent.phone.end_terminal_aria": "End the terminal of {name}",
-  "app.shell.search.kw.phone_control": "security phone control remote mobile pair terminal files awake sleep"
+  "app.shell.search.kw.phone_control": "security phone control remote mobile pair terminal files awake sleep",
+  "desktop.tray.open": "Open {term.appName}",
+  "desktop.tray.quit": "Quit {term.appName}",
+  "desktop.tray.status": "Phone control is on, so {term.appName} runs with no window",
+  "desktop.tray.waiting": "Phone control waits for your approval. {term.appName} runs with no window"
 }

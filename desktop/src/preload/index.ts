@@ -46,10 +46,6 @@ if (window.location.protocol === "file:") {
     type UpdateStatus = "none" | "downloading" | "ready" | "installing";
     type UpdateProgress = { received: number; total: number | null; secondsLeft: number | null };
     type PowerState = { keepAwake: boolean; login: { supported: boolean; on: boolean; blocked: boolean } };
-    // The main process keeps the computer awake only while a turn runs.
-    const reportTurn = (chat: string, running: boolean): void => {
-      ipcRenderer.invoke("remote:turn", chat, running).catch(() => {});
-    };
     // A chart webview is a separate page that the web app cannot reach. The
     // web app posts its port here, and the main process checks the webview
     // and hands the port to it.
@@ -107,7 +103,11 @@ if (window.location.protocol === "file:") {
         process.platform === "darwin" || process.platform === "win32"
           ? {
               confirm: (changeId: string): Promise<string> => ipcRenderer.invoke("remote:confirm", changeId),
+              // Opens the approval page in the browser. False when it did not open.
+              approve: (): Promise<boolean> => ipcRenderer.invoke("remote:approve"),
               power: (): Promise<PowerState | null> => ipcRenderer.invoke("remote:power"),
+              // The main process keeps the computer awake only while a chat works.
+              setWorking: (chat: string, working: boolean): Promise<void> => ipcRenderer.invoke("remote:turn", chat, working),
               setKeepAwake: (on: boolean): Promise<PowerState | null> => ipcRenderer.invoke("remote:keep-awake", on),
               setStartAtLogin: (on: boolean): Promise<PowerState | null> => ipcRenderer.invoke("remote:start-at-login", on),
             }
@@ -142,17 +142,11 @@ if (window.location.protocol === "file:") {
         respond: (id: string, allow: boolean): Promise<boolean> => ipcRenderer.invoke("computer:respond", { id, allow }),
         stop: (): Promise<boolean> => ipcRenderer.invoke("computer:stop"),
         // The user's next turn ends an old stop of the agent browser. The computer access does not change.
-        turnStarted: (chat: string): Promise<unknown> => {
-          reportTurn(chat, true);
-          return ipcRenderer.invoke("browser:turn-ended", chat);
-        },
+        turnStarted: (chat: string): Promise<unknown> => ipcRenderer.invoke("browser:turn-ended", chat),
         // The end of a turn also ends the user's stop of the agent browser, but not when the server never started
         // the turn: then the stopped turn can still run. An old web app does not send `started`.
         turnEnded: (chat: string, started?: boolean): Promise<boolean> => {
-          if (started !== false) {
-            reportTurn(chat, false);
-            ipcRenderer.invoke("browser:turn-ended", chat).catch(() => {});
-          }
+          if (started !== false) ipcRenderer.invoke("browser:turn-ended", chat).catch(() => {});
           return ipcRenderer.invoke("computer:turn-ended", chat);
         },
         chatEnded: (chat: string): Promise<boolean> => ipcRenderer.invoke("computer:chat-ended", chat),

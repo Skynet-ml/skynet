@@ -5944,6 +5944,10 @@
   "settings.phone.state.connecting": "Підключення…",
   "settings.phone.state.online": "Готово до роботи з телефоном",
   "settings.phone.state.offline": "Не в мережі. Телефон зараз не може зв’язатися з цим комп’ютером.",
+  "settings.phone.state.unapproved": "Немає схвалення. Цьому комп’ютеру потрібне ваше схвалення, перш ніж телефон зможе з ним зв’язатися.",
+  "settings.phone.state.other_account": "Немає схвалення. Схвалення надійшло з іншого облікового запису. Використовуйте в браузері обліковий запис цього комп’ютера.",
+  "settings.phone.approve": "Схвалити в браузері",
+  "settings.phone.approve_failed": "Не вдалося відкрити сторінку схвалення. Спробуйте ще раз.",
   "settings.phone.connected": "Підключено: {name}",
   "settings.phone.disconnect": "Відключити зараз",
   "settings.phone.disconnect_aria": "Відключити {name} зараз",
@@ -6000,10 +6004,15 @@
   "settings.phone.pair.description": "Спарюйте лише власний телефон.",
   "agent.phone.from": "З пристрою {name}",
   "agent.phone.answered": "Відповідь дано на {name}",
-  "settings.phone.offline_note": "Коли комп’ютер спить або вимкнений чи {term.appName} закрито, телефон показує його не в мережі.",
+  "agent.phone.lost_request": "Немає відповіді до закриття {term.appName}: {title}",
+  "settings.phone.offline_note": "Поки керування з телефону ввімкнено, {term.appName} залишається в рядку меню або в області сповіщень після закриття вікна. Коли комп’ютер спить або вимкнений чи ви вийшли зі {term.appName}, телефон показує його не в мережі.",
   "agent.phone.answered_elsewhere": "На іншому пристрої вже відповіли.",
   "agent.phone.terminal_open": "Відкрито термінал із телефону: {name}",
   "agent.phone.end_terminal": "Завершити",
   "agent.phone.end_terminal_aria": "Завершити термінал {name}",
-  "app.shell.search.kw.phone_control": "безпека керування з телефону віддалено мобільний спарювання термінал файли сон security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "безпека керування з телефону віддалено мобільний спарювання термінал файли сон security phone remote pair terminal",
+  "desktop.tray.open": "Відкрити {term.appName}",
+  "desktop.tray.quit": "Вийти зі {term.appName}",
+  "desktop.tray.status": "Керування з телефону ввімкнено, тому {term.appName} працює без вікна",
+  "desktop.tray.waiting": "Керування з телефону очікує на ваше схвалення. {term.appName} працює без вікна"
 }

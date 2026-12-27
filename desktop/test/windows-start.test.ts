@@ -27,6 +27,9 @@ const fake = vi.hoisted(() => ({
   altMenus: 0,
   overlays: [] as { symbolColor: string }[],
   shown: 0,
+  hidden: 0,
+  trays: 0,
+  windowEvents: new Map<string, (...args: unknown[]) => unknown>(),
   themeUpdated: () => {},
   relaunches: [] as unknown[],
   exited: () => {},
@@ -61,13 +64,27 @@ vi.mock("electron", () => {
         isDestroyed: () => false,
         isMinimized: () => false,
         isVisible: () => false,
+        isFullScreen: () => false,
+        on: (event: string, run: (...args: unknown[]) => unknown) => fake.windowEvents.set(event, run),
         show: () => fake.shown++,
+        hide: () => fake.hidden++,
         setTitleBarOverlay: (overlay: { symbolColor: string }) => fake.overlays.push(overlay),
       }) as unknown as BrowserWindow;
     }
   }
+  class Tray {
+    constructor() {
+      fake.trays++;
+      // Not a promise: the app waits for a function that returns it.
+      return over({ destroy: () => fake.trays--, then: undefined }) as unknown as Tray;
+    }
+  }
   return {
+    Tray,
+    Menu: anything,
+    nativeImage: anything,
     app: over({
+      name: "Skynet",
       isPackaged: true,
       dock: undefined,
       getPath: () => fake.root,
@@ -171,7 +188,7 @@ function runProgram(child: FakeChild, name: string, args: string[], env: Record<
   } else if (name === "uv.exe" && (args[0] === "sync" || args.includes("alembic"))) {
     child.end(0);
   } else if (name === "uv.exe") {
-    serve(env.API_PORT, { "/health": {}, "/auth/local/session": {}, "/local/hosted-link/status": { linked: false } });
+    serve(env.API_PORT, { "/health": {}, "/auth/local/session": {}, "/local/hosted-link/status": { linked: false }, "/local/remote-control": { enabled: true, turn_running: false } });
     // The API stops when its input closes.
     child.stdin.on("finish", () => child.end(0));
   } else if (args[0] === "server.js") {
@@ -273,6 +290,22 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   expect(fs.existsSync(path.join(fake.root, "local-profile", "postgres", "PG_VERSION"))).toBe(true);
   expect(fs.existsSync(path.join(fake.root, "data", "postgres"))).toBe(false);
 
+  // Phone control is on, so a closed window only hides, and the app goes on in the tray.
+  const close = () => {
+    const event = { preventDefault: vi.fn() };
+    fake.windowEvents.get("close")?.(event);
+    return event.preventDefault.mock.calls.length > 0;
+  };
+  await vi.waitFor(() => expect(close()).toBe(true));
+  await vi.waitFor(() => expect([fake.hidden, fake.trays]).toEqual([1, 1]));
+
+  // The processes stop by themselves: the window comes back with the error, and no tray says "on" any more.
+  const shown = fake.shown;
+  for (const child of children.values()) child.end(1);
+  await vi.waitFor(() => expect(currentState().kind).toBe("error"), { timeout: 5_000 });
+  expect([fake.shown, fake.trays]).toEqual([shown + 1, 0]);
+  expect(close()).toBe(false);
+
   let apiRanAtStop: boolean | null = null;
   const before = fake.spawn;
   fake.spawn = (file, args, opts) => {
@@ -281,6 +314,8 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   };
   const exited = new Promise<void>((r) => (fake.exited = r));
   fake.appEvents.get("before-quit")?.({ preventDefault: () => undefined });
+  // A Quit really quits: the tray goes away, and no window holds the app.
+  expect([fake.trays, close()]).toEqual([0, false]);
   const argv = process.argv;
   process.argv = ["Skynet.exe", "--flag", "skynet://connectors/callback?status=failed"];
   for (const link of [[], ["skynet://open"], []]) fake.appEvents.get("second-instance")?.({}, ["Skynet.exe", ...link]);

@@ -5944,6 +5944,10 @@
   "settings.phone.state.connecting": "מתחבר…",
   "settings.phone.state.online": "מוכן לטלפון שלכם",
   "settings.phone.state.offline": "אין חיבור. הטלפון לא יכול להגיע למחשב הזה עכשיו.",
+  "settings.phone.state.unapproved": "אין אישור. המחשב הזה צריך את האישור שלכם לפני שהטלפון יוכל להגיע אליו.",
+  "settings.phone.state.other_account": "אין אישור. האישור הגיע מחשבון אחר. השתמשו בדפדפן בחשבון של המחשב הזה.",
+  "settings.phone.approve": "אישור בדפדפן",
+  "settings.phone.approve_failed": "לא הצלחנו לפתוח את דף האישור. נסו שוב.",
   "settings.phone.connected": "מחובר: {name}",
   "settings.phone.disconnect": "ניתוק עכשיו",
   "settings.phone.disconnect_aria": "ניתוק {name} עכשיו",
@@ -6000,10 +6004,15 @@
   "settings.phone.pair.description": "צמדו רק את הטלפון שלכם.",
   "agent.phone.from": "נשלח מ־{name}",
   "agent.phone.answered": "נענה ב־{name}",
-  "settings.phone.offline_note": "כשהמחשב הזה ישן או כבוי, או כש־{term.appName} סגור, הטלפון מציג אותו כלא מחובר.",
+  "agent.phone.lost_request": "לא נענה לפני ש־{term.appName} נסגר: {title}",
+  "settings.phone.offline_note": "כשהשליטה מהטלפון פועלת, {term.appName} נשאר בשורת התפריטים או במגש המערכת גם אחרי שסוגרים את החלון. כשהמחשב הזה ישן או כבוי, או אחרי יציאה מ־{term.appName}, הטלפון מציג אותו כלא מחובר.",
   "agent.phone.answered_elsewhere": "כבר ענו על זה במכשיר אחר.",
   "agent.phone.terminal_open": "טרמינל פתוח מהטלפון: {name}",
   "agent.phone.end_terminal": "סיום",
   "agent.phone.end_terminal_aria": "סיום הטרמינל של {name}",
-  "app.shell.search.kw.phone_control": "אבטחה שליטה מהטלפון מרחוק נייד צימוד טרמינל קבצים ער שינה security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "אבטחה שליטה מהטלפון מרחוק נייד צימוד טרמינל קבצים ער שינה security phone remote pair terminal",
+  "desktop.tray.open": "פתיחת {term.appName}",
+  "desktop.tray.quit": "יציאה מ־{term.appName}",
+  "desktop.tray.status": "השליטה מהטלפון פועלת, ולכן {term.appName} פועל בלי חלון",
+  "desktop.tray.waiting": "השליטה מהטלפון ממתינה לאישור שלכם. {term.appName} פועל בלי חלון"
 }

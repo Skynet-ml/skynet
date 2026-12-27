@@ -5944,6 +5944,10 @@
   "settings.phone.state.connecting": "A ligar…",
   "settings.phone.state.online": "Pronto para o seu telemóvel",
   "settings.phone.state.offline": "Offline. O telemóvel não consegue aceder a este computador agora.",
+  "settings.phone.state.unapproved": "Sem aprovação. Este computador precisa da sua aprovação antes de o telemóvel lhe poder aceder.",
+  "settings.phone.state.other_account": "Sem aprovação. A aprovação veio de outra conta. No navegador, use a conta deste computador.",
+  "settings.phone.approve": "Aprovar no navegador",
+  "settings.phone.approve_failed": "Não foi possível abrir a página de aprovação. Tente novamente.",
   "settings.phone.connected": "Ligado: {name}",
   "settings.phone.disconnect": "Desligar agora",
   "settings.phone.disconnect_aria": "Desligar {name} agora",
@@ -6000,10 +6004,15 @@
   "settings.phone.pair.description": "Emparelhe apenas o seu próprio telemóvel.",
   "agent.phone.from": "De {name}",
   "agent.phone.answered": "Respondido em {name}",
-  "settings.phone.offline_note": "Quando este computador está em suspensão ou desligado, ou o {term.appName} está fechado, o telemóvel mostra-o como offline.",
+  "agent.phone.lost_request": "Sem resposta antes de {term.appName} fechar: {title}",
+  "settings.phone.offline_note": "Enquanto o controlo pelo telemóvel está ativado, o {term.appName} fica na barra de menus ou na área de notificação depois de fechar a janela. Quando este computador está em suspensão ou desligado, ou sai do {term.appName}, o telemóvel mostra-o como offline.",
   "agent.phone.answered_elsewhere": "Outro dispositivo já respondeu.",
   "agent.phone.terminal_open": "Terminal aberto no telemóvel: {name}",
   "agent.phone.end_terminal": "Terminar",
   "agent.phone.end_terminal_aria": "Terminar o terminal de {name}",
-  "app.shell.search.kw.phone_control": "segurança controlo pelo telemóvel remoto emparelhar terminal ficheiros suspensão security phone remote pair terminal"
+  "app.shell.search.kw.phone_control": "segurança controlo pelo telemóvel remoto emparelhar terminal ficheiros suspensão security phone remote pair terminal",
+  "desktop.tray.open": "Abrir o {term.appName}",
+  "desktop.tray.quit": "Sair do {term.appName}",
+  "desktop.tray.status": "O controlo pelo telemóvel está ativado, por isso o {term.appName} funciona sem janela",
+  "desktop.tray.waiting": "O controlo pelo telemóvel aguarda a sua aprovação. O {term.appName} funciona sem janela"
 }
