@@ -67,6 +67,7 @@ from core.local.chat_providers.base import (
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -89,6 +90,15 @@ _ABORT_TIMEOUT_SECONDS = 10.0
 _T = TypeVar("_T")
 # The variant names that are effort levels, lowest first.
 _EFFORT_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+# OpenCode's names for a used-up plan. The other rate limits have other names, and pass after a short time.
+_USAGE_LIMITS = frozenset(
+    {
+        "provider.go-limit",
+        "provider.free-limit",
+        "provider.chatgpt-limit",
+        "provider.chatgpt-workspace-limit",
+    }
+)
 # Both server versions compact by a request, and no command list has it.
 _COMPACT = "compact"
 # The names that OpenCode 2 lists before it loads the user's config, and Skynet's own one.
@@ -643,7 +653,9 @@ class OpenCodeSession:
             OpenCodeError: When the binary is missing or the server does not start.
         """
         self._discard = launcher is not None
-        server_url = None if launcher else cli_settings.value_for(PROVIDER_ID, "serverUrl")
+        # The user's own server has the sign-in of its own data folder, so an added account needs its own server.
+        own = launcher or "XDG_DATA_HOME" in (extra_env or {})
+        server_url = None if own else cli_settings.value_for(PROVIDER_ID, "serverUrl")
         if server_url:
             self._external = True
             user_password = await asyncio.to_thread(cli_settings.secret_for, PROVIDER_ID, "serverPassword")
@@ -1369,7 +1381,8 @@ class OpenCodeSession:
                 return []
             if self._interrupted or error.get("name") == "MessageAbortedError":
                 return [TurnCompleted(self._session_id, "interrupted")]
-            return [TurnCompleted(self._session_id, "error", _error_message(error))]
+            limit = [UsageLimitReached()] if _USAGE_LIMITS & {error.get("name"), error.get("type")} else []
+            return [*limit, TurnCompleted(self._session_id, "error", _error_message(error))]
         return []
 
     def _todo(self, todos: list[dict[str, Any]]) -> PlanUpdated:

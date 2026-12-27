@@ -15,7 +15,7 @@ registerHooks({
 });
 
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-const { accountErrorKey, carriedAccounts, chatAccount, listAccountsOf, noteSignIn, pickedCliAccount, skillsAccount, turnAccount } = await import("./cli-accounts.ts");
+const { ACCOUNT_CLIS, accountErrorKey, carriedAccounts, chatAccount, listAccountsOf, noteSignIn, pickedCliAccount, skillsAccount, turnAccount } = await import("./cli-accounts.ts");
 
 const account = (id: string, extra = {}) => ({ id, name: id, default: false, paused: false, ...extra });
 const data = (chat: Record<string, string> = {}): CliAccounts => ({
@@ -32,6 +32,12 @@ test("a pick goes only with a model of the same CLI", () => {
   assert.equal(pickedCliAccount(picks, "codex-cli/gpt"), undefined);
   assert.equal(pickedCliAccount(picks, "openrouter/openai/gpt"), undefined);
   assert.equal(pickedCliAccount(picks, null), undefined);
+});
+
+test("the CLIs of the backend can have several accounts, and a CLI without a proven second sign-in cannot", () => {
+  assert.deepEqual([...ACCOUNT_CLIS], ["claude-code", "codex-cli", "pi", "opencode"]);
+  assert.equal(pickedCliAccount({ pi: "work" }, "pi/openai/gpt"), "work");
+  assert.equal(pickedCliAccount({ opencode: "work" }, "opencode/openai/gpt"), "work");
 });
 
 test("one account, or no accounts, gives nothing to choose", () => {
@@ -144,7 +150,8 @@ test("a chat that moves keeps its accounts and marks the ones that are not known
     "claude-code": "work",
     "codex-cli": "",
   });
-  assert.deepEqual(carriedAccounts(null, { "claude-code": "work" }, "c1"), { "claude-code": "work", "codex-cli": "" });
+  const unknown = Object.fromEntries(ACCOUNT_CLIS.map((cli) => [cli, ""]));
+  assert.deepEqual(carriedAccounts(null, { "claude-code": "work" }, "c1"), { ...unknown, "claude-code": "work" });
   assert.deepEqual(carriedAccounts(null, {}, null), {});
 });
 

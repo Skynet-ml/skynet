@@ -45,6 +45,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -191,7 +192,8 @@ _FAKE = textwrap.dedent(
             events.put({"id": "evt_f", "type": "form.created",
                         "data": {"form": {"id": "frm_1", "sessionID": S, "title": "Questions", "fields": fields}}})
         elif scenario == "error":
-            emit("session.execution.failed", error={"type": "provider.auth", "message": "quota gone"})
+            emit("session.execution.failed", error={
+                "type": os.environ.get("FAKE_OC_ERROR", "provider.auth"), "message": "quota gone"})
         elif scenario == "idle_child":
             job("running", kind="subagent", childSessionID="ses_child")
             text("waiting")
@@ -1369,3 +1371,21 @@ async def test_a_file_path_does_not_wait_for_a_command(session: opencode.OpenCod
     await _collect(session, _config(tmp_path, "text"), "/etc/hosts is what?")
     assert len(_sent(tmp_path, "GET", "/api/command")) == 2
     assert len(_sent(tmp_path, "POST", "/api/session/ses_new/prompt")) == 1
+
+
+@pytest.mark.parametrize(("kind", "limited"), [("provider.chatgpt-limit", True), ("provider.rate-limit", False)])
+async def test_only_a_named_plan_limit_is_a_usage_limit(
+    session: opencode.OpenCodeSession, tmp_path: Path, kind: str, limited: bool
+) -> None:
+    """The error's type tells a used-up plan from another error.
+
+    Args:
+        session: The session on the fake OpenCode 2.
+        tmp_path: The test's folder.
+        kind: The type of the error.
+        limited: Whether the plan is used up.
+    """
+    config = _config(tmp_path, "error")
+    config.env["FAKE_OC_ERROR"] = kind
+    events = await _collect(session, config)
+    assert events == [*[UsageLimitReached()] * limited, TurnCompleted("ses_new", "error", "quota gone")]

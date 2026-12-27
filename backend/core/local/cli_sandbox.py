@@ -233,8 +233,8 @@ _STATES: dict[str, _State] = {
         private=("sessions",),
     ),
     "muse": _State(
-        variable="MUSE_HOME",
-        folders=(".muse", ".config/muse"),
+        # Muse has no folder variable of its own. The first folder holds the sign-in, the second one the chats.
+        folders=(".config/muse", ".local/share/muse"),
         # Without the user's rules file of Claude Code, which it also follows, it does not start.
         shared=(".agents", ".claude/CLAUDE.md"),
         writes=("auth.json", ".auth.json", ".settings.json.lock", "logs/"),

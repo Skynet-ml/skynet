@@ -898,7 +898,7 @@ def test_a_damaged_file_gives_scheduled_runs_no_account_until_a_pick(
     assert cli_accounts.subagent_picks(chat) == dict.fromkeys(cli_accounts.VENDORS, "")
 
     cli_accounts.keep_picks({"codex-cli": work}, chat)
-    assert cli_accounts.subagent_picks(chat) == {"claude-code": "", "codex-cli": work}
+    assert cli_accounts.subagent_picks(chat) == {**dict.fromkeys(cli_accounts.VENDORS, ""), "codex-cli": work}
     assert text in [path.read_text() for path in chat.iterdir()]
     for provider in cli_accounts.VENDORS:
         with pytest.raises(AccountError):

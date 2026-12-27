@@ -21,6 +21,7 @@ import {
   type CliLogoutStatus,
   type CliUsageReport,
   type CliUsageTotals,
+  type ProviderUsageEntry,
 } from "../lib/cli-usage";
 
 // The classic JSX transform the test loader applies reads a global React.
@@ -1480,6 +1481,51 @@ void describe("LocalCliUsageView CLI dropdown", () => {
         assert.deepEqual(reads.filter((read) => read.includes("/local/")), [
           "GET /local/cli-usage/tokens claude first",
           "GET /local/cli-usage/tokens claude work",
+        ]);
+      });
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  void it("shows the tokens of the picked account of an added provider, and its limits only for the first", async () => {
+    const realFetch = globalThis.fetch;
+    const reads: string[] = [];
+    globalThis.fetch = (input) => {
+      const url = new URL(String(input));
+      const account = url.searchParams.get("account");
+      reads.push(`${url.pathname} ${url.searchParams.get("cli")} ${account}`);
+      const body = { ...tokenReport, buckets: [bucket("opencode", `model-of-${account}`, "2026-11-03", 1, 10)] };
+      return Promise.resolve(new Response(JSON.stringify(body), { status: 200 }));
+    };
+    const openCode: ProviderUsageEntry = {
+      id: "opencode",
+      name: "OpenCode",
+      usage_key: "opencode",
+      needs_access: false,
+      accounts: [{ id: "first", name: "" }, { id: "work", name: "Work" }],
+      quota: { status: "ok", windows: [{ window: "5h", used_percent: 41, resets_at: null }] },
+    };
+    try {
+      await inDom(async ({ show, container }) => {
+        Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+        await show({ report: { ...report, providers: [openCode] }, tokens: tokens({ report: logsOf("opencode") }) });
+        await openPicker();
+        await pick("OpenCode");
+        await pick("cli_accounts.number");
+        await React.act(async () => {});
+        assert.deepEqual(bars(container), [41]);
+        assert.match(container.textContent ?? "", /model-of-first/);
+
+        await openPicker();
+        await pick("OpenCode");
+        await pick("cli_accounts.number (Work)");
+        await React.act(async () => {});
+        assert.deepEqual(bars(container), []);
+        assert.match(container.textContent ?? "", /model-of-work/);
+        assert.deepEqual(reads.filter((read) => read.includes("/local/") && read.includes("opencode")), [
+          "/local/cli-usage/tokens opencode first",
+          "/local/cli-usage/tokens opencode work",
         ]);
       });
     } finally {

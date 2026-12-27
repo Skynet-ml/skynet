@@ -198,7 +198,7 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         tz: Annotated[str, Query(max_length=64)] = "UTC",
         since: Annotated[date | None, Query()] = None,
         until: Annotated[date | None, Query()] = None,
-        cli: Annotated[Literal["claude", "codex"] | None, Query()] = None,
+        cli: Annotated[Literal["claude", "codex", "pi", "opencode"] | None, Query()] = None,
         account: Annotated[str | None, Query(max_length=64)] = None,
     ) -> dict[str, Any]:
         """Report each local CLI's tokens and cost from its own transcripts.

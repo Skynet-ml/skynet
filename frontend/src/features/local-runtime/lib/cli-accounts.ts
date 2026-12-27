@@ -86,7 +86,7 @@ export function noteSignIn(login: string, usable: boolean): void {
 export const FIRST_ACCOUNT = "first";
 
 /** The CLIs that can have several accounts. */
-export const ACCOUNT_CLIS = ["claude-code", "codex-cli"] as const;
+export const ACCOUNT_CLIS = ["claude-code", "codex-cli", "pi", "opencode"] as const;
 
 /** A pick that says "not known": nothing goes out on it until the user chooses an account. */
 export const ASK_ACCOUNT = "";

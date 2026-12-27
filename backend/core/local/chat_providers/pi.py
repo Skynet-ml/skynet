@@ -35,6 +35,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import time
 from collections.abc import AsyncIterator, Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -70,6 +71,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
@@ -99,6 +101,16 @@ NAME_ENV = "SKYNET_MCP_NAME"
 MODE_ENV = "SKYNET_PI_RUNTIME_MODE"
 CODE_MODE_ENV = "SKYNET_PI_CODE_MODE"
 EXTENSION_PATH_ENV = "SKYNET_PI_MCP_EXTENSION_PATH"
+# The texts for a used-up plan, from Pi's own list of errors that it does not retry. The general texts of that
+# list, such as "billing" and "quota exceeded", are not here, because other errors carry them too.
+_USAGE_LIMIT = re.compile(
+    r"GoUsageLimitError|FreeUsageLimitError|Monthly usage limit reached|insufficient_quota"
+    r"|subscription_sharing_(?:usage|workplace_individual_usage)_limit_exceeded"
+    r"|\"code\"\s*:\s*\"?1308(?![0-9])|Monthly Google AI Ultra allowance reached"
+    r"|reached (?:your monthly|today's) .*?(?:allowance|limit)"
+)
+# Pi says this for each refusal of the ChatGPT service, also for a short one. Only a used-up plan has a reset time.
+_CHATGPT_LIMIT = re.compile(r"You have hit your ChatGPT usage limit.*?Try again in ~(\d+) min")
 _EXTENSION_FILE = "skynet-pi-mcp-extension.ts"
 _SYSTEM_PROMPT_FILE = "skynet-system-prompt.md"
 _REQUEST_TIMEOUT_SECONDS = 60.0
@@ -1255,6 +1267,20 @@ def _subagent_output(result: dict[str, Any]) -> str:
             if text:
                 return text
     return ""
+
+
+def _usage_limit(error: str) -> UsageLimitReached | None:
+    """Read a used-up plan from the error that ended a Pi turn.
+
+    Args:
+        error: Pi's error text.
+
+    Returns:
+        The limit, with its reset when Pi gives one, or ``None`` for another error.
+    """
+    if (chatgpt := _CHATGPT_LIMIT.search(error)) is not None:
+        return UsageLimitReached(time.time() + 60 * int(chatgpt[1]))
+    return UsageLimitReached() if _USAGE_LIMIT.search(error) else None
 
 
 def _user_entries(listing: Any) -> list[str]:
@@ -2427,7 +2453,10 @@ class PiChatSession:
                 yield TurnCompleted(self._session_file or config.resume_id, "error", self._failure("pi stopped"))
                 return
             if event is _SETTLED:
-                yield await self._settle(config)
+                end = await self._settle(config)
+                if end.stop_reason == "error" and (limit := _usage_limit(self._error or "")) is not None:
+                    yield limit
+                yield end
                 return
             if isinstance(event, UsageUpdated):
                 event = await self._split(event, config)

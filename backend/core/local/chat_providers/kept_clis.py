@@ -56,7 +56,12 @@ REPLY_SECONDS = 30.0
 BEGIN_SECONDS = 5.0
 
 # The variable that points a CLI at the folder of an added account, by provider id.
-_ACCOUNT_VARIABLES = {"claude-code": "CLAUDE_CONFIG_DIR", "codex-cli": "CODEX_HOME"}
+_ACCOUNT_VARIABLES = {
+    "claude-code": "CLAUDE_CONFIG_DIR",
+    "codex-cli": "CODEX_HOME",
+    "pi": "PI_CODING_AGENT_DIR",
+    "opencode": "XDG_DATA_HOME",
+}
 
 
 def account_folder(provider_id: str, env: Mapping[str, str]) -> str:

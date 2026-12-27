@@ -67,6 +67,7 @@ from core.local.chat_providers.base import (
     ToolStarted,
     TurnCompleted,
     TurnOptions,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
 )
@@ -343,6 +344,12 @@ for line in sys.stdin:
             chunk("agent_message_chunk", "done")
             # Copilot holds the prompt open while an attached async shell runs; the idle ends the turn.
             event("assistant.idle", {})
+        elif text.startswith("fail "):
+            failure = json.loads(text[5:])
+            for data in failure.get("events", []):
+                send({"method": "github.com/copilot/sessionEvent",
+                      "params": {"sessionId": "s1", "type": "session.error", "data": data}})
+            send({"id": rpc_id, "error": failure["error"]})
         elif text == "vibe-limit":
             send({"method": "_session/retrying", "params": {"sessionId": "s1", "category": "rate_limited",
                                                             "detail": "backing off"}})
@@ -2213,3 +2220,62 @@ async def test_antigravity_keeps_the_commands_of_a_model_listing(
     await antigravity.PROVIDER.list_models()
     assert [row["name"] for row in (await cli_commands.listing(antigravity.PROVIDER, None, {}))[0]] == ["goal"]
     assert _requests(tmp_path, "session/prompt") == []
+
+
+_LONG_LIMIT = "The monthly usage limit has been reached"
+_QUOTA = {"errorType": "quota", "message": "x"}
+
+
+@pytest.mark.parametrize(
+    ("factory", "failure", "limited"),
+    [
+        (kiro.PROVIDER, {"error": {"code": -32000, "message": _LONG_LIMIT}}, True),
+        (kiro.PROVIDER, {"error": {"code": -32603, "message": "Internal error", "data": _LONG_LIMIT}}, True),
+        (kiro.PROVIDER, {"error": {"code": -32000, "message": "Too many requests have been sent recently"}}, False),
+        (antigravity.PROVIDER, {"error": {"code": -32603, "message": "QUOTA_EXHAUSTED"}}, True),
+        (antigravity.PROVIDER, {"error": {"code": -32603, "message": "Individual quota reached."}}, True),
+        (antigravity.PROVIDER, {"error": {"code": -32603, "message": "RATE_LIMIT_EXCEEDED"}}, False),
+        (antigravity.PROVIDER, {"error": {"code": -32603, "message": "MODEL_CAPACITY_EXHAUSTED"}}, False),
+        (copilot.PROVIDER, {"events": [_QUOTA], "error": {"code": -32603, "message": "x"}}, True),
+        (
+            copilot.PROVIDER,
+            {"events": [{"errorCode": "free_quota_exceeded"}], "error": {"code": -32603, "message": "x"}},
+            True,
+        ),
+        (
+            copilot.PROVIDER,
+            {
+                "events": [{"errorType": "rate_limit", "errorCode": "user_weekly_rate_limited"}, {"errorCode": {}}],
+                "error": {"code": -32603, "message": "x"},
+            },
+            False,
+        ),
+        (copilot.PROVIDER, {"error": {"code": -32603, "message": "quota"}}, False),
+    ],
+)
+async def test_only_the_agents_own_words_for_a_used_up_plan_are_a_usage_limit(
+    agent: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    factory: AcpProviderFactory,
+    failure: dict[str, Any],
+    limited: bool,
+) -> None:
+    """The limit comes before the end of the turn; a short rate limit and another error give none.
+
+    Args:
+        agent: The fake ACP agent executable.
+        tmp_path: The test's temporary folder.
+        monkeypatch: The patcher.
+        factory: The CLI's factory.
+        failure: The raw events and the error of the prompt.
+        limited: Whether the plan is used up.
+    """
+    monkeypatch.setattr(acp, "find_cli", lambda _name: str(agent))
+    provider = factory.create()
+    try:
+        events = await _turn(provider, _config(tmp_path, env=_fake_env()), "fail " + json.dumps(failure))
+    finally:
+        await provider.close()
+    assert [event for event in events if isinstance(event, UsageLimitReached)] == [UsageLimitReached()] * limited
+    assert events[-1].stop_reason == "error"

@@ -14,6 +14,7 @@ limits, when the provider has a plan with limits and a way to read them:
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sqlite3
 import threading
@@ -25,8 +26,10 @@ from typing import Any
 import requests
 
 from core.config import settings
-from core.local import cli_quota
+from core.local import cli_accounts, cli_quota
 from core.local.chat_providers import muse, provider_choices, registry
+
+logger = logging.getLogger(__name__)
 
 # These have their own quota reads and their own slider options.
 _QUOTA_CLIS = frozenset({"claude-code", "codex-cli", "antigravity"})
@@ -377,11 +380,31 @@ def clear_cache() -> None:
         _cache.clear()
 
 
+def _accounts(provider_id: str) -> list[dict[str, str]]:
+    """List the accounts of a provider whose CLI can have several.
+
+    Args:
+        provider_id: The provider id.
+
+    Returns:
+        ``{id, name}`` for each account in the user's order; empty for another provider and for a list
+        that cannot be read, so the provider still shows.
+    """
+    if provider_id not in cli_accounts.VENDORS:
+        return []
+    try:
+        rows = cli_accounts.accounts(provider_id)
+    except cli_accounts.AccountError as error:
+        logger.warning("The accounts of a provider do not show in the usage: %s", error.reason)
+        return []
+    return [{"id": row.id, "name": cli_quota.account_name(row)} for row in rows]
+
+
 async def providers() -> list[dict[str, Any]]:
     """List the added, enabled providers that the Usage tab shows next to the quota CLIs.
 
     Returns:
-        ``{id, name, usage_key, needs_access}`` for each, in the Add provider order. The limits are
+        ``{id, name, usage_key, needs_access, accounts}`` for each, in the Add provider order. The limits are
         read apart (:func:`read_quotas`), because they can take seconds.
     """
     entries = await registry.provider_list()
@@ -391,6 +414,7 @@ async def providers() -> list[dict[str, Any]]:
             "name": entry["label"] or entry["name"],
             "usage_key": _USAGE_KEYS.get(entry["id"]),
             "needs_access": entry["id"] in _NEEDS_ACCESS,
+            "accounts": _accounts(entry["id"]),
         }
         for entry in entries
         # A built-in CLI the user never saved still shows in the composer once it is installed.

@@ -83,7 +83,7 @@ _NEEDED = {
     "opencode": (".local/share/opencode/auth.json", ".local/share/opencode/log/a.log"),
     "kiro": ("Library/Application Support/kiro-cli/data.sqlite3-wal", ".aws/sso/cache/kiro-auth-token.json"),
     "pi": (".pi/agent/auth.json", ".pi/agent/auth.json.lock", ".pi/agent/trust.json.lock"),
-    "muse": (".muse/auth.json", ".muse/logs/a.log"),
+    "muse": (".config/muse/auth.json", ".local/share/muse/logs/a.log"),
     "fx": (".fx/auth.json", ".fx/auth.lock", ".fx/logs/a.log"),
     "acp:grok-build": (".grok/auth.json.lock",),
     "acp:goose": (".local/share/goose/logs/a.log",),
@@ -142,7 +142,7 @@ _CHATS = {
     ),
     "kiro": (".kiro/sessions/cli/a.json",),
     "pi": (".pi/agent/sessions/a.jsonl",),
-    "muse": (".muse/sessions/a/session.jsonl",),
+    "muse": (".local/share/muse/sessions/a/session.jsonl",),
     "fx": (".fx/sessions/a.json",),
     "acp:antigravity-acp": _AGY,
     "acp:gemini": (".gemini/tmp/a/b.json", *_AGY),
@@ -169,7 +169,7 @@ def mac(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (base / "run/metric.py").write_text("hidden")
     (home / "Library/Application Support/Skynet/state/db").write_text("hidden")
     monkeypatch.setenv("HOME", str(home))
-    for variable in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "PI_CODING_AGENT_DIR", "MUSE_HOME", "FX_HOME"):
+    for variable in ("CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME", "PI_CODING_AGENT_DIR", "FX_HOME"):
         monkeypatch.delenv(variable, raising=False)
     monkeypatch.setattr(settings, "local_state_dir", str(home / "Library/Application Support/Skynet/state"))
     monkeypatch.setattr(settings, "logs_dir", str(home / "Library/Application Support/Skynet/logs"))

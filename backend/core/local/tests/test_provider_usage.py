@@ -12,7 +12,7 @@ import pytest
 import requests
 
 from ...config import settings
-from .. import provider_usage
+from .. import cli_accounts, provider_usage
 from ..chat_providers import muse, registry
 
 
@@ -97,8 +97,12 @@ def _entry(provider_id: str, **fields: Any) -> dict[str, Any]:
     } | fields
 
 
-def test_providers_lists_added_enabled_ones_without_the_quota_clis(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_providers_lists_added_enabled_ones_without_the_quota_clis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """The quota CLIs, disabled or never-added providers and agents without an own plan stay out; labels win."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    work = cli_accounts.add("opencode").id
     entries = [
         _entry("claude-code"),
         _entry("opencode", label="My OpenCode"),
@@ -118,10 +122,13 @@ def test_providers_lists_added_enabled_ones_without_the_quota_clis(monkeypatch: 
 
     monkeypatch.setattr(registry, "provider_list", _list)
     rows = asyncio.run(provider_usage.providers())
-    assert rows == [
-        {"id": "opencode", "name": "My OpenCode", "usage_key": "opencode", "needs_access": True},
-        {"id": "acp:grok-build", "name": "Acp:Grok-Build", "usage_key": "grok", "needs_access": False},
-    ]
+    accounts = [{"id": cli_accounts.FIRST, "name": ""}, {"id": work, "name": ""}]
+    grok = {"id": "acp:grok-build", "name": "Acp:Grok-Build", "usage_key": "grok", "needs_access": False}
+    opencode = {"id": "opencode", "name": "My OpenCode", "usage_key": "opencode", "needs_access": True}
+    assert rows == [{**opencode, "accounts": accounts}, {**grok, "accounts": []}]
+    # A damaged list of accounts does not take the provider away.
+    (tmp_path / "cli-accounts" / "accounts.json").write_text("{damaged")
+    assert [row["accounts"] for row in asyncio.run(provider_usage.providers())] == [[], []]
 
 
 def test_a_provider_without_a_reader_has_no_usage_data() -> None:
