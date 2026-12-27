@@ -1,0 +1,582 @@
+import Foundation
+import SkynetCore
+import Testing
+
+@testable import Skynet
+
+@MainActor
+struct ComputerChatModelTests {
+    let world = World()
+    let link = FakeChatLink()
+
+    static let approval = ComputerChatApproval(
+        id: "a1", turnID: "t1", kind: .command, tool: "bash", command: "rm -rf build", folder: "web")
+    static let question = ComputerChatQuestion(
+        id: "q1", turnID: "t1",
+        items: [.init(id: "1", text: "Which?", options: [.init(label: "A"), .init(label: "B")])])
+    static let queued = ComputerChatQueuedMessage(id: "m1", text: "later")
+
+    /// Opens a chat that runs a turn with an approval, a question and a queued message.
+    private func open(
+        mode: ComputerChatMode = .supervised, limit: ComputerChatMode = .supervised, consent: Bool = true,
+        _ change: (inout ComputerChatStatus) -> Void = { _ in }
+    ) async -> ComputerChatModel<[String]> {
+        let model = ComputerChatModel(
+            computer: World.studio, chatID: "chat", link: link, unlock: world.unlock, hasConsent: consent)
+        model.open()
+        await eventually("open") { link.opens == 1 }
+        link.state.continuation.yield(.connected)
+        link.policy.continuation.yield(
+            ComputerPolicy(highestMode: limit, supportedGroups: [.chats], allowedGroups: [.chats]))
+        var status = ComputerChatStatus(
+            mode: mode, turnID: "t1", approvals: [Self.approval], questions: [Self.question], queue: [Self.queued])
+        change(&status)
+        link.write(["hello"], status)
+        await eventually("content") {
+            model.status != nil && model.connection == .connected && model.panels.context.policy != nil
+        }
+        return model
+    }
+
+    private func write(_ model: ComputerChatModel<[String]>, _ change: (inout ComputerChatStatus) -> Void) async {
+        guard var status = model.status else { return }
+        change(&status)
+        let text = "more \(link.load) \(model.transcript?.count ?? 0)"
+        let transcript = (model.transcript ?? []) + [text]
+        link.write(transcript, status)
+        await eventually("written") { model.transcript == transcript }
+    }
+
+    /// Runs `action`, and `change` while the person looks at the question for Face ID.
+    private func duringFaceID(
+        _ action: @escaping @MainActor () async -> Void, _ change: () async -> Void
+    ) async {
+        let gate = Gate()
+        world.key.gates[World.studio.id] = gate
+        let running = Task { await action() }
+        await gate.isReached()
+        await change()
+        gate.open()
+        await running.value
+        world.key.gates = [:]
+    }
+
+    /// Runs `action`, and `change` before the computer answers.
+    private func beforeTheAnswer(
+        _ action: @escaping @MainActor () async -> Void, _ change: () async -> Void
+    ) async {
+        let gate = Gate()
+        link.sendGates = [gate]
+        let running = Task { await action() }
+        await gate.isReached()
+        await change()
+        gate.open()
+        await running.value
+    }
+
+    // MARK: Text
+
+    @Test func eachDeliverySendsTheDraftOneTime() async {
+        let model = await open()
+        for delivery in [ComputerChatModel<[String]>.Delivery.send, .steer, .queue] {
+            model.draft = " fix it \n"
+            await model.sendDraft(delivery)
+            #expect(model.draft.isEmpty)
+        }
+        let text = ComputerChatText("fix it")
+        #expect(link.sent == [.send(text), .steer(text), .queue(text)])
+        // The key stays open in a supervised chat.
+        #expect(world.key.questions == 1)
+        #expect(model.notice == nil)
+    }
+
+    @Test func anEmptyDraftIsNotSent() async {
+        let model = await open()
+        model.draft = " \n"
+        #expect(!model.canSendDraft)
+        await model.sendDraft(.send)
+        #expect(link.sent.isEmpty)
+    }
+
+    @Test func inAWiderModeEachTextAsksForFaceID() async {
+        let model = await open(mode: .auto, limit: .auto)
+        for _ in 0..<2 {
+            model.draft = "a"
+            await model.sendDraft(.steer)
+        }
+        #expect(world.key.questions == 2)
+        await model.answer(Self.question, ["1": ["A"]])
+        #expect(world.key.questions == 3)
+        #expect(link.sent.count == 3)
+    }
+
+    @Test func noFaceIDGivesNoCommandAndKeepsTheDraft() async {
+        let model = await open()
+        world.key.error = .cancelled
+        model.draft = "a"
+        await model.sendDraft(.send)
+        #expect(model.notice == .notConfirmed)
+        await model.approve(Self.approval)
+        await model.answer(Self.question, ["1": ["A"]])
+        await model.takeBack(Self.queued)
+        await model.compact()
+        #expect(model.notice == .notConfirmed)
+        world.key.error = .noPasscode
+        await model.approve(Self.approval)
+        #expect(model.notice == .noPasscode)
+        #expect(link.sent.isEmpty)
+        #expect(model.draft == "a")
+        #expect(model.answeredHere.isEmpty)
+    }
+
+    @Test func aModeThatGetsWiderDuringFaceIDStopsTheText() async {
+        let model = await open(limit: .auto)
+        model.draft = "a"
+        await duringFaceID({ await model.sendDraft(.send) }) { await write(model) { $0.mode = .auto } }
+        #expect(link.sent.isEmpty)
+        #expect(model.notice == .chatChanged)
+        #expect(model.draft == "a")
+    }
+
+    @Test func aTextThatIsWrittenDuringTheSendStays() async {
+        let model = await open()
+        model.draft = "a"
+        await beforeTheAnswer({ await model.sendDraft(.send) }) { model.draft = "b" }
+        #expect(model.draft == "b")
+    }
+
+    // MARK: Lost answer
+
+    @Test func aLostAnswerLoadsTheChatAndNeverSendsAgain() async {
+        let model = await open()
+        link.errors = [.answerLost]
+        model.draft = "a"
+        await model.sendDraft(.send)
+        #expect(model.isResultUnknown)
+        #expect(model.draft == "a")
+        #expect(link.reloads == 1)
+        // The screen can be old, so no work starts before the snapshot.
+        #expect(model.obstacle == .loading)
+        #expect(model.canStop)
+        await model.sendDraft(.send)
+        #expect(link.sent.count == 1)
+        await write(model) { $0.approvals = [] }
+        #expect(model.obstacle == nil)
+        // The snapshot does not hide the reason.
+        #expect(model.isResultUnknown)
+        #expect(link.sent.count == 1)
+        await model.sendDraft(.send)
+        #expect(link.sent.count == 2)
+        #expect(!model.isResultUnknown)
+    }
+
+    @Test func anOldContentDoesNotEndTheWaitForTheSnapshot() async throws {
+        let model = await open()
+        link.errors = [.answerLost]
+        await model.compact()
+        link.write(["old"], try #require(model.status), load: 1)
+        await eventually("old content") { model.transcript == ["old"] }
+        #expect(model.obstacle == .loading)
+    }
+
+    @Test func twoReloadsThatEndInTheWrongOrderWaitForTheNewest() async throws {
+        let model = await open()
+        let first = Gate()
+        let second = Gate()
+        link.reloadGates = [first, second]
+        link.errors = [.answerLost, .answerLost]
+        let stopping = Task { await model.stop() }
+        await first.isReached()
+        let denying = Task { await model.deny(Self.approval) }
+        await second.isReached()
+        second.open()
+        await denying.value
+        link.write(["second"], try #require(model.status), load: 2)
+        await eventually("content") { model.transcript == ["second"] }
+        first.open()
+        await stopping.value
+        #expect(model.obstacle == .loading)
+        await write(model) { _ in }
+        #expect(model.obstacle == nil)
+        #expect(model.isResultUnknown)
+    }
+
+    @Test func aTakenBackMessageIsInTheDraftOneTime() async {
+        let model = await open()
+        model.draft = "first"
+        await model.takeBack(Self.queued)
+        #expect(link.sent == [.takeBack(messageID: "m1")])
+        await write(model) { $0.queue = [] }
+        #expect(model.draft == "first\nlater")
+    }
+
+    @Test(arguments: [true, false])
+    func aLostTakeBackLosesNoText(_ isGone: Bool) async {
+        let model = await open()
+        link.errors = [.answerLost]
+        await model.takeBack(Self.queued)
+        #expect(model.draft.isEmpty)
+        await write(model) { if isGone { $0.queue = [] } }
+        #expect(model.draft == (isGone ? "later" : ""))
+        await write(model) { $0.queue = [] }
+        #expect(model.draft == (isGone ? "later" : ""))
+    }
+
+    @Test func aSnapshotBeforeItsNumberStillReturnsTheText() async {
+        let model = await open()
+        let gate = Gate()
+        link.reloadGates = [gate]
+        link.errors = [.answerLost]
+        let taking = Task { await model.takeBack(Self.queued) }
+        await gate.isReached()
+        await write(model) { $0.queue = [] }
+        gate.open()
+        await taking.value
+        #expect(model.draft == "later")
+    }
+
+    @Test func aMessageThatTheAgentReadStaysThere() async {
+        let model = await open()
+        link.errors = [.refused(code: "already_read")]
+        await model.takeBack(Self.queued)
+        #expect(model.notice == .alreadyRead)
+        #expect(model.draft.isEmpty)
+    }
+
+    // MARK: Requests
+
+    @Test func eachApproveAsksForFaceIDAndSendsTheShownValue() async {
+        let second = ComputerChatApproval(
+            id: "a2", turnID: "t1", kind: .command, tool: "bash", command: "ls", folder: "web")
+        let model = await open { $0.approvals.append(second) }
+        await model.approve(Self.approval)
+        await model.approve(Self.approval)
+        await model.approve(second)
+        #expect(link.sent == [.approve(Self.approval), .approve(second)])
+        #expect(world.key.questions == 2)
+        #expect(model.answeredHere == ["a1", "a2"])
+        await write(model) { $0.approvals = [] }
+        #expect(model.notice == nil)
+        #expect(model.answeredHere.isEmpty)
+    }
+
+    @Test func aDoubleTapSendsOneApprove() async {
+        let model = await open()
+        async let first: Void = model.approve(Self.approval)
+        async let second: Void = model.approve(Self.approval)
+        _ = await (first, second)
+        #expect(link.sent.count == 1)
+    }
+
+    @Test func aChangedApprovalIsNotApproved() async {
+        let model = await open()
+        let changed = ComputerChatApproval(
+            id: "a1", turnID: "t1", kind: .command, tool: "bash", command: "rm -rf /", folder: "web")
+        await write(model) { $0.approvals = [changed] }
+        #expect(model.notice == .requestClosed)
+        await model.approve(Self.approval)
+        #expect(link.sent.isEmpty)
+        #expect(world.key.questions == 0)
+        #expect(model.notice == .requestClosed)
+    }
+
+    @Test func anApprovalThatChangesDuringFaceIDIsNotSent() async {
+        let model = await open()
+        await duringFaceID({ await model.approve(Self.approval) }) { await write(model) { $0.approvals = [] } }
+        #expect(link.sent.isEmpty)
+        #expect(model.notice == .chatChanged)
+    }
+
+    @Test func anApprovalThatTheComputerRefusesIsLoadedAgain() async {
+        let model = await open()
+        link.errors = [.refused(code: "changed")]
+        await model.approve(Self.approval)
+        #expect(model.notice == .requestClosed)
+        #expect(!model.answeredHere.contains("a1"))
+        await eventually("reload") { link.reloads == 1 }
+    }
+
+    @Test func aPolicyRefusalSaysSoAndKeepsTheCard() async {
+        let model = await open()
+        link.errors = [.refused(code: "not_allowed")]
+        await model.approve(Self.approval)
+        #expect(model.notice == .failed(.refused(code: "not_allowed")))
+        #expect(model.status?.approvals == [Self.approval])
+        #expect(model.answeredHere.isEmpty)
+    }
+
+    @Test func aRequestThatIsTooLargeCannotBeApproved() async {
+        let large = ComputerChatApproval(
+            id: "a1", turnID: "t1", kind: .command, tool: "bash", command: nil, folder: "web")
+        let model = await open { $0.approvals = [large] }
+        await model.approve(large)
+        #expect(link.sent.isEmpty)
+        #expect(world.key.questions == 0)
+        await model.deny(large)
+        #expect(link.sent == [.deny(large)])
+    }
+
+    @Test func anAnswerAtTheDeskNamesTheDevice() async {
+        let model = await open()
+        await write(model) {
+            $0.approvals = []
+            $0.answeredBy = ["a1": "Studio"]
+        }
+        #expect(model.notice == .answered(device: "Studio"))
+        await write(model) { $0.questions = [] }
+        #expect(model.notice == .requestClosed)
+    }
+
+    @Test func aDeskThatIsFasterNamesTheDevice() async {
+        let model = await open()
+        link.errors = [.refused(code: "already_answered")]
+        await beforeTheAnswer({ await model.approve(Self.approval) }) {
+            await write(model) {
+                $0.approvals = []
+                $0.answeredBy = ["a1": "Studio"]
+            }
+        }
+        #expect(model.notice == .answered(device: "Studio"))
+    }
+
+    @Test func denyAnswerAndStop() async {
+        let model = await open()
+        await model.answer(Self.question, ["1": ["B"]])
+        #expect(world.key.questions == 1)
+        world.unlock.lock()
+        await model.deny(Self.approval)
+        await model.stop()
+        #expect(world.key.questions == 1)
+        #expect(link.sent == [.answer(Self.question, ["1": ["B"]]), .deny(Self.approval), .stop(turnID: "t1")])
+        await write(model) {
+            $0.turnID = nil
+            $0.approvals = []
+            $0.questions = []
+        }
+        #expect(model.notice == nil)
+        #expect(!model.isRunning)
+    }
+
+    @Test func stopWorksWhileATextIsOnItsWay() async {
+        let model = await open()
+        model.draft = "a"
+        await beforeTheAnswer({ await model.sendDraft(.steer) }) {
+            #expect(model.isWorking)
+            await model.stop()
+        }
+        #expect(link.sent.last == .stop(turnID: "t1"))
+    }
+
+    // MARK: Limits
+
+    @Test(arguments: [true, false])
+    func aClosedComposerStillFollowsDeniesAndStops(_ hasConsent: Bool) async {
+        let model = await open(mode: hasConsent ? .fullAccess : .supervised, consent: hasConsent)
+        #expect(model.obstacle == (hasConsent ? .modeAboveLimit : .noConsent))
+        #expect(model.obstacle?.textKey != nil)
+        model.draft = "a"
+        await model.sendDraft(.send)
+        await model.sendDraft(.steer)
+        await model.compact()
+        await model.approve(Self.approval)
+        await model.answer(Self.question, ["1": ["A"]])
+        #expect(link.sent.isEmpty)
+        #expect(world.key.questions == 0)
+        await model.deny(Self.approval)
+        await model.stop()
+        #expect(link.sent == [.deny(Self.approval), .stop(turnID: "t1")])
+        await write(model) { $0.turnID = "t2" }
+        #expect(model.transcript?.count == 2)
+        #expect(model.draft == "a")
+    }
+
+    @Test func aServerThatWantsConsentClosesTheComposer() async {
+        let model = await open()
+        link.errors = [.noConsent]
+        model.draft = "a"
+        await model.sendDraft(.send)
+        #expect(model.obstacle == .noConsent)
+        #expect(model.draft == "a")
+        model.hasConsent = true
+        #expect(model.obstacle == nil)
+    }
+
+    @Test func consentThatEndsDuringFaceIDStopsTheApprove() async {
+        let model = await open()
+        await duringFaceID({ await model.approve(Self.approval) }) { model.hasConsent = false }
+        #expect(link.sent.isEmpty)
+    }
+
+    // MARK: Connection
+
+    @Test func offlineInATurnKeepsTheContentAndTheDraft() async {
+        let model = await open()
+        model.draft = "a"
+        link.state.continuation.yield(.waiting(.offline))
+        await eventually("offline") { model.connectionFailure == .offline }
+        #expect(model.transcript == ["hello"])
+        #expect(model.status?.approvals == [Self.approval])
+        await model.sendDraft(.queue)
+        await model.approve(Self.approval)
+        await model.deny(Self.approval)
+        await model.stop()
+        #expect(link.sent.isEmpty)
+        #expect(!model.canStop)
+        await model.retry()
+        #expect(link.starts == 1)
+        link.state.continuation.yield(.connected)
+        await eventually("online") { model.canSendDraft }
+        #expect(link.sent.isEmpty)
+        #expect(model.draft == "a")
+    }
+
+    @Test func aChatThatIsTakenOutShowsNoContent() async {
+        let model = await open()
+        link.fail(.refused(code: "not_allowed"))
+        await eventually("refused") { model.connectionFailure != nil }
+        #expect(model.transcript == nil)
+        #expect(model.status == nil)
+        await model.retry()
+        await eventually("open again") { link.opens == 2 }
+        #expect(model.connectionFailure == nil)
+    }
+
+    @Test func aChatThatCannotBeReadKeepsTheContentButIsClosed() async {
+        let model = await open()
+        link.fail(.badEvent)
+        await eventually("failed") { model.connectionFailure == .badEvent }
+        #expect(model.transcript == ["hello"])
+        #expect(model.obstacle == .loading)
+    }
+
+    @Test func aRemovedPhoneShowsNoContentAlsoWhenItComesLate() async throws {
+        let model = await open()
+        let status = try #require(model.status)
+        link.state.continuation.yield(.stopped(.removed))
+        await eventually("removed") { model.transcript == nil }
+        link.write(["late"], status)
+        link.policy.continuation.yield(
+            ComputerPolicy(highestMode: .auto, supportedGroups: [.git], allowedGroups: [.git]))
+        for _ in 0..<50 { await Task.yield() }
+        #expect(model.transcript == nil)
+        #expect(model.status == nil)
+        #expect(model.panels.context.policy == nil)
+    }
+
+    @Test func aRemovalDuringASendShowsNoOldContent() async {
+        let model = await open()
+        model.draft = "a"
+        link.errors = [.answerLost]
+        await beforeTheAnswer({ await model.sendDraft(.send) }) {
+            link.state.continuation.yield(.stopped(.removed))
+            await eventually("removed") { model.transcript == nil }
+        }
+        #expect(model.status == nil)
+        #expect(!model.canSendDraft)
+        #expect(model.connectionFailure == .removed)
+    }
+
+    @Test func aCloseDuringFaceIDSendsNothing() async {
+        let model = await open()
+        model.draft = "a"
+        await duringFaceID({ await model.sendDraft(.send) }) { model.close() }
+        #expect(link.sent.isEmpty)
+        #expect(model.notice == nil)
+        #expect(model.draft.isEmpty)
+    }
+
+    @Test(arguments: [RelayFailure?.none, .answerLost, .refused(code: "changed")])
+    func aCloseBeforeTheAnswerIsFinal(_ failure: RelayFailure?) async {
+        let model = await open()
+        if let failure { link.errors = [failure] }
+        await beforeTheAnswer({ await model.takeBack(Self.queued) }) { model.close() }
+        #expect(model.draft.isEmpty)
+        #expect(model.notice == nil)
+        #expect(!model.isResultUnknown)
+        #expect(link.reloads == 0)
+        model.open()
+        await model.retry()
+        #expect(link.opens == 1)
+        #expect(link.starts == 0)
+    }
+
+    @Test func aSignOutEndsTheConnectionAndTheModel() async {
+        let model = await open()
+        model.draft = "a"
+        link.state.continuation.finish()
+        await eventually("closed") { model.transcript == nil }
+        #expect(model.draft.isEmpty)
+        #expect(model.panels.visible.isEmpty)
+        #expect(!model.canStop)
+    }
+
+    // MARK: Files
+
+    @Test func theFilesOfTheDraftGoWithTheText() async {
+        let model = await open()
+        let files = FakeFiles()
+        files.mediaIDs = ["f1"]
+        files.isReady = false
+        model.panels.context.draftFiles = files
+        #expect(model.waitsForFiles)
+        await model.sendDraft(.send)
+        #expect(link.sent.isEmpty)
+        files.isReady = true
+        link.errors = [.offline]
+        await model.sendDraft(.send)
+        #expect(files.mediaIDs == ["f1"])
+        await model.sendDraft(.send)
+        #expect(link.sent.last == .send(ComputerChatText("", mediaIDs: ["f1"])))
+        #expect(files.mediaIDs.isEmpty)
+    }
+}
+
+struct ComputerQuestionAnswersTests {
+    @Test func oneOptionOrOneText() {
+        let item = ComputerChatQuestion.Item(id: "1", text: "?", options: [.init(label: "A"), .init(label: "B")])
+        let question = ComputerChatQuestion(id: "q", turnID: "t", items: [item])
+        var answers = ComputerQuestionAnswers()
+        #expect(answers.complete(for: question) == nil)
+        answers.toggle("A", in: item)
+        answers.toggle("B", in: item)
+        #expect(answers.complete(for: question) == ["1": ["B"]])
+        answers.typed["1"] = " other "
+        #expect(answers.complete(for: question) == ["1": ["other"]])
+        #expect(!answers.isPicked("B", in: item))
+        answers.toggle("B", in: item)
+        #expect(answers.complete(for: question) == ["1": ["B"]])
+        answers.toggle("B", in: item)
+        #expect(answers.complete(for: question) == nil)
+    }
+
+    @Test func severalOptionsAndAnOptionalQuestion() {
+        let item = ComputerChatQuestion.Item(
+            id: "1", text: "?", options: [.init(label: "A"), .init(label: "B")], allowsSeveral: true)
+        let optional = ComputerChatQuestion.Item(id: "2", text: "?", options: [], isOptional: true)
+        let question = ComputerChatQuestion(id: "q", turnID: "t", items: [item, optional])
+        var answers = ComputerQuestionAnswers()
+        answers.toggle("A", in: item)
+        answers.toggle("B", in: item)
+        answers.typed["1"] = "C"
+        #expect(answers.complete(for: question) == ["1": ["A", "B", "C"]])
+    }
+}
+
+struct ComputerChatTextKeyTests {
+    @Test func onlySupervisedHasNoMark() {
+        #expect(ComputerChatMode.supervised.effectKey == nil)
+        #expect(ComputerChatMode.auto.effectKey == "mobile.computer_chat.mode.auto.effect")
+        #expect(ComputerChatMode.allCases.filter { $0.effectKey == nil }.count == 1)
+    }
+
+    @Test func aReportHasIDsOnlyAndNoExtraField() throws {
+        let url = try #require(
+            ComputerChatReport.mail(
+                subject: "תשובה", computerID: "c1", chatID: "x&bcc=other", answerID: "m 1\r\n"))
+        let parts = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(parts.path == ComputerChatReport.address)
+        #expect(parts.queryItems?.map(\.name) == ["subject", "body"])
+        #expect(parts.queryItems?.first?.value == "תשובה")
+        #expect(parts.queryItems?.last?.value == "computer: c1\r\nchat: x&bcc=other\r\nanswer: m 1\r\n\r\n\r\n")
+    }
+}
