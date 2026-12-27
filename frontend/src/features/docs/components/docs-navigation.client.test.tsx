@@ -7,6 +7,7 @@ import { after, test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 import { AppRouterContext } from "next/dist/shared/lib/app-router-context.shared-runtime";
+import { PathnameContext } from "next/dist/shared/lib/hooks-client-context.shared-runtime";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
@@ -82,6 +83,7 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { DOCS_CHROME } = await import("../lib/chrome");
 const { DocsSearch } = await import("./docs-search");
 const { DocsToc } = await import("./docs-toc");
+const { DocsHistory } = await import("./docs-history");
 
 after(() => dom.window.close());
 
@@ -199,6 +201,34 @@ const search = (locale: string) => (
     </LocaleProvider>
   </AppRouterContext.Provider>
 );
+
+void test("Back to a section of another page renders that page", async () => {
+  const replaced: string[] = [];
+  const router = { replace: (href: string) => replaced.push(href) };
+  const view = await mount(
+    <AppRouterContext.Provider value={router as never}>
+      <PathnameContext.Provider value="/docs/concepts/engines">
+        <DocsHistory />
+      </PathnameContext.Provider>
+    </AppRouterContext.Provider>,
+  );
+  const start = window.location.href;
+  const pop = async (href: string, state: unknown) => {
+    window.history.replaceState(state, "", href);
+    await React.act(async () => window.dispatchEvent(new dom.window.PopStateEvent("popstate", { state })));
+  };
+  try {
+    // The router renders its own entries, and a section of this page needs no render.
+    await pop("/docs", { __NA: true });
+    await pop("/docs/concepts/engines#top", null);
+    assert.deepEqual(replaced, []);
+    await pop("/docs#one-product", null);
+    assert.deepEqual(replaced, ["/docs#one-product"]);
+  } finally {
+    await view.unmount();
+    window.history.replaceState(null, "", start);
+  }
+});
 
 void test("the arrow keys and a new query scroll the search list, the mouse does not", async () => {
   const view = await mount(search("en"));

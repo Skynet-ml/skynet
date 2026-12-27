@@ -25,6 +25,9 @@ Object.assign(globalThis, {
   SVGElement: dom.window.SVGElement,
   Node: dom.window.Node,
   Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  NodeFilter: dom.window.NodeFilter,
+  HTMLInputElement: dom.window.HTMLInputElement,
   MouseEvent: dom.window.MouseEvent,
   MutationObserver: dom.window.MutationObserver,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
@@ -114,10 +117,10 @@ async function mountLive(count: number, scores: Record<number, number> = {}, sta
     document.querySelector<HTMLElement>("[data-trajectory-controls]")!.parentElement!;
   const tx = () =>
     Number(/translate\(([-\d.]+)/.exec(canvas().querySelector("svg > g")!.getAttribute("transform")!)![1]);
-  const pointer = (type: string, clientX: number) =>
+  const pointer = (type: string, clientX: number, buttons = 1) =>
     React.act(async () => {
       canvas().dispatchEvent(
-        new dom.window.MouseEvent(type, { bubbles: true, clientX, clientY: 300, button: 0 }),
+        new dom.window.MouseEvent(type, { bubbles: true, clientX, clientY: 300, button: 0, buttons }),
       );
     });
   const close = async () => {
@@ -134,6 +137,35 @@ void test("a drag starts from the present view when a version arrives after the 
   const before = climb.tx();
   await climb.pointer("pointermove", 106);
   assert.equal(climb.tx() - before, 6);
+  await climb.close();
+});
+
+void test("a drag that moves nothing keeps the climb following new versions", async () => {
+  const start = await untouched(15);
+  const climb = await mountLive(3);
+  await climb.pointer("pointerdown", 100);
+  await climb.pointer("pointermove", 160);
+  assert.equal(climb.tx(), 0);
+  await climb.pointer("pointerup", 160, 0);
+  await climb.grow(15);
+  assert.equal(transformOf(climb.canvas()), start);
+  // A drag that moves the climb still stops it.
+  await climb.pointer("pointerdown", 100);
+  await climb.pointer("pointermove", 160);
+  await climb.pointer("pointerup", 160, 0);
+  const moved = climb.tx();
+  await climb.grow(16);
+  assert.equal(climb.tx(), moved);
+  await climb.close();
+});
+
+void test("a move with no button down does not pan after a release that went elsewhere", async () => {
+  const climb = await mountLive(12);
+  const before = climb.tx();
+  await climb.pointer("pointerdown", 100);
+  await climb.pointer("pointermove", 180, 0);
+  await climb.pointer("pointermove", 190, 1);
+  assert.equal(climb.tx(), before);
   await climb.close();
 });
 
@@ -309,12 +341,14 @@ void test("Escape leaves fullscreen only when no drawer is open", async () => {
         new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
       );
     });
+  const toggle = () =>
+    [...climb.canvas().querySelectorAll<HTMLButtonElement>("[data-trajectory-controls] button")].at(-1)!;
   await React.act(async () => {
-    [...climb.canvas().querySelectorAll<HTMLButtonElement>("[data-trajectory-controls] button")]
-      .at(-1)!
-      .click();
+    toggle().focus();
+    toggle().click();
   });
   assert.ok(fullscreen());
+  assert.ok(document.activeElement === toggle(), "the canvas moved in the page and kept the focus");
   const drawer = document.createElement("div");
   drawer.setAttribute("role", "dialog");
   drawer.dataset.state = "open";
@@ -324,7 +358,43 @@ void test("Escape leaves fullscreen only when no drawer is open", async () => {
   drawer.remove();
   await escape();
   assert.ok(!fullscreen());
+  assert.ok(document.activeElement === toggle());
   await climb.close();
+});
+
+void test("the agent run viewer returns the focus to the button that opened it", async () => {
+  const { AgentRunViewer } = await import("./AgentRunViewer");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  function Page() {
+    const [open, setOpen] = React.useState(false);
+    return (
+      <>
+        <button onClick={() => setOpen(true)} />
+        <AgentRunViewer optimizationId="o1" run={null} open={open} onOpenChange={setOpen} />
+      </>
+    );
+  }
+  await React.act(async () => root.render(<Page />));
+  const opener = host.querySelector("button")!;
+  await React.act(async () => {
+    opener.focus();
+    opener.click();
+  });
+  const viewer = document.querySelector('[role="dialog"]');
+  assert.ok(viewer?.contains(document.activeElement));
+  await React.act(async () => {
+    document.activeElement!.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  });
+  // Radix gives the focus back in a timer.
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.ok(document.activeElement === opener);
+  await React.act(async () => root.unmount());
+  host.remove();
 });
 
 void test("a node with only a ring has a click area as large as the node, and a click selects it", async () => {

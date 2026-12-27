@@ -120,7 +120,7 @@ export function Reel() {
             href={HOW_A_RUN_WORKS}
             aria-label={msg("landing.reel_play")}
             className={cn(
-              "grid h-[clamp(52px,5.4vw,76px)] w-[clamp(84px,9vw,128px)] flex-none place-items-center rounded-xl bg-[#f5ecea] text-[#1d1b1b] transition-[transform,background-color] duration-[400ms] hover:scale-[1.06] hover:bg-white active:scale-[0.97] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+              "grid h-[clamp(52px,5.4vw,76px)] w-[clamp(84px,9vw,128px)] flex-none place-items-center rounded-xl bg-[#f5ecea] text-[#1d1b1b] transition-[scale,background-color] duration-[400ms] hover:scale-[1.06] hover:bg-white active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               EASE,
             )}
           >

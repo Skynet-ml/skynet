@@ -275,7 +275,7 @@ export function MessageTime({ createdAt }: { createdAt?: number }) {
             dir="auto"
             tabIndex={0}
             dateTime={new Date(createdAt as number).toISOString()}
-            className="rounded-sm px-1 text-xs font-medium tabular-nums text-foreground/70 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            className="rounded-sm px-1 text-xs font-medium tabular-nums text-foreground/70 outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {text.label}
             <span className="sr-only">, {text.spoken}</span>

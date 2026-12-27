@@ -140,7 +140,7 @@ export function SentAttachments({
                   aria-label={msg("shared.agent.media_more", { count: hidden })}
                   className={cn(
                     "absolute inset-0 z-[3] flex items-center justify-center rounded-xl bg-black/55 text-2xl font-medium text-white tabular-nums",
-                    "transition-colors duration-150 hover:bg-black/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                    "transition-colors duration-150 hover:bg-black/65 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     moreSlide === null ? "cursor-default" : "cursor-pointer",
                   )}
                 >

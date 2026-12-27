@@ -133,7 +133,7 @@ export function TimelineScrubber({
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onKeyDown={onKeyDown}
-        className="relative h-9 cursor-pointer touch-none select-none rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+        className="relative h-9 cursor-pointer touch-none select-none rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <div
           className="absolute inset-x-0 top-1/2 h-[2px] -translate-y-1/2 rounded-full"

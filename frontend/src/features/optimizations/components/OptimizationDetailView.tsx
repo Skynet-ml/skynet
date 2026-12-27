@@ -10,6 +10,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  Fragment,
 } from "react";
 import { motion } from "motion/react";
 import Link from "next/link";
@@ -152,7 +153,7 @@ function DetailTabsList({
     <TabsList
       ref={ref}
       variant="line"
-      className="w-full justify-start gap-0 overflow-x-auto border-b border-border pb-0 no-scrollbar"
+      className="w-full justify-start gap-0 overflow-x-auto border-b border-border pb-0 no-scrollbar edge-fade-x"
     >
       {children}
     </TabsList>
@@ -1095,7 +1096,7 @@ export function OptimizationDetailView({
               )}
               <button
                 type="button"
-                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground transition-colors hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
+                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm text-muted-foreground press hover:text-primary focus-visible:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
                 aria-label={formatMsg("auto.app.optimizations.id.page.template.3", {
                   p1: TERMS.optimization,
                 })}
@@ -1113,9 +1114,17 @@ export function OptimizationDetailView({
                     <Hash className="size-3.5" aria-hidden="true" />
                   )}
                 </IconSwap>
-                <code className="break-all font-mono text-xs" dir="ltr">
+                <code className="wrap-anywhere text-left font-mono text-xs rtl:text-right" dir="ltr">
                   {/* Inline padding grows the target to 24px without a taller row. */}
-                  <span className="py-[5px]">{job.optimization_id}</span>
+                  <span className="py-[5px]">
+                    {/* A long id breaks between its groups, not inside one. */}
+                    {job.optimization_id.split("-").map((group, i) => (
+                      <Fragment key={i}>
+                        {i > 0 && <>-<wbr /></>}
+                        {group}
+                      </Fragment>
+                    ))}
+                  </span>
                 </code>
               </button>
               <div className="flex items-center gap-3 flex-wrap text-sm text-muted-foreground [&>:focus-visible]:rounded-sm [&>:focus-visible]:ring-2 [&>:focus-visible]:ring-ring">
@@ -1149,7 +1158,7 @@ export function OptimizationDetailView({
                       href="/storage"
                       title={msg("optimization.storage_label")}
                       dir="ltr"
-                      className="-my-[3px] flex min-h-[24px] items-center gap-1.5 tabular-nums transition-colors hover:text-foreground any-pointer-coarse:my-0"
+                      className="-my-[3px] flex min-h-[24px] items-center gap-1.5 tabular-nums press hover:text-foreground any-pointer-coarse:my-0"
                     >
                       <HardDrive className="size-3.5" />
                       {formatBytes(job.stored_bytes ?? 0)}

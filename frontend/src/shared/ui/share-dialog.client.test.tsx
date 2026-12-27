@@ -63,6 +63,12 @@ let answerSearch: ((prefix: string) => Promise<string[]>) | null = null;
 let statusFails = false;
 let sharingFails = false;
 let sharingHangs = false;
+let removalFails = false;
+/** Holds the answer of a removal until the test gives it. */
+let removalWaits: Promise<void> | null = null;
+let answerRemoval = () => {};
+/** The members of every object; the default is one friend per object. */
+let people: string[] | null = null;
 globalThis.fetch = ((input: string, init?: RequestInit) => {
   const path = input.replace("http://localhost:8000", "");
   calls.push(`${init?.method ?? "GET"} ${path}`);
@@ -83,14 +89,23 @@ globalThis.fetch = ((input: string, init?: RequestInit) => {
   if (!id) return json({});
   if (sharingFails) return json({ detail: "down" }, 502);
   if (sharingHangs) return new Promise<Response>(() => {});
-  return json({
+  const state = () => ({
     is_private: true,
     general_access: "anyone",
     general_role: "viewer",
     token: `tok-${id}`,
     owner: "me@x.test",
-    members: [{ username: `friend-of-${id}`, role: "viewer" }],
+    members: (people ?? [`friend-of-${id}`]).map((username) => ({ username, role: "viewer" })),
   });
+  if (people && init?.method === "DELETE") {
+    const name = decodeURIComponent(path.split("/").at(-1)!);
+    return (removalWaits ?? Promise.resolve()).then(() => {
+      if (removalFails) return json({ detail: "down" }, 500);
+      people = people?.filter((each) => each !== name) ?? null;
+      return json(state());
+    });
+  }
+  return json(state());
 }) as typeof fetch;
 
 const { createRoot } = await import("react-dom/client");
@@ -99,6 +114,7 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { ObjectShareDialog } = await import("./share-dialog");
 const { ChatShareDialog } = await import("@/features/agent-panel/components/ChatShareDialog");
 const { ShareDialog } = await import("@/features/optimizations/components/ShareDialog");
+const { ToastContainer, toast } = await import("react-toastify");
 const api = await import("@/shared/lib/api");
 
 after(() => dom.window.close());
@@ -469,5 +485,116 @@ void test("each copy of the share link is announced", async () => {
   await copy();
   assert.equal(region.textContent, "Link copied");
   assert.notEqual(region.firstChild, first, "a second copy adds a new node");
+  await unmount();
+});
+
+/** Open the dialog of a run with three members and hold the answers of removals. */
+async function mountPeople() {
+  people = ["ana@x.test", "ben@x.test", "cat@x.test"];
+  removalFails = false;
+  removalWaits = new Promise((resolve) => (answerRemoval = resolve));
+  toast.dismiss();
+  const view = mount();
+  await view.show(
+    <>
+      <ToastContainer />
+      <ShareDialog optimizationId="r7" source="hosted" open onOpenChange={noop} hideTrigger />
+    </>,
+  );
+  calls = [];
+  return {
+    names: () =>
+      [...document.querySelectorAll('[role="dialog"] span[title]')]
+        .filter((el) => !el.closest("[data-leaving]"))
+        .map((el) => el.getAttribute("title")),
+    removeBen: () =>
+      React.act(async () =>
+        document
+          .querySelectorAll<HTMLElement>('[role="dialog"] [aria-label="Remove access"]')[1]!
+          .click(),
+      ),
+    answer: () =>
+      React.act(async () => {
+        answerRemoval();
+        for (let i = 0; i < 5; i += 1) await new Promise((resolve) => setTimeout(resolve, 5));
+      }),
+    message: () => document.querySelector(".Toastify__toast")?.textContent ?? "",
+    end: async () => {
+      await React.act(async () => toast.dismiss());
+      await view.unmount();
+      people = null;
+      removalWaits = null;
+    },
+  };
+}
+const EVERYONE = ["me@x.test", "ana@x.test", "ben@x.test", "cat@x.test"];
+const DELETE_BEN = "DELETE /local/hosted/optimizations/r7/sharing/members/ben%40x.test";
+
+void test("one press removes a member at once, and the row leaves after the answer", async () => {
+  const view = await mountPeople();
+  try {
+    assert.deepEqual(view.names(), EVERYONE);
+    await view.removeBen();
+    assert.deepEqual(calls, [DELETE_BEN], "an access change has no Undo time");
+    assert.deepEqual(view.names(), EVERYONE);
+    await view.answer();
+    assert.deepEqual(calls, [DELETE_BEN]);
+    assert.deepEqual(view.names(), ["me@x.test", "ana@x.test", "cat@x.test"]);
+    assert.match(view.message(), /User removed/);
+  } finally {
+    await view.end();
+  }
+});
+
+void test("a refused removal keeps the member and shows the error", async () => {
+  const view = await mountPeople();
+  try {
+    removalFails = true;
+    await view.removeBen();
+    await view.answer();
+    assert.deepEqual(calls, [DELETE_BEN]);
+    assert.deepEqual(view.names(), EVERYONE);
+    assert.ok(view.message());
+    assert.doesNotMatch(view.message(), /User removed/);
+  } finally {
+    await view.end();
+  }
+});
+
+void test("the first Escape closes only the open invite list", async () => {
+  const { show, unmount } = mount();
+  let closed = 0;
+  await show(
+    <ShareDialog
+      optimizationId="r9"
+      source="hosted"
+      open
+      onOpenChange={() => (closed += 1)}
+      hideTrigger
+    />,
+  );
+  const input = document.querySelector<HTMLInputElement>('[role="dialog"] input[role="combobox"]')!;
+  await React.act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+      input,
+      "n",
+    );
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  });
+  const escape = () =>
+    React.act(async () => {
+      input.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+    });
+  assert.ok(document.querySelector('[role="listbox"]'));
+  await escape();
+  assert.equal(document.querySelector('[role="listbox"]'), null);
+  assert.equal(closed, 0);
+  assert.equal(input.value, "n");
+  await escape();
+  assert.equal(closed, 1);
   await unmount();
 });

@@ -59,7 +59,7 @@ function SelectionAction({
         onClick={onClick}
         disabled={disabled}
         className={cn(
-          "flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-all active:scale-95 disabled:pointer-events-none disabled:opacity-50",
+          "flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground press disabled:pointer-events-none disabled:opacity-50",
           destructive
             ? "hover:bg-destructive/10 hover:text-destructive"
             : "hover:bg-accent hover:text-foreground",

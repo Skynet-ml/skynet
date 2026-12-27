@@ -310,10 +310,10 @@ void test("a script with very many calls shows the exact total and one line for 
   const { container, unmount } = await mount(
     row(script({}, { outcome }), [nested("f1", "done")]),
   );
-  assert.match(container.textContent!, /1002 tool calls/);
+  assert.match(container.textContent!, /1,002 tool calls/);
   assert.doesNotMatch(container.textContent!, /more/);
   await click(buttons(container)[0]!);
-  assert.match(container.textContent!, /and 1000 more changes · and 1 more call that only read(?!s)/);
+  assert.match(container.textContent!, /and 1,000 more changes · and 1 more call that only read(?!s)/);
   await unmount();
 });
 

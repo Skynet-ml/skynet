@@ -34,6 +34,7 @@ import type { RunLogStreamStatus } from "../hooks/use-run-log-stream";
 import { formatLogTimestamp, logTimeBucket } from "@/shared/lib";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { defaultOpen, useExperienceLevel } from "@/features/experience";
+import { displayCandidateLog } from "@/features/trajectory";
 
 type Verbosity = "quiet" | "normal" | "verbose";
 
@@ -122,12 +123,13 @@ function VerbosityControl({
 }
 
 export function LogsTab({
-  logs,
+  logs: rawLogs,
   liveStatus = "idle",
 }: {
   logs: OptimizationLogEntry[];
   liveStatus?: RunLogStreamStatus;
 }) {
+  const logs = useMemo(() => rawLogs.map(displayCandidateLog), [rawLogs]);
   const showSourceCol = useMemo(() => logs.some((l) => !!l.source), [logs]);
   const showCandidateCol = useMemo(() => logs.some((l) => !!l.candidate), [logs]);
   const showCaseCol = useMemo(() => logs.some((l) => !!l.case), [logs]);
@@ -254,7 +256,7 @@ export function LogsTab({
     <div className="mt-4">
       <FadeIn>
         <div className="mb-4 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-center gap-3 overflow-x-auto pb-0.5 no-scrollbar sm:overflow-visible sm:pb-0">
+          <div className="flex min-w-0 items-center gap-3 overflow-x-auto pb-0.5 no-scrollbar max-sm:edge-fade-x sm:overflow-visible sm:pb-0">
             <div className="shrink-0">
               <VerbosityControl active={activeVerbosity} onChange={setVerbosity} />
             </div>

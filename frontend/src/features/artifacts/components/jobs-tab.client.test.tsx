@@ -97,6 +97,7 @@ let jobs: Job[] = [];
 let runs: Job[] = [];
 let calls: Array<{ url: string; method: string; body?: string }> = [];
 let messageStatus = 200;
+let messageGate = Promise.resolve();
 // The library reads stay pending unless a test sets this; a failed read answers 500.
 let libraryReads: "pending" | "ok" | "fail" = "pending";
 let listsFail = false;
@@ -118,6 +119,7 @@ async function route(url: string, init: RequestInit): Promise<Response> {
   if (path.endsWith("/artifact-jobs")) return Response.json(jobs);
   if (path.endsWith("/stop")) return Response.json(job("j1", { status: "stopped" }));
   if (path.endsWith("/cancel")) return Response.json({ optimization_id: "r1", status: "cancelled" });
+  if (path.endsWith("/messages")) await messageGate;
   if (path.endsWith("/messages"))
     return messageStatus === 200
       ? Response.json(job("j1", { kind: "agent" }))
@@ -550,6 +552,36 @@ void it("stops a job from its menu and reads the lists again", async () => {
   await view.unmount();
 });
 
+void it("a job's details take the focus, and Back gives it to the row at the old scroll place", async () => {
+  jobs = [job("j1"), job("j2")];
+  const view = await mount(<PaneHost changes={<p>{CHANGES}</p>} conversationId="c1" />);
+  await openKind("tasks");
+  const list = onScreen(view.host, "[data-list-scroll]")!;
+  list.scrollTop = 40;
+  await act(async () => list.dispatchEvent(new dom.window.Event("scroll")));
+  const title = view.host.querySelector<HTMLButtonElement>('[data-opens="j2"]')!;
+  title.focus();
+  await act(async () => title.click());
+  await flush();
+  const back = view.host.querySelector<HTMLButtonElement>("[data-back]")!;
+  assert.ok(document.activeElement === back);
+  await act(async () => back.click());
+  await flush();
+  assert.equal((document.activeElement as HTMLElement).dataset.opens, "j2");
+  assert.equal(onScreen(view.host, "[data-list-scroll]")!.scrollTop, 40);
+
+  // A detail that opens while the user writes elsewhere leaves the focus there.
+  const field = document.createElement("input");
+  document.body.append(field);
+  field.focus();
+  await act(async () => view.host.querySelector<HTMLButtonElement>('[data-opens="j1"]')!.click());
+  await flush();
+  assert.ok(view.host.querySelector("[data-back]"));
+  assert.ok(document.activeElement === field);
+  field.remove();
+  await view.unmount();
+});
+
 void it("sends a message to a running agent job and shows the 409 refusal", async () => {
   const agent = job("j1", { kind: "agent" }) as never;
   const view = await mount(<JobsTab only="jobs" jobs={[agent]} runs={[]} detailId={null} onDetail={() => {}} onChanged={() => {}} loaded error={false} />);
@@ -574,6 +606,18 @@ void it("sends a message to a running agent job and shows the 409 refusal", asyn
   const sent = calls.find((c) => c.url.endsWith("/artifact-jobs/j1/messages"));
   assert.equal(sent?.body, JSON.stringify({ text: "use the second file" }));
   assert.equal(view.host.querySelector('[role="status"]')?.textContent, msg("artifacts.jobs_tab.message_sent"));
+
+  // The next message, written while this one goes out, stays in the field.
+  let deliver = () => {};
+  messageGate = new Promise((resolve) => (deliver = resolve));
+  await type("one more");
+  await submit();
+  assert.equal(view.host.querySelector("form button")?.getAttribute("aria-busy"), "true");
+  await type("the next one");
+  await act(async () => deliver());
+  await flush();
+  assert.equal(input.value, "the next one");
+  assert.equal(view.host.querySelector("form button")?.getAttribute("aria-busy"), null);
 
   messageStatus = 409;
   await type("again");

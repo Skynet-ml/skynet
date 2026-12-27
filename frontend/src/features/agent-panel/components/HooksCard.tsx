@@ -117,7 +117,7 @@ export function HooksCard({ provider, folder, account, onClose }: HooksCardProps
       ) : !loaded.hooks.length ? (
         <p className="text-muted-foreground">{msg("agent.hooks.empty")}</p>
       ) : (
-        <ul className="max-h-80 space-y-2 overflow-y-auto">
+        <ul className="max-h-80 space-y-2 overflow-y-auto edge-fade-y">
           {loaded.hooks.map((hook, index) => (
             <li key={index} className="space-y-0.5">
               {/* The names of the CLI's files and shell lines read left to right in RTL too. */}

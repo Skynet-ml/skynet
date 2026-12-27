@@ -157,7 +157,7 @@ function SheetPage({ tables, note }: { tables: PreviewTable[]; note: string }) {
                   data-active={i === active}
                   onClick={() => setActive(i)}
                   className={cn(
-                    "shrink-0 cursor-pointer rounded px-2.5 py-1 text-xs transition-colors duration-150",
+                    "shrink-0 cursor-pointer rounded px-2.5 py-1 text-xs press duration-150",
                     FOCUS_RING_INSET,
                     i === active
                       ? "font-medium text-neutral-900"

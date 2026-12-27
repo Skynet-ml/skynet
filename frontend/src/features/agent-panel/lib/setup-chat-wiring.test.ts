@@ -447,11 +447,15 @@ test("the agent's Back request stays hidden in the chat history", async () => {
   assert.deepEqual(shown.map((m) => m.hidden === true), [true, false, true, false]);
 });
 
-test("a pick of a deleted chat says so; a failed load does not", async () => {
+test("a pick of a deleted chat and a failed load say so; a load that a newer one replaced does not", async () => {
   const shown: string[] = [];
   let missing = true;
+  let dropped = false;
+  const pathnameRef = { current: "/chat" };
+  const network = { onLine: true };
   const pick = expression(panel, "handlePickConversation", {
-    loadConversation: async () => ({ detail: null, missing }),
+    loadConversation: async () => ({ detail: null, missing, dropped }),
+    pathnameRef, CHAT_PATH: "/chat", navigator: network,
     toast: { error: (text: string) => shown.push(text) },
     msg: (key: string) => key,
     agent: { activateConversation: () => false },
@@ -461,7 +465,48 @@ test("a pick of a deleted chat says so; a failed load does not", async () => {
   assert.deepEqual(shown, ["agent.tool.chat_tab.error.chat_not_found"]);
   missing = false;
   await pick("c1");
-  assert.equal(shown.length, 1);
+  assert.deepEqual(shown.slice(1), ["sidebar.chats.open_failed"]);
+  dropped = true;
+  await pick("c1");
+  assert.equal(shown.length, 2);
+});
+
+test("a chat that does not open says nothing on another page, and offline only the offline notice shows", async () => {
+  const shown: string[] = [];
+  const pathnameRef = { current: "/chat" };
+  const network = { onLine: true };
+  let missing = false;
+  let answer = () => {};
+  const pick = expression(panel, "handlePickConversation", {
+    loadConversation: () =>
+      new Promise((resolve) => (answer = () => resolve({ detail: null, missing }))),
+    pathnameRef, CHAT_PATH: "/chat", navigator: network,
+    toast: { error: (text: string) => shown.push(text) },
+    msg: (key: string) => key,
+    agent: { activateConversation: () => false },
+    store: {}, noteMissedReply: () => {}, rememberEnvironment: () => {},
+  });
+  for (missing of [false, true]) {
+    pathnameRef.current = "/chat";
+    const left = pick("c1");
+    pathnameRef.current = "/datasets";
+    answer();
+    await left;
+  }
+  assert.deepEqual(shown, []);
+
+  pathnameRef.current = "/chat";
+  missing = false;
+  const cut = pick("c1");
+  network.onLine = false;
+  answer();
+  await cut;
+  assert.deepEqual(shown, []);
+  network.onLine = true;
+  const failed = pick("c1");
+  answer();
+  await failed;
+  assert.deepEqual(shown, ["sidebar.chats.open_failed"]);
 });
 
 test("closing the setup stops its chat, even before the server gave it an id", () => {

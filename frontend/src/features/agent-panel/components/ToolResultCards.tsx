@@ -7,7 +7,7 @@ import { openPaneTab, titleDir } from "@/features/artifacts";
 import { getStatusLabel } from "@/shared/constants/job-status";
 import { ascentTomlDiagnosticText } from "@/shared/lib/api";
 import { runHref } from "@/shared/lib/api-route";
-import { formatImprovement, formatLogTimestamp, formatPercent } from "@/shared/lib/formatters";
+import { formatBlackboxDelta, formatLogTimestamp, formatPercent } from "@/shared/lib/formatters";
 import { openInApp } from "@/shared/lib/in-app-links";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { modelDisplayName } from "@/shared/lib/model-provider";
@@ -924,7 +924,7 @@ export function UsageStatsCard({ call }: { call: AgentToolCall }) {
                   {formatPercent(r.successRate)}
                 </td>
                 <td dir="ltr" className="py-0.5 text-end">
-                  {formatImprovement(r.avgGain)}
+                  {formatBlackboxDelta(r.avgGain)}
                 </td>
               </tr>
             ))}

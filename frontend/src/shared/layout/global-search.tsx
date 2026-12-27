@@ -379,7 +379,7 @@ export function GlobalSearch() {
         dir={dir}
         className={cn(
           SEARCH_BAR_CLASS,
-          "group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 px-2.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 lg:h-8 lg:w-96 lg:justify-between",
+          "group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 px-2.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-8 lg:w-96 lg:justify-between",
         )}
         aria-label={msg("app.shell.search.button_aria")}
         aria-keyshortcuts="Control+K Meta+K"
@@ -443,7 +443,7 @@ export function GlobalSearch() {
             id="global-search-results"
             role="listbox"
             aria-label={msg("app.shell.search.results")}
-            className="relative isolate h-[min(22rem,55vh)] overflow-y-auto border-t border-border/60 px-1.5 pb-1.5 [&>.bui-menu-highlight]:rounded-lg"
+            className="relative isolate h-[min(22rem,55vh)] overflow-y-auto edge-fade-y [--edge-fade-start:0px] border-t border-border/60 px-1.5 pb-1.5 [&>.bui-menu-highlight]:rounded-lg"
           >
             {filteredItems.length > 0 && <SlidingHighlight />}
             {filteredItems.length > 0 ? (

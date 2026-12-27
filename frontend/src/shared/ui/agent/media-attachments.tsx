@@ -168,7 +168,7 @@ function fractionAt(e: React.PointerEvent<Element>): number {
 export const CARD = cn(
   "relative shrink-0 overflow-hidden rounded-xl border border-border bg-muted",
   "transition-colors duration-150 hover:border-input",
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
 );
 
 /** The 120px square of a composer tile, as Claude draws it. */
@@ -188,12 +188,12 @@ function RemoveButton({ name, onRemove }: { name: string; onRemove: () => void }
       onClick={onRemove}
       aria-label={msg("shared.agent.media_remove", { name })}
       className={cn(
-        "absolute -end-2 -top-2 z-[2] flex size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-[opacity,color,background-color] duration-150 hover:bg-accent hover:text-foreground",
+        "absolute -end-2 -top-2 z-[2] flex size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground press duration-150 hover:bg-accent hover:text-foreground",
         // A ring in the surface tone keeps a gap round the X, so it reads on any image.
         "ring-2 ring-background",
         // The hit area reaches a little past the 20px circle.
         "before:absolute before:-inset-1 before:content-['']",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         "opacity-0 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100 any-pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100",
       )}
     >
@@ -417,7 +417,7 @@ function AudioButton({
 }) {
   const icons = React.useContext(MediaIconsContext);
   const box = cn(
-    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-[transform,background-color] duration-75 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2",
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex shrink-0 cursor-pointer items-center justify-center rounded-full press duration-75 focus-visible:outline-none focus-visible:ring-2",
     className,
   );
   if (audio.broken) {
@@ -498,7 +498,7 @@ function Waveform({
       aria-valuenow={Math.round(audio.time)}
       aria-valuetext={clock(audio.time)}
       className={cn(
-        "flex cursor-pointer items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+        "flex cursor-pointer items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
       onKeyDown={(e) => {
@@ -526,7 +526,7 @@ function Waveform({
             key={i}
             className={cn(
               "h-[var(--bar)] min-w-0 flex-1 rounded-full transition-colors duration-150",
-              "motion-safe:transition-[background-color,transform] motion-safe:ease-[var(--ease-snappy)]",
+              "motion-safe:transition-[background-color,scale] motion-safe:ease-[var(--ease-snappy)]",
               at <= progress ? tones.played : aim !== null && at <= aim ? tones.aim : tones.rest,
               i === head && "motion-safe:scale-y-[1.25]",
             )}
@@ -562,7 +562,7 @@ function AudioTile({ media }: { media: MediaAttachment }) {
         <AudioButton
           media={media}
           audio={audio}
-          className="size-7 bg-primary-fill text-primary-foreground focus-visible:ring-primary/40"
+          className="size-7 bg-primary-fill text-primary-foreground focus-visible:ring-ring"
           iconClassName="size-3.5"
         />
         <span
@@ -779,7 +779,7 @@ export function ChatImage({
           onClick={onOpen}
           aria-label={msg("shared.agent.media_open", { name: media.name })}
           title={media.name}
-          className="absolute inset-0 cursor-zoom-in rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40"
+          className="absolute inset-0 cursor-zoom-in rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
         />
       )}
     </span>
@@ -1134,7 +1134,7 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
   const Center = ended ? ArrowCounterClockwise : icons.play;
   const centerLabel = ended ? msg("shared.agent.media_replay", { name }) : playLabel;
   const tool =
-    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/85 press hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
   const label =
     "w-10 shrink-0 text-center text-xs tabular-nums text-white/80 opacity-0 transition-opacity duration-150 group-hover/bar:opacity-100 group-focus-within/bar:opacity-100";
   const hidden = playing && (idle || holding);
@@ -1205,7 +1205,7 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
             type="button"
             onClick={toggle}
             aria-label={centerLabel}
-            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white transition-[transform,background-color] duration-150 ease-out hover:bg-black/70 active:scale-[0.97] motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-90 motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white press duration-150 ease-out hover:bg-black/70 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
           >
             <Center className={cn("size-7", !ended && "translate-x-px")} aria-hidden />
           </button>
@@ -1446,7 +1446,7 @@ function MediaSlide({ media, zoom }: { media: MediaAttachment; zoom: ViewerZoom 
             setFailed(false);
             setAttempt((n) => n + 1);
           }}
-          className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 font-medium text-white transition-[transform,background-color] duration-75 hover:bg-white/15 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 font-medium text-white press duration-75 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
         >
           <Retry className="size-4" aria-hidden />
           {msg("shared.agent.media_try_again")}
@@ -1533,10 +1533,10 @@ export function MediaViewer({
   const Download = icons.download;
   const Close = icons.close;
   const tool =
-    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 pointer-events-auto flex size-8 cursor-pointer items-center justify-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 pointer-events-auto flex size-8 cursor-pointer items-center justify-center rounded-full text-white/70 press duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
   const arrow = (enabled: boolean) =>
     cn(
-      "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 transition-[opacity,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60",
+      "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 press duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60",
       enabled
         ? "cursor-pointer text-white hover:bg-white/20"
         : "cursor-default text-white/30 opacity-0 focus-visible:opacity-100",

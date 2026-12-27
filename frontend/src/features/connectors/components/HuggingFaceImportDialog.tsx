@@ -3,6 +3,7 @@
 import { EmptyState } from "@/shared/ui/empty-state";
 import { ChartSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
 import { Skeleton } from "@/shared/ui/skeleton";
+import { useStepSlide } from "@/shared/ui/use-step-slide";
 import { Badge } from "@/shared/ui/primitives/badge";
 import * as React from "react";
 import HuggingFace from "@lobehub/icons/es/HuggingFace";
@@ -104,6 +105,7 @@ export function HuggingFaceImportDialog({
   const [searchFailed, setSearchFailed] = React.useState(false);
 
   const [repoId, setRepoId] = React.useState<string | null>(null);
+  const slide = useStepSlide(repoId === null ? 0 : 1, open);
   const [splits, setSplits] = React.useState<HubSplit[]>([]);
   const [splitsLoading, setSplitsLoading] = React.useState(false);
   const [splitKey, setSplitKey] = React.useState<string>("");
@@ -297,7 +299,7 @@ export function HuggingFaceImportDialog({
         </DialogHeader>
 
         {repoId === null ? (
-          <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4">
+          <div key="list" className={cn("flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4", slide)}>
             <SearchInput
               onClear={() => setQuery("")}
               dir="ltr"
@@ -384,7 +386,7 @@ export function HuggingFaceImportDialog({
             </div>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div key="preview" className={cn("flex min-h-0 flex-1 flex-col", slide)}>
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4 pt-4">
               <div className="flex items-center gap-2">
                 <Button

@@ -714,8 +714,8 @@ function ProviderKeyRow({
   );
 
   return (
-    // The key cards start on the text line of the provider name.
-    <div className="border-b border-border/40 py-3 last:border-b-0 [&>ul]:ps-7">
+    // The key cards and their bones start (ps-7) on the text line of the provider name.
+    <div className="border-b border-border/40 py-3 last:border-b-0">
       <div className="flex items-center justify-between gap-4">
         <div className="flex min-w-0 items-center gap-2">
           <ProviderLogo slug={provider.slug} size={20} />
@@ -776,7 +776,7 @@ function ProviderKeyRow({
       </div>
 
       {loading && !hasKeys && bones > 0 && (
-        <div aria-hidden="true" className="mt-2.5 flex flex-col gap-2 ps-8">
+        <div aria-hidden="true" className="mt-2.5 flex flex-col gap-2 ps-7">
           {Array.from({ length: bones }, (_, bone) => (
             <Skeleton key={bone} height={KEY_CARD_HEIGHT} borderRadius={6} className="block" />
           ))}
@@ -784,7 +784,7 @@ function ProviderKeyRow({
       )}
 
       {hasKeys && (
-        <RowList className="mt-2.5 flex flex-col gap-2 ps-8">
+        <RowList className="mt-2.5 flex flex-col gap-2 ps-7">
           {saved.map((key) => (
             <SavedKeyCard key={key.id} saved={key} onRemoved={() => addRef.current?.focus()} />
           ))}
@@ -825,7 +825,7 @@ export function ByokKeysSection() {
     <ByokRoutingContext.Provider value={routing}>
       <div data-setup="model-keys" className="space-y-3">
         {!isLocalMode() && (
-          <p className="text-xs text-muted-foreground">{msg("settings.keys.description")}</p>
+          <p className="text-pretty text-xs text-muted-foreground">{msg("settings.keys.description")}</p>
         )}
         <p className="flex items-start gap-1.5 text-xs text-foreground">
           <Lock className="mt-px size-3.5 shrink-0" aria-hidden="true" />

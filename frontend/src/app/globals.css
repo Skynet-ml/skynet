@@ -189,6 +189,28 @@
   }
 }
 
+/* The one press of the app: a button gets a little smaller while it is held. The shared
+   Button has it; a plain button takes it in place of its `transition-colors`. A smaller
+   button moves its edge off a pointer that presses there, and the click is then lost, so an
+   invisible layer behind the content keeps the full size for the pointer. Tall or wide rows
+   do not use it: 3% of a row is a jump. Reduce motion turns it off. */
+@utility press {
+  transition-property: scale, color, background-color, border-color, box-shadow, opacity;
+  transition-timing-function: var(--tw-ease, ease-out);
+  transition-duration: var(--tw-duration, 75ms);
+  @media (prefers-reduced-motion: no-preference) {
+    &:active:where(html:not([data-reduce-motion]) *):where(:not(:disabled, [aria-disabled="true"])) {
+      scale: 0.97;
+      &:where(:not([class*="before:"]))::before {
+        content: "";
+        position: absolute;
+        inset: -2%;
+        z-index: -1;
+      }
+    }
+  }
+}
+
 @utility no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
@@ -712,6 +734,23 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* No single word alone on the last line: titles get lines of even length, short text a full last
+   line. Text that streams in wraps the plain way, or words that stand already would jump. */
+@layer base {
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap-style: balance;
+  }
+  p {
+    text-wrap-style: pretty;
+  }
+  .md-root :is(h1, h2, h3, h4, p) {
+    text-wrap-style: auto;
+  }
+}
+
 /* Display font for titles; h3 stays in the UI face as the step below them. */
 h1,
 h2 {
@@ -965,6 +1004,93 @@ body:has([data-toast-clearance="selection"]) .Toastify__toast-container[class*="
     );
     animation: composer-scroll-fade linear both;
     animation-timeline: scroll(self);
+  }
+}
+
+/* The one edge fade of the app: a list that scrolls fades at the end that hides more, and not
+   at an end that is reached. It goes on the element that scrolls, and that element must have no
+   border or fill of its own, as the fade takes them too. Rows that the keyboard brings into
+   view stop clear of the fade. A list that fits has no scroll timeline, so it has no fade.
+   `[--edge-fade-start:0px]` keeps the start sharp, for a border or a fixed heading there. */
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes edge-fade-start {
+  to {
+    --fade-start: var(--edge-fade-start, 20px);
+  }
+}
+@keyframes edge-fade-end {
+  from {
+    --fade-end: 20px;
+  }
+}
+@utility edge-fade-y {
+  @supports (animation-timeline: scroll()) {
+    scroll-padding-block: 20px;
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      #000 var(--fade-start),
+      #000 calc(100% - var(--fade-end)),
+      transparent
+    );
+    animation:
+      edge-fade-start linear both,
+      edge-fade-end linear both;
+    animation-timeline: scroll(self), scroll(self);
+    animation-range:
+      0 20px,
+      calc(100% - 20px) 100%;
+  }
+}
+/* The rows of a menu come in one after the other (boardui.css), and a list in the menu counts
+   as one row. The menu itself unrolls, so the list keeps only its fade. */
+@supports (animation-timeline: scroll()) {
+  .bui-menu[data-state="open"] > .edge-fade-y {
+    animation:
+      edge-fade-start linear both,
+      edge-fade-end linear both !important;
+    animation-timeline: scroll(self), scroll(self) !important;
+    animation-range:
+      0 20px,
+      calc(100% - 20px) 100% !important;
+  }
+}
+/* The same for a row that scrolls sideways. Its end is on the left in Hebrew. */
+@utility edge-fade-x {
+  @supports (animation-timeline: scroll()) {
+    scroll-padding-inline: 20px;
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--fade-start),
+      #000 calc(100% - var(--fade-end)),
+      transparent
+    );
+    animation:
+      edge-fade-start linear both,
+      edge-fade-end linear both;
+    animation-timeline: scroll(self inline), scroll(self inline);
+    animation-range:
+      0 20px,
+      calc(100% - 20px) 100%;
+    &:where([dir="rtl"], [dir="rtl"] *) {
+      mask-image: linear-gradient(
+        to left,
+        transparent,
+        #000 var(--fade-start),
+        #000 calc(100% - var(--fade-end)),
+        transparent
+      );
+    }
   }
 }
 
@@ -2945,6 +3071,27 @@ table {
   }
 }
 
+/* A pane that scrolls has its entrance and its edge fade on one element. */
+@supports (animation-timeline: scroll()) {
+  .mode-pane-start.edge-fade-y {
+    animation:
+      mode-pane-in 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards,
+      edge-fade-start linear both,
+      edge-fade-end linear both;
+    animation-timeline: auto, scroll(self), scroll(self);
+    animation-range:
+      normal,
+      0 20px,
+      calc(100% - 20px) 100%;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mode-pane-start.edge-fade-y {
+      animation-name: docs-fade-in, edge-fade-start, edge-fade-end;
+      animation-duration: 140ms, auto, auto;
+    }
+  }
+}
+
 /* The reply hook catches once when it fires: it drops in from above, bites,
    and swings to rest about its eye. Saved chats show it still. */
 .agent-hook-fired [data-hook-icon] {
@@ -3404,8 +3551,9 @@ html[data-desktop-titlebar="overlay"]
   }
 }
 /* Settings > Account > Reduce motion. The media rules above follow only the OS, so this rule
-   gives the same calm page to a user who asks for it in the app. */
-html[data-reduce-motion] *,
+   gives the same calm page to a user who asks for it in the app. The bar of a toast is its
+   clock: the toast closes when the bar ends, so the bar keeps its time. */
+html[data-reduce-motion] *:where(:not(.Toastify__progress-bar--animated)),
 html[data-reduce-motion] *::before,
 html[data-reduce-motion] *::after {
   animation-duration: 0.01ms !important;

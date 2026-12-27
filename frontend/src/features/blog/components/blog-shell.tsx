@@ -23,13 +23,13 @@ export function BlogShell({ children }: { children: React.ReactNode }) {
           <Link
             href="/"
             aria-label={msg("legal.chrome.home_aria")}
-            className="flex min-h-[44px] items-center rounded-lg px-1 outline-none transition-colors hover:text-primary focus-visible:ring-2 focus-visible:ring-primary/60"
+            className="flex min-h-[44px] items-center rounded-lg px-1 outline-none transition-colors hover:text-primary focus-visible:ring-2 focus-visible:ring-ring"
           >
             <AnimatedWordmark size={16} withMark className="cursor-pointer" />
           </Link>
           <Link
             href={blogHref()}
-            className="flex min-h-[44px] items-center rounded-lg px-2 text-sm font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-primary/60"
+            className="flex min-h-[44px] items-center rounded-lg px-2 text-sm font-medium text-muted-foreground outline-none transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             {msg("blog.title")}
           </Link>

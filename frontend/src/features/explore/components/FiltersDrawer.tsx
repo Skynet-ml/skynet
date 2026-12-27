@@ -61,7 +61,7 @@ interface FiltersHostProps extends FiltersPanelProps {
   onOpenChange: (open: boolean) => void;
 }
 
-const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45";
+const FOCUS_RING = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const SEARCHABLE: ReadonlyArray<{
   dimension: FacetDimension;
@@ -602,7 +602,7 @@ function FacetField({
           aria-multiselectable="true"
           aria-label={section}
           aria-busy={loading}
-          className="-mx-3 mt-1 max-h-[min(40dvh,18rem)] overflow-y-auto py-1"
+          className="-mx-3 mt-1 max-h-[min(40dvh,18rem)] overflow-y-auto edge-fade-y py-1"
         >
           {rows.map((row, index) => (
             <li

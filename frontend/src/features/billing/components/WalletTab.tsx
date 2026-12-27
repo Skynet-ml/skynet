@@ -203,7 +203,7 @@ function AddFundsControls() {
               tabIndex={active || (customActive && index === 0) ? 0 : -1}
               onClick={() => setSelection(p.id)}
               className={cn(
-                "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+                "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums press duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
                 active ? "text-foreground" : "text-foreground/70 hover:text-foreground",
               )}
             >
@@ -479,6 +479,8 @@ function EditPaymentMethodDialog({
   const [holderName, setHolderName] = React.useState("");
   const [month, setMonth] = React.useState("");
   const [year, setYear] = React.useState("");
+  // The expiry shows its error when the user leaves the field or presses Enter, not at each key.
+  const [typing, setTyping] = React.useState(false);
   const [makeDefault, setMakeDefault] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
 
@@ -487,6 +489,7 @@ function EditPaymentMethodDialog({
     setHolderName(method.holder_name ?? "");
     setMonth(method.exp_month != null ? String(method.exp_month) : "");
     setYear(method.exp_year != null ? String(method.exp_year) : "");
+    setTyping(false);
     setMakeDefault(false);
     setBusy(false);
   }, [method]);
@@ -505,6 +508,7 @@ function EditPaymentMethodDialog({
       Number.isInteger(yearNumber) &&
       yearNumber >= thisYear &&
       yearNumber <= thisYear + 30);
+  const showExpiryError = !expiryValid && !typing;
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -565,13 +569,18 @@ function EditPaymentMethodDialog({
                 <Input
                   id="payment-method-month"
                   value={month}
-                  onChange={(e) => setMonth(e.target.value.replace(/\D/g, "").slice(0, 2))}
+                  onChange={(e) => {
+                    setMonth(e.target.value.replace(/\D/g, "").slice(0, 2));
+                    setTyping(true);
+                  }}
+                  onBlur={() => setTyping(false)}
+                  onKeyDown={(e) => e.key === "Enter" && setTyping(false)}
                   placeholder="MM"
                   inputMode="numeric"
                   autoComplete="cc-exp-month"
                   dir="ltr"
-                  aria-invalid={!expiryValid || undefined}
-                  aria-describedby={expiryValid ? undefined : "payment-method-expiry-error"}
+                  aria-invalid={showExpiryError || undefined}
+                  aria-describedby={showExpiryError ? "payment-method-expiry-error" : undefined}
                   className={cn(TOUCH_FIELD, "text-left")}
                 />
               </div>
@@ -582,25 +591,30 @@ function EditPaymentMethodDialog({
                 <Input
                   id="payment-method-year"
                   value={year}
-                  onChange={(e) => setYear(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  onChange={(e) => {
+                    setYear(e.target.value.replace(/\D/g, "").slice(0, 4));
+                    setTyping(true);
+                  }}
+                  onBlur={() => setTyping(false)}
+                  onKeyDown={(e) => e.key === "Enter" && setTyping(false)}
                   placeholder="YYYY"
                   inputMode="numeric"
                   autoComplete="cc-exp-year"
                   dir="ltr"
-                  aria-invalid={!expiryValid || undefined}
-                  aria-describedby={expiryValid ? undefined : "payment-method-expiry-error"}
+                  aria-invalid={showExpiryError || undefined}
+                  aria-describedby={showExpiryError ? "payment-method-expiry-error" : undefined}
                   className={cn(TOUCH_FIELD, "text-left")}
                 />
               </div>
               <FieldMessage
                 id="payment-method-expiry-error"
                 message={
-                  expiryValid
-                    ? null
-                    : formatMsg("billing.payment_methods.expiry_invalid", {
+                  showExpiryError
+                    ? formatMsg("billing.payment_methods.expiry_invalid", {
                         from: thisYear,
                         to: thisYear + 30,
                       })
+                    : null
                 }
                 className="col-span-2 -mt-1.5"
               />

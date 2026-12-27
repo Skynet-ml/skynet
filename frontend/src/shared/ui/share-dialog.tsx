@@ -217,6 +217,7 @@ function ShareSkeleton({
           </SettingsRow>
         )}
         <SettingsRow
+          wide
           icon={hasLink ? Globe : Lock}
           label={msg("share.general_access")}
           description={
@@ -467,6 +468,12 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
         <DialogContent
           className="w-[min(32rem,92vw)] max-w-[min(32rem,92vw)] overflow-hidden p-0 sm:max-w-lg"
           aria-describedby={undefined}
+          // The first Escape closes only the open list of the invite field.
+          onEscapeKeyDown={(event) => {
+            if ((event.target as Element | null)?.closest?.("[data-list-open]")) {
+              event.preventDefault();
+            }
+          }}
         >
           <div className="flex max-h-[85dvh] flex-col">
             <DialogHeader className="shrink-0 border-b border-border/40 px-4 pb-4 pt-6 sm:px-6">
@@ -829,6 +836,7 @@ function InvitePeople({
   };
 
   const options = open && !searching && query.trim().length > 0 ? results : [];
+  const listOpen = open && !message && query.trim().length > 0;
   const activeIndex = activeName === null ? -1 : options.indexOf(activeName);
   const listId = `${inviteId}-results`;
   const moveActive = (index: number) => {
@@ -840,7 +848,7 @@ function InvitePeople({
     // The error takes the line of the role's description, so the dialog does not move.
     <div className="space-y-2 has-[[role=alert]]:[&>p]:hidden">
       <Label htmlFor={inviteId}>{msg("share.invite_label")}</Label>
-      <div className="relative">
+      <div className="relative" data-list-open={listOpen || undefined}>
         {/* Input, role picker, and add button share one border so they read
             as a single field (Drive-style). The bar owns the focus ring via
             focus-within; each inner control drops its own border/shadow/ring
@@ -888,7 +896,8 @@ function InvitePeople({
             placeholder={msg("share.invite_placeholder")}
             id={inviteId}
             aria-label={msg("share.invite_label")}
-            disabled={inviting}
+            // Not disabled: a disabled field loses the focus, and a failed invite must keep it.
+            readOnly={inviting}
             dir="ltr"
             className={cn(
               TOUCH_FIELD_SM,
@@ -938,7 +947,7 @@ function InvitePeople({
             )}
           </Button>
         </div>
-        {open && !message && query.trim().length > 0 && (
+        {listOpen && (
           <div className="absolute inset-x-0 top-full z-30 mt-2 max-h-48 overflow-y-auto rounded-md border border-border/70 bg-popover shadow-[var(--shadow-float)]">
             {searching ? (
               <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">

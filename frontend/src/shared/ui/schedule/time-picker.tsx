@@ -32,7 +32,7 @@ function Column({
       ref={list}
       role="group"
       aria-label={label}
-      className="flex max-h-56 w-14 flex-col gap-0.5 overflow-y-auto overscroll-contain px-1 py-1 [scrollbar-width:none]"
+      className="flex max-h-56 w-14 flex-col gap-0.5 overflow-y-auto overscroll-contain edge-fade-y px-1 py-1 [scrollbar-width:none]"
     >
       {options.map((option) => {
         const on = option.value === selected;
@@ -43,8 +43,8 @@ function Column({
             aria-pressed={on}
             onClick={() => onPick(option.value)}
             className={cn(
-              "h-8 shrink-0 rounded-lg text-sm tabular-nums transition-[background-color,color,transform] duration-150 active:scale-95",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 motion-reduce:transition-none",
+             "h-8 shrink-0 rounded-lg text-sm tabular-nums press duration-150",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
               on
                 ? "bg-primary-fill font-semibold text-primary-foreground shadow-sm"
                 : "text-muted-foreground hover:bg-muted hover:text-foreground",
@@ -92,7 +92,7 @@ export function TimePicker({
           <bdi>{formatClock(value, locale)}</bdi>
           <CaretDown
             aria-hidden
-            className="ms-auto size-4 opacity-50 transition-[transform,opacity] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover/select-trigger:opacity-80 group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:opacity-80 motion-reduce:transition-none"
+            className="ms-auto size-4 opacity-50 transition-[rotate,opacity] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover/select-trigger:opacity-80 group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:opacity-80 motion-reduce:transition-none"
           />
         </button>
       </PopoverTrigger>

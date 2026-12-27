@@ -266,7 +266,7 @@ export function DocsSearch({
             dir={dir}
             className={cn(
               SEARCH_BAR_CLASS,
-              "group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 px-2.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 lg:h-8 lg:w-64 lg:justify-between",
+              "group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 px-2.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-8 lg:w-64 lg:justify-between",
             )}
             aria-label={labels.searchPlaceholder}
             aria-keyshortcuts="Control+K Meta+K"
@@ -340,7 +340,7 @@ export function DocsSearch({
             id="docs-search-results"
             role="listbox"
             aria-label={labels.search}
-            className="max-h-[min(28rem,60vh)] overflow-y-auto p-2"
+            className="max-h-[min(28rem,60vh)] overflow-y-auto edge-fade-y p-2"
           >
             {status === null ? (
               [...groups, ...(askItem ? [ASK_ID] : [])].map((group) => {

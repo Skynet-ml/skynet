@@ -30,6 +30,7 @@ import {
 import { usePinchZoom } from "../lib/pinch-zoom";
 import { nextStop, type TreeStop } from "../lib/tree-keys";
 import { displayCandidateId, type RejectedNode, type TrajectoryNode } from "../lib/types";
+import { useFullscreenButtonFocus } from "../lib/use-fullscreen-button-focus";
 import { formatBlackboxScore, sentenceCase } from "@/shared/lib";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { TERMS } from "@/shared/lib/terms";
@@ -241,6 +242,7 @@ export function TrajectoryTree({
   const [focusKey, setFocusKey] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  const fullscreenButton = useFullscreenButtonFocus(isMaximized);
   const [layers, setLayers] = useState<LayerVisibility>({
     score: true,
     winner: true,
@@ -449,6 +451,12 @@ export function TrajectoryTree({
       if (pinchMove(e)) return;
       const ps = panStateRef.current;
       if (!ps || ps.pointerId !== e.pointerId) return;
+      if (e.buttons === 0) {
+        // The release went elsewhere: the page moved the canvas away from the pointer.
+        panStateRef.current = null;
+        setIsDragging(false);
+        return;
+      }
       const dx = e.clientX - ps.startClientX;
       const dy = e.clientY - ps.startClientY;
       if (!ps.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
@@ -706,15 +714,17 @@ export function TrajectoryTree({
           onClick={resetView}
         />
         <CanvasControlDivider />
-        <CanvasControlButton
-          icon={isMaximized ? ArrowsIn : ArrowsOut}
-          label={
-            isMaximized
-              ? msg("trajectory.controls.fullscreen_exit")
-              : msg("trajectory.controls.fullscreen_enter")
-          }
-          onClick={() => setIsMaximized((v) => !v)}
-        />
+        <span ref={fullscreenButton} className="contents">
+          <CanvasControlButton
+            icon={isMaximized ? ArrowsIn : ArrowsOut}
+            label={
+              isMaximized
+                ? msg("trajectory.controls.fullscreen_exit")
+                : msg("trajectory.controls.fullscreen_enter")
+            }
+            onClick={() => setIsMaximized((v) => !v)}
+          />
+        </span>
       </CanvasControlGroup>
 
       <div
@@ -1240,7 +1250,7 @@ function LegendToggle({
       aria-pressed={pressed}
       onClick={onToggle}
       className={cn(
-        "inline-flex min-h-[24px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 transition-[opacity,color,background-color] duration-150 hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+        "inline-flex min-h-[24px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 press duration-150 hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         !pressed && "opacity-40",
       )}
     >

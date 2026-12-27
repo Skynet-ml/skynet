@@ -72,7 +72,7 @@ function CaseText({ text }: { text: string }) {
         <button
           type="button"
           onClick={() => setOpen(true)}
-          className="text-[11px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          className="text-[11px] font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {msg("shared.agent.show_more")}
         </button>

@@ -113,8 +113,8 @@ export function DocsLanguagePicker({
               className={cn(
                 // Inline matches the theme buttons beside it in the header group.
                 inline
-                  ? "inline-flex size-7 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-                  : "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border/70 px-2 py-1 text-xs font-semibold text-foreground transition-colors duration-200 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 lg:min-h-0 lg:min-w-0",
+                  ? "inline-flex size-7 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  : "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border/70 px-2 py-1 text-xs font-semibold text-foreground transition-colors duration-200 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:min-w-0",
                 className,
               )}
             >
@@ -145,7 +145,7 @@ export function DocsLanguagePicker({
           aria-label={chrome.language}
           className="mb-1 w-full border-b border-border/60 bg-transparent p-2 text-sm text-foreground outline-none placeholder:text-muted-foreground/90"
         />
-        <div ref={listRef} role="listbox" className="relative isolate max-h-72 overflow-y-auto">
+        <div ref={listRef} role="listbox" className="relative isolate max-h-72 overflow-y-auto edge-fade-y">
           {/* In the list, so the list clips the fill. The empty list has no fill: it would be taller than the text. */}
           {results.length > 0 && <SlidingHighlight />}
           {results.length === 0 ? (

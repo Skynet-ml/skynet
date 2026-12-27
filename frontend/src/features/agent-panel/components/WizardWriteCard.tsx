@@ -310,7 +310,7 @@ function FoldToggle({ open, onToggle }: { open: boolean; onToggle: () => void })
       type="button"
       onClick={onToggle}
       aria-expanded={open}
-      className="cursor-pointer rounded-sm text-[0.6875rem] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      className="cursor-pointer rounded-sm text-[0.6875rem] font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       {msg(toggleLabelKey(open))}
     </button>

@@ -2,7 +2,9 @@
 
 import * as React from "react";
 
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { BACKGROUND_STATES, BackgroundStateLabel, FactDot } from "@/shared/ui/agent/background-state";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import {
@@ -23,6 +25,7 @@ import { Button } from "@/shared/ui/primitives/button";
 import { SidebarRowStatusMark } from "@/shared/ui/sidebar-row-status-mark";
 
 import { isActiveRun } from "../hooks/use-artifact-jobs";
+import { ListDetail } from "../components/ListDetail";
 import { refreshHostedChatRuns, useHostedChatRuns } from "../hooks/use-hosted-chat-runs";
 import type { ChatRun } from "../lib/api";
 import {
@@ -389,15 +392,19 @@ function SubagentRow({
     <li data-subagent={entry.call.id} className="flex items-start gap-2 rounded-md px-2 py-1.5 hover:bg-accent/50">
       <button
         type="button"
+        data-opens={entry.call.id}
         onClick={onOpen}
         aria-label={formatMsg("agent.subagents.open_named", { title: info.name })}
-        className="flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 text-start"
+        className={cn(FOCUS_RING, "flex min-w-0 flex-1 cursor-pointer flex-col gap-0.5 rounded-sm text-start")}
       >
         <span className="flex min-w-0 items-center gap-2 text-sm">
           <StatusDot status={info.status} waiting={waiting} />
           <KindIcon kind="subagent" />
-          <span data-name className="min-w-0 flex-1 truncate font-medium">
-            {info.name}
+          {/* As wide as its text, so a name in the other direction stays beside the icon. */}
+          <span className="flex min-w-0 flex-1">
+            <span data-name dir="auto" className="min-w-0 truncate font-medium">
+              {info.name}
+            </span>
           </span>
           <RowFacts
             state={info.status}
@@ -448,7 +455,13 @@ function TaskRow({
   children?: React.ReactNode;
 }) {
   const [open, setOpen] = React.useState(false);
-  const nameClass = "min-w-0 flex-1 truncate font-medium";
+  // As wide as its text, so a name in the other direction stays beside the icon.
+  const label = (
+    <span dir="auto" className="min-w-0 truncate">
+      {name}
+    </span>
+  );
+  const nameClass = "flex min-w-0 flex-1 font-medium";
   return (
     <li data-task={id} className="flex flex-wrap items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-accent/50">
       <StatusDot status={state} />
@@ -459,13 +472,13 @@ function TaskRow({
           data-name
           aria-expanded={open}
           onClick={() => setOpen((v) => !v)}
-          className={`${nameClass} cursor-pointer text-start`}
+          className={cn(FOCUS_RING, nameClass, "cursor-pointer rounded-sm text-start")}
         >
-          {name}
+          {label}
         </button>
       ) : (
         <span data-name className={nameClass}>
-          {name}
+          {label}
         </span>
       )}
       <RowFacts state={state} elapsed={elapsed} format={format} reason={reason} />
@@ -634,7 +647,7 @@ function BackgroundList({
       </section>
     );
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
+    <div data-list-scroll className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-3">
       {section(
         "active",
         active,
@@ -689,13 +702,13 @@ function SubagentDetail({
             data-back
             onClick={onBack}
             aria-label={msg("agent.subagents.back")}
-            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none"
+            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 mt-0.5 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-ring transition-colors duration-150 ease-out hover:bg-accent motion-reduce:transition-none"
           >
             <ArrowLeft className="size-3.5 rtl:-scale-x-100 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5" aria-hidden="true" />
           </button>
         </TooltipButton>
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span data-name className="truncate text-sm font-medium">
+          <span data-name dir="auto" className="max-w-full self-start truncate text-sm font-medium">
             {info.name}
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
@@ -771,9 +784,15 @@ function SubagentsBody({ ctx, tab }: TabProps) {
         : [],
     [items, at, entry],
   );
-  if (source && entry)
-    return <SubagentDetail entry={entry} earlier={earlier} source={source} onBack={() => select(null)} />;
-  return <BackgroundList source={source} ctx={ctx} onOpen={select} />;
+  return (
+    <ListDetail id={source && entry ? entry.call.id : null}>
+      {source && entry ? (
+        <SubagentDetail entry={entry} earlier={earlier} source={source} onBack={() => select(null)} />
+      ) : (
+        <BackgroundList source={source} ctx={ctx} onOpen={select} />
+      )}
+    </ListDetail>
+  );
 }
 
 /** Open the Background tasks tab, on one subagent's chat or on the list. */

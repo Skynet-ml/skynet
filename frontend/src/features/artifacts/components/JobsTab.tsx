@@ -53,6 +53,7 @@ import {
   useTaskSort,
   type TaskSort,
 } from "../hooks/use-artifact-jobs";
+import { ListDetail } from "./ListDetail";
 import {
   ArtifactApiError,
   messageArtifactJob,
@@ -157,7 +158,8 @@ function MessageForm({ job, onDone }: { job: ArtifactJob; onDone: () => void }) 
     messageArtifactJob(job.id, body).then(
       () => {
         setSending(false);
-        setText("");
+        // The user can write the next message while this one goes out.
+        setText((now) => (now.trim() === body ? "" : now));
         setNote({ error: false, text: msg("artifacts.jobs_tab.message_sent") });
         onDone();
       },
@@ -183,8 +185,16 @@ function MessageForm({ job, onDone }: { job: ArtifactJob; onDone: () => void }) 
           className={cn(PANE_INPUT_CLASS, "flex-1")}
           onChange={(e) => setText(e.target.value)}
         />
-        <Button type="submit" variant="outline" size="xs" disabled={sending || !text.trim()}>
-          {msg("artifacts.jobs_tab.send")}
+        <Button
+          type="submit"
+          variant="outline"
+          size="xs"
+          aria-busy={sending || undefined}
+          disabled={sending || !text.trim()}
+          className="relative"
+        >
+          <span className={cn(sending && "opacity-0")}>{msg("artifacts.jobs_tab.send")}</span>
+          {sending && <Spinner className="absolute size-3.5" />}
         </Button>
       </div>
       {note && (
@@ -223,7 +233,8 @@ function JobRow({
         <JobStatusIcon status={job.status} />
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center text-start text-sm font-medium text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          data-opens={job.id}
+          className="flex min-w-0 flex-1 items-center text-start text-sm font-medium text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => onDetail(job.id)}
         >
           <span dir="auto" className="truncate">
@@ -318,7 +329,7 @@ function RunRow({ run, onChanged }: { run: ChatRun; onChanged: () => void }) {
         />
         <a
           href={runHref(run.id)}
-          className="flex min-w-0 flex-1 items-center text-sm font-medium text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+          className="flex min-w-0 flex-1 items-center text-sm font-medium text-foreground rounded-sm hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <span dir="auto" className="truncate">
             {name}
@@ -444,7 +455,13 @@ function JobDetail({ job, onBack }: { job: ArtifactJob; onBack: () => void }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
       <div className="flex items-center gap-2">
-        <Button variant="ghost" size="icon-xs" aria-label={msg("artifacts.jobs_tab.back")} onClick={onBack}>
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          data-back
+          aria-label={msg("artifacts.jobs_tab.back")}
+          onClick={onBack}
+        >
           <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
         </Button>
         <JobStatusIcon status={job.status} />
@@ -589,7 +606,6 @@ export function JobsTab({
   const skeletonRows = useSkeletonRows(layoutKey, 76, 3);
   useRememberedCount(layoutKey, loaded ? all.length : null);
   const detail = detailId ? jobs.find((j) => j.id === detailId) : undefined;
-  if (detail) return <JobDetail key={detail.id} job={detail} onBack={() => onDetail(null)} />;
   // Empty lists before a good read are unknown, not empty.
   if (all.length === 0 && !loaded)
     return error ? (
@@ -615,21 +631,29 @@ export function JobsTab({
         />
       </div>
     );
+  if (detail)
+    return (
+      <ListDetail id={detail.id}>
+        <JobDetail job={detail} onBack={() => onDetail(null)} />
+      </ListDetail>
+    );
   return (
-    <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-      <TasksHeader sort={sort} onSort={setSort} />
-      <ul
-        aria-label={msg(only === "optimizations" ? "artifacts.optimizations_tab.list" : "artifacts.jobs_tab.list")}
-        className="space-y-2"
-      >
-        {shown.map((item) =>
-          item.kind === "job" ? (
-            <JobRow key={`job:${item.id}`} job={item.job} now={now} onDetail={onDetail} onChanged={onChanged} />
-          ) : (
-            <RunRow key={`run:${item.id}`} run={item.run} onChanged={onChanged} />
-          ),
-        )}
-      </ul>
-    </div>
+    <ListDetail id={null}>
+      <div data-list-scroll className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+        <TasksHeader sort={sort} onSort={setSort} />
+        <ul
+          aria-label={msg(only === "optimizations" ? "artifacts.optimizations_tab.list" : "artifacts.jobs_tab.list")}
+          className="space-y-2"
+        >
+          {shown.map((item) =>
+            item.kind === "job" ? (
+              <JobRow key={`job:${item.id}`} job={item.job} now={now} onDetail={onDetail} onChanged={onChanged} />
+            ) : (
+              <RunRow key={`run:${item.id}`} run={item.run} onChanged={onChanged} />
+            ),
+          )}
+        </ul>
+      </div>
+    </ListDetail>
   );
 }

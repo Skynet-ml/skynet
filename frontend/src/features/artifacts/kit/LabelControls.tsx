@@ -215,12 +215,13 @@ function ControlField({ c, kit, keyed }: { c: LabelControl; kit: KitState; keyed
       />
       {reason && (
         <span id={errorId} className="text-xs text-destructive">
+          {/* The limits can be years, so they get no digit groups. */}
           {c.min !== undefined && c.max !== undefined
-            ? formatMsg("artifacts.kit.number_range", { min: c.min, max: c.max })
+            ? formatMsg("artifacts.kit.number_range", { min: c.min, max: String(c.max) })
             : c.min !== undefined
               ? formatMsg("artifacts.kit.number_min", { min: c.min })
               : c.max !== undefined
-                ? formatMsg("artifacts.kit.number_max", { max: c.max })
+                ? formatMsg("artifacts.kit.number_max", { max: String(c.max) })
                 : msg("artifacts.kit.number_invalid")}
         </span>
       )}

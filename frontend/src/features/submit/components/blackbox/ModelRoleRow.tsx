@@ -29,7 +29,7 @@ export function ModelRoleRow({
     <div
       id={id}
       tabIndex={-1}
-      className="space-y-2 rounded-lg outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+      className="space-y-2 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       {role && <div className="text-sm font-medium">{roleNode}</div>}
       {children}

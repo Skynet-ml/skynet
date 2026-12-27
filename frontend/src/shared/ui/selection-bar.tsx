@@ -33,7 +33,7 @@ export function SelectionAction({
         type="button"
         onClick={onClick}
         disabled={disabled}
-        className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground transition-all hover:bg-accent hover:text-foreground active:scale-95 disabled:pointer-events-none disabled:opacity-50"
+        className="flex size-8 cursor-pointer items-center justify-center rounded-full text-muted-foreground press hover:bg-accent hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
         aria-label={label}
       >
         {children}
@@ -133,7 +133,7 @@ export function SelectionBar({ count, onClear, onDelete, children }: SelectionBa
             <button
               type="button"
               onClick={onDelete}
-              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 size-8 flex items-center justify-center rounded-full text-muted-foreground transition-[background-color,color,transform] duration-150 ease-out motion-reduce:transition-none hover:bg-destructive/10 hover:text-destructive active:scale-95 cursor-pointer"
+              className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 size-8 flex items-center justify-center rounded-full text-muted-foreground press duration-150 ease-out motion-reduce:transition-none hover:bg-destructive/10 hover:text-destructive cursor-pointer"
               aria-label={msg("shared.selection.delete")}
             >
               <Trash className="size-4 group-hover/btn:-rotate-12" />
