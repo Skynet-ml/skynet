@@ -9,13 +9,7 @@ struct ComputerTasksPanel: View {
     var body: some View {
         Group {
             if case .locked(let reason) = tasks.listFailure {
-                ContentUnavailableView {
-                    Label("mobile.computers.locked.title", systemImage: "lock")
-                } description: {
-                    Text(reason == .noPasscode ? "mobile.computers.locked.no_passcode" : "mobile.computers.locked.text")
-                } actions: {
-                    Button("mobile.computers.locked.unlock") { Task { await tasks.load() } }
-                }
+                ComputerLockedView(reason: reason) { await tasks.load() }
             } else {
                 list
             }

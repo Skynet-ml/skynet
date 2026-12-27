@@ -14,13 +14,7 @@ struct ComputerChangesPanel<DiffBlock: View>: View {
     var body: some View {
         Group {
             if case .locked(let reason) = changes.listFailure {
-                ContentUnavailableView {
-                    Label("mobile.computers.locked.title", systemImage: "lock")
-                } description: {
-                    Text(reason.changesText)
-                } actions: {
-                    Button("mobile.computers.locked.unlock") { Task { await changes.load() } }
-                }
+                ComputerLockedView(reason: reason) { await changes.load() }
             } else {
                 files
             }
@@ -178,7 +172,7 @@ private struct ComputerChangesFailureRow: View {
     private var text: LocalizedStringKey {
         switch failure {
         case .offline: "mobile.computer_changes.error.offline"
-        case .locked(let reason): reason.changesText
+        case .locked(let reason): LocalizedStringKey(reason.lockedTextKey)
         case .notAllowed: "mobile.computer_changes.error.not_allowed"
         case .notFound: "mobile.computer_changes.error.not_found"
         case .other: "mobile.computer_changes.error.other"
@@ -187,12 +181,6 @@ private struct ComputerChangesFailureRow: View {
 
     private var button: LocalizedStringKey {
         if case .locked = failure { "mobile.computers.locked.unlock" } else { "mobile.computer_changes.try_again" }
-    }
-}
-
-extension UnlockFailure {
-    fileprivate var changesText: LocalizedStringKey {
-        self == .noPasscode ? "mobile.computers.locked.no_passcode" : "mobile.computers.locked.text"
     }
 }
 #endif
