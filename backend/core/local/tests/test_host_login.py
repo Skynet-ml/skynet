@@ -227,6 +227,8 @@ async def test_only_a_completed_login_clears_the_limit_of_its_account(
     monkeypatch.setattr(host_login, "find_cli", lambda _name: str(fake))
     monkeypatch.setitem(registry.PROVIDERS, vendor, object())
     monkeypatch.setenv("SHELL", "/bin/sh")
+    # A completed login counts here, and the count is global.
+    monkeypatch.setattr(kept_clis, "sign_outs", kept_clis.sign_outs.copy())
     work = cli_accounts.add(vendor).id
     for account in (cli_accounts.FIRST, work):
         cli_accounts.mark_limited(vendor, account, None)

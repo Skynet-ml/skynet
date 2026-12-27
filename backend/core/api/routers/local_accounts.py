@@ -103,7 +103,7 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
             chat: A chat of the user, or ``None``.
 
         Returns:
-            ``{accounts: {provider: [{id, name, default, paused}]}, chat: {provider: account id},
+            ``{accounts: {provider: [{id, name, default, paused, limited}]}, chat: {provider: account id},
             chat_unreadable: [provider]}``. A chat's id that is not in the list is an account that is
             gone. The chat waits for a pick on each CLI in ``chat_unreadable``: its file is damaged.
 
@@ -138,7 +138,7 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
             user: The signed-in local user.
 
         Returns:
-            ``{account: {id, name, default, paused}}``.
+            ``{account: {id, name, default, paused, limited}}``.
 
         Raises:
             HTTPException: 404 for a CLI with one account only, 409 for a full list.
