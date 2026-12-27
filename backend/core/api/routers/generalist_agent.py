@@ -60,6 +60,7 @@ from starlette.types import Message, Receive, Scope, Send
 
 from ...async_tasks import keep_until_closed
 from ...billing import ProviderKeyVault
+from ...billing.credential_safety import credential_fragments, redact_secret_value
 from ...billing.metering import estimate_run_cents, meter_llm_run
 from ...config import settings
 from ...connectors import github, repo_hosts
@@ -67,6 +68,7 @@ from ...connectors.oauth import refresh_outage
 from ...connectors.vault import ConnectorVault
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...constants import WAKE_MARK as _WAKE_MARK
+from ...i18n_en import t_en
 from ...local import cli_accounts, cli_busy, cli_quota, command_sandbox
 from ...local.chat_providers import registry
 from ...local.chat_providers.base import LEGACY_TRUST_MODES, BackgroundEnded, Notice
@@ -145,6 +147,7 @@ from ...service_gateway.agents.feedback import FeedbackTarget
 from ...service_gateway.agents.generalist import (
     ASK_USER_TOOL,
     CHAT_RULES_MAX_TOOLS,
+    PROVIDER_QUOTA_CODE,
     ThinkingTrail,
     TrustMode,
     TurnContext,
@@ -200,7 +203,7 @@ from ...service_gateway.agents.subagents import get_subagent_stops as get_pi_sub
 from ...service_gateway.agents.web_skills import has_skill_files
 from ...service_gateway.agents.workspace_tools import DRAFT_BASE_FIELD, DRAFT_DELETED_FIELD, DRAFT_FILES_FIELD
 from ...service_gateway.embedding_pipeline import queue_conversation_embed
-from ...service_gateway.language_models import usage_by_model_from_history
+from ...service_gateway.language_models import OwnKeyLM, usage_by_model_from_history
 from ...storage.artifacts import make_storable
 from ...storage.code_state import CodeState, fold_calls, mark_rewound, restore_lost_calls
 from ...storage.models import AgentConversationModel, AgentMessageModel, ChatMediaModel, SetupDraftModel
@@ -214,7 +217,14 @@ from ..errors import DomainError
 from ..local_model_menu import local_menu_models
 from ..model_catalog import ReasoningEffort, catalog_snapshot, get_byok_catalog_cached, get_catalog_cached
 from ..model_fast_mode import with_fast_mode
-from ..model_router import effective_reasoning_effort, metering_token_source, route_agent_model, route_local_byok_model
+from ..model_router import (
+    effective_reasoning_effort,
+    is_hosted_key_pick,
+    keyed_custom_pick,
+    metering_token_source,
+    route_agent_model,
+    route_local_byok_model,
+)
 from ..remote_mcp_routes import session_token
 from ..suggest_model import hosted_suggest_model
 from ._chat_window import misses_newest_turn, misses_scheduled_turn, stored_window
@@ -1008,7 +1018,10 @@ class NextPromptRequest(BaseModel):
     locale: str | None = Field(default=None, description="UI locale code; sets the suggestion's language.")
     model: str | None = Field(
         default=None,
-        description="The composer's model pick. Only the desktop app reads it, to run the suggestion on the same engine.",
+        description=(
+            "The composer's model pick. The desktop app reads it to run the suggestion on the same engine, "
+            "and the hosted app reads a saved key's pick to run it on that key."
+        ),
     )
 
 
@@ -1024,7 +1037,7 @@ def _next_prompt_lm(job_store, username: str, model: str | None) -> tuple[Any | 
     Hosted, it is the scored suggestion model (see
     :func:`~core.api.suggest_model.hosted_suggest_model`). In the Mac app, the
     composer pick only selects the engine; the suggestion runs on that
-    engine's smallest model.
+    engine's smallest model. A hosted pick of a saved key does the same on that key.
 
     Args:
         job_store: Job store whose engine holds the caller's engine setting and saved keys.
@@ -1035,9 +1048,9 @@ def _next_prompt_lm(job_store, username: str, model: str | None) -> tuple[Any | 
         ``(lm, token_source)``; ``lm`` is ``None`` when no model can run it.
 
     Raises:
-        DomainError: When the Mac app's pick cannot be routed.
+        DomainError: When the Mac app's pick or a saved key's pick cannot be routed.
     """
-    if not settings.local_mode:
+    if not settings.local_mode and not is_hosted_key_pick(model):
         picked = hosted_suggest_model()
         lm = build_hosted_suggest_lm(picked, _SUGGEST_TIMEOUT_SECONDS) if picked else None
         return lm, TOKEN_SOURCE_MANAGED
@@ -1066,7 +1079,8 @@ def next_prompt_suggestion(job_store, username: str, req: NextPromptRequest) -> 
     if not req.turns or req.turns[-1].role != "assistant" or not req.turns[-1].content.strip():
         return ""
     try:
-        enforce_llm_balance(job_store, username)
+        if not is_hosted_key_pick(req.model):
+            enforce_llm_balance(job_store, username)
         lm, token_source = _next_prompt_lm(job_store, username, req.model)
     except DomainError:
         return ""
@@ -2095,7 +2109,7 @@ def _ai_title(
     Args:
         job_store: Job store whose engine backs billing and the conversation row.
         username: The caller, who pays for the call.
-        model: The composer's model pick; only the Mac app reads it.
+        model: The composer's model pick; the Mac app and a saved key's pick read it.
         conversation_id: The new conversation.
         user_message: The first user message.
         cut_title: The title cut from the first message.
@@ -2107,7 +2121,8 @@ def _ai_title(
     if not typed:
         return ""
     try:
-        enforce_llm_balance(job_store, username)
+        if not is_hosted_key_pick(model):
+            enforce_llm_balance(job_store, username)
         lm, token_source = _next_prompt_lm(job_store, username, model)
     except DomainError:
         return ""
@@ -4539,6 +4554,39 @@ def _codex_account(chat_folder: Path | None, picked: str | None = None) -> str |
         return None
 
 
+def _own_key_rows(engine: Any, username: str, parent: ModelConfig) -> list[Any]:
+    """List the models that the subagents of a hosted turn can run on the turn's own key.
+
+    The user's catalog can ask the provider for its models, so a slow answer gives no rows for this turn. A
+    later turn reads the cached answer.
+
+    Args:
+        engine: The database engine of the key vault.
+        username: The person who sent the message and owns the key.
+        parent: The turn's config on the key.
+
+    Returns:
+        The catalogue rows, each with the id that :func:`route_local_byok_model` runs on this key. The turn's own
+        model keeps its plain id, which the turn's subagents already run on.
+    """
+    lookup = _byok_limits_pool.submit(
+        byok_catalog_for_user, ProviderKeyVault(engine=engine), username, endpoint_models=True
+    )
+    try:
+        catalog = lookup.result(timeout=_BYOK_LIMITS_WAIT_SECONDS)
+    except TimeoutError:
+        logger.warning("The BYOK catalog of %s is slow; the subagents run on the turn's own model", username)
+        return []
+    provider = str(parent.byok_provider)
+    rows = []
+    for row in catalog.models:
+        if row.available and row.byok_provider == provider:
+            name = row.value.removeprefix(keyed_custom_pick(provider, ""))
+            value = name if name == parent.name else keyed_custom_pick(provider, name)
+            rows.append(row.model_copy(update={"value": value}))
+    return rows
+
+
 async def _subagent_catalog(
     model_config: ModelConfig,
     engine: Any,
@@ -4552,7 +4600,8 @@ async def _subagent_catalog(
     """Build the subagent catalogue of a chat turn.
 
     On the server a subagent is metered with its turn, under the parent's
-    billing source, so the catalogue lists only the hosted models. In the
+    billing source, so the catalogue lists only the hosted models, or only the
+    models of the key that the turn runs on. In the
     Mac app each subagent LM is metered under its own source, so the
     catalogue is the composer's Local menu, one-to-one: the host CLIs, the
     saved keys' models and, with a linked account, Managed (SKY-1373). A
@@ -4573,6 +4622,9 @@ async def _subagent_catalog(
     """
     effort = model_config.extra.get("reasoning_effort")
     parent_effort = effort if isinstance(effort, str) else None
+    if not settings.local_mode and engine is not None and metering_token_source(model_config) == TOKEN_SOURCE_BYOK:
+        rows = await asyncio.to_thread(_own_key_rows, engine, username, model_config)
+        return build_catalog(rows, model_config.name, parent_effort)
     if not settings.local_mode or engine is None:
         catalog = await asyncio.to_thread(get_catalog_cached)
         entries = [entry for entry in catalog.models if entry.available]
@@ -4709,7 +4761,10 @@ async def _subagent_config(
     config = _with_subagent_effort(routed, catalog, model, effort)
     # The Mac app meters each subagent LM under its own source (stream_with_llm_metering), and
     # _subagent_hold still holds wallet headroom for a managed one.
-    if not settings.local_mode and metering_token_source(config) != metering_token_source(parent):
+    if not settings.local_mode and (metering_token_source(config), config.byok_provider) != (
+        metering_token_source(parent),
+        parent.byok_provider,
+    ):
         raise SubagentPickError(
             f"Model {model!r} bills another way than this chat's model. Pick a model your chat's key or plan serves."
         )
@@ -5011,6 +5066,9 @@ def _sees_images(model_config: ModelConfig) -> bool:
     Returns:
         ``True`` when the catalog marks the model as a vision model.
     """
+    if not settings.local_mode and metering_token_source(model_config) == TOKEN_SOURCE_BYOK:
+        # A vendor's own model id is only in the BYOK catalog.
+        return bool((entry := _catalog_entry(model_config.name)) and entry.supports_vision)
     catalog = catalog_snapshot()
     entry = next((m for m in catalog.models if m.value == model_config.name), None) if catalog else None
     return bool(entry and entry.supports_vision)
@@ -5125,6 +5183,73 @@ def _cli_settings(engine: Any, req: GeneralistAgentRequest, media: list[ChatMedi
         rewind=_rewinds(req),
         files=tuple(AttachedFile(row.filename, row.mime_type, data[row.id]) for row in media if row.id in data),
     )
+
+
+def _needs_sandbox(
+    job_store, req: GeneralistAgentRequest, wizard_state: WizardState, media: list[ChatMediaModel]
+) -> bool:
+    """Tell whether a turn on a saved key cannot do its work without the chat's sandbox.
+
+    Args:
+        job_store: The store whose engine holds the chat.
+        req: The turn request.
+        wizard_state: The wizard fields that the browser sent.
+        media: The message's files.
+
+    Returns:
+        ``True`` with a document, which only a command reads, or with a repository that the chat works on. Any
+        other turn starts, and a command in it still needs a wallet hold before its sandbox opens.
+    """
+    if any(row.kind == "document" for row in media):
+        return True
+    if "wizard_screen" in wizard_state:
+        return _repo_checkout(dict(wizard_state)) is not None
+    if req.workspace is not None and req.conversation_id is None:
+        return _repo_checkout(req.workspace.model_dump()) is not None
+    chat = req.conversation_id if req.persist else None
+    return _repo_checkout(dict(_plain_chat_state(job_store, chat, wizard_state))) is not None
+
+
+async def _own_key_events(
+    events: AsyncIterator[dict[str, Any]], pick: str, config: ModelConfig, usage_sink: list[Any]
+) -> AsyncIterator[dict[str, Any]]:
+    """Adapt the events of a hosted turn that runs on the user's saved key (SKY-1708).
+
+    Args:
+        events: The turn's events.
+        pick: The ``<provider>::<model>`` pick of the message.
+        config: The turn's config, with the key.
+        usage_sink: The turn's model clients, which tell whether the key's call failed.
+
+    Yields:
+        The same events with no text of the key. ``done`` names the pick, so the stored reply does too, and an
+        error of the key names its provider.
+    """
+    fragments = credential_fragments(str(config.extra.get("api_key") or ""))
+    async with contextlib.aclosing(cast(AsyncGenerator[dict[str, Any]], events)) as stream:
+        async for event in stream:
+            event = redact_secret_value(event, fragments)
+            data = event.get("data")
+            if event.get("event") == "done" and "model" in data:
+                event = {**event, "data": {**data, "model": pick}}
+            elif event.get("event") == "compaction_error":
+                event = {**event, "data": {**data, "provider": config.byok_provider}}
+            elif (
+                event.get("event") == "error"
+                # Any other code names a problem of the message or the model, not of the key.
+                and data.get("code") in (None, "capacity", PROVIDER_QUOTA_CODE)
+                and any(
+                    lm.usage_totals.own_key_failed
+                    for lm in usage_sink
+                    if isinstance(lm, OwnKeyLM) and not getattr(lm, "side_call", False)
+                )
+            ):
+                params = {"provider": config.byok_provider, "reason": data["error"]}
+                # The chat waits and retries after a capacity error, so that code stays.
+                code = data.get("code") if data.get("code") == "capacity" else "agent.own_key.failed"
+                text = t_en("agent.own_key.failed", **params)
+                event = {**event, "data": {**data, "code": code, "error": text, "params": params}}
+            yield event
 
 
 def _auto_review_sender(
@@ -6360,8 +6485,10 @@ def create_generalist_agent_router(
             return cid, ttl, user_message_id, held, keep
 
         cli_turn = is_host_cli_model(req.model)
-        if not cli_turn:
-            # A host CLI turn spends no Skynet credit, so it needs no balance.
+        own_key = is_hosted_key_pick(req.model)
+        if not cli_turn and not own_key:
+            # A host CLI turn spends no Skynet credit, so it needs no balance. A turn on a saved key needs
+            # one only for its sandbox, which is checked below.
             await asyncio.to_thread(
                 enforce_llm_balance,
                 job_store,
@@ -6517,6 +6644,13 @@ def create_generalist_agent_router(
             )
             images = await asyncio.to_thread(_image_data_uris, engine, image_rows) if image_rows else []
             cli_settings = await asyncio.to_thread(_cli_settings, engine, req, media) if cli_turn else None
+            if own_key and not guest and await asyncio.to_thread(_needs_sandbox, job_store, req, wizard_state, media):
+                await asyncio.to_thread(
+                    enforce_llm_balance,
+                    job_store,
+                    current_user.username,
+                    spent_cents=late_cents(current_user.username),
+                )
             # Model routing can refuse the turn with a 4xx. Store nothing before it
             # passes: the client gets no conversation_meta for a refused turn and
             # would resend it as a new edit.
@@ -7039,6 +7173,8 @@ def create_generalist_agent_router(
         turn_id = str(user_message_id) if user_message_id is not None else None
         stream_started = threading.Event()
         source = _turn_source()
+        if own_key:
+            source = _own_key_events(source, str(req.model).strip(), model_config, usage_sink)
         metered = stream_with_llm_metering(
             source,
             job_store=job_store,
@@ -7241,7 +7377,8 @@ def create_generalist_agent_router(
         stored_chat = req.conversation_id if job_store is not None else None
         if stored_chat and not await asyncio.to_thread(_chat_exists, job_store, stored_chat):
             raise DomainError("agent.conversation.not_found", status=404)
-        await asyncio.to_thread(enforce_llm_balance, job_store, current_user.username)
+        if not is_hosted_key_pick(req.model):
+            await asyncio.to_thread(enforce_llm_balance, job_store, current_user.username)
         model_config = await _turn_model_config(
             current_user.username, req.model, req.reasoning_effort, req.fast_mode, req.ultrafast_mode
         )
@@ -7330,6 +7467,8 @@ def create_generalist_agent_router(
             yield {"event": "done", "data": {}}
 
         source = _source()
+        if is_hosted_key_pick(req.model):
+            source = _own_key_events(source, str(req.model).strip(), model_config, usage_sink)
         watched = _while_chat_exists(source, job_store, stored_chat) if stored_chat else source
         metered = stream_with_llm_metering(
             watched,

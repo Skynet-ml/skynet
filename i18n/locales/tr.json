@@ -206,6 +206,7 @@
     "admin.quota_save_failed": "Kota geçersiz kılma kaydedilemedi.",
     "admin.user_not_found": "'{email}' için hesap bulunamadı.",
     "agent.approval.unknown_call_id": "Verilen call_id için bekleyen bir onay yok.",
+    "agent.own_key.failed": "{provider} anahtarınız çalışmadı. Model için kredi kullanılmadı. Anahtarı ayarlardan kontrol edin veya başka bir model seçin. Ayrıntılar: {reason}",
     "agent.cli.rollback_unavailable": "Bu sağlayıcı konuşma geçmişini geri almayı desteklemiyor. Bunun yerine yeni bir sohbet başlatın.",
     "agent.cli.command_needs_code_mode": "Bu sohbet kod modunda başladı, bu yüzden komut çalışmadı. Kod modunu açıp “Otomatik” modundan çıkın veya önce normal bir mesaj gönderin.",
     "agent.cli.no_plan_mode": "Bu modelde plan modu yok, bu yüzden mesaj gönderilmedi. Mesajı plan modu olmadan göndermek için düzenleyin veya başka bir model seçin.",

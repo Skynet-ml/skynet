@@ -9,16 +9,21 @@ the account holds no verified key for.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from cryptography.fernet import Fernet
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.model_catalog import CatalogModel, CatalogProvider, ModelCatalogResponse
-from core.api.routers.billing import _invalidate_byok_user_catalog, byok_catalog_for_user
+from core.api.routers.billing import _invalidate_byok_user_catalog, byok_catalog_for_user, create_billing_router
 from core.api.routers.models import DiscoverModelsResponse
 from core.billing.byok_vault import ProviderKeyVault
 from core.config import settings
@@ -466,3 +471,51 @@ def test_catalog_is_cached_per_account_until_keys_change(vault: ProviderKeyVault
 
     assert probe.call_count == 3
     assert [provider.slug for provider in third.providers] == ["openai", "openrouter"]
+
+
+def test_only_the_chat_menu_lists_a_custom_endpoints_models(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run picker keeps its list whichever menu asks first, and a deleted key leaves both lists (SKY-1708).
+
+    Args:
+        vault: Isolated provider-key vault.
+        monkeypatch: Turns off local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", False)
+    # The route reads the keys in another thread than the test.
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    vault = ProviderKeyVault(engine=engine)
+    _save_verified(vault, "openai", "sk-openai")
+    _save_verified(vault, "silk", "private-secret", label="Silk", api_base="https://inference.example/v1")
+    discovered = DiscoverModelsResponse(models=["silk-large"], base_url="https://inference.example/v1")
+    app = FastAPI()
+    app.include_router(create_billing_router(job_store=SimpleNamespace(engine=engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(ALICE, "user", ())
+    client = TestClient(app)
+
+    def values(query: str) -> set[str]:
+        """Return the listed model ids of one request.
+
+        Args:
+            query: The query string.
+        """
+        body = client.get(f"/billing/byok/models{query}").json()
+        assert "private-secret" not in str(body)
+        return {model["value"] for model in body["models"]}
+
+    run_models = {"openai/gpt-4o", "openai/gpt-4.1"}
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered) as discover,
+        patch("core.api.routers.billing.probe_byok_provider_models", return_value=None),
+    ):
+        for _ in range(2):
+            assert values("?chat=true") == {*run_models, "silk::openai/silk-large"}
+            assert values("") == run_models
+        # Each list has its own cache entry.
+        assert discover.call_count == 2
+        [silk] = [key.id for key in vault.list_keys(ALICE).keys if key.provider == "silk"]
+        assert client.delete(f"/billing/byok/keys/{silk}").status_code in (200, 204)
+        assert values("?chat=true") == values("") == run_models

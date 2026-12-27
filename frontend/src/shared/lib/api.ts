@@ -2225,8 +2225,8 @@ export function retryHardeningJob(jobId: string) {
   });
 }
 
-export function getByokModels(source?: ApiSource) {
-  return request<ModelCatalogResponse>("/billing/byok/models", undefined, source);
+export function getByokModels(source?: ApiSource, chat = false) {
+  return request<ModelCatalogResponse>(`/billing/byok/models${chat ? "?chat=true" : ""}`, undefined, source);
 }
 
 /**
