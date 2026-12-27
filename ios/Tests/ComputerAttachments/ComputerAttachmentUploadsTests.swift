@@ -1,0 +1,343 @@
+import Foundation
+import Testing
+
+@testable import Skynet
+
+/// Acts as the computer: it checks each command as the real handler does.
+private actor FakeComputer: ComputerAttachmentSending {
+    enum Step: Equatable { case begin, part(Int), end, cancel }
+    enum Fault: Equatable {
+        /// The command does not arrive.
+        case lost
+        /// The command runs, but its answer does not arrive.
+        case answerLost
+        case refused(String)
+    }
+
+    private(set) var steps: [Step] = []
+    private(set) var offers: [ComputerAttachmentOffer] = []
+    private(set) var files: [Data] = []
+    private var open: (id: String, offer: ComputerAttachmentOffer, parts: [Data])?
+    private var ended: [String: String] = [:]
+    private var faults: [(step: Step, fault: Fault)] = []
+    private var held: Step?
+    private var hold: CheckedContinuation<Void, Never>?
+    private var reached: CheckedContinuation<Void, Never>?
+
+    var hasOpenTransfer: Bool { open != nil }
+
+    func fail(_ step: Step, _ fault: Fault) { faults.append((step, fault)) }
+    func forgetTransfer() { open = nil }
+
+    /// Stops the computer at this step until `release()`.
+    func hold(at step: Step) { held = step }
+    func waitUntilHeld() async {
+        if hold == nil { await withCheckedContinuation { reached = $0 } }
+    }
+    func release() {
+        hold?.resume()
+        hold = nil
+    }
+
+    func begin(_ offer: ComputerAttachmentOffer) async throws -> ComputerAttachmentTransfer {
+        try await run(.begin) {
+            offers.append(offer)
+            if let open {
+                guard open.offer == offer else { throw ComputerAttachmentError.refused("busy") }
+            } else {
+                open = (UUID().uuidString, offer, [])
+            }
+            return ComputerAttachmentTransfer(id: open!.id, nextPart: open!.parts.count)
+        }
+    }
+
+    func part(_ transferID: String, index: Int, data: Data) async throws {
+        try await run(.part(index)) {
+            guard open?.id == transferID else { throw ComputerAttachmentError.refused("not_found") }
+            guard index == open!.parts.count else { throw ComputerAttachmentError.refused("wrong_part") }
+            open!.parts.append(data)
+        }
+    }
+
+    func end(_ transferID: String) async throws -> String {
+        try await run(.end) {
+            if let mediaID = ended[transferID] { return mediaID }
+            guard let transfer = open, transfer.id == transferID else {
+                throw ComputerAttachmentError.refused("not_found")
+            }
+            open = nil
+            files.append(transfer.parts.reduce(Data(), +))
+            ended[transferID] = "media-\(files.count)"
+            return ended[transferID]!
+        }
+    }
+
+    func cancel(_ transferID: String) async throws {
+        try await run(.cancel) {
+            if open?.id == transferID { open = nil }
+        }
+    }
+
+    private func run<Answer>(_ step: Step, _ work: () throws -> Answer) async throws -> Answer {
+        steps.append(step)
+        if held == step {
+            held = nil
+            await withCheckedContinuation {
+                hold = $0
+                reached?.resume()
+                reached = nil
+            }
+        }
+        guard let index = faults.firstIndex(where: { $0.step == step }) else { return try work() }
+        switch faults.remove(at: index).fault {
+        case .lost: throw ComputerAttachmentError.connectionLost
+        case .refused(let code): throw ComputerAttachmentError.refused(code)
+        case .answerLost:
+            _ = try work()
+            throw ComputerAttachmentError.connectionLost
+        }
+    }
+}
+
+/// Writes a JPEG name and new bytes, so a test can see that the picked bytes never leave the phone.
+private struct FakePhotos: ComputerPhotoPreparing {
+    static let result = Data("jpeg with no location".utf8)
+    var fails = false
+    var bytes = Self.result
+
+    func prepare(_ file: ComputerAttachmentFile, maxBytes: Int) async throws -> ComputerAttachmentFile {
+        #expect(maxBytes == 3 * 1024 * 1024)
+        if fails { throw CocoaError(.fileReadCorruptFile) }
+        let name = (file.name as NSString).deletingPathExtension + ".jpg"
+        return try makeFile(name, bytes, type: "image/jpeg")
+    }
+}
+
+private func makeFile(_ name: String, _ data: Data, type: String = "text/plain") throws -> ComputerAttachmentFile {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try data.write(to: url)
+    return ComputerAttachmentFile(url: url, name: name, type: type)
+}
+
+private func bytes(_ count: Int) -> Data {
+    Data((0..<count).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 / 251) })
+}
+
+/// Four parts: three full ones and a short one.
+private let fourParts = bytes(3 * 192 * 1024 + 7)
+
+@MainActor
+private func wait(
+    _ sourceLocation: SourceLocation = #_sourceLocation, until condition: () async -> Bool
+) async throws {
+    for _ in 0..<2000 {
+        if await condition() { return }
+        try await Task.sleep(for: .milliseconds(2))
+    }
+    Issue.record("The state did not come.", sourceLocation: sourceLocation)
+}
+
+@MainActor
+@Suite struct ComputerAttachmentUploadsTests {
+    private let computer = FakeComputer()
+
+    private func uploads(photos: FakePhotos = FakePhotos()) -> ComputerAttachmentUploads {
+        ComputerAttachmentUploads(sender: computer, photos: photos)
+    }
+
+    @Test func sendsAFileInPartsWithItsHash() async throws {
+        let uploads = uploads()
+        let file = try makeFile("notes.txt", Data("abc".utf8))
+        let large = try makeFile("build.log", fourParts)
+        uploads.add([file, large])
+        #expect(!uploads.isReady)
+        try await wait { uploads.isReady }
+
+        #expect(uploads.mediaIDs == ["media-1", "media-2"])
+        #expect(uploads.items.map(\.progress) == [1, 1])
+        #expect(await computer.files == [Data("abc".utf8), fourParts])
+        let offers = await computer.offers
+        #expect(offers[0].sha256 == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        #expect(offers.map(\.size) == [3, fourParts.count])
+        #expect(await computer.steps == [
+            .begin, .part(0), .end, .begin, .part(0), .part(1), .part(2), .part(3), .end,
+        ])
+        #expect(!FileManager.default.fileExists(atPath: file.url.path))
+    }
+
+    @Test func anEmptyDraftIsReadyAndAnEmptyFileArrives() async throws {
+        let uploads = uploads()
+        #expect(uploads.isReady)
+        uploads.add([try makeFile("empty.txt", Data())])
+        try await wait { uploads.isReady }
+        #expect(await computer.steps == [.begin, .end])
+    }
+
+    @Test func showsTheProgressOfTheParts() async throws {
+        let uploads = uploads()
+        await computer.hold(at: .part(2))
+        uploads.add([try makeFile("build.log", fourParts)])
+        await computer.waitUntilHeld()
+        #expect(uploads.items[0].phase == .sending)
+        #expect(uploads.items[0].progress == Double(2 * 192 * 1024) / Double(fourParts.count))
+        await computer.release()
+        try await wait { uploads.isReady }
+    }
+
+    @Test func cancelStopsTheTransferAndTheNextFileGoes() async throws {
+        let uploads = uploads()
+        await computer.hold(at: .part(1))
+        let first = try makeFile("build.log", fourParts)
+        uploads.add([first, try makeFile("notes.txt", Data("abc".utf8))])
+        await computer.waitUntilHeld()
+        uploads.remove(uploads.items[0].id)
+        #expect(uploads.items.map(\.name) == ["notes.txt"])
+        await computer.release()
+        try await wait { uploads.isReady }
+
+        #expect(await computer.files == [Data("abc".utf8)])
+        #expect(await computer.steps == [.begin, .part(0), .part(1), .cancel, .begin, .part(0), .end])
+        #expect(!FileManager.default.fileExists(atPath: first.url.path))
+    }
+
+    @Test func cancelDuringTheBeginLeavesNoOpenTransfer() async throws {
+        let uploads = uploads()
+        await computer.hold(at: .begin)
+        uploads.add([try makeFile("build.log", fourParts)])
+        await computer.waitUntilHeld()
+        uploads.removeAll()
+        await computer.release()
+        try await wait { await computer.steps == [.begin, .cancel] }
+        #expect(await !computer.hasOpenTransfer)
+    }
+
+    @Test func aFailureKeepsTheDraftAndTryAgainSendsIt() async throws {
+        let uploads = uploads()
+        await computer.fail(.end, .refused("wrong_hash"))
+        uploads.add([try makeFile("build.log", fourParts), try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.mediaIDs.count == 1 }
+        #expect(uploads.items.map(\.name) == ["build.log", "notes.txt"])
+        #expect(uploads.items[0].phase == .failed(.notSent))
+        #expect(!uploads.isReady)
+
+        uploads.tryAgain(uploads.items[0].id)
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [Data("abc".utf8), fourParts])
+        #expect(uploads.mediaIDs == ["media-2", "media-1"])
+    }
+
+    @Test(arguments: [FakeComputer.Fault.lost, .answerLost])
+    fileprivate func aNetworkChangeContinuesFromTheLastPart(fault: FakeComputer.Fault) async throws {
+        let uploads = uploads()
+        await computer.fail(.part(2), fault)
+        uploads.add([try makeFile("build.log", fourParts)])
+        try await wait { uploads.items[0].phase == .waitingForConnection }
+        #expect(uploads.items[0].progress > 0.5)
+
+        uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+        #expect(await computer.steps == [.begin, .part(0), .part(1), .part(2)])
+
+        uploads.connectionReturned()
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [fourParts, Data("abc".utf8)])
+        let next: [FakeComputer.Step] = fault == .lost ? [.begin, .part(2), .part(3)] : [.begin, .part(3)]
+        #expect(await Array(computer.steps.dropFirst(4).prefix(next.count)) == next)
+    }
+
+    @Test func aLostAnswerToTheEndStoresOneFile() async throws {
+        let uploads = uploads()
+        await computer.fail(.end, .answerLost)
+        uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.items[0].phase == .waitingForConnection }
+        uploads.tryAgain(uploads.items[0].id)
+        try await wait { uploads.isReady }
+        #expect(await computer.files.count == 1)
+        #expect(await computer.steps == [.begin, .part(0), .end, .end])
+    }
+
+    @Test func aTransferThatTheComputerDroppedStartsAgain() async throws {
+        let uploads = uploads()
+        await computer.fail(.part(2), .lost)
+        uploads.add([try makeFile("build.log", fourParts)])
+        try await wait { uploads.items[0].phase == .waitingForConnection }
+        await computer.forgetTransfer()
+        uploads.connectionReturned()
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [fourParts])
+    }
+
+    @Test func aFileRemovedWhileOfflineIsCancelledFirst() async throws {
+        let uploads = uploads()
+        await computer.fail(.part(1), .lost)
+        uploads.add([try makeFile("build.log", fourParts), try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.items[0].phase == .waitingForConnection }
+        uploads.remove(uploads.items[0].id)
+        uploads.connectionReturned()
+        try await wait { uploads.isReady }
+        #expect(await computer.steps.suffix(4) == [.cancel, .begin, .part(0), .end])
+        #expect(await computer.files == [Data("abc".utf8)])
+    }
+
+    @Test func aMessageTakesTwentyFiles() async throws {
+        let uploads = uploads()
+        let files = try (0..<21).map { try makeFile("\($0).txt", Data("\($0)".utf8)) }
+        uploads.add(files)
+        #expect(uploads.items.count == 20)
+        #expect(uploads.hasTooManyFiles)
+        #expect(!FileManager.default.fileExists(atPath: files[20].url.path))
+        try await wait { uploads.isReady }
+        uploads.remove(uploads.items[0].id)
+        #expect(!uploads.hasTooManyFiles)
+        uploads.add([try makeFile("last.txt", Data("last".utf8))])
+        #expect(uploads.items.count == 20)
+        #expect(!uploads.hasTooManyFiles)
+    }
+
+    @Test func aFileOverTwentyMegabytesNeverLeavesThePhone() async throws {
+        let uploads = uploads()
+        uploads.add([try makeFile("disk.img", Data(count: 20 * 1024 * 1024 + 1))])
+        try await wait { uploads.items[0].phase == .failed(.tooLarge) }
+        #expect(await computer.steps.isEmpty)
+        uploads.tryAgain(uploads.items[0].id)
+        #expect(uploads.items[0].phase == .failed(.tooLarge))
+    }
+
+    @Test func aPhotoGoesOnlyAfterItsLocationIsRemoved() async throws {
+        let uploads = uploads()
+        let picked = try makeFile("IMG_1.HEIC", Data("GPS 32.08 34.78".utf8), type: "image/heic")
+        uploads.add([picked])
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [FakePhotos.result])
+        #expect(await computer.offers.map(\.name) == ["IMG_1.jpg"])
+        #expect(await computer.offers.map(\.type) == ["image/jpeg"])
+        #expect(!FileManager.default.fileExists(atPath: picked.url.path))
+    }
+
+    @Test func aPhotoThatCannotBePreparedIsNotSent() async throws {
+        let uploads = uploads(photos: FakePhotos(fails: true))
+        uploads.add([try makeFile("IMG_1.HEIC", Data("GPS".utf8), type: "image/heic")])
+        try await wait { uploads.items[0].phase == .failed(.unreadable) }
+        #expect(await computer.steps.isEmpty)
+    }
+
+    @Test func aPreparedPhotoOverTheImageLimitIsNotSent() async throws {
+        let uploads = uploads(photos: FakePhotos(bytes: Data(count: 3 * 1024 * 1024 + 1)))
+        uploads.add([try makeFile("IMG_1.HEIC", Data("x".utf8), type: "image/heic")])
+        try await wait { uploads.items[0].phase == .failed(.tooLarge) }
+        #expect(await computer.steps.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("too_large", ComputerAttachmentUploads.Failure.tooLarge),
+        ("unsupported_type", .unsupportedType),
+        ("storage_full", .storageFull),
+        ("rate_limited", .tooManyUploads),
+        ("busy", .notSent),
+    ])
+    func aRefusalSaysWhy(code: String, failure: ComputerAttachmentUploads.Failure) async throws {
+        let uploads = uploads()
+        await computer.fail(.begin, .refused(code))
+        uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.items[0].phase == .failed(failure) }
+    }
+}
