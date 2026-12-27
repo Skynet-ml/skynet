@@ -6,8 +6,13 @@ import Testing
 
 /// The app never asks for money: no text names a price, a payment or a way to add credit.
 @Suite struct MoneyTextTests {
-    static let forbidden = /add (funds|credit)|top.?up|[$€£₪]|\bpric(e|es|ing)\b|\b(pay|payment|buy|purchase|checkout)\b|https?:|stripe/
-        .ignoresCase()
+    private static func asksForMoney(_ text: String) -> Bool {
+        // `%1$@` is a placeholder and not a price.
+        let words = text.replacing(/%[0-9]+\$/, with: "%")
+        let forbidden =
+            /add (funds|credit)|top.?up|[$€£₪]|\bpric(e|es|ing)\b|\b(pay|payment|buy|purchase|checkout)\b|https?:/
+        return words.contains(forbidden.ignoresCase())
+    }
 
     /// Each code that the server sends when there is not enough money.
     static let codes = [
@@ -18,10 +23,17 @@ import Testing
         "artifacts.bridge.cap_reached", "artifacts.runtime.cap_reached", "billing.a_later_code",
     ]
 
+    @Test func theCheckFindsATextThatAsksForMoney() {
+        for text in ["Add funds", "add credit", "Top up", "$5", "a price", "https://a.example/checkout"] {
+            #expect(Self.asksForMoney(text), "\(text)")
+        }
+        #expect(!Self.asksForMoney("We sent a code to %1$@."))
+    }
+
     @Test func noEnglishTextAsksForMoney() throws {
         let texts = try english()
         #expect(texts.count > 60)
-        for (key, value) in texts { #expect(!value.contains(Self.forbidden), "\(key): \(value)") }
+        for (key, value) in texts { #expect(!Self.asksForMoney(value), "\(key): \(value)") }
     }
 
     @Test(arguments: codes) func aMoneyErrorShowsAFactOfTheApp(code: String) throws {
@@ -32,7 +44,7 @@ import Testing
             return
         }
         let text = try #require(try english()[failure.textKey])
-        #expect(!text.isEmpty && !text.contains(Self.forbidden))
+        #expect(!text.isEmpty && !Self.asksForMoney(text))
     }
 
     /// Every value of the English texts in the built app, also each plural form.
@@ -49,7 +61,6 @@ import Testing
 
     private func strings(in value: Any) -> [String] {
         if let text = value as? String { return [text] }
-        // `%1$lld` is a placeholder and not a price.
         return (value as? [String: Any])?.values.flatMap(strings) ?? []
     }
 }

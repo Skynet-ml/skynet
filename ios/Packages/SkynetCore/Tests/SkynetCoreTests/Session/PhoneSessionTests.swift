@@ -57,7 +57,8 @@ private struct Phone {
             return try await group.reduce(into: Set<String>()) { $0.insert($1) }
         }
         #expect(tokens == ["access-2"])
-        #expect(try await session.accessToken(of: "dl_1", replacing: "access-1", code: "desktop.token_expired") == "access-2")
+        let late = try await session.accessToken(of: "dl_1", replacing: "access-1", code: "desktop.token_expired")
+        #expect(late == "access-2")
         #expect(await phone.server.count(tokenPath) == 1)
     }
 
@@ -149,7 +150,9 @@ private struct Phone {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
         await phone.server.fail(tokenPath, .answer(status, body))
-        await #expect(throws: SessionError.server(status: status, code: code)) { try await session.accessToken(of: "dl_1") }
+        await #expect(throws: SessionError.server(status: status, code: code)) {
+            try await session.accessToken(of: "dl_1")
+        }
         #expect(try await session.accessToken(of: "dl_1") == "access-2")
     }
 

@@ -76,7 +76,8 @@ import Testing
     @Test func aRequestStaysOnTheHostOfTheApp() throws {
         let host = URL(string: "https://api.example.com")!
         let request = SessionRequest(
-            method: "POST", path: "/a%20b?c=d%2Be", body: Data("{}".utf8), headers: ["Idempotency-Key": "1"], timeout: 9)
+            method: "POST", path: "/a%20b?c=d%2Be", body: Data("{}".utf8),
+            headers: ["Idempotency-Key": "1"], timeout: 9)
         let result = try URLSessionTransport.urlRequest(request, baseURL: host)
         #expect(result.url?.absoluteString == "https://api.example.com/a%20b?c=d%2Be")
         #expect(result.httpMethod == "POST")

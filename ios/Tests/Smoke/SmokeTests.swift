@@ -61,7 +61,9 @@ final class SmokeTests: XCTestCase {
     }
 
     @MainActor func testAMoneyErrorShowsNoServerText() {
-        let codes = ["billing.insufficient_funds", "budget.insufficient", "artifacts.runtime.cap_reached", "billing.later"]
+        let codes = [
+            "billing.insufficient_funds", "budget.insufficient", "artifacts.runtime.cap_reached", "billing.later",
+        ]
         for code in codes {
             let app = launch("-fakeWalletError", code)
             signIn(app)
