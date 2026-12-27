@@ -26,6 +26,14 @@ import Testing
         #expect(ChatFixture.named("log_ids").log.map(\.lastEventID) == (1...8).map { "5f0c:\($0)" })
     }
 
+    /// The app words the failure of the user's own key with these.
+    @Test func anErrorKeepsItsParameters() throws {
+        var chat = ChatTranscript()
+        chat.startTurn("Fix the test")
+        for event in ChatFixture.named("own_key_error").log { chat.apply(try #require(ChatFrame(event)).event) }
+        #expect(chat.errorParameters == ["provider": .string("openai"), "reason": .string("invalid key")])
+    }
+
     /// Every event of the contract has a type. Only the names that the contract keeps free are unknown.
     @Test(arguments: ChatFixture.all)
     func onlyFreeNamesAreUnknown(_ fixture: ChatFixture) throws {

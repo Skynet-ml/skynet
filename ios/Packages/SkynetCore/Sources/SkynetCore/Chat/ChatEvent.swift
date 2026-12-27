@@ -610,7 +610,7 @@ extension ChatEvent {
         case "compaction":
             return compactionEvent(&fields)
         case "compaction_error":
-            for name in ["reason", "source"] { _ = fields.json(name) }
+            for name in ["reason", "source", "provider"] { _ = fields.json(name) }
             return .compactionError(cents: fields.double("cents"))
         case "provider_notice":
             return ChatNotice(&fields).map { .notice($0) }

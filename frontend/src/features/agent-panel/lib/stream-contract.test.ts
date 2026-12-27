@@ -26,6 +26,7 @@ const stubs: Record<string, string> = {
   "@/shared/lib/messages": "export const msg = (k) => k; export const formatMsg = (k) => k;",
   "@/shared/lib/i18n": "export const I18N_KEY = {}; export const tI18n = (k) => k;",
   "@/shared/lib/user-error": "export const knownErrorCodeMessage = () => undefined;",
+  "@/shared/lib/model-catalog": "export const isSavedKeyPick = () => false;",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/runtime-env":
     "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: '' });",

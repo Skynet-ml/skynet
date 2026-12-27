@@ -8,7 +8,7 @@ data: {"reason": "threshold", "summarized_turns": 6, "kept_turns": 0, "tokens_be
 
 id: 3
 event: compaction_error
-data: {"reason": "threshold", "cents": 0.2}
+data: {"reason": "threshold", "cents": 0.2, "provider": "openai"}
 
 id: 4
 event: compaction_start
