@@ -552,8 +552,21 @@ def _other_instance(stop: Callable[[str, str], bool]) -> Callable[[str, str], bo
     Returns:
         A function whose first call, from the request, finds no turn.
     """
-    calls = iter([lambda *_args: False])
-    return lambda owner, key: next(calls, stop)(owner, key)
+    answers = iter([False])
+
+    def first_finds_none(owner: str, key: str) -> bool:
+        """Answer the request, and then act as the real one.
+
+        Args:
+            owner: The user.
+            key: The turn's key.
+
+        Returns:
+            Whether a turn stops.
+        """
+        return next(answers, None) is None and stop(owner, key)
+
+    return first_finds_none
 
 
 @pytest.mark.usefixtures("store")
