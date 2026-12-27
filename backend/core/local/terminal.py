@@ -432,11 +432,11 @@ class TerminalSession:
         """Return the keys that the kernel turns into a signal now, and that drop the input which no program read.
 
         Returns:
-            Most often Ctrl+C, Ctrl+\\ and Ctrl+Z. Empty while a program has the signals off, and on Windows, where
-            nothing drops the input.
+            Most often Ctrl+C, Ctrl+\\ and Ctrl+Z. Empty while a program has the signals off or asks to keep the
+            input (``stty noflsh``), and on Windows, where nothing drops the input.
         """
         flags = self._flags()
-        if not flags or not flags[3] & termios.ISIG:
+        if not flags or flags[3] & (termios.ISIG | termios.NOFLSH) != termios.ISIG:
             return b""
         keys = b"".join(flags[6][name] for name in (termios.VINTR, termios.VQUIT, termios.VSUSP))
         # Linux and macOS have these two values for no key.

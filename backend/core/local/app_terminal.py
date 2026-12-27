@@ -916,6 +916,7 @@ class _Modes:
                 self.begun = at
                 at += 1
             elif self._inside == "escape":
+                self.begun = at if text[at] == "\x1b" and self.begun < 0 else self.begun
                 self._escape(text[at])
                 at += 1
             else:
@@ -924,6 +925,8 @@ class _Modes:
                     self._text += text[at : match.start() if match else len(text)]
                 if match is None:
                     return len(text)
+                # ESC ends a sequence that started before this text, and starts the next one.
+                self.begun = match.start() if match[0] == "\x1b" and self.begun < 0 else self.begun
                 at = match.end()
                 self._end(match[0])
         return at

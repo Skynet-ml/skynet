@@ -1074,6 +1074,30 @@ def test_a_replay_in_an_open_title_brings_all_of_it(phones: _Phones, tmp_path: P
     assert phones.read("phone-1", info.id, out.position).data == "\x9def"
 
 
+def test_a_question_that_starts_at_the_end_of_an_open_title_stays_out(phones: _Phones, tmp_path: Path) -> None:
+    """ESC ends the title and starts the question. The old half must not wait in the view for its last character."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    shell.feed(b"\x1b]0;")
+    since = phones.read("phone-1", info.id, since).position
+    shell.feed(b"ab\x1b[6")
+    out = phones.read("phone-1", info.id, since, replay=True)
+    assert (out.data, out.position) == ("ab", since + 2)
+    shell.feed(b"n after")
+    assert phones.read("phone-1", info.id, out.position).data == "\x00" * 4 + " after"
+
+
+def test_a_terminal_that_keeps_its_input_has_no_interrupt_key(phones: _Phones, tmp_path: Path) -> None:
+    """With ``stty noflsh`` the kernel keeps the input after a signal, and so does the app."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    phones.type("phone-1", info.id, "stty noflsh; echo re''ady; sleep 60\r")
+    assert _wait_until(lambda: "ready" in shell.output)
+    assert shell.interrupt_keys() == b""
+
+
 @pytest.mark.parametrize("since", [0, 1])
 def test_a_gap_in_an_open_sequence_waits_for_its_end(phones: _Phones, tmp_path: Path, since: int) -> None:
     """Its start is gone. The follower goes on from the answer, and the view never gets the rest as text.
