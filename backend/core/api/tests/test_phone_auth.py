@@ -38,6 +38,7 @@ from ...connectors import github
 from ...connectors import oauth as provider_oauth
 from ...connectors.vault import ConnectorVault, vault_cipher
 from ...registry.core import ServiceRegistry
+from ...service_gateway.agents.chat_stop import allow_detached_turns
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -560,6 +561,8 @@ def turns(
         session.add_all(UserModel(email=email, name=email, password_hash="x") for email in (ALICE, BOB))
         session.add(AgentConversationModel(id="c-phone", username=ALICE, title="one"))
     world.save_key(ALICE, "openai", _KEY)
+    # Another test of this process can stop a server.
+    allow_detached_turns()
     store = _Store(world.engine)
     app = FastAPI(dependencies=[Depends(refuse_phone_off_list)])
     app.state.job_store = store
