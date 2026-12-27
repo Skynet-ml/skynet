@@ -7,7 +7,9 @@ public typealias EventStream = AsyncThrowingStream<ServerSentEvent, any Error>
 
 /// Opens an event stream. Tests use a fake one.
 public protocol EventStreamConnection: Sendable {
-    /// Returns when the server accepts the request, before the first event.
+    /// Returns when the server accepts the request and sends the first body byte, before the first event.
+    /// A server that is silent before its first event must send a comment first. A screen must not wait
+    /// for this return to show that the request went out.
     /// The request stops when the reader stops or its task is cancelled.
     func open(_ request: URLRequest) async throws -> EventStream
 }

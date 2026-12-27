@@ -55,7 +55,8 @@ private func send(_ text: String, on connection: NWConnection) {
     connection.send(content: Data(text.utf8), completion: .contentProcessed { _ in })
 }
 
-private let streamHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n"
+/// `URLSession` holds the response until the first body byte, so an SSE comment follows the head.
+private let streamHead = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n:\n\n"
 
 @Suite(.timeLimit(.minutes(1))) struct URLSessionEventStreamConnectionTests {
     @Test func textArrivesInSteps() async throws {
