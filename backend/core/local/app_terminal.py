@@ -84,10 +84,8 @@ _NO_MODE = re.compile("(?:[^\\x1b\\x90\\x98\\x9b\\x9d-\\x9f]|\\x1b\\[[0-9;:]*[@-
 # The first input of a new shell waits until the shell reads single keys, but not longer than this.
 _HOLD_SECONDS = 3.0
 _HOLD_POLL_SECONDS = 0.05
-# These keys drop the input that the program did not read: Ctrl+C, Ctrl+Z and Ctrl+\ .
+# Ctrl+C, Ctrl+Z and Ctrl+\ . While the terminal turns them into signals, they drop the input that no program read.
 _INTERRUPTS = b"\x03\x1a\x1c"
-# With Ctrl+D, a program can always end, also when it reads nothing.
-_CONTROL_KEYS = frozenset("\x03\x04\x1a\x1c")
 # How an escape sequence ends, also with the one-character forms of the C1 controls.
 _CONTROL_END = re.compile("[^\x00-\x3f\x7f]|[\x18\x1a\x1b]")
 _STRING_END = re.compile("[\x07\x18\x1a\x1b\x9c]")
@@ -1084,6 +1082,8 @@ class PhoneTerminal(TerminalSession):
     def write(self, data: str) -> None:
         """Send keys to the shell, or keep them until it is ready. An interrupt drops what waits and goes first.
 
+        In a program that turned the signals off, such as an editor, the interrupts are normal keys.
+
         Args:
             data: The keys.
         """
@@ -1091,7 +1091,7 @@ class PhoneTerminal(TerminalSession):
             super().write(data)
             return
         text = data.encode()
-        after = max(text.rfind(key) for key in _INTERRUPTS) + 1
+        after = max(text.rfind(key) for key in _INTERRUPTS) + 1 if self.has_signals() else 0
         with self.write_lock:
             if after and (self.held is not None or self.pending):
                 self.drop_input()
@@ -1145,6 +1145,9 @@ class PhoneTerminal(TerminalSession):
         output, which comes in a replay and after a gap, starts and ends outside of a sequence. It has NUL characters,
         which a view ignores, in the place of each question to the view. So the count of the characters stays right.
 
+        A sequence can still be open at the end of the old output. A view that has its first part goes on with it. For
+        a view that missed its start, nothing comes before its end, and the position stays, so the next read skips it.
+
         Args:
             since: The position that the phone has.
             now: The time.
@@ -1165,7 +1168,11 @@ class PhoneTerminal(TerminalSession):
             if replay or start > since:
                 self.live_from = end
                 modes.advance(self.output[: start - self.dropped], to_end=True)
-                start += modes.advance(self.output[start - self.dropped :], to_end=False)
+                rest = modes.advance(self.output[start - self.dropped :], to_end=False)
+                if not modes.is_open:
+                    start += rest
+                elif start > since:
+                    return "", since, 0, "", 0.0
             if now - self.window >= 1:
                 self.window, self.sent = now, 0
             data = self.output[start - self.dropped :].encode()
@@ -1315,7 +1322,9 @@ class PhoneTerminals:
                 raise PhoneTerminalError("other_shell")
             if self._locked(terminal):
                 raise PhoneTerminalError("locked")
-            if data not in _CONTROL_KEYS and terminal.waiting_input() + size > PHONE_WAITING_BYTES:
+            # An interrupt frees the space, so it must always work.
+            frees = data in ("\x03", "\x1a", "\x1c") and terminal.has_signals()
+            if not frees and terminal.waiting_input() + size > PHONE_WAITING_BYTES:
                 raise PhoneTerminalError("busy")
             # The view answers a program's questions by itself. That does not show that a person is there.
             if _TERMINAL_REPLY.sub("", data):

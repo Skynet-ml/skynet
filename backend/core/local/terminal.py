@@ -425,11 +425,30 @@ class TerminalSession:
         Returns:
             Always false on Windows and for a terminal that ended.
         """
+        return not IS_WINDOWS and self._has_flag(termios.ICANON)
+
+    def has_signals(self) -> bool:
+        """Tell whether Ctrl+C is a signal now, not a key that a program reads.
+
+        Returns:
+            Always true on Windows, where nobody can ask.
+        """
+        return IS_WINDOWS or self._has_flag(termios.ISIG)
+
+    def _has_flag(self, flag: int) -> bool:
+        """Read one local flag of the terminal.
+
+        Args:
+            flag: The flag of ``termios``.
+
+        Returns:
+            False also for a terminal that ended.
+        """
         with self.write_lock:
-            if IS_WINDOWS or self.master is None:
+            if self.master is None:
                 return False
             try:
-                return bool(termios.tcgetattr(self.master)[3] & termios.ICANON)
+                return bool(termios.tcgetattr(self.master)[3] & flag)
             except (OSError, termios.error):
                 return False
 
