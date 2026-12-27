@@ -6,6 +6,11 @@ import CryptoKit
 import Crypto
 #endif
 
+/// The helper of the agent that asks. The screen shows its name.
+public struct RemoteSubagent: Decodable, Sendable, Equatable {
+    public let id, name: String
+}
+
 /// A request that waits for the person. The phone must show every text of it.
 public struct RemoteApproval: Decodable, Sendable, Equatable {
     /// More text than this cannot be read on a phone. The computer has the same rule.
@@ -16,12 +21,13 @@ public struct RemoteApproval: Decodable, Sendable, Equatable {
     public let folderID, folderName: String
     public let choices: [String]
     public let sessionWarning: String
+    public let subagent: RemoteSubagent?
     let complete: Bool
 
     enum CodingKeys: String, CodingKey {
         case turnID = "turn_id"
         case callID = "call_id"
-        case kind, tool, title, detail, reason, arguments, choices, complete
+        case kind, tool, title, detail, reason, arguments, choices, complete, subagent
         case folderID = "folder_id"
         case folderName = "folder_name"
         case sessionWarning = "session_warning"
@@ -37,7 +43,10 @@ public struct RemoteApproval: Decodable, Sendable, Equatable {
     /// The hash of everything that the person reads before the answer.
     var hash: String {
         var bytes = CanonicalBytes("skynet-remote/message/approval")
-        for text in [kind, tool, title, detail, reason, arguments, folderID, folderName, sessionWarning] {
+        for text in [
+            kind, tool, title, detail, reason, arguments, folderID, folderName, sessionWarning, subagent?.id ?? "",
+            subagent?.name ?? "",
+        ] {
             bytes.add(text)
         }
         bytes.add(choices.count)
@@ -97,17 +106,17 @@ public struct RemoteResult: Sendable {
 public struct RemoteEvent: Decodable, Sendable {
     /// Such as `chat.event`. All types are in `protocol.schema.json`.
     public let type: String
-    public let chatID, eventID, turnID, callID, device, terminalID, text, reason: String?
-    /// The JSON text of one event of the chat stream contract.
+    public let chatID, eventID, turnID, callID, device, terminalID, reason: String?
+    /// In `chat.event`, the JSON text of one event of the chat stream contract. In `terminal.output`, the output.
     public let data: String?
     public let isExpired: Bool?
-    /// The place of `text` in the terminal, in code points, and how many were left out before it.
+    /// The place in the terminal after `data`, in code points, and how many before `data` are gone.
     public let position, skipped: Int?
     public let approval: RemoteApproval?
     public let limits: RemoteLimits?
 
     enum CodingKeys: String, CodingKey {
-        case type, device, text, reason, data, position, skipped, approval, limits
+        case type, device, reason, data, position, skipped, approval, limits
         case chatID = "chat_id"
         case eventID = "event_id"
         case turnID = "turn_id"

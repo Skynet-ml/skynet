@@ -10,6 +10,7 @@ import Crypto
 /// source, and a test compares the two. The bodies are in `protocol.schema.json`.
 public enum RemoteCommandType: String, Sendable, CaseIterable {
     case chatsList = "chats.list"
+    case chatsFollowList = "chats.follow_list"
     case chatsOpen = "chats.open"
     case chatsFollow = "chats.follow"
     case chatsSend = "chats.send"
@@ -37,6 +38,7 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
     case attachmentsBegin = "attachments.begin"
     case attachmentsPart = "attachments.part"
     case attachmentsEnd = "attachments.end"
+    case attachmentsCancel = "attachments.cancel"
     case terminalList = "terminal.list"
     case terminalOpen = "terminal.open"
     case terminalInput = "terminal.input"
@@ -46,6 +48,7 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
     case filesSearch = "files.search"
     case filesRead = "files.read"
     case gitStatus = "git.status"
+    case gitDiff = "git.diff"
     case gitBranches = "git.branches"
     case gitMakeBranch = "git.make_branch"
     case gitSwitch = "git.switch"
@@ -64,8 +67,8 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
     /// The device key signs these with no question. All others need Face ID or the passcode.
     public var usesDeviceKey: Bool {
         switch self {
-        case .chatsList, .chatsOpen, .chatsFollow, .limitsRead, .newChatCapabilities, .routeAddresses, .chatsStop,
-            .chatsDeny, .terminalInput, .terminalResize:
+        case .chatsList, .chatsFollowList, .chatsOpen, .chatsFollow, .limitsRead, .newChatCapabilities,
+            .routeAddresses, .chatsStop, .chatsDeny, .attachmentsCancel, .terminalInput, .terminalResize:
             true
         default: false
         }
@@ -80,8 +83,8 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
         switch self {
         case .chatsSteer, .chatsStop, .controlsAnswerPlan: [.chat, .turn]
         case .chatsApprove, .chatsDeny, .chatsAnswer, .controlsApproveSession: [.chat, .turn, .call]
-        case .chatsList, .limitsRead: []
-        default: ["chats", "controls", "changes", "tasks", "attachments"].contains(group) ? [.chat] : []
+        case .chatsList, .chatsFollowList, .limitsRead: []
+        default: ["chats", "controls", "changes", "tasks"].contains(group) ? [.chat] : []
         }
     }
 
@@ -90,7 +93,7 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
         switch self {
         case .changesList, .changesDiff: [.turn]
         case .terminalOpen: [.chat]
-        default: ["files", "git"].contains(group) ? [.chat] : []
+        default: ["attachments", "files", "git"].contains(group) ? [.chat] : []
         }
     }
 }
@@ -98,6 +101,11 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
 /// One command of the person. To repeat it after a lost connection, send the
 /// same value again: the id and the body stay the same, so it runs only once.
 public struct RemoteCommand: Sendable {
+    /// The most bytes of a body in JSON. This is the real limit, also when each text is inside its own limit.
+    public static let maxBodyBytes = 188 * 1024
+    /// The most raw bytes of a file in one `attachments.part`.
+    public static let maxFilePartBytes = 128 * 1024
+
     public let id: String
     public let type: RemoteCommandType
     let idBytes: Data
@@ -107,7 +115,8 @@ public struct RemoteCommand: Sendable {
     let body: Data
 
     /// - Parameter body: The fields of the command in `protocol.schema.json`.
-    /// - Throws: `wrongState` for an approval. Make it from the request on the screen, with `approve`.
+    /// - Throws: `tooLarge` above `maxBodyBytes`, before anything asks the person. `wrongState` for an
+    ///   approval: make it from the request on the screen, with `approve`.
     public init(
         _ type: RemoteCommandType, chatID: String = "", turnID: String = "", callID: String = "",
         body: some Encodable = [String: String]()
@@ -140,6 +149,7 @@ public struct RemoteCommand: Sendable {
         guard given.isSuperset(of: type.ids), given.isSubset(of: type.ids.union(type.optionalIDs)) else {
             throw RemoteControlError.malformed
         }
+        guard body.count <= Self.maxBodyBytes else { throw RemoteControlError.tooLarge }
         self.type = type
         self.idBytes = idBytes
         id = idBytes.base64URL

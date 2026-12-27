@@ -2,6 +2,7 @@
   "warning": "TEST KEYS ONLY. Everybody can make these private keys again.",
   "now": 1800000000000,
   "session_id": "d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a6",
+  "max_command_body_bytes": 192512,
   "codes": [
     "ok",
     "malformed",
@@ -51,6 +52,7 @@
       "key": "device",
       "ids": [],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"cursor\":\"id-1\"}",
@@ -68,6 +70,7 @@
             "model_label": "text"
           }
         ],
+        "last_event_id": "id-1",
         "next_cursor": "id-1"
       },
       "invalid": [
@@ -84,6 +87,48 @@
       ]
     },
     {
+      "type": "chats.follow_list",
+      "group": "chats",
+      "key": "device",
+      "ids": [],
+      "optional_ids": [],
+      "rate": "commands",
+      "work": false,
+      "consent": false,
+      "body": "{\"after\":\"id-1\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000101cd119a0e41a505ef7f7bdba47a4175f0000001163686174732e666f6c6c6f775f6c697374000000000000000000000000000000204265557ea74ebad592bc4a81007e9ebc7b9e61bc3a99f97f88a52943d4948cd2",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.follow_list\",\"command_id\":\"HNEZoOQaUF739726R6QXXw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"0rqB7rrHiRwKVJIbWa9kaO_tPJGj2vMtFGKL-tKd4WCozrr-0PCkV7ma0CEjPUvpydaHZku8My_r60HZIN12zQ\"}\n{\"after\":\"id-1\"}",
+      "result": {
+        "snapshot": {
+          "chats": [
+            {
+              "chat_id": "id-1",
+              "title": "text",
+              "state": "idle",
+              "updated_at": 1,
+              "folder_name": "text",
+              "model": "provider/model-1",
+              "model_label": "text"
+            }
+          ],
+          "last_event_id": "id-1",
+          "next_cursor": "id-1"
+        }
+      },
+      "invalid": [
+        {
+          "name": "unknown field",
+          "error": "malformed",
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.follow_list\",\"command_id\":\"HNEZoOQaUF739726R6QXXw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"hhLga24JywfgidOTesTeISsG7RVbR6s7SlYEndGRfzNZXt3UJ1kkECdnaYpiu8ucwxc6wYutLq_l_cYAv0fapQ\"}\n{\"after\":\"id-1\",\"extra\":\"x\"}"
+        },
+        {
+          "name": "wrong key of the phone",
+          "error": "wrong_key",
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.follow_list\",\"command_id\":\"HNEZoOQaUF739726R6QXXw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"7OSsuqqSileCDKa_csyRhgcceJAIq2INXDsx2N6SV7G_cnVrUxcNdTB2DtmMXROZkcTVgQwTCakFGnLAHNUvyw\"}\n{\"after\":\"id-1\"}"
+        }
+      ]
+    },
+    {
       "type": "chats.open",
       "group": "chats",
       "key": "device",
@@ -91,6 +136,7 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{}",
@@ -130,7 +176,11 @@
               "accept"
             ],
             "session_warning": "text",
-            "complete": true
+            "complete": true,
+            "subagent": {
+              "id": "id-1",
+              "name": "text"
+            }
           }
         ],
         "questions": [
@@ -154,7 +204,11 @@
                 "confirm": true,
                 "link": "text"
               }
-            ]
+            ],
+            "subagent": {
+              "id": "id-1",
+              "name": "text"
+            }
           }
         ],
         "queued": [
@@ -200,11 +254,12 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
-      "body": "{\"log_id\":\"id-1\",\"last_event_id\":\"id-1\"}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010bd25979b2765f7b2abda80bc172373cd0000000c63686174732e666f6c6c6f7700000006636861742d310000000000000000000000203ac4d26574a1db05100794923c9c0ac189ba9d91a9239caa226fffabfd4a77bc",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.follow\",\"command_id\":\"vSWXmydl97Kr2oC8FyNzzQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"qUQmqIc14Cus-A0AQp475pUmIBiZNeDnMXgqjN-hTj5yc8eo6ZD-1mEro8V279HIq6MTAG--vS9atGvJ1Pwy7w\"}\n{\"log_id\":\"id-1\",\"last_event_id\":\"id-1\"}",
+      "body": "{\"log_id\":\"id-1\",\"after\":\"id-1\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010bd25979b2765f7b2abda80bc172373cd0000000c63686174732e666f6c6c6f7700000006636861742d31000000000000000000000020755245537ede5da6c4b65d01c31aa3813afff34c7306de779950e49a74c81af3",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.follow\",\"command_id\":\"vSWXmydl97Kr2oC8FyNzzQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"-RXAmWMha5Kd6JgqUoatKrqgoRXBaX0MIeYciuf1cDxS429aba9ykSZHeRF9yg_mVqwl7N52G9MA0zhlyQDysA\"}\n{\"log_id\":\"id-1\",\"after\":\"id-1\"}",
       "result": {
         "snapshot": {
           "chat": {
@@ -240,7 +295,11 @@
                 "accept"
               ],
               "session_warning": "text",
-              "complete": true
+              "complete": true,
+              "subagent": {
+                "id": "id-1",
+                "name": "text"
+              }
             }
           ],
           "questions": [
@@ -264,7 +323,11 @@
                   "confirm": true,
                   "link": "text"
                 }
-              ]
+              ],
+              "subagent": {
+                "id": "id-1",
+                "name": "text"
+              }
             }
           ],
           "queued": [
@@ -294,12 +357,12 @@
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.follow\",\"command_id\":\"vSWXmydl97Kr2oC8FyNzzQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"kHSYaZxwILOtQnGCRyjgIhuJDRG04r10rmD_XQbSrgvc-hpt2Ak8ZQgqv9vU4wef9A15ukcI3TPW3AVeirTZBg\"}\n{\"log_id\":\"id-1\",\"last_event_id\":\"id-1\",\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.follow\",\"command_id\":\"vSWXmydl97Kr2oC8FyNzzQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"CCV78bg0WMfVk6OvMNIVpvjqTUkl2EvJ57M2y-IjN_GmQl0CQ9KYAVT4s31YXg0kdfqZ2MCf-VAkElWxESt0nQ\"}\n{\"log_id\":\"id-1\",\"after\":\"id-1\",\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.follow\",\"command_id\":\"vSWXmydl97Kr2oC8FyNzzQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"Y1U9EUHMK5wKpl3eIu_TwBNPhY9mpC5LYt2lai1dpQYXiDsxcDJrCmd3oCkugU-tNrgzByCaMW6a0NrYyxI_jQ\"}\n{\"log_id\":\"id-1\",\"last_event_id\":\"id-1\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.follow\",\"command_id\":\"vSWXmydl97Kr2oC8FyNzzQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"hhsfhzR96pAavdkj_K3-elUIG8xdZyRkbvQI6CiNPYsJUu2uEv4hhZMmzm75lY-r94-QK_rfOAlgFZJRUm3BUg\"}\n{\"log_id\":\"id-1\",\"after\":\"id-1\"}"
         }
       ]
     },
@@ -311,11 +374,12 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": true,
       "consent": true,
-      "body": "{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"attachment_ids\":[\"id-1\"],\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\"}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000101c726b3db33dec2d02a6067f32a600b10000000a63686174732e73656e6400000006636861742d31000000000000000000000020c5d1396e8a36eb756b3512cb31d5d54d0e7bbcb0d34ea91c23783398321b4c46",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.send\",\"command_id\":\"HHJrPbM97C0CpgZ_MqYAsQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"6bGQlu3HZ30P7DdWh1KTFkQofPStSC41oM8nuu3TgpIj6jDNnCpOTwjo9Zc71Ykmh8vrzxCs9pDA8ka5xdg8Ig\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"attachment_ids\":[\"id-1\"],\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\"}",
+      "body": "{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"media_ids\":[\"id-1\"],\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000101c726b3db33dec2d02a6067f32a600b10000000a63686174732e73656e6400000006636861742d310000000000000000000000208483ead3c64219fc30351ee085424ed38a7ab85fba59050ce7e41489d3801a0e",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.send\",\"command_id\":\"HHJrPbM97C0CpgZ_MqYAsQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"-MxgqtNW4GLtXKNWSNArrib0TxpMXIVZn2s_9ue1A7gUEkt-_7bdy64E6RHE8p53JniILfuC5c1Hei22dCjMEw\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"media_ids\":[\"id-1\"],\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\"}",
       "result": {
         "turn_id": "id-1",
         "queued_message_id": "id-1"
@@ -324,12 +388,12 @@
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.send\",\"command_id\":\"HHJrPbM97C0CpgZ_MqYAsQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"SPCPkZygypq5t_eyN9tTgvM3TOFJFvBolxteO7x_p3y0M0JKcY63btOSLOGIi56cZA4cYlQd_sFQjBdn7ElVuw\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"attachment_ids\":[\"id-1\"],\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.send\",\"command_id\":\"HHJrPbM97C0CpgZ_MqYAsQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"sD_3_le8tjDJ64TBp6UzrqxA1DB4qEEB84vtZ4_ZxT7Nv__ZHKWt0PP2FFVdzicWrAJyN1ta1CIbK2rycJilWA\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"media_ids\":[\"id-1\"],\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.send\",\"command_id\":\"HHJrPbM97C0CpgZ_MqYAsQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"6BYPrwmaO27fQJETlPgUN2QJJjgUaIhyG21RpyOsAmZBBDFGdGmEujP79VwMbempFbVtAar3NgExNLzFSaxoEQ\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"attachment_ids\":[\"id-1\"],\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.send\",\"command_id\":\"HHJrPbM97C0CpgZ_MqYAsQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"PL5SB0Awko4E-O9nFHRdDpgGMluhcTzG8TzpfXNTgRcjguchzPqmFpV1lKPamHz5JoJIdyqlRRDF4WF-ZdxuIA\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"media_ids\":[\"id-1\"],\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\"}"
         }
       ]
     },
@@ -342,22 +406,23 @@
         "turn"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": true,
       "consent": true,
-      "body": "{\"text\":\"text\",\"attachment_ids\":[\"id-1\"]}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010730aed726ee820821967cd1c1fe9aa590000000b63686174732e737465657200000006636861742d31000000067475726e2d31000000000000002018925d9f21b29ceb9ac61bfb49522c8848a2d65cbb3ca7b14b5cb3e1a1c7a561",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.steer\",\"command_id\":\"cwrtcm7oIIIZZ80cH-mqWQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"\",\"signature\":\"fkD-23Blp2zoqSUyv6bMH_uZiGxzjpBhfx127yTr4lyar1xjNA1TJa3SkF53xvvE2ZBgXdrD0K-D3UZasTd0vw\"}\n{\"text\":\"text\",\"attachment_ids\":[\"id-1\"]}",
+      "body": "{\"text\":\"text\",\"media_ids\":[\"id-1\"]}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010730aed726ee820821967cd1c1fe9aa590000000b63686174732e737465657200000006636861742d31000000067475726e2d31000000000000002051073a591ff00e37a0cb46ad564f7bb3890256ec80cdbb2955d2bdbd07681620",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.steer\",\"command_id\":\"cwrtcm7oIIIZZ80cH-mqWQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"\",\"signature\":\"EjBcNZyCbFVzstgszB0cWu5bw2mqUV6he6_eke54TuxI17zCn2c_KO4sgXp_N_HnNWj8jZpiGJ8jq2puLkrWaw\"}\n{\"text\":\"text\",\"media_ids\":[\"id-1\"]}",
       "result": {},
       "invalid": [
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.steer\",\"command_id\":\"cwrtcm7oIIIZZ80cH-mqWQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"\",\"signature\":\"Pvm9j-Iv25dw7SXEsbRIeckRaffKQUBwnB3w7J8wvFzfSBqkr1Fw39uGbGetv7rF2qocaqEBXbpKAfBftIbR5g\"}\n{\"text\":\"text\",\"attachment_ids\":[\"id-1\"],\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.steer\",\"command_id\":\"cwrtcm7oIIIZZ80cH-mqWQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"\",\"signature\":\"D5sQvd-P96R6zA-_Weod29-iBgGjgAx4X-eKWGO5ww-2Ceaw1gYgJawU_EoagEt768uGoj4-4wGkaktqFS-kKQ\"}\n{\"text\":\"text\",\"media_ids\":[\"id-1\"],\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.steer\",\"command_id\":\"cwrtcm7oIIIZZ80cH-mqWQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"\",\"signature\":\"I7hFrok8WbTEOFdqfqEkGzaoZgE-BZvs3zDUJ21ZLF70tyrTCOjAfpUcGJsezzDxyF3bL6oTulRx-gPDltMExQ\"}\n{\"text\":\"text\",\"attachment_ids\":[\"id-1\"]}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.steer\",\"command_id\":\"cwrtcm7oIIIZZ80cH-mqWQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"\",\"signature\":\"Sl1wwbdOhQlCdCQ4fat30o8Qt3o-si30UWSyB7AuXSpdAdlWSp9lFBKdCJr2oDWnvn8onbYPgV_syzwGhEEuNg\"}\n{\"text\":\"text\",\"media_ids\":[\"id-1\"]}"
         }
       ]
     },
@@ -369,6 +434,7 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"queued_message_id\":\"id-1\"}",
@@ -399,6 +465,7 @@
         "turn"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{}",
@@ -428,6 +495,7 @@
         "call"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": true,
       "consent": false,
       "body": "{\"request_hash\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}",
@@ -457,22 +525,23 @@
         "call"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
-      "body": "{\"note\":\"text\",\"stop_turn\":true}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000100d8ee0cc60d7d1498e204f3d2781ad920000000a63686174732e64656e7900000006636861742d31000000067475726e2d310000000663616c6c2d31000000206599756654a5f624299edebf1be7049b011de77e0c548976fedc0724a93863f3",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.deny\",\"command_id\":\"DY7gzGDX0UmOIE89J4Gtkg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"call-1\",\"signature\":\"kF3zrQxlYUz8C2rknKkSB2_LXJ_95bzrGxyQ7UuYw1rrEVLaLfC9Lh-QDOuDRODXMSnya4kT9Ah1d_tVuQwaVg\"}\n{\"note\":\"text\",\"stop_turn\":true}",
+      "body": "{\"stop_turn\":true}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000100d8ee0cc60d7d1498e204f3d2781ad920000000a63686174732e64656e7900000006636861742d31000000067475726e2d310000000663616c6c2d310000002027d73ed2250bcb07a64e293b1ed96f4199a77ad499a122b488f1ef5e7cfc122e",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.deny\",\"command_id\":\"DY7gzGDX0UmOIE89J4Gtkg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"call-1\",\"signature\":\"ai6kDra6-Gz5XrMpMRLtUhO91tgedaZB4qVCsDYLWba7Kr5ops2hYGrv_J9UnMLbbqzzMxOEkVsATSJgps73Jw\"}\n{\"stop_turn\":true}",
       "result": {},
       "invalid": [
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.deny\",\"command_id\":\"DY7gzGDX0UmOIE89J4Gtkg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"call-1\",\"signature\":\"h_3EAtF6ov4UgqV1LnnbEsjku5YjMtyMEMHcUgh5KcNq-S54y2h2lWfnbJZUyFwadfOQQN5utJdtwu-ajcNuTQ\"}\n{\"note\":\"text\",\"stop_turn\":true,\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.deny\",\"command_id\":\"DY7gzGDX0UmOIE89J4Gtkg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"call-1\",\"signature\":\"xJz8qqZ2tQ68bg8nXZDy_ipkgTYvr5vfORmzfWsxeWtydBmXnOl4jr-zq79S2E3la1rtQF1MUuGSHUxfvckhsA\"}\n{\"stop_turn\":true,\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.deny\",\"command_id\":\"DY7gzGDX0UmOIE89J4Gtkg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"call-1\",\"signature\":\"VSwWHAw2IR84QD1ZQTA-FvbxcO9P1ZTOUCU1ZOfnjH2KH3V3yM5KalZr_yZESqCJqFQtvE3wLBW2Hw9sH5d4Ag\"}\n{\"note\":\"text\",\"stop_turn\":true}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.deny\",\"command_id\":\"DY7gzGDX0UmOIE89J4Gtkg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"call-1\",\"signature\":\"NgSgmnHpfvhqDZlj8RIMk5H1YD2HsfN_ZKAxmigQnxHay5AWBK4Ppc0rwA3B2PcoQ5_FGof-qgqxMhlcYQJLoQ\"}\n{\"stop_turn\":true}"
         }
       ]
     },
@@ -486,6 +555,7 @@
         "call"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": true,
       "consent": true,
       "body": "{\"answers\":[{\"question_id\":\"text\",\"values\":[\"text\"]}],\"skipped\":true}",
@@ -513,6 +583,7 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": true,
       "consent": true,
       "body": "{}",
@@ -538,6 +609,7 @@
       "key": "device",
       "ids": [],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{}",
@@ -579,6 +651,7 @@
       "key": "device",
       "ids": [],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{}",
@@ -684,11 +757,12 @@
       "key": "command",
       "ids": [],
       "optional_ids": [],
+      "rate": "commands",
       "work": true,
       "consent": true,
-      "body": "{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"effort\":\"high\",\"account_id\":\"opaque-1\",\"folder_id\":\"opaque-1\"}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000109b1eb9d518ed6e41f43b3a73c55f71d90000000e6e65775f636861742e7374617274000000000000000000000000000000209b5be0aaa234a9ab00413953046ac9c503bea1728129ead1adfd1a67e102017b",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"new_chat.start\",\"command_id\":\"mx651RjtbkH0OzpzxV9x2Q\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"q7NzgcfAMZPEGwfMoWC--eIpOePsxu857KrGyQwJ92COy6ibZvY0o91iVb9BB2a1kWn_dSewOPRRzed5N3a9wg\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"effort\":\"high\",\"account_id\":\"opaque-1\",\"folder_id\":\"opaque-1\"}",
+      "body": "{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"media_ids\":[\"id-1\"],\"effort\":\"high\",\"account_id\":\"opaque-1\",\"folder_id\":\"opaque-1\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000109b1eb9d518ed6e41f43b3a73c55f71d90000000e6e65775f636861742e7374617274000000000000000000000000000000209ecfc26035d1b9341ed8fed5964f8d2d44e27069f6a8c97633df898973c99972",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"new_chat.start\",\"command_id\":\"mx651RjtbkH0OzpzxV9x2Q\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"d3sNI9dCDbLQYJ1kO0wvf5hUtlFPN9JUKZAY-3gwe4Ik_8h_euLZCpG6exOggi7ak_nbQaQLfSh4PofircbxFQ\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"media_ids\":[\"id-1\"],\"effort\":\"high\",\"account_id\":\"opaque-1\",\"folder_id\":\"opaque-1\"}",
       "result": {
         "chat_id": "id-1",
         "turn_id": "id-1"
@@ -697,12 +771,12 @@
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"new_chat.start\",\"command_id\":\"mx651RjtbkH0OzpzxV9x2Q\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"qff0b55WYvbDSAGeuhCWfiyKZRizkjbMk9qu8U7E1q04ZdeF_7qNOPcgO1xS7zpL8wxLv9xJnoWpBgFSpfK8EA\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"effort\":\"high\",\"account_id\":\"opaque-1\",\"folder_id\":\"opaque-1\",\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"new_chat.start\",\"command_id\":\"mx651RjtbkH0OzpzxV9x2Q\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"FjF8vd2pNa_yoZBp-JWepO9vN-Nuddwwj1YPDF5hwN1IS_VchELUquGs2UBl1tn_0M-J7lVIUU6c4JsIAE03ZA\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"media_ids\":[\"id-1\"],\"effort\":\"high\",\"account_id\":\"opaque-1\",\"folder_id\":\"opaque-1\",\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"new_chat.start\",\"command_id\":\"mx651RjtbkH0OzpzxV9x2Q\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"HjM35j3ZoqWZoJT3Y7QoDKNucrPjou1mVksgz6iMSPi27UyJaMlWtZZxCwjjte_x2_ocTZZoIjMVXYtHst6IlQ\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"effort\":\"high\",\"account_id\":\"opaque-1\",\"folder_id\":\"opaque-1\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"new_chat.start\",\"command_id\":\"mx651RjtbkH0OzpzxV9x2Q\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"IjZAUqTGxEWagyhkWNteV8Pl31QURkONXzPC3syK6l3vUltCPcCRDrWYI6V0W7qNZ8HLomKtaCD7jjlpGBhu3w\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"media_ids\":[\"id-1\"],\"effort\":\"high\",\"account_id\":\"opaque-1\",\"folder_id\":\"opaque-1\"}"
         }
       ]
     },
@@ -714,6 +788,7 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"model\":\"provider/model-1\",\"effort\":\"high\",\"account_id\":\"opaque-1\"}",
@@ -741,6 +816,7 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"effort\":\"high\"}",
@@ -768,6 +844,7 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"fast\":true}",
@@ -795,6 +872,7 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"permission_mode\":\"supervised\"}",
@@ -822,6 +900,7 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"plan_mode\":true}",
@@ -850,6 +929,7 @@
         "turn"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": true,
       "consent": true,
       "body": "{\"plan_id\":\"id-1\",\"decision\":\"approve\",\"text\":\"text\",\"permission_mode\":\"supervised\"}",
@@ -881,6 +961,7 @@
         "call"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": true,
       "consent": false,
       "body": "{\"request_hash\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}",
@@ -910,6 +991,7 @@
       "optional_ids": [
         "turn"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{}",
@@ -951,6 +1033,7 @@
       "optional_ids": [
         "turn"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"path\":\"src/שלום app.py\"}",
@@ -981,6 +1064,7 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{}",
@@ -1019,6 +1103,7 @@
         "chat"
       ],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"task_id\":\"id-1\"}",
@@ -1044,28 +1129,29 @@
       "type": "attachments.begin",
       "group": "attachments",
       "key": "command",
-      "ids": [
+      "ids": [],
+      "optional_ids": [
         "chat"
       ],
-      "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
-      "body": "{\"name\":\"text\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010ee76bef4df579c95a296b9b840dc76d3000000116174746163686d656e74732e626567696e00000006636861742d310000000000000000000000200636ae3739ca0e3d5fcbf7829ee0326df02df2e4c82ea5c8c313cf33ba0eca3c",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"30cCBjtObyXrepMngYzDUdluPCbLIc_Y7XRTLLieKVng0LK0W-bIfyAt9dD0RDc4H2VThXea0JOyurYNVQyFIQ\"}\n{\"name\":\"text\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}",
+      "body": "{\"name\":\"צילום מסך 1.png\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010ee76bef4df579c95a296b9b840dc76d3000000116174746163686d656e74732e626567696e000000000000000000000000000000202a36c05d84cafb7dae3021aa8f3476d114df9740948c12c56773d0a097bbcf07",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"-VoCcdqqMRs4FDvAUUMeR06i3xKnwtVzszt5Xvq-trjuaFFGMpjC8dy-4L8QmOORmgDGd8Wlq4wqqHdX_dUK2w\"}\n{\"name\":\"צילום מסך 1.png\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}",
       "result": {
-        "attachment_id": "id-1"
+        "transfer_id": "id-1"
       },
       "invalid": [
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"z5zp4uJXu_Furtt5kNdtDRihDuwGADEHgIVgote1PHlRl2NoizrQxC-pFSAZFWsip_9JY_Fw-lQbJPCpxpUvxg\"}\n{\"name\":\"text\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"rWf9asyY6RBgbuH98meN2BizsJN8xEWxqjjR5cnPUmYUTXrlEB6a0csXzR2pfL0J0-XyIbXnZEnjii1356fQ-w\"}\n{\"name\":\"צילום מסך 1.png\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"NuWzor3YPKcb_MInpFpbzySf9ovgv6cQAvpsWYjuiUuBpQoO9RnSv9IsIcGNpT8CzgTysx__Bzn_32AgyAqy7A\"}\n{\"name\":\"text\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"8qZ03WFHsAh__VzxI7Cw7wfmNPWEudrjK1W5yQA9fGp-hIh4PPjbBPBYV4Wf2tmf9aStwcZjEyTLSQz0JInmlA\"}\n{\"name\":\"צילום מסך 1.png\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
         }
       ]
     },
@@ -1073,26 +1159,27 @@
       "type": "attachments.part",
       "group": "attachments",
       "key": "command",
-      "ids": [
+      "ids": [],
+      "optional_ids": [
         "chat"
       ],
-      "optional_ids": [],
+      "rate": "parts",
       "work": false,
       "consent": false,
-      "body": "{\"attachment_id\":\"id-1\",\"index\":1,\"data\":\"AAAA\"}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000100e7af6aab6a878bd49b64d65e52c48b0000000106174746163686d656e74732e7061727400000006636861742d31000000000000000000000020663198b2aea759b41c621339a852597b1e77e3aa87dfe526adb11edb4a5bc2e7",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.part\",\"command_id\":\"Dnr2qraoeL1Jtk1l5SxIsA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"1HnlZE9b7BPEv9O_EDZ8sEf2ROlCkElYsQ9SWTJWadOsxiN4EAMIUlU3TE13me1QgpMRpjM4n9kpkgihZFJ-NA\"}\n{\"attachment_id\":\"id-1\",\"index\":1,\"data\":\"AAAA\"}",
+      "body": "{\"transfer_id\":\"id-1\",\"index\":1,\"data\":\"AAAA\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000100e7af6aab6a878bd49b64d65e52c48b0000000106174746163686d656e74732e7061727400000000000000000000000000000020aef67b61bea66eb37e66545c4d760a54ee12f0b3c90f0efded4f554e7b04003f",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.part\",\"command_id\":\"Dnr2qraoeL1Jtk1l5SxIsA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"NLc5sG8kmc0edwSz3WYuv-xmrV9m9NzhMDZu3DTf09nlsBVNCzQHhD8ohedeMPE5xT6mkZozOrtYPlOld4bGBQ\"}\n{\"transfer_id\":\"id-1\",\"index\":1,\"data\":\"AAAA\"}",
       "result": {},
       "invalid": [
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.part\",\"command_id\":\"Dnr2qraoeL1Jtk1l5SxIsA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"0SsEKsCcNca2A-cN8IVyT7VK_RCgDTMYQypmTYKlWFQL6fP1DxP7U2EkYI_8AWaZk88Xzw8J-0eD2Hry9foGZg\"}\n{\"attachment_id\":\"id-1\",\"index\":1,\"data\":\"AAAA\",\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.part\",\"command_id\":\"Dnr2qraoeL1Jtk1l5SxIsA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"dIwIs_KmsADuBK70QkzgKMgjR1btZEmnFWUtJpRODxOZoMGlMWHDB34-_Nm0mDicdV_ILRt8tCqio4oyiL6BqQ\"}\n{\"transfer_id\":\"id-1\",\"index\":1,\"data\":\"AAAA\",\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.part\",\"command_id\":\"Dnr2qraoeL1Jtk1l5SxIsA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"YcvUvEmiNaJWyG--mCQa31w8T8eqp2mWB-mwXoz9i30aTVyfTILYK__mg9fQKqovL7K-A9fUixDOE-01kfyUTA\"}\n{\"attachment_id\":\"id-1\",\"index\":1,\"data\":\"AAAA\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.part\",\"command_id\":\"Dnr2qraoeL1Jtk1l5SxIsA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"xv313VUFtPb3o8dGUB7YEpuwTLvDcDgL8urKRJkuxjJuZZLZ9XqHWIbDjbt_E7W0_DvZiv_Kmz84N_XkCjvAEg\"}\n{\"transfer_id\":\"id-1\",\"index\":1,\"data\":\"AAAA\"}"
         }
       ]
     },
@@ -1100,26 +1187,57 @@
       "type": "attachments.end",
       "group": "attachments",
       "key": "command",
-      "ids": [
+      "ids": [],
+      "optional_ids": [
         "chat"
       ],
-      "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
-      "body": "{\"attachment_id\":\"id-1\"}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000102ea6b4e2ab51ef1ce1ecb0e62bbfce0c0000000f6174746163686d656e74732e656e6400000006636861742d310000000000000000000000204ef975c96db2482228db85f16dcaeb785883bae8bdcb9d91d470bd4df0f4a014",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.end\",\"command_id\":\"Lqa04qtR7xzh7LDmK7_ODA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"L6x786XeAPycGwphWgD9FBmwFqbUFcKrp3n-JtYPGMtnVr9eCCK3e9RMQzblQy2sLDavNaF1qByPvm1GomhWwA\"}\n{\"attachment_id\":\"id-1\"}",
+      "body": "{\"transfer_id\":\"id-1\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000102ea6b4e2ab51ef1ce1ecb0e62bbfce0c0000000f6174746163686d656e74732e656e6400000000000000000000000000000020debbc8156a9017caf62ff712074295f49cfdf961339a0aac201c7e37ae82b940",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.end\",\"command_id\":\"Lqa04qtR7xzh7LDmK7_ODA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"jl3U2pMHpYKJGPWFOFZZ9Ez9bT9LPYCtRTI5-2kzKsKDHEzHvXonENFefdTpbFsSS-vo6rh_8yX-H3t8HLrmSg\"}\n{\"transfer_id\":\"id-1\"}",
+      "result": {
+        "media_id": "id-1"
+      },
+      "invalid": [
+        {
+          "name": "unknown field",
+          "error": "malformed",
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.end\",\"command_id\":\"Lqa04qtR7xzh7LDmK7_ODA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"z42n8whZet1V_vFQirWSeJOJsc-Lyzi41xyyAKk6e-bcmtFL3GC5c3tacZR9pamx8RAneguiFw_VlHxLZWNe8g\"}\n{\"transfer_id\":\"id-1\",\"extra\":\"x\"}"
+        },
+        {
+          "name": "wrong key of the phone",
+          "error": "wrong_key",
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.end\",\"command_id\":\"Lqa04qtR7xzh7LDmK7_ODA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"Rg2Xg1rwkiP6HLIYJ-IwRmF31kQpz2iYXrbgTTki9IG2Yp0ziObuszdHCLoE-Qs4Ca2RYGuP3_XrFxAYUOKgAg\"}\n{\"transfer_id\":\"id-1\"}"
+        }
+      ]
+    },
+    {
+      "type": "attachments.cancel",
+      "group": "attachments",
+      "key": "device",
+      "ids": [],
+      "optional_ids": [
+        "chat"
+      ],
+      "rate": "commands",
+      "work": false,
+      "consent": false,
+      "body": "{\"transfer_id\":\"id-1\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a60000000102f915b9176419ce6c14ad10b7e4972aa000000126174746163686d656e74732e63616e63656c00000000000000000000000000000020debbc8156a9017caf62ff712074295f49cfdf961339a0aac201c7e37ae82b940",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.cancel\",\"command_id\":\"L5FbkXZBnObBStELfklyqg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"sI4N57XUJcK2xrc4w2A8UBpP33ChPQZX5YVO0RTZY6n-BIFsS7K3TixVLY2a3ooaMZXLNkXwUR6tKZ6PH6MH5w\"}\n{\"transfer_id\":\"id-1\"}",
       "result": {},
       "invalid": [
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.end\",\"command_id\":\"Lqa04qtR7xzh7LDmK7_ODA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"r3FovCbiKIASSuSASkUThQNoPeMWfPnpqgzQPV1kDv2J-AQaN1neRvG7_lizYqLSXcSL3RSxzvtSbHAlnEXZow\"}\n{\"attachment_id\":\"id-1\",\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.cancel\",\"command_id\":\"L5FbkXZBnObBStELfklyqg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"LGi_HHO5LBBFvdfaMxXI7wiNbq38V1k7pQiYh4nYOAKNnuTNH878nJHKdHNNbQjtRQoxT8bZ2E1rgN0WiRfyaA\"}\n{\"transfer_id\":\"id-1\",\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.end\",\"command_id\":\"Lqa04qtR7xzh7LDmK7_ODA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"AHD2KKD0Xdx-dvGlK4JDt7rDDynx_TO4QQOOISy3hsznuZCd82LYdqQFmtfvVb0ZsnW0TEHjtMZBdHIsDbJUaw\"}\n{\"attachment_id\":\"id-1\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.cancel\",\"command_id\":\"L5FbkXZBnObBStELfklyqg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"KZnJgxKCFEJUFr5lZoqWpLXxVwKA84olpkx_CpQjIgVj2c6GZBAWfEYcSqCEL7wVb9oq3enbg-PpqvdOIHxDNQ\"}\n{\"transfer_id\":\"id-1\"}"
         }
       ]
     },
@@ -1129,6 +1247,7 @@
       "key": "command",
       "ids": [],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{}",
@@ -1141,8 +1260,9 @@
             "folder_name": "text",
             "columns": 1,
             "rows": 1,
-            "opened_at": 1,
-            "locked": true
+            "locked": true,
+            "ended": "conflict",
+            "exit_code": 1
           }
         ]
       },
@@ -1167,27 +1287,28 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
-      "body": "{\"columns\":1,\"rows\":1,\"folder_id\":\"opaque-1\",\"position\":1}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010c147f78c748a4eb473968c83db212a830000000d7465726d696e616c2e6f70656e000000000000000000000000000000207e839e85787826b6c8daa32b3610c8f3b286bdeeaffa17cab70b7575d7f68e78",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.open\",\"command_id\":\"wUf3jHSKTrRzloyD2yEqgw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"8EHKGCpjF25SIRyjoC8IdfyVeNDIhGVKJMNACPcl6sJPlPn1D8P6qgRd_RbneL89umqVGtatkB-a86hOwfdn5g\"}\n{\"columns\":1,\"rows\":1,\"folder_id\":\"opaque-1\",\"position\":1}",
+      "body": "{\"columns\":2,\"rows\":2,\"folder_id\":\"opaque-1\",\"position\":1}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010c147f78c748a4eb473968c83db212a830000000d7465726d696e616c2e6f70656e000000000000000000000000000000204ad7a26b2936025c079faff56f5c73264e6e8e03cfe58af1f1a220bf980a7bc2",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.open\",\"command_id\":\"wUf3jHSKTrRzloyD2yEqgw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"bFTlNvwOVn-MA37OFgszh6nWUnIx3siv4gjmR9Yg5YDvb8-XZ4l3LhVTMCw__Vtg1r5CGNRbx3yGrLHkzxRJgw\"}\n{\"columns\":2,\"rows\":2,\"folder_id\":\"opaque-1\",\"position\":1}",
       "result": {
         "terminal_id": "id-1",
         "position": 1,
-        "skipped": 1,
-        "text": "text"
+        "data": "text",
+        "skipped": 1
       },
       "invalid": [
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.open\",\"command_id\":\"wUf3jHSKTrRzloyD2yEqgw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"BQ-nllps-Z3cybToOuaThDIZxnMT0WGuNQvbG5Ve9LafxfZPMYzujt_WdVGTT3m4ps9Nr36ZmdVPRC2dtYkuvw\"}\n{\"columns\":1,\"rows\":1,\"folder_id\":\"opaque-1\",\"position\":1,\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.open\",\"command_id\":\"wUf3jHSKTrRzloyD2yEqgw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"qj4EbyRLnrpQPFPUnOzznKXIW-VQeawiqrxk1lGIwXK23SYzVKLFDtiHIpNCRDTIRt8A3yOaOwwbHRM_aoHiUQ\"}\n{\"columns\":2,\"rows\":2,\"folder_id\":\"opaque-1\",\"position\":1,\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.open\",\"command_id\":\"wUf3jHSKTrRzloyD2yEqgw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"1zsPg3w_KH9Ehto1iMUh_CigtnBiXA9VtMDzxk881pwuN-b9lVK8Nzhah3P-FKcXLPkZe1rzFfxEBLXtOu8G5A\"}\n{\"columns\":1,\"rows\":1,\"folder_id\":\"opaque-1\",\"position\":1}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.open\",\"command_id\":\"wUf3jHSKTrRzloyD2yEqgw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"lw-bjjLEe6Jfz7iu4PwvPQ16X0nPnZ7MOYEHfnlML4d9kDY8WLU5YiZ0EVa7HxRDavbnfyAuY9VRT4xWdBqOwA\"}\n{\"columns\":2,\"rows\":2,\"folder_id\":\"opaque-1\",\"position\":1}"
         }
       ]
     },
@@ -1197,22 +1318,23 @@
       "key": "device",
       "ids": [],
       "optional_ids": [],
+      "rate": "parts",
       "work": false,
       "consent": false,
-      "body": "{\"terminal_id\":\"id-1\",\"text\":\"text\"}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010537901c90263b8e208e8c7ac43e5a3400000000e7465726d696e616c2e696e70757400000000000000000000000000000020a543a4eead9f64f4e8dbab2e4d6bb7e2f2945dd439b002a1cebe5697f93c595e",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.input\",\"command_id\":\"U3kByQJjuOII6MesQ-WjQA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"3JUe8Yqr78QD-k-CsdMVmkoxvPGz5VGuUVDpMTxTc4XLkD_i9mgx627eH_377GAVT9us33ZnvHoli1WzVcyO8g\"}\n{\"terminal_id\":\"id-1\",\"text\":\"text\"}",
+      "body": "{\"terminal_id\":\"id-1\",\"data\":\"text\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010537901c90263b8e208e8c7ac43e5a3400000000e7465726d696e616c2e696e707574000000000000000000000000000000206800839a624bffe0d5855e92c4815896654863e3d8f8b3b43489dd9c73157037",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.input\",\"command_id\":\"U3kByQJjuOII6MesQ-WjQA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"XKbGz9Lzvp5OvEE6MYb3NIO_lzXvhPji5ZYN7HCZk5JeoDPhs7BC_dbFa8aqDxQScpmZVc9KFmGZmwAH_fRcVQ\"}\n{\"terminal_id\":\"id-1\",\"data\":\"text\"}",
       "result": {},
       "invalid": [
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.input\",\"command_id\":\"U3kByQJjuOII6MesQ-WjQA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"S1IiqvVrcnLmu-_ESUSDp1Om2JxqTKzk0pZCT9Eyp6duLDRwe_7Kxg3ywSYCzR96CPHIIh71Eb-jpgvXs63BgA\"}\n{\"terminal_id\":\"id-1\",\"text\":\"text\",\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.input\",\"command_id\":\"U3kByQJjuOII6MesQ-WjQA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"21mvx7J0QHLnM9d67v7l6meBIIaG-b13hDzQLpYgj4IG7u6nWuKcEnr20iY8ne26leyEmEZhejfs3-LgCUlGBg\"}\n{\"terminal_id\":\"id-1\",\"data\":\"text\",\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.input\",\"command_id\":\"U3kByQJjuOII6MesQ-WjQA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"vugJKTE27Y90y_VorjompWWNNYeUV38RhwomJzXYIfKEU1Xe-t-3mQts2TiMgt-sD15UmdYWmx98Mn36D9zG6g\"}\n{\"terminal_id\":\"id-1\",\"text\":\"text\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.input\",\"command_id\":\"U3kByQJjuOII6MesQ-WjQA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"yGmif83cU1-ByhRohIVO_2AwAMwKTB05orHfemNxlhSFs2xdpDgScTGy5gTlDeTO_horVLJXa0Yr6YCqzZcFkg\"}\n{\"terminal_id\":\"id-1\",\"data\":\"text\"}"
         }
       ]
     },
@@ -1222,22 +1344,23 @@
       "key": "device",
       "ids": [],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
-      "body": "{\"terminal_id\":\"id-1\",\"columns\":1,\"rows\":1}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010b48ac1c270aa5aaa1b74663ff03977d80000000f7465726d696e616c2e726573697a650000000000000000000000000000002080c4b1699bab4bf99bbb6361597de0d414ca706aa6097306b0d3c65cff749263",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.resize\",\"command_id\":\"tIrBwnCqWqobdGY_8Dl32A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"8uNpJ4cbNupj-sBkGljvpb8-fEcxeXdalONOfoglElVxtCWOMH1cVA5CK-tnpq9iYj1w_6tJopi6rcoY5w1hWg\"}\n{\"terminal_id\":\"id-1\",\"columns\":1,\"rows\":1}",
+      "body": "{\"terminal_id\":\"id-1\",\"columns\":2,\"rows\":2}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010b48ac1c270aa5aaa1b74663ff03977d80000000f7465726d696e616c2e726573697a6500000000000000000000000000000020fec3cbc4863e2127f62738e34808257b74daac2a34779862a53ce1dcfe068154",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.resize\",\"command_id\":\"tIrBwnCqWqobdGY_8Dl32A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"lIXMjN8oJsUZo07kMIxiugFjYfGI7ihUdMWF1REZx2_ysywBuDcpI1mOtITR7ZeXK9zghdumRzINZQtcalfM3A\"}\n{\"terminal_id\":\"id-1\",\"columns\":2,\"rows\":2}",
       "result": {},
       "invalid": [
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.resize\",\"command_id\":\"tIrBwnCqWqobdGY_8Dl32A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"_FPFb_mNQx4eKrySMBThhTYP8O2RD3U1hi4guNtyyTZfAlbalaHJO23XTPO7A-WhncmtVhBZj2z26858dDGz_w\"}\n{\"terminal_id\":\"id-1\",\"columns\":1,\"rows\":1,\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.resize\",\"command_id\":\"tIrBwnCqWqobdGY_8Dl32A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"pbosHeV_96iFNuJW8cLfN6Z57OlEv4iNeyDTfoIaPWRhoHvtKTtBsOAiB0668mQX9V8aeHIpbWrBr9sF2mX6ZA\"}\n{\"terminal_id\":\"id-1\",\"columns\":2,\"rows\":2,\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.resize\",\"command_id\":\"tIrBwnCqWqobdGY_8Dl32A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"wShfI0xLNKLcBZXq6IupH0bstV-8eFq6MAuFXzu4AT9wzq-mvyt74ZPKTyOnuDB9NEIXFn3nnC_9XbZK7wo1ow\"}\n{\"terminal_id\":\"id-1\",\"columns\":1,\"rows\":1}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"terminal.resize\",\"command_id\":\"tIrBwnCqWqobdGY_8Dl32A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"EYxcW4e5CNTcXRIwnHLsTgos0Uq3VA0kD0qjZcQ0thXS3tEmwWugbIi1x8cfKLvY8u1R4ECOC4GpRBOoJ9sheg\"}\n{\"terminal_id\":\"id-1\",\"columns\":2,\"rows\":2}"
         }
       ]
     },
@@ -1247,6 +1370,7 @@
       "key": "command",
       "ids": [],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"terminal_id\":\"id-1\"}",
@@ -1274,32 +1398,33 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
-      "body": "{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\"}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010e6cc0d73b037fc7e896593bdad754c030000000a66696c65732e6c697374000000000000000000000000000000208987eb2ca2d36beb58535904290a8d10a03959ec9d1100063883535d18f95a8e",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.list\",\"command_id\":\"5swNc7A3_H6JZZO9rXVMAw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"j-FluPCz2gms0e97foAFfL6xb7ELz68y-o3OtZrcKctd1QgImEvruFun6gDkKpS8mjDLIjuH-yE_hzU7d55-0g\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\"}",
+      "body": "{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"after\":\"AAAA\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010e6cc0d73b037fc7e896593bdad754c030000000a66696c65732e6c6973740000000000000000000000000000002063dc4e743242193dc504466646005494f4fc36092bf5d6d10525de1e3666c658",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.list\",\"command_id\":\"5swNc7A3_H6JZZO9rXVMAw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"VlGNCUv6vx7w8m8ByeeSaBlRtaDKAXnlkRH54c0liv2dEYIXeI21HXu84Q57ohOwb1ZlOHS8iK4NNUHdAk5r7A\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"after\":\"AAAA\"}",
       "result": {
         "entries": [
           {
             "name": "text",
             "kind": "file",
-            "hidden": true,
+            "private": true,
             "size": 1
           }
         ],
-        "truncated": true
+        "next": "AAAA"
       },
       "invalid": [
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.list\",\"command_id\":\"5swNc7A3_H6JZZO9rXVMAw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"9bvRWMRROK-9r85kW7kIyQdNJZaf3XZkI7tzYnjSdJwDlDcMSik8w-G1G46jCPximdgBfEhIUiYPk_45pIqnCA\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.list\",\"command_id\":\"5swNc7A3_H6JZZO9rXVMAw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"Ld7kS_p4onuInoz2KRmg8PTrTYFSf6AqRDaK0OJiBlTAFHBDGR_otXPIV9n07Pl6GobEJnH7OhOlf7x6B1vBiw\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"after\":\"AAAA\",\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.list\",\"command_id\":\"5swNc7A3_H6JZZO9rXVMAw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"ZWaAY5sOWzFTB7xxk3-9qG4U3hOxXBSsAuO6k2n6hySjjVhkPQdvDqwlNu-t1K8Kl5PDRiGukKqfOGw4MQnmtQ\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.list\",\"command_id\":\"5swNc7A3_H6JZZO9rXVMAw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"AQp59jekEOx-Bd20uLqsX-pi63ZWhMjKY2eteT47tmBwB8kQpsqZ6_rR4U7kMPR2L5zWGCWw5v_7lHlcE35t1w\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"after\":\"AAAA\"}"
         }
       ]
     },
@@ -1311,6 +1436,7 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"folder_id\":\"opaque-1\",\"query\":\"text\"}",
@@ -1343,29 +1469,31 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "parts",
       "work": false,
       "consent": false,
-      "body": "{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\"}",
-      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010647ec11ae3c964e46a540237dd83ffd40000000a66696c65732e72656164000000000000000000000000000000208987eb2ca2d36beb58535904290a8d10a03959ec9d1100063883535d18f95a8e",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"QchpYDK5Y9bdnPekGZgLvPsTfsUPBpyA63MTGaVaSotUx5V1KtUTJWnE7WCbkONppg1Pc4sjbx8jr3nVleP0Xw\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\"}",
+      "body": "{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"offset\":1,\"version\":\"opaque-1\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010647ec11ae3c964e46a540237dd83ffd40000000a66696c65732e7265616400000000000000000000000000000020f0200e3ef2df58f2a68690c96dcabccda72b568539cd4f77e1a2b3fe26476dcf",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"B6RuRfw4_LVhiI_v3ZgMFv9RdA0vlUauVRGPrHriR5beuXhaiLwek40oJaJH6q7Jg96Wy_YfpJluKquvBAP1vg\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"offset\":1,\"version\":\"opaque-1\"}",
       "result": {
         "kind": "text",
         "size": 1,
-        "truncated": true,
-        "text": "text",
+        "version": "opaque-1",
         "data": "AAAA",
+        "cut": true,
+        "next": 1,
         "media_type": "image/png"
       },
       "invalid": [
         {
           "name": "unknown field",
           "error": "malformed",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"DpniRYnJuv0px9c3bUNpdQhF6g4sDnIRe4S4x5Xey-gCsMz0sq3dLk_JYS9u-aS7QQxlrNBdgU0bjcUkD1G0aQ\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"extra\":\"x\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"A706JCR-nhPOGH283cNIOU0rAvu_yNgEAd1HAc8KHF-vy6px52Or8nchqThuQQlqDG3FrY9IWj31w6e3-mHpPw\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"offset\":1,\"version\":\"opaque-1\",\"extra\":\"x\"}"
         },
         {
           "name": "wrong key of the phone",
           "error": "wrong_key",
-          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"firzqsskD_LdVrOTL2Rugv0huZATsBPBU8CjIr2bavNIDiFnONDxcXjrrDEUH6eqsddleii2WTUt9Tww8r-70A\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\"}"
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"HvNbFCYHCRMBwctGB-uVzEvEpKu4EYzvnE4JWazw6vnpIKunvjkcRUIFn_2fnX5zxMvgGl7hhjuFiz92Rl88tQ\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"offset\":1,\"version\":\"opaque-1\"}"
         }
       ]
     },
@@ -1377,35 +1505,39 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"folder_id\":\"opaque-1\"}",
       "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010e5ad7d2bac65123448e0c1f13d8544c70000000a6769742e73746174757300000000000000000000000000000020761f7b647e64de67f182e732e02675b0b2ef8f0291b42cead5328bd26a19d85e",
       "plaintext": "{\"kind\":\"remote.command\",\"type\":\"git.status\",\"command_id\":\"5a19K6xlEjRI4MHxPYVExw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"nu7iF_naiiuzmCWMGxeTxPmBeW-c6zV5edWkoOXPaynm5XGGoxj0_KPQdHWl1QLjD3MjaMwMICmqq2s2x75S-A\"}\n{\"folder_id\":\"opaque-1\"}",
       "result": {
-        "remote_key": "folder-1",
+        "folder_id": "opaque-1",
+        "folder_name": "text",
         "on_default_branch": true,
-        "agent_working": true,
+        "remote_key": "opaque-1",
+        "on_github": true,
+        "agent_works": true,
         "files": [
           {
             "path": "text",
             "change": "added",
+            "private": true,
             "staged": true,
-            "size": 1,
+            "old_path": "text",
             "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "size": 1,
             "blocked": "conflict"
           }
         ],
         "truncated": true,
         "branch": "text",
-        "commit": "1111111111111111111111111111111111111111",
-        "remote_name": "text",
-        "push_address": "text",
-        "pull_address": "text",
         "default_branch": "text",
-        "problem": "conflict",
+        "commit": "1111111111111111111111111111111111111111",
         "ahead": 1,
-        "behind": 1
+        "behind": 1,
+        "remote_address": "text",
+        "problem": "conflict"
       },
       "invalid": [
         {
@@ -1421,6 +1553,37 @@
       ]
     },
     {
+      "type": "git.diff",
+      "group": "git",
+      "key": "command",
+      "ids": [],
+      "optional_ids": [
+        "chat"
+      ],
+      "rate": "commands",
+      "work": false,
+      "consent": false,
+      "body": "{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"hash\":\"0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "signed_bytes": "736b796e65742d72656d6f74652f6d6573736167652f636f6d6d616e64000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a600000008000000000000000100000008000001a3185d3a6000000010d956582d633984376df92bda54a82de0000000086769742e6469666600000000000000000000000000000020e02a0d8dd88f21193dda2e9e44395c801a1fbaea78b368631a2c2ac5f45b7561",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"git.diff\",\"command_id\":\"2VZYLWM5hDdt-SvaVKgt4A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"U59zsH-6a1qOXjqXGNDvDZkagGa6HREHNBGzbIKYcRlBcMDA-wHx0HR6yAHs2Geq1X5HV3mA-EmfwzOmUFDWpw\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"hash\":\"0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "result": {
+        "diff": "text",
+        "cut": true
+      },
+      "invalid": [
+        {
+          "name": "unknown field",
+          "error": "malformed",
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"git.diff\",\"command_id\":\"2VZYLWM5hDdt-SvaVKgt4A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"Yzpa7bUv8HdjPp28LIAcJnH1d4Xuk6aQxPpPbG7fJsr0JYa2lhu0X2Tr5r3OYjr5ZK7uyM4F2FWOwnwIbg9sMw\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"extra\":\"x\"}"
+        },
+        {
+          "name": "wrong key of the phone",
+          "error": "wrong_key",
+          "plaintext": "{\"kind\":\"remote.command\",\"type\":\"git.diff\",\"command_id\":\"2VZYLWM5hDdt-SvaVKgt4A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"pWTZW_fDMEjTfAYV2Nx_kZuz0AvCvY2CPCCvYAdY4fRbYdwl9m9usd3O-OPHAVn1hsAlSO5FBi9EKGoT_AdcVQ\"}\n{\"folder_id\":\"opaque-1\",\"path\":\"src/שלום app.py\",\"hash\":\"0000000000000000000000000000000000000000000000000000000000000000\"}"
+        }
+      ]
+    },
+    {
       "type": "git.branches",
       "group": "git",
       "key": "command",
@@ -1428,6 +1591,7 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"folder_id\":\"opaque-1\"}",
@@ -1468,6 +1632,7 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"folder_id\":\"opaque-1\",\"branch\":\"feat/new-page\",\"commit\":\"1111111111111111111111111111111111111111\",\"remote_key\":\"opaque-1\",\"name\":\"feat/new-page\"}",
@@ -1499,6 +1664,7 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"folder_id\":\"opaque-1\",\"branch\":\"feat/new-page\",\"commit\":\"1111111111111111111111111111111111111111\",\"remote_key\":\"opaque-1\",\"name\":\"feat/new-page\"}",
@@ -1530,6 +1696,7 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"folder_id\":\"opaque-1\",\"branch\":\"feat/new-page\",\"commit\":\"1111111111111111111111111111111111111111\",\"remote_key\":\"opaque-1\",\"files\":[{\"path\":\"src/שלום app.py\",\"hash\":\"0000000000000000000000000000000000000000000000000000000000000000\"}],\"message\":\"text\"}",
@@ -1561,6 +1728,7 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"folder_id\":\"opaque-1\",\"branch\":\"feat/new-page\",\"commit\":\"1111111111111111111111111111111111111111\",\"remote_key\":\"opaque-1\"}",
@@ -1592,6 +1760,7 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"folder_id\":\"opaque-1\",\"branch\":\"feat/new-page\",\"commit\":\"1111111111111111111111111111111111111111\",\"remote_key\":\"opaque-1\"}",
@@ -1623,6 +1792,7 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"folder_id\":\"opaque-1\",\"branch\":\"feat/new-page\",\"commit\":\"1111111111111111111111111111111111111111\",\"remote_key\":\"opaque-1\",\"title\":\"text\",\"body\":\"text\",\"draft\":true,\"base\":\"feat/new-page\"}",
@@ -1654,6 +1824,7 @@
       "optional_ids": [
         "chat"
       ],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{\"folder_id\":\"opaque-1\"}",
@@ -1697,6 +1868,7 @@
       "key": "device",
       "ids": [],
       "optional_ids": [],
+      "rate": "commands",
       "work": false,
       "consent": false,
       "body": "{}",
@@ -1865,6 +2037,12 @@
       "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.send\",\"command_id\":\"HHJrPbM97C0CpgZ_MqYAsQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"Z9n14h0ngl53XxaoFZfOoW7YFUcy4I50ygIOreBQI6U7CfKhUF0DclLtEsm6aqsMoPLfP6PvFzSpefyPdJOX4Q\"}\n{\"client_turn_id\":\"t\",\"text\":\"x\",\"key\":\"x\"}"
     },
     {
+      "name": "field note",
+      "type": "chats.send",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.send\",\"command_id\":\"HHJrPbM97C0CpgZ_MqYAsQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"mR129ZzDVcYvEurHtjZvx69rorhzxse3crq2A51OZ3HZn48NRpKtMgOU4pFVXa4Gvtk4w_JgX8TZPRdiF27Qkg\"}\n{\"client_turn_id\":\"t\",\"text\":\"x\",\"note\":\"x\"}"
+    },
+    {
       "name": "field password",
       "type": "chats.send",
       "error": "malformed",
@@ -1916,7 +2094,7 @@
       "name": "switch for a number",
       "type": "attachments.part",
       "error": "malformed",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.part\",\"command_id\":\"Dnr2qraoeL1Jtk1l5SxIsA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"-z9YjJ19KjxLZUj5Y9V7FMqOffFue1EVbjhYtXnS2vBV8BslJ5sWzvgFqg5G96qAfL0N-JFN3K0vmnwgj3NQFQ\"}\n{\"attachment_id\":\"a\",\"index\":true,\"data\":\"\"}"
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.part\",\"command_id\":\"Dnr2qraoeL1Jtk1l5SxIsA\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"Yfv3nrYfoaj6QP96LqDsny-8ZpcKeZ5hfoSBmzOLk5OejQez1uhAWfhWDGjn6iaFfp8bgo2jAuamqWWgYk--qA\"}\n{\"transfer_id\":\"a\",\"index\":true,\"data\":\"\"}"
     },
     {
       "name": "lone surrogate",
@@ -1940,13 +2118,13 @@
       "name": "folder and repository",
       "type": "new_chat.start",
       "error": "malformed",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"new_chat.start\",\"command_id\":\"mx651RjtbkH0OzpzxV9x2Q\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"v3cJwJ2y3IIXPlakpRQEQcULxIcW5pkilzgIBmrxvfobYzzW-hAE29I1b8TgRH8j5kZJK0XO8bcrRrvM01zRBA\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"effort\":\"high\",\"account_id\":\"opaque-1\",\"folder_id\":\"opaque-1\",\"repository\":{\"repository_id\":\"r\",\"branch\":\"main\"}}"
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"new_chat.start\",\"command_id\":\"mx651RjtbkH0OzpzxV9x2Q\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"0zN791n10et0GCbQnb8mic0j_pV7TItbllhoCz0bUR3SN9umyiU_tI1KJ_um9HnSkptflYWh7ZdXA6rA_4xE3w\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"media_ids\":[\"id-1\"],\"effort\":\"high\",\"account_id\":\"opaque-1\",\"folder_id\":\"opaque-1\",\"repository\":{\"repository_id\":\"r\",\"branch\":\"main\"}}"
     },
     {
       "name": "no folder",
       "type": "new_chat.start",
       "error": "malformed",
-      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"new_chat.start\",\"command_id\":\"mx651RjtbkH0OzpzxV9x2Q\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"-XmuluGjkD2XtdMKZaBG0KFdRDbCIoqrjqS9pfg6k9Ff6s9UWvyQgwn0I5rWiM9UzoTsvR-qLMCwDP4jqgesUg\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"effort\":\"high\",\"account_id\":\"opaque-1\"}"
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"new_chat.start\",\"command_id\":\"mx651RjtbkH0OzpzxV9x2Q\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"0KEvtFKdlW_-KKKoYLbH3ZtdY9dp29BnxFMP9kDjajqQ6zKhAD_Fz1PuCsWK_wenVzs3tBZlzBZ24a-8nWQWXA\"}\n{\"client_turn_id\":\"id-1\",\"text\":\"text\",\"model\":\"provider/model-1\",\"fast\":true,\"plan_mode\":true,\"permission_mode\":\"supervised\",\"language\":\"he\",\"time_zone\":\"Asia/Jerusalem\",\"media_ids\":[\"id-1\"],\"effort\":\"high\",\"account_id\":\"opaque-1\"}"
     },
     {
       "name": "folder '/home/me'",
@@ -1995,6 +2173,222 @@
       "type": "git.status",
       "error": "malformed",
       "plaintext": "{\"kind\":\"remote.command\",\"type\":\"git.status\",\"command_id\":\"5a19K6xlEjRI4MHxPYVExw\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"rEvtRpmDYTkUNoXha_DoxwLfvnjFnObFTKR4r9HTLVDrrebTijkzwgUjLDqj_HKnzAV2kwvnR-FzAWGnlSeHrA\"}\n{\"folder_id\":\"me@example.com\"}"
+    },
+    {
+      "name": "file name ''",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"qSnk5jjLWeXlpAvIHZyjOuc8c7BKpMk9W9kp4cV9RI5v__N72Renv6oLtAhkRBnlXAWwZILXlJcVPalj878L2g\"}\n{\"name\":\"\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name '.'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"WkaAy6HLUAUMl9CIMj0PwHfD71LXrL5RO848QPveYkiK4d6Y4PbvMtrJIGVQIMasIj2y81X1wCTnNyyS2BZxZw\"}\n{\"name\":\".\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name '..'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"6VIJWh3ZbqWxHffZuXKxcJOD8osm4kcun0hKygZ8rh3DaN8kC1tuj88RXC8UXmCc5_Q2Pl0mk83H8AWFJp6lJw\"}\n{\"name\":\"..\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a/b'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"3cwO_vdljmHwaqNU88iGtHK8mfuEC6pfdynZeijSMNdvE3mcliZZ8WHqeH2JeYGfHMs7I08j-b1tScwdxYfXPQ\"}\n{\"name\":\"a/b\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name '../a'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"Ucmm6UjF3XNGc_yA99pKJi8HOTRaWbs6trSDIDgVJAmWYQtSAO97pV6RkkjU9hvm4ATrGhclmLlL61rvJ9M0iA\"}\n{\"name\":\"../a\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a\\\\b'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"xiyOAPrMT4biBDzKnnEi--KkL0e5d1Bgs_q6fi__h5AyG4z3R47jD8YWD8jPHHn5IBMDuWd0w2gLnF4eJoBs0A\"}\n{\"name\":\"a\\\\b\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'C:a'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"0z51XQ2oj6k6DSb8Qh13uL0-2PjvWmytI0vrHsKFtAkCjLY6L1yy1nCYsO2AtBsvlFpeueZokewONhDTnaXPuA\"}\n{\"name\":\"C:a\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a:b'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"Psh6BdXOxli8vIWvSuz9dDoNcbOL-h_WO6A6LMLTD_pKMW9UgKX3Z72aY3zSSsfuYcUDkvOQD9qGWNJiLIaqjw\"}\n{\"name\":\"a:b\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a\\x00b'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"Xgs0DgqD5b22AzwQLrj8wz1SlPeFnXxgU_-DSovo9Hd_0_lfKHkirdvN1AFRKZAYeNauEXCzwQbCat66tFYvRA\"}\n{\"name\":\"a\\u0000b\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a\\nb'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"VfhGbLDW6j_nBFyOeoAQUz8Y3mVWcHoNMGB8UxEXHdvAcaqKwLYRx05jCIwdz2GtUaBrRZJSBDg0fyns973ajA\"}\n{\"name\":\"a\\nb\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a\\x85b'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"U1Cq8tmwNXCsOuQ2eQ2L0iWjRs72rF_ojFpV30-1e5o4ctd6Pk1rlGjP4F_8msuBHRXkiYYaE9jR-S0DAeuo6A\"}\n{\"name\":\"ab\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a '",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"4ceParGtWYTuPPbZoZhesowGSRw7Zg7OEtmYJUKvIv4hoABte_7aobD633ilW_nxGtY2pZ6ciAz0WWkWXu1s5g\"}\n{\"name\":\"a \",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name ' a'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"t7th3-atnoSvD6ch96WEjsJY-o7PKUtJX0y2ysmIugCTBNeYWGADkEm4-g6FVbo5QlkCOJNTUb_5jU9DYOGEvA\"}\n{\"name\":\" a\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a.'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"wIbKKfrYHVcFr8a4FqwnpoVwUuFg7P_jWsu1FT19Earf081le27Ppob_l8TNqnmAgEsMALZ6n2Nm6n-5JiSi0w\"}\n{\"name\":\"a.\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a\\u200bb'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"-DCRrmWqir5kT_kdk785tbJukNO3_UBnH46AiWl4B98YQTRmF7YWQ6nUAP95oSeqc4P3YV_N27vRaOmqVJTSpA\"}\n{\"name\":\"a​b\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a\\u202eb'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"7rjdgvhpGR6IvBdBQkz_cR7_qgkyZNzpwJmr-MJrf9v1TXtTFm6sYePQ-dKBrAIZK_EUV207DkjVAvn-LZMocw\"}\n{\"name\":\"a‮b\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a\\xa0b'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"DjeaK3cvvFulxnO4Swv3Fl-ozpAN39Xo7_HWteU1U8GxFNmxhz1NYTLaoOK8DzOArdPbqny2izioUmuBr-lk6w\"}\n{\"name\":\"a b\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'aㅤ'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"rlqvV8SzCP-T4phrRinPt8PSizPTXLxFh56xtDbgjwxCiRcYgx-zxUhEmBBytOyoFCTC-pvrM0Hft1-vLHMNjA\"}\n{\"name\":\"aㅤ\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a️'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"0HytDoXGil7EiRLElPybsOZ_xk6r0yKedXIBH4U_lJW4q-kfO8ETmn4f8DqZnLw6vaHAJoHKu62FTyTStrpa0w\"}\n{\"name\":\"a️\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a\\U000e0020'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"NHiGnl19WbzuFK-YwPCWyduKd1Nlzfoykd2rJdxsR0cAagbzWLq27pNs54OqqA2-zaUajWHGWgvRdlA3qpHymg\"}\n{\"name\":\"a󠀠\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'CON'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"hIsRCsA5Qf3me-0IlbUEEJ-nOgrRRdQE2YXgh2Dqn-w_IsFStToKlG0NqLkAoGRIqx70HHhcuBeWoU2QML2liw\"}\n{\"name\":\"CON\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'nul'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"AXk6U6nqMjRCTa5xKgwKikXdcc-mzz8ru1PqIct7wwIggC3at8AGuWo6DxA8cZd4Q_tP24hgBmVpbU_Ljspm4g\"}\n{\"name\":\"nul\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'Aux.txt'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"8O4a4zHANbUXSFx12XHeRbMJuknKX8OhDmBBiW8thcnBac1hTE6IKQKns0C3RdhGHvYgX1cz7mFSXLRYXLVHiQ\"}\n{\"name\":\"Aux.txt\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'com1'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"VGmZ0XVnLYkwQBk1m-kB7GtcFz5p9-NvBJrdlrXy9yHykmIVeKWmexfPs9Sc5zKADmRjpyFpfPxaPkYDxBLMpA\"}\n{\"name\":\"com1\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'LPT9.tar.gz'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"jVRyxsa5ItlBy8cPhDDRgR1mhSgj9IsbAC_dPhW2jBVpOXPhHvIf4TJY8R6ti4h6K0owlsEmJFjTKVXj0YCaFQ\"}\n{\"name\":\"LPT9.tar.gz\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'con .txt'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"KBxIyUJ8QbzWKDTNkP0kqpoLukLbZh3r1MZsZ33RWxMoSdHhDSXtZwxAcIAKfO4E_vzyP3JuQyBMZGZT0kxugg\"}\n{\"name\":\"con .txt\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'COM¹'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"WgjfuQE1MQ53_ic9zZ1cSOnVezcf9GQNehQsQMYF6RHZLNn8pZqmH2bYZ7OQjPL-OdxIlTb0jue-6L9mQnCnlg\"}\n{\"name\":\"COM¹\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'CONIN$'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"c05qf7iyEXml8vm2-MbYeVzDBUFctutHAQEB1BxMYzmsT8m_S4MSfdzinlSyMWU3Ppi2m0UUiVR3xZyuoUs7Rg\"}\n{\"name\":\"CONIN$\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a?'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"S1Q_mNdfdz5lVgSDmLWjbz_b9qSoomvNfTGSMnnfbzl-bRFhoW8LNqkxYeSBuAA6LYR3Hs9QTiynz8iIIFjrOA\"}\n{\"name\":\"a?\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a*'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"aWshuQBNxUwNexeS8kwXDiGIX8KrArzb_lV5Z6xkugiz5wf2KdVw3cPDxpx2U35L75tEUqhGx2OwkdkOLNpj_w\"}\n{\"name\":\"a*\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a\"b'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"MWJUwBao2Qn-PtLxSRj85btfOXcceyAJfRxXjyOtjS5Cx3XJGZdj6AQTnodrDgNlOCuZh15E4j9xWofFiuGGLg\"}\n{\"name\":\"a\\\"b\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a|b'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"jOyPN08IpGVXwNwwj7MDROB_JcSWD9rVB3fTZ77xeit8n52M91zfzieqWqd5PmxXa8OPi83NKdySyPDef5mdQg\"}\n{\"name\":\"a|b\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'a<b'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"M2VHdB90rbSEJTtuGZWpf9dX3aJKSsTze0j4DKYkbrTGocAFxpSnkaIBRXNDtCVfVTIjQ8IjKtKRAWWdBnWQeg\"}\n{\"name\":\"a<b\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "file name 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'",
+      "type": "attachments.begin",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"attachments.begin\",\"command_id\":\"7na-9N9XnJWilrm4QNx20w\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"l0VcZohLlNcMGqmX7_GuZ23IMaDyuZ91TPBvjX_jzE1JF4OL4ZYxxqT7R4VtRyfBo7mmp2TTOIEq2LIBLQFzKA\"}\n{\"name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"media_type\":\"image/png\",\"size\":1,\"sha256\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "note in a denial",
+      "type": "chats.deny",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.deny\",\"command_id\":\"DY7gzGDX0UmOIE89J4Gtkg\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"turn-1\",\"call_id\":\"call-1\",\"signature\":\"-UYjPKDsnxRnEoP8l2XJ46gVVhJqnKLZgT0iFA_0JbtZnR6UD-k5AtrNGxgSM6xU2Rc_O3v3vkTAfwIpsyM4OA\"}\n{\"note\":\"Run this instead\"}"
+    },
+    {
+      "name": "11 files",
+      "type": "chats.send",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"chats.send\",\"command_id\":\"HHJrPbM97C0CpgZ_MqYAsQ\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"chat-1\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"N78i4qqXPvc3fSyiID2V0YNDLhwCpk_7MdXmgUY0xUu9Tk2ant-1bMwTC2yEp820HfIeTfS_UI_IqlwghL013A\"}\n{\"client_turn_id\":\"t\",\"text\":\"x\",\"media_ids\":[\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\",\"m\"]}"
     },
     {
       "name": "path '/etc/passwd'",
@@ -2171,6 +2565,10 @@
       "arguments": "{\"command\": \"rm -r build\", \"timeout\": 1.0, \"limit\": 1e2, \"name\": \"Café 📱\"}",
       "folder_id": "folder-1",
       "folder_name": "My project",
+      "subagent": {
+        "id": "subagent-1",
+        "name": "Reviewer"
+      },
       "choices": [
         "accept",
         "accept_for_session",
@@ -2179,63 +2577,71 @@
       "session_warning": "",
       "complete": true
     },
-    "hash": "Vsquv15ohUYFtB1PZW3cn1zF_2abqTPNZz_mzvdSMiI",
+    "hash": "o4oph2uuybgJUly83aZ381_lk5ahMcBYGkZG6ia8PTQ",
     "changed": [
       {
         "field": "kind",
         "value": "other",
-        "hash": "frmJ_xb-BwKYzCmcWvl5pA-svL2JXeEjfrrqts1Jv1k"
+        "hash": "N9rjUKJvfV5qng9xS-FaLKr3nX0k4TOnSVk0inDiEPE"
       },
       {
         "field": "tool",
         "value": "shell",
-        "hash": "P3YkrO8X67kcZ_SsrKmAgf839vS_yr6Fnf8mxWFIBaY"
+        "hash": "mVGA9lGBv2-g8SDloJHBwwnBOBj4whJ57IBe8dLo34o"
       },
       {
         "field": "title",
         "value": "Run",
-        "hash": "tFkJE3e_Mybhq8cRmZ2K8Oivj-XyQQe2kNAsjPYyqlU"
+        "hash": "rspfcwigHqY12KEcmFGxcCyIU_3PwLTZaP2Z-PcBt14"
       },
       {
         "field": "detail",
         "value": "rm -r /",
-        "hash": "AN07ErIcS84udV7fDrpOd3xcxfBubkM19zwR04lEYd8"
+        "hash": "lbaOmtkzZkoREIW2Fx3scoKNIOGaAo4-EDB00gPMkmw"
       },
       {
         "field": "reason",
         "value": "",
-        "hash": "XrKsqq0-N-GCFvPBg8qq2iUapOCK5VbkjiCv7MR7_i4"
+        "hash": "FPZrmTDYbuRENYs_9pmXV_wZNEUrC7aoyh1CZMYrtHE"
       },
       {
         "field": "arguments",
         "value": "{\"command\": \"rm -r build\", \"timeout\": 1, \"limit\": 1e2, \"name\": \"Café 📱\"}",
-        "hash": "SZC7UQEay0Yo3hFNOuTcOaNKhCRl3NGshU3-umnuXoo"
+        "hash": "JRojqaHeXHVrokcI1fMsl8pA7lFGFVtfFruFM5XIhns"
       },
       {
         "field": "folder_id",
         "value": "folder-2",
-        "hash": "uedMevHsCZkWAv2R3BngqOXfNUrZMOVTZkvTsqm_S1Q"
+        "hash": "I5kyMJLJ7nWzSOWLa2NFZp0d4DpwTAeIs3_S5sDzKCc"
       },
       {
         "field": "folder_name",
         "value": "Other",
-        "hash": "URbeMvEHqMkKfbBS7Zap_rFGm1TgHMxj_MU1MmPO8zY"
+        "hash": "1XYMCqLcV3c95U061MigE9tehepGaplVipDGodGj1Ug"
+      },
+      {
+        "field": "subagent",
+        "value": {
+          "id": "subagent-2",
+          "name": "Reviewer"
+        },
+        "hash": "gU_wbLFrm4l50FP3iCgfZ4PjEX1_LN7aOdemJT4e6MU"
       },
       {
         "field": "session_warning",
         "value": "x",
-        "hash": "VCKQzXJZ9gUL697B4b5LMINnIdGv2225pMF5KXgrF1E"
+        "hash": "pzj6JY8tlwX4evYYSJJCaoBQH0ns0m9NnjBAPhUxG9Q"
       },
       {
         "field": "choices",
         "value": [
           "accept"
         ],
-        "hash": "Tj9OB13vckI3aJtCjsenI_3e9J6zNDO8l3iJS5gnVbM"
+        "hash": "alLvlX_OZ5tIt6oxfYyG1O13AepXMBb5lea1bGBSVZI"
       }
     ],
     "largest_repeats": 19965,
-    "largest_hash": "hzUGnSv6vZ3r0V7UiBMped7EbxXoZkn7JTZR93jjszo"
+    "largest_hash": "RJ-7cT0xPA7iUkTymiRa-pm0giL_6ubW-Ywxh4A16hU"
   },
   "from_computer": [
     {
@@ -2397,9 +2803,9 @@
       "name": "start",
       "texts": [
         "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"remote.ready\",\"size\":254},\"ciphertext\":\"ysikKnSly3nC3vrDCe2zSCcpKfOkGyGqnFimY7b_aqDWJuctFPTGTo-0Wh_hXWa3FJY3U5QfdTBRXOkNP4R7gonw-xnNFbrIj_a_VR-janiNRre4b7bEsMrlj3vZnr5bjXLiArwTOirrltj5edLbLBscboHOjIojjFVkHsVTXbrugI4xRm7tKJee2zZWgwcIHznqW9NEJKnFiWA_Ty9Gh9zEQJsAVAd1p7NlL0zaJmDX8ou758N0BqB6s3GWa4aNrqONEFiwtXzv51aGBVaaZCd_v3K6WD8jgbZ3iOX9zF_GObS73uSI-DLQaUQ7Utv6g5kOiptJxWfScj09XBAkIk-KIRqBoFs5Df2lYYgA\"}",
-        "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":2,\"type\":\"remote.result\",\"size\":1299},\"ciphertext\":\"cLQcAXW_9FwLE6x5Isrb8Dmg136WuNISrcO_vQ4zYHFgFETt6Jbs0JJeaQNN93NM7jDHMZpKmOVExvSIdQ42NO61ltuDaQjV6Pe0aew_Uzhssps0soOwBVZCee1noUpsE3_rmT23fFGv89bS6lv43ne1iMYWzQvekvKx4YA1CLX3Td9w_MvDClClcEcCwcDrwJbQJljDEKIlWpDeGyCHKmjZ4SqWvYNot9eNXjXvoCPGmEqUsShK-Lf7xkif8uduRxenIbBXMyRAVrvFPkrsD0YK-Ir2AvXYc5sPtbcd_Fs8ZeV3nlITf-hOEBVpQykr-ygF-cEZs3ITZlOyQI8yA5uQIlFhVuh1BVv1vMd05gLjhqc1tWYEnHsoMu62_8kS8kJZgV26MDTPPKyqmZpBkcJZbJtrYBPUSRhC2iDef9wF66zrCUX7rY1eqaePWjIdlWYHL856XvDV7b0xWzoQCDHvkEV9EGg7VQs8AHFFKHIF4mlRgcO2NIGSAugVnM4jtjKDnsS4sEIYIckmXEMJHgh8WXcfF7myA1gyG1uonsYGEi6LL1XiiTLGX_Jx0eywJ1_d1IG7AjNXHohDMbwgwwHTKWqdvDcALOK4l83o58_DRZJZghAqcBpuqFXTMeT_KDxdCb9HGlhjg-CbdgZc2zYEa980NnRPn1uxIb8W6KgCqS_YorXixJ1VUOliw5vH4Uf7a975bU1mtuE3SwTgRVyAd3-i2zJnBH4nVPZFkUr0IDcKesDhNRzco64lj_J10QOKUptUc7ogG5oZn8DylXy7LXVuAO1YSmKvduzx-wObRUFYjfiwwBkgqPDMQqEWFJSkalLn6MVXFKz9Fgk9HH9KOVpA5Zp0XxH6PLxMiqeM9Bv_u6BhNL5j9hqpUkmyXoZg6nVZiVQmSPNOcd438iGjWKoM_nj6yPIIfvOEywTwrXAf9d-MJ0CTDQdxvKCcb7OwUcSEoUDWCDR855LIvFef05404t_jI360_7SO2NEZG_xXj3q4k4CsxrnfbwENYVbLUdY-qP653zyeIwGtgdnyh1M3-bCRboeLgvstNkeW6SOyvqCW1a7bJdh7iY7kuHvozOmpPX0iGKY5SciUxqoWWmQ_TUeShOgMkmDYAnUhp9o2AUBBXtpdN1K0ctvFkaHFLlQsw4BPPXZMUbgB0WN4Cizh3iEIR5IGya4ujaqr7HwrWo8yCAWc2ygOafeL0BGw6gmFQ2YUdNlvm3EsWGsTewkVQQbzpy-3r9suSeSG9gCtWyqn9gobP5Ouc8HFe4i8zV-uv6zqHB-74k8tMgwCXORBQn8Sr_PUscuWEY1mOu1b-CDgOgTKHlAffaG_xXIoP7NCbaqJP1dldHS6WC6IjB_kzn3IQTmya__FEWYISKF7ErSqqw5MjBFtmx3o8iXc92IfVVfdo1oxo_t-8sx0WxsK8M04xqug2S71hXK0QBGKbHFnIPnRQ-rOkXvoRgkqAjCuXZ2JJwQY_9bdQdy-iC-4mbaIpoLY3Mg8LfMOrDethq174E9B1rLkq9giMYi9h0EPU5kbyL_dbBWhuDUt_6zmWzINnqVcKrydDI4HpwlARfS92Uv50CN1AWiVMAjS4pYuYKKa6TtgaRWPEOVQKQV_SZGiwYGe5sbKCWk4PndFnwMEPMgdMa3ZXndv4hNJ6j4Cqt1v7pOyLdwOGZTdfqmLKICUHK2cWaAjokEX1aIc_ixu2RkFxhtUnkV6trRFIMa-U4_5h14ZL1ibO_GhOQ\"}",
+        "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":2,\"type\":\"remote.result\",\"size\":1387},\"ciphertext\":\"cLQcAXW_9FwLE6x5Isrb8Dmg136WuNISrcO_vQ4zYHFgFETt6Jbs0JJeaQNN93NM7jDHMZpKmOVExvSIdQ42NO61ltuDaQjV6Pe0aew_Uzhssps0soOwBVZCee1noUpsE3_rmT23fFGv89bS6lv43ne1iMYWzQvekvKx4YA1CLX3Td9w_MvDClClcEcCwcDrwJbQJljDEKIlWpDeGyCHKmjZ4SqWvYNot9eNXjXvoCPGmEqUsShK-Lf7xkif8uduRxenIbBXMyRAVrvFPkrsD0YK-Ir2AvXYc5sPtbcd_Fs8ZeV3nlITf-hOEBVpQykr-ygF-cEZs3ITZlOyQI8yA5uQIlFhVuh1BVv1vMd05gLjhqc1tWYEnHsoMu62_8kS8kJZgV26MDTPPKyqmZpBkcJZbJtrYBPUSRhC2iDef9wF66zrCUX7rY1eqaePWjIdlWYHL856XvDV7b0xWzoQCDHvkEV9EGg7VQs8AHFFKHIF4mlRgcO2NIGSAugVnM4jtjKDnsS4sEIYIckmXEMJHgh8WXcfF7myA1gyG1uonsYGEi6LL1XiiTLGX_Jx0eywJ1_d1IG7AjNXHohDMbwgwwHTKWqdvDcALOK4l83o58_DRZJZghAqcBpuqFXTMeT_KDxdCb9HGlhjg-CbdgZc2zYEa980NnRPn1uxIb8W6KgCqS_YorXixJ1VUOliw5vH4Uf7a975bU1mtuE3SwTgRVyAd3-i2zJnBH4nVPZFkUr0IDcKesDhNRzco64lj_J10QOKUptUc7ogG5oZn8DylXy7LXVuAO1YSmKvduzx-wObRUFYjfiwwBkgqPDMQqEWFJSkalLn6MVXFKz9Fgk9HH9KOVpA5Zp0XxH6PLxMiqeM9Bv_u6BhNL5j9hqpUkmyXoZg6nVZiVQmSPNOcd438iGjWLoR83D-yO9eZpLdiA736jpJpIbMJ0SVBgMo0uTfP4KiWdLV8g3qT2435oDOohyMmp4KppL5JWi0tOG7pccbCvdOlT-2i8Ptif7MdDMbYkHgR5F3r-Wj1GPvLUe5l9DonV96yu-RJ7mD0-Y3Kna-4TX-7eyYk7nIJdh7iYDlpEjk3K6xJWA0QPJmOMbHwroAXXk5TFrDnIksyzPZEnQ7kdw8fBMHFYRSchXgJJqI37zvIkN6kM1Ie2FfB_Fb1DQxWzDt0CseF4pnkPg6gLv6tDcrRKQyA0nV22YwaqHFnVGk807MFXseYo93lSctRWxSJUINUA74rH-vt40_VOjQqXGjFjem8xEcE8LxRN-EY8vk3EH54KK8Fhe7qQxhNwVTBeJaR25X4u6d4pmSFZd-fbI8oHD4KkScFGACfqSoyyQwcbVFfeOHcVF7az_vFDuB1lGywVXQMDfjcePQFGIOBv4CU-Kpqw4VyxZdmB7y8ymZqEkERBDLo1884KF-5Mx0WxsK8IpHnuyr2G7pvzv4RFbCejp9N7KED9zH0y6vSBFmECi7GtXdOhIF79aMHvH-yzCSkayJp4LY88FrOapJvzO6reIk505V1PuZrt1zf_WxlQlQBepQ2PifOl7_t3Bqq_qwUx1Pnu9CeqWBDZMxoQM9Ermw2ETy0HwiAnmGNBXE461tOKLQtHYsUhmUFaJIMQVoRICsnsvd5d6JXT9wMDAdyB0LENUmduGeWWcdulVH8mwHr54BpduyY4sVE5vWJ6fdKZeCN-bCWe5ks1EYmawSuTl81xkFgUUpl1g_5KcUQrF2UlQMVttfs3rXi1HdHev9LBG886m9sfRxMjDnQBw3oroOtxg85rt7xwN3oE5hIAJuoxPhNJ1z6e_TXrh9a8jIvWu2_K8EnAu19G6ARM3Llm1DojqHrsKJgq_wxQPWA0--jiLQJuw\"}",
         "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":3,\"type\":\"remote.result\",\"size\":200},\"ciphertext\":\"34WOQgMbrqAGxy6jyAH9yWsMC2T-ONhZfU74JnnP3abCp0HdyrjBJuC001aSYEL4FPBm9y4UKDSP54YbfOLBXGhgpI65fi9HBtVQo05sMwZ_mFc0ZLQ_8QWR1eYnlKyldLuJUO0BKWxLNscfnOJaZ5vPwbQg2zGruGbVpkZg803VkFP1_dtd9cZEmu6aDy1KW76Nxcjfxqfa8s4lXGeyYPxjQeoYf8L0JWPVU4ooStVXAx9Dg-k0WTYprX67VyGdMVEISV6jZFMAvjET25nLiN9p9BhUCLc8\"}",
-        "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":4,\"type\":\"remote.events\",\"size\":2548},\"ciphertext\":\"NMiR8kyzNh6X8p4FWqDDoxBPpaFvrM00PoRLPSoK_db6vnCTyQiiJtuxAKpplwgrf1VhKvIcB0cJxEH76khLo91pIh5o5uwL7MdMTQeX0fYjRq9atVk-iXKAqXaJlh2Vua7du9JzIeFXA2PlK3yWYQIIkpo2plTZtW-jz_4caVnkWUWJntj5wTahRC7HUVF247uboEp4KbvQFUCEmzMKmavnOBq_fWFjaxexmIQ7YXzFIyhO3ERqau3jGViVF5P-eGG7tOx9aJ9a6eN8T8O4j7YvSBcR_mLvBgGtn7OFFDZgOkMCSyF8iRBMftv_rR6H4dz33k2UqWZxTHSGHXYlEHRBr8e6Qn3vDX734UBvGPTNGiP5MyKHAe0I8Szm_dX0wAMdeFoSAGnKt9k8aAPigYE0AbDfZzETcOGN7YcrkBhE7d6OzqBngBKOKrFkE1Gxjx4GkwhBEsVlwEVRsA5Yp-bEKLhcIM5LnGYz2mvGGSqGdiFwx46d3Q1OtPCJfGk8ATk5xyAGOIQ8uqhEIPPD4FKuGFoWueR24Q2dEUrOFfnekg6qq68rB4qmiNaXa63ujTWanm64ykzYkS07OG4-PL0pFLbhAA63G4hTyBQde2L6qp6kE4os8CHj3fEb8FtaEbIa8iAwoGaLhXigiGVywtIqJXqlmJu_OTGSW7gQDU5wdVPznUjKX6d7Mv-fwinZx3IqYA2QPzrptT0NQ6uVt9GXXMxHb8bqQOtmz9BOg5ywEzcugsi9xcz5CSUltYvzR4pgJd3W5T47axN1frEQh0yN3d3Yoc-sjgFUQjo5vve9zzOmGr4XHIH3CFd41VyOHiIXmFC7fMI-a4V2v4d_FPz0sIi92z2EJ_yWB-BxrBazIp-nlU2v41f7pmZBiWfz-f1UCHz0AiO4RIzBLin9uRr6_mOwtP36Hd0ic5uz7ylSDR_rQrmchCS5xBuY9sLUEaGWSe0q-Ne7sk5f8-xMGD47uYgnwHyA8-nyHrLdRm2cSfjwOLd6HImeiTZnwTH9WeYQotvQj7L9r00ILkyFDMjCujubJhgOfozNJ73kahhPVFeRm9aBHonsECPaw_t6BWpMs2Civzy5_JUssWZPagIz9w-T1QxTe9iO89AJFmRskSpjk2FuS_Kz7TWpbMZRvpfLHKY5gvN_Sd18zGeTPvxnD0J7usFaiaaJXX6yrceh0A-0hh3i80BNDerKJKIG_VfgKSEW0myoizlsmn6BQTKxrvDbveHCiSLyIKjRntJYEy1OCugcSeVmWor5lxtjGnt0WPGKKXzgXg9AKSYrcpGL2WewMAucNecotrAAky-CctdmIJ-y6aPGgD4O5E-BKIzB1BzPCjQTPr9D8MGyB23u661B0kOS6j61fua6CZdb4RR4F6hfZ6pI_DfKyrEBrx8xlM43LcFiJZUxjXTBV5X7icoF7f-uxWdqUKbXqdlH1kOI00tFa0ab-ANOXzjHTWnh3fKX2slHPNLdgIGXMA6QaJp2JW66rE5uZYN8lABFL7aIo5DzAAXnTx7HgxDtDWlHlekebByU6jjRoao3r8YE5wJoF6N973fdbpFrdkLNhALg00eQoHbWTLXVonNGSztPQ2JRBmZVcH1cEm_mlHGbig4LxnzbjRAta5ODlARMou1vreToa1wZxdExDP65GBwltHTWsvocp3lpl9nKolTMIGWjJLsHLN37JxgEbKoYZkVyLgVNTfp7Xzx_m9ofNgCni5BfqcbMqmP72FxBRlq_JsGTgUnEB378eL6Zpds1NUGk-6dr5yZBPitZmCbL3TaD0c8Kuip5H4irtnfiyPsfQOFMSM6zv0xbkI3iAobB2sLHW6x_U_RjKYT3Okj8Fd_DCbtemHg0UEcqskpF-Q_uJW875APU7U3cfs0yOWTyGhmQcsOAiRbUgFRwD7dxduyYNkK5xixCm3Lv4RIDtj6_Q1iT1Ug8fjnjmFUszypKJqyMrbOEsf1LiEjNlidDD7f080qygm0wzXW9rcBD9QCNcMGe2MLCkue2zEw_8t6pACFwIp9FAmlStu5FHVH_RPR-sJBxgbZZCgtSdW9Nzx55IinZbQPCuzA6SClZ0O5Briq3YC4yruIjoz_tPWwsckXj87VJ96mZXvnkfQsRz6598tnghDgQo5TDmNzGtLYRhIO1CST8DD6m579VaL0SkDYN4NOInJeICZ-v1VbLdvA8uZkIvygnIeEedBaTaBiaq3YJl-PMXZzPvI6gUmhI-ZMvy-IMI1uofUfw9HV-DddfN4iw4nuDqdl9aLq-JkJZBCFzWEmVR-m_RA5FXlctgCvobS4a33-o57svrcn4blUOmjiuI1jH1-e2D17gu4KA_9xrwOMdd7FQ9B9SHHxpb9PpjLTrmAeGQi517Azs-2qBQjmRjZOoiEU-XExeB8K2y8qEsfcG4Ad2ZTfPOAEQDxMj4fuZoKt827dQEotjQ-Dp7-6KxU1PUo1lZqo-g8cqY3zjXjs70nQd1ZeQIoMIIwDE8g_4UTDR8i82Tb50EEVo5wjEukQW_xATpSq1pLd03Vceay97Jprx6fuKMTSnUkUVi2wTb2bZXz4fDUQtsaYWyRStptVayp2qfxSKhsqfW1Btz1Q1UsyAGmATRaSzzwYmFLXzAoI7vTh8nb3N87H1Hxbi-qwlK2zJih-_xxnPJ_UrRdqG6TE-25Gkf_b7vpuaGDuDkRynsZ5ja90ZX5e_K9QgxNf34S9XwxbITNwxTQ8zB2bVJgjQ0ITm195SMI1Tbt1ucjAqfySAEV4jLTPND-GnVR__hekmpvu0uGjeK9L7_2z6o-ObJEmYe5yx_YxtMHFVURQ24S-DWxF5c_IxcA6DcPRylVH5dUskcgG3J8rXr9QJTgnX_85YzcYUO9iH7xvnn8INbF86Zn3tR2yV4--L0FHRRUc-M9COytn77Yq0lLkhMI1_iIiUb6nA4BuRSpuzYewu1Gk721IbLmNH1LjvEpCGC8BwfsK2Tfn2wORns-GKodo6E7RGmh23SEPEYdsM41JQ6yYTy0TCxoQEg9xhUbMplnVVMkDr5LXTGypwhh11_lBD0E14HkYYXLj4zqUx_MBVR-_0IXTECcZz2lJ9Y4QstbcaUcQ6zhTROsxFdEgcW4Ah2LP0nXR-MGf0XSXAzh1IF1Nbuz-WEVUXQnfna2J9tgKg2suoOlJ-5Zen5aDXE-Aovb9GjoKu8EhJuGeXaevv2_IfaBzVIPDS__ELlL-8girBhEXtqaodSco9CgWyKNPnyaUAmbI-QLqannKmcnFRGqlQrpAqaWWTojywgcZEuJMv_Wte61mavblqhmX3vykrFRzA9Z2_jse6-hG-s6WaX59Npk9OdpXTWfNOsZrH8axBLl5mhCLKlyXxsZyGYRYsBEpSu_-62Lt-2ThV3yzOVebauRIhI6IdaFQ\"}"
+        "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":4,\"type\":\"remote.events\",\"size\":2968},\"ciphertext\":\"NMiR8kyzNh6X8p4FWqDDoxBPpaFvrM00PoRLPSoK_db6vnCTyQiiJtuxAKpplwgrf1VhKvIcB0cJxBnG4l81sOZ1cih__8UD3f9pWj-Z04sucJVOrW8M_UKaykeqzGSvl5CCqMgWJsFjFl_KGVqQRxwFs4txnELltXKpr8sSJFvHcEX8mvXZ-yi4cDb8QUpA47uboEp4KbvQFUCEmzMKmavnOBq_fWFjaxexmIQ7YXzFIyhO3ERqau3jGViVF5P-eGG7tOx9aJ9a6eN8T8O4j7YvSBcR_mLvBgGtn7OFFDZgOkMCSyF8iRBMftv_rR6H4dz33k2UqWZxTHSGHXYlEHRBr8e6Qn3vDX734UBvGPTNGiP5MyKHAe0I8Szm_dX0wAMdeFoSAGnKt9k8aAPigYE0AbDfZzETcOGN7YcrkBhE7d6OzqBngBKOKrFkE1Gxjx4GkwhBEsVlwEVRsA5Yp-bEKLhcIM5LnGYz2mvGGSqGdiFwx46d3Q1OtPCJfGk8ATk5xyAGOIQ8uqhEIPPD4FKuGFoWueR24Q2dEUrOFfnekg6qq68rB4qmiNaXa63ujTWanm64ykzYkS07OG4-PL0pFLbhAA63G4hTyBQde2L6qp6kE4os8CHj3fEb8FtaEbIa8iAwoGaLhXigiGVywtIqJXqlmJu_OTGSW7gQDU5wdVPznUjKX6d7Mv-fwinZx3IqYA2QPzq46mIDA76LotrBRNRfJc76TKAxw8cX29HyE3VtjMX-i7HkCH9rtZ_qF5c5K4vK4z53JW5_cvJei1SclZ-O5IKz2UgFVTs3pIru0DPoTaUdbtmxBk8_yl3NW19S3hHgMscFL9B2qYdnBbS25s3wxGrbL6qLHfxs0UWMe4f0iUzxphy46lpJgSmWsu0TSiq_Siz4E8WQKzX3pEyps3mm7rODSt07Y5-k_jIfWWL2Q-PShHz-0x_Os4_LF-bfZv9n-pTj9VYYsboaUWQn_sVhwWvRqrnvC77ACy-cHKrwNKBgTdb5_m8o2DzrVdVB_ZXBib6rtxVYP0zaTdXbviadJxdAZpTNMLD1ZEdhExyMntuXG7O9TzvN1ep0HX1RqGPn7z7rsogxqmIPalQu6xHUwwxUdcmKocw2B3xi0Hxln3QnS6v-4DuhaoUS6pDODLFwxL06BdU2lzG4MuAxFx1P8s4Y3ujKTm6ut7ryzw_nwFa8_BgLDPmLaewEw1PhKSEWz239zjk9xWfITHmmsqKEva-Fkj6xeKTViNFGBDpPTPBEGfNrRtLd3As4UDw_Bv7YYzG2BBlaJhclc9eT1yy3dVvKO_8w9b8ErTK5OYlmc9n2vKzbgHZJ5k-WIcvZzEreFzhFMLEE-8W6AW2o87VcxFqStT7sKeKnGIYcv2l1CvkReOUC-zbBy7BR3FM1j857Y7x_JM9_jTGHF8u9wIREv7yqlTJnG6HauoJ10EPPhUQdLUeIt0AITj3sTW2hgrzBhZNHe4aL0YiLaBCQJsFvJCDlrAEkcYc2khtOLsvF9dGhUF2aQBWJ3Vf2NioX2vEQLRyU9jDAobw3ocEB9kA5Q-B97nDEc9ciJh7Oihb21wXVoGCPA7nZpms7HSEPRWYSSBtIcScSEnv_lTub0lUPyiqNyl5-OpPInhUD4bl5vaewLBtVgtYhP_L_FgRyrXSa971U2nt11Jek5xKIdSuuJeRpYMG6ORhKN64YPAtybk5TVrBtXX81ysICLVTizYZD59vQpmnj11cYSBu6KNGFzyzzHT76fP3X2MY0bw-k7-9kumsKQzZUznCMlmiMlIhe7GUwToi-sGb0yPtmUqdNSJ_s_F5Oq4XyRdi80tLIUL9_U_ZtMYGwcjXmEcrSCfwhwD8kRRZZ_0tO-BigPSFr4RSXuUXIa81yImr6DFeHGJqO3w7Jim51NPkqNuCQOUm5nmtZjjz-41dF-GXuXmPbkg9-KA3jkhM012FNZPDD4P-O9qkdo0TXiHYWX-GrqVf0g35m2Xz9s8ANrgSNKo-el4jHg72ky0Ftu5SyEXsoIsAJEXxAre5fHVGmEvJupcZ_mawJDhZeZF5Q2B55IjTYOEbCuzAoTjFR0L4k5TrwInh27aw0siy0aWw6ckro87QOqdSCT_DgK1RX5KpxpMH9inkeo5HEmN274IxegMLsTiDtVheo6e5ddKoek3potcKInYiPCtjn2E_BauFyuIpJ_Gc6IuAPfWvFfQiKoilumbXYUI2etcvtUHQNnKEwy6xbOFHaJQH-7DpyGokPcsHhoyC0vqR5aev3ZUxYdnk1VlHGW-jhAUUGEkBuzhGxdX0b33SorKkc3oL0LRxzgTGyMgjJz-KxH0i48IyerZQmwucJcLFGjQwVCW1-c666yuK0whrAQz04sFrm9WieP2qu1IvmgEN2AUxIB9263dqEp_cB6hl4djDbbkRdFV52r63G-qs73p5eHMRiRuDs1b_Vi1xJXtt9Pvovg59pZWC1DXYh1mBLzc_AJYNFchzBuUWqRDfF4y8gG61zEhwn4Qnerw9esEZMqSzi7bkw3lIUZX8ebYq2q63OIwW-ahsayztaOGXSEWAhBDkypa4GjkrQv9VRzd7hOCiLjYHGHEor2D41H42XGmgTRcO9mRA7E-TnMMBGujx8nr3Q5_qgUz3q7bxiJXSIlge_zg7NK6R0VYrfrm1wyYqZc_76tc2CVjLUnVSn7d15e9ISCcnoIJlvzZS-twRXzQeERf4FBQ94UGrCf1CdktWwmPdHMMNdPsdEaTpXLGLLT1F7azLeTqzpSjT3k7954M2x4XvGNtyo7mj9tqjOaE7fObPootE6JW5AVllixWSTDFk1WP4tJhaNO-EqwQChPlQmMVXKOsuN4dRMCEyDvIYfy4FWbY7YtRugy5RAYQdxbHX4CiS6uvfF2VrTQUd5bIiQkNmgsc3yy-guK4lmiJLVYuObrAiRVs29Pt1rm206xARICjJD1LHTBdrdC8EnIZrmV-yui-1mvunN6d1qXIoRmgizTVfRcuYJ4lJQvTsWzxmVwMZbx5kxUvB-hyUadRis8KifDVVmhgF54UwE3mQLUVoJW_ulibgwrp9cE-_jZirETIA5mR8kMZlv4olDSYE8xBnVOosaSgxfXoZmgfTjyy9RLme_CiHZxxZgH1IKtQPdVnkbVSa0JmVG-kPyhIaqPkYo_dn35KDSGu4uwucdjoL-pwNOrnyVbtrj2LgVP1KHJvGAtqEJmL60j2aMymrorOZ4Bsw9QhaqcIPiw_pLi7oiWrqa2yzxZDYaBrhGvu11LizfogahkcZEuI4uqC5euleV6r991Dqup38qAgDy9Zf82Mu28Fjq9auUDp9JplZCfKvecrgQoozH_KkYfl5whCTKjiK8opKeMxkiBA4Eqb66j7RN-2F60tyyb71jdNM5xpl5S9ac8aCDYdUpy8a4MXjhhkShZ4rm_vif591gy-NzOW1z-ujk_R6f5QxAp3aTUHRYpVwCa9c5f7fxEU0rU9D9xG_mGom6xb33yxbXsC_sU85H5P0PGH-Bc7EkGQRJL2O8PsUtx3rTrEYeIxIIsYa4BJKraY6C4iCvP73aG5COts4Yo9uYxV9XyZ5HByy7_y4vb1mrzRuGGoqt4gayYkJPZt0cmxUf-Vcem9TFzJppuc1bXudJ8Yh4xj4tXI163lEFMYxZQ6cktKfhFDlTRH840vcEh0YHsoGxng4tMoQuO3zJ4tVuHpqKARl3WybV2hX5rCygKF8YHhm4t_1I0SDesLiWZ0UaK1MdTipv1oDt4-Y748oxZ4InecMkzrq6Zb8enKpPbwq1kiDpsPRBn8FPR0QPe7z5NWGquGjrmB_CgDKJ6HjDC-XumvBnAcm81huYwzBqpmpcEJObjFgiX0HR3jNROe_4uD2w-FI6hKAHNULSwhgWr2GuuF_6lSAvVwD1VVDgMcRQBWWRgfsZSvu3CrYsLe71fmlVnI-N3B_5uxzK9SP5vO8\"}"
       ],
       "expected": [
         "remote.ready",
