@@ -510,6 +510,8 @@ async def test_a_mailbox_has_a_size_and_never_drops_an_unread_message(store: Rel
     with pytest.raises(DomainError) as refused:
         await store.put("box", [Item({}, body, "s:7"), Item({}, body, "s:8")], need_reader=True)
     assert (refused.value.status_code, refused.value.code) == (429, "remote.queue_full")
+    assert refused.value.params == {"retry_after": relay.FULL_RETRY_SECONDS}
+    assert refused.value.headers == {"Retry-After": str(relay.FULL_RETRY_SECONDS)}
     bodies, after = await _read(store, "one", cursor, 7)
     assert len(bodies) == 7
     # The next read tells that the messages before it are sent.

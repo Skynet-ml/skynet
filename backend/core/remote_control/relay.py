@@ -95,6 +95,8 @@ CHECK_SECONDS = 3.0
 CHECK_LIMIT_SECONDS = 5.0
 _CHECK_TIMEOUT = "5000ms"
 OFFLINE_SECONDS = 45
+# A full mailbox has space again when its reader reads on, so there is no exact time.
+FULL_RETRY_SECONDS = 5
 MESSAGE_SECONDS = 600
 LAST_SEEN_STEP = timedelta(seconds=60)
 
@@ -418,7 +420,7 @@ def _too_many(code: str, wait: int) -> DomainError:
 
     Args:
         code: The code of the limit.
-        wait: Seconds until its window ends.
+        wait: Seconds until the sender can try again.
 
     Returns:
         The 429, with the seconds in the error and in the standard header.
@@ -800,7 +802,7 @@ class RedisStore:
         if answer == "offline":
             raise DomainError("remote.offline", status=409)
         if answer == "full":
-            raise DomainError("remote.queue_full", status=429)
+            raise _too_many("remote.queue_full", FULL_RETRY_SECONDS)
         return [bool(new) for new in answer]
 
     async def touch(self, box: str, ttl: int) -> None:
@@ -962,7 +964,7 @@ class MemoryStore:
                 fresh.append(item)
         sizes = [len(json.dumps(item.meta)) + len(item.body.encode()) for item in fresh]
         if fresh and not found.sweep(now, sender, sizes):
-            raise DomainError("remote.queue_full", status=429)
+            raise _too_many("remote.queue_full", FULL_RETRY_SECONDS)
         for item, size in zip(fresh, sizes, strict=True):
             ms, sequence = _order(found.last)
             present = int(now * 1000)

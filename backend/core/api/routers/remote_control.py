@@ -634,7 +634,8 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
 
         `remote.batch_too_large` has `limit` and `unit` (`bytes`, `messages`,
         `commands`, `parts` or `pairing_requests`): split the batch. A 429 has
-        `retry_after` in seconds, and then the same batch can pass.
+        `retry_after` in seconds, and then the same batch can pass. For
+        `remote.queue_full` it can pass only when the computer reads on.
 
         Args:
             computer_id: The computer.
