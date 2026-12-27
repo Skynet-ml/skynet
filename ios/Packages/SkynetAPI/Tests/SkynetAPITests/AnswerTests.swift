@@ -20,6 +20,7 @@ private typealias Schemas = Components.Schemas
         "POST /desktop/link/email/start": Schemas.EmailCodeStartResponse.self,
         "POST /desktop/link/email/verify": Schemas.LinkAuthorizeResponse.self,
         "POST /desktop/link/revoke": Operations.RevokeLink.Output.Ok.Body.JsonPayload.self,
+        "GET /remote-control/computers": [Schemas.PhoneComputer].self,
         "POST /desktop/link/token": Schemas.LinkTokenResponse.self,
         "GET /desktop/v1/balance": Schemas.DesktopBalance.self,
         "GET /desktop/v1/whoami": Schemas.DesktopWhoami.self,
