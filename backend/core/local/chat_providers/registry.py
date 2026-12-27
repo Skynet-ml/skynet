@@ -59,8 +59,9 @@ _last_models: dict[str, list[ProviderModel]] = {}
 _installed: dict[str, bool] = {}
 # The provider and the account of each sign-in that its CLI said is missing.
 _signed_out: set[tuple[str, str]] = set()
-# The providers that answered a list since the start of the process, and the lists that run now.
-_answered: set[str] = set()
+# The provider and the account (only for Codex) of each list that answered since the start of the process, and the
+# lists that run now.
+_answered: set[tuple[str, str]] = set()
 _listing: Counter[str] = Counter()
 # The rows of the last lists by provider and account, for the time after a restart. Only a new list knows if they are
 # still true, so nothing but :func:`known_clis` reads them.
@@ -310,10 +311,15 @@ async def _rows(
         (_signed_out.add if out else _signed_out.discard)(key)
         if provider.provider_id not in (_CODEX, _ANTIGRAVITY):
             _last_models[provider.provider_id] = models
-        _answered.add(provider.provider_id)
+        # Only the models of Codex depend on the account.
+        _answered.add(key if provider.provider_id == _CODEX else (provider.provider_id, ""))
     rows = await asyncio.to_thread(_menu_rows, provider, label, models, folder)
     if (models or out) and provider.provider_id != _ANTIGRAVITY:
-        await asyncio.to_thread(_keep_rows, provider.provider_id, account, rows)
+        kept = rows
+        if is_claude and account:
+            # The next start shows the default account, whose folder can allow more or less.
+            kept = _menu_rows(provider, label, models, await asyncio.to_thread(_claude_folder, None))
+        await asyncio.to_thread(_keep_rows, provider.provider_id, account, kept)
     return rows, out
 
 
@@ -595,6 +601,20 @@ def _keep_rows(provider_id: str, account: str | None, rows: list[dict[str, Any]]
             logger.warning("The model lists for the next start were not saved (%s)", type(error).__name__)
 
 
+def _usable_codex() -> list[str]:
+    """List the Codex accounts that a new chat can use.
+
+    Returns:
+        Their ids, the default account first.
+    """
+    try:
+        return [
+            account.id for account in sorted(accounts(_CODEX), key=lambda one: not one.default) if not account.paused
+        ]
+    except AccountError:
+        return [FIRST]
+
+
 def _known_codex_rows(kept: Mapping[str, list[dict[str, Any]]]) -> list[dict[str, Any]]:
     """Collect the Codex models of each account that a new chat can use, because the plan decides them.
 
@@ -604,14 +624,8 @@ def _known_codex_rows(kept: Mapping[str, list[dict[str, Any]]]) -> list[dict[str
     Returns:
         The rows of the default account, then the other models of the other accounts.
     """
-    try:
-        usable = [
-            account.id for account in sorted(accounts(_CODEX), key=lambda one: not one.default) if not account.paused
-        ]
-    except AccountError:
-        usable = [FIRST]
     rows: dict[str, dict[str, Any]] = {}
-    for account in usable:
+    for account in _usable_codex():
         for row in _codex_rows.get(account) or kept.get(account, []):
             rows.setdefault(row["value"], row)
     return list(rows.values())
@@ -630,6 +644,22 @@ def account_lacks_model(provider_id: str, account_id: str, value: str) -> bool:
     """
     rows = _codex_rows.get(account_id) if provider_id == _CODEX else None
     return bool(rows) and all(row["value"] != value for row in rows or [])
+
+
+def _is_listed(provider_id: str) -> bool:
+    """Tell whether each list of a provider answered in this process.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        For Codex, only when each account that a new chat can use has its list.
+    """
+    if provider_id == _ANTIGRAVITY:
+        # Only a person starts this list, and the default row always runs.
+        return True
+    keys = _usable_codex() if provider_id == _CODEX else [""]
+    return all((provider_id, key) in _answered for key in keys)
 
 
 def known_clis() -> list[KnownCli]:
@@ -668,8 +698,7 @@ def known_clis() -> list[KnownCli]:
                 enabled=_shows(provider, choice),
                 rows=tuple(rows),
                 steers="steer" in provider.capabilities,
-                # Only a person starts the list of Antigravity, and its default row always runs.
-                is_listed=provider.provider_id in _answered or provider.provider_id == _ANTIGRAVITY,
+                is_listed=_is_listed(provider.provider_id),
                 is_listing=_listing[provider.provider_id] > 0,
             )
         )

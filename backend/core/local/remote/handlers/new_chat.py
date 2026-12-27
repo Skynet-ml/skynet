@@ -13,7 +13,6 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
-from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -27,7 +26,7 @@ from ....connectors.github_repo import RepoFetchError
 from ....remote_control.protocol import Code, Command, Result
 from ....storage.models import AgentConversationModel
 from ... import byok_sync, cli_accounts, command_sandbox, git_access, workspace
-from ...clones import WorkspaceError
+from ...clones import WorkspaceError, existing_clone
 from .. import capabilities, policy
 from ..capabilities import Choice, ChoiceError, Choices
 from ..policy import LimitError, Limits
@@ -263,7 +262,7 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
             return started
         try:
             choice = await asyncio.to_thread(_choose, body, steps)
-            if choice.repository is not None and not (Path(choice.folder) / ".git").is_dir():
+            if choice.repository is not None and not await asyncio.to_thread(_has_clone, choice.repository):
                 await _clone(choice, steps)
             steps.tell("start")
             await steps.start(
@@ -293,6 +292,18 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
             logger.warning("A new chat of a phone failed (%s)", type(error).__name__)
             return refused(*_NOT_STARTED)
     return started
+
+
+def _has_clone(repository: str) -> bool:
+    """Tell whether the clone of a repository is there.
+
+    Args:
+        repository: ``owner/name``.
+
+    Returns:
+        False also for a folder that a link took over; the clone step then refuses it.
+    """
+    return existing_clone(settings.local_state_dir, repository) is not None
 
 
 async def _clone(choice: Choice, steps: Steps) -> None:

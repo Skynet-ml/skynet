@@ -191,7 +191,7 @@ class Computer:
         )
         model = ProviderModel("m1", "Model 1", efforts=("low", "high"))
         registry._installed.update(dict.fromkeys(BUILT_IN, True))
-        registry._answered.update(BUILT_IN)
+        registry._answered.update((name, "first" if name == "codex-cli" else "") for name in BUILT_IN)
         registry._last_models.update({name: [model] for name in BUILT_IN if name not in ("codex-cli", "antigravity")})
         registry._codex_rows["first"] = registry._menu_rows(registry.PROVIDERS["codex-cli"], None, [model], {})  # fmt: skip
 
@@ -735,9 +735,9 @@ async def test_pi_refuses_a_text_during_a_compaction_with_no_harm() -> None:
 def test_the_state_of_the_model_lists(computer: Computer) -> None:
     """A list that nobody read is ``unknown``, and ``loading`` while the desk reads it. Antigravity waits for a person."""
     assert computer.report()["models_state"] == "ready"
-    registry._answered.remove("antigravity")
+    registry._answered.remove(("antigravity", ""))
     assert computer.report()["models_state"] == "ready"
-    registry._answered.remove("muse")
+    registry._answered.remove(("muse", ""))
     assert computer.report()["models_state"] == "unknown"
     registry._listing["muse"] += 1
     assert computer.report()["models_state"] == "loading"
@@ -748,6 +748,35 @@ def test_the_state_of_the_model_lists(computer: Computer) -> None:
     # Without the catalog of Skynet credit, the models of the server are missing.
     computer.menu = [row for row in computer.menu if row.byok_provider]
     assert computer.report()["models_state"] == "unknown"
+
+
+def test_a_codex_account_with_no_list_is_not_ready(computer: Computer) -> None:
+    """The plan of each account has its own models, so one list does not speak for the other account."""
+    first, second = CliAccount("first", "codex-cli", "", default=True), CliAccount("b" * 32, "codex-cli", "Work")
+    computer.accounts(first, second)
+    assert computer.report()["models_state"] == "unknown"
+    registry._answered.add(("codex-cli", second.id))
+    assert computer.report()["models_state"] == "ready"
+
+
+async def test_the_list_of_another_claude_account_keeps_the_rows_of_the_default(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a restart the phone sees what the default account can do."""
+    provider = registry.PROVIDERS["claude-code"]
+    monkeypatch.setattr(type(provider), "available", lambda _self: True)
+    monkeypatch.setattr(provider, "list_account_models", lambda *_: asyncio.sleep(0, [ProviderModel("m", "M")]))
+    monkeypatch.setattr(registry, "_claude_folder", lambda account: {"account": account or "default"})
+    real = registry._menu_rows
+
+    def menu_rows(*args: Any) -> list[dict[str, Any]]:
+        """Show the account of the folder in each row."""
+        return [{**row, "capabilities": [args[3].get("account", "")]} for row in real(*args[:3], {})]
+
+    monkeypatch.setattr(registry, "_menu_rows", menu_rows)
+    rows, _ = await registry.host_cli_listing(provider_id="claude-code", claude_account="c" * 32)
+    assert rows[0]["capabilities"] == ["c" * 32]
+    assert registry._kept_rows()["claude-code"][""][0]["capabilities"] == ["default"]
 
 
 async def test_the_models_stay_after_a_restart(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -763,7 +792,7 @@ async def test_the_models_stay_after_a_restart(computer: Computer, monkeypatch: 
     for one in (provider, codex):
         monkeypatch.setattr(type(one), "available", lambda _self: True)
         monkeypatch.setattr(one, "list_models", listed)
-    registry._answered.difference_update(("claude-code", "codex-cli"))
+    registry._answered.difference_update((("claude-code", ""), ("codex-cli", "first")))
     for name in ("claude-code", "codex-cli"):
         await registry.host_cli_listing(provider_id=name)
     assert seen[0] == "loading"
@@ -1223,6 +1252,23 @@ async def test_a_chat_in_a_present_clone_has_no_clone_step(desk: Desk) -> None:
     assert (desk.steps, desk.cloned) == (["start"], [])
 
 
+async def test_a_clone_folder_that_a_link_took_over_starts_no_chat(desk: Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The look at the clone is the careful one of ``clones.py``, and it does not run on the event loop."""
+    desk.computer.approve_clones()
+    desk.computer.clone("owner/repo")
+    row = desk.computer.report()["repositories"][0]
+    asked: list[tuple[str, bool]] = []
+
+    def existing(_state: str, repository: str) -> None:
+        """Refuse the folder, as for a link to a server."""
+        asked.append((repository, threading.current_thread() is threading.main_thread()))
+
+    monkeypatch.setattr(new_chat, "existing_clone", existing)
+    wanted = {"repository_id": row["repository_id"], "branch": "main"}
+    await desk.run(desk.computer.body(folder_id=None, repository=wanted))
+    assert (asked, desk.cloned) == ([("owner/repo", False)], ["owner/repo"])
+
+
 def test_the_branch_is_asked_at_github(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
     """Only the exact branch counts, because git also lists a longer name that ends the same."""
     computer.approve_clones()
@@ -1490,7 +1536,7 @@ async def phoned(world: World, picked: None, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(registry, "_last_models", {"fake": [model]})
     monkeypatch.setattr(registry, "_codex_rows", {"first": registry._menu_rows(codex, None, [model], {})})
     monkeypatch.setattr(registry, "_signed_out", set())
-    monkeypatch.setattr(registry, "_answered", {"fake", "codex-cli"})
+    monkeypatch.setattr(registry, "_answered", {("fake", ""), ("codex-cli", "first")})
     paused = CliAccount("a" * 32, "codex-cli", "Work", paused=True)
     cli_accounts._write({"codex-cli": [CliAccount("first", "codex-cli", "", default=True), paused], "claude-code": []})
     menu = [row for row in MENU if row.value in ("openrouter/a/managed", "lab::openai/local-1")]

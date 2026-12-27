@@ -241,14 +241,14 @@ def test_a_half_clone_of_a_stopped_app_goes_away(tmp_path: Path, mac_git: list[s
     owner = tmp_path / "clones" / "acme"
     half, other = owner / ".app.clone-a1b2_c3d" / "app", owner / ".app2.clone-a1b2_c3d" / "app2"
     # A repository can have such a name, and its clone has a ".git" of its own.
-    named = owner / ".app.clone-backup0"
+    named = owner / ".app.clone-backup00"
     for folder in (half, other, named):
         (folder / ".git").mkdir(parents=True)
 
     folder, created = workspace.ensure_clone(str(tmp_path), "acme/app")
 
     assert (created, (folder / "app.py").exists()) == (True, True)
-    assert sorted(entry.name for entry in owner.iterdir()) == [".app.clone-backup0", ".app2.clone-a1b2_c3d", "app"]
+    assert sorted(entry.name for entry in owner.iterdir()) == [".app.clone-backup00", ".app2.clone-a1b2_c3d", "app"]
 
 
 @pytest.mark.parametrize("repository", ["acme/..", "../app", "./app", "acme", "acme/app/x", "acme/a b"])
