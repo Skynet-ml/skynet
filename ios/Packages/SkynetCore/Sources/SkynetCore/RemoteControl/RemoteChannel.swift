@@ -94,8 +94,8 @@ public actor RemoteChannel {
             body: command.plaintext(counter: number, expiresAt: expiresAt, signature: signature))
     }
 
-    /// Reads one text from the computer. Returns `nil` when more parts of the message must come, and for a
-    /// text or a batch that the phone had before.
+    /// Reads one text from the computer. Returns `nil` when more parts of the message must come, for a batch that
+    /// the phone had before, and for a text with a counter that is not higher than the last one.
     ///
     /// - Throws: After `eventsMissing` the session cannot go on. Open a new session, and follow the chat and
     ///   the list again from the last event id that came before the gap.

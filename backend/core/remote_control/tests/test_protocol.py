@@ -265,8 +265,8 @@ def test_work_and_consent_lists() -> None:
         "chats.resume_queue",
     }
     work = {name for name, spec in COMMANDS.items() if spec.work}
-    # An edit starts nothing. The limits hold again when the message starts.
-    assert work == (consent - {"chats.edit_queued"}) | {"chats.approve", "controls.approve_session"}
+    # An edit is work too: the message can come from the computer, with a mode above the limit of the phone.
+    assert work == consent | {"chats.approve", "controls.approve_session"}
 
 
 def test_parts_have_their_own_rate() -> None:
@@ -630,7 +630,10 @@ def test_status_tells_what_became_of_a_command() -> None:
     done = {"state": "done", "code": "ok", "ids": {"queued_message_id": "q-1"}}
     assert ask_status(log, command.command_id) == done
     log.finish("phone", command.command_id, Result(Code.FAILED, {}, "turn_running", "A turn runs."))
-    refusal = {"state": "refused", "code": "failed", "reason": "turn_running", "message": "A turn runs.", "ids": {}}
+    failure = {"state": "done", "code": "failed", "reason": "turn_running", "message": "A turn runs.", "ids": {}}
+    assert ask_status(log, command.command_id) == failure
+    log.finish("phone", command.command_id, Result(Code.NOT_ALLOWED, {}, "mode"))
+    refusal = {"state": "refused", "code": "not_allowed", "reason": "mode", "ids": {}}
     assert ask_status(log, command.command_id) == refusal
 
 
@@ -710,7 +713,7 @@ def test_request_that_is_too_large_cannot_be_approved() -> None:
 
 @pytest.mark.parametrize("case", VECTORS["from_computer"], ids=lambda case: case["name"])
 def test_messages_from_the_computer(case: dict[str, Any]) -> None:
-    """A changed, repeated, missing or reordered batch is refused, and parts join in order.
+    """A changed, missing or reordered batch is refused, a repeated one is dropped, and parts join in order.
 
     Args:
         case: Texts in one session, and what the phone says to each one.
