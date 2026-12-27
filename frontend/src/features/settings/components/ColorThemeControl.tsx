@@ -8,6 +8,7 @@ import { cn } from "@/shared/lib/utils";
 import { COLOR_THEMES, type ColorTheme } from "@/shared/lib/color-theme";
 import type { CustomTheme } from "@/shared/lib/custom-theme";
 import { useColorTheme } from "@/shared/providers";
+import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
 
 const THEME_KEYS = {
   system: "settings.account.theme.system",
@@ -294,7 +295,7 @@ export function ColorThemeControl() {
           <span id={`${name}-label`} className="text-sm font-medium text-foreground">
             {msg("settings.account.theme.title")}
           </span>
-          <span className="text-xs text-muted-foreground/80">
+          <span className={SETTINGS_DESCRIPTION_CLASS}>
             {msg("settings.account.theme.subtitle")}
           </span>
         </div>

@@ -2,8 +2,10 @@
 
 /** The kit's progress bar (SKY-1054): how many rows have a label, and the current row's place. */
 
+import { AnimatePresence } from "motion/react";
+
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { Check } from "@/shared/ui/icons";
+import { DrawnCheck } from "@/shared/ui/icon-swap";
 import { TaskProgress } from "@/shared/ui/task-progress";
 
 import type { KitState } from "./ComponentView";
@@ -24,7 +26,7 @@ export function ProgressBar({ kit }: { kit: KitState }) {
   const label = formatMsg("artifacts.kit.progress.count", { done, total });
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums text-muted-foreground">
         <span>{label}</span>
         {kit.current && (
           // The row's own number, as in the row viewer and the table, so a filter never changes it.
@@ -38,12 +40,19 @@ export function ProgressBar({ kit }: { kit: KitState }) {
         done={total > 0 && done === total}
         aria-label={label}
       />
-      {total > 0 && done === total && (
-        <p role="status" className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-          <Check className="size-3.5" aria-hidden />
-          {msg("artifacts.kit.progress.all_done")}
-        </p>
-      )}
+      {/* The check draws when the last label lands, not on a dataset that opens complete. */}
+      <AnimatePresence initial={false}>
+        {total > 0 && done === total && (
+          <p
+            key="done"
+            role="status"
+            className="flex items-center gap-1.5 text-xs font-medium text-foreground"
+          >
+            <DrawnCheck className="size-3.5" />
+            {msg("artifacts.kit.progress.all_done")}
+          </p>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

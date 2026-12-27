@@ -18,6 +18,8 @@ import {
   Plus,
 } from "@/shared/ui/icons";
 import { EmptyState } from "@/shared/ui/empty-state";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { ignoreForeignPress, openMenuByKey } from "@/shared/ui/sidebar-row";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -133,6 +135,34 @@ export function SidebarListEmpty({ icon, title }: { icon: MenuIcon; title: strin
       iconWrap="tile"
       title={title}
       className="px-1 py-10 [&_p]:text-balance"
+    />
+  );
+}
+
+/**
+ * The row of a sidebar list that did not load, in place of its empty state.
+ *
+ * Args:
+ *   message: What did not load.
+ *   onRetry: Reads the list again.
+ *   retrying: Whether that read runs now.
+ */
+export function SidebarListError({
+  message,
+  onRetry,
+  retrying,
+}: {
+  message: string;
+  onRetry: () => void;
+  retrying: boolean;
+}) {
+  return (
+    <InlineErrorRow
+      message={message}
+      className="mt-2 items-center py-2"
+      action={
+        <RetryIconButton label={msg("settings.retry")} onClick={onRetry} loading={retrying} />
+      }
     />
   );
 }

@@ -64,6 +64,7 @@ import { rememberLayout } from "@/shared/lib/layout-hint";
 import { jobsColumnGate, useExperienceLevel } from "@/features/experience";
 import { formatScore } from "../lib/status-badges";
 import { StatusBadge } from "@/shared/ui/status-badge";
+import { ROW_MOTION, rowTransition } from "@/shared/ui/list-motion";
 
 type ColResize = ReturnType<typeof useColumnResize>;
 
@@ -147,7 +148,7 @@ type JobsTabProps = {
   filters: Record<string, Set<string>>;
   setColumnFilter: (col: string, values: Set<string>) => void;
   openFilter: string | null;
-  setOpenFilter: (col: string | null) => void;
+  setOpenFilter: React.Dispatch<React.SetStateAction<string | null>>;
   filterOptions: Record<string, Array<{ value: string; label: string }>>;
   showSharedColumns: boolean;
   sessionUser: string;
@@ -163,21 +164,6 @@ type JobsTabProps = {
 };
 
 const MotionTableRow = motion.create(TableRow);
-
-const ROW_EASE = [0.2, 0.8, 0.2, 1] as const;
-
-// Rows keep their identity across sort and filter changes so a sort glides
-// each row to its new place and a filter fades the dropped rows out.
-const ROW_MOTION = {
-  initial: { opacity: 0, y: 4 },
-  animate: { opacity: 1, y: 0 },
-  exit: { opacity: 0, transition: { duration: 0.15, ease: ROW_EASE } },
-};
-
-function rowTransition(idx: number) {
-  const enter = { duration: 0.3, ease: ROW_EASE, delay: Math.min(idx, 12) * 0.03 };
-  return { layout: { duration: 0.3, ease: ROW_EASE }, opacity: enter, y: enter };
-}
 
 export function JobsTab({
   data,
@@ -579,7 +565,9 @@ export function JobsTab({
                                 data-label={msg("dashboard.col.role")}
                                 collapse={columnCollapse("role")}
                               >
-                                <RoleBadge role={job.role} />
+                                <div className="flex items-center justify-center">
+                                  <RoleBadge role={job.role} />
+                                </div>
                               </TableCell>
                             </>
                           )}
@@ -588,7 +576,10 @@ export function JobsTab({
                             data-label={msg("auto.features.dashboard.components.jobstab.literal.3")}
                             collapse={columnCollapse("status")}
                           >
-                            <StatusBadge status={job.status} compact />
+                            {/* Without the flex box the badge sits on the cell's baseline, below the row's center. */}
+                            <div className="flex items-center justify-center">
+                              <StatusBadge status={job.status} compact />
+                            </div>
                           </TableCell>
                           <TableCell
                             className="px-2 text-center text-xs text-muted-foreground truncate overflow-hidden whitespace-nowrap"

@@ -71,3 +71,40 @@ void test("the fill follows the lit row when a search removes and adds rows", as
   await React.act(async () => root.unmount());
   container.remove();
 });
+
+void test("the fill takes the new row width when the menu changes size", async () => {
+  let resized = () => {};
+  let watched: Element | null = null;
+  globalThis.ResizeObserver = class {
+    constructor(callback: () => void) {
+      resized = callback;
+    }
+    observe(target: Element) {
+      watched = target;
+    }
+    unobserve() {}
+    disconnect() {
+      watched = null;
+    }
+  } as unknown as typeof ResizeObserver;
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () =>
+    root.render(
+      <div>
+        <SlidingHighlight />
+        <div role="option" aria-selected />
+      </div>,
+    ),
+  );
+  const fill = container.querySelector<HTMLElement>(".bui-menu-highlight")!;
+  assert.equal(watched, fill.parentElement);
+  const row = container.querySelector('[role="option"]')!;
+  Object.defineProperty(row, "offsetWidth", { value: 320 });
+  resized();
+  assert.equal(fill.style.width, "320px");
+  await React.act(async () => root.unmount());
+  assert.equal(watched, null);
+  container.remove();
+});

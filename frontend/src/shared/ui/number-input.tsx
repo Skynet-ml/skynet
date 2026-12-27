@@ -2,10 +2,17 @@
 
 import * as React from "react";
 import { Minus, Plus } from "@/shared/ui/icons";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
 import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+
+// Inset: the box clips what its buttons paint outside themselves.
+const STEP_BUTTON_CLASS = cn(
+  "flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors duration-150 ease-out motion-reduce:transition-none disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer",
+  FOCUS_RING_INSET,
+);
 
 interface NumberInputProps {
   id?: string;
@@ -101,7 +108,10 @@ export function NumberInput({
     <div
       data-slot="number-input"
       className={cn(
-        "flex items-center rounded-xl border border-input/90 bg-background/75 backdrop-blur-sm overflow-hidden",
+        "flex items-center rounded-xl border bg-background/75 backdrop-blur-sm overflow-hidden transition-[border-color,box-shadow] has-[input:focus-visible]:ring-[3px]",
+        ariaInvalid
+          ? "border-destructive has-[input:focus-visible]:ring-destructive/20"
+          : "border-input/90 has-[input:focus-visible]:border-ring has-[input:focus-visible]:ring-ring/50",
         // On touch each of the three parts is at least 44px wide; a narrower field cuts off the plus.
         "[@media(any-pointer:coarse)]:min-w-[134px]",
         size === "sm" ? TOUCH_FIELD_SM : TOUCH_FIELD,
@@ -114,7 +124,7 @@ export function NumberInput({
           type="button"
           onClick={decrement}
           disabled={disabled || (min != null && numValue <= min)}
-          className="flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors duration-150 ease-out motion-reduce:transition-none disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+          className={cn(STEP_BUTTON_CLASS, "rounded-s-[inherit]")}
           aria-label={msg("shared.number_input.decrease")}
         >
           <Minus className="size-3" />
@@ -159,7 +169,7 @@ export function NumberInput({
           type="button"
           onClick={increment}
           disabled={disabled || (max != null && numValue >= max)}
-          className="flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors duration-150 ease-out motion-reduce:transition-none disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+          className={cn(STEP_BUTTON_CLASS, "rounded-e-[inherit]")}
           aria-label={msg("shared.number_input.increase")}
         >
           <Plus className="size-3" />

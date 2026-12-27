@@ -75,9 +75,10 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   maximumScale: 5,
+  // --background of each theme in globals.css.
   themeColor: [
-    { media: "(prefers-color-scheme: light)", color: "#FCFCFB" },
-    { media: "(prefers-color-scheme: dark)", color: "#151515" },
+    { media: "(prefers-color-scheme: light)", color: "#ffffff" },
+    { media: "(prefers-color-scheme: dark)", color: "#1d1b1b" },
   ],
 };
 

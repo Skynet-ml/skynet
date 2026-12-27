@@ -275,7 +275,7 @@ export function HuggingFaceImportDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={cn(
-          "flex flex-col gap-0 overflow-hidden p-0 transition-[max-width,width] duration-200 ease-out motion-reduce:transition-none",
+          "flex flex-col gap-0 overflow-hidden p-0 [--dialog-close-y:1.967rem] transition-[max-width,width] duration-200 ease-out motion-reduce:transition-none",
           // Same footprint as the dataset detail dialog so the two read as one family.
           previewExpanded
             ? "max-h-[85dvh] w-[96vw] max-w-[96vw] sm:max-w-[96vw]"

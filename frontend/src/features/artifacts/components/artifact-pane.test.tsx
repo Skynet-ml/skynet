@@ -249,6 +249,37 @@ const clickChip = (host: HTMLElement, id: string, which: "select" | "close" = "s
       .click(),
   );
 
+void it("an opened tab scrolls its whole chip into view until the chip stops growing", async () => {
+  const proto = HTMLElement.prototype;
+  const { scrollIntoView, getAnimations } = proto;
+  const scrolled: Array<string | undefined> = [];
+  const grow = { playState: "running" };
+  try {
+    // Chromium returns a promise here; an effect that returned it would fail as its cleanup.
+    proto.scrollIntoView = function (this: HTMLElement) {
+      scrolled.push(this.dataset.chip);
+      return Promise.resolve();
+    } as typeof scrollIntoView;
+    proto.getAnimations = () => [grow as Animation];
+    const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
+    await act(async () => openPaneTab({ kind: "subagents", ref: null, preview: false }));
+    scrolled.length = 0;
+    await clickPlus(view.host);
+    const frames = () => act(async () => void (await new Promise((r) => setTimeout(r, 30))));
+    await frames();
+    assert.ok(scrolled.length > 2, "it scrolls again while the chip grows");
+    assert.deepEqual([...new Set(scrolled)], ["overview"], "the chip, with its close button");
+    grow.playState = "finished";
+    await frames();
+    const count = scrolled.length;
+    await frames();
+    assert.equal(scrolled.length, count, "no more scrolls after the growth");
+    await view.unmount();
+  } finally {
+    Object.assign(proto, { scrollIntoView, getAnimations });
+  }
+});
+
 void it("the + button opens an Overview tab; a pick there takes its place in the row", async () => {
   const view = await mount(<PaneHost changes={<p>{CHANGES_TEXT}</p>} />);
   await act(async () => openPaneTab({ kind: "subagents", ref: null, preview: false }));

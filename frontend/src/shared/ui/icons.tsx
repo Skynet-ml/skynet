@@ -378,6 +378,8 @@ export const ChatCenteredDots = /* @__PURE__ */ fillable("ChatCenteredDots", Cha
 export const ChatText = /* @__PURE__ */ bold("ChatText", ChatTextBold);
 export const ChatsCircle = /* @__PURE__ */ fillable("ChatsCircle", ChatsCircleBold, ChatsCircleFill);
 export const CircleNotch = /* @__PURE__ */ bold("CircleNotch", CircleNotchBold);
+export const CHECK_PATH = "M4.75 12.5L9.5 17.25L19.25 6.75";
+export const CHECK_STROKE = 1.75;
 // The Hairline check, Skynet's own mark for "done": one thin stroke. The Mac app's startup timeline keeps the older Feather check.
 export const Check: Icon = /* @__PURE__ */ forwardRef<SVGSVGElement, IconProps>(function Check(
   { size = "1em", color = "currentColor", weight: _weight, mirrored: _mirrored, alt: _alt, ...props },
@@ -397,7 +399,7 @@ export const Check: Icon = /* @__PURE__ */ forwardRef<SVGSVGElement, IconProps>(
       strokeLinejoin: "round",
       ...props,
     },
-    createElement("path", { d: "M4.75 12.5L9.5 17.25L19.25 6.75", strokeWidth: 1.75 }),
+    createElement("path", { d: CHECK_PATH, strokeWidth: CHECK_STROKE }),
   );
 });
 export const CheckCircle = /* @__PURE__ */ fillable("CheckCircle", CheckCircleBold, CheckCircleFill);

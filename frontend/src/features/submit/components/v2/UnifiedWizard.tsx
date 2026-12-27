@@ -60,6 +60,7 @@ import { InputsStep } from "./InputsStep";
 import { MetricStep } from "./MetricStep";
 import { OptimizerStep } from "./OptimizerStep";
 import { TaskStep } from "./TaskStep";
+import { FieldRefusalContext, type FieldRefusal } from "./field-refusal";
 
 const STEP_VIEWS: Record<WizardStepId, (page: number, back: () => void, pane: boolean) => ReactNode> = {
   task: (page) => <TaskStep page={page} />,
@@ -168,6 +169,13 @@ function SetupDraftBar() {
   return null;
 }
 
+/**
+ * A phone on its side: the frame takes most of the page's padding and closer
+ * gaps, so the card keeps room for its content above the buttons and the tab bar.
+ */
+const SHORT_PHONE =
+  "[@media(max-width:767px)_and_(max-height:480px)]:-my-4 [@media(max-width:767px)_and_(max-height:480px)]:h-[calc(100dvh-var(--header-height)-var(--tabbar-height,0px)-1rem)] [@media(max-width:767px)_and_(max-height:480px)]:gap-2";
+
 function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const w = useWizardV2Shell();
   // In a chat, the fields wait while the draft loads, the agent or another tab holds it, or a newer one waits.
@@ -272,6 +280,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   // keeps its move mark until the move lands.
   const [waitingOn, setWaitingOn] = useState<{ screen: string; agent: boolean } | null>(null);
   if (waitingOn !== null && waitingOn.screen !== visibleScreen) setWaitingOn(null);
+  // The user's own press shows the error at the field; the agent's press must
+  // not take the focus from the chat, so it keeps the toast.
+  const [refusal, setRefusal] = useState<FieldRefusal | null>(null);
+  if (refusal !== null && refusal.screen !== visibleScreen) setRefusal(null);
   // A repository run's ascent.toml must parse before the user leaves the
   // code screen. The server holds the agent's own moves on the same check.
   const setupText =
@@ -359,6 +371,10 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
   const moveForward = useCallback(
     (checkSetup: boolean) => {
       if (!inputsOpen) return;
+      if (objectiveHold && checkSetup) {
+        setRefusal({ field: "objective", screen: visibleScreen });
+        return;
+      }
       if (objectiveHold) {
         toast.error(v2Text(objectiveHold, w.guided), { toastId: OBJECTIVE_TOAST_ID });
         return;
@@ -367,12 +383,18 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
         setWaitingOn({ screen: visibleScreen, agent: !checkSetup });
         return;
       }
+      const limitField = checkSetup && (LIMIT_SCREENS as readonly string[]).includes(visibleScreen);
       const choice = { uncapped: budgetUncapped, limit: maxCostCents, balance };
       if (limitHoldsContinue(visibleScreen, choice, w.limitCleared, beforeMetric, current)) {
-        toast.error(msg("submit.budget.error.empty"), { toastId: SHORTFALL_TOAST_ID });
+        if (limitField) setRefusal({ field: "budget", screen: visibleScreen });
+        else toast.error(msg("submit.budget.error.empty"), { toastId: SHORTFALL_TOAST_ID });
         return;
       }
       if (shortfall !== null) {
+        // A short balance is not the field's fault.
+        if (limitField && shortfall.kind !== "balance") {
+          setRefusal({ field: "budget", screen: visibleScreen });
+        }
         toast.error(
           shortfallToast(
             shortfallMessage(shortfall),
@@ -624,7 +646,7 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
       className={
         pane
           ? "flex h-full min-h-0 w-full min-w-0 flex-col gap-3 p-3"
-          : `mx-auto flex h-[calc(100dvh-var(--header-height)-3rem)] w-full min-w-0 flex-col gap-4 md:-mt-4 md:gap-5 ${
+          : `mx-auto flex h-[calc(100dvh-var(--header-height)-var(--tabbar-height,0px)-3rem)] w-full min-w-0 flex-col gap-4 md:-mt-4 md:gap-5 ${SHORT_PHONE} ${
               current === "metric" ? "max-w-screen-2xl" : "max-w-6xl"
             }`
       }
@@ -655,7 +677,9 @@ function UnifiedWizardFrame({ pane = false }: { pane?: boolean }) {
               animate={active ? "center" : "enter"}
               transition={{ duration: active ? 0.1 : 0 }}
             >
-              {STEP_VIEWS[step](Math.min(pages[step], stepPages(step, w.state).length - 1), back, pane)}
+              <FieldRefusalContext.Provider value={refusal}>
+                {STEP_VIEWS[step](Math.min(pages[step], stepPages(step, w.state).length - 1), back, pane)}
+              </FieldRefusalContext.Provider>
             </motion.div>
           );
         })}

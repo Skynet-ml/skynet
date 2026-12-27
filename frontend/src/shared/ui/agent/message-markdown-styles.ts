@@ -306,11 +306,21 @@ export const MARKDOWN_CSS = `
     background: color-mix(in oklab, currentColor 6%, transparent);
   }
   /* As in Claude: a file path in inline code is underlined, with a background on hover. */
-  .md-root .md-file-link button {
+  .md-root .md-file-link [role="button"] {
     text-decoration: underline 1px;
     text-decoration-color: var(--muted-foreground);
     text-underline-offset: 2px;
     cursor: pointer;
+  }
+  /* A long path wraps after a slash; a file name stays whole. */
+  .md-root code.md-file-link {
+    overflow-wrap: break-word;
+  }
+  /* Inline padding adds touch area and takes no space. More would cover the next line. */
+  @media (any-pointer: coarse) {
+    .md-root .md-file-link [role="button"] {
+      padding-block: 4px;
+    }
   }
   .md-root code.md-file-link:hover {
     background: color-mix(in oklab, var(--primary) 14%, transparent);

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { ArrowLeft } from "@/shared/ui/icons";
 
 const LINK_CLASSES =
-  "group inline-flex cursor-pointer items-center gap-1.5 rounded-md py-1 text-[13px] font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50";
+  "group inline-flex cursor-pointer items-center gap-1.5 rounded-md py-1 text-[13px] font-medium text-muted-foreground transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 const ARROW_CLASSES =
   "size-3.5 rtl:rotate-180 transition-transform duration-150 ease-out group-hover:-translate-x-0.5 rtl:group-hover:translate-x-0.5 motion-reduce:transition-none motion-reduce:transform-none";

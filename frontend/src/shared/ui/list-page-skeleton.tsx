@@ -12,13 +12,24 @@ import {
   LIST_ROW_META_CLASS,
   LIST_ROW_TITLE_CLASS,
 } from "@/shared/ui/list-row";
+import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { cn } from "@/shared/lib/utils";
 
 /** One slot of a row's action strip: an icon button, or the divider before delete. */
 export type ListRowActionSlot = "icon" | "divider";
 
 /** The toolbar's outline buttons (import, upload, start new), at their real height. */
-export const LIST_TOOLBAR_BUTTON_CLASS = "!h-[44px] w-full shrink-0 rounded-2xl sm:w-auto";
+export const LIST_TOOLBAR_BUTTON_CLASS =
+  "!h-[44px] w-full shrink-0 rounded-2xl sm:w-auto sm:grow";
+
+/**
+ * The toolbar row. Beside the sidebar a tablet has less room than its window says, so the
+ * buttons go below the search field when they do not fit. There they fill the line; on one
+ * line the search field takes almost all of the free width.
+ */
+export const LIST_TOOLBAR_CLASS = "flex flex-col gap-2.5 sm:flex-row sm:flex-wrap sm:items-center";
+export const LIST_TOOLBAR_SEARCH_CLASS = "sm:min-w-56 sm:flex-1 sm:grow-[999]";
+export const LIST_TOOLBAR_ACTIONS_CLASS = "flex flex-col gap-2.5 sm:grow sm:flex-row";
 
 interface ListPageSkeletonProps {
   /** The toolbar's buttons after the search field, drawn as real (ghosted) buttons. */
@@ -40,9 +51,15 @@ export function ListPageSkeleton({ toolbar, count, actions, trailing }: ListPage
   return (
     <AppSkeletonTheme>
       <div aria-hidden="true">
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-          <Skeleton height={44} borderRadius={16} containerClassName="block flex-1 leading-none" />
-          {toolbar}
+        <div className={LIST_TOOLBAR_CLASS}>
+          <div className={LIST_TOOLBAR_SEARCH_CLASS}>
+            <Skeleton
+              borderRadius={10}
+              className="h-full"
+              containerClassName={cn("flex leading-none", TOUCH_FIELD)}
+            />
+          </div>
+          <div className={LIST_TOOLBAR_ACTIONS_CLASS}>{toolbar}</div>
         </div>
 
         <div className="mt-5 rounded-xl border border-dashed border-transparent">

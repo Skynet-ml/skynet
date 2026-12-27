@@ -23,6 +23,7 @@ import { ChatCenteredDots, Lightning, ShieldCheck } from "@/shared/ui/icons";
 import Skeleton from "react-loading-skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -108,7 +109,7 @@ function ModeSlider({
         className="pointer-events-none absolute rounded-md bg-primary-fill shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
         initial={false}
         animate={{ insetInlineStart: `calc(${inset}px + ${index} * (${segment} + ${inset}px))` }}
-        transition={reduce ? { duration: 0 } : { duration: 0.24, ease: EASE_OUT }}
+        transition={reduce ? { duration: 0 } : HIGHLIGHT_TRANSITION}
         style={{ top: inset, bottom: inset, width: `calc(${segment})` }}
       />
       {MODES.map((mode, i) => {

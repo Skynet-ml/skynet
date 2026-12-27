@@ -40,7 +40,10 @@ export interface RunShape {
   /** Detail tabs on wide screens and in the phone shell. */
   tabs?: number;
   phoneTabs?: number;
-  /** The wide-screen tab bar in order; the phone shell shows its PHONE_DETAIL_TABS subset. */
+  /**
+   * The wide-screen tab bar in order; the phone shell shows its PHONE_DETAIL_TABS subset.
+   * "code" is absent only after a payload loaded without code, also when the level hides the tab.
+   */
   tabIds?: string[];
   /** A non-Overview tab's content: its offset in the panel and height, measured at viewport width `vw`. */
   panels?: Record<string, { vw: number; gap?: number; h: number }>;

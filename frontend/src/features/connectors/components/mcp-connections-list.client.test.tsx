@@ -2554,3 +2554,40 @@ void test("a server whose name the account already has, and an unlinked Mac, off
   assert.ok(macRow());
   assert.ok(!document.querySelector(`[aria-label="${MOVE_NOTES}"]`));
 });
+
+void test("a row that the search hides goes at once, and a removed row fades", async () => {
+  const faded: Element[] = [];
+  const proto = dom.window.Element.prototype;
+  const before = proto.animate;
+  proto.animate = function (this: Element) {
+    faded.push(this);
+    return { cancel() {} } as unknown as Animation;
+  } as typeof proto.animate;
+  try {
+    connections = [
+      connection(),
+      connection({ id: SENTRY_ID, name: "acme", title: "acme", server_url: "https://a.example/mcp" }),
+    ];
+    extra = (call) => {
+      if (call.method !== "DELETE") return undefined;
+      connections = connections.slice(1);
+      return { status: 204, body: null };
+    };
+    await mount();
+    await type(byLabel("Search your servers"), "acme");
+    await React.act(flush);
+    assert.ok(!document.querySelector(`[data-mcp-connection="${LINEAR_ID}"]`));
+    assert.deepEqual(faded, []);
+    await type(byLabel("Search your servers"), "");
+    const leaving = row(LINEAR_ID);
+    await click(byLabel("Disconnect Linear"));
+    await click(
+      [...document.querySelectorAll<HTMLElement>('[role="dialog"] button')].find(
+        (b) => b.textContent?.trim() === "Disconnect",
+      )!,
+    );
+    assert.deepEqual(faded, [leaving]);
+  } finally {
+    proto.animate = before;
+  }
+});

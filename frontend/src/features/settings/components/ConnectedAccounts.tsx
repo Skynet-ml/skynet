@@ -107,6 +107,7 @@ export function ConnectedAccounts({
   return (
     <>
       <SettingsRow
+        inline
         icon={LinkSimple}
         label={msg("settings.security.connected.label")}
         description={msg("settings.security.connected.description")}

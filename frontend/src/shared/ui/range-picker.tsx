@@ -116,6 +116,7 @@ export function RangePicker<P extends string = PresetRange>({
         value={range === "custom" ? null : range}
         onChange={onPreset}
         size="sm"
+        fitLabels
         className="w-full"
         label={msg("usage.range.label")}
       />

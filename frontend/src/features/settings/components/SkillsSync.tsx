@@ -242,6 +242,7 @@ export function SkillsSync() {
   return (
     <section className="flex flex-col gap-2.5">
       <SettingsRow
+        inline
         icon={BookOpenText}
         label={msg("settings.skills.sync.label")}
         description={msg("settings.skills.sync.description")}

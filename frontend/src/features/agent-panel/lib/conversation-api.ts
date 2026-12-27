@@ -320,7 +320,8 @@ async function readSummaries(
     const res = await fetchWithAuthRetry(url, { method: "GET", signal });
     if (!res.ok) return null;
     const rows = (await res.json()) as RawSummary[];
-    return rows.map((row) => toSummary(row, source));
+    // A read from before a delete can answer after it.
+    return rows.map((row) => toSummary(row, source)).filter((row) => !deletedChats.has(row.id));
   } catch {
     return null;
   }
@@ -453,17 +454,43 @@ export async function markConversationUnseen(conversationId: string): Promise<bo
   }
 }
 
+const deletedChats = new Set<string>();
+const deletingChats = new Set<string>();
+const deletingListeners = new Set<() => void>();
+
+/** Mark that the server deletes the chat now, or that its answer came. */
+function setDeleting(conversationId: string, on: boolean): void {
+  if (on) deletingChats.add(conversationId);
+  else deletingChats.delete(conversationId);
+  for (const listener of deletingListeners) listener();
+}
+
+/** Run `listener` when a delete starts or gets its answer. Returns its unsubscribe. */
+export function onChatDeleting(listener: () => void): () => void {
+  deletingListeners.add(listener);
+  return () => deletingListeners.delete(listener);
+}
+
+/** Whether a delete of the chat waits for the server's answer. */
+export function isChatDeleting(conversationId: string): boolean {
+  return deletingChats.has(conversationId);
+}
+
 export async function deleteConversation(conversationId: string): Promise<boolean> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  setDeleting(conversationId, true);
   try {
     const res = await fetchWithAuthRetry(conversationUrl(conversationId), { method: "DELETE" });
     if (res.ok) {
+      deletedChats.add(conversationId);
       endComputerChat(conversationId);
       forgetChatDraft(conversationId);
     }
     return res.ok;
   } catch {
     return false;
+  } finally {
+    setDeleting(conversationId, false);
   }
 }
 

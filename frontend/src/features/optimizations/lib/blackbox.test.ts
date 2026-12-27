@@ -29,10 +29,10 @@ describe("extractBlackboxScorePoints", () => {
       candidate("3", 0.1),
     ]);
     assert.deepEqual(points, [
-      { trial: 0, score: 0.5875, best: 0.5875 },
-      { trial: 1, score: 0.5, best: 0.5875 },
-      { trial: 2, score: 0.6, best: 0.6 },
-      { trial: 3, score: 0.1, best: 0.6 },
+      { trial: 1, score: 0.5875, best: 0.5875 },
+      { trial: 2, score: 0.5, best: 0.5875 },
+      { trial: 3, score: 0.6, best: 0.6 },
+      { trial: 4, score: 0.1, best: 0.6 },
     ]);
   });
 
@@ -44,11 +44,11 @@ describe("extractBlackboxScorePoints", () => {
     );
   });
 
-  it("numbers versions by their id, falling back to their position", () => {
+  it("numbers versions from 1 by their id, as the tree does, falling back to their position", () => {
     const points = extractBlackboxScorePoints([candidate("0", 0.2), candidate("gepa-a", 0.4)]);
     assert.deepEqual(
       points.map((p) => p.trial),
-      [0, 1],
+      [1, 2],
     );
   });
 });

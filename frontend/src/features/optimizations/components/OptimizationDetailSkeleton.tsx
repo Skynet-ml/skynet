@@ -1,8 +1,7 @@
 "use client";
 
-import type { CSSProperties } from "react";
 import { useParams, useSearchParams } from "next/navigation";
-import { CLIMB_CHART_HEIGHT_PX, useTrajectoryViewHint } from "@/features/trajectory";
+import { ClimbChartBone, useTrajectoryViewHint } from "@/features/trajectory";
 import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Card, CardContent, CardHeader } from "@/shared/ui/primitives/card";
 import {
@@ -11,7 +10,12 @@ import {
   type RunShape,
   type StageShape,
 } from "../lib/run-kind-hint";
-import { PHONE_DETAIL_TABS, requestedDetailTab, shownDetailTab } from "../lib/detail-tabs";
+import {
+  openDetailTab,
+  PHONE_DETAIL_TABS,
+  requestedDetailTab,
+  shownDetailTab,
+} from "../lib/detail-tabs";
 import { detailTabGate, useExperienceLevel } from "@/features/experience";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { PipelineStagesBone } from "./PipelineStages";
@@ -20,7 +24,7 @@ import { RunAccessBanner } from "./RunAccessBanner";
 
 /*
  * Mirrors OptimizationDetailView: header card, tab bar, then the run Overview
- * (status line, pipeline, score cards, trajectory).
+ * (status line, pipeline, score cards, trajectory, score progression).
  *
  * A view rendered before in this tab remembered its tab and stage counts (see
  * run-kind-hint.ts), so a revisit draws exactly those; a cold visit draws the
@@ -104,7 +108,7 @@ const SPACED_PANELS = new Set(["best", "code", "artifact", "usage", "config"]);
 // A deep link to another tab (`?tab=data`): that tab's own loading skeleton
 // where it has one, else a block the height that panel last rendered at this
 // width. A tab this run does not offer renders nothing, as the loaded page does.
-function TabBodyBone({
+export function TabBodyBone({
   tab,
   shape,
   optimizationId,
@@ -151,7 +155,10 @@ export function OptimizationDetailSkeleton() {
   const remembered = isPhone ? shape?.actions?.phone : shape?.actions?.wide;
   const headerActions = remembered === undefined ? (isPhone ? 1 : 3) : remembered;
   const searchParams = useSearchParams();
-  const tab = shownDetailTab(requestedDetailTab(searchParams.get("tab")), isPhone);
+  const tab = openDetailTab(
+    shownDetailTab(requestedDetailTab(searchParams.get("tab")), isPhone),
+    shape?.tabIds?.includes("code") ?? true,
+  );
   let tabBones: Array<{ key: string | number; active: boolean; phone: boolean }>;
   // The same level gate as the loaded tab bar, so a level changed since the
   // last visit (or a first visit) draws the tabs the page will actually show.
@@ -198,7 +205,7 @@ export function OptimizationDetailSkeleton() {
               </span>
               {shape && "name" in shape ? (
                 shape.name && (
-                  <h2 className="text-lg font-bold tracking-tight sm:text-xl" dir="auto">
+                  <h2 className="text-balance text-lg font-bold tracking-tight sm:text-xl" dir="auto">
                     <TextBone text={shape.name} />
                   </h2>
                 )
@@ -334,24 +341,26 @@ export function OptimizationDetailSkeleton() {
                       {/* TrajectoryTree's fixed 560px canvas, or the shorter climb chart
                   when this run is remembered to draw one. */}
                       {climb ? (
-                        <div
-                          className="h-(--climb-h) any-pointer-coarse:h-(--climb-h-coarse)"
-                          style={
-                            {
-                              "--climb-h": `${CLIMB_CHART_HEIGHT_PX.fine}px`,
-                              "--climb-h-coarse": `${CLIMB_CHART_HEIGHT_PX.coarse}px`,
-                            } as CSSProperties
-                          }
-                        >
-                          <Skeleton
-                            height="100%"
-                            borderRadius={12}
-                            containerClassName="block h-full leading-none"
-                          />
-                        </div>
+                        <ClimbChartBone />
                       ) : (
                         <Skeleton height={560} borderRadius={12} />
                       )}
+                    </CardContent>
+                  </Card>
+                )}
+
+                {/* The score progression card. */}
+                {trajectory !== "none" && (
+                  <Card>
+                    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                      <span className="flex h-6 items-center gap-2">
+                        <Skeleton width={16} height={16} />
+                        <Skeleton width={140} height={16} />
+                      </span>
+                      <Skeleton width={150} height={12} />
+                    </CardHeader>
+                    <CardContent>
+                      <Skeleton height={220} borderRadius={12} containerClassName="block leading-none" />
                     </CardContent>
                   </Card>
                 )}

@@ -31,7 +31,7 @@ registerHooks({
   },
 });
 
-const { deleteConversation, getSharedChat, listConversations, toSummary } = await import("./conversation-api.ts");
+const { deleteConversation, getSharedChat, isChatDeleting, listConversations, toSummary } = await import("./conversation-api.ts");
 
 const { isGuestChat, watchGuestChats } = await import("./guest-chats.ts");
 
@@ -269,9 +269,16 @@ test("a deleted chat ends its computer access and drops its draft, and a failed 
     assert.deepEqual(ended, []);
     assert.deepEqual(forgotten, [], "a failed delete keeps the draft");
     status = 204;
-    assert.equal(await deleteConversation("c1"), true);
+    const deleting = deleteConversation("c1");
+    assert.equal(isChatDeleting("c1"), true);
+    assert.equal(await deleting, true);
+    assert.equal(isChatDeleting("c1"), false);
     assert.deepEqual(ended, ["c1"]);
     assert.deepEqual(forgotten, ["composer-draft:deleted c1"]);
+    // A list read from before the delete answers after it.
+    const raw = (id: string) => ({ id, title: id, pinned: false, created_at: "", updated_at: "" });
+    Object.assign(globalThis, { fetch: async () => Response.json([raw("c1"), raw("c2")]) });
+    assert.deepEqual((await listConversations())?.map((row) => row.id), ["c2"]);
   } finally {
     globalThis.fetch = realFetch;
     Reflect.deleteProperty(globalThis, "window");

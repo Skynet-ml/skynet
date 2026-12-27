@@ -15,6 +15,7 @@ import { useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { ACCOUNT_SKILLS_KEY } from "@/shared/lib/account-skills";
 import { tI18n } from "@/shared/lib/i18n";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -25,20 +26,48 @@ import { BookOpenText, FileText, FolderPlus, Trash } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsHeading } from "@/shared/ui/settings-row";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { skillUpload } from "../lib/skill-upload";
+
+/** The list while it loads: bones in the shape of a row. */
+function SkillsSkeleton() {
+  const rows = useSkeletonRows(ACCOUNT_SKILLS_KEY, 53, 1);
+  return (
+    <div role="status">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <ul
+        aria-hidden="true"
+        className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50 empty:hidden"
+      >
+        {Array.from({ length: rows }, (_, row) => (
+          <li key={row} className="flex items-center justify-between gap-3 px-3 py-2">
+            <div className="flex min-w-0 flex-1 flex-col">
+              <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
+              <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
+            </div>
+            <Skeleton width={32} height={18} borderRadius={9} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
 
 /**
  * Settings → Skills: the skills of the hosted account, which the web chat's
  * agent can load. The user adds a skill from its folder or its SKILL.md.
  */
 export function SkillsTab() {
-  const { data, failed, loading, reload, stale } = useCachedResource(
+  const { data, failed, loading, reload, set, stale } = useCachedResource(
     ACCOUNT_SKILLS_KEY,
     listAccountSkills,
   );
   const skills = data?.skills;
+  useRememberedCount(ACCOUNT_SKILLS_KEY, skills && !failed ? skills.length : null);
   // One action at a time, so two uploads cannot race for one name.
   const [busy, setBusy] = React.useState(false);
+  // The switch the user just moved: it shows the new side until the server answers.
+  const [moved, setMoved] = React.useState<{ id: string; on: boolean } | null>(null);
   const [confirm, setConfirm] = React.useState<AccountSkill | null>(null);
   const folderInput = React.useRef<HTMLInputElement>(null);
   const fileInput = React.useRef<HTMLInputElement>(null);
@@ -52,9 +81,20 @@ export function SkillsTab() {
       if (!stale() && !isStorageQuotaError(err)) toast.error(userErrorMessage(err));
     } finally {
       setBusy(false);
+      setMoved(null);
       // Also after a refusal: another tab can have changed the skills.
       reload();
     }
+  };
+
+  const toggle = (skill: AccountSkill, on: boolean) => {
+    if (busy) return;
+    setMoved({ id: skill.id, on });
+    void run(async () => {
+      const saved = await setAccountSkillEnabled(skill.id, on);
+      // The kept list changes with the answer, so the switch does not jump back before the reload.
+      if (skills) set({ skills: skills.map((row) => (row.id === saved.id ? saved : row)) });
+    });
   };
 
   const pick = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -113,10 +153,7 @@ export function SkillsTab() {
           }
         />
       ) : !skills ? (
-        <div role="status">
-          <span className="sr-only">{msg("share.loading")}</span>
-          <Skeleton height={52} borderRadius={8} />
-        </div>
+        <SkillsSkeleton />
       ) : skills.length === 0 ? (
         <EmptyState
           variant="compact"
@@ -126,9 +163,9 @@ export function SkillsTab() {
           description={msg("settings.skills.empty_description")}
         />
       ) : (
-        <ul className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
+        <RowList className="flex flex-col divide-y divide-border/50 rounded-lg border border-border/50">
           {skills.map((skill) => (
-            <li key={skill.id} className="flex items-center justify-between gap-3 px-3 py-2">
+            <RemovableRow key={skill.id} className="flex items-center justify-between gap-3 px-3 py-2">
               <div className="flex min-w-0 flex-1 flex-col">
                 <span dir="auto" className="truncate text-sm">
                   {skill.name}
@@ -150,15 +187,18 @@ export function SkillsTab() {
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 <Switch
-                  checked={skill.enabled}
-                  disabled={busy}
-                  onCheckedChange={(on) => void run(() => setAccountSkillEnabled(skill.id, on))}
+                  checked={moved?.id === skill.id ? moved.on : skill.enabled}
+                  // The moved switch keeps its color and the focus; `toggle` ignores a second click.
+                  disabled={busy && moved?.id !== skill.id}
+                  aria-busy={moved?.id === skill.id || undefined}
+                  onCheckedChange={(on) => toggle(skill, on)}
                   aria-label={formatMsg("settings.skills.toggle_aria", { name: skill.name })}
                 />
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                   disabled={busy}
                   onClick={() => setConfirm(skill)}
                   aria-label={formatMsg("settings.skills.delete_aria", { name: skill.name })}
@@ -166,9 +206,9 @@ export function SkillsTab() {
                   <Trash aria-hidden="true" />
                 </Button>
               </div>
-            </li>
+            </RemovableRow>
           ))}
-        </ul>
+        </RowList>
       )}
       <ConfirmDialog
         open={confirm !== null}

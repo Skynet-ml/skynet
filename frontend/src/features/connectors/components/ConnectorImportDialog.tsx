@@ -430,7 +430,7 @@ export function ConnectorImportDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={cn(
-          "flex flex-col gap-0 overflow-hidden p-0 transition-[max-width,width] duration-200 ease-out motion-reduce:transition-none",
+          "flex flex-col gap-0 overflow-hidden p-0 [--dialog-close-y:1.967rem] transition-[max-width,width] duration-200 ease-out motion-reduce:transition-none",
           previewExpanded
             ? "max-h-[85dvh] w-[96vw] max-w-[96vw] sm:max-w-[96vw]"
             : "max-h-[85dvh] w-[min(72rem,94vw)] max-w-[min(72rem,94vw)] sm:max-w-[min(72rem,94vw)]",

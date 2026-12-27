@@ -173,6 +173,14 @@
     @slot;
   }
 }
+/* A screen too short to pin a dialog's top and bottom rows around a list. A phone
+   stacks those rows, so it runs out of height sooner. */
+@custom-variant short-dialog {
+  @media (max-height: 560px), ((max-width: 639px) and (max-height: 720px)) {
+    @slot;
+  }
+}
+
 /* Screens where the opening figure does not fit above centred letters: at full
    size the pair needs 568px of height. */
 @custom-variant splash-phone {
@@ -652,6 +660,12 @@ body {
   overflow-x: hidden; /* Prevent decorative orbs and wide content from causing horizontal scroll */
 }
 
+/* Hidden makes body a scroll box of its own, and sticky headers then scroll away with it.
+   Clip both axes: out-of-flow text inside an inner scroller must not make the page longer. */
+body {
+  overflow: clip;
+}
+
 /* Per-locale UI font, keyed off <html lang>. Onest (Latin + Cyrillic) and Heebo
    (Hebrew) cover most locales; scripts Onest can't draw get a script-matched
    variable face prepended, with Onest kept after it so embedded English/code in
@@ -736,6 +750,71 @@ h3 {
 body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] {
   bottom: max(5.5rem, env(safe-area-inset-bottom));
 }
+/* From md up the selection bar sits 1.5rem from the bottom; it can wrap. */
+body:has([data-toast-clearance="selection"]) .Toastify__toast-container[class*="--bottom-"] {
+  bottom: max(5.5rem, calc(1.5rem + var(--selection-bar-height, 58px)));
+}
+/* A phone: the library makes the container the full screen width, on the screen
+   edge and with no gap between toasts. Keep the desktop inset and gap. */
+@media only screen and (max-width: 480px) {
+  .Toastify__toast-container {
+    left: calc(1rem + env(safe-area-inset-left));
+    right: calc(1rem + env(safe-area-inset-right));
+    max-width: none !important;
+    align-items: flex-end;
+    pointer-events: none;
+  }
+  .Toastify__toast {
+    margin-bottom: 1rem;
+    pointer-events: auto;
+  }
+}
+/* The phone tab bar is 56px plus the safe area; a selection bar sits
+   12px above it. The margin of the last toast is the gap to the bar. */
+@media (max-width: 767px) {
+  body:has(nav[data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] {
+    bottom: calc(56px + env(safe-area-inset-bottom));
+  }
+  body:has(nav[data-toast-clearance]):has([data-toast-clearance="selection"])
+    .Toastify__toast-container[class*="--bottom-"] {
+    bottom: calc(
+      56px + 12px + var(--selection-bar-height, 58px) + env(safe-area-inset-bottom)
+    );
+  }
+}
+.Toastify__toast {
+  --toast-shift: 12px;
+}
+.Toastify__toast--rtl {
+  --toast-shift: -12px;
+}
+.toast-enter {
+  animation: toast-in var(--duration-dialog-in) var(--ease-snappy) both;
+}
+.toast-exit {
+  animation: toast-out var(--duration-dialog-out) ease-in both;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--toast-shift));
+  }
+}
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--toast-shift));
+  }
+}
+/* The same message again: its text pulses once in the open toast. */
+.toast-repeat {
+  animation: toast-repeat var(--duration-dialog-in) ease-out;
+}
+@keyframes toast-repeat {
+  from {
+    opacity: 0.25;
+  }
+}
 .Toastify__toast--success {
   background: var(--surface-3) !important;
   color: var(--text-1) !important;
@@ -766,6 +845,10 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
 @media (prefers-reduced-motion: reduce) {
   .Toastify__toast .Toastify__spinner {
     animation: none;
+  }
+  .Toastify__toast {
+    --toast-shift: 0px;
+    transition: none !important;
   }
 }
 /* The bar is a quiet countdown, not a brand accent: a thin line in the
@@ -932,7 +1015,7 @@ svg[data-still-icon] {
     }
   }
   .close-button:focus-visible {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 30%, transparent);
+    box-shadow: 0 0 0 2px var(--ring);
   }
   .close-button:disabled {
     opacity: 0.5;
@@ -958,13 +1041,14 @@ svg[data-still-icon] {
   }
 }
 
-[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"]) {
+/* No layer, so these rules beat a caller's utilities. data-own-size keeps a button out. */
+[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"], [data-own-size]) {
   @apply h-8 gap-1.5 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground shadow-xs;
 }
-[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"]):has(> svg) {
+[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"], [data-own-size]):has(> svg) {
   @apply px-2.5;
 }
-[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"]):hover {
+[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"], [data-own-size]):hover {
   @apply bg-accent text-accent-foreground;
 }
 /* Solid accent surface: text inside turns white, but controls that paint their own fill keep theirs. */
@@ -973,6 +1057,8 @@ svg[data-still-icon] {
 }
 /* Chosen answers use the ink fill, where Claude uses its dark neutral fill (Gilad, 2026-12-22). */
 .on-ink-fill {
+  /* Muted text can fade here. On the tomato fill, full white is only 3.70:1, so there it cannot. */
+  --on-fill-muted: 80%;
   --primary-fill: var(--ink-fill);
   --primary-foreground: var(--on-ink-fill);
 }
@@ -988,18 +1074,11 @@ svg[data-still-icon] {
     :is([data-slot="button"], [data-slot="number-input"], input, textarea, select, [role="menu"]) *,
     [data-slot="button"]
   ) {
-  color: color-mix(in srgb, var(--primary-foreground) 80%, transparent);
+  color: color-mix(in srgb, var(--primary-foreground) var(--on-fill-muted, 100%), transparent);
 }
 /* A number field paints its own light fill, so it keeps the normal text color on the solid surface. */
 .on-primary [data-slot="number-input"] {
   color: var(--foreground);
-}
-/* Opt-in (data-accent) actions use the solid ink fill inside the outlined settings set. */
-[data-settings-text-buttons] [data-slot="button"][data-accent]:not([data-size^="icon"]) {
-  @apply border-transparent bg-ink-fill text-on-ink-fill;
-}
-[data-settings-text-buttons] [data-slot="button"][data-accent]:not([data-size^="icon"]):hover {
-  @apply bg-ink-fill-hover text-on-ink-fill;
 }
 [data-settings-text-buttons]
   [data-slot="button"][data-variant="destructive"]:not([data-size^="icon"]) {
@@ -1159,9 +1238,12 @@ table.no-copy-underline tbody tr td:hover {
    their own focus-visible rings). The previous global 2px outline was
    too loud and lingered on trigger buttons after popover/dialog close,
    because Radix returns focus programmatically and Chrome treats that
-   as keyboard focus. */
-:focus-visible {
-  outline: none;
+   as keyboard focus. In the base layer, so a component's own
+   focus-visible:outline-* utility still wins. */
+@layer base {
+  :focus-visible {
+    outline: none;
+  }
 }
 
 /* Smooth page transitions */
@@ -1169,6 +1251,30 @@ main {
   animation: fadeIn var(--duration-base) ease-out;
   /* Keep the same protection for routes that constrain <main> into the scroller. */
   scrollbar-gutter: stable;
+}
+
+/* The page steps back a little while a modal dialog is open; one or many open
+   dialogs make the same single step. Radix draws the overlay only for a modal
+   dialog, as a child of <body>. Sheets, menus and popovers do not match.
+   `scale` makes the page the containing block of its fixed children, so a page
+   that shows one (a selection bar, a full-screen graph) stays still.
+   page-step-back.ts sets the fixed point. */
+@media (prefers-reduced-motion: no-preference) {
+  .page-step-back {
+    transition:
+      scale var(--duration-dialog-out) ease-in,
+      box-shadow 0s var(--duration-dialog-out);
+  }
+  body:has(> [data-slot="dialog-overlay"][data-state="open"]) .page-step-back:not(:has(.fixed)) {
+    scale: 0.985;
+    transition: scale var(--duration-dialog-in) cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  /* The page color fills the seam between the smaller page and the sidebar and header;
+     without it, the ambient orbs shine through as a red line. */
+  body:has(> [data-slot="dialog-overlay"][data-state="open"])
+    .app-main.page-step-back:not(:has(.fixed)) {
+    box-shadow: 0 0 0 16px var(--background);
+  }
 }
 
 /* The desktop sidebar is position:fixed (a locked rail), so it's out of flow and
@@ -1272,7 +1378,26 @@ html body[data-scroll-locked] {
   margin-left: 0 !important;
   padding-right: 0 !important;
   padding-left: 0 !important;
+  /* Its overflow: hidden would make body a scroll box, and sticky headers would jump away. */
+  overflow: clip !important;
   --removed-body-scroll-bar-size: 0px;
+}
+
+/* A count confirms a new value with one small pulse. */
+@keyframes count-pulse {
+  50% {
+    scale: 1.15;
+  }
+}
+
+.count-pulse {
+  animation: count-pulse var(--duration-base) var(--ease-snappy);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .count-pulse {
+    animation: none;
+  }
 }
 
 /* A choice card's icon tile lands when the card is chosen: a press, then a soft overshoot. */
@@ -1552,6 +1677,19 @@ button[data-slot="button"][data-variant="default"] {
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 12%, transparent);
 }
 
+/* A refused field keeps its red state while it has the focus. */
+[data-slot="input"][aria-invalid="true"]:focus:not([data-field-bar] *),
+[data-slot="textarea"][aria-invalid="true"]:focus {
+  border-color: var(--destructive);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--destructive) 20%, transparent);
+}
+
+/* In a field bar the bar alone draws the red state. */
+[data-field-bar] [data-slot="input"][aria-invalid="true"] {
+  border-color: transparent;
+  box-shadow: none;
+}
+
 /* ── Sidebar glass effect ── */
 aside {
   backdrop-filter: blur(16px);
@@ -1627,11 +1765,6 @@ aside {
   /* Disable 3D hover effects on mobile (no hover) */
   [data-slot="card"]:hover {
     transform: none;
-  }
-
-  /* Tighter header gaps on mobile */
-  header {
-    padding-inline: 0.5rem;
   }
 
   /* Hide ambient orbs on mobile for performance */
@@ -2118,6 +2251,13 @@ table {
   --model-panel-scale: 0.9;
   zoom: var(--model-panel-scale);
 }
+@media (any-pointer: coarse) {
+  /* The zoom shrinks the 44px touch minimum too. */
+  .model-panel button:not([role="checkbox"]):not([role="switch"]) {
+    min-width: calc(44px / var(--model-panel-scale));
+    min-height: calc(44px / var(--model-panel-scale));
+  }
+}
 .model-panel:has(.model-fold:not([hidden])) {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
@@ -2587,6 +2727,15 @@ table {
   margin-right: 0;
 }
 
+/* Outside the layer, so they beat the global h2 and h3 rules. */
+.docs-prose h2 {
+  font-size: 1.5rem;
+}
+.docs-prose h3 {
+  font-size: 1.125rem;
+  text-wrap: balance;
+}
+
 /* Public docs (/docs) body text. Components outside the prose (code blocks,
    callouts, tabs, tables) carry their own Tailwind classes. */
 @layer components {
@@ -2605,19 +2754,12 @@ table {
   .docs-prose h2 {
     margin-top: 2.5rem;
     margin-bottom: 0.75rem;
-    font-family: var(--font-display);
-    font-size: 1.5rem;
-    font-weight: 600;
-    line-height: 1.3;
     letter-spacing: -0.01em;
     scroll-margin-top: 5rem;
   }
   .docs-prose h3 {
     margin-top: 2rem;
     margin-bottom: 0.5rem;
-    font-size: 1.125rem;
-    font-weight: 600;
-    line-height: 1.4;
     scroll-margin-top: 5rem;
   }
   .docs-prose ul {

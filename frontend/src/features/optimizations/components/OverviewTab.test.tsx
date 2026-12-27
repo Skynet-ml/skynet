@@ -167,7 +167,7 @@ void describe("finished-run Overview fixtures", () => {
     assert.ok(!uncapped.includes("/100000") && !/\d%</.test(uncapped), "no fake total or percent");
     assert.ok(uncapped.includes("repeating-linear-gradient"), "the bar is striped");
     const capped = running({ tqdm_desc: "scorer runs", tqdm_n: 50, tqdm_total: 200, tqdm_percent: 25 });
-    assert.ok(capped.includes(">25%<") && capped.includes(">50/200<"), "a capped run keeps its percent and total");
+    assert.ok(capped.includes(">25%<") && capped.includes(">50</span></span>/200<"), "a capped run keeps its percent and total");
   });
 
   void it("formats scores raw", () => {

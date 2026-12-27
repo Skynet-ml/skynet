@@ -1,5 +1,6 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { Plus } from "@/shared/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { Skeleton } from "@/shared/ui/skeleton";
@@ -30,7 +31,7 @@ export function BalanceChip({ className }: { className?: string }) {
       <Skeleton
         width={64}
         borderRadius={8}
-        className="h-[26px] any-pointer-coarse:h-11"
+        className="h-[26px] any-pointer-coarse:h-[44px]"
         containerClassName={cn("leading-none", className)}
       />
     );
@@ -64,10 +65,17 @@ export function BalanceChip({ className }: { className?: string }) {
         >
           {empty && <Plus className="size-3.5" aria-hidden="true" />}
           <span
-            dir={available && !empty ? "ltr" : undefined}
+            dir="auto"
             className={cn("tabular-nums", syncing && "animate-pulse text-muted-foreground")}
           >
-            {label}
+            {available && !empty ? (
+              <AnimatedNumber
+                value={totalCents}
+                format={(value) => formatCentsUsd(value, locale)}
+              />
+            ) : (
+              label
+            )}
           </span>
         </button>
       </TooltipTrigger>

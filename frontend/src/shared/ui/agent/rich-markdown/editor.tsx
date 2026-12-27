@@ -58,6 +58,7 @@ import {
 import { markdownInputRules, markdownKeymaps } from "./rules";
 import { EXTERNAL, docModelTokens, modelsLoaded, tagRecordPlugin } from "./tag-records";
 import { findSkillMentions } from "../skill-mentions";
+import { shakeField } from "@/shared/ui/field-error";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 const N = schema.nodes;
@@ -469,10 +470,13 @@ function LinkField({
   const [text, setText] = React.useState(initial);
   const [error, setError] = React.useState(false);
   const errorId = React.useId();
+  const inputRef = React.useRef<HTMLInputElement>(null);
   const apply = () => {
     const href = normalizeLink(text, allowMail);
     if (!href) {
       setError(true);
+      inputRef.current?.focus();
+      shakeField(inputRef.current);
       return;
     }
     onApply(href);
@@ -481,6 +485,7 @@ function LinkField({
     <div className="flex flex-col gap-1">
       <div className="flex items-center gap-1">
         <input
+          ref={inputRef}
           // The field opens from a click on Link, so it takes focus at once.
           autoFocus
           dir="ltr"
@@ -503,7 +508,7 @@ function LinkField({
           aria-label={msg("agent.format.link")}
           aria-invalid={error || undefined}
           aria-describedby={error ? errorId : undefined}
-          className="h-7 w-56 min-w-0 rounded-lg border border-border bg-background px-2 text-xs outline-none focus-visible:border-primary-fill any-pointer-coarse:h-11"
+          className="h-7 w-56 min-w-0 rounded-lg border border-border bg-background px-2 text-xs outline-none focus-visible:border-primary-fill aria-invalid:border-destructive any-pointer-coarse:h-11"
         />
         <button type="button" onClick={apply} className={cn(TOOL, "text-foreground")}>
           {msg("agent.format.apply")}
@@ -814,7 +819,7 @@ export function RichMarkdownEditor({
         <div
           aria-hidden
           className={cn(
-            "rich-md pointer-events-none absolute inset-0 overflow-hidden text-muted-foreground/40",
+            "rich-md pointer-events-none absolute inset-0 overflow-hidden text-muted-foreground",
             className,
           )}
         >

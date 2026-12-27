@@ -1,4 +1,14 @@
-/** Value formatting shared by the dataset preview grid and its row reader. */
+/** Value formatting shared by the dataset views. */
+
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+
+/**
+ * Write a row or column count with the locale's digit groups, as in 1,200. The result is text,
+ * so use it only in messages without a plural rule.
+ */
+export function formatCount(count: number): string {
+  return count.toLocaleString(getActiveIntlLocale());
+}
 
 /** Render any cell value as a short, single-line string for the preview grid. */
 export function cellText(value: unknown): string {

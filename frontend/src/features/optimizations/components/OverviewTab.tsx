@@ -6,9 +6,15 @@ import { memo, useMemo } from "react";
 import dynamic from "next/dynamic";
 import { TrendUp } from "@/shared/ui/icons";
 import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/primitives/card";
-import { FadeIn, StaggerContainer, StaggerItem, TiltCard } from "@/shared/ui/motion";
+import {
+  AnimatedNumber,
+  FadeIn,
+  StaggerContainer,
+  StaggerItem,
+  TiltCard,
+} from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
-import { blackboxBaselineScore, blackboxBestScore } from "@/shared/lib/blackbox-scores";
+import { blackboxBaselineScore, blackboxBestScore, runScoreDecimals } from "@/shared/lib/blackbox-scores";
 import type {
   BlackboxStrategy,
   OptimizationPayloadResponse,
@@ -17,7 +23,7 @@ import type {
 import type { PipelineStage } from "../constants";
 import { detectStage } from "../lib/detect-stage";
 import { planPipelineStages, stageInPlan } from "../lib/pipeline-plan";
-import { formatBlackboxDelta, formatBlackboxScore } from "@/shared/lib";
+import { formatBlackboxDelta, formatBlackboxScore, sentenceCase } from "@/shared/lib";
 import { tip } from "@/shared/lib/tooltips";
 import { TERMS } from "@/shared/lib/terms";
 import type { ScorePoint } from "../lib/extract-scores";
@@ -31,6 +37,7 @@ import { VersionFeedback } from "./BlackboxFinalScores";
 import { sideInfoFeedback, sideInfoNamedScores } from "@/shared/lib/blackbox-scores";
 import { RepoCandidateBrowser } from "./RepoCandidateBrowser";
 import type { ApiSource } from "@/shared/lib/api-route";
+import { ScoreChartLegend } from "@/shared/ui/score-chart-legend";
 import { ChartSkeleton } from "@/shared/ui/rows-skeleton";
 
 const ScoreChart = dynamic(() => import("@/shared/ui/score-chart").then((m) => m.ScoreChart), {
@@ -149,8 +156,10 @@ function OverviewTabImpl({
   )
     skippedStages.push("refining");
   const scoresReady = bbResult != null && baseline != null && optimized != null;
-  const fmtScore = formatBlackboxScore;
-  const fmtDelta = formatBlackboxDelta;
+  const decimals = useMemo(
+    () => runScoreDecimals({ progress_events: job.progress_events, blackbox_result: job.blackbox_result }),
+    [job.progress_events, job.blackbox_result],
+  );
 
   // The score cards show "—" until each metric is genuinely evaluated. Never a stale or interpolated value, so a stalled or
   // unfinished run reads honestly. Improvement only resolves once both the
@@ -164,7 +173,7 @@ function OverviewTabImpl({
   // Only a successful run had its final run, so only there a missing score
   // means "no score"; a stopped or failed run never measured it.
   const showScore = (score: number | null | undefined) =>
-    score == null && runSucceeded ? msg("optimization.overview.no_score") : fmtScore(score);
+    score == null && runSucceeded ? msg("optimization.overview.no_score") : formatBlackboxScore(score, decimals);
   const showScoreCards =
     scoresReady ||
     runSucceeded ||
@@ -220,11 +229,19 @@ function OverviewTabImpl({
                   count={
                     tqdmPercent != null ? (
                       <>
-                        <span>{tqdmPercent.toFixed(0)}%</span>{" "}
-                        <span className="text-muted-foreground">{`${tqdmN ?? 0}/${tqdmTotal ?? "?"}`}</span>
+                        <AnimatedNumber
+                          value={tqdmPercent}
+                          format={(value) => `${value.toFixed(0)}%`}
+                        />{" "}
+                        <span className="text-muted-foreground">
+                          <AnimatedNumber value={tqdmN ?? 0} format={(value) => value.toFixed(0)} />
+                          {`/${tqdmTotal ?? "?"}`}
+                        </span>
                       </>
                     ) : (
-                      tqdmN
+                      tqdmN != null && (
+                        <AnimatedNumber value={tqdmN} format={(value) => value.toFixed(0)} />
+                      )
                     )
                   }
                 />
@@ -252,7 +269,7 @@ function OverviewTabImpl({
             <StaggerItem>
               <TiltCard className=" rounded-xl border border-border/50 bg-card p-6 text-center">
                 <p className="text-[0.6875rem] text-muted-foreground mb-2 font-medium tracking-wide rtl:tracking-normal">
-                  <HelpTip text={tip("blackbox.score.baseline")}>{TERMS.baselineScore}</HelpTip>
+                  <HelpTip text={tip("blackbox.score.baseline")}>{sentenceCase(TERMS.baselineScore)}</HelpTip>
                 </p>
                 <p dir="ltr" className="text-3xl font-mono font-bold tabular-nums">
                   {showScore(baseline)}
@@ -262,7 +279,7 @@ function OverviewTabImpl({
             <StaggerItem>
               <TiltCard className="rounded-xl border on-primary p-6 text-center">
                 <p className="text-[0.6875rem] text-muted-foreground mb-2 font-medium tracking-wide rtl:tracking-normal">
-                  <HelpTip text={tip("blackbox.score.optimized")}>{TERMS.optimizedScore}</HelpTip>
+                  <HelpTip text={tip("blackbox.score.optimized")}>{sentenceCase(TERMS.optimizedScore)}</HelpTip>
                 </p>
                 <p dir="ltr" className="text-3xl font-mono font-bold text-primary tabular-nums">
                   {showScore(optimized)}
@@ -287,7 +304,7 @@ function OverviewTabImpl({
                   dir="ltr"
                   className={`text-3xl font-mono font-bold tabular-nums ${(displayImprovement ?? 0) >= 0 ? "text-stone-600 dark:text-stone-300" : "text-[var(--danger)]"}`}
                 >
-                  {fmtDelta(displayImprovement)}
+                  {formatBlackboxDelta(displayImprovement, decimals)}
                 </p>
               </TiltCard>
             </StaggerItem>
@@ -316,7 +333,7 @@ function OverviewTabImpl({
               className="absolute inset-x-0 top-0 h-px bg-gradient-to-l from-transparent via-primary-fill/40 to-transparent"
               aria-hidden="true"
             />
-            <CardHeader>
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-1">
               <CardTitle className="text-base flex items-center gap-2">
                 <TrendUp className="size-4" aria-hidden="true" />
                 <HelpTip text={tip("blackbox.score.progression")}>
@@ -325,10 +342,11 @@ function OverviewTabImpl({
                   </span>
                 </HelpTip>
               </CardTitle>
+              <ScoreChartLegend />
             </CardHeader>
             <CardContent>
               <div className="h-[220px] min-w-0">
-                <ScoreChart data={scorePoints} artifact={scoreChartArtifact} />
+                <ScoreChart data={scorePoints} artifact={scoreChartArtifact} decimals={decimals} />
               </div>
             </CardContent>
           </Card>

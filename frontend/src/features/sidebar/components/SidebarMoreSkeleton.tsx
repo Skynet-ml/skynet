@@ -24,18 +24,18 @@ export function sidebarRunGroups(sizes: number[]): number[] {
 const ROW_WIDTHS = ["100%", "80%", "60%"];
 
 // Mirrors JobRow (sidebar-row.ts): the name link takes a 44px floor below lg
-// and 38px from lg, and grows to 44px on any coarse pointer (globals.css), so
+// and 32px with a 2px gap from lg, and grows to 44px on any coarse pointer (globals.css), so
 // the bones reserve those heights and appended rows don't grow on arrival.
 // The menu button overlays the status dot, so it reserves no width of its own.
 export function SidebarMoreSkeleton({ rows = ROW_WIDTHS.length }: { rows?: number }) {
   return (
-    <ul className="flex flex-col" aria-hidden="true">
+    <ul aria-hidden="true">
       {Array.from({ length: rows }, (_, i) => ROW_WIDTHS[i % ROW_WIDTHS.length]).map((width, i) => (
-        <li key={i} className="flex min-h-[44px] items-center rounded-lg lg:min-h-[38px]">
-          <span className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 py-1.5 ps-3 pe-3.5 lg:min-h-[38px] any-pointer-coarse:min-h-[44px] any-pointer-coarse:pe-12">
-            <Skeleton height={13} width={width} containerClassName="flex-1" />
+        <li key={i} className="flex min-h-[44px] items-center rounded-lg lg:mb-0.5 lg:min-h-8">
+          <span className="flex min-h-[44px] min-w-0 flex-1 items-center gap-2 py-1.5 ps-2.5 pe-3.5 lg:min-h-8 any-pointer-coarse:min-h-[44px] any-pointer-coarse:pe-12">
+            <Skeleton height={13} width={width} containerClassName="flex-1 leading-none" />
             <span className="inline-flex any-pointer-coarse:hidden">
-              <Skeleton circle width={8} height={8} />
+              <Skeleton circle width={8} height={8} containerClassName="leading-none" />
             </span>
           </span>
         </li>
@@ -56,7 +56,7 @@ export function SidebarRunsSkeleton({ groups }: { groups?: number[] }) {
       {sizes.map((rows, i) => (
         <div key={i} className="mb-2">
           {/* Same type as the group heading, so the bone takes its line height. */}
-          <p className="flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] px-2 py-1.5">
+          <p className="flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] ps-2.5 pe-2 py-1.5">
             <Ghost>
               <span className="rounded-sm">00/00/0000</span>
             </Ghost>

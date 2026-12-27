@@ -68,7 +68,7 @@ export function CommandBox({
       ariaLabel={msg("agent.tool.command.copy")}
       copiedAriaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.9")}
       stopPropagation
-      className="absolute end-1 top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/command:opacity-100 motion-reduce:transition-none"
+      className="absolute end-1 top-0 any-pointer-coarse:end-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/command:opacity-100 any-pointer-coarse:opacity-100 motion-reduce:transition-none"
     />
   );
   return (
@@ -79,7 +79,8 @@ export function CommandBox({
       <div
         className={cn(
           "px-2 pt-1.5 font-medium text-muted-foreground/70",
-          commandShown && "group/command relative pb-1.5",
+          commandShown &&
+            "group/command relative pb-1.5 any-pointer-coarse:flex any-pointer-coarse:min-h-[44px] any-pointer-coarse:items-center",
         )}
       >
         {msg("agent.tool.command.shell")}
@@ -93,7 +94,7 @@ export function CommandBox({
             aria-label={`$ ${command}`}
             onClick={() => setExpanded((v) => !v)}
             className={cn(
-              "block w-full whitespace-pre-wrap break-words pe-7 text-start font-mono text-foreground/90",
+              "block w-full whitespace-pre-wrap break-words pe-7 any-pointer-coarse:pe-[44px] text-start font-mono text-foreground/90",
               !expanded && "line-clamp-2",
             )}
           >
@@ -105,20 +106,20 @@ export function CommandBox({
       )}
       {access}
       {output && (
-        <div className="group/output relative border-t border-border/40" dir="ltr">
+        <div className="group/output relative border-t border-border/40 any-pointer-coarse:min-h-[45px]" dir="ltr">
           <OutputBox
             text={output}
             isError={isError}
             bare
             testId="tool-command-output"
-            className="pe-9"
+            className="pe-9 any-pointer-coarse:py-[13px] any-pointer-coarse:pe-[48px]"
           />
           <CopyButton
             text={output}
             ariaLabel={msg("agent.tool.command.copy_output")}
             copiedAriaLabel={msg("auto.features.agent.panel.components.toolcallrow.literal.9")}
             stopPropagation
-            className="absolute end-1.5 top-1.5 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/output:opacity-100 motion-reduce:transition-none"
+            className="absolute end-1.5 top-1.5 any-pointer-coarse:end-0 any-pointer-coarse:top-0 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/output:opacity-100 any-pointer-coarse:opacity-100 motion-reduce:transition-none"
           />
         </div>
       )}

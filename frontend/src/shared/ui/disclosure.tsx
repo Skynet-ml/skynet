@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { CaretDown } from "@/shared/ui/icons";
 
@@ -35,7 +36,11 @@ export function Disclosure({
         onClick={() => onOpenChange(!open)}
         aria-expanded={open}
         aria-controls={id}
-        className="flex min-h-[44px] items-center gap-2 text-start text-sm font-medium lg:min-h-0"
+        className={cn(
+          "flex min-h-[44px] items-center gap-2 rounded-md pe-1.5 text-start text-sm font-medium lg:min-h-[24px]",
+          // Inset: a dialog body can start at this edge and cut a ring outside it.
+          FOCUS_RING_INSET,
+        )}
       >
         <CaretDown
           className={cn("size-4 transition-transform", open && "rotate-180")}
@@ -50,7 +55,8 @@ export function Disclosure({
         )}
       </button>
       <div id={id} className={cnGrid(open)} inert={open ? undefined : true}>
-        <div className="overflow-hidden">{children}</div>
+        {/* While open, the clip starts 4px outside the content, so the focus ring of a field at the edge shows. */}
+        <div className={cn("overflow-hidden", open && "-m-1 p-1")}>{children}</div>
       </div>
     </div>
   );

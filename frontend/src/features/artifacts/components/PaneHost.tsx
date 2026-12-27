@@ -642,8 +642,20 @@ export function PaneHost({
   const refocus = React.useRef(false);
   const currentButton = () =>
     root.current?.querySelector<HTMLElement>('[role="group"] [aria-current="true"]');
+  // The whole chip shows, because its close button is outside the tab's own button. A new chip
+  // grows into the row, so the scroll follows it until its animations end.
   React.useEffect(() => {
-    currentButton()?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+    let frame = 0;
+    const show = () => {
+      const chip = currentButton()?.closest("[data-chip]");
+      chip?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+      if (chip?.getAnimations?.().some((a) => a.playState === "running"))
+        frame = requestAnimationFrame(show);
+    };
+    show();
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+    };
   }, [current]);
   React.useEffect(() => {
     if (!refocus.current) return;
@@ -915,7 +927,7 @@ export function PaneHost({
     <FileTabsContext.Provider value={fileTabs}>
       <div ref={root} className={cn("flex h-full min-h-0 flex-col", BODY_ENTER)}>
         {/* A group of buttons, not a tablist: a tablist may hold only tabs, and each opened tab has a close button. */}
-        <div className="flex h-10 shrink-0 items-center border-b border-border/60">
+        <div className="flex h-10 shrink-0 items-center border-b border-border/60 any-pointer-coarse:h-[45px]">
           <div
             role="group"
             aria-label={msg("artifacts.tabs")}

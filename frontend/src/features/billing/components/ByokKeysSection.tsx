@@ -25,6 +25,7 @@ import { toast } from "react-toastify";
 import {
   finishOAuth,
   getByokRouting,
+  getProviderKeys,
   startOpenRouterOAuth,
   updateByokKeyRouting,
   type ByokKeyMode,
@@ -33,6 +34,7 @@ import {
   type ByokRouting,
 } from "@/shared/lib/api";
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
+import { cancelDelete, deleteWithUndo, isDeleteHeld } from "@/shared/ui/undo-delete";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -47,19 +49,26 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { Skeleton } from "@/shared/ui/skeleton";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { useByokKeys, type ByokKey } from "../providers/byok-provider";
 import {
   BYOK_PROVIDERS,
   CUSTOM_PROVIDER_SLUG,
+  heldKeyId,
   MASKED_KEY_LENGTH,
   type ByokProviderInfo,
 } from "../lib/byok";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
 import { ByokJsonImport } from "./ByokJsonImport";
 import { MaskedKey } from "./MaskedKey";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 
 /**
@@ -348,7 +357,7 @@ function AddKeyForm({
         e.preventDefault();
         void handleSave();
       }}
-      className="mt-2.5 flex flex-col gap-2.5 ps-8 animate-in fade-in-0 slide-in-from-top-1 motion-reduce:animate-none"
+      className="mt-2.5 flex flex-col gap-2.5 ps-7 animate-in fade-in-0 slide-in-from-top-1 motion-reduce:animate-none"
     >
       <div className="rounded-xl border border-border/60 focus-within:border-ring">
         <div className="flex items-center gap-1.5 rounded-t-xl border-b border-border-subtle bg-muted px-3 py-1.5 text-[0.6875rem] font-semibold tracking-wide text-[var(--text-2)]">
@@ -503,7 +512,7 @@ function KeyStatusRow({ saved, nameId }: { saved: ByokKey; nameId: string }) {
         className={cn(
           "rounded-sm px-1.5 py-0.5 font-medium",
           invalid
-            ? "bg-destructive/10 text-destructive"
+            ? "bg-destructive/[0.04] text-destructive ring-1 ring-inset ring-destructive/20"
             : "bg-amber-500/10 text-amber-700 dark:text-amber-300",
         )}
       >
@@ -512,7 +521,6 @@ function KeyStatusRow({ saved, nameId }: { saved: ByokKey; nameId: string }) {
       <Button
         variant="ghost"
         size="xs"
-        className="-me-2"
         onClick={() => void handleVerify()}
         disabled={checking}
         aria-busy={checking}
@@ -535,10 +543,10 @@ function SavedKeyCard({
   onRemoved,
 }: {
   saved: ByokKey;
-  /** Called after the key is removed, so focus can move off the removed card. */
+  /** Moves the focus off the removed card. */
   onRemoved: () => void;
 }) {
-  const { updateKey, removeKey } = useByokKeys();
+  const { updateKey, removeKey, reload } = useByokKeys();
   const keyRouting = React.useContext(ByokRoutingContext)?.routing?.keys.find(
     (key) => key.id === saved.id,
   );
@@ -559,23 +567,35 @@ function SavedKeyCard({
     }
   };
 
-  const handleRemove = async () => {
-    try {
-      await removeKey(saved.id);
-      onRemoved();
-      toast.success(msg("settings.keys.removed_toast"));
-    } catch {
-      toast.error(msg("settings.keys.remove_failed_toast"));
-    }
+  const handleRemove = (event: React.MouseEvent) => {
+    const id = heldKeyId(saved);
+    const gone = deleteWithUndo({
+      id,
+      message: formatMsg("settings.keys.remove_undo", {
+        // A custom server can have no key; its address then names it.
+        key: [saved.label, saved.last4 ? `••••${saved.last4}` : saved.apiBase]
+          .filter(Boolean)
+          .join(" · "),
+      }),
+      failed: msg("settings.keys.remove_failed_toast"),
+      send: async () => {
+        const now = (await getProviderKeys()).keys.find((key) => key.id === saved.id);
+        if (!isDeleteHeld(id)) return;
+        if (now && heldKeyId(now) === id) return removeKey(saved.id);
+        // A new secret took the place of this one meanwhile: it stays.
+        if (now) cancelDelete(id);
+        await reload();
+      },
+      event,
+      focusAfter: onRemoved,
+    });
+    if (gone) onRemoved();
   };
 
   return (
-    <li
+    <RemovableRow
       data-key-id={saved.id}
-      className={cn(
-        "space-y-1 rounded-md border border-border/50 px-3 py-2 text-xs transition-opacity",
-        saved.disabled && "opacity-70",
-      )}
+      className="space-y-1 rounded-md border border-border/50 px-3 py-2 text-xs"
     >
       <KeyDetail icon={Key} label={msg("settings.keys.field.key")}>
         <div id={nameId} className="flex min-w-0 items-center gap-2">
@@ -593,11 +613,11 @@ function SavedKeyCard({
           variant="ghost"
           size="icon-sm"
           onClick={handleRemove}
-          className="ms-auto size-[44px] text-muted-foreground hover:text-foreground sm:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
+          className="ms-auto size-[44px] text-muted-foreground hover:bg-destructive/10 hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
           aria-label={msg("settings.keys.remove")}
           aria-describedby={nameId}
         >
-          <Trash className="size-3.5 group-hover/btn:-rotate-12" />
+          <Trash className="size-4 group-hover/btn:-rotate-12" />
         </Button>
       </KeyDetail>
       <KeyDetail icon={Tag} label={msg("settings.keys.json_col_label")}>
@@ -630,12 +650,15 @@ function SavedKeyCard({
           className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
         />
       </KeyDetail>
-    </li>
+    </RemovableRow>
   );
 }
 
 const ROW_ICON_BUTTON =
   "text-muted-foreground hover:text-foreground size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]";
+
+/** About the height of a saved key's card: it is 111 to 148 px. */
+const KEY_CARD_HEIGHT = 130;
 
 function ProviderKeyRow({
   provider,
@@ -645,9 +668,12 @@ function ProviderKeyRow({
   /** True while a "Continue with OpenRouter" sign-in finishes for this row. */
   finishingOAuth?: boolean;
 }) {
-  const { keysFor, addKey, openrouterOAuthAvailable } = useByokKeys();
+  const { keysFor, addKey, openrouterOAuthAvailable, loading, failed } = useByokKeys();
   const saved = keysFor(provider.slug);
   const hasKeys = saved.length > 0;
+  const countKey = `settings:byok:${provider.slug}`;
+  const bones = useSkeletonRows(countKey, KEY_CARD_HEIGHT, 0);
+  useRememberedCount(countKey, loading || failed ? null : saved.length);
   const hint =
     saved.length > 1
       ? msg("settings.keys.order_hint")
@@ -688,13 +714,14 @@ function ProviderKeyRow({
   );
 
   return (
-    <div className="border-b border-border/40 py-3 last:border-b-0">
+    // The key cards start on the text line of the provider name.
+    <div className="border-b border-border/40 py-3 last:border-b-0 [&>ul]:ps-7">
       <div className="flex items-center justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-3">
+        <div className="flex min-w-0 items-center gap-2">
           <ProviderLogo slug={provider.slug} size={20} />
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="text-sm font-medium text-foreground">{provider.label}</span>
-            {hint && <span className="text-xs text-muted-foreground/80">{hint}</span>}
+            {hint && <span className={SETTINGS_DESCRIPTION_CLASS}>{hint}</span>}
           </div>
         </div>
 
@@ -748,12 +775,20 @@ function ProviderKeyRow({
         </div>
       </div>
 
+      {loading && !hasKeys && bones > 0 && (
+        <div aria-hidden="true" className="mt-2.5 flex flex-col gap-2 ps-8">
+          {Array.from({ length: bones }, (_, bone) => (
+            <Skeleton key={bone} height={KEY_CARD_HEIGHT} borderRadius={6} className="block" />
+          ))}
+        </div>
+      )}
+
       {hasKeys && (
-        <ul className="mt-2.5 flex flex-col gap-2 ps-8">
+        <RowList className="mt-2.5 flex flex-col gap-2 ps-8">
           {saved.map((key) => (
             <SavedKeyCard key={key.id} saved={key} onRemoved={() => addRef.current?.focus()} />
           ))}
-        </ul>
+        </RowList>
       )}
 
       {adding && <AddKeyForm provider={provider} onSubmit={handleAdd} />}
@@ -774,9 +809,18 @@ export function ByokKeysSection() {
   useByokErrorParam();
   const finishingOpenRouter = useOpenRouterFinishFragment();
   const routing = useByokRoutingState();
-  const { keysFor } = useByokKeys();
+  const { loading, failed, reload, keys } = useByokKeys();
+  const [retrying, setRetrying] = React.useState(false);
+  const retry = () => {
+    setRetrying(true);
+    void reload().finally(() => setRetrying(false));
+  };
   // Only the desktop app runs the models of a custom endpoint. Saved keys stay in reach everywhere.
-  const showCustom = isLocalMode() || keysFor(CUSTOM_PROVIDER_SLUG).length > 0;
+  // The row also stays after the last key goes: the focus is in it then.
+  const hasCustom = keys.some((key) => key.provider === CUSTOM_PROVIDER_SLUG);
+  const [hadCustom, setHadCustom] = React.useState(hasCustom);
+  if (hasCustom && !hadCustom) setHadCustom(true);
+  const showCustom = isLocalMode() || hasCustom || hadCustom;
   return (
     <ByokRoutingContext.Provider value={routing}>
       <div data-setup="model-keys" className="space-y-3">
@@ -788,7 +832,23 @@ export function ByokKeysSection() {
           <span>{msg("settings.keys.json_security")}</span>
         </p>
 
-        <div className="flex flex-col">
+        {/* The rows stay below the error, so a key can still be added. */}
+        {failed && (
+          <InlineErrorRow
+            message={msg("settings.keys.load_failed")}
+            className="items-center py-2"
+            action={
+              <RetryIconButton label={msg("settings.retry")} onClick={retry} loading={retrying} />
+            }
+          />
+        )}
+
+        <div className="flex flex-col" aria-busy={loading || undefined}>
+          {loading && (
+            <span role="status" className="sr-only">
+              {msg("share.loading")}
+            </span>
+          )}
           {BYOK_PROVIDERS.map((p) => (
             <ProviderKeyRow
               key={p.slug}

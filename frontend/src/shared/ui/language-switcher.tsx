@@ -29,7 +29,8 @@ function normalize(value: string): string {
  * same header slot: the trigger shows the active locale's endonym, and the
  * popover lists every registry locale (endonym + dimmed English name) filtered
  * by a diacritic-insensitive search over endonym, English name, and tag. Each
- * row renders in its own writing direction so RTL endonyms read correctly. The
+ * row renders in its own writing direction so RTL endonyms read correctly, and its name
+ * hugs the row's start edge, so both lines of a row share it. The
  * actual switch — cookie write + reload — stays in LocaleProvider.
  */
 export function LanguageSwitcher({ className }: { className?: string }) {
@@ -120,7 +121,9 @@ export function LanguageSwitcher({ className }: { className?: string }) {
           )}
         >
           <Translate className="size-3.5" aria-hidden="true" />
-          <span dir={current.dir}>{current.nativeName}</span>
+          <span dir={current.dir} className="flex-1 text-start">
+            {current.nativeName}
+          </span>
           <CaretDown
             aria-hidden="true"
             className="size-3.5 opacity-50 transition-[transform,opacity] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover/select-trigger:opacity-80 group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:opacity-80 motion-reduce:transition-none"
@@ -164,7 +167,7 @@ export function LanguageSwitcher({ className }: { className?: string }) {
                 {msg("shared.language.auto_detect")}
               </span>
               {isAuto && (
-                <span dir={current.dir} className="truncate text-[0.6875rem] text-muted-foreground">
+                <span dir={current.dir} className="max-w-full self-start truncate text-[0.6875rem] text-muted-foreground">
                   {current.nativeName}
                 </span>
               )}
@@ -198,7 +201,7 @@ export function LanguageSwitcher({ className }: { className?: string }) {
                   className="flex w-full cursor-pointer items-center gap-2 p-2 text-start outline-none"
                 >
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span dir={entry.dir} className="truncate text-sm text-foreground">
+                    <span dir={entry.dir} className="max-w-full self-start truncate text-sm text-foreground">
                       {entry.nativeName}
                     </span>
                     <span className="truncate text-[0.6875rem] text-muted-foreground">

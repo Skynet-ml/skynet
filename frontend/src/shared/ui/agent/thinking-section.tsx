@@ -158,10 +158,10 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
         {reasoning && (
           <CaretRight
             className={cn(
-              "mt-1 size-3 shrink-0 transition-[transform,opacity] duration-200",
+              "mt-1 size-3 shrink-0 rtl:-scale-x-100 transition-[rotate,opacity] duration-200 motion-reduce:transition-none",
               expanded
-                ? "rotate-90"
-                : "rtl:-scale-x-100 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
+                ? "rotate-90 rtl:-rotate-90"
+                : "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100",
             )}
             aria-hidden
           />
@@ -181,7 +181,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
             // against the clip box's reversed direction.
             <p
               data-live-reasoning
-              className="mb-1.5 ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80 ltr:text-left rtl:text-right"
+              className="mb-1.5 ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground ltr:text-left rtl:text-right"
             >
               <span
                 data-live-clip
@@ -199,7 +199,7 @@ export function ThinkingSection({ thinking, compact = false, open: openProp, onO
               ref={scrollRef}
               onScroll={handleScroll}
               dir="auto"
-              className="mb-1.5 max-h-48 overflow-y-auto ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground/80 break-words"
+              className="mb-1.5 max-h-48 overflow-y-auto ps-5.5 pe-2 text-[0.8125rem] leading-relaxed text-muted-foreground break-words"
             >
               {Markdown ? (
                 <Markdown content={reasoning} toolNames />

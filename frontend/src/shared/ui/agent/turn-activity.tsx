@@ -7,6 +7,7 @@ import { CaretRight } from "@/shared/ui/icons";
 
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
@@ -652,7 +653,7 @@ function Header({
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className={cn(rule, "w-auto cursor-pointer text-start transition-colors hover:text-foreground")}
+          className={cn(rule, "w-auto cursor-pointer rounded-sm text-start transition-colors hover:text-foreground", FOCUS_RING)}
         >
           <span className="truncate">{label}</span>
           <CaretRight

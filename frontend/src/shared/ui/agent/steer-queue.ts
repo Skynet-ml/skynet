@@ -47,6 +47,8 @@ export interface PendingMessage {
 export interface SteerQueueSnapshot {
   maxLength?: number;
   paused: boolean;
+  /** Steer stopped the turn and its message goes next, so the queue is `paused` only for a moment. */
+  interrupting?: boolean;
   /** Follow-ups waiting for the chat to go idle, sent in order. */
   queued: readonly PendingMessage[];
   /** Messages handed to the running turn that the agent has not read yet. */
@@ -639,6 +641,7 @@ export class SteerQueue {
       })),
       canSteer: this.busy && this.channel !== null,
       paused: this.paused !== false,
+      interrupting: this.queued.some((item) => item.id === this.interruptId),
     };
     for (const listener of this.listeners) listener();
   }

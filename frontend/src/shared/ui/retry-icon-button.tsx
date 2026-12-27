@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { cn } from "@/shared/lib/utils";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { ArrowCounterClockwise, type Icon } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
@@ -38,11 +39,13 @@ export function RetryIconButton({
         aria-label={label}
         aria-busy={loading || undefined}
       >
-        {loading ? (
-          <Spinner className="size-3.5" />
-        ) : (
-          <RetryIcon className="size-3.5" aria-hidden="true" />
-        )}
+        <IconSwap id={loading ? "loading" : "retry"}>
+          {loading ? (
+            <Spinner className="size-3.5" />
+          ) : (
+            <RetryIcon className="size-3.5" aria-hidden="true" />
+          )}
+        </IconSwap>
       </Button>
     </TooltipButton>
   );

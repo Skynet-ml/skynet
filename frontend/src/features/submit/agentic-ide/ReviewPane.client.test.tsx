@@ -220,11 +220,13 @@ void test("each saved chat keeps its own pane state, and a chat seen first start
 // The phone and desktop shells differ, so a resize across 768 px mounts the page again.
 let phoneNow = false;
 const mediaListeners = new Set<() => void>();
-dom.window.matchMedia = (() => ({
+dom.window.matchMedia = ((query: string) => ({
   get matches() {
-    return phoneNow;
+    return phoneNow && !query.includes("reduced-motion");
   },
-  addEventListener: (_: string, listener: () => void) => mediaListeners.add(listener),
+  // The motion library keeps one reduced-motion listener for the whole page, so it is no sign of a mounted shell.
+  addEventListener: (_: string, listener: () => void) =>
+    query.includes("reduced-motion") || mediaListeners.add(listener),
   removeEventListener: (_: string, listener: () => void) => mediaListeners.delete(listener),
 })) as never;
 const flipDevice = () => {

@@ -90,7 +90,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
 import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -100,6 +100,7 @@ import { SOURCE_CODE_URL } from "@/features/legal/legal-config";
 import { LegalDialog, type LegalDialogKind } from "@/features/legal/LegalDialog";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { LanguageSwitcher } from "@/shared/ui/language-switcher";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import {
   deleteStorageQuotaOverride,
   generateApiToken,
@@ -113,6 +114,7 @@ import {
   type StorageQuotaOverride,
 } from "@/shared/lib/api";
 
+import { cancelHeldDeletes } from "@/shared/ui/undo-delete";
 import { useSettingsModal } from "../hooks/use-settings-modal";
 import { AdminMetricsCard } from "./AdminMetricsCard";
 import { NotificationsTab, prefetchNotifications } from "./NotificationsTab";
@@ -140,8 +142,9 @@ import {
 } from "../lib/tabs";
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
 import { SearchInput } from "@/shared/ui/search-input";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import { SETTINGS_SELECT_CLASS, SettingsRow } from "@/shared/ui/settings-row";
 import { Separator } from "@/shared/ui/primitives/separator";
+import { Spinner } from "@/shared/ui/spinner";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { linkedUsername, useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
@@ -188,7 +191,9 @@ function AccountTab() {
       </SettingsRow>
 
       <SettingsRow icon={Translate} label={msg("shared.language.switch_aria")}>
-        <LanguageSwitcher />
+        <LanguageSwitcher
+          className={cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS, "min-h-0 px-3 lg:min-w-[180px]")}
+        />
       </SettingsRow>
 
       <ColorThemeControl />
@@ -245,7 +250,7 @@ function LegalRows() {
   return (
     <div className="space-y-1">
       {rows.map(({ kind, icon, label }) => (
-        <SettingsRow key={kind} icon={icon} label={label}>
+        <SettingsRow inline key={kind} icon={icon} label={label}>
           <Button variant="plain" size="icon-sm" onClick={() => setLegal(kind)} aria-label={label}>
             <ArrowUpRight
               className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5"
@@ -278,7 +283,7 @@ function HelpRow({
   const external = target === "_blank";
   const Trail = external ? ArrowSquareOut : CaretRight;
   return (
-    <SettingsRow icon={icon} label={label}>
+    <SettingsRow inline icon={icon} label={label}>
       <Button variant="plain" size="icon-sm" aria-label={label} asChild>
         <Link href={href} target={target} rel={rel} onClick={external ? undefined : onLeave}>
           <Trail
@@ -590,7 +595,16 @@ function UsageMeter({ used, budget }: { used: number; budget: number }) {
       >
         {formatStorageSize(used)}
       </span>
-      <StorageUsageBar value={pct} over={over} size="sm" className="w-16" />
+      <StorageUsageBar
+        value={pct}
+        over={over}
+        size="sm"
+        className="w-16"
+        aria-label={formatMsg("storage.quota.usage", {
+          used: formatStorageSize(used),
+          total: formatStorageSize(budget),
+        })}
+      />
     </div>
   );
 }
@@ -757,6 +771,7 @@ function AdminTab() {
       <AdminMetricsCard enabled={Boolean(session?.backendAccessToken)} compact />
 
       <SettingsRow
+        inline
         icon={HardDrive}
         label={msg("settings.admin.storage.title")}
         description={
@@ -1114,7 +1129,7 @@ function ApiTab() {
     <div className="space-y-4">
       {loadError && <InlineErrorRow message={loadError} />}
 
-      <SettingsRow icon={Key} label={msg("settings.api.title")}>
+      <SettingsRow inline icon={Key} label={msg("settings.api.title")}>
         {loaded &&
           !revealed &&
           (info ? (
@@ -1126,7 +1141,7 @@ function ApiTab() {
               className="size-[44px] text-destructive hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
               aria-label={msg("settings.api.revoke")}
             >
-              <Trash className="size-3.5 group-hover/btn:-rotate-12" />
+              <Trash className="size-4 group-hover/btn:-rotate-12" />
             </Button>
           ) : (
             <Tooltip>
@@ -1135,11 +1150,12 @@ function ApiTab() {
                   variant="plain"
                   size="icon-sm"
                   disabled={busy}
+                  aria-busy={busy || undefined}
                   onClick={handleGenerate}
                   className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
                   aria-label={msg("settings.api.generate")}
                 >
-                  <Key className="size-3.5 group-hover/btn:-rotate-45" />
+                  {busy ? <Spinner /> : <Key className="size-3.5 group-hover/btn:-rotate-45" />}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>{msg("settings.api.generate")}</TooltipContent>
@@ -1203,6 +1219,7 @@ function ApiTab() {
       )}
 
       <SettingsRow
+        inline
         icon={BookOpen}
         label={msg("settings.api.docs_label")}
         description={msg("settings.api.docs_description")}
@@ -1242,6 +1259,7 @@ function ApiTab() {
       )}
 
       <SettingsRow
+        inline
         icon={BookOpen}
         label={msg("settings.api.guide_label")}
         description={msg("settings.api.guide_description")}
@@ -1297,6 +1315,8 @@ export function SettingsModal() {
   // Another account in the same page starts every tab new, so none shows the former one's data.
   const account = useResourceAccount(sessionIdentity(session));
   const isAdmin = session?.user?.role === "admin";
+  // The same goes for a delete that still waits for its Undo time: it was not the new account's.
+  React.useEffect(() => cancelHeldDeletes, [account]);
   const prefersReduced = useReducedMotion();
   const [activeTab, setActiveTab] = React.useState<SettingsTab>("account");
   const selectTab = React.useCallback((tab: SettingsTab) => {
@@ -1387,10 +1407,12 @@ export function SettingsModal() {
         }}
         className={cn(
           "max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 sm:max-w-4xl",
+          // The middle of the header below, which grows to fit the 44px touch button.
+          "[--dialog-close-y:1.467rem] sm:[--dialog-close-y:1.717rem] any-pointer-coarse:[--dialog-close-y:30px]",
           "[&_[data-slot=button]]:min-h-[44px] [&_[data-slot=button]]:min-w-[44px] [&_[data-slot=select-trigger]]:min-h-[44px] sm:[&_[data-slot=button]]:min-h-0 sm:[&_[data-slot=button]]:min-w-0 sm:[&_[data-slot=select-trigger]]:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-h-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-w-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=select-trigger]]:min-h-[44px]",
         )}
       >
-        <DialogHeader className="border-b border-border/40 px-4 py-3 pe-12 sm:px-5 sm:py-4">
+        <DialogHeader className="border-b border-border/40 px-4 py-3 pe-12 any-pointer-coarse:h-[60px] any-pointer-coarse:justify-center sm:px-5 sm:py-4">
           <div className="min-w-0">
             <DialogTitle>{msg("settings.title")}</DialogTitle>
           </div>
@@ -1466,7 +1488,7 @@ export function SettingsModal() {
                 tabs.some((tab) => SETTINGS_TABS[tab].group === group.key),
               ).map((group) => (
                 <div key={group.key} className="contents md:block">
-                  <p className="hidden px-3 pb-1 pt-3 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 first:pt-1 md:block">
+                  <p className="hidden px-3 pb-1 pt-3 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground first:pt-1 md:block">
                     {msg(group.labelKey)}
                   </p>
                   {tabs
@@ -1479,11 +1501,7 @@ export function SettingsModal() {
                             <motion.div
                               layoutId="settings-rail-active"
                               className="absolute inset-0 rounded-lg bg-primary-fill"
-                              transition={
-                                prefersReduced
-                                  ? { duration: 0 }
-                                  : { type: "spring", stiffness: 350, damping: 28 }
-                              }
+                              transition={prefersReduced ? { duration: 0 } : HIGHLIGHT_TRANSITION}
                             />
                           )}
                           <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
@@ -1529,7 +1547,7 @@ export function SettingsModal() {
                 </TabsContent>
                 <TabsContent value="privacy">
                   <PrivacyTab />
-                  <Separator className="my-4" />
+                  <Separator className="my-4 bg-border/40" />
                   <LegalRows />
                 </TabsContent>
                 <TabsContent value="billing">

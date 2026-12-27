@@ -27,6 +27,7 @@ import { StorageItemRow } from "./StorageItemRow";
 import { categoryMeta } from "../lib/categories";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { RowList } from "@/shared/ui/list-motion";
 
 /** Ids per bulk-delete request. The progress dialog advances one chunk at a time,
  *  and batches no larger than this delete in a single request (no progress bar). */
@@ -242,7 +243,7 @@ export function StorageCategoryDrawer({
                 <EmptyState icon={HardDrive} iconWrap="tile" title={msg("storage.items.empty")} />
               </div>
             ) : (
-              <ul className="flex flex-col">
+              <RowList className="flex flex-col">
                 {list.map((item) => (
                   <StorageItemRow
                     key={`${item.type}:${item.id}`}
@@ -253,7 +254,7 @@ export function StorageCategoryDrawer({
                     onNavigate={onClose}
                   />
                 ))}
-              </ul>
+              </RowList>
             )}
           </div>
 

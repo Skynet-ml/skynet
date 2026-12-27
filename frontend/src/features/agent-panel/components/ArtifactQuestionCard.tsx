@@ -296,9 +296,9 @@ export function ArtifactQuestionCard({
       aria-label={question.title}
       className={cn("mt-2 overflow-hidden rounded-md border border-border/50 bg-white dark:bg-card", className)}
     >
-      <div className="flex items-start gap-2.5 border-b border-border/40 px-4 py-3">
-        <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground/70">
-          <ChatCenteredDots className="size-4" aria-hidden="true" />
+      <div className="flex items-start gap-2.5 border-b border-border/40 px-4 py-2.5">
+        <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-full bg-foreground/10 text-foreground/70">
+          <ChatCenteredDots className="size-3.5" aria-hidden="true" />
         </span>
         <div className="min-w-0 flex-1">
           <div className="text-[0.875rem] font-semibold leading-tight text-foreground">{question.title}</div>
@@ -327,10 +327,18 @@ export function ArtifactQuestionCard({
               variant="outline"
               size="sm"
               disabled={busy !== null || !seen}
+              aria-busy={busy === choice.id}
               onClick={() => void choose(choice.id)}
             >
-              {busy === choice.id && <Spinner className="size-3.5" />}
-              <span dir="auto">{choice.label}</span>
+              {/* The label stays in place, so the choices beside it do not move. */}
+              <span dir="auto" className={cn(busy === choice.id && "opacity-0")}>
+                {choice.label}
+              </span>
+              {busy === choice.id && (
+                <span className="absolute">
+                  <Spinner className="block size-3.5" />
+                </span>
+              )}
             </Button>
           ))}
         </div>

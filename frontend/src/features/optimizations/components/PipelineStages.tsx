@@ -13,7 +13,8 @@
  */
 
 import { useEffect } from "react";
-import { Check, Minus, X } from "@/shared/ui/icons";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
+import { Minus, X } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { Skeleton } from "@/shared/ui/skeleton";
 import type { PipelineStage } from "../constants";
@@ -102,7 +103,7 @@ const NODE_STYLES: Record<StageState, string> = {
   done: "bg-primary-fill text-primary-foreground",
   skipped: "border-2 border-dashed border-border bg-background text-muted-foreground",
   current: "bg-primary-fill text-primary-foreground ring-4 ring-primary/15",
-  stopped: "bg-destructive text-white dark:text-primary-foreground ring-4 ring-destructive/15",
+  stopped: "bg-destructive text-on-ink-fill ring-4 ring-destructive/15",
   pending: "border-2 border-border bg-background text-border",
 };
 
@@ -123,11 +124,13 @@ function StageNode({ state }: { state: StageState }) {
       )}
       aria-hidden="true"
     >
-      {state === "done" && <Check className="size-3.5" />}
-      {state === "skipped" && <Minus className="size-3.5" />}
-      {state === "current" && <Spinner className="size-3.5" />}
-      {state === "stopped" && <X className="size-3.5" />}
-      {state === "pending" && <span className="size-1.5 rounded-full bg-current" />}
+      <IconSwap id={state}>
+        {state === "done" && <DrawnCheck className="size-3.5" />}
+        {state === "skipped" && <Minus className="size-3.5" />}
+        {state === "current" && <Spinner className="size-3.5" />}
+        {state === "stopped" && <X className="size-3.5" />}
+        {state === "pending" && <span className="size-1.5 rounded-full bg-current" />}
+      </IconSwap>
     </span>
   );
 }

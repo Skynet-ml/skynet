@@ -19,7 +19,9 @@ import type {
   HardeningView,
 } from "@/shared/types/hardening";
 import { hardeningSurvived } from "@/shared/types/hardening";
-import { ArrowLeft, Check, ShieldCheck, XCircle } from "@/shared/ui/icons";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
+import { AnimatedNumber } from "@/shared/ui/motion";
+import { ArrowLeft, ShieldCheck, XCircle } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { NumberInput } from "@/shared/ui/number-input";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
@@ -34,6 +36,7 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { Segmented } from "@/shared/ui/segmented";
 import { hardeningDefaultModel, type HardeningState } from "../../hooks/use-hardening";
 import { hardeningErrorKey } from "../../lib/hardening-error";
 import { v2Msg } from "./ArtifactConfirmCard";
@@ -62,19 +65,28 @@ const JEV_ROUTER = "openrouter/typesafe/jev-router";
 
 type T = (key: string, params?: Record<string, string | number>) => string;
 
+const viewOptions = (t: T) =>
+  (["black_box", "white_box"] as const).map((value) => ({
+    value,
+    label: t(`submit.v2.harden.view.${value}`),
+  }));
+
 // The job waits for the user only in these; the server stops no other status.
 const STOPPABLE: ReadonlySet<HardeningStatus> = new Set(["waiting_review", "waiting_fix"]);
 const NOTE_MAX = 4000;
 
 function CheckLine({ name, result, t }: { name: string; result: HardeningCheckResult; t: T }) {
-  const Icon = result === "pass" ? Check : XCircle;
   return (
     <li className="flex items-center gap-2 text-sm">
-      {result === "pending" ? (
-        <Spinner className="size-4 text-muted-foreground" />
-      ) : (
-        <Icon className="size-4" aria-hidden />
-      )}
+      <IconSwap id={result}>
+        {result === "pending" ? (
+          <Spinner className="size-4 text-muted-foreground" />
+        ) : result === "pass" ? (
+          <DrawnCheck className="size-4" />
+        ) : (
+          <XCircle className="size-4" aria-hidden />
+        )}
+      </IconSwap>
       <span>{t(`submit.v2.harden.check.${name}`)}</span>
       <span className="ms-auto text-xs text-muted-foreground">
         {t(`submit.v2.harden.check.result.${result}`)}
@@ -183,10 +195,15 @@ function LiveBar({
   t: T;
   usd: (n: number) => string;
 }) {
+  // The amount rolls inside a translated sentence, so the sentence splits where its place is.
+  const [beforeSpent, afterSpent] = t("submit.v2.harden.spend", {
+    spent: "\u0000",
+    reserved: usd(job.reserved_usd),
+  }).split("\u0000");
   const share = job.reserved_usd > 0 ? Math.min(1, job.spent_usd / job.reserved_usd) : 0;
   return (
     <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border/60 bg-card/60 px-4 py-3 text-sm">
-      <span className="font-medium">
+      <span className="font-medium tabular-nums">
         {t("submit.v2.harden.round", { k: liveRoundIndex(job), n: job.rounds })}
       </span>
       {job.place === "local" ? (
@@ -206,11 +223,11 @@ function LiveBar({
               style={{ width: `${share * 100}%` }}
             />
           </span>
-          <span className="shrink-0 text-muted-foreground">
-            {t("submit.v2.harden.spend", {
-              spent: usd(job.spent_usd),
-              reserved: usd(job.reserved_usd),
-            })}
+          <span className="shrink-0 tabular-nums text-muted-foreground">
+            {beforeSpent}
+            {/* As long as the bar's own move, so the two arrive together. */}
+            <AnimatedNumber value={job.spent_usd} duration={0.5} format={usd} />
+            {afterSpent}
           </span>
         </span>
       )}
@@ -344,18 +361,14 @@ function SettingsForm({
         )}
         <div className="space-y-1 text-sm sm:col-span-2">
           <span className="text-muted-foreground">{t("submit.v2.harden.view")}</span>
-          <div className="flex gap-2">
-            {(["black_box", "white_box"] as const).map((v) => (
-              <Button
-                key={v}
-                size="sm"
-                variant={view === v ? "secondary" : "ghost"}
-                aria-pressed={view === v}
-                onClick={() => setView(v)}
-              >
-                {t(`submit.v2.harden.view.${v}`)}
-              </Button>
-            ))}
+          <div>
+            <Segmented<HardeningView>
+              size="sm"
+              label={t("submit.v2.harden.view")}
+              value={view}
+              onChange={setView}
+              options={viewOptions(t)}
+            />
           </div>
         </div>
       </div>
@@ -395,14 +408,15 @@ function SettingsFormSkeleton({ t }: { t: T }) {
           ))}
           <div className="space-y-1 text-sm sm:col-span-2">
             <span className="text-muted-foreground">{t("submit.v2.harden.view")}</span>
-            <div className="flex gap-2">
-              {(["black_box", "white_box"] as const).map((v) => (
-                <Ghost key={v}>
-                  <Button size="sm" tabIndex={-1}>
-                    {t(`submit.v2.harden.view.${v}`)}
-                  </Button>
-                </Ghost>
-              ))}
+            <div inert>
+              <Ghost>
+                <Segmented<HardeningView>
+                  size="sm"
+                  value={null}
+                  onChange={() => {}}
+                  options={viewOptions(t)}
+                />
+              </Ghost>
             </div>
           </div>
         </div>
@@ -448,9 +462,11 @@ function ModelSelect({
         <SelectContent>
           {models.map((m) => (
             <SelectItem key={m.value} value={m.value}>
-              <span className="flex items-center gap-2">
+              <span className="flex min-w-0 items-center gap-2">
                 <ProviderLogo slug={modelLogoSlug(m.value)} size={16} />
-                {m.label}
+                <span className="truncate" dir="ltr">
+                  {m.label}
+                </span>
               </span>
             </SelectItem>
           ))}

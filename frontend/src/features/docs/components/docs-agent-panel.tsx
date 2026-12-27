@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { Plus, SidebarSimple } from "@/shared/ui/icons";
 import { AgentThread } from "@/shared/ui/agent/agent-thread";
-import { ChatErrorBanner } from "@/shared/ui/agent/chat-error-banner";
+import { ChatErrorBanner, useErrorIsNew } from "@/shared/ui/agent/chat-error-banner";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
 import { RewindMarker } from "@/shared/ui/agent/chat-notices";
 import { useRewind } from "@/shared/ui/agent/use-rewind";
@@ -140,6 +140,7 @@ export function DocsAgentPanel({
   const [messages, setMessages] = React.useState<DocsAgentMessage[]>([]);
   const [streaming, setStreaming] = React.useState(false);
   const [notice, setNotice] = React.useState<DocsAskNotice>(null);
+  const noticeIsNew = useErrorIsNew(open, notice);
   const [draft, setDraft] = React.useState("");
   // Counts the chats, so a rewind of the old chat leaves the composer of a new one.
   const [chatCount, setChatCount] = React.useState(0);
@@ -536,6 +537,7 @@ export function DocsAgentPanel({
                         {rewoundTo !== null && <RewindMarker onUndo={undoRewind} />}
                         {notice && (
                           <ChatErrorBanner
+                            shake={noticeIsNew}
                             message={
                               notice === "rate"
                                 ? labels.agentRateLimited

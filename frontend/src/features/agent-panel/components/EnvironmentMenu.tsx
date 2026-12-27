@@ -50,7 +50,7 @@ export function EnvironmentMenu({
 
   if (failed) {
     return (
-      <p role="alert" className="max-w-64 px-3 py-1 text-xs text-muted-foreground">
+      <p role="alert" className="max-w-64 px-2.5 py-1 text-xs text-muted-foreground">
         {msg("agent.workspace.environment.load_failed")}
       </p>
     );
@@ -80,7 +80,7 @@ export function EnvironmentMenu({
         // The list leaves out archived ones, and a chat can still hold one.
         <div
           aria-current
-          className="flex items-center gap-2 px-3 py-1.5 text-[0.8125rem] text-muted-foreground"
+          className="flex items-center gap-2 px-2.5 py-1.5 text-[0.8125rem] text-muted-foreground"
         >
           <Cube className={COMPACT_POPOVER_ICON_CLASS} aria-hidden />
           <span className="min-w-0 flex-1 truncate text-start">

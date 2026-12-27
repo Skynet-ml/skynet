@@ -7,6 +7,7 @@ import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from "@/shared/ui/primitives/context-menu";
 import { PANE_ROW_CLASS } from "@/shared/ui/list-row";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 
 import { openArtifact } from "../hooks/use-artifacts";
 import {
@@ -17,16 +18,22 @@ import {
   renameLibraryEntry,
 } from "../lib/api";
 import type { ArtifactKind, ArtifactSummary, LibraryEntry } from "../lib/types";
-import { artifactInfo, libraryErrorText, saveForShare, useArtifactActions } from "./ArtifactActions";
+import {
+  artifactInfo,
+  libraryErrorText,
+  renameTitle,
+  saveForShare,
+  useArtifactActions,
+} from "./ArtifactActions";
 import { kindLabel, titleDir } from "./ArtifactHeader";
 
 // Its importers keep this path; the actions module owns it to avoid an import cycle.
 export { libraryErrorText };
 
 // The whole box opens the artifact: no Open button, a hover tint shows it is a target.
-// The end padding keeps the title clear of the action buttons.
+// The end padding keeps the title clear of the action buttons, which are 44px wide on touch.
 const ROW_BUTTON_CLASS = cn(
-  "flex w-full flex-col gap-1.5 pe-36 text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:hover:bg-transparent",
+  "flex w-full flex-col justify-center gap-1.5 pe-36 any-pointer-coarse:pe-[calc(4*44px+1.25rem)] text-start transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:hover:bg-transparent",
   PANE_ROW_CLASS,
 );
 
@@ -61,8 +68,10 @@ function Row({
 
 function RowTitle({ title, kind }: { title: string; kind: ArtifactKind }) {
   return (
-    <div dir={titleDir(title)} className="flex w-full min-w-0 items-baseline gap-2">
-      <span className="truncate text-sm font-medium text-foreground">{title}</span>
+    <div className="flex w-full min-w-0 items-baseline gap-2">
+      <span dir={titleDir(title)} className="truncate text-sm font-medium text-foreground">
+        {title}
+      </span>
       {kindLabel(kind) && (
         <span dir="auto" className="shrink-0 text-xs text-muted-foreground">
           {kindLabel(kind)}
@@ -86,7 +95,7 @@ function EntryRow({
   const actions = useArtifactActions({
     title: entry.title,
     info: artifactInfo({ updatedAt: entry.updated_at, sharedBy: entry.shared_by }),
-    rename: owner ? (title) => renameLibraryEntry(entry.id, title) : undefined,
+    rename: owner ? (title) => renameTitle(entry.id, title, renameLibraryEntry) : undefined,
     share: owner ? async () => entry.id : undefined,
     remove: () => deleteLibraryEntry(entry.id),
     removeMode: owner ? "delete" : "leave",
@@ -116,7 +125,7 @@ function EntryRow({
     }
   };
   return (
-    <li data-entry={entry.id} className="flex flex-col gap-1.5">
+    <RemovableRow data-entry={entry.id} className="flex flex-col gap-1.5">
       <Row actions={actions} disabled={pending || !conversationId} onClick={() => void open()}>
         <RowTitle title={entry.title} kind={entry.kind} />
       </Row>
@@ -125,7 +134,7 @@ function EntryRow({
           {status}
         </p>
       )}
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -141,20 +150,20 @@ function ArtifactRow({ artifact }: { artifact: ArtifactSummary }) {
           msg("auto.features.agent.panel.components.conversationdrawer.untitled")
         : null,
     }),
-    rename: (next) => renameArtifact(artifact.id, next),
+    rename: (next) => renameTitle(artifact.id, next, renameArtifact),
     share: () => saveForShare(artifact.id),
     remove: () => deleteArtifact(artifact.id),
     deleteDescription: msg("artifacts.delete_description"),
   });
   return (
-    <li data-artifact={artifact.id}>
+    <RemovableRow data-artifact={artifact.id}>
       <Row
         actions={actions}
         onClick={() => openArtifact({ id: artifact.id, title: artifact.title, kind: artifact.kind })}
       >
         <RowTitle title={title} kind={artifact.kind} />
       </Row>
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -182,18 +191,18 @@ export function LibraryList({
     <div className="flex h-full min-h-0 flex-col gap-3 overflow-y-auto p-3">
       {notices}
       {artifacts.length > 0 && (
-        <ul aria-label={msg("artifacts.library.workspace_label")} className="space-y-2">
+        <RowList aria-label={msg("artifacts.library.workspace_label")} className="space-y-2">
           {artifacts.map((artifact) => (
             <ArtifactRow key={artifact.id} artifact={artifact} />
           ))}
-        </ul>
+        </RowList>
       )}
       {entries.length > 0 && (
-        <ul aria-label={msg("artifacts.library.label")} className="space-y-2">
+        <RowList aria-label={msg("artifacts.library.label")} className="space-y-2">
           {entries.map((entry) => (
             <EntryRow key={entry.id} entry={entry} conversationId={conversationId} />
           ))}
-        </ul>
+        </RowList>
       )}
     </div>
   );

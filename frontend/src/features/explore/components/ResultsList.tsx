@@ -97,19 +97,19 @@ function ResultRow({
       </div>
 
       {summary && (
-        <p className="line-clamp-2 max-w-[72ch] text-start text-[13.5px] leading-relaxed text-foreground/55">
+        <p className="line-clamp-2 max-w-[72ch] text-start text-[13.5px] leading-relaxed text-muted-foreground">
           <Highlighted text={summary} tokens={tokens} />
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-foreground/50">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
         {searchType === "semantic" && row.relevance != null && (
           <RelevanceBadge relevance={row.relevance} />
         )}
         <time
           dateTime={row.created_at ?? undefined}
           title={row.created_at ?? undefined}
-          className="ms-auto text-foreground/45 tabular-nums"
+          className="ms-auto tabular-nums"
         >
           {dateText}
         </time>

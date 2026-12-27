@@ -1,13 +1,13 @@
 "use client";
 
 import * as React from "react";
-import dynamic from "next/dynamic";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 
 import { cn } from "@/shared/lib/utils";
 import type { ActivityKind } from "@/shared/lib/activity-summary";
 import { isTodoTool } from "@/shared/lib/todo-tools";
 
+import { MessageMarkdown, RawText } from "./lazy-message-markdown";
 import { RevealText } from "./reveal-text";
 import { ThinkingSection } from "./thinking-section";
 import {
@@ -18,14 +18,6 @@ import {
 } from "./turn-activity";
 import { turnStart, visibleThinking } from "./turn-timing";
 import type { AgentMessage, AgentThinking, AgentToolCall } from "./types";
-
-// react-markdown + remark-gfm (the micromark/mdast/hast tree, ~40-60 KB gzip)
-// only matter once the agent chat actually renders a message, but the panel is
-// mounted on every authenticated route. Lazy-load it so the parser stays out of
-// the global first-load chunk; the Suspense fallback shows the raw text meanwhile.
-const MessageMarkdown = dynamic(() => import("./message-markdown").then((m) => m.MessageMarkdown), {
-  ssr: false,
-});
 
 interface AgentBubbleProps {
   msg: AgentMessage;
@@ -160,7 +152,7 @@ export function AgentBubble({
   const plan = msg.proposedPlan ? undefined : msg.plan?.trim();
   const renderAnswer = (content: string, live = false) => (
     <div className="text-(length:--chat-font-size,0.875rem) leading-relaxed text-foreground">
-      <React.Suspense fallback={<span className="whitespace-pre-wrap">{content}</span>}>
+      <React.Suspense fallback={<RawText text={content} />}>
         <MessageMarkdown
           content={content}
           allowLink={allowLink}

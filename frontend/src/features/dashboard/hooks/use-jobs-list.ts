@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { listJobs, getOptimizationCounts, type OptimizationCounts } from "@/shared/lib/api";
 import { loadRuns, useHostedRetry } from "@/features/sidebar";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
 import type { PaginatedJobsResponse } from "@/shared/types/api";
+import { NO_EDITS_IN_ROWS, runEditId, runEdits } from "@/shared/lib/list-edits";
 import { msg } from "@/shared/lib/messages";
 import { FETCH_PAGE_SIZE } from "../constants";
 
@@ -27,7 +28,15 @@ export type UseJobsListReturn = {
 };
 
 export function useJobsList({ sessionUser, isAdmin }: UseJobsListArgs): UseJobsListReturn {
-  const [data, setData] = useState<PaginatedJobsResponse | null>(null);
+  const [loaded, setData] = useState<PaginatedJobsResponse | null>(null);
+  // The renames and pins that the loaded rows already hold.
+  const [editsInRows, setEditsInRows] = useState(NO_EDITS_IN_ROWS);
+  const edits = runEdits.useEdits();
+  const data = useMemo(() => {
+    if (!loaded || !Array.isArray(loaded.items)) return loaded;
+    const items = runEdits.show(loaded.items, editsInRows, runEditId);
+    return items === loaded.items ? loaded : { ...loaded, items };
+  }, [loaded, editsInRows, edits]);
   const [loading, setLoading] = useState(true);
   const [initialLoad, setInitialLoad] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -46,6 +55,7 @@ export function useJobsList({ sessionUser, isAdmin }: UseJobsListArgs): UseJobsL
   const swapping = useSourceSwap(web);
 
   const fetchJobs = useCallback(async () => {
+    const saved = runEdits.savedNow();
     try {
       const username = isAdmin ? undefined : sessionUser || undefined;
       // Always request the shared-with-me union. A true backend admin ignores
@@ -77,6 +87,7 @@ export function useJobsList({ sessionUser, isAdmin }: UseJobsListArgs): UseJobsL
       ]);
       hostedRetry.failed(result.hostedFailed);
       setData(result);
+      setEditsInRows(saved);
       if (countsResult) setCounts(countsResult);
       setError(null);
     } catch (e) {

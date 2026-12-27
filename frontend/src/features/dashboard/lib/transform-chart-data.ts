@@ -24,6 +24,7 @@ export type OptimizerRow = {
   successRate: number;
   avgImprovement: number | null;
   avgRuntimeMinutes: number | null;
+  /** Percent of all filtered runs. */
   share: number;
 };
 
@@ -32,6 +33,7 @@ export type ModelRow = {
   count: number;
   successRate: number;
   avgImprovement: number | null;
+  /** Percent of all filtered runs. */
   share: number;
 };
 
@@ -144,23 +146,21 @@ export function transformChartData(analyticsData: DashboardAnalytics | null): Ch
       pct: kpis.total > 0 ? (value / kpis.total) * 100 : 0,
     }));
 
-  const maxOptimizer = analyticsData.optimizer_stats[0]?.count ?? 0;
   const optimizerStats = analyticsData.optimizer_stats.map((o) => ({
     name: o.name,
     count: o.count,
     successRate: o.success_rate * 100,
     avgImprovement: o.avg_improvement,
     avgRuntimeMinutes: o.avg_runtime_minutes,
-    share: maxOptimizer > 0 ? (o.count / maxOptimizer) * 100 : 0,
+    share: kpis.total > 0 ? (o.count / kpis.total) * 100 : 0,
   }));
 
-  const maxModel = analyticsData.model_stats[0]?.count ?? 0;
   const modelStats = analyticsData.model_stats.map((m) => ({
     name: m.name,
     count: m.count,
     successRate: m.success_rate * 100,
     avgImprovement: m.avg_improvement,
-    share: maxModel > 0 ? (m.count / maxModel) * 100 : 0,
+    share: kpis.total > 0 ? (m.count / kpis.total) * 100 : 0,
   }));
 
   const timeline = analyticsData.timeline.map((t) => ({

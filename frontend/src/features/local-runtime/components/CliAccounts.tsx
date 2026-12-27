@@ -32,6 +32,7 @@ import {
 } from "@/shared/ui/primitives/dropdown-menu";
 import { SETTINGS_DESCRIPTION_CLASS, SettingsHeading } from "@/shared/ui/settings-row";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import {
   accountLogin,
   addCliAccount,
@@ -192,7 +193,12 @@ function AccountRow({
   ].filter(Boolean);
 
   return (
-    <li ref={rowRef} tabIndex={-1} className="flex flex-col gap-2 py-2" data-account={account.id}>
+    <RemovableRow
+      ref={rowRef}
+      tabIndex={-1}
+      className="flex flex-col gap-2 py-2"
+      data-account={account.id}
+    >
       <div className="flex min-w-0 items-center gap-2.5">
         <div className="min-w-0 flex-1">
           <p className="truncate text-sm rtl:text-right" dir="auto" title={name}>
@@ -342,7 +348,7 @@ function AccountRow({
           })
         }
       />
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -398,7 +404,7 @@ function CliAccountGroup({
           </TooltipButton>
         )}
       </div>
-      <ul className="flex flex-col divide-y divide-border/60 ps-7">
+      <RowList className="flex flex-col divide-y divide-border/60 ps-7">
         {accounts.map((account) => (
           <AccountRow
             key={account.id}
@@ -411,7 +417,7 @@ function CliAccountGroup({
             }}
           />
         ))}
-      </ul>
+      </RowList>
     </div>
   );
 }

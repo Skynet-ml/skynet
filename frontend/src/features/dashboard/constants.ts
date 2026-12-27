@@ -11,13 +11,14 @@ export const EMPTY_CARD_STATE = "min-h-[320px] justify-center";
 
 export const STATUS_COLORS = STATUS_DOT_COLOR;
 
-export type StatAccent = "default" | "success" | "warning" | "danger";
+export type StatAccent = "default" | "success" | "warning" | "danger" | "paused";
 
 export const ACCENT_DOT: Record<StatAccent, string> = {
   default: "bg-foreground/25",
   success: "bg-[var(--status-success)]",
   warning: "bg-[var(--status-running)]",
   danger: "bg-[var(--status-failed)]",
+  paused: "bg-[var(--status-paused)]",
 };
 
 export const ACCENT_TEXT: Record<StatAccent, string> = {
@@ -25,4 +26,5 @@ export const ACCENT_TEXT: Record<StatAccent, string> = {
   success: "text-[var(--status-success)]",
   warning: "text-[var(--status-running)]",
   danger: "text-[var(--status-failed)]",
+  paused: "text-[var(--status-paused)]",
 };

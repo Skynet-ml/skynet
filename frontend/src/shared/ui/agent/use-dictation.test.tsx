@@ -663,12 +663,14 @@ void it("puts Stop in the Send slot while a take records", async () => {
   await React.act(async () => micPrompts.at(-1)!.resolve(new FakeStream()));
   recorders[0]!.speak();
   const finish = named(msg("agent.composer.record_finish"))!;
+  // Stop has its own wrapper too, so it can fade out in place.
+  const stopBox = finish.parentElement!;
   const during = {
     // As in the Claude app, Send stays at the inline end of Stop, so the user can send at once.
-    sendAfterStop: finish.nextElementSibling === named("send")?.parentElement,
+    sendAfterStop: stopBox.nextElementSibling === named("send")?.parentElement,
     sendEnabled: named("send")?.disabled === false,
     mic: named(msg("agent.composer.record")),
-    sameSlot: finish.parentElement === slot,
+    sameSlot: stopBox.parentElement === slot,
     focused: document.activeElement === finish,
   };
   // A reply that streams now keeps one Stop, and it ends the take.

@@ -52,6 +52,14 @@ export interface ProviderKey {
 }
 
 /**
+ * Names a deleted key while Undo is possible. A save can put a new secret
+ * under the id of a saved key, so the last digits tell the two apart.
+ */
+export function heldKeyId(key: { id: string; last4: string }): string {
+  return `key:${key.id}:${key.last4}`;
+}
+
+/**
  * Providers offered for BYOK. A key here runs its provider *directly* — the
  * run bridge injects the key + endpoint onto the model, so the provider (not
  * OpenRouter) bills the tokens. Order and slugs mirror the backend

@@ -395,6 +395,7 @@ export function ChatEnvironmentDialog({
               <div>
                 {REPOSITORY_SWITCHES.map((item) => (
                   <SettingsRow
+                    inline
                     key={item.key}
                     label={msg(item.label)}
                     description={<span id={`${fieldId}-${item.key}-hint`}>{msg(item.hint)}</span>}

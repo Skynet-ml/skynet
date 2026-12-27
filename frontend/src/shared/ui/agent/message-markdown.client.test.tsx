@@ -38,6 +38,8 @@ Object.assign(globalThis, {
   // Radix's dialog layers dispatch these.
   CustomEvent: dom.window.CustomEvent,
   NodeFilter: dom.window.NodeFilter,
+  // An open context menu measures its position with this.
+  DOMRect: dom.window.DOMRect,
   HTMLInputElement: dom.window.HTMLInputElement,
   DOMParser: dom.window.DOMParser,
   XMLSerializer: dom.window.XMLSerializer,
@@ -249,12 +251,66 @@ void test("opens a file named in a Markdown link without following the link", as
   const { container, unmount } = await mount("[`src/a.ts`](https://x.y/a)", undefined, (node) => (
     <FileLinkContext.Provider value={links}>{node}</FileLinkContext.Provider>
   ));
-  const file = container.querySelector<HTMLButtonElement>("a code.md-file-link button");
+  const file = container.querySelector<HTMLElement>('a code.md-file-link [role="button"]');
   assert.ok(file, container.innerHTML);
   const click = new MouseEvent("click", { bubbles: true, cancelable: true });
   await React.act(async () => file.dispatchEvent(click));
   assert.deepEqual(opened, ["src/a.ts"]);
   assert.ok(click.defaultPrevented, "the click also follows the Markdown link");
+  assert.equal(file.tabIndex, 0, "Tab reaches the file");
+  for (const key of ["Enter", " ", "a"])
+    await React.act(async () =>
+      file.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })),
+    );
+  assert.deepEqual(opened, ["src/a.ts", "src/a.ts", "src/a.ts"], "Enter and Space open it");
+  await unmount();
+});
+
+void test("a click opens a file while text is selected, and a drag does not", async () => {
+  const opened: string[] = [];
+  const links = {
+    canOpen: () => true,
+    open: (path: string) => opened.push(path),
+    local: true,
+    target: (path: string) => ({ path, full: path, inside: true, source: null }),
+  };
+  const { container, unmount } = await mount("See `src/a.ts` now", undefined, (node) => (
+    <FileLinkContext.Provider value={links}>{node}</FileLinkContext.Provider>
+  ));
+  const file = container.querySelector<HTMLElement>('code.md-file-link [role="button"]');
+  assert.ok(file, container.innerHTML);
+  window.getSelection()!.selectAllChildren(container);
+  assert.equal(window.getSelection()!.isCollapsed, false);
+  const press = async (pointerType: string, toX: number) => {
+    const at = { bubbles: true, cancelable: true, clientY: 10 };
+    const down = new MouseEvent("pointerdown", { ...at, clientX: 10 });
+    Object.defineProperty(down, "pointerType", { value: pointerType });
+    await React.act(async () => {
+      file.dispatchEvent(down);
+      file.dispatchEvent(new MouseEvent("click", { ...at, clientX: toX, detail: 1 }));
+    });
+    return opened.splice(0).length;
+  };
+  assert.equal(await press("mouse", 10), 1, "a click without movement opens the file");
+  assert.equal(await press("mouse", 40), 0, "a drag that selects text does not");
+  assert.equal(await press("touch", 18), 1, "a tap opens it, also when the finger moves a little");
+  const menuAfter = async (...types: string[]) => {
+    for (const type of types) {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, "pointerType", { value: "touch" });
+      await React.act(async () => file.dispatchEvent(event));
+    }
+    const menu = document.querySelector('[role="menu"]') !== null;
+    await React.act(async () => file.click());
+    return menu;
+  };
+  assert.equal(await menuAfter("pointerdown", "pointerup", "contextmenu"), false, "a tap: no menu");
+  assert.equal(opened.splice(0).length, 1, "a tap on selected text opens the file");
+  assert.equal(await menuAfter("pointerdown", "contextmenu"), true, "a long press opens the menu");
+  opened.length = 0;
+  await React.act(async () => file.click());
+  assert.equal(opened.length, 1, "a click from assistive technology opens it");
+  window.getSelection()!.removeAllRanges();
   await unmount();
 });
 
@@ -348,9 +404,11 @@ void test("opens a Windows path in inline code as a file", async () => {
   for (const [text, path, line] of DRIVE_LINKS) {
     const { opened, wrap } = fileLinks(true);
     const { container, unmount } = await mount(`See \`${text}\`.`, undefined, wrap);
-    const file = container.querySelector<HTMLButtonElement>("code.md-file-link button");
+    const file = container.querySelector<HTMLElement>('code.md-file-link [role="button"]');
     assert.ok(file, container.innerHTML);
     assert.equal(file.textContent, text);
+    // A long path can wrap after each separator.
+    assert.equal(file.querySelectorAll("wbr").length, text.split(/[/\\]/).length - 1);
     await React.act(async () => file.click());
     assert.deepEqual(opened, [[path, line, false]]);
     await unmount();

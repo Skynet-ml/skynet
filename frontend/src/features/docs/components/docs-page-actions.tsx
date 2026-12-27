@@ -45,7 +45,7 @@ export function DocsPageActions({
   const q = encodeURIComponent(prompt);
   const copyLabel = copied ? labels.copied : labels.copyPage;
   return (
-    <div className="inline-flex h-8 items-center gap-0.5 rounded-md border border-border p-0.5">
+    <div className="inline-flex min-h-8 items-center gap-0.5 rounded-md border border-border p-0.5">
       <Action label={copyLabel}>
         <button
           type="button"

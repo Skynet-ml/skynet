@@ -13,6 +13,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { splitLineComments } from "./line-comments";
 import { splitPastes } from "./pasted-text";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { MovableRow, RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 
 import type { PendingMessage } from "./steer-queue";
@@ -75,7 +76,8 @@ function PendingRow({
   const controls = useDragControls();
   const removeLabel = msg("agent.pending.remove");
   return (
-    <Reorder.Item
+    <MovableRow
+      opens
       value={item.id}
       dragListener={false}
       dragControls={controls}
@@ -116,7 +118,7 @@ function PendingRow({
           </span>
         </TooltipButton>
       )}
-      <p className="min-w-0 flex-1 truncate text-sm" title={previewText(item)}>
+      <p dir="auto" className="min-w-0 flex-1 truncate text-sm" title={previewText(item)}>
         {previewText(item)}
       </p>
       {!steering && canPromote && !item.uncertain && (
@@ -130,7 +132,7 @@ function PendingRow({
       <IconAction label={removeLabel} onClick={() => onRemove(item.id)} disabled={item.pulling}>
         <Trash className="size-4" />
       </IconAction>
-    </Reorder.Item>
+    </MovableRow>
   );
 }
 
@@ -165,15 +167,16 @@ function PendingSection({
     }
     setDragOrder(null);
   };
-  if (items.length === 0) return null;
   return (
     <Reorder.Group axis="y" values={order} onReorder={setDragOrder} className="flex flex-col">
-      {order.map((id) => {
-        const item = byId.get(id);
-        return item ? (
-          <PendingRow key={id} item={item} steering={steering} onDragEnd={commit} {...rowProps} />
-        ) : null;
-      })}
+      <RowPresence>
+        {order.map((id) => {
+          const item = byId.get(id);
+          return item ? (
+            <PendingRow key={id} item={item} steering={steering} onDragEnd={commit} {...rowProps} />
+          ) : null;
+        })}
+      </RowPresence>
     </Reorder.Group>
   );
 }
@@ -184,7 +187,15 @@ function PendingSection({
  * follow-ups queued to run as their own turns once it is done. Rows can be
  * dragged to reorder, steered, deleted or pulled back for editing.
  */
-export function PendingMessages({
+export function PendingMessages(props: PendingMessagesProps) {
+  return (
+    <RowPresence>
+      {(props.queued.length > 0 || props.steering.length > 0) && <Tray key="tray" {...props} />}
+    </RowPresence>
+  );
+}
+
+function Tray({
   sendNowReason,
   paused,
   noPlanMode = false,
@@ -198,10 +209,11 @@ export function PendingMessages({
   onReorderQueued,
   onReorderSteering,
 }: PendingMessagesProps) {
-  if (queued.length === 0 && steering.length === 0) return null;
   const rowProps = { noPlanMode, canPromote, onPromote, onEdit, onRemove };
   return (
-    <div
+    <RemovableRow
+      as="div"
+      opens
       aria-label={msg("agent.pending.list_label")}
       role="group"
       className="mx-3 rounded-t-xl border border-b-0 border-border bg-muted/40 p-1"
@@ -219,7 +231,7 @@ export function PendingMessages({
         onReorder={onReorderQueued}
         rowProps={rowProps}
       />
-    </div>
+    </RemovableRow>
   );
 }
 

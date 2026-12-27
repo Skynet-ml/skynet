@@ -16,6 +16,7 @@ import {
 import { setApiAuthToken } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
+import { preloadMessageMarkdown } from "@/shared/ui/agent/lazy-message-markdown";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 import { GitFork } from "@/shared/ui/icons";
 import { LoadingState } from "@/shared/ui/loading-state";
@@ -43,6 +44,7 @@ export default function ChatSharePage() {
     // Attach the bearer first: the root bridge may not have synced it yet.
     if (status === "loading") return;
     let cancelled = false;
+    preloadMessageMarkdown();
     if (session?.backendAccessToken) setApiAuthToken(session.backendAccessToken);
     void getSharedChat(token).then((res) => {
       if (cancelled) return;

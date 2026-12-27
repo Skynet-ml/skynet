@@ -54,9 +54,11 @@ import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { Button } from "@/shared/ui/primitives/button";
+import { refuseInvalidFields } from "@/shared/ui/field-error";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { SpotlightMask } from "@/features/experience/spotlight";
 import {
   CONNECTORS_CHANGED_EVENT,
@@ -519,8 +521,9 @@ function McpConnectionRow({
   };
 
   return (
-    <li
+    <RemovableRow
       ref={rowRef}
+      rowId={connection.id}
       data-mcp-connection={connection.id}
       className={cn(
         "rounded-lg border border-border/50 px-3 py-2.5",
@@ -629,7 +632,7 @@ function McpConnectionRow({
         onConfirm={() => void remove()}
         pending={removing}
       />
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -686,8 +689,9 @@ function DatasetLinkRow({
   };
 
   return (
-    <li
+    <RemovableRow
       ref={rowRef}
+      rowId={meta.id}
       data-dataset-link={meta.id}
       className={cn(
         "rounded-lg border border-border/50 px-3 py-2.5",
@@ -744,7 +748,7 @@ function DatasetLinkRow({
         onConfirm={() => void remove()}
         pending={removing}
       />
-    </li>
+    </RemovableRow>
   );
 }
 
@@ -792,9 +796,13 @@ function CustomServerForm({
       : null;
   const keyOk = !server || key.trim() !== "";
 
+  const formRef = React.useRef<HTMLDivElement>(null);
   const submit = () => {
     setTouched(true);
-    if (nameError || !urlOk || !keyOk) return;
+    if (nameError || !urlOk || !keyOk) {
+      refuseInvalidFields(formRef.current);
+      return;
+    }
     onSubmit(trimmedName, trimmedUrl, onMac ? "" : key.trim(), onMac);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -837,7 +845,7 @@ function CustomServerForm({
   );
 
   return (
-    <div className={cn("flex flex-col gap-2.5", server && "mt-2.5")}>
+    <div ref={formRef} className={cn("flex flex-col gap-2.5", server && "mt-2.5")}>
       {!server &&
         field(
           "mcp-custom-url",
@@ -1556,6 +1564,12 @@ export function McpConnectionsList({
   const foundLinks = linkedOnly.filter((meta) => matches(meta.name));
   const foundMac = macRows.filter((s) => matches(s.name, s.url, s.source));
   const foundCount = foundConnections.length + foundLinks.length + foundMac.length;
+  // A row that only the search hides goes at once.
+  const rowIds = new Set<string | undefined>([
+    ...shown.map((c) => c.id),
+    ...linkedOnly.map((meta) => meta.id),
+    ...macRows.map((s) => `mac:${s.name}`),
+  ]);
   const formMeta = formFor ? providerMeta(formFor) : null;
   const formOnRow = formFor !== null && hasEntry(formFor);
   const closeForm = () => setFormFor(null);
@@ -1643,7 +1657,7 @@ export function McpConnectionsList({
           {msg("connectors.mcp.no_match")}
         </p>
       ) : (
-        <ul className="flex flex-col gap-2.5">
+        <RowList gone={(id) => !rowIds.has(id)} className="flex flex-col gap-2.5">
           {foundConnections.map((connection) => {
             const provider = datasetProvider(connection);
             const dataset = provider ? providerMeta(provider) : null;
@@ -1715,7 +1729,7 @@ export function McpConnectionsList({
               onRemoved={() => mac.update(server.name, null)}
             />
           ))}
-        </ul>
+        </RowList>
       )}
 
       {adding ? (

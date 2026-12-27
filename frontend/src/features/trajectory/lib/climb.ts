@@ -330,7 +330,9 @@ export const CLIMB_LAYOUT = {
   // The score axis sits at padStart; version slots run from it to padEnd.
   padStart: 36,
   padEnd: 8,
-  padTop: 40,
+  // Clears the zoom controls (58px with touch-sized buttons) plus the winner's
+  // halo above the highest score.
+  padTop: 96,
   padBottom: 44,
   plotHeight: 280,
   tickCount: 5,

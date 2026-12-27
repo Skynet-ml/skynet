@@ -18,6 +18,9 @@ import {
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { hostedAppUrl } from "@/shared/lib/share-link";
 import { serviceUrls } from "@/shared/lib/site-config";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
+
+const LINK_CLASS = `rounded-sm font-medium text-primary underline-offset-4 hover:underline ${FOCUS_RING}`;
 
 /** The text inside rendered Markdown children. */
 function textOf(node: React.ReactNode): string {
@@ -102,7 +105,7 @@ export function DocsMarkdown({
       const href = rawHref === "/download" && isLocalMode() ? (hostedAppUrl(rawHref) ?? rawHref) : rawHref;
       if (href.startsWith("/") && !href.startsWith("//")) {
         return (
-          <Link href={href} className="font-medium text-primary underline-offset-4 hover:underline">
+          <Link href={href} className={LINK_CLASS}>
             {children}
           </Link>
         );
@@ -111,7 +114,7 @@ export function DocsMarkdown({
       return (
         <a
           href={href}
-          className="font-medium text-primary underline-offset-4 hover:underline"
+          className={LINK_CLASS}
           {...(external ? { target: "_blank", rel: "noopener noreferrer" } : {})}
         >
           {children}

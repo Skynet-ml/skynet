@@ -1,10 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { formatCentsUsd } from "@/features/billing";
 import { ApiError, getAdminDashboard, type AdminDashboardResponse } from "@/shared/lib/api";
+import { shareText } from "@/shared/lib/formatters";
 import { msg } from "@/shared/lib/messages";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { cn } from "@/shared/lib/utils";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { ChartSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
@@ -23,7 +26,7 @@ import {
   type AdminRange,
 } from "../lib/admin-dashboard";
 import { DailyLines, StackedTimeline, type DailySeries } from "./AnalyticsCharts";
-import { KpiCard } from "./AnalyticsParts";
+import { formatCount, heightWithLegend, KpiCard } from "./AnalyticsParts";
 import { AnalyticsSection } from "./AnalyticsSection";
 import { SortableTable } from "@/shared/ui/sortable-table";
 
@@ -48,15 +51,8 @@ function formatDay(day: string): string {
   });
 }
 
-function formatCount(value: number): string {
-  return new Intl.NumberFormat(getActiveIntlLocale()).format(value);
-}
-
 function formatMoney(cents: number): string {
-  return new Intl.NumberFormat(getActiveIntlLocale(), {
-    style: "currency",
-    currency: "USD",
-  }).format(cents / 100);
+  return formatCentsUsd(cents, getActiveIntlLocale());
 }
 
 /** A KPI label with its definition on hover. */
@@ -118,7 +114,7 @@ const KPI_LABELS = [
 
 /** DashboardBody's own cards and panels with bones for the numbers and charts. */
 function DashboardSkeleton({ compact }: { compact: boolean }) {
-  const chart = <ChartSkeleton height={chartHeight(compact)} />;
+  const chart = <ChartSkeleton height={heightWithLegend(chartHeight(compact))} />;
   return (
     <SkeletonStatus>
       <div className={compact ? "space-y-3" : "space-y-6"}>
@@ -222,7 +218,7 @@ function DashboardBody({ data, compact }: { data: AdminDashboardResponse; compac
     {
       label: msg("dashboard.admin.kpi.revenue"),
       help: msg("dashboard.admin.kpi.revenue_help"),
-      value: formatMoney(totals.revenue_cents),
+      value: <AnimatedNumber value={totals.revenue_cents} format={formatMoney} />,
       detail: msg("dashboard.admin.kpi.revenue_detail", {
         usage: formatMoney(totals.usage_cents),
       }),
@@ -322,7 +318,7 @@ function DashboardBody({ data, compact }: { data: AdminDashboardResponse; compac
                     key: "share",
                     label: msg("dashboard.admin.col.share"),
                     width: 80,
-                    render: (row) => `${row.share}%`,
+                    render: (row) => `${shareText(row.exactShare)}%`,
                   },
                 ]}
               />
@@ -396,13 +392,22 @@ export function AdminDashboard({
     kind: "loading",
   });
 
+  const [refreshing, setRefreshing] = useState(false);
+  const latest = useRef(0);
+
+  // A new range keeps the last one dimmed on screen, so its numbers roll to the new values.
   const loadDashboard = useCallback(async (window: AdminRange) => {
-    setDashboard({ kind: "loading" });
-    try {
-      setDashboard({ kind: "ready", data: await getAdminDashboard(window) });
-    } catch (err) {
-      setDashboard(stateFromError(err));
-    }
+    const request = ++latest.current;
+    setDashboard((prev) => (prev.kind === "ready" ? prev : { kind: "loading" }));
+    setRefreshing(true);
+    const next = await getAdminDashboard(window).then(
+      (data): LoadState<AdminDashboardResponse> => ({ kind: "ready", data }),
+      (err: unknown) => stateFromError<AdminDashboardResponse>(err),
+    );
+    // A slow answer for an earlier range must not replace the range on show.
+    if (request !== latest.current) return;
+    setDashboard(next);
+    setRefreshing(false);
   }, []);
 
   useEffect(() => {
@@ -438,7 +443,17 @@ export function AdminDashboard({
           }
         />
       )}
-      {dashboard.kind === "ready" && <DashboardBody data={dashboard.data} compact={compact} />}
+      {dashboard.kind === "ready" && (
+        <div
+          className={cn(
+            "transition-opacity duration-200 motion-reduce:transition-none",
+            refreshing && "opacity-50",
+          )}
+          aria-busy={refreshing}
+        >
+          <DashboardBody data={dashboard.data} compact={compact} />
+        </div>
+      )}
     </div>
   );
 }

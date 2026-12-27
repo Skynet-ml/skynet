@@ -8,6 +8,7 @@ import { lineCommentId, type LineComment } from "@/shared/ui/agent/line-comments
 import { FileTypeIcon } from "@/shared/ui/file-tree";
 import { PencilSimple, Trash } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { RowPresence, useRowMotion } from "@/shared/ui/list-motion";
 
 type Props = {
   comments: readonly LineComment[];
@@ -53,6 +54,9 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
   const [text, setText] = React.useState(c.text);
   // Enter and Escape unmount the focused input, and its blur fires after them.
   const ended = React.useRef(false);
+  // The list item, which the first button of the row finds.
+  const row = React.useRef<HTMLElement | null>(null);
+  useRowMotion(row);
   const save = () => {
     if (ended.current) return;
     ended.current = true;
@@ -62,9 +66,12 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
   };
   const goTo = msg("agent.line_comments.go_to");
   return (
-    <li className="group flex h-7 items-center gap-2 ps-2.5 pe-1.5 text-xs transition-colors hover:bg-foreground/[0.03]">
+    <li className="group flex h-7 any-pointer-coarse:h-[44px] items-center gap-2 ps-2.5 pe-1.5 text-xs transition-colors hover:bg-foreground/[0.03]">
       <TooltipButton tooltip={goTo}>
         <button
+          ref={(el) => {
+            row.current = el?.closest("li") ?? null;
+          }}
           type="button"
           onClick={() => onOpen(c)}
           aria-label={
@@ -133,7 +140,11 @@ function Row({ c, onOpen, onRemove, onEdit }: { c: LineComment } & Omit<Props, "
             </IconAction>
           )}
           {onRemove && (
-            <IconAction label={msg("agent.line_comments.delete")} onClick={() => onRemove(c)} danger>
+            <IconAction
+              label={msg("agent.line_comments.delete")}
+              onClick={() => onRemove(c)}
+              danger
+            >
               <Trash className="size-3" aria-hidden />
             </IconAction>
           )}
@@ -153,11 +164,13 @@ export function QueuedComments({ comments, ...actions }: Props) {
   return (
     <ul
       aria-label={msg("agent.line_comments.queued")}
-      className="max-h-[calc(2*1.75rem+0.25rem)] w-full overflow-y-auto overscroll-contain rounded-lg border border-border bg-muted/40 py-0.5"
+      className="max-h-[calc(2*1.75rem+0.25rem)] any-pointer-coarse:max-h-[94px] w-full overflow-y-auto overscroll-contain rounded-lg border border-border bg-muted/40 py-0.5"
     >
-      {rows.map((c) => (
-        <Row key={lineCommentId(c)} c={c} {...actions} />
-      ))}
+      <RowPresence>
+        {rows.map((c) => (
+          <Row key={lineCommentId(c)} c={c} {...actions} />
+        ))}
+      </RowPresence>
     </ul>
   );
 }

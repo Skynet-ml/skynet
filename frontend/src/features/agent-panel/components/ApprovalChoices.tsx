@@ -184,7 +184,7 @@ export function ApprovalChoices({
             }}
             placeholder={noteFor === "decline" ? msg("agent.approval.note_placeholder") : undefined}
             aria-label={msg(noteFor === "decline" ? "agent.approval.note_label" : "agent.approval.allow_note_label")}
-            className="h-8 min-w-0 flex-1 text-[0.8125rem]"
+            className="h-8 min-w-0 flex-1 rounded-md text-[0.8125rem]"
           />
           <Button type="submit" size="sm" disabled={busy}>
             {busy ? (

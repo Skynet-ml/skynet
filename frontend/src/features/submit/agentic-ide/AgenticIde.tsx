@@ -30,9 +30,12 @@ import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { resolveFileLink } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { openInDefaultApp, type FileTarget } from "@/shared/ui/agent/file-actions";
 import type { FileLinks } from "@/shared/ui/agent/markdown-media";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
+import { SlidingRow } from "@/shared/ui/sliding-row";
 
 import type { RepoSource } from "../lib/repo-files";
 import { repoBaseText } from "../lib/repo-run";
@@ -57,6 +60,11 @@ type RepoRead = { text: string } | { issue: "binary" | "too_large" | "missing" }
 const NO_READS: ReadonlyMap<string, RepoRead | null> = new Map();
 const NO_FILES: readonly string[] = [];
 const NO_TREE = { files: NO_FILES, settled: false, failed: false };
+// The Chat and Pane tabs on touch: the bar holds a 44px touch area and its border. The tab and its
+// fill stay as high as with a mouse, and the area goes past them.
+const TOUCH_TABS_CLASS =
+  "any-pointer-coarse:[&>[role=tablist]]:h-[45px] any-pointer-coarse:[&>[role=tablist]>[role=tab]]:relative any-pointer-coarse:[&>[role=tablist]>[role=tab]]:min-h-0! any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:absolute any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:inset-x-0 any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:top-1/2 any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:h-[44px] any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:-translate-y-1/2";
+
 // Each chat keeps its own pane open state while the app runs; a chat not seen yet starts closed.
 const paneOpenByChat = new Map<string, boolean>();
 // The chats whose pane already opened by itself on the agent's first change.
@@ -913,8 +921,9 @@ export function AgenticIde({
 
   const tabClass = (active: boolean) =>
     cn(
+      FOCUS_RING_INSET,
       "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-      active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
+      active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   const showPane = tabs ? tab === "pane" : paneOpen;
   // The step docks the chat here only while the IDE is on screen. Off screen the
@@ -981,33 +990,40 @@ export function AgenticIde({
         rootRef.current = el;
         setRoot(el);
       }}
-      className="flex h-full min-h-0 flex-col"
+      className={cn("flex h-full min-h-0 flex-col", TOUCH_TABS_CLASS)}
     >
       {tabs && (
-        <div
+        <SlidingRow
+          activeKey={tab}
+          pillClassName="rounded-md bg-muted"
           className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2"
           role="tablist"
+          onKeyDown={moveByArrowKeys}
         >
           <button
             ref={chatTab}
+            tabIndex={tab === "chat" ? 0 : -1}
             type="button"
             role="tab"
             aria-selected={tab === "chat"}
+            data-active={tab === "chat"}
             className={tabClass(tab === "chat")}
             onClick={() => setTab("chat")}
           >
             {msg("submit.agentic_ide.chat_tab")}
           </button>
           <button
+            tabIndex={tab === "pane" ? 0 : -1}
             type="button"
             role="tab"
             aria-selected={tab === "pane"}
+            data-active={tab === "pane"}
             className={tabClass(tab === "pane")}
             onClick={() => setTab("pane")}
           >
             {msg("submit.agentic_ide.pane_tab")}
           </button>
-        </div>
+        </SlidingRow>
       )}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Full view keeps the same chat mounted, floating at the bottom center. It does not
@@ -1035,7 +1051,11 @@ export function AgenticIde({
           {/* Floating, the dock joins the flow, so the chat's own content sets the box height.
               While the column eases in or out of the full view, its content keeps its open width. */}
           <div
-            className={cn(floating ? "[&>*]:static!" : "h-full")}
+            className={cn(
+              floating ? "[&>*]:static!" : "h-full",
+              // On touch the pane's tab row beside it is 45px high; the chat's header (h-10) keeps one bottom line with it.
+              !tabs && "any-pointer-coarse:[&_[data-agent-chat]>.h-10]:h-[45px]",
+            )}
             style={fullMove ? { width: Math.round(width * share), flex: "none" } : undefined}
           >
             {chat}

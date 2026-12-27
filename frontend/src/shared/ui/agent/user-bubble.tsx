@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import dynamic from "next/dynamic";
 import { ChatText, Clock, type Icon, ListChecks } from "@/shared/ui/icons";
 
 import { cn } from "@/shared/lib/utils";
@@ -13,6 +12,7 @@ import { RewindButton } from "./rewind-button";
 import { automaticTurnBody } from "./automatic-turn";
 
 import { CollapsibleMessage } from "./collapsible-message";
+import { MessageMarkdown, RawText } from "./lazy-message-markdown";
 import { MessageTime } from "./message-actions";
 import { PastedTextCard } from "./pasted-text-card";
 import type { MediaAttachment } from "./media-attachments";
@@ -63,12 +63,6 @@ function splitSent(content: string): SplitMessage {
     return { text: "", pastes: [content], files: [] };
   return split;
 }
-
-// What the user types renders as markdown too, lazily like the agent's
-// replies, so the parser stays out of the first-load chunk.
-const MessageMarkdown = dynamic(() => import("./message-markdown").then((m) => m.MessageMarkdown), {
-  ssr: false,
-});
 
 interface UserBubbleProps {
   content: string;
@@ -132,15 +126,15 @@ export function UserBubble({
         ))}
         {text && (
           // A squared bubble in the app's own color, with a Messages-style tail at
-          // the bottom end corner that mirrors in RTL.
+          // the bottom end corner that mirrors in RTL. The bubble has no dir of its own:
+          // the tail follows the page, and each part of the text sets its own direction.
           // `!` because the global ::selection rule is unlayered and beats any utility.
           <div
             data-user-message-bubble
             className="relative max-w-full rounded-xl bg-primary-fill text-primary-foreground px-3.5 py-2 text-(length:--chat-font-size,0.875rem) leading-[1.45] selection:bg-primary-foreground/35! selection:text-primary-foreground"
-            dir="auto"
           >
             <CollapsibleMessage>
-              <React.Suspense fallback={<span className="whitespace-pre-wrap">{text}</span>}>
+              <React.Suspense fallback={<RawText text={text} />}>
                 <MessageMarkdown content={text} tone="user-message" modelTags={tags} />
               </React.Suspense>
             </CollapsibleMessage>
@@ -213,7 +207,7 @@ function AutomaticBubble({
             <span className="min-w-0 truncate">{label}</span>
           </p>
           <CollapsibleMessage>
-            <React.Suspense fallback={<span className="whitespace-pre-wrap">{body}</span>}>
+            <React.Suspense fallback={<RawText text={body} />}>
               <MessageMarkdown content={body} tone="user-message" />
             </React.Suspense>
           </CollapsibleMessage>

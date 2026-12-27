@@ -56,9 +56,11 @@ const ROW =
   "flex w-full min-w-0 items-center gap-2 py-0.5 text-start text-[0.8125rem] leading-5 text-muted-foreground";
 // Codex's row chevron turns on its relaxed 300ms and shows only on hover or
 // once open. Keyboard focus and touch screens have no hover, so they show it too.
-const CHEVRON = "size-3 shrink-0 transition-[transform,opacity] duration-200";
+const CHEVRON =
+  "size-3 shrink-0 rtl:-scale-x-100 transition-[rotate,opacity] duration-200 motion-reduce:transition-none";
+const CHEVRON_OPEN = "rotate-90 rtl:-rotate-90";
 const CHEVRON_HIDDEN =
-  "rtl:-scale-x-100 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
+  "opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 [@media(hover:none)]:opacity-100";
 
 interface StepRowProps {
   icon: Icon;
@@ -162,7 +164,7 @@ export function StepRow({
           <span
             ref={detailRef}
             // The wrapped text also uses the room below the chevron.
-            className="min-w-0 truncate opacity-70 group-data-wrapped:order-last group-data-wrapped:-me-5 group-data-wrapped:basis-[calc(100%+1.25rem)] group-data-wrapped:whitespace-normal group-data-wrapped:wrap-anywhere"
+            className="min-w-0 truncate group-data-wrapped:order-last group-data-wrapped:-me-5 group-data-wrapped:basis-[calc(100%+1.25rem)] group-data-wrapped:whitespace-normal group-data-wrapped:wrap-anywhere"
           >
             {detail}
           </span>
@@ -171,7 +173,7 @@ export function StepRow({
       </span>
       {canOpen && (
         <CaretRight
-          className={cn(CHEVRON, wrapped && "relative top-[2.25px]", open ? "rotate-90" : CHEVRON_HIDDEN)}
+          className={cn(CHEVRON, wrapped && "relative top-[2.25px]", open ? CHEVRON_OPEN : CHEVRON_HIDDEN)}
           aria-hidden
         />
       )}
@@ -289,7 +291,7 @@ export function ActivityGroup({
         <span className={cn("truncate", summary.running && "agent-shimmer-text")}>
           {(summary.running && activeLabel) || label}
         </span>
-        <CaretRight className={cn(CHEVRON, open ? "rotate-90" : CHEVRON_HIDDEN)} aria-hidden />
+        <CaretRight className={cn(CHEVRON, open ? CHEVRON_OPEN : CHEVRON_HIDDEN)} aria-hidden />
       </button>
       <Reveal open={open}>
         {/* Codex's guide line down the open group's rows, from the first row on. */}

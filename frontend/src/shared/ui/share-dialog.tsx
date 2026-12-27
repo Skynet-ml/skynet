@@ -1,5 +1,6 @@
 "use client";
 
+import { PulseOnChange } from "@/shared/ui/count-badge";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { cn } from "@/shared/lib/utils";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -32,8 +33,7 @@ import {
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
-import { SettingsRowsSkeleton } from "@/shared/ui/settings-rows-skeleton";
-import { Skeleton } from "@/shared/ui/skeleton";
+import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import {
   searchUsers,
   type GeneralAccess,
@@ -43,9 +43,15 @@ import {
 } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { linkState, useLinkedAccountLoad } from "@/shared/hooks/use-linked-account";
-import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
+import {
+  rememberLayout,
+  useLayoutHint,
+  useRememberedCount,
+  useSkeletonRows,
+} from "@/shared/lib/layout-hint";
 import { msg } from "@/shared/lib/messages";
-import { userErrorMessage } from "@/shared/lib/user-error";
+import { isRefusedValue, userErrorMessage } from "@/shared/lib/user-error";
+import { FieldMessage, useFieldError } from "@/shared/ui/field-error";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { sessionIdentity } from "@/shared/lib/session-identity";
 import { Label } from "@/shared/ui/primitives/label";
@@ -54,6 +60,7 @@ import { hostedAppUrl, shareLinkUrl } from "@/shared/lib/share-link";
 import { shareDialogPlan, type ShareDialogKind } from "@/shared/lib/share-dialog-plan";
 import { LocalShareNotice, LocalVisibilityStatus } from "@/shared/ui/local-share-notice";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 
 const ROLE_OPTIONS: MemberRole[] = ["viewer", "editor"];
 const LINK_ROLE_OPTIONS: LinkRole[] = ["viewer", "editor"];
@@ -122,12 +129,38 @@ export interface ShareTarget<S extends ObjectSharingState> {
 }
 
 const peopleLayoutKey = (kind: ShareDialogKind) => `share-people:${kind}`;
+const linkLayoutKey = (kind: ShareDialogKind) => `share-link:${kind}`;
+
+// The people list is the only scroller, so the invite field and the access rows
+// stay in view. A short screen has no space left for that list: there the three
+// parts scroll together, under the title.
+const SHARE_BODY_CLASS = "flex min-h-0 flex-1 flex-col short-dialog:overflow-y-auto";
+const PEOPLE_LIST_CLASS =
+  "min-h-0 flex-1 overflow-y-auto px-4 short-dialog:flex-none short-dialog:overflow-visible sm:px-6";
+
+/** The placeholder of a closed select in an access row. */
+function SelectBone({ width }: { width: number }) {
+  return (
+    <div className={TOUCH_FIELD_SM} style={{ width }}>
+      <Skeleton height="100%" borderRadius={12} containerClassName="block h-full leading-none" />
+    </div>
+  );
+}
 
 /** The dialog's body while the sharing state loads: the invite field, the people and the access row. */
-function ShareSkeleton({ kind }: { kind: ShareDialogKind }) {
+function ShareSkeleton({
+  kind,
+  visibilityRow,
+  linkRoleSelect,
+}: {
+  kind: ShareDialogKind;
+  visibilityRow: boolean;
+  linkRoleSelect: boolean;
+}) {
   const people = useSkeletonRows(peopleLayoutKey(kind), 57, 1);
+  const hasLink = useLayoutHint<boolean>(linkLayoutKey(kind)) === true;
   return (
-    <>
+    <div className={SHARE_BODY_CLASS}>
       <div
         aria-hidden="true"
         className="shrink-0 space-y-2 border-b border-border/40 px-4 py-4 sm:px-6"
@@ -142,18 +175,89 @@ function ShareSkeleton({ kind }: { kind: ShareDialogKind }) {
       <div aria-hidden="true" className="shrink-0 px-4 pb-1 pt-3 sm:px-6">
         <p className="text-sm font-medium text-foreground">{msg("share.people_with_access")}</p>
       </div>
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-6">
-        <SettingsRowsSkeleton rows={people} />
+      <div className={PEOPLE_LIST_CLASS}>
+        <span role="status" className="sr-only">
+          {msg("share.loading")}
+        </span>
+        <div aria-hidden="true">
+          {/* The owner comes first, with no select. */}
+          {Array.from({ length: people }, (_, row) => (
+            <SettingsRow
+              key={row}
+              icon={User}
+              label={<Skeleton width={140} />}
+              description={row === 0 ? <Skeleton width={40} /> : undefined}
+            >
+              {row === 0 ? (
+                <span className="text-[0.6875rem]">
+                  <Skeleton width={44} />
+                </span>
+              ) : (
+                <SelectBone width={120} />
+              )}
+            </SettingsRow>
+          ))}
+        </div>
       </div>
-      <div aria-hidden="true" className="shrink-0 border-t border-border/40 px-4 py-4 sm:px-6">
+      <div
+        aria-hidden="true"
+        className="shrink-0 space-y-3 border-t border-border/40 px-4 py-4 sm:px-6"
+      >
+        {visibilityRow && (
+          <SettingsRow
+            icon={Lock}
+            label={msg("share.visibility.label")}
+            description={
+              <Ghost>
+                <span className="rounded-md box-decoration-clone">{msg("share.visibility.private_desc")}</span>
+              </Ghost>
+            }
+          >
+            <SelectBone width={120} />
+          </SettingsRow>
+        )}
         <SettingsRow
-          icon={Lock}
+          icon={hasLink ? Globe : Lock}
           label={msg("share.general_access")}
-          description={<Skeleton width={160} />}
+          description={
+            hasLink ? undefined : (
+              <Ghost>
+                <span className="rounded-md box-decoration-clone">{msg("share.general_access.restricted_desc")}</span>
+              </Ghost>
+            )
+          }
         >
-          <Skeleton width={140} height={32} borderRadius={12} containerClassName="leading-none" />
+          <SelectBone width={140} />
+          {hasLink && linkRoleSelect && <SelectBone width={104} />}
         </SettingsRow>
+        {hasLink && (
+          <div className="flex items-center rounded-xl border border-input/90 bg-background/75 px-3 any-pointer-coarse:min-h-[46px]">
+            <span className="py-2 font-mono text-[0.6875rem]">
+              <Skeleton width={180} />
+            </span>
+          </div>
+        )}
       </div>
+    </div>
+  );
+}
+
+/** The copy button of the share link, with a hidden announcement of each copy. */
+function ShareLinkCopy({ url }: { url: string }) {
+  const [copies, setCopies] = useState(0);
+  return (
+    <>
+      <CopyButton
+        text={url}
+        ariaLabel={msg("share.copy_link")}
+        onCopied={() => setCopies((n) => n + 1)}
+        onCopyError={() => toast.error(msg("clipboard.copy_failed"))}
+        className="shrink-0 focus-visible:bg-accent focus-visible:ring-0"
+      />
+      {/* The key makes a new node, so a second copy is announced too. */}
+      <span className="sr-only" role="status" aria-live="polite">
+        {copies > 0 && <span key={copies}>{msg("share.link_copied")}</span>}
+      </span>
     </>
   );
 }
@@ -237,6 +341,10 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   // Owner (if present) plus every invited member — drives the header count.
   const accessCount = state ? (state.owner ? 1 : 0) + state.members.length : 0;
   useRememberedCount(peopleLayoutKey(target.kind), state ? accessCount : null);
+  const linkShown = state ? state.general_access === "anyone" : null;
+  useEffect(() => {
+    if (linkShown !== null) rememberLayout(linkLayoutKey(target.kind), linkShown);
+  }, [target.kind, linkShown]);
 
   const handleOpenChange = (next: boolean) => setOpen(next);
 
@@ -360,9 +468,6 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
           className="w-[min(32rem,92vw)] max-w-[min(32rem,92vw)] overflow-hidden p-0 sm:max-w-lg"
           aria-describedby={undefined}
         >
-          {/* Flex column so the people list is the only scroller — invite stays
-              pinned at the top and access/link controls pinned at the bottom no
-              matter how many members are granted. */}
           <div className="flex max-h-[85dvh] flex-col">
             <DialogHeader className="shrink-0 border-b border-border/40 px-4 pb-4 pt-6 sm:px-6">
               <DialogTitle>{msg("share.dialog_title")}</DialogTitle>
@@ -387,9 +492,13 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                 </Button>
               </div>
             ) : state === null ? (
-              <ShareSkeleton kind={target.kind} />
+              <ShareSkeleton
+                kind={target.kind}
+                visibilityRow={plan.showExploreVisibility}
+                linkRoleSelect={linkRoles.length > 1}
+              />
             ) : (
-              <>
+              <div className={SHARE_BODY_CLASS}>
                 <div className="shrink-0 border-b border-border/40 px-4 py-4 sm:px-6">
                   <InvitePeople
                     ownerName={state.owner}
@@ -403,13 +512,13 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                 <div className="shrink-0 px-4 pb-1 pt-3 sm:px-6">
                   <p className="text-sm font-medium text-foreground">
                     {msg("share.people_with_access")}
-                    <span className="ms-1.5 text-xs font-normal tabular-nums text-muted-foreground">
+                    <PulseOnChange className="ms-1.5 text-xs font-normal tabular-nums text-muted-foreground">
                       {accessCount}
-                    </span>
+                    </PulseOnChange>
                   </p>
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto px-4 sm:px-6">
+                <div className={PEOPLE_LIST_CLASS}>
                   {state.owner && (
                     <SettingsRow
                       icon={User}
@@ -430,94 +539,101 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                     </SettingsRow>
                   )}
 
-                  {state.members.map((member) =>
-                    member.username === me ? (
-                      // The viewer's own row is read-only — you can't change or
-                      // remove your own access (that's the owner's call).
-                      <SettingsRow
+                  <RowPresence>
+                    {state.members.map((member) => (
+                      <RemovableRow
+                        as="div"
                         key={member.username}
-                        icon={User}
-                        label={
-                          <span
-                            dir="ltr"
-                            title={member.username}
-                            className="inline-block max-w-[200px] truncate align-bottom font-semibold text-foreground"
-                          >
-                            {member.username}
-                          </span>
-                        }
-                        description={msg("share.you")}
+                        className="border-b border-border/40 last:border-b-0"
                       >
-                        <span className="text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground">
-                          {roleLabel(member.role)}
-                        </span>
-                      </SettingsRow>
-                    ) : (
-                      <SettingsRow
-                        key={member.username}
-                        icon={User}
-                        label={
-                          <span
-                            dir="ltr"
-                            title={member.username}
-                            className="inline-block max-w-[200px] truncate align-bottom font-semibold text-foreground"
-                          >
-                            {member.username}
+                      {member.username === me ? (
+                        // The viewer's own row is read-only — you can't change or
+                        // remove your own access (that's the owner's call).
+                        <SettingsRow
+                          icon={User}
+                          label={
+                            <span
+                              dir="ltr"
+                              title={member.username}
+                              className="inline-block max-w-[200px] truncate align-bottom font-semibold text-foreground"
+                            >
+                              {member.username}
+                            </span>
+                          }
+                          description={msg("share.you")}
+                        >
+                          <span className="text-[0.6875rem] font-semibold uppercase tracking-widest text-muted-foreground">
+                            {roleLabel(member.role)}
                           </span>
-                        }
-                      >
-                        <Select
-                          value={member.role}
-                          onValueChange={(next) => {
-                            if (next === TRANSFER_VALUE) {
-                              setTransferTarget(member.username);
-                            } else {
-                              void handleRoleChange(member.username, next as MemberRole);
-                            }
-                          }}
+                        </SettingsRow>
+                      ) : (
+                        <SettingsRow
+                          icon={User}
+                          label={
+                            <span
+                              dir="ltr"
+                              title={member.username}
+                              className="inline-block max-w-[200px] truncate align-bottom font-semibold text-foreground"
+                            >
+                              {member.username}
+                            </span>
+                          }
                         >
-                          <SelectTrigger
-                            size="sm"
-                            className={cn(TOUCH_FIELD_SM, "min-w-[120px]")}
-                            aria-label={msg("share.role.change_aria")}
+                          <Select
+                            value={member.role}
+                            onValueChange={(next) => {
+                              if (next === TRANSFER_VALUE) {
+                                setTransferTarget(member.username);
+                              } else {
+                                void handleRoleChange(member.username, next as MemberRole);
+                              }
+                            }}
                           >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            {ROLE_OPTIONS.map((option) => (
-                              <SelectItem key={option} value={option}>
-                                <OptionLabel icon={ROLE_ICONS[option]}>
-                                  {roleLabel(option)}
-                                </OptionLabel>
-                              </SelectItem>
-                            ))}
-                            {isOwner && (
-                              <SelectItem value={TRANSFER_VALUE}>
-                                <OptionLabel icon={Crown}>
-                                  {msg("share.transfer.action")}
-                                </OptionLabel>
-                              </SelectItem>
-                            )}
-                          </SelectContent>
-                        </Select>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                          onClick={() => handleRemove(member.username)}
-                          aria-label={msg("share.remove_member_aria")}
-                        >
-                          <X className="size-3.5" />
-                        </Button>
-                      </SettingsRow>
-                    ),
-                  )}
+                            <SelectTrigger
+                              size="sm"
+                              className={cn(TOUCH_FIELD_SM, "min-w-[120px]")}
+                              aria-label={msg("share.role.change_aria")}
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {ROLE_OPTIONS.map((option) => (
+                                <SelectItem key={option} value={option}>
+                                  <OptionLabel icon={ROLE_ICONS[option]}>
+                                    {roleLabel(option)}
+                                  </OptionLabel>
+                                </SelectItem>
+                              ))}
+                              {isOwner && (
+                                <SelectItem value={TRANSFER_VALUE}>
+                                  <OptionLabel icon={Crown}>
+                                    {msg("share.transfer.action")}
+                                  </OptionLabel>
+                                </SelectItem>
+                              )}
+                            </SelectContent>
+                          </Select>
+                          <Button
+                            variant="ghost"
+                            size="icon-sm"
+                            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                            onClick={() => handleRemove(member.username)}
+                            aria-label={msg("share.remove_member_aria")}
+                          >
+                            <X className="size-3.5" />
+                          </Button>
+                        </SettingsRow>
+                      )}
+                      </RemovableRow>
+                    ))}
+                  </RowPresence>
                 </div>
 
                 <div className="shrink-0 space-y-3 border-t border-border/40 px-4 py-4 sm:px-6">
                   {extra}
 
                   <SettingsRow
+                    wide
                     icon={state.general_access === "anyone" ? Globe : Lock}
                     label={msg("share.general_access")}
                     description={
@@ -526,7 +642,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                         : undefined
                     }
                   >
-                    <div className="flex flex-wrap items-center justify-end gap-2">
+                    <div className="flex flex-wrap items-center gap-2 sm:justify-end">
                       <Select
                         value={state.general_access}
                         onValueChange={(next) => handleAccessChange(next as GeneralAccess)}
@@ -588,17 +704,11 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                         {shareUrl}
                       </code>
                       <div aria-hidden className="h-5 w-px shrink-0 bg-border/70" />
-                      <CopyButton
-                        text={shareUrl}
-                        ariaLabel={msg("share.copy_link")}
-                        onCopied={() => toast.success(msg("share.link_copied"))}
-                        onCopyError={() => toast.error(msg("clipboard.copy_failed"))}
-                        className="shrink-0 focus-visible:bg-accent focus-visible:ring-0"
-                      />
+                      <ShareLinkCopy url={shareUrl} />
                     </div>
                   )}
                 </div>
-              </>
+              </div>
             )}
           </div>
         </DialogContent>
@@ -648,7 +758,11 @@ function InvitePeople({
   const [searching, setSearching] = useState(false);
   const [role, setRole] = useState<MemberRole | typeof TRANSFER_VALUE>("viewer");
   const [inviting, setInviting] = useState(false);
+  const { message, messageId, refuse, report, clear, begin, field } = useFieldError();
   const [open, setOpen] = useState(false);
+  // No name is active until an arrow key picks one, so Enter still adds the typed name.
+  const [activeName, setActiveName] = useState<string | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const lastQuery = useRef("");
 
   const runSearch = useCallback(
@@ -684,9 +798,10 @@ function InvitePeople({
     const target = username.trim();
     if (target.length === 0 || inviting) return;
     if (ownerName && target === ownerName) {
-      toast.error(msg("share.cannot_grant_self"));
+      refuse(msg("share.cannot_grant_self"));
       return;
     }
+    const isCurrent = begin();
     if (role === TRANSFER_VALUE) {
       // Hand ownership off straight from the invite row; the parent confirms,
       // then (if needed) adds the user before transferring.
@@ -704,37 +819,72 @@ function InvitePeople({
       setResults([]);
       setOpen(false);
     } catch (err) {
-      toast.error(userErrorMessage(err, msg("share.save_failed")));
+      const text = userErrorMessage(err, msg("share.save_failed"));
+      if (!isCurrent()) toast.error(text);
+      else if (isRefusedValue(err)) refuse(text);
+      else report(text);
     } finally {
       setInviting(false);
     }
   };
 
+  const options = open && !searching && query.trim().length > 0 ? results : [];
+  const activeIndex = activeName === null ? -1 : options.indexOf(activeName);
+  const listId = `${inviteId}-results`;
+  const moveActive = (index: number) => {
+    setActiveName(options[index] ?? null);
+    listRef.current?.children[index]?.scrollIntoView({ block: "nearest" });
+  };
+
   return (
-    <div className="space-y-2">
+    // The error takes the line of the role's description, so the dialog does not move.
+    <div className="space-y-2 has-[[role=alert]]:[&>p]:hidden">
       <Label htmlFor={inviteId}>{msg("share.invite_label")}</Label>
       <div className="relative">
         {/* Input, role picker, and add button share one border so they read
             as a single field (Drive-style). The bar owns the focus ring via
             focus-within; each inner control drops its own border/shadow/ring
             so they don't stack chrome inside the bar. */}
-        <div className="flex items-center gap-1 rounded-xl border border-input/90 bg-background/75 ps-3 pe-1 backdrop-blur-sm transition-[color,box-shadow,border-color] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50">
+        <div
+          data-field-bar
+          className="flex items-center gap-1 rounded-xl border border-input/90 bg-background/75 ps-3 pe-1 backdrop-blur-sm transition-[color,box-shadow,border-color] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50 has-aria-invalid:border-destructive has-aria-invalid:ring-destructive/20"
+        >
           <Input
+            {...field}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
+              setActiveName(null);
+              // The old names do not answer the new text, and no late answer may bring them back.
+              lastQuery.current = e.target.value;
+              setSearching(e.target.value.trim().length > 0);
               setOpen(true);
+              clear();
             }}
             onFocus={() => setOpen(true)}
             onBlur={() => window.setTimeout(() => setOpen(false), 150)}
             onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return;
+              const arrow = !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
               if (e.key === "Enter") {
                 e.preventDefault();
-                void submit(query);
+                void submit(options[activeIndex] ?? query);
               } else if (e.key === "Escape") {
                 setOpen(false);
+              } else if (arrow && e.key === "ArrowDown" && options.length > 0) {
+                e.preventDefault();
+                moveActive((activeIndex + 1) % options.length);
+              } else if (arrow && e.key === "ArrowUp" && options.length > 0) {
+                e.preventDefault();
+                moveActive(activeIndex <= 0 ? options.length - 1 : activeIndex - 1);
               }
             }}
+            role="combobox"
+            aria-autocomplete="list"
+            aria-expanded={options.length > 0}
+            aria-controls={options.length > 0 ? listId : undefined}
+            aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
+            autoComplete="off"
             placeholder={msg("share.invite_placeholder")}
             id={inviteId}
             aria-label={msg("share.invite_label")}
@@ -788,7 +938,7 @@ function InvitePeople({
             )}
           </Button>
         </div>
-        {open && query.trim().length > 0 && (
+        {open && !message && query.trim().length > 0 && (
           <div className="absolute inset-x-0 top-full z-30 mt-2 max-h-48 overflow-y-auto rounded-md border border-border/70 bg-popover shadow-[var(--shadow-float)]">
             {searching ? (
               <div className="flex items-center gap-2 px-3 py-2 text-xs text-muted-foreground">
@@ -802,20 +952,30 @@ function InvitePeople({
                 className="gap-1 px-3 py-3"
               />
             ) : (
-              <ul role="listbox" className="py-1">
-                {results.map((name) => (
-                  <li key={name}>
-                    <button
-                      type="button"
-                      dir="ltr"
-                      onMouseDown={(e) => {
-                        e.preventDefault();
-                        void submit(name);
-                      }}
-                      className="flex w-full items-center px-3 py-1.5 text-start font-mono text-xs hover:bg-accent/60"
-                    >
-                      {name}
-                    </button>
+              <ul
+                ref={listRef}
+                id={listId}
+                role="listbox"
+                aria-label={msg("share.invite_label")}
+                className="py-1"
+              >
+                {results.map((name, index) => (
+                  <li
+                    key={name}
+                    id={`${listId}-${index}`}
+                    role="option"
+                    aria-selected={index === activeIndex}
+                    dir="ltr"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      void submit(name);
+                    }}
+                    className={cn(
+                      "flex w-full cursor-pointer items-center px-3 py-1.5 text-start font-mono text-xs hover:bg-accent/60",
+                      index === activeIndex && "bg-accent",
+                    )}
+                  >
+                    {name}
                   </li>
                 ))}
               </ul>
@@ -824,8 +984,11 @@ function InvitePeople({
         )}
       </div>
       {role !== TRANSFER_VALUE && roleDesc(role) ? (
-        <p className="text-xs text-muted-foreground/80">{roleDesc(role)}</p>
+        <p className="text-xs text-muted-foreground">{roleDesc(role)}</p>
       ) : null}
+      {(message || role === TRANSFER_VALUE || !roleDesc(role)) && (
+        <FieldMessage id={messageId} message={message} />
+      )}
     </div>
   );
 }

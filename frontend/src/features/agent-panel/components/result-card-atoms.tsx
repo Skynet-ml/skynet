@@ -52,7 +52,7 @@ export function StatTile({
   const empty = value == null || value === "";
   return (
     <div className="min-w-0">
-      <div className="truncate text-[0.625rem] uppercase tracking-wide text-muted-foreground/60">
+      <div className="truncate text-[0.625rem] uppercase tracking-wide text-muted-foreground">
         {label}
       </div>
       <div
