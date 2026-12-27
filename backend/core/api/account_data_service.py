@@ -117,6 +117,7 @@ from ..storage.models import (
     McpCallApprovalModel,
     McpGrantModel,
     McpTokenModel,
+    MobileDeviceModel,
     ModelPrivacyPreferenceModel,
     NotificationModel,
     NotificationPreferenceModel,
@@ -599,6 +600,23 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         for sub in push_rows
     ]
 
+    # The token addresses the phone at Apple, so the export leaves it out.
+    mobile_devices = [
+        {
+            "environment": device.environment,
+            "locale": device.locale,
+            "app_version": device.app_version,
+            "link_id": device.link_id,
+            "created_at": _iso(device.created_at),
+            "last_used_at": _iso(device.last_used_at),
+        }
+        for device in session.scalars(
+            select(MobileDeviceModel)
+            .where(MobileDeviceModel.username == username)
+            .order_by(MobileDeviceModel.created_at)
+        )
+    ]
+
     slack_row = session.get(SlackConnectionModel, username)
     slack = (
         {
@@ -688,6 +706,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "connectors": connectors,
         "notifications": notifications_out,
         "push_subscriptions": push_subscriptions,
+        "mobile_devices": mobile_devices,
         "slack": slack,
         "notification_preferences": notification_preferences,
         "model_privacy": {"data_policy": privacy_row.data_policy if privacy_row is not None else "deny"},
@@ -1065,6 +1084,8 @@ def delete_account(
     _run_delete(delete(NotificationPreferenceModel).where(NotificationPreferenceModel.username == username))
     _run_delete(delete(NotificationModel).where(NotificationModel.username == username))
     _run_delete(delete(PushSubscriptionModel).where(PushSubscriptionModel.username == username))
+    # After the links: a registration holds the link lock, so no device comes after this delete.
+    _run_delete(delete(MobileDeviceModel).where(MobileDeviceModel.username == username))
     _run_delete(delete(SlackConnectionModel).where(SlackConnectionModel.username == username))
     _run_delete(delete(UserConnectorModel).where(UserConnectorModel.username == username))
     _run_delete(delete(ModelPrivacyPreferenceModel).where(ModelPrivacyPreferenceModel.username == username))
