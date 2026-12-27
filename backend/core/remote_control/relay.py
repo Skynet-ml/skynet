@@ -9,10 +9,11 @@ them.
 
 **In Redis.** A session message is there as the devices made it. The server
 encrypts the text of each other message with the vault key of the stored secrets,
-and names it only by a keyed hash. So a snapshot of the cache shows the headers
-of session messages and the random ids of links, pairings and devices, but no
-account, no phone name and no key. A text that the server cannot decrypt, for
-example after a change of the key, is dropped.
+and names it only by a keyed hash. The names of the mailboxes are keyed hashes
+too. So a snapshot of the cache shows the headers of session messages and the
+random ids of links, pairings and devices, but no account, no phone name and no
+key. After a change of the vault key each device starts a new session. A text
+that the server cannot decrypt is dropped.
 
 **Mailbox.** Each reader has one mailbox: the computer, a phone for one
 computer, and a phone that wants to pair. In Redis it is a hash and a stream,
@@ -266,24 +267,30 @@ class WireMessage:
         return self.kind.startswith("pair.")
 
 
-def _text_id(text: str) -> str:
-    """Name a readable message with a keyed hash. The same text always has the same id.
+def _keyed_hash(label: str, value: str) -> str:
+    """Name a value in Redis with a hash under the vault key. The same value always has the same name.
 
     A plain hash would let someone with a copy of the cache check a guess of
-    the text.
+    the value.
 
     Args:
-        text: The message.
+        label: What the value is, so that two kinds never share a name.
+        value: The value.
 
     Returns:
-        The id. With no vault key it is a plain hash, and then
-        :class:`RedisStore` refuses to store the message.
+        The name. With no vault key it is a plain hash, and then
+        :class:`RedisStore` refuses to store a readable message.
     """
     key = settings.byok_vault_key
-    value = b"skynet-relay-message-v1:" + text.encode()
+    data = f"skynet-relay-{label}-v1:{value}".encode()
     if key is None:
-        return hashlib.sha256(value).hexdigest()
-    return hmac.new(key.get_secret_value().encode(), value, hashlib.sha256).hexdigest()
+        return hashlib.sha256(data).hexdigest()
+    return hmac.new(key.get_secret_value().encode(), data, hashlib.sha256).hexdigest()
+
+
+def _text_id(text: str) -> str:
+    """Name a readable message for the check of repeats."""
+    return _keyed_hash("message", text)
 
 
 def read_message(text: str, *, from_phone: bool) -> WireMessage:
@@ -432,7 +439,7 @@ def _too_many(code: str, wait: int) -> DomainError:
 
 def _box(*parts: str) -> str:
     """Name a mailbox, counter or mark. The hash keeps the email of the account out of the names of the keys."""
-    return hashlib.sha256("\0".join(parts).encode()).hexdigest()
+    return _keyed_hash("box", "\0".join(parts))
 
 
 def computer_box(username: str, computer: str) -> str:

@@ -1520,16 +1520,31 @@ async def test_a_real_pairing_leaves_no_account_or_phone_name_in_redis(home: Hom
     # Someone who knows a text cannot find it by its hash.
     for known in (offer, request, text):
         assert hashlib.sha256(known.encode()).hexdigest() not in dump
+    # Someone who guesses the account cannot find its mailbox.
+    guess = hashlib.sha256(f"computer\0{ALICE}\0{home.key.id}".encode()).hexdigest()
+    box = relay.computer_box(ALICE, home.key.id)
+    assert guess not in dump
+    assert box in dump
     # A repeat is still a repeat.
     assert await home.command(request, phone=link) == (200, 0)
     assert await home.answer(text) == ["repeated"]
+
+
+def test_the_name_of_a_mailbox_needs_the_server_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same mailbox has another name under another key, so nobody can calculate it."""
+    names = set()
+    for _ in range(2):
+        monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+        names.add(relay.computer_box(ALICE, "c"))
+        assert relay.computer_box(ALICE, "c") in names
+    assert len(names) == 2
 
 
 @needs_redis
 async def test_a_pairing_message_that_cannot_be_decrypted_is_dropped(
     home: Home, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The key changed while a message waited. The stream stays open and gives the messages after it."""
+    """The stream stays open and gives the messages after it."""
     offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
     first = await home.computer()
     await first.next("ready")
@@ -1538,7 +1553,8 @@ async def test_a_pairing_message_that_cannot_be_decrypted_is_dropped(
     store = RedisStore(home.redis_url)
     await store.attach(relay.computer_box(ALICE, home.key.id), "dead", Cursor.read(first.last_id or ""), 45)
     assert await home.command(pair_request(home.key.id), home.stop_command("after")) == (200, 2)
-    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    other = Fernet(Fernet.generate_key())
+    monkeypatch.setattr(relay, "vault_cipher", lambda: other)
     computer = await home.computer(after=first.last_id)
     await computer.next("ready")
     assert await home.got(computer, 1) == ["after"]
