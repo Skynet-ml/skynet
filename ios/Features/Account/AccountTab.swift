@@ -15,6 +15,7 @@ struct AccountTab: View {
     @State private var sheet: Sheet?
     @State private var asksSignOut = false
     @State private var signOutFailed = false
+    @State private var isSigningOut = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -50,12 +51,18 @@ struct AccountTab: View {
                 }
                 .padding(SpacingTokens.lg)
             }
+            .disabled(isSigningOut)
+            .overlay { if isSigningOut { WorkingIndicator() } }
             .background(ColorTokens.background.color)
             .navigationTitle(Localized.text("mobile.nav.account"))
             .refreshable { await session.balance.load() }
             .alert(Localized.text("mobile.account.sign_out_question"), isPresented: $asksSignOut) {
                 Button(Localized.text("mobile.account.sign_out"), role: .destructive) {
-                    Task { signOutFailed = await !signOut() }
+                    Task {
+                        isSigningOut = true
+                        signOutFailed = await !signOut()
+                        isSigningOut = false
+                    }
                 }
                 Button(Localized.text("mobile.common.cancel"), role: .cancel) {}
             }

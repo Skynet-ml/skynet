@@ -34,6 +34,7 @@ private struct ChatRoot: View {
             ChatListScreen(store: list, balance: session.balance) { path = [ChatRoute(id: $0.id)] }
                 .navigationDestination(for: ChatRoute.self) { route in
                     ChatPageView(chatID: route.id, connection: connection)
+                        .notificationTarget(.chat(route.id), in: session)
                         // Another chat at the same place gets its own store.
                         .id(route)
                 }

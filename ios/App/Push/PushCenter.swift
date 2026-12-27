@@ -117,7 +117,7 @@ extension AppSession {
     func open(_ target: PushTarget) {
         switch target {
         case .run(let id): openRun(id)
-        case .chat: tab = .chat
+        case .chat(let id): openChat(id)
         case .inbox: tab = .inbox
         }
     }

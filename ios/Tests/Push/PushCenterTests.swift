@@ -5,8 +5,7 @@ import Testing
 
 extension Launch {
     /// A phone that allows notifications, with its own store.
-    fileprivate init(server: StubServer, notifications store: AppNotificationStore) {
-        let tokens = StubStore()
+    fileprivate init(server: StubServer, notifications store: AppNotificationStore, tokens: StubStore = StubStore()) {
         let session = PhoneSession(transport: server, store: tokens, install: tokens)
         let client = PhoneClient(redirectURI: "skynet-ios://link/callback", deviceName: "iPhone")
         self.server = server
@@ -25,7 +24,7 @@ extension Launch {
 }
 
 /// The notifications on the session of the app, from the sign-in to each end of the session.
-@MainActor @Suite(.timeLimit(.minutes(1))) struct PushCenterTests {
+@MainActor @Suite(.serialized, .timeLimit(.minutes(1))) struct PushCenterTests {
     private static let devices = "/notifications/push/devices"
     private static let revoke = "/desktop/link/revoke"
     private static let chat = PushTarget.chat("c1")
@@ -105,8 +104,22 @@ extension Launch {
             await launch.model.signedIn?.balance.load()
             try await launch.wait { launch.model.screen == .signIn }
             push.tapped(Self.chat)
+            #expect(ChatOpener.shared.request == nil)
             try await launch.signIn()
             try await launch.wait { launch.model.signedIn?.tab == .chat }
+            #expect(ChatOpener.shared.take(for: try #require(launch.model.signedIn).account) == "c1")
+        }
+    }
+
+    @Test func aTapThatStartsTheAppOpensItsChat() async throws {
+        try await launch.run { try await signInAndRegister() }
+        let next = Launch(server: server, notifications: store, tokens: launch.store)
+        // iOS gives the tap before the app has read the saved session.
+        next.model.push.tapped(Self.chat)
+        try await next.run {
+            await next.model.start()
+            try await next.wait { next.model.signedIn?.tab == .chat }
+            #expect(ChatOpener.shared.take(for: try #require(next.model.signedIn).account) == "c1")
         }
     }
 
@@ -116,6 +129,7 @@ extension Launch {
         try await launch.run {
             try await signInAndRegister()
             #expect(launch.model.signedIn?.tab == .runs)
+            #expect(ChatOpener.shared.request == nil)
             push.tapped(.inbox)
             #expect(launch.model.signedIn?.tab == .inbox)
             push.tapped(Self.run)
