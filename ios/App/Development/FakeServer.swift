@@ -5,12 +5,13 @@ import SkynetCore
 /// A server inside the app for the smoke test. Only development builds have it.
 ///
 /// Launch arguments: `-fakeServer` turns it on. `-fakeMinimumVersion 9.0.0` refuses this version.
-/// `-fakeWalletError billing.insufficient_funds` gives the wallet that error with the text of the real server.
+/// `-fakeWalletErrors billing.insufficient_funds:402,budget.below_minimum:409` answers each load of the wallet with
+/// the next error and with a text of the real server that asks for money. The last error stays.
 actor FakeServer: SessionTransport {
     static let code = "123456"
 
     private let minimumVersion: String?
-    private let walletError: String?
+    private var walletErrors: [(code: String, status: Int)]
 
     static func environment(arguments: [String]) -> AppEnvironment? {
         guard arguments.contains("-fakeServer") else { return nil }
@@ -18,7 +19,13 @@ actor FakeServer: SessionTransport {
             arguments.firstIndex(of: name).flatMap { arguments.dropFirst($0 + 1).first }
         }
         let server = FakeServer(
-            minimumVersion: value("-fakeMinimumVersion"), walletError: value("-fakeWalletError"))
+            minimumVersion: value("-fakeMinimumVersion"),
+            walletErrors: value("-fakeWalletErrors")?.split(separator: ",").compactMap { error in
+                let parts = error.split(separator: ":")
+                guard parts.count == 2, let status = Int(parts[1]) else { return nil }
+                return (String(parts[0]), status)
+            } ?? []
+        )
         let session = PhoneSession(transport: server, store: MemoryStore(), install: MemoryStore())
         let client = PhoneClient(redirectURI: AppConfiguration.current.signInRedirect, deviceName: "iPhone")
         return AppEnvironment(
@@ -29,9 +36,9 @@ actor FakeServer: SessionTransport {
         )
     }
 
-    private init(minimumVersion: String?, walletError: String?) {
+    private init(minimumVersion: String?, walletErrors: [(code: String, status: Int)]) {
         self.minimumVersion = minimumVersion
-        self.walletError = walletError
+        self.walletErrors = walletErrors
     }
 
     func send(_ request: SessionRequest) async throws -> SessionResponse {
@@ -52,9 +59,10 @@ actor FakeServer: SessionTransport {
         case "/desktop/link/revoke":
             return Self.answer(200, ["ok": true])
         case "/billing/wallet":
-            if let walletError {
-                return Self.answer(402, [
-                    "code": walletError, "detail": "Your balance is empty. Add funds to start an optimization.",
+            if let error = walletErrors.first {
+                if walletErrors.count > 1 { walletErrors.removeFirst() }
+                return Self.answer(error.status, [
+                    "code": error.code, "detail": "Your balance is empty. Add funds to start an optimization.",
                 ])
             }
             return Self.answer(200, ["balance_cents": 0])

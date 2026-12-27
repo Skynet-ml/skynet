@@ -14,20 +14,46 @@ import Testing
         #expect(try JSONDecoder().decode(BalanceState.self, from: body) == state)
     }
 
+    /// Each money code of the backend, with the status that the backend sends. Nil: the code comes in the body of
+    /// a 200 answer or in a stream. A test with 402 for each code would hide a code that the map does not have.
     @Test(arguments: [
         ("billing.insufficient_funds", 402, .balanceTooLow),
         ("billing.insufficient_funds", nil, .balanceTooLow),
-        ("billing.insufficient_balance", 402, .balanceTooLow),
+        ("continuous.paused_funds", nil, .balanceTooLow),
+        ("submit.preflight.no_funds", nil, .balanceTooLow),
+        ("submit.preflight.no_funds_more", nil, .balanceTooLow),
+        ("submit.preflight.no_funds_preview", nil, .balanceTooLow),
         ("submit.preflight.no_wallet", nil, .balanceTooLow),
+        ("submit.preflight.cannot_fund", nil, .balanceTooLow),
+        ("artifacts.bridge.cap_reached", 402, .limitReached),
         ("artifacts.runtime.cap_reached", 402, .limitReached),
-        ("budget.below_minimum", 422, .limitTooLow),
+        ("submit.preflight.budget_exhausted", nil, .limitReached),
+        ("budget.below_minimum", 409, .limitTooLow),
+        ("budget.invalid", 422, .limitTooLow),
+        ("optimization.resume_budget_projected", 409, .limitTooLow),
+        ("submit.preflight.budget_setup", nil, .limitTooLow),
+        ("submit.preflight.budget_limit", nil, .limitTooLow),
+        ("submit.preflight.budget_sandboxes", nil, .limitTooLow),
         ("budget.insufficient", 402, .notCovered),
+        ("artifacts.bridge.budget_needed", 409, .notCovered),
+        ("artifacts.runtime.budget_needed", 409, .notCovered),
+    ] as [(String, Int?, MoneyNotice)])
+    func eachMoneyCodeOfTheBackendHasItsNotice(code: String, status: Int?, notice: MoneyNotice) {
+        #expect(MoneyNotice(code: code, status: status) == notice)
+        // Without the status, only the map can know the code.
+        #expect(MoneyNotice(code: code) == notice)
+    }
+
+    @Test(arguments: [
         ("billing.a_later_code", 402, .notCovered),
         (nil, 402, .notCovered),
+        // The server failed here; the limit of the person is not the cause.
+        ("budget.invalid", 503, nil),
+        ("budget.pending", 409, nil),
         ("optimization.not_found", 404, nil),
         (nil, nil, nil),
     ] as [(String?, Int?, MoneyNotice?)])
-    func aMoneyErrorHasANotice(code: String?, status: Int?, notice: MoneyNotice?) {
+    func anotherErrorIsAboutMoneyOnlyWithStatus402(code: String?, status: Int?, notice: MoneyNotice?) {
         #expect(MoneyNotice(code: code, status: status) == notice)
     }
 

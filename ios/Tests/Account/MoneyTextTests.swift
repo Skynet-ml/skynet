@@ -14,15 +14,6 @@ import Testing
         return words.contains(forbidden.ignoresCase())
     }
 
-    /// Each code that the server sends when there is not enough money.
-    static let codes = [
-        "billing.insufficient_funds", "billing.insufficient_balance", "budget.insufficient", "budget.below_minimum",
-        "submit.preflight.no_funds", "submit.preflight.no_funds_more", "submit.preflight.no_funds_preview",
-        "submit.preflight.no_wallet", "submit.preflight.cannot_fund", "submit.preflight.budget_setup",
-        "submit.preflight.budget_exhausted", "submit.preflight.budget_limit", "submit.preflight.budget_sandboxes",
-        "artifacts.bridge.cap_reached", "artifacts.runtime.cap_reached", "billing.a_later_code",
-    ]
-
     @Test func theCheckFindsATextThatAsksForMoney() {
         for text in ["Add funds", "add credit", "Top up", "$5", "a price", "https://a.example/checkout"] {
             #expect(Self.asksForMoney(text), "\(text)")
@@ -36,14 +27,9 @@ import Testing
         for (key, value) in texts { #expect(!Self.asksForMoney(value), "\(key): \(value)") }
     }
 
-    @Test(arguments: codes) func aMoneyErrorShowsAFactOfTheApp(code: String) throws {
-        let body = #"{"code": "\#(code)", "detail": "Your balance is empty. Add funds to start."}"#
-        let failure = RequestFailure(SessionResponse(status: 402, body: Data(body.utf8)))
-        guard case .money = failure else {
-            Issue.record("\(code) is not a money error")
-            return
-        }
-        let text = try #require(try english()[failure.textKey])
+    /// `BalanceTests` in SkynetCore proves which notice each code of the server gets.
+    @Test(arguments: MoneyNotice.allCases) func eachMoneyNoticeStatesAFact(notice: MoneyNotice) throws {
+        let text = try #require(try english()[RequestFailure.money(notice).textKey])
         #expect(!text.isEmpty && !Self.asksForMoney(text))
     }
 

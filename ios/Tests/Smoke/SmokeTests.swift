@@ -60,25 +60,52 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(app.buttons["continue"].exists)
     }
 
-    @MainActor func testAMoneyErrorShowsNoServerText() {
-        let facts = [
-            "billing.insufficient_funds": "Your balance is too low for this.",
-            "budget.insufficient": "Your balance or the spending limit doesn't cover this.",
-            "artifacts.runtime.cap_reached": "This reached its spending limit and stopped.",
-            "billing.later": "Your balance or the spending limit doesn't cover this.",
+    /// Each money code of the backend and one unknown code. `BalanceTests` in SkynetCore has the same codes.
+    ///
+    /// Codes that come without an HTTP error have 409 here, because only 402 changes the text. Two texts in
+    /// sequence differ, so the test sees each new answer.
+    private static let moneyErrors: [(error: String, fact: String)] = {
+        let balanceTooLow = "Your balance is too low for this."
+        let limitReached = "This reached its spending limit and stopped."
+        let limitTooLow = "The spending limit is too low for this."
+        let notCovered = "Your balance or the spending limit doesn't cover this."
+        return [
+            ("billing.insufficient_funds:402", balanceTooLow),
+            ("budget.below_minimum:409", limitTooLow),
+            ("continuous.paused_funds:409", balanceTooLow),
+            ("budget.invalid:422", limitTooLow),
+            ("submit.preflight.no_funds:409", balanceTooLow),
+            ("optimization.resume_budget_projected:409", limitTooLow),
+            ("submit.preflight.no_funds_more:409", balanceTooLow),
+            ("submit.preflight.budget_setup:409", limitTooLow),
+            ("submit.preflight.no_funds_preview:409", balanceTooLow),
+            ("submit.preflight.budget_limit:409", limitTooLow),
+            ("submit.preflight.no_wallet:409", balanceTooLow),
+            ("submit.preflight.budget_sandboxes:409", limitTooLow),
+            ("submit.preflight.cannot_fund:409", balanceTooLow),
+            ("artifacts.bridge.cap_reached:402", limitReached),
+            ("budget.insufficient:402", notCovered),
+            ("artifacts.runtime.cap_reached:402", limitReached),
+            ("artifacts.bridge.budget_needed:409", notCovered),
+            ("submit.preflight.budget_exhausted:409", limitReached),
+            ("artifacts.runtime.budget_needed:409", notCovered),
+            ("billing.insufficient_funds:402", balanceTooLow),
+            ("billing.a_later_code:402", notCovered),
         ]
-        for (code, fact) in facts {
-            let app = launch("-fakeWalletError", code)
-            signIn(app)
-            app.tabBars.buttons["Account"].tap()
-            XCTAssertTrue(app.element(saying: fact).waitForExistence(timeout: Self.wait))
-            // Each kind of element: a banner is one combined element and not a static text.
-            let texts = app.descendants(matching: .any).allElementsBoundByIndex
-                .map(\.label).joined(separator: "\n").lowercased()
+    }()
+
+    @MainActor func testAMoneyErrorShowsNoServerText() throws {
+        let app = launch("-fakeWalletErrors", Self.moneyErrors.map(\.error).joined(separator: ","))
+        signIn(app)
+        app.tabBars.buttons["Account"].tap()
+        for (index, (error, fact)) in Self.moneyErrors.enumerated() {
+            if index > 0 { app.buttons["Try again"].tap() }
+            XCTAssertTrue(app.element(saying: fact).waitForExistence(timeout: Self.wait), error)
+            let texts = try app.snapshot().labels.joined(separator: "\n").lowercased()
+            XCTAssertTrue(texts.contains(fact.lowercased()), error)
             for word in ["add funds", "add credit", "top up", "price", "$", "http"] {
-                XCTAssertFalse(texts.contains(word), "\(code): \(word)")
+                XCTAssertFalse(texts.contains(word), "\(error): \(word)")
             }
-            app.terminate()
         }
     }
 }
@@ -97,4 +124,9 @@ extension XCUIApplication {
         for _ in 0..<5 where !row.isHittable { swipeUp() }
         return row
     }
+}
+
+extension XCUIElementSnapshot {
+    /// The labels of all elements. A banner is one combined element and not a static text.
+    fileprivate var labels: [String] { [label] + children.flatMap { $0.labels } }
 }

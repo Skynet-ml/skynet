@@ -42,16 +42,19 @@ public enum MoneyNotice: String, CaseIterable, Sendable {
     /// - Parameter status: The HTTP status, or nil for an error inside a stream.
     public init?(code: String?, status: Int? = nil) {
         switch code {
-        case "billing.insufficient_funds", "billing.insufficient_balance",
+        case "billing.insufficient_funds", "continuous.paused_funds",
             "submit.preflight.no_funds", "submit.preflight.no_funds_more", "submit.preflight.no_funds_preview",
             "submit.preflight.no_wallet", "submit.preflight.cannot_fund":
             self = .balanceTooLow
         case "artifacts.bridge.cap_reached", "artifacts.runtime.cap_reached", "submit.preflight.budget_exhausted":
             self = .limitReached
-        case "budget.below_minimum", "submit.preflight.budget_setup", "submit.preflight.budget_limit",
-            "submit.preflight.budget_sandboxes":
+        case "budget.invalid" where status == 503:
+            // The server lost the budget. The limit of the person is not the cause.
+            return nil
+        case "budget.below_minimum", "budget.invalid", "optimization.resume_budget_projected",
+            "submit.preflight.budget_setup", "submit.preflight.budget_limit", "submit.preflight.budget_sandboxes":
             self = .limitTooLow
-        case "budget.insufficient":
+        case "budget.insufficient", "artifacts.bridge.budget_needed", "artifacts.runtime.budget_needed":
             self = .notCovered
         default:
             // A later server can add a code that this version does not know.
