@@ -37,12 +37,16 @@ from ...connectors import oauth as provider_oauth
 from ...connectors.vault import ConnectorVault, vault_cipher
 from ...registry.core import ServiceRegistry
 from ...storage.models import (
+    AgentConversationModel,
+    AgentMessageModel,
     Base,
     ChatEnvironmentModel,
     DesktopLinkCodeModel,
     DesktopLinkModel,
     DesktopTokenModel,
     EmailVerificationCodeModel,
+    JobModel,
+    OptimizationShareGrantModel,
     UserModel,
 )
 from ..account_data_service import AccountRunsActiveError, export_account
@@ -58,7 +62,11 @@ from ..routers import account_data, desktop_link
 from ..routers.account_data import create_account_data_router
 from ..routers.desktop_link import create_desktop_link_router
 from ..routers.local_runtime import require_local_mode
+from ..routers.optimizations import create_optimizations_router
+from ..routers.optimizations import repository as repository_module
 from .test_desktop_link import _bearer, _code, _domain_error_json, _Store
+from .test_optimization_repository import COMMIT, _FakeGithub
+from .test_run_setup_chat import _MemStore
 
 ALICE = "alice@example.test"
 PHONE_REDIRECT = "skynet-ios://link/callback"
@@ -69,6 +77,9 @@ MAC_SCOPE_TEXT = "identity balance:read sync models connectors web"
 _PROVIDER_SECRET = "sk-test-phone-never-0001"
 REFUSED = (403, "auth.phone_route_not_allowed")
 FORMS = ("link", "session")
+BOB = "bob@example.test"
+_HOST_TOKEN = "gho_test_phone_never_0002"
+_RUN_READS = ("repository/tree", "repository/file?path=src/main.py", "chat")
 
 # No issue may open these to a phone (SKY-1709).
 _ALWAYS_REFUSED = re.compile(
@@ -539,6 +550,131 @@ def test_no_allowed_answer_holds_a_raw_provider_key(walk: Any, monkeypatch: pyte
         answered += response.status_code == 200
         assert _PROVIDER_SECRET not in response.text, path
     assert answered >= 5
+
+
+# --- The files and the setup chat of a run (SKY-1698) ---
+
+
+@pytest.fixture
+def runs(monkeypatch: pytest.MonkeyPatch, mailbox: list[Any]) -> Iterator[tuple[TestClient, _MemStore, _FakeGithub]]:
+    """Serve the real run routes over a run of Alice, one of Bob, and one of Bob that he shares with Alice.
+
+    Yields:
+        The client, the store, and the fake GitHub behind the owner's connection.
+    """
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(secrets.token_hex(16)))
+    monkeypatch.setattr(repository_module, "github_token", lambda engine, owner: _HOST_TOKEN)
+    store = _MemStore()
+    now = datetime.now(UTC)
+    with Session(store.engine) as session, session.begin():
+        session.add(UserModel(email=ALICE, name="Alice Example", password_hash="x"))
+        for run, owner in (("own", ALICE), ("other", BOB), ("shared", BOB)):
+            repo = {"repository": "acme/app", "commit": COMMIT, "editable_paths": ["."]}
+            session.add(AgentConversationModel(id=f"c-{run}", username=owner, title=run))
+            session.flush()
+            session.add(
+                AgentMessageModel(
+                    conversation_id=f"c-{run}",
+                    role="user",
+                    created_at=now - timedelta(minutes=1),
+                    content=f"set up {run}",
+                )
+            )
+            session.add(
+                JobModel(
+                    optimization_id=run,
+                    status="success",
+                    created_at=now,
+                    latest_metrics={},
+                    payload_overview={"optimization_type": "blackbox", "username": owner},
+                    payload={"username": owner, "target": {"kind": "repo", "repo": repo}},
+                    username=owner,
+                    conversation_id=f"c-{run}",
+                )
+            )
+        session.flush()
+        session.add(
+            OptimizationShareGrantModel(
+                optimization_id="shared", grantee_username=ALICE, role="viewer", created_by=BOB, created_at=now
+            )
+        )
+    app = FastAPI(dependencies=[Depends(refuse_phone_off_list)])
+    app.state.job_store = store
+    app.add_exception_handler(DomainError, _domain_error_json)
+    app.include_router(create_desktop_link_router(job_store=store))
+    app.include_router(create_optimizations_router(job_store=store, get_worker_ref=lambda: None))
+    github = _FakeGithub()
+    for cache in (repository_module._trees, repository_module._files):
+        cache.clear()
+    with patch("core.connectors.transport.CLIENT.request", side_effect=github):
+        yield TestClient(app), store, github
+    for cache in (repository_module._trees, repository_module._files):
+        cache.clear()
+
+
+def _web() -> dict[str, str]:
+    """Return the bearer header of Alice's web session."""
+    assert settings.backend_auth_secret is not None
+    return _bearer(session_token(ALICE, settings.backend_auth_secret.get_secret_value()))
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_reads_the_files_and_the_chat_of_its_own_run(runs: Any, form: str) -> None:
+    """The phone gets the answers of the web, and none holds the token that reads the repository."""
+    client, store, github = runs
+    headers = _headers(form, _phone(client, store.engine))
+    answers = {read: client.get(f"/optimizations/own/{read}", headers=headers) for read in _RUN_READS}
+    assert [answer.status_code for answer in answers.values()] == [200] * 3
+    tree, file, chat = (answer.json() for answer in answers.values())
+    assert [entry["path"] for entry in tree["entries"]] == ["README.md", "src", "src/main.py"]
+    assert file["content"] == "print('hi')\n"
+    assert [message["content"] for message in chat["messages"]] == ["set up own"]
+
+    # The server read the private repository with the owner's token, and kept it.
+    assert {auth for _, _, auth in github.calls} == {f"Bearer {_HOST_TOKEN}"}
+    for read, answer in answers.items():
+        assert _HOST_TOKEN not in answer.text + str(answer.headers), read
+        assert answer.json() == client.get(f"/optimizations/own/{read}", headers=_web()).json(), read
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_never_reads_the_files_or_the_chat_of_another_run(
+    runs: Any, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """Another person's run is not found, also for an administrator, whose web session can open it."""
+    client, store, github = runs
+    headers = _headers(form, _phone(client, store.engine))
+    monkeypatch.setattr(settings, "admin_usernames", ALICE)
+    for read in _RUN_READS:
+        for run in ("other", "missing"):
+            response = client.get(f"/optimizations/{run}/{read}", headers=headers)
+            assert (response.status_code, _code(response)) == (404, "optimization.not_found"), (run, read)
+    assert github.calls == []
+
+
+def test_a_shared_run_opens_on_a_phone_as_on_the_web(runs: Any) -> None:
+    """A viewer grant opens the files, and the setup chat stays with its own user."""
+    client, store, _ = runs
+    headers = _headers("link", _phone(client, store.engine))
+    for read, status in zip(_RUN_READS, (200, 200, 404), strict=True):
+        phone, web = (client.get(f"/optimizations/shared/{read}", headers=caller) for caller in (headers, _web()))
+        assert (phone.status_code, phone.json()) == (web.status_code, web.json()), read
+        assert phone.status_code == status, read
+
+
+def test_a_repository_that_does_not_open_gives_no_token_away(runs: Any) -> None:
+    """The refusal of the repository host reaches the phone without the token of the owner."""
+    client, store, _ = runs
+    headers = _headers("link", _phone(client, store.engine))
+    with Session(store.engine) as session, session.begin():
+        run = session.get_one(JobModel, "own")
+        repo = {"repository": "acme/secret", "commit": COMMIT}
+        run.payload = {"username": ALICE, "target": {"kind": "repo", "repo": repo}}
+    tree = client.get("/optimizations/own/repository/tree", headers=headers)
+    assert (tree.status_code, _code(tree)) == (404, "connectors.not_found")
+    file = client.get("/optimizations/own/repository/file?path=.env", headers=headers)
+    assert (file.status_code, file.json()["missing"], file.json()["content"]) == (200, True, None)
+    assert _HOST_TOKEN not in tree.text + file.text
 
 
 # --- Sign-in ---

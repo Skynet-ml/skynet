@@ -1,7 +1,7 @@
 """Add the iPhones that get push notifications.
 
 Revision ID: d8f3a6c1e5b9
-Revises: c2e7b9d4f1a6
+Revises: c9e2a7b4d135
 Create Date: 2026-12-27 15:00:00.000000
 
 SKY-1737: ``mobile_devices`` has one row for each phone link that registered
@@ -17,7 +17,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "d8f3a6c1e5b9"
-down_revision: str | None = "c2e7b9d4f1a6"
+down_revision: str | None = "c9e2a7b4d135"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

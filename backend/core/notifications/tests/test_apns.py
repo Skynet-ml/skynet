@@ -38,7 +38,7 @@ from ...storage.models import (
     NotificationModel,
 )
 from .. import apns
-from ..catalog import EVENT_TYPES, PHONE_PAIRED, PRODUCT_NEWS
+from ..catalog import EVENT_TYPES, PHONE_PAIRED, PRODUCT_NEWS, PUSH_TEXTS
 from ..channels import Delivery, IosChannel, get_channel
 from ..dispatch import notify
 from ..notifier import notify_job_completed
@@ -448,13 +448,13 @@ def test_the_text_is_in_the_language_of_the_phone(
 ) -> None:
     """Each language has its own text, with the region that iOS adds."""
     _phone(engine, locale=f"{locale}-US")
-    for event_type in apns._TEXTS:
+    for event_type in PUSH_TEXTS:
         _send(event_type=event_type, name="Bot")
         _send(event_type=event_type)
     messages = json.loads((CATALOG_PATH.parent / f"{locale}.json").read_text(encoding="utf-8"))["messages"]
     alerts = [json.loads(request.body)["aps"]["alert"] for request in servers["production"].requests]
     assert len(alerts) == 12
-    for number, event_type in enumerate(apns._TEXTS):
+    for number, event_type in enumerate(PUSH_TEXTS):
         named, plain = alerts[2 * number : 2 * number + 2]
         assert named["title"] == messages[f"email.event.{event_type}.headline"].replace("{title}", "Bot")
         assert plain["title"] == messages[f"email.event.{event_type}.status"]
@@ -696,3 +696,103 @@ def test_a_database_failure_logs_no_token(
 def test_the_channel_is_registered() -> None:
     """``notify`` finds the channel by its catalog name."""
     assert isinstance(get_channel("ios"), IosChannel)
+
+
+COMPUTER_PATH = "/computers/c-1/chats/4f6c"
+
+
+def test_only_the_given_phones_get_the_push(engine: Engine, servers: dict[str, _FakeApns], signing_key: object) -> None:
+    """The caller can name the phone links; the default is each phone of the user."""
+    for number in range(3):
+        _phone(engine, link_id=f"dl_{number}", token=f"a{number}" * 32)
+    _send(link_ids=["dl_0", "dl_2", "dl_unknown"])
+    paths = [request.headers[":path"] for request in servers["production"].requests]
+    assert sorted(paths) == [f"/3/device/{'a0' * 32}", f"/3/device/{'a2' * 32}"]
+    _send(link_ids=None)
+    assert len(servers["production"].requests) == 5
+
+
+@pytest.mark.parametrize("link_ids", [["dl_bob"], [], ["dl_unknown"], "dl_1"])
+def test_a_link_of_another_user_or_no_link_gets_nothing(
+    engine: Engine, servers: dict[str, _FakeApns], signing_key: object, link_ids: Any
+) -> None:
+    """No link id reaches a phone of another account, and an empty choice is not each phone."""
+    _phone(engine)
+    _phone(engine, user=BOB, link_id="dl_bob", token="cd" * 32)
+    assert _send(link_ids=link_ids) == "unavailable"
+    assert servers["production"].requests == []
+    assert len(_tokens(engine)) == 2
+
+
+def test_a_given_phone_with_a_dead_link_gets_nothing(
+    engine: Engine, servers: dict[str, _FakeApns], signing_key: object
+) -> None:
+    """The choice of a phone does not skip the check of its link."""
+    _phone(engine)
+    _change(engine, "revoked")
+    _send(link_ids=["dl_1"])
+    assert servers["production"].requests == []
+    assert _tokens(engine) == []
+
+
+def test_the_caller_sets_the_collapse_id_and_a_signal(
+    engine: Engine, servers: dict[str, _FakeApns], signing_key: object
+) -> None:
+    """``signal`` stands next to ``path``, and the push stays a normal one."""
+    _phone(engine)
+    collapse_id = "e" * 64
+    assert _send(path=COMPUTER_PATH, collapse_id=collapse_id, signal="needs_you", name="Mac") == "queued"
+    [request] = servers["production"].requests
+    assert request.headers["apns-collapse-id"] == collapse_id
+    assert (request.headers["apns-push-type"], request.headers["apns-priority"]) == ("alert", "10")
+    body = json.loads(request.body)
+    assert set(body) == {"aps", "path", "signal"}
+    assert (body["path"], body["signal"]) == (COMPUTER_PATH, "needs_you")
+    assert set(body["aps"]) == {"alert", "badge", "thread-id"}
+
+
+def test_an_answered_push_is_silent(engine: Engine, servers: dict[str, _FakeApns], signing_key: object) -> None:
+    """Apple's rules for a background push: type, priority 5 and only ``content-available``, with no text."""
+    _phone(engine)
+    _send(answered="ev_1", collapse_id="ev_1", signal="done", name="private name", score=0.5)
+    _send(answered="ev_2")
+    first, second = servers["production"].requests
+    for request in (first, second):
+        assert (request.headers["apns-push-type"], request.headers["apns-priority"]) == ("background", "5")
+        assert request.headers["apns-topic"] == "com.example.app"
+    assert json.loads(first.body) == {"aps": {"content-available": 1}, "answered": "ev_1"}
+    assert json.loads(second.body) == {"aps": {"content-available": 1}, "answered": "ev_2"}
+    assert first.headers["apns-collapse-id"] == "ev_1"
+    # Without an id from the caller, one answer must not replace another one that still waits at Apple.
+    assert "apns-collapse-id" not in second.headers
+
+
+@pytest.mark.parametrize("field", ["collapse_id", "signal", "answered"])
+@pytest.mark.parametrize(
+    "bad", ["", "a" * 65, "free text", "line\n", "rm -rf /", "שלום", "a@example.test", "{}", "https://x", 7]
+)
+def test_only_a_short_id_or_code_goes_along(
+    engine: Engine,
+    servers: dict[str, _FakeApns],
+    signing_key: object,
+    caplog: pytest.LogCaptureFixture,
+    field: str,
+    bad: Any,
+) -> None:
+    """Free text is refused, and the log names the argument and not its value."""
+    _phone(engine)
+    assert _send(**{field: bad}) == "unavailable"
+    assert servers["production"].requests == []
+    messages = [record.getMessage() for record in caplog.records if record.name == apns.__name__]
+    assert messages == [f"A phone push has a bad {field}; no push was sent"]
+
+
+@pytest.mark.parametrize("event_type", [PRODUCT_NEWS, "something_new"])
+def test_the_new_arguments_open_no_other_event(
+    engine: Engine, servers: dict[str, _FakeApns], signing_key: object, event_type: str
+) -> None:
+    """An event without a fixed text is refused, also as a silent push."""
+    _phone(engine)
+    assert _send(event_type=event_type, answered="ev_1") == "unavailable"
+    assert _send(event_type=event_type, signal="done", link_ids=["dl_1"]) == "unavailable"
+    assert servers["production"].requests == []

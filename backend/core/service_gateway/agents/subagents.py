@@ -261,7 +261,8 @@ class SubagentStops:
     def store_turn_stop(self, steer_key: str, owner: str) -> None:
         """Store the user's Stop of a whole turn that another API task streams.
 
-        That task reads it with :meth:`take_stored_stop` when the client's connection ends.
+        That task reads it with :meth:`take_stored_stop` when the client's connection ends, and about each
+        second while the turn runs without its client.
 
         Args:
             steer_key: The turn's key.

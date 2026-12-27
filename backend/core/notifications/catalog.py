@@ -51,6 +51,12 @@ INBOX_ONLY_EVENTS: Final[frozenset[str]] = frozenset({PRODUCT_NEWS})
 # Security notices. They always land in the inbox and have no grid row, so no preference can hide them.
 # The caller sends the security email itself.
 SECURITY_EVENTS: Final[frozenset[str]] = frozenset({PHONE_PAIRED})
+# The closed list of the events that a phone may get, with the message prefix of their
+# fixed texts: ``.headline`` (with ``{title}`` for a name), ``.status`` without a name, and
+# ``.button`` without a score. A message must not hold a prompt, an answer or a chat title.
+PUSH_TEXTS: Final[dict[str, str]] = {
+    event: f"email.event.{event}" for event in (BUDGET_NEAR, FAILED, FINISHED, NEW_BEST, STUCK, SHARED)
+}
 
 
 def _row(inbox: bool, email: bool, chrome: bool, slack: bool, ios: bool) -> dict[str, bool]:
