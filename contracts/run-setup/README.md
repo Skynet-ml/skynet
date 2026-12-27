@@ -36,7 +36,8 @@ such a page. Its `start_optimization` then answers
 - A phone can also save the patch itself. A save from an old revision changes
   nothing and returns the current draft.
 - The edit lease id (`writer`) of a phone must not start with `page-`. That
-  prefix is for the pages of the web app and the Mac app.
+  prefix is for the pages of the web app and the Mac app. A phone that sends it
+  gets `auth.phone_route_not_allowed` (403).
 - A phone reads the draft without keys, endpoints and typed secret values. Its
   save does not remove them (`backend/core/api/phone_setup.py`).
 - On a draft with a folder of the person's computer (`localPath`), a phone and

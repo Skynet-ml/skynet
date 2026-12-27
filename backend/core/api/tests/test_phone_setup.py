@@ -910,6 +910,17 @@ async def test_a_phone_submits_during_its_turn(phone: _Phone) -> None:
     assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
 
 
+def test_a_phone_cannot_name_itself_as_a_page(phone: _Phone) -> None:
+    """The server saves nothing beside a page's lease, so a phone with such an id would lose its agent's setup."""
+    lock = {**_CHAT, "writer": "page-1"}
+    refused = phone.call("POST", f"{_DRAFT}/lock", json=lock)
+    assert (refused.status_code, _code(refused)) == REFUSED
+    params = {**_CHAT, "base_revision": 0, "writer": "page-1"}
+    refused = phone.call("PUT", _DRAFT, params=params, json={"left_at": 1, "values": _values(_state())})
+    assert (refused.status_code, _code(refused)) == REFUSED
+    assert phone.client.post(f"{_DRAFT}/lock", json=lock, headers=phone.other).json()["held"] is True
+
+
 @pytest.mark.usefixtures("no_embed")
 async def test_a_failed_save_does_not_stop_the_turn(phone: _Phone, monkeypatch: pytest.MonkeyPatch) -> None:
     """The phone still gets the patch, with no mark that the server saved it."""

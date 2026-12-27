@@ -532,6 +532,23 @@ def _mark_deleted(row: SetupDraftModel) -> None:
     row.updated_at = datetime.now(UTC)
 
 
+def _check_phone_writer(user: AuthenticatedUser, writer: str | None) -> None:
+    """Refuse a phone that names itself as a page of the web or Mac app.
+
+    The server saves nothing beside the lease of a page, so the setup of the
+    phone's agent would not be saved.
+
+    Args:
+        user: The caller.
+        writer: The caller's edit lease id, or ``None``.
+
+    Raises:
+        DomainError: 403 ``auth.phone_route_not_allowed``.
+    """
+    if user.phone and (writer or "").startswith(PAGE_WRITER_PREFIX):
+        raise DomainError("auth.phone_route_not_allowed", status=403)
+
+
 def _copy_is_stale(row: SetupDraftModel | None, writer: str | None, seq: int | None, copy_base: int) -> bool:
     """Tell whether a browser copy sent again must not change the slot.
 
@@ -654,8 +671,8 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
                 draft would push the caller past their storage budget,
                 ``wizard.setup_draft.locked`` (409) when another client holds
                 the edit lease, 403 ``auth.phone_route_not_allowed`` when a
-                phone adds a part that a phone may not use, and 404 when the
-                caller does not own the chat.
+                phone adds a part that a phone may not use or sends a page's
+                id as ``writer``, and 404 when the caller does not own the chat.
         """
 
         def write(session: Session) -> tuple[SetupDraftModel | None, bool]:
@@ -671,6 +688,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             Returns:
                 The row, not yet committed, and whether it changed.
             """
+            _check_phone_writer(user, writer)
             _own_chat(session, user.username, conversation_id)
             row = session.get(SetupDraftModel, (user.username, conversation_id), with_for_update=True)
             # A phone's turn saves on the server, so the phone may save beside it: each write reads the current draft
@@ -785,8 +803,10 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             The lease after the call; ``held`` is false when another client keeps it.
 
         Raises:
-            DomainError: 404 when the caller does not own the chat.
+            DomainError: 404 when the caller does not own the chat, and 403
+                ``auth.phone_route_not_allowed`` when a phone sends a page's id.
         """
+        _check_phone_writer(user, body.writer)
 
         def write(session: Session) -> tuple[SetupDraftModel | None, bool]:
             """Take the lease on the caller's row.
