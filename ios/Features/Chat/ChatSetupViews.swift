@@ -121,6 +121,17 @@ private struct ChatSettingList: View {
             case .trust: trustModes
             }
         }
+        // On the whole list: a task on the rows of a lazy list runs again for each row that appears.
+        .task(id: setting) { await load() }
+    }
+
+    private func load() async {
+        switch setting {
+        case .branch: await loadBranches()
+        case .environment: await setup.model.loadEnvironments()
+        case .model: await setup.model.loadModels()
+        case .repository, .effort, .trust: break
+        }
     }
 
     @ViewBuilder private var branches: some View {
@@ -130,7 +141,6 @@ private struct ChatSettingList: View {
                 row(chatLeftToRight(name), isPicked: state.place.branch == name) { composer.setBranch(name) }
             }
         }
-        .task { await loadBranches() }
     }
 
     private func loadBranches() async {
@@ -155,7 +165,6 @@ private struct ChatSettingList: View {
                 }
             }
         }
-        .task { await setup.model.loadEnvironments() }
     }
 
     @ViewBuilder private var models: some View {
@@ -172,7 +181,6 @@ private struct ChatSettingList: View {
                 }
             }
         }
-        .task { await setup.model.loadModels() }
     }
 
     @ViewBuilder private var efforts: some View {
@@ -214,16 +222,20 @@ private struct ChatRepositoryList: View {
     private var load: ChatSetupModel.Load<[ChatRepository]> { page.setup.state.repositories }
 
     var body: some View {
-        row(Localized.text("mobile.composer.repository.none"), nil)
-        switch load {
-        case .notConnected:
-            SkynetBanner(Localized.text("mobile.composer.github.not_connected"))
-            GitHubConnectButton { await find() }
-        case .expired:
-            SkynetBanner(Localized.text("mobile.composer.github.expired"), kind: .warning)
-            GitHubConnectButton { await find() }
-        default: repositories
+        VStack(alignment: .leading, spacing: SpacingTokens.xs) {
+            row(Localized.text("mobile.composer.repository.none"), nil)
+            switch load {
+            case .notConnected:
+                SkynetBanner(Localized.text("mobile.composer.github.not_connected"))
+                GitHubConnectButton { await find() }
+            case .expired:
+                SkynetBanner(Localized.text("mobile.composer.github.expired"), kind: .warning)
+                GitHubConnectButton { await find() }
+            default: repositories
+            }
         }
+        // On a view that is always there, so that each opening of the list looks again, also after a banner.
+        .task(id: search) { await find() }
     }
 
     @ViewBuilder private var repositories: some View {
@@ -242,7 +254,6 @@ private struct ChatRepositoryList: View {
                 SkynetText(Localized.text("mobile.composer.repository.empty"), color: ColorTokens.text2)
             }
         }
-        .task(id: search) { await find() }
     }
 
     private func find() async { await page.setup.model.loadRepositories(search: search) }
