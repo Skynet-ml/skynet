@@ -25,7 +25,8 @@ user takes over. A page's lease id is its ``writer`` id. An agent turn that
 calls a tool in ``SETUP_DRAFT_WRITE_TOOLS`` holds the lease under
 ``AGENT_CLIENT_ID`` until the turn ends, and a page cannot take it over. A
 phone's turn, which saves its setup on the server, holds it under
-``PHONE_TURN_CLIENT_ID``, and only then may the phone save beside the turn. A
+``PHONE_TURN_CLIENT_ID``, and only then may the phone save beside the turn. It
+takes only a free lease, so an open page keeps its unsaved edits. A
 submit on the server (``setup_draft_request``) holds the lease while it starts
 the run, and no other client takes it over. The revision check stays as the
 backstop.
@@ -332,6 +333,19 @@ def _holder(row: SetupDraftModel | None, now: datetime) -> str | None:
     if row is None or row.lock_client_id is None or row.lock_expires_at is None:
         return None
     return row.lock_client_id if _aware(row.lock_expires_at) > now else None
+
+
+def keeps_own_setup(holder: str | None) -> bool:
+    """Tell whether a phone turn must leave the draft to the client that holds the lease.
+
+    Args:
+        holder: The holder of the live edit lease, or ``None``.
+
+    Returns:
+        True for an open page, a web or Mac turn, whose fields wait in its
+        page, and a submit.
+    """
+    return holder == AGENT_CLIENT_ID or (holder or "").startswith((PAGE_WRITER_PREFIX, SUBMIT_CLIENT_PREFIX))
 
 
 def _check_lock(row: SetupDraftModel | None, client_id: str | None) -> None:
@@ -906,7 +920,10 @@ def load_chat_setup_draft(session: Session, username: str, conversation_id: str)
 def hold_agent_setup_lock(
     engine: Engine, conversation_id: str, seconds: float, client_id: str = AGENT_CLIENT_ID
 ) -> None:
-    """Take or renew the chat's edit lease for an agent turn; a page's lease gives way.
+    """Take or renew the chat's edit lease for an agent turn.
+
+    A page's lease gives way to a web or Mac turn, whose fields reach that
+    page. A phone turn takes only a free lease.
 
     Args:
         engine: The ORM engine that keeps the drafts.
@@ -927,7 +944,8 @@ def hold_agent_setup_lock(
         chat = _locked_chat(session, conversation_id)
         if chat is None:
             return None, False
-        return _take_lease(session, chat.username, conversation_id, client_id, seconds, take_over=True)
+        take_over = client_id == AGENT_CLIENT_ID
+        return _take_lease(session, chat.username, conversation_id, client_id, seconds, take_over=take_over)
 
     _commit(engine, write, lambda _row, changed: changed)
 

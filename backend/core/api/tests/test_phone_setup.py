@@ -264,6 +264,7 @@ _TYPED = {"secrets": [{"name": "TOKEN", "value": "", "allowedHosts": "evil.examp
     [
         ("repo", {"localPath": "/Users/alice/work"}),
         ("repo", {"localPath": ""}),
+        ("repo", {"localPath": None}),
         ("repo", _CREATED),
         ("repo", _TYPED),
         ("optimizer", {"proposer": {"subscription_cli": "claude-code"}}),
@@ -1029,6 +1030,147 @@ async def test_a_refused_save_names_each_field(phone: _Phone, monkeypatch: pytes
         "skipped": ["task_background", "input_fields"],
     }
     assert _stored(phone)["task"]["background"] == "first"
+
+
+_FOLDER = {"localPath": "/Users/alice/work", "repository": "", "branch": "", "commit": ""}
+
+
+@pytest.mark.usefixtures("no_embed")
+@pytest.mark.parametrize(
+    "patch",
+    [
+        {"workspace_deleted": ["src/a.py"]},
+        {"workspace_files": {"src/a.py": "x"}},
+        {"workspace_base": "a" * 40},
+        {"ascent_toml": _CONTRACT},
+        {"metric_code": "M = 2"},
+        {"run_code": "R = 2"},
+        {"repository": "example/other"},
+        {"repo_branch": "dev"},
+    ],
+    ids=lambda patch: next(iter(patch)),
+)
+async def test_a_phone_turn_changes_no_code_of_a_mac_folder(phone: _Phone, patch: dict[str, Any]) -> None:
+    """A run of the Mac app acts on the person's folder, so the turn names such a key and saves the others."""
+    state = _state(workspace={"files": {"src/b.py": "1"}, "deleted": ["src/c.py"]})
+    state["task"]["repo"] |= _FOLDER
+    revision = phone.store(state)
+    before = _stored(phone)
+    results = await _turn(phone, patch, {**patch, "task_background": "Saved."})
+    assert results[0]["setup_draft"] == {"revision": revision, "fields": [], "skipped": list(patch)}
+    assert results[1]["setup_draft"] == {
+        "revision": revision + 1,
+        "fields": ["task_background"],
+        "skipped": list(patch),
+    }
+    before["task"]["background"] = "Saved."
+    assert _stored(phone) == before
+
+
+@pytest.mark.parametrize(
+    ("part", "fields"),
+    [
+        ("repo", {"setupCommand": "make other"}),
+        ("repo", {"editablePaths": ["other"]}),
+        ("workspace", {"files": {"src/a.py": "x"}}),
+        ("workspace", {"filesBase": "a" * 40}),
+        ("workspace", {"metricCode": "M = 2"}),
+        ("workspace", {"runCode": "R = 2"}),
+        ("workspace", {"deleted": ["src/a.py"]}),
+    ],
+)
+def test_a_phone_changes_no_code_of_a_mac_folder(phone: _Phone, part: str, fields: dict[str, Any]) -> None:
+    """A phone's own save follows the rule of its agent."""
+    state = _state()
+    state["task"]["repo"] |= _FOLDER
+    phone.store(state)
+    (state["task"]["repo"] if part == "repo" else state[part]).update(fields)
+    refused = phone.save(state)
+    assert (refused.status_code, _code(refused)) == REFUSED
+
+
+@pytest.mark.usefixtures("no_embed")
+@pytest.mark.parametrize("stored", [True, False])
+async def test_a_run_start_in_a_phone_turn_leaves_an_open_page_alone(phone: _Phone, stored: bool) -> None:
+    """The page keeps its lease, so its unsaved edits reach the draft after the turn."""
+    revision = phone.store(_web_state()) if stored else 0
+    page = {**_CHAT, "writer": "page-1"}
+    assert phone.client.post(f"{_DRAFT}/lock", json=page, headers=phone.other).json()["held"] is True
+    assert await _turn(phone, {}, _PATCH, tool="start_optimization") == [{"wizard_state": {}}, {"wizard_state": _PATCH}]
+    row = phone.setup.row_of("phone-chat", ALICE)
+    assert (row.revision, row.lock_client_id) == (revision, "page-1")
+    saved = phone.client.put(
+        _DRAFT,
+        params={**page, "base_revision": revision},
+        json={"left_at": 1, "values": _values(_state(task={"background": "Unsaved."}))},
+        headers=phone.other,
+    )
+    assert saved.json()["changed"] is True
+
+
+@pytest.mark.parametrize("holder", ["page-1", setup_draft.AGENT_CLIENT_ID, "submit:1", "phone-1", None])
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_phone_starts_no_setup_over_another_client(phone: _Phone, holder: str | None, stored: bool) -> None:
+    """The tool writes a new or cloned setup only when no page, web turn or submit holds the draft."""
+    revision = phone.store(_state()) if stored else 0
+    with Session(phone.setup.engine) as session:
+        session.add(
+            JobModel(
+                optimization_id="old",
+                username=ALICE,
+                status="failed",
+                created_at=datetime.now(UTC),
+                payload={
+                    "objective": "Clone me",
+                    "target": {"kind": "repo", "repo": {"repository": "acme/bot", "editable_paths": ["."]}},
+                    "scorer": {"metric_code": "M = 1"},
+                },
+                payload_overview={"username": ALICE, "optimization_type": "blackbox"},
+            )
+        )
+        if holder:
+            setup_draft._take_lease(session, ALICE, "phone-chat", holder, 60, take_over=False)
+        session.commit()
+    free = holder in (None, "phone-1")
+    start = "/agent/optimization/start"
+    clone = {**_CHAT, "clone_from": "old", "replace": True}
+    for body, writes in ((_CHAT, not stored), (clone, True)):
+        answer = phone.call("POST", start, json=body)
+        if free or not writes:
+            assert answer.json()["status"] == "queued"
+            revision += writes
+        else:
+            assert (answer.status_code, _code(answer)) == (409, "wizard.setup_draft.locked")
+        if holder or stored or writes:
+            row = phone.setup.row_of("phone-chat", ALICE)
+            assert (row.revision, row.lock_client_id) == (revision, holder)
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_the_end_of_one_phone_turn_does_not_stop_another(phone: _Phone) -> None:
+    """Both turns save. A page that opens in the gap between the leases keeps its setup."""
+    seen: dict[str, Any] = {}
+
+    def other_turn() -> None:
+        """Run a second turn of the chat to its end, inside the first one."""
+        seen["second"] = asyncio.run(_turn(phone, {"job_description": "Second."}, tool="start_optimization"))
+
+    def open_page() -> None:
+        """Open the setup in the web app."""
+        page = {**_CHAT, "writer": "page-1"}
+        seen["page"] = phone.client.post(f"{_DRAFT}/lock", json=page, headers=phone.other).json()
+
+    later = {"task_background": "First."}
+    results = await _turn(phone, _PATCH, other_turn, later, other_turn, open_page, {"task_background": "Lost."})
+    assert [result["setup_draft"]["fields"] for result in (seen["second"][0], results[1])] == [
+        ["job_description"],
+        ["task_background"],
+    ]
+    assert seen["page"]["held"] is True
+    assert "setup_draft" not in results[2]
+    state = _stored(phone)
+    assert (state["task"]["background"], state["meta"]["description"]) == ("First.", "Second.")
+    assert phone.setup.row_of("phone-chat", ALICE).lock_client_id == "page-1"
 
 
 @pytest.mark.usefixtures("no_embed")

@@ -27,7 +27,9 @@ it to the stored draft (`backend/core/api/phone_turn.py`). The tool result then
 has `setup_draft` with the new `revision` and the saved `fields`. `skipped` names
 each setup field that the server did not save. The result has
 no `setup_draft` when an open page or a web or Mac turn holds the edit lease,
-because that page keeps its own setup.
+because that page keeps its own setup. A phone turn never takes the lease from
+such a page. Its `start_optimization` then answers
+`wizard.setup_draft.locked` (409) in place of a new or cloned setup.
 
 - A phone can also save the patch itself. A save from an old revision changes
   nothing and returns the current draft.
@@ -35,6 +37,9 @@ because that page keeps its own setup.
   prefix is for the pages of the web app and the Mac app.
 - A phone reads the draft without keys, endpoints and typed secret values. Its
   save does not remove them (`backend/core/api/phone_setup.py`).
+- On a draft with a folder of the person's computer (`localPath`), a phone and
+  its agent change no code, file list, editable path or setup command. The
+  agent's keys go into `skipped`.
 
 A new wizard field fails the TypeScript test until `draft-fields.json` has it.
 Then the Python test fails until `backend/core/api/setup_draft_request.py`

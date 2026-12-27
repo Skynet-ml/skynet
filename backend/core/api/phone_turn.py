@@ -9,8 +9,11 @@ Each save is one locked read, change and write of the current draft. It leaves
 the setup to an open page that holds the edit lease, to a web or Mac turn, whose
 fields wait in its page, and to a running submit. With no lease, the turn takes
 the lease under ``PHONE_TURN_CLIENT_ID`` from its first save, so a page that
-opens during the turn waits and then loads the whole setup. A phone may save beside it: its save names a revision, so a
-stale one changes nothing.
+opens during the turn waits and then loads the whole setup. A phone may save
+beside it: its save names a revision, so a stale one changes nothing.
+
+A draft on a folder of the person's computer keeps its code: the turn does not
+see that folder, and a run of the Mac app acts on it.
 """
 
 from __future__ import annotations
@@ -37,12 +40,10 @@ from .phone_setup import (
 )
 from .routers.agent_tabs import _OPTIMIZER_CHOICES, draft_wizard_state, initial_wizard_state, lock_setup_draft_row
 from .routers.setup_draft import (
-    AGENT_CLIENT_ID,
     AGENT_SETUP_LEASE_SECONDS,
-    PAGE_WRITER_PREFIX,
     PHONE_TURN_CLIENT_ID,
-    SUBMIT_CLIENT_PREFIX,
     _holder,
+    keeps_own_setup,
     load_chat_setup_draft,
     save_chat_setup_draft,
 )
@@ -88,6 +89,10 @@ _PLAIN_FIELDS: dict[str, tuple[str, str, Callable[[Any], bool]]] = {
     "metric_code": ("workspace", "metricCode", _is_text),
     "workspace_base": ("workspace", "filesBase", lambda value: _is_text(value) and value != ""),
 }
+# What a run of the Mac app executes in, writes to or deletes from the person's folder.
+_FOLDER_CODE = frozenset(
+    {"run_code", "metric_code", "ascent_toml", "workspace_files", "workspace_deleted", "workspace_base"}
+)
 _MODEL_FIELDS = {"model_config": "taskModel", "reflection_model_config": "reflectionModel"}
 # The two files that every workspace has, with their own field (``writeWorkspaceFile`` in wizard-v2.ts).
 _FIXED_FILES = {"run.py": "runCode", "metric.py": "metricCode"}
@@ -109,7 +114,7 @@ def _patch_source(state: dict[str, Any], *, repository: str | None = None, branc
         False for a local folder, which the agent cannot swap for a repository.
     """
     repo = dict(state["task"].get("repo") or {})
-    if repo.get("localPath") is not None:
+    if "localPath" in repo:
         return False
 
     def source() -> list[str]:
@@ -176,6 +181,8 @@ def _apply_key(state: dict[str, Any], patch: Mapping[str, Any], key: str) -> boo
         False when the server cannot save this key or its value.
     """
     value, optimizer, workspace = patch[key], state["optimizer"], state["workspace"]
+    if key in _FOLDER_CODE and "localPath" in (state["task"].get("repo") or {}):
+        return False
     if key == "repository":
         return _is_text(value) and value != "" and _patch_source(state, repository=value)
     if key == "repo_branch":
@@ -214,9 +221,10 @@ def apply_wizard_patch(
 ) -> tuple[dict[str, Any], list[str], list[str]]:
     """Apply an agent's patch to a wizard state, as the pulse handler of ``use-unified-wizard.tsx`` does.
 
-    ``contracts/run-setup/agent-patch.json`` tests both. One difference is on
+    ``contracts/run-setup/agent-patch.json`` tests both. Two differences are on
     purpose: a model that keeps its name also keeps its payment and its other
-    settings, where the page starts a new config on credit.
+    settings, where the page starts a new config on credit; and the code of a
+    draft on a local folder does not change.
 
     The page needs the rows of a dataset to set its columns, and the server
     does not load them here. Such a key is named, not lost.
@@ -271,8 +279,9 @@ def save_turn_patch(
     Returns:
         ``{"revision", "fields"}`` of the draft, with ``skipped`` for the setup
         keys that the server did not save; or ``None`` when an open page, a
-        web or Mac turn or a submit has the setup, the setup became a run in this turn, or the patch
-        has no setup key. Then whether the turn holds the agent's lease.
+        web or Mac turn or a submit has the setup, the setup became a run in
+        this turn, or the patch has no setup key. Then whether the turn holds
+        the agent's lease.
 
     Raises:
         DomainError: 404 when the person does not own the chat. Any other
@@ -284,7 +293,7 @@ def save_turn_patch(
         assert row is not None
         now = datetime.now(UTC)
         holder = _holder(row, now)
-        if holder == AGENT_CLIENT_ID or (holder or "").startswith((PAGE_WRITER_PREFIX, SUBMIT_CLIENT_PREFIX)):
+        if keeps_own_setup(holder):
             return None, False
         if row.deleted and (row.deleted_revision or 0) > deleted_before:
             return None, False

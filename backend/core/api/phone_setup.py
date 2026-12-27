@@ -169,9 +169,12 @@ def _guarded_parts(values: Mapping[str, str]) -> dict[str, Any]:
     proposer = _record(_record(state.get("optimizer")).get("proposer"))
     workspace = _record(state.get("workspace"))
     parts: dict[str, Any] = {
-        # A folder, its deleted files and its .env picks act on the person's computer.
-        "folder": [repo["localPath"], repo.get("envClashes"), repo.get("envChoices")]
-        if repo.get("localPath") is not None
+        # A folder's run acts on the person's computer, with the draft's code, commands and .env picks.
+        "folder": [
+            *(repo.get(name) for name in ("localPath", "envClashes", "envChoices", "editablePaths", "setupCommand")),
+            *(workspace.get(name) for name in ("runCode", "metricCode", "files", "filesBase", "deleted")),
+        ]
+        if "localPath" in repo
         else None,
         "deleted": workspace.get("deleted"),
         "metric_cli": workspace.get("metricCli"),
@@ -376,7 +379,8 @@ def check_phone_draft(values: Mapping[str, str], stored: Mapping[str, str], *, a
         values: The values that the phone sends.
         stored: The values of the draft now; empty when there is none.
         agent_save: Whether the server saves the agent's patch. Its shell
-            sets the list of deleted files, and a written file leaves it.
+            sets the list of deleted files, and a written file leaves it. The
+            list of a folder on the person's computer stays guarded.
 
     Raises:
         DomainError: 403 ``auth.phone_route_not_allowed`` for a session that
