@@ -1012,14 +1012,15 @@ export interface DesktopLinkInfo {
   scopes: string[];
   created_at: string;
   last_used_at: string | null;
+  client_kind: "desktop" | "phone";
 }
 
-/** List the Macs that are linked to the caller's account now. */
+/** List the Macs and iPhones that are linked to the caller's account now. */
 export function listDesktopLinks() {
   return request<DesktopLinkInfo[]>("/settings/desktop-links");
 }
 
-/** Remove a linked Mac. The Mac signs out on its next request. */
+/** Remove a linked Mac or iPhone. It signs out on its next request. */
 export function removeDesktopLink(linkId: string) {
   return request<void>(`/settings/desktop-links/${encodeURIComponent(linkId)}`, {
     method: "DELETE",

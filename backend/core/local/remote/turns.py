@@ -1,11 +1,15 @@
-"""Follow the turns of local chats in memory while phone control is on (SKY-1706).
+"""Know what the turns of local chats do while phone control is on (SKY-1706).
 
 While phone control is off, :meth:`LiveTurns.open` gives nothing, and a turn is the body of its HTTP response as
-before. While it is on, each turn has a :class:`LiveTurn`: its events, its mode and the requests that wait. A task of
-the server reads the turn, so the desktop window and a phone only follow it, and a closed window does not end it.
+before. While it is on, a task of the server runs each turn of a message, and the desktop window follows its log
+(:mod:`core.api.routers.turn_events`). So a closed window does not end the turn.
 
-This module is the one seam to the turn event log of SKY-1699. That log can replace the lists here: nothing outside
-uses more than :class:`LiveTurn` and the methods of :class:`LiveTurns`.
+A :class:`LiveTurn` has what the log does not have: the mode, the requests that wait, and who sent or answered. It also
+keeps the events as JSON for the phones, because the log cannot give them:
+
+* A new phone needs the events and its place in the feed of the chat from one moment. The log stores an event a moment
+  after the turn sent it, and it can only be read with a wait.
+* The turns that Claude Code or a schedule begins have no log.
 """
 
 from __future__ import annotations
@@ -22,14 +26,9 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Protocol, cast
 from uuid import uuid4
 
-from fastapi.responses import StreamingResponse
-from starlette.types import Receive, Scope, Send
-
-from ...api.routers._helpers import sse_from_events
 from ...remote_control.protocol import approval_to_show
-from ...service_gateway.agents.chat_stop import TurnEnd, stop_ending, stoppable_turn
+from ...service_gateway.agents.chat_stop import TurnEnd, stop_ending
 from ...service_gateway.agents.generalist import APPROVAL_TIMEOUT_SECONDS
-from ...service_gateway.agents.local_command_runner import chat_deleted
 from ..chat_providers.base import ChatMode
 from .feed import held_bytes
 from .policy import normalize_mode
@@ -41,8 +40,7 @@ logger = logging.getLogger(__name__)
 DESK = "computer"
 SETTINGS_KEY = "turn_settings"
 DEVICE_KEY = "from_device"
-# What all turns together hold, in bytes of memory. The largest one loses its oldest events first. A follower that is
-# not that far must load the chat again.
+# What all turns together hold, in bytes of memory. The largest one loses its oldest events first.
 MAX_HELD_BYTES = 32 * 1024 * 1024
 # What a list needs for each text beside the text.
 _EVENT_BYTES = 64
@@ -50,8 +48,6 @@ _ENDED_KEPT = 200
 _TITLE_CHARS = 200
 # What gives a chat back to the lists after its turn: the last event of a turn that failed.
 _FAILED_EVENTS = frozenset({"error"})
-# The last event of each log of SKY-1699, with ``{}``.
-_LOG_END = "turn_end"
 
 
 @dataclass(frozen=True)
@@ -165,9 +161,9 @@ class LiveTurn:
     # The approved folder that holds the chat's folder: its id and its name. The approval cards show it.
     folder: tuple[str, str] = ("", "")
     id: str = field(default_factory=lambda: str(uuid4()))
+    # The id with which a window can follow the turn again. It is another one only for a new chat of a phone.
+    log_id: str = ""
     started_at: int = field(default_factory=lambda: int(time.time() * 1000))
-    # Names the log of this turn. ``<log_id>:<n>`` is the id of an event, and ``n`` starts at 1 with no gap.
-    log_id: str = field(default_factory=lambda: uuid4().hex)
     # The JSON of each event. Only this is held, and :attr:`events` reads it again.
     texts: deque[str] = field(default_factory=deque, repr=False)
     last_event: str | None = None
@@ -189,15 +185,12 @@ class LiveTurn:
     steer_ids: dict[str, Any] = field(default_factory=dict, repr=False)
     # The requests that ended with no answer event, because their call was cancelled.
     withdrawn: set[str] = field(default_factory=set, repr=False)
-    detached: bool = False
     # Takes the message of a phone back, when the turn must not take its first step.
     take_back: Callable[[], None] | None = field(default=None, repr=False)
     # A stop that came before the task of the turn took its first step.
     stop_wanted: bool = False
     ended: bool = False
     failed: bool = False
-    _followers: int = field(default=0, repr=False)
-    _changed: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     @property
     def events(self) -> list[dict[str, Any]]:
@@ -236,60 +229,31 @@ class LiveTurn:
         """
         return next(iter(self.steers.get(text, ())), None)
 
-    @property
-    def position(self) -> int:
-        """Return the number of the newest event."""
-        return self.dropped + len(self.texts)
-
-    def event_id(self) -> str:
-        """Return the id of the newest event."""
-        return f"{self.log_id}:{self.position}"
-
     def add(self, event: dict[str, Any]) -> str:
-        """Append an event, and wake the followers.
+        """Append an event.
 
         Args:
             event: The stream event.
 
         Returns:
-            Its JSON text.
+            Its JSON text for a phone.
         """
-        text = json.dumps({"event": event.get("event"), "data": event.get("data")}, ensure_ascii=False, default=str)
+        name, data = event.get("event"), event.get("data")
+        if name == "conversation_meta" and isinstance(data, dict):
+            # A phone knows the turn by this id in each other message.
+            data = {**data, "turn_id": self.id}
+        text = json.dumps({"event": name, "data": data}, ensure_ascii=False, default=str)
         # A lone surrogate from a tool cannot go into UTF-8.
         text = text.encode("utf-8", "replace").decode()
         self.texts.append(text)
-        if event.get("event") != _LOG_END:
-            # The end of the log says nothing about how the turn ended.
-            self.last_event = event.get("event")
+        self.last_event = name
         self.size += held_bytes(text) + _EVENT_BYTES
-        self.wake()
         return text
 
     def forget_oldest(self) -> None:
         """Forget the oldest event."""
         self.size -= held_bytes(self.texts.popleft()) + _EVENT_BYTES
         self.dropped += 1
-
-    def expect_follower(self) -> None:
-        """Keep the events for a follower that reads them later, also after the end of the turn."""
-        self._followers += 1
-
-    def leave(self) -> None:
-        """Note that a follower needs the events no more."""
-        self._followers -= 1
-        self.free()
-
-    def free(self) -> None:
-        """Forget the events of an ended turn that nobody reads any more."""
-        if self.ended and self._followers <= 0:
-            self.dropped += len(self.texts)
-            self.texts.clear()
-            self.size = 0
-
-    def wake(self) -> None:
-        """Let each follower look again."""
-        self._changed.set()
-        self._changed = asyncio.Event()
 
     def stop(self) -> bool:
         """Stop the turn, as the user's Stop does. Safe to call from any thread.
@@ -299,31 +263,6 @@ class LiveTurn:
         """
         self.stop_wanted = True
         return stop_ending(self.end)
-
-    async def follow(self, after: int = 0) -> AsyncIterator[dict[str, Any]]:
-        """Give each event after a number until the end of the turn.
-
-        Args:
-            after: The number of the last event that the follower has. 0 is the start.
-
-        Yields:
-            The events.
-
-        Raises:
-            RuntimeError: The follower is so slow that the next event is gone.
-        """
-        position = after
-        while True:
-            changed = self._changed
-            while position < self.position:
-                if position < self.dropped:
-                    raise RuntimeError("The follower of a turn is too slow.")
-                event = json.loads(self.texts[position - self.dropped])
-                position += 1
-                yield event
-            if self.ended:
-                return
-            await changed.wait()
 
 
 class TurnListener(Protocol):
@@ -339,74 +278,6 @@ class TurnListener(Protocol):
         """Learn that a turn is over and that its reply is stored."""
 
 
-class _OwnsLiveTurn(Protocol):
-    """A turn's response with its live turn."""
-
-    live: LiveTurn | None
-    conversation_id: str | None
-    turn_end: TurnEnd
-    body_iterator: Any
-
-    async def close(self) -> None:
-        """Close the stages of the turn."""
-
-
-class DetachedResponse(StreamingResponse):
-    """The response of a client that only follows a turn."""
-
-    def __init__(self, live: LiveTurn, source: Any, failed: str, deleted: str) -> None:
-        """Build the response.
-
-        Args:
-            live: The turn.
-            source: The turn's own response, whose headers are kept.
-            failed: The last text of a turn that broke.
-            deleted: The last text of a turn whose chat was deleted.
-        """
-        super().__init__(_follow_as_sse(live, failed, deleted), headers=dict(source.headers))
-        self.live = live
-        self._is_expected = True
-        live.expect_follower()
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """Send the turn until it ends or the client leaves. The turn goes on.
-
-        Args:
-            scope: The ASGI scope.
-            receive: The ASGI receive channel.
-            send: The ASGI send channel.
-        """
-        try:
-            await super().__call__(scope, receive, send)
-        finally:
-            self.leave()
-
-    def leave(self) -> None:
-        """Let the turn free its events. A caller that sends no response calls it itself."""
-        if self._is_expected:
-            self._is_expected = False
-            self.live.leave()
-
-
-async def _follow_as_sse(live: LiveTurn, failed: str, deleted: str) -> AsyncIterator[str]:
-    """Write a followed turn as Server-Sent Events, with the same end as the turn's own response.
-
-    Args:
-        live: The turn.
-        failed: The last text of a turn that broke.
-        deleted: The last text of a turn whose chat was deleted.
-
-    Yields:
-        The texts.
-    """
-    async for text in sse_from_events(live.follow()):
-        yield text
-    if live.failed and live.last_event not in ("done", "error"):
-        yield failed
-    elif chat_deleted(live.chat_id):
-        yield deleted
-
-
 class LiveTurns:
     """The turns of the local chats, while phone control is on."""
 
@@ -417,9 +288,6 @@ class LiveTurns:
         self._outcomes: OrderedDict[str, str] = OrderedDict()
         # The requests of ended turns that a phone answered, for an answer of the desk that comes just after.
         self._phone_answers: OrderedDict[tuple[str, str], str] = OrderedDict()
-        # Also an ended turn whose window still reads.
-        self._held: list[LiveTurn] = []
-        self._tasks: set[asyncio.Task[None]] = set()
         self._username: str | None = None
         self.listener: TurnListener | None = None
         # Finds the approved folder of a chat, and names the subagent that a request comes from. Both may block.
@@ -455,6 +323,7 @@ class LiveTurns:
         request: Any,
         end: TurnEnd,
         *,
+        turn_id: str | None = None,
         remote: RemoteTurn | None = None,
         by_desk: bool = False,
     ) -> LiveTurn | None:
@@ -465,6 +334,7 @@ class LiveTurns:
             chat_id: The stored chat.
             request: The ``GeneralistAgentRequest``.
             end: The end of the turn.
+            turn_id: The id of the turn in the turn log.
             remote: The message of a phone that starts the turn.
             by_desk: Whether a person at the desk sent the message.
 
@@ -483,14 +353,13 @@ class LiveTurns:
             phone_id=remote.phone_id if remote else None,
             device=remote.device if remote else None,
         )
-        if remote is not None and remote.turn_id is not None:
-            turn.id = remote.turn_id
+        turn.log_id = turn_id or turn.id
+        turn.id = remote.turn_id if remote is not None and remote.turn_id is not None else turn.log_id
         # A removal before this moment did not find the turn in the list.
         turn.stop_wanted = remote is not None and not self.is_known_phone(remote.phone_id)
         # Listed before the first wait, so that no limit misses a turn of the desk.
         with self._lock:
             self._turns.setdefault(chat_id, []).append(turn)
-        self._held.append(turn)
         try:
             if self.find_folder is not None:
                 turn.folder = await asyncio.to_thread(self.find_folder, chat_id)
@@ -527,21 +396,23 @@ class LiveTurns:
                     if self.listener is not None:
                         self.listener.turn_event(turn, named, text)
                     yield named
+        except Exception:
+            turn.failed = True
+            raise
         finally:
-            # A detached turn ends after its last save.
-            if not turn.detached:
+            # A turn with a log ends after its last save.
+            if not turn.end.detached:
                 self.finish(turn)
 
     def held_bytes(self) -> int:
         """Return the memory that the events of all turns need."""
-        self._held = [turn for turn in self._held if turn.size or not turn.ended]
-        return sum(turn.size for turn in self._held)
+        return sum(turn.size for turn in self.all_running())
 
     def _fit(self) -> None:
         """Forget the oldest events of the largest turns until all turns fit into the limit."""
         left = self.held_bytes() - MAX_HELD_BYTES
         while left > 0:
-            largest = max(self._held, key=lambda turn: turn.size)
+            largest = max(self.all_running(), key=lambda turn: turn.size)
             if len(largest.texts) < 2:
                 return
             before = largest.size
@@ -581,7 +452,9 @@ class LiveTurns:
             return event
         more: dict[str, Any] = {}
         if name == "conversation_meta":
-            more = {"turn_id": turn.id, **({DEVICE_KEY: turn.device} if turn.device else {})}
+            more = {DEVICE_KEY: turn.device} if turn.device else {}
+            if turn.end.detached:
+                more["turn_id"] = turn.log_id
         elif name == "steer_applied" and (device := turn.steer_device(str(data.get("text")))) is not None:
             more = {DEVICE_KEY: device}
             turn.drop_steer(str(data.get("text")), device)
@@ -627,54 +500,6 @@ class LiveTurns:
         elif name == "user_input_resolved":
             turn.questions.pop(str(data.get("request_id")), None)
 
-    def detach(self, response: _OwnsLiveTurn, *, failed: str, deleted: str) -> Any:
-        """Let a task of the server read a turn, as a wake turn does, so that its client only follows it.
-
-        Args:
-            response: The turn's response.
-            failed: The last text of a turn that broke.
-            deleted: The last text of a turn whose chat was deleted.
-
-        Returns:
-            The response for the client. It is the same one for a turn that is not followed.
-        """
-        turn = response.live
-        if turn is None:
-            return response
-        turn.detached = True
-
-        async def run() -> None:
-            """Read the turn to its end."""
-            if turn.stop_wanted and turn.take_back is not None:
-                try:
-                    await response.close()
-                    await asyncio.to_thread(turn.take_back)
-                except Exception as error:
-                    logger.warning("The message of a removed phone was not taken back (%s)", type(error).__name__)
-                finally:
-                    self.finish(turn)
-                return
-            try:
-                try:
-                    with stoppable_turn(response.conversation_id, response.turn_end) as scope:
-                        if turn.stop_wanted:
-                            turn.end.record("stopped")
-                            scope.cancel()
-                        async for _ in response.body_iterator:
-                            pass
-                finally:
-                    await response.close()
-            except Exception:
-                turn.failed = True
-                logger.exception("A turn failed")
-            finally:
-                self.finish(turn)
-
-        task = asyncio.get_running_loop().create_task(run())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-        return DetachedResponse(turn, response, failed, deleted)
-
     def finish(self, turn: LiveTurn) -> None:
         """Note that a turn is over.
 
@@ -702,8 +527,8 @@ class LiveTurns:
                 self._phone_answers[turn.username, call_id] = device
             while len(self._phone_answers) > _ENDED_KEPT:
                 self._phone_answers.popitem(last=False)
-        turn.wake()
-        turn.free()
+        turn.texts.clear()
+        turn.size = 0
         if self.listener is not None:
             self.listener.turn_ended(turn)
 
