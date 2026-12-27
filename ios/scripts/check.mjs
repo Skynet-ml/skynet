@@ -98,16 +98,21 @@ async function main() {
   let started = null;
   try {
     const simulator = pickSimulator();
-    const xcodebuild = (action) =>
+    const xcodebuild = (action, ...flags) =>
       run("xcodebuild", [
         action,
         ...["-project", "Skynet.xcodeproj", "-scheme", SCHEME],
         ...["-destination", `platform=iOS Simulator,id=${simulator.udid}`],
         // Parallel tests start copies of the simulator, and nothing here would shut them down.
         ...["-parallel-testing-enabled", "NO"],
+        ...flags,
       ]);
     await run("bash", ["scripts/generate.sh"]);
-    await xcodebuild("build-for-testing");
+    // SwiftTerm builds with a package plugin, and xcodebuild cannot ask a person to trust it.
+    // project.yml pins SwiftTerm to an exact version, so no new plugin code comes in unseen.
+    // SwiftTerm also has a Metal shader. From Xcode 26 on, the compiler for it is a separate download:
+    // xcodebuild -downloadComponent MetalToolchain
+    await xcodebuild("build-for-testing", "-skipPackagePluginValidation");
     log(`tests on ${simulator.name}, ${simulator.udid}`);
     if (!simulator.open) {
       stop.signal.throwIfAborted();

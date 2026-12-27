@@ -24,6 +24,8 @@ final class ComputerTerminals {
     @ObservationIgnored private let confirming: any ComputerTerminalConfirming
     @ObservationIgnored private let makeScreen: () -> any ComputerTerminalScreen
     @ObservationIgnored private let now: () -> ContinuousClock.Instant
+    /// The terminals that the person left and that still run.
+    @ObservationIgnored private var left: [String: ComputerTerminal] = [:]
     /// The number of the last load. An older answer does not count.
     @ObservationIgnored private var loads = 0
 
@@ -47,6 +49,7 @@ final class ComputerTerminals {
         loads += 1
         running = nil
         problem = nil
+        left = [:]
         current?.notAllowed()
     }
 
@@ -60,11 +63,13 @@ final class ComputerTerminals {
             let list = try await commands.list()
             guard load == loads else { return }
             running = list
+            left = left.filter { id, _ in list.contains { $0.id == id } }
             problem = nil
         } catch {
             // A screen that closes cancels its load. That says nothing about the computer.
             guard load == loads, !Task.isCancelled else { return }
-            problem = ComputerTerminalProblem(error)
+            let problem = ComputerTerminalProblem(error)
+            if problem == .notAllowed { limitsChanged(nil) } else { self.problem = problem }
         }
     }
 
@@ -79,8 +84,14 @@ final class ComputerTerminals {
     }
 
     private func open(_ target: ComputerTerminal.Target) async {
-        let terminal = ComputerTerminal(
-            target: target, screen: makeScreen(), commands: commands, confirming: confirming, now: now)
+        let terminal: ComputerTerminal
+        if case .running(let info) = target, let old = left.removeValue(forKey: info.id), old.canComeBack {
+            old.comeBack(screen: makeScreen())
+            terminal = old
+        } else {
+            terminal = ComputerTerminal(
+                target: target, screen: makeScreen(), commands: commands, confirming: confirming, now: now)
+        }
         current = terminal
         await terminal.open()
         // The person left while the computer started it, so the list does not have it yet.
@@ -98,6 +109,7 @@ final class ComputerTerminals {
     func leaveCurrent() async {
         guard let terminal = current else { return }
         terminal.keepRunning()
+        if let info = terminal.info, !terminal.isEnded { left[info.id] = terminal }
         await close(terminal)
     }
 

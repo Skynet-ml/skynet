@@ -93,7 +93,7 @@ import Testing
         await terminals.leaveCurrent()
         #expect(terminals.current == nil && terminals.running?.map(\.id) == ["t1"])
         await terminals.resume(terminals.running![0])
-        #expect(terminals.current?.folderName == "folder-1" && confirming.asked.filter { $0 == .open }.count == 2)
+        #expect(terminals.current?.folderName == "app" && confirming.asked.filter { $0 == .open }.count == 2)
         await terminals.endCurrent()
         #expect(terminals.current == nil && terminals.running?.isEmpty == true)
     }
@@ -126,6 +126,54 @@ import Testing
         #expect(terminal?.state == .ended(.switchedOff) && terminals.running == nil)
         await terminals.leaveCurrent()
         #expect(terminals.current == nil)
+    }
+
+    @Test func aListThatIsNotAllowedClosesThePanel() async {
+        await terminals.start(in: folder)
+        computer.fail(ComputerTerminalError.refused(.notAllowed), isList)
+        await terminals.load()
+        #expect(!terminals.isAllowed && terminals.running == nil && terminals.current?.state == .ended(.switchedOff))
+    }
+
+    @Test func aPasteThatIsCutEndsWhenThePersonComesBackAndNotInAnotherTerminal() async throws {
+        await terminals.start(in: folder)
+        await waitUntil { computer.reads.count == 1 }
+        computer.reload("$ ")
+        let first = try #require(terminals.current)
+        let screen = try #require(first.screen as? FakeTerminalScreen)
+        await waitUntil { screen.text == "$ " }
+        screen.usesBracketedPaste = true
+        computer.holds = { if case .send = $0 { true } else { false } }
+        first.paste(String(repeating: "a", count: 40_000))
+        await waitUntil { !computer.heldCommands.isEmpty }
+        computer.holds = { _ in false }
+        await terminals.leaveCurrent()
+        computer.answer()
+        await settleTasks()
+        #expect(computer.sent.count == 1)
+
+        await terminals.start(in: folder)
+        await reloadCurrent(reads: 2)
+        await terminals.leaveCurrent()
+        #expect(computer.sent.count == 1)
+
+        await terminals.resume(.init(id: "t1", folderName: "app"))
+        await reloadCurrent(reads: 3)
+        await waitUntil { computer.sent.count == 2 }
+        #expect(computer.sent.last == Array("\u{1B}[201~".utf8))
+        await terminals.leaveCurrent()
+
+        await terminals.resume(.init(id: "t1", folderName: "app"))
+        await reloadCurrent(reads: 4)
+        #expect(computer.sent.count == 2)
+    }
+
+    /// The program in the terminal has bracketed paste on.
+    private func reloadCurrent(reads: Int) async {
+        await waitUntil { computer.reads.count == reads }
+        (terminals.current?.screen as? FakeTerminalScreen)?.usesBracketedPaste = true
+        computer.reload("$ ")
+        await settleTasks()
     }
 
     @Test func thePhoneLockReachesTheOpenTerminal() async {

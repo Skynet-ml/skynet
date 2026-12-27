@@ -1,5 +1,9 @@
 /// Text from the clipboard, before it goes to the computer.
 struct ComputerTerminalPaste: Equatable {
+    /// The marks of a bracketed paste.
+    static let start = Array("\u{1B}[200~".utf8)
+    static let end = Array("\u{1B}[201~".utf8)
+
     /// The full text, with one form of line end.
     let text: String
 
@@ -21,8 +25,8 @@ struct ComputerTerminalPaste: Equatable {
         var kept = String.UnicodeScalarView()
         for scalar in text.unicodeScalars where !Self.isControl(scalar) { kept.append(scalar == "\n" ? "\r" : scalar) }
         guard !kept.isEmpty else { return [] }
-        let text = String(kept)
-        return Array((isBracketed ? "\u{1B}[200~\(text)\u{1B}[201~" : text).utf8)
+        let text = Array(String(kept).utf8)
+        return isBracketed ? Self.start + text + Self.end : text
     }
 
     private static func isControl(_ scalar: Unicode.Scalar) -> Bool {

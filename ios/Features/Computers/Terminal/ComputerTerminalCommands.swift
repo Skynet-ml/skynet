@@ -44,6 +44,9 @@ enum ComputerTerminalEnd: CaseIterable, Equatable, Sendable {
     case switchedOff
     case appQuit
     case other
+
+    /// False when the computer took the permission back.
+    var keepsOutput: Bool { self != .switchedOff && self != .phoneRemoved }
 }
 
 enum ComputerTerminalError: Error, Equatable {
@@ -77,7 +80,7 @@ protocol ComputerTerminalCommanding: Sendable {
     func start(in folderID: String, size: ComputerTerminalSize) async throws -> ComputerTerminalInfo
     /// Opens a terminal that runs. The computer then takes input again.
     func open(_ id: String, size: ComputerTerminalSize) async throws
-    /// The input has at most `ComputerTerminal.maxInputBytes`.
+    /// The input has at most `ComputerTerminalInput.maxPartBytes`.
     func send(_ input: [UInt8], to id: String) async throws
     func resize(_ id: String, to size: ComputerTerminalSize) async throws
     func end(_ id: String) async throws

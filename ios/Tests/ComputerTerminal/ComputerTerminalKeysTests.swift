@@ -91,3 +91,37 @@ import Testing
         #expect(sent("", bracketed: true) == "" && sent("\u{03}", bracketed: true) == "")
     }
 }
+
+@Suite struct ComputerTerminalInputTests {
+    /// Cuts a paste of three parts while part `number` is on its way.
+    private func pasteEnd(part number: Int, _ arrival: ComputerTerminalInput.Arrival) -> ComputerTerminalInput.PasteEnd? {
+        var input = ComputerTerminalInput()
+        input.add(ComputerTerminalPaste(String(repeating: "a", count: 40_000)).bytes(isBracketed: true), isBracketedPaste: true)
+        for _ in 1..<number {
+            _ = input.takePart()
+            input.partEnded(.yes)
+        }
+        _ = input.takePart()
+        input.drop()
+        input.partEnded(arrival)
+        return input.pasteEnd
+    }
+
+    @Test func theEndDependsOnWhatArrived() {
+        #expect(pasteEnd(part: 1, .yes) == .isOpen && pasteEnd(part: 1, .no) == nil && pasteEnd(part: 1, .unknown) == .canBeOpen)
+        #expect(pasteEnd(part: 2, .yes) == .isOpen && pasteEnd(part: 2, .no) == .isOpen && pasteEnd(part: 2, .unknown) == .isOpen)
+        #expect(pasteEnd(part: 3, .yes) == nil && pasteEnd(part: 3, .no) == .isOpen && pasteEnd(part: 3, .unknown) == .canBeOpen)
+    }
+
+    @Test func aMarkThatIsCutBetweenTwoPartsIsNotSure() {
+        var input = ComputerTerminalInput()
+        input.add([UInt8](repeating: 0x61, count: ComputerTerminalInput.maxPartBytes - 3))
+        input.add(ComputerTerminalPaste("ls").bytes(isBracketed: true), isBracketedPaste: true)
+        _ = input.takePart()
+        input.partEnded(.yes)
+        _ = input.takePart()
+        input.drop()
+        input.partEnded(.no)
+        #expect(input.pasteEnd == .canBeOpen)
+    }
+}

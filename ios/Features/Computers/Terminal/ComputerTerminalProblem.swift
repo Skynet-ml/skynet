@@ -17,6 +17,9 @@ enum ComputerTerminalProblem: CaseIterable, Equatable {
     case copyRefused
     case linkRefused
 
+    /// The command did not do its work, and the computer or the phone said so.
+    var isCertain: Bool { self != .answerLost }
+
     /// An error that the phone does not know can come after the work, so it is a lost answer.
     init(_ error: any Error) {
         self =

@@ -261,6 +261,8 @@ async function build({ version, variant, key, teamId, sentry }) {
     "archive",
     ...["-project", "Skynet.xcodeproj", "-scheme", variant.scheme],
     ...["-destination", "generic/platform=iOS", "-archivePath", archive],
+    // The plugin of SwiftTerm: see check.mjs.
+    "-skipPackagePluginValidation",
     ...auth,
     `MARKETING_VERSION=${version}`,
     `CURRENT_PROJECT_VERSION=${number}`,

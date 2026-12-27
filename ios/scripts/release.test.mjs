@@ -166,6 +166,7 @@ test("a release archives, exports, checks and uploads the staging app", async (t
   assert.equal(code, 0, output);
   const [archive] = builds(calls);
   assert.match(archive, /-scheme Skynet-Staging .*MARKETING_VERSION=0\.1\.0 CURRENT_PROJECT_VERSION=\d{12} DEVELOPMENT_TEAM=TEAM123456/);
+  assert.deepEqual(builds(calls).map((call) => call.includes("-skipPackagePluginValidation")), [true, false]);
   const day = new Date().toISOString().slice(0, 10).replaceAll("-", "");
   assert.ok(archive.includes(`CURRENT_PROJECT_VERSION=${day}`));
   const [number] = /\d{12}/.exec(archive);

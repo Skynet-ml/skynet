@@ -263,6 +263,140 @@ import Testing
         #expect(computer.sent.isEmpty && terminal.notice == .notSent)
     }
 
+    // MARK: - A paste that is cut
+
+    private static let pasteEnd = "\u{1B}[201~"
+    /// What goes out when the start or the end can have arrived. It does nothing in a program with no open paste.
+    private static let emptyPaste = "\u{1B}[200~\u{1B}[201~"
+
+    /// Pastes more than two parts. The first part is then on its way.
+    private func startLongPaste() async {
+        await open()
+        screen.usesBracketedPaste = true
+        computer.holds = isSend
+        terminal.paste(String(repeating: "a", count: 40_000))
+        await waitUntil { !computer.heldCommands.isEmpty }
+    }
+
+    @Test(arguments: [ComputerTerminalError.refused(.tooFast), .answerLost, .notSent])
+    func aRefusedPartEndsThePasteWithoutAKeyOfThePerson(error: ComputerTerminalError) async {
+        await startLongPaste()
+        computer.answer()
+        await waitUntil { computer.sent.count == 2 }
+        computer.holds = { _ in false }
+        terminal.press(.control)
+        computer.answer(error)
+        await waitUntil { computer.sent.count == 3 }
+        await settleTasks()
+        #expect(computer.sent.count == 3 && computer.sent.last == Array(Self.pasteEnd.utf8))
+        #expect(terminal.isControlOn && terminal.notice != nil)
+    }
+
+    @Test func aPasteThatDidNotStartNeedsNoEnd() async {
+        await startLongPaste()
+        computer.holds = { _ in false }
+        computer.answer(ComputerTerminalError.refused(.tooFast))
+        await settleTasks()
+        #expect(computer.sent.count == 1)
+    }
+
+    @Test func aLostShortPasteNeedsNoEnd() async {
+        await open()
+        screen.usesBracketedPaste = true
+        computer.fail(ComputerTerminalError.answerLost, isSend)
+        terminal.paste("ls")
+        await waitUntil { terminal.notice != nil }
+        await settleTasks()
+        #expect(computer.sent.count == 1)
+    }
+
+    @Test func aLostLastPartEndsThePasteAgain() async {
+        await startLongPaste()
+        computer.answer()
+        await waitUntil { computer.sent.count == 2 }
+        computer.answer()
+        await waitUntil { computer.sent.count == 3 }
+        #expect(computer.sentText.hasSuffix(Self.pasteEnd))
+        computer.holds = { _ in false }
+        computer.answer(ComputerTerminalError.answerLost)
+        await waitUntil { computer.sent.count == 4 }
+        #expect(computer.sent.last == Array(Self.emptyPaste.utf8))
+    }
+
+    @Test func anEndThatIsRefusedWaitsForTheNextInput() async {
+        await startLongPaste()
+        computer.answer()
+        await waitUntil { computer.sent.count == 2 }
+        computer.holds = { _ in false }
+        computer.fail(ComputerTerminalError.refused(.tooFast)) { $0 == .send(Array(Self.pasteEnd.utf8)) }
+        computer.answer(ComputerTerminalError.refused(.tooFast))
+        await waitUntil { computer.sent.count == 3 }
+        computer.output("x", at: 2)
+        await settleTasks()
+        #expect(computer.sent.count == 3)
+        type("c")
+        await waitUntil { computer.sent.count == 5 }
+        type("d")
+        await waitUntil { computer.sent.count == 6 }
+        #expect(computer.sent.suffix(3) == [Array(Self.pasteEnd.utf8), Array("c".utf8), Array("d".utf8)])
+    }
+
+    @Test func aReconnectEndsThePasteAfterTheOldCall() async {
+        await startLongPaste()
+        computer.emit(.reconnecting)
+        computer.emit(.connected)
+        await waitUntil { terminal.notice == .answerLost && terminal.state == .running }
+        await settleTasks()
+        #expect(computer.sent.count == 1)
+        computer.holds = { _ in false }
+        computer.answer(ComputerTerminalError.answerLost)
+        await waitUntil { computer.sent.count == 2 }
+        #expect(computer.sent.last == Array(Self.emptyPaste.utf8))
+    }
+
+    @Test func aLockEndsThePasteAfterFaceID() async {
+        await startLongPaste()
+        terminal.phoneLocked()
+        computer.holds = { _ in false }
+        computer.answer()
+        await settleTasks()
+        #expect(computer.sent.count == 1)
+        await terminal.open()
+        await waitUntil { computer.sent.count == 2 }
+        #expect(computer.sent.last == Array(Self.pasteEnd.utf8))
+    }
+
+    @Test func aProgramThatEndedGetsNoEnd() async {
+        await startLongPaste()
+        computer.emit(.reconnecting)
+        await waitUntil { terminal.state == .reconnecting }
+        computer.holds = { _ in false }
+        computer.answer()
+        await settleTasks()
+        // Bracketed paste goes off with the program, and the next program turns it on again.
+        screen.usesBracketedPaste = false
+        computer.output("x", at: 2)
+        await waitUntil { screen.text == "$ x" }
+        screen.usesBracketedPaste = true
+        computer.emit(.connected)
+        await waitUntil { terminal.state == .running }
+        type("c")
+        await waitUntil { computer.sent.count == 2 }
+        #expect(computer.sent.last == Array("c".utf8))
+    }
+
+    @Test func aPasteWithoutBracketsNeedsNoEnd() async {
+        await open()
+        computer.holds = isSend
+        terminal.paste(String(repeating: "a", count: 40_000))
+        await waitUntil { !computer.heldCommands.isEmpty }
+        screen.usesBracketedPaste = true
+        computer.holds = { _ in false }
+        computer.answer(ComputerTerminalError.answerLost)
+        await settleTasks()
+        #expect(computer.sent.count == 1)
+    }
+
     // MARK: - Output
 
     @Test func showsOutputInOrderAndOnlyOnce() async {
@@ -450,7 +584,9 @@ import Testing
         terminal.paste("a\nb")
         computer.emit(.ended(reason))
         await waitUntil { terminal.isEnded }
-        #expect(terminal.state == .ended(reason) && screen.text == "$ " && terminal.pasteQuestion == nil)
+        let keepsOutput = reason != .switchedOff && reason != .phoneRemoved
+        #expect(terminal.state == .ended(reason) && terminal.pasteQuestion == nil)
+        #expect(screen.text == (keepsOutput ? "$ " : ""))
         #expect(!terminal.canType && !terminal.canOpen)
         await terminal.open()
         await terminal.end()
@@ -709,6 +845,39 @@ import Testing
         computer.answer()
         await opening.value
         #expect(terminal.state == .ended(.switchedOff) && screen.text.isEmpty && !terminal.canType)
+    }
+
+    @Test(arguments: ["stream", "end", "resize", "input", "reopen"])
+    func aCallThatIsNotAllowedRemovesTheOutput(call: String) async {
+        let error = ComputerTerminalError.refused(.notAllowed)
+        await open()
+        switch call {
+        case "stream": computer.closeStream(error)
+        case "end":
+            computer.fail(error, isEnd)
+            await terminal.end()
+        case "resize":
+            computer.fail(error, isResize)
+            terminal.sizeChanged(.init(columns: 50, rows: 30))
+        case "input":
+            computer.fail(error, isSend)
+            type("a")
+        default:
+            computer.closeStream(ComputerTerminalError.notSent)
+            await waitUntil { terminal.state == .failed(.notSent) }
+            computer.fail(error, isOpen)
+            await terminal.open()
+        }
+        await waitUntil { terminal.isEnded }
+        #expect(terminal.state == .ended(.switchedOff) && screen.text.isEmpty)
+    }
+
+    @Test func theSwitchAlsoRemovesTheOutputOfAnEndedTerminal() async {
+        await open()
+        computer.emit(.ended(.shellExited))
+        await waitUntil { terminal.isEnded }
+        terminal.notAllowed()
+        #expect(terminal.state == .ended(.shellExited) && screen.text.isEmpty)
     }
 
     // MARK: - What a program asks for

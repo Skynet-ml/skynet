@@ -31,12 +31,11 @@ final class ComputerTerminal: Identifiable {
         case noInput
     }
 
-    static let maxInputBytes = 16 * 1024
     static let maxTimeWithoutInput = Duration.seconds(5 * 60)
     static let fontSizes = 8.0...32.0
 
     let target: Target
-    @ObservationIgnored let screen: any ComputerTerminalScreen
+    @ObservationIgnored private(set) var screen: any ComputerTerminalScreen
 
     private(set) var state = State.closed
     private(set) var lock: Lock?
@@ -74,7 +73,9 @@ final class ComputerTerminal: Identifiable {
     /// The library answers questions of a program while it shows output.
     @ObservationIgnored private var showing: Showing?
 
-    @ObservationIgnored private var input: [UInt8] = []
+    @ObservationIgnored private var input = ComputerTerminalInput()
+    /// False after the end of a cut paste failed, until something changes. Else the phone would send it again and again.
+    @ObservationIgnored private var triesPasteEnd = true
     /// It changes when input is dropped. The result of an earlier call then counts no more.
     @ObservationIgnored private var inputNumber = 0
     @ObservationIgnored private var isSending = false
@@ -161,6 +162,7 @@ final class ComputerTerminal: Identifiable {
         if visit == self.visit {
             lock = nil
             lastInput = now()
+            closePaste()
         }
         sendSize()
     }
@@ -171,13 +173,18 @@ final class ComputerTerminal: Identifiable {
     }
 
     private func openFailed(_ problem: ComputerTerminalProblem) {
-        guard !hasLeft, !isEnded else { return }
+        guard !hasLeft, !isEnded, !finishes(problem) else { return }
+        if reader == nil { state = .failed(problem) } else { notice = problem }
+    }
+
+    /// Ends the terminal when an error of any command says that it is over.
+    private func finishes(_ problem: ComputerTerminalProblem) -> Bool {
         switch problem {
         case .gone: finish(.other)
         case .notAllowed: finish(.switchedOff)
-        default:
-            if reader == nil { state = .failed(problem) } else { notice = problem }
+        default: return false
         }
+        return true
     }
 
     /// Call it when the phone locks.
@@ -210,6 +217,24 @@ final class ComputerTerminal: Identifiable {
         if !isEnded { state = .closed }
     }
 
+    /// The person comes back to a terminal that they left. The same value keeps the order of the input and
+    /// the end of a cut paste. It needs a new screen, because the library closed the old view.
+    func comeBack(screen: any ComputerTerminalScreen) {
+        hasLeft = false
+        state = .closed
+        lock = nil
+        notice = nil
+        isOutputSkipped = false
+        position = nil
+        cutCharacter = []
+        reloads = 0
+        self.screen = screen
+        screen.terminal = self
+    }
+
+    /// False while a command runs that belongs to the time before the person left.
+    var canComeBack: Bool { hasLeft && !isOpening && !isEnding && !isEnded }
+
     func end() async {
         guard !isEnded, !isEnding else { return }
         guard let info else {
@@ -228,20 +253,19 @@ final class ComputerTerminal: Identifiable {
         } catch {
             guard !isEnded, !hasLeft else { return }
             let problem = ComputerTerminalProblem(error)
-            if problem == .gone { finish(.other) } else { notice = problem }
+            if !finishes(problem) { notice = problem }
         }
     }
 
-    /// The computer does not allow a terminal now, so the phone keeps no output.
+    /// The computer does not allow a terminal now. This also removes the output of a terminal that ended before.
     func notAllowed() {
-        finish(.switchedOff)
-        screen.reset()
+        if isEnded { screen.reset() } else { finish(.switchedOff) }
     }
 
     private func finish(_ reason: ComputerTerminalEnd) {
         guard !isEnded, !hasLeft else { return }
         stop()
-        if lock == .phoneLocked { screen.reset() }
+        if lock == .phoneLocked || !reason.keepsOutput { screen.reset() }
         lock = nil
         state = .ended(reason)
     }
@@ -297,6 +321,7 @@ final class ComputerTerminal: Identifiable {
             cutCharacter = []
             screen.reset()
             show(output.bytes, .oldOutput)
+            closePaste()
         case .skipped(let next):
             if let position, next <= position { return }
             isOutputSkipped = true
@@ -310,6 +335,7 @@ final class ComputerTerminal: Identifiable {
         case .connected:
             state = .running
             connections += 1
+            closePaste()
             sendSize()
         case .ended(let reason):
             finish(reason)
@@ -332,6 +358,8 @@ final class ComputerTerminal: Identifiable {
         showing = kind
         screen.show(whole)
         showing = nil
+        // The program that waited for the end of the paste ended.
+        if !screen.usesBracketedPaste { input.pasteEnd = nil }
     }
 
     /// The number of bytes at the end that are the start of a longer character.
@@ -389,20 +417,34 @@ final class ComputerTerminal: Identifiable {
 
     func cancelPaste() { pasteQuestion = nil }
 
-    private func send(_ paste: ComputerTerminalPaste) { type(paste.bytes(isBracketed: screen.usesBracketedPaste)) }
+    private func send(_ paste: ComputerTerminalPaste) {
+        let isBracketed = screen.usesBracketedPaste
+        type(paste.bytes(isBracketed: isBracketed), isBracketedPaste: isBracketed)
+    }
 
     private var isTooLongWithoutInput: Bool { now() - lastInput >= Self.maxTimeWithoutInput }
 
-    private func type(_ bytes: [UInt8]) {
+    private func type(_ bytes: [UInt8], isBracketedPaste: Bool = false) {
         guard canType, !bytes.isEmpty else { return }
         if isTooLongWithoutInput { return lockWithoutInput() }
         lastInput = now()
         notice = nil
-        send(bytes)
+        triesPasteEnd = true
+        send(bytes, isBracketedPaste: isBracketedPaste)
     }
 
-    private func send(_ bytes: [UInt8]) {
-        input += bytes
+    private func send(_ bytes: [UInt8], isBracketedPaste: Bool = false) {
+        input.add(bytes, isBracketedPaste: isBracketedPaste)
+        sendInput()
+    }
+
+    /// Sends the end of a paste that was cut. It is not input of the person.
+    private func closePaste() {
+        triesPasteEnd = true
+        if input.pasteEnd != nil { sendInput() }
+    }
+
+    private func sendInput() {
         guard !isSending, let info else { return }
         isSending = true
         Task { await sendInput(to: info.id) }
@@ -410,42 +452,47 @@ final class ComputerTerminal: Identifiable {
 
     /// A new part waits for the end of the last call, also when its input counts no more.
     private func sendInput(to id: String) async {
-        while !input.isEmpty {
+        while true {
             let number = inputNumber
-            let part = nextPart()
+            let pasteEnd = pasteEndToSend()
+            guard pasteEnd != nil || !input.isEmpty else { break }
+            var problem: ComputerTerminalProblem?
             do {
-                try await commands.send(part, to: id)
+                try await commands.send(pasteEnd?.bytes ?? input.takePart(), to: id)
             } catch {
-                // The person can lock, leave or reconnect while the answer is on its way.
-                if number == inputNumber { inputFailed(ComputerTerminalProblem(error)) }
+                problem = ComputerTerminalProblem(error)
             }
+            let arrival = problem.map { $0.isCertain ? ComputerTerminalInput.Arrival.no : .unknown } ?? .yes
+            // The person can lock, leave or reconnect while the answer is on its way.
+            let isCurrent = number == inputNumber
+            if problem != nil, isCurrent { dropInput() }
+            if pasteEnd == nil {
+                input.partEnded(arrival)
+                triesPasteEnd = true
+            } else if arrival == .yes {
+                input.pasteEnd = nil
+            } else {
+                if arrival == .unknown { input.pasteEnd = .canBeOpen }
+                triesPasteEnd = !isCurrent
+            }
+            if let problem, isCurrent { inputFailed(problem) }
         }
         isSending = false
     }
 
-    private func nextPart() -> [UInt8] {
-        var count = min(input.count, Self.maxInputBytes)
-        if count < input.count {
-            // Do not cut a character. Input that is not text has at most three such bytes to step over.
-            while count > Self.maxInputBytes - 3, input[count] & 0xC0 == 0x80 { count -= 1 }
-        }
-        let part = Array(input.prefix(count))
-        input.removeFirst(count)
-        return part
+    private func pasteEndToSend() -> ComputerTerminalInput.PasteEnd? {
+        guard triesPasteEnd, canType, position != nil, !isTooLongWithoutInput else { return nil }
+        if !screen.usesBracketedPaste { input.pasteEnd = nil }
+        return input.pasteEnd
     }
 
     private func inputFailed(_ problem: ComputerTerminalProblem) {
-        dropInput()
-        switch problem {
-        case .inputRefused: lockWithoutInput()
-        case .gone: finish(.other)
-        case .notAllowed: notAllowed()
-        default: notice = problem
-        }
+        if problem == .inputRefused { return lockWithoutInput() }
+        if !finishes(problem) { notice = problem }
     }
 
     private func dropInput() {
-        input = []
+        input.drop()
         inputNumber += 1
     }
 
@@ -474,7 +521,7 @@ final class ComputerTerminal: Identifiable {
                 try await commands.resize(info.id, to: size)
                 isSent = true
             } catch {
-                if ComputerTerminalProblem(error) == .gone { finish(.other) }
+                _ = finishes(ComputerTerminalProblem(error))
             }
             isResizing = false
             sentSize = isSent ? size : nil
