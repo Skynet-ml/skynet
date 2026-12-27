@@ -6,11 +6,15 @@ public enum ChatFeedItem: Sendable, Equatable, Identifiable {
     case row(ChatRow, isOpen: Bool)
     /// `depth` is 1 for a call that another call made.
     case step(id: String, ChatWork.Item, depth: Int)
+    /// A text: an answer, a plan, a message of the person, or what the agent said in its work. A long one has
+    /// several of them. The first one has the id of its row or step.
+    case text(id: String, ChatTextPart, depth: Int)
 
     public var id: String {
         switch self {
         case let .row(row, _): row.id
         case let .step(id, _, _): id
+        case let .text(id, _, _): id
         }
     }
 }
@@ -27,6 +31,8 @@ public struct ChatFeed: Sendable {
     private var turnRows: [ChatRow] = []
     private var anchorRow: String?
     private var open: Set<String> = []
+    /// The cuts of the long texts in the newest turn. Without them, each piece of an answer reads it from the start.
+    private var cutters: [String: ChatTextCutter] = [:]
 
     public init() {}
 
@@ -42,7 +48,7 @@ public struct ChatFeed: Sendable {
         }
         if turnRows != state.turnRows {
             turnRows = state.turnRows
-            turn = items(turnRows)
+            takeTurn()
         }
     }
 
@@ -50,29 +56,73 @@ public struct ChatFeed: Sendable {
     public mutating func toggle(_ id: String) {
         if open.remove(id) == nil { open.insert(id) }
         earlier = items(earlierRows)
-        turn = items(turnRows)
+        takeTurn()
     }
 
     public func item(_ id: String) -> ChatFeedItem? {
         turn.first { $0.id == id } ?? earlier.first { $0.id == id }
     }
 
-    private func items(_ rows: [ChatRow]) -> [ChatFeedItem] {
-        var items: [ChatFeedItem] = []
-        for row in rows where row.isShown {
-            let isOpen = open.contains(row.id)
-            items.append(.row(row, isOpen: isOpen))
-            guard isOpen, case let .work(work) = row.content else { continue }
-            for step in work.items { add(step, in: row.id, depth: 0, to: &items) }
+    private mutating func takeTurn() {
+        let old = cutters
+        var used: [String: ChatTextCutter] = [:]
+        turn = items(turnRows) { id, text in
+            var cutter = old[id] ?? ChatTextCutter()
+            defer { used[id] = cutter }
+            return cutter.parts(text)
         }
-        return items
+        cutters = used
     }
 
-    private func add(_ step: ChatWork.Item, in parent: String, depth: Int, to items: inout [ChatFeedItem]) {
-        let id = "\(parent)/\(step.id)"
-        items.append(.step(id: id, step, depth: min(depth, 1)))
-        guard case let .tool(tool) = step else { return }
-        for child in tool.children { add(.tool(child), in: id, depth: depth + 1, to: &items) }
+    private func items(
+        _ rows: [ChatRow],
+        cut: (_ id: String, _ text: String) -> [ChatTextCutter.Part] = { _, text in
+            var cutter = ChatTextCutter()
+            return cutter.parts(text)
+        }
+    ) -> [ChatFeedItem] {
+        var items: [ChatFeedItem] = []
+        func add(
+            _ text: String, _ id: String, depth: Int = 0,
+            _ kind: (_ part: ChatTextCutter.Part, _ isLast: Bool) -> ChatTextPart.Kind
+        ) {
+            var parts = cut(id, text)
+            // A message can have only files.
+            if parts.isEmpty { parts = [.init(text: "", openFence: nil)] }
+            for (index, part) in parts.enumerated() {
+                items.append(
+                    .text(
+                        id: index == 0 ? id : "\(id)#\(index)",
+                        ChatTextPart(
+                            kind: kind(part, index == parts.count - 1), text: part.text, isFirst: index == 0),
+                        depth: depth))
+            }
+        }
+        func add(_ step: ChatWork.Item, in parent: String, depth: Int) {
+            let id = "\(parent)/\(step.id)"
+            if case let .narration(_, part) = step {
+                guard !part.text.allSatisfy(\.isWhitespace) else { return }
+                add(part.text, id, depth: min(depth, 1)) { _, _ in .narration }
+                return
+            }
+            items.append(.step(id: id, step, depth: min(depth, 1)))
+            guard case let .tool(tool) = step else { return }
+            for child in tool.children { add(.tool(child), in: id, depth: depth + 1) }
+        }
+        for row in rows where row.isShown {
+            switch row.content {
+            case let .answer(text): add(text, row.id) { part, _ in .answer(openFence: part.openFence) }
+            case let .plan(text): add(text, row.id) { part, _ in .plan(openFence: part.openFence) }
+            case let .user(message):
+                add(message.shownText, row.id) { _, isLast in .user(files: isLast ? message.media : []) }
+            default:
+                let isOpen = open.contains(row.id)
+                items.append(.row(row, isOpen: isOpen))
+                guard isOpen, case let .work(work) = row.content else { continue }
+                for step in work.items { add(step, in: row.id, depth: 0) }
+            }
+        }
+        return items
     }
 }
 

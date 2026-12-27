@@ -238,7 +238,8 @@ extension ChatMessage.Part {
     public var headline: String? {
         let line = (summary ?? text).split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         let plain = line.replacing("**", with: "").trimmingCharacters(in: .whitespaces)
-        return plain.isEmpty ? nil : plain
+        // It is a title: the step itself shows the whole text.
+        return plain.isEmpty ? nil : plain.count > 200 ? "\(plain.prefix(200))…" : plain
     }
 }
 
