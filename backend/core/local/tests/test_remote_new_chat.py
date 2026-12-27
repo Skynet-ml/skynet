@@ -12,7 +12,7 @@ import re
 import socket
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -24,6 +24,7 @@ from sqlalchemy.orm import Session
 
 from ...api.errors import DomainError
 from ...api.model_catalog import CatalogModel
+from ...api.routers import billing
 from ...api.routers.generalist_agent import GeneralistAgentRequest
 from ...billing.byok_vault import ProviderKeyVault, SyncedKey
 from ...config import settings
@@ -82,24 +83,32 @@ LIMITS_BODY: dict[str, Any] = {
 
 
 @pytest.fixture(autouse=True)
-def _nothing_starts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Fail each test that starts a program or opens a connection.
+def _nothing_starts(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Fail each test that starts a program or opens a connection, also when the code hides the error.
 
     Args:
         monkeypatch: Pytest monkeypatch.
+
+    Yields:
+        Nothing.
     """
+    tried: list[Any] = []
 
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
         """Stop the test."""
         # It reads the name of a Mac and opens nothing. Without it the name of the host counts.
         if _args and _args[0][0] == "/usr/sbin/scutil":
             raise FileNotFoundError
+        tried.append(_args)
         raise AssertionError("A program or a connection started.")
 
     monkeypatch.setattr(subprocess, "Popen", refuse)
     monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse)
     monkeypatch.setattr(asyncio, "create_subprocess_shell", refuse)
     monkeypatch.setattr(socket, "create_connection", refuse)
+    monkeypatch.setattr(socket.socket, "connect", refuse)
+    yield
+    assert tried == []
 
 
 @pytest.fixture
@@ -1266,6 +1275,10 @@ async def test_who_pays_through_the_bridge(phoned: PhoneWorld, monkeypatch: pyte
     synced: list[int] = []
     monkeypatch.setattr(new_chat.byok_sync, "sync_keys", lambda *_: synced.append(len(phoned.world.calls)))
     monkeypatch.setattr(test_remote_bridge.agent_mod, "enforce_llm_balance", lambda *_a, **_k: None)
+    # The limits of a model of a key come from the list of its endpoint.
+    monkeypatch.setattr(billing, "_live_model_index", lambda *_: None)
+    # A chat on credit asks a model on the internet for its title.
+    monkeypatch.setattr(test_remote_bridge.agent_mod, "write_chat_title", lambda *_a, **_k: None)
     for turn, model in enumerate(("fake/m1", "openrouter/a/managed", "lab::openai/local-1")):
         answer = await phoned.phone.ask("new_chat.start", await phoned.body(model=model, client_turn_id=f"t{turn}"))
         assert (model, answer["code"], answer["reason"]) == (model, "ok", "")
