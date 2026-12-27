@@ -410,7 +410,8 @@ def test_a_pick_that_no_own_key_runs_is_refused(world: _World, pick: str, status
         assert session.scalars(select(AgentMessageModel)).all() == []
 
 
-def test_a_key_that_fails_in_the_middle_ends_the_turn(world: _World) -> None:
+@pytest.mark.parametrize("detach", [False, True])
+def test_a_key_that_fails_in_the_middle_ends_the_turn(world: _World, detach: bool) -> None:
     """The error names the key's provider and hides the key that the provider quoted; credit pays for nothing."""
     fund(world.engine, 5_000)
     answers = iter([_completion("first")])
@@ -426,7 +427,7 @@ def test_a_key_that_fails_in_the_middle_ends_the_turn(world: _World) -> None:
         return await world.one_call(**agent)
 
     world.answer, world.turn = answer, two_calls
-    response = world.send(detach=True, steer_key="key-1")
+    response = world.send(detach=detach, steer_key="key-1")
     error = _event(response.text, "error")
     assert error["code"] == "agent.own_key.failed"
     assert error["params"]["provider"] == "openai"
@@ -434,13 +435,14 @@ def test_a_key_that_fails_in_the_middle_ends_the_turn(world: _World) -> None:
     assert REDACTED_CREDENTIAL in error["error"]
     assert not [name for name, _ in _events(response.text) if name == "done"]
     assert _KEY not in response.text
-    # The turn's own log is what a client that joins again reads.
-    log = turn_events._store
-    assert isinstance(log, MemoryTurnLogs)
-    turn_id = _event(response.text, "conversation_meta")["turn_id"]
-    logged = world.client.get(f"{_TURN}/turns/{turn_id}/events")
-    assert "agent.own_key.failed" in logged.text
-    assert _KEY not in logged.text
+    if detach:
+        # The turn's own log is what a client that joins again reads.
+        log = turn_events._store
+        assert isinstance(log, MemoryTurnLogs)
+        turn_id = _event(response.text, "conversation_meta")["turn_id"]
+        logged = world.client.get(f"{_TURN}/turns/{turn_id}/events")
+        assert "agent.own_key.failed" in logged.text
+        assert _KEY not in logged.text
     # The call and its retries, all on the same key.
     assert len(world.requests) > 1
     assert world.keys_sent() == {_KEY}
