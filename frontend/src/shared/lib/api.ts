@@ -4339,6 +4339,11 @@ export function deleteMcpConnection(id: string, source?: ApiSource) {
   return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" }, source);
 }
 
+/** What a plugin's server runs and which values go where; a part that it does not have is left out. */
+export type LocalMcpApproval = Partial<
+  Record<"command" | "headers_helper" | "cwd" | "url" | "environment" | "values", string[]>
+>;
+
 /** One MCP server that the Mac app runs itself (``GET /local/mcp/servers``); never a secret. */
 export interface LocalMcpServer {
   name: string;
@@ -4358,6 +4363,8 @@ export interface LocalMcpServer {
   plugin_revision?: string | null;
   /** The user did not approve yet what the plugin's server runs, so it is off until the user turns it on. */
   waits_for_user?: boolean;
+  /** What the user approves with "turn on"; only for a server that waits. */
+  approval?: LocalMcpApproval | null;
   /** The variables or headers whose values the Keychain holds. */
   secret_names?: string[];
   bearer_token_env_var?: string | null;

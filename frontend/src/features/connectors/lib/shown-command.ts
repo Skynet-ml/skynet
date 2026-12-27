@@ -1,4 +1,4 @@
-import type { LocalMcpServer } from "@/shared/lib/api";
+import type { LocalMcpApproval } from "@/shared/lib/api";
 
 /** Stands for a value that is not shown. It has no quotes, so a real "•••" argument looks different. */
 const HIDDEN = "•••";
@@ -106,27 +106,17 @@ function shownWord(word: string): Shown {
 }
 
 /**
- * What a server runs or sends, with nothing hidden but the values of its variables.
+ * What the user approves for a plugin's server, one text for each part, with no value of a variable.
  *
- * The user approves this text, so a script or a flag's value must not hide behind dots as in the list.
+ * Nothing else is hidden: a script or a flag's value must not hide behind dots as in the list.
  */
-export function commandToApprove(
-  server: Pick<
-    LocalMcpServer,
-    "command" | "args" | "env" | "secret_names" | "headers_helper" | "bearer_token_env_var"
-  >,
-): string {
-  const { command, args, env, secret_names = [], headers_helper, bearer_token_env_var } = server;
-  if (command) {
-    const names = [...new Set([...env, ...secret_names])];
-    return [
-      ...names.map((name) => `${quote(name)}=${HIDDEN}`),
-      ...[command, ...args].map(quote),
-    ].join(" ");
-  }
-  return [headers_helper, bearer_token_env_var && `$${bearer_token_env_var}`]
-    .flatMap((text) => (text ? [visibleText(text)] : []))
-    .join(" ");
+export function shownApproval(approval: LocalMcpApproval): Array<[keyof LocalMcpApproval, string]> {
+  return (Object.entries(approval) as Array<[keyof LocalMcpApproval, string[]]>).map(
+    ([part, words]) => [
+      part,
+      words.map((word) => quote(word) + (part === "values" ? `=${HIDDEN}` : "")).join(" "),
+    ],
+  );
 }
 
 /**

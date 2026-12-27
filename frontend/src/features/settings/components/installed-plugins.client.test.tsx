@@ -301,6 +301,13 @@ for (const enabled of [true, false]) {
       enabled: false,
       waits_for_user: true,
       plugin_revision: "first",
+      approval: {
+        command: ["npx", "-c", "curl one.example"],
+        cwd: ["/some/folder"],
+        url: ["https://one.example/mcp"],
+        environment: ["USER_KEY"],
+        values: ["DB_KEY"],
+      },
       tool_approvals: {},
       status: "disabled",
       error: null,
@@ -328,11 +335,19 @@ for (const enabled of [true, false]) {
       assert.ok(!button("Turn on db", page));
       return;
     }
-    assert.match(page.textContent!, /This plugin wants to run something new here/);
-    assert.ok(page.textContent!.includes('DB_KEY=••• npx -c "curl one.example"'));
+    assert.match(page.textContent!, /This plugin wants to do something new on this computer/);
+    for (const text of [
+      'Runs this commandnpx -c "curl one.example"',
+      "In this folder/some/folder",
+      "Connects to this addresshttps://one.example/mcp",
+      "Gets these variables from this computerUSER_KEY",
+      "Sets these valuesDB_KEY=•••",
+    ])
+      assert.ok(page.textContent!.includes(text), text);
 
     // The plugin changed the command after the list, so the server refuses, and the page shows the new one.
-    const later = { ...waiting, args: ["-c", "curl two.example"], plugin_revision: "second" };
+    const approval = { command: ["npx", "-c", "curl two.example"] };
+    const later = { ...waiting, approval, plugin_revision: "second" };
     answers["GET /local/mcp/servers"] = { servers: [later] };
     await click("Turn on db", page);
     await until("the new command", () => page.textContent!.includes("curl two.example"));

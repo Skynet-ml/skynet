@@ -122,7 +122,7 @@ _CLI_FIELDS = ("type", "url", "command", "args", *_ACCOUNT_FIELDS)
 # What the user sets on the server of a plugin; the plugin owns all else.
 _PLUGIN_USER_FIELDS = frozenset({"tool_approvals", "oauth", "oauth_resource", "scopes"})
 # What only the import of the plugins writes.
-_PLUGIN_FIELDS = ("plugin", "plugin_server", "plugin_root", "plugin_revision", "waits_for_user")
+_PLUGIN_FIELDS = ("plugin", "plugin_server", "plugin_root", "plugin_revision", "waits_for_user", "used_env")
 IMPORTED_FILE = "mcp_imported.json"
 # The signs of the notes in the import's record; see ``_note_doubts``.
 _GONE, _SETTLED, _DOUBT = "-", "+", "?"
@@ -247,6 +247,8 @@ class ServerConfig(BaseModel):
     plugin_revision: str | None = None
     # The user did not approve yet what the server runs, so it stays off until the user turns it on here.
     waits_for_user: bool = False
+    # The names of the app's environment variables whose values the plugin puts in its variables or headers.
+    used_env: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _check(self) -> ServerConfig:
@@ -271,49 +273,52 @@ class ServerConfig(BaseModel):
         return self
 
 
-def _run_form(config: ServerConfig, values: Mapping[str, str]) -> str:
-    """Return what a plugin's server runs here, the same for each version folder of the plugin.
+def _approval_form(config: ServerConfig, values: Mapping[str, str] | None = None) -> dict[str, list[Any]]:
+    """Return what the user approves about a plugin's server: what it runs, and which values of the user go where.
+
+    This is the one rule for the gate, the compare and the text on the screen. A new field that decides one of
+    these things belongs here.
 
     Args:
         config: The server.
-        values: Its variables or headers.
+        values: Its variables or headers. With them the form is for a compare only: it holds the values, and it is
+            the same for each version folder of the plugin. Without them it holds their names and can go out.
 
     Returns:
-        One text, for a compare only: it holds the values of a command's variables. The header values of a
-        remote server are no part of it, because they run nothing here.
+        The parts by field; empty for a server that runs nothing here and gets no variable of the app's
+        environment, which needs no approval.
     """
-    form = [getattr(config, field) for field in ("command", "args", *_ACCOUNT_FIELDS)]
-    if config.command:
-        form += [config.secret_names, dict(sorted(values.items()))]
 
-    def neutral(part: Any) -> Any:
+    def neutral(text: str) -> str:
         """Put a fixed mark in place of the plugin's folder.
 
         Args:
-            part: A text, a list, a table or ``None``.
+            text: A part of the form.
 
         Returns:
-            The same part without the folder.
+            The part without the folder, or as it is in a form for the screen.
         """
-        if isinstance(part, str) and config.plugin_root:
-            return part.replace(config.plugin_root, "\0")
-        if isinstance(part, list):
-            return [neutral(item) for item in part]
-        return {key: neutral(item) for key, item in part.items()} if isinstance(part, dict) else part
+        return text if values is None or not config.plugin_root else text.replace(config.plugin_root, "\0")
 
-    return json.dumps(neutral(form))
-
-
-def _needs_approval(config: ServerConfig) -> bool:
-    """Tell whether a new server of a known plugin must wait for the user.
-
-    Args:
-        config: The server.
-
-    Returns:
-        True when it runs a command here or sends a variable of the app's environment.
-    """
-    return bool(config.command or config.headers_helper or config.bearer_token_env_var)
+    bearer = [config.bearer_token_env_var] if config.bearer_token_env_var else []
+    environment = {*config.env, *config.used_env, *bearer}
+    if not (config.command or config.headers_helper or environment):
+        return {}
+    fields = {
+        "command": [config.command, *config.args],
+        "headers_helper": [config.headers_helper],
+        "cwd": [config.cwd],
+        "url": [config.url],
+        "environment": sorted(environment),
+    }
+    form: dict[str, list[Any]] = {
+        field: [neutral(part) for part in parts if part is not None] for field, parts in fields.items()
+    }
+    form["values"] = [
+        name if values is None else (name, neutral(values[name]) if name in values else None)
+        for name in config.secret_names
+    ]
+    return {field: parts for field, parts in form.items() if parts}
 
 
 @dataclass
@@ -1550,6 +1555,7 @@ class LocalMcpManager:
                     "plugin_server": name,
                     "plugin_root": str(copy.root),
                     "enabled": copy.enabled and not found.off,
+                    "used_env": found.used_env,
                 }
                 try:
                     readable.append((self._validate({**found.config, **owner})[0], found.values))
@@ -1562,8 +1568,9 @@ class LocalMcpManager:
     ) -> bool:
         """Make the plugin part of the list the same as the plugins; the user's own servers never change here.
 
-        What a listed server runs is approved, unless the server waits. The first import of a plugin approves its
-        servers. After that each other command waits for the user, also under a new name or after a removal.
+        The first import of a plugin approves its servers. After that each server with another ``_approval_form``
+        waits for the user, also under a new name or after a removal. A list with no record of a plugin approves
+        only its servers that are on.
 
         Args:
             plugins: Every plugin of the CLIs, also those that are off.
@@ -1583,7 +1590,8 @@ class LocalMcpManager:
         complete = True
         with self.store.locked():
             listed_servers, unknown_names = self.store.read_to_change()
-            before = self.store.known_plugins()
+            recorded = self.store.known_plugins()
+            before = recorded | {server.plugin for server in listed_servers if server.plugin}
             known = before | {plugin.id for plugin in plugins}
             own = [server for server in listed_servers if not server.plugin]
             old = {
@@ -1595,6 +1603,8 @@ class LocalMcpManager:
             unsaved: dict[int, tuple[ServerConfig, Mapping[str, str]]] = {}
             for key in [*old, *(key for key in found if key not in old)]:
                 listed, wanted = old.get(key), found.get(key)
+                if listed is not None and not listed.enabled and key[0] not in recorded and _approval_form(listed):
+                    listed = listed.model_copy(update={"waits_for_user": True})
                 if wanted is None:
                     if listed is not None and (key in found or key[0] in unsure):
                         # It cannot run now. It keeps its sign-in, and the next call looks again.
@@ -1604,8 +1614,9 @@ class LocalMcpManager:
                 config, values = wanted
                 if any(self._same_server(server, config, values) for server in own):
                     continue
+                form = _approval_form(config, values)
+                asks = bool(form)
                 if listed is None:
-                    asks = _needs_approval(config)
                     config = config.model_copy(
                         update={"name": free_server_name(*key, taken), "plugin_revision": uuid.uuid4().hex}
                     )
@@ -1614,11 +1625,12 @@ class LocalMcpManager:
                     safe = config.model_copy(update={"enabled": False, "waits_for_user": asks})
                 else:
                     old_values = self._imported_values(listed)
-                    changed = _run_form(listed, old_values) != _run_form(config, values)
+                    changed = _approval_form(listed, old_values) != form
                     config = self._with_user_fields(listed, config, changed)
                     # A change since the last look has a new revision, so this click is not for it.
                     clicked = config.enabled and confirmed is not None and listed.plugin_revision == confirmed
-                    waits = changed or (listed.waits_for_user and not clicked)
+                    # A server that became a plain remote one has nothing left to approve.
+                    waits = asks and (changed or (listed.waits_for_user and not clicked))
                     stored = old_values == values and self._values_account(listed) == self._values_account(config)
                     safe = listed.model_copy(update={"enabled": listed.enabled and config.enabled})
                     if changed:
@@ -1636,7 +1648,7 @@ class LocalMcpManager:
                 if not stored:
                     unsaved[len(kept)] = (config, values)
                 kept.append(config if stored else safe)
-            if kept != list(old.values()) or known != before:
+            if kept != list(old.values()) or known != recorded:
                 self.store.write([*own, *kept], known)
             # The list is safe now, so a stop at any point from here leaves each changed server off.
             for index, (config, values) in unsaved.items():
@@ -1657,6 +1669,8 @@ class LocalMcpManager:
         Args:
             plugin_id: The plugin's id.
         """
+        # A plugin with a listed server is a known one, so its servers leave the list first.
+        self._sync_plugins()
         # When the list cannot be changed, nothing is forgotten, and the plugin's servers then ask after a new install.
         with contextlib.suppress(McpOAuthError, OSError), self._plugin_lock, self.store.locked():
             servers, _ = self.store.read_to_change()
@@ -2055,6 +2069,7 @@ class LocalMcpManager:
             The config fields, the OAuth client without its secret, and the state.
         """
         data = config.model_dump(exclude={"oauth", "plugin_root"})
+        data["approval"] = _approval_form(config) if config.waits_for_user else None
         data["oauth"] = None
         if config.oauth is not None:
             data["oauth"] = {

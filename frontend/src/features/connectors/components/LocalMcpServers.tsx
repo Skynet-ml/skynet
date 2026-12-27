@@ -31,7 +31,7 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
 import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
 import { ENV_NAME_RE, isSignInError, NAME_RE } from "../lib/mcp-servers";
-import { commandToApprove, shownCommand, shownUrl } from "../lib/shown-command";
+import { shownApproval, shownCommand, shownUrl } from "../lib/shown-command";
 import { McpToolList, ToolsReveal } from "./McpToolApprovals";
 import { ConnectAction, RowAction, TOOLS_ACTION_CLASS } from "./RowAction";
 import { ServerLogo } from "./ServerLogo";
@@ -764,9 +764,18 @@ export function PluginServers({
             {waits && (
               <div className="mt-1.5 flex flex-col gap-1 text-xs text-muted-foreground">
                 <p>{msg("connectors.local_mcp.plugin_changed")}</p>
-                <code dir="ltr" className="break-all text-start font-mono text-foreground">
-                  {commandToApprove(entry)}
-                </code>
+                <dl className="flex flex-col gap-1">
+                  {shownApproval(entry.approval ?? {}).map(([part, text]) => (
+                    <div key={part}>
+                      <dt>{msg(`connectors.local_mcp.approve.${part}`)}</dt>
+                      <dd>
+                        <code dir="ltr" className="break-all font-mono text-foreground">
+                          {text}
+                        </code>
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
               </div>
             )}
             {errorText && (

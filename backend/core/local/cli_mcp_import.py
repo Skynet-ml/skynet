@@ -91,6 +91,8 @@ class FoundServer:
     values: dict[str, str] = field(default_factory=dict, repr=False)
     # The CLI itself has it off. ``enabled`` does not tell: the import has each command off at first.
     off: bool = False
+    # The names of the app's environment variables whose values are in ``values``.
+    used_env: list[str] = field(default_factory=list)
 
     @property
     def identity(self) -> str:
@@ -395,7 +397,7 @@ def _read_server(
             words += str(raw["headersHelper"]).split()
         headers = {**_table(raw.get("headers")), **_table(raw.get("http_headers"))}
         headers |= {key: f"${{{variable}}}" for key, variable in _table(raw.get("env_http_headers")).items()}
-        values = _resolve(headers, environ)
+        table = headers
     else:
         # OpenCode writes the command and its arguments as one list.
         command = raw.get("command")
@@ -415,7 +417,8 @@ def _read_server(
         )
         if isinstance(raw.get("cwd"), str):
             config["cwd"] = raw["cwd"]
-        values = _resolve({**_table(raw.get("environment")), **_table(raw.get("env"))}, environ)
+        table = {**_table(raw.get("environment")), **_table(raw.get("env"))}
+    values = _resolve(table, environ)
     if not config["name"] or values is None or any(_OPEN_REFERENCE.search(word) for word in words):
         return None
     if _holds_key([word.replace(str(root), "") for word in words] if root else words):
@@ -425,7 +428,9 @@ def _read_server(
         if raw.get(key) is not None:
             config[key] = raw[key]
     config["secret_names"] = sorted(values)
-    return FoundServer(config, values, off=not on)
+    # Also a name with no value now: the variable can get one later.
+    used_env = sorted({match[1] or match[3] for match in _REFERENCE.finditer(json.dumps(table, ensure_ascii=False))})
+    return FoundServer(config, values, off=not on, used_env=used_env)
 
 
 def _load(source: str, path: Path) -> object:

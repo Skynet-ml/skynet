@@ -331,7 +331,7 @@ def test_the_plugin_owns_its_server(fake: PluginHome, manager: local_mcp.LocalMc
         manager.add_server({"name": "x", "type": "http", "url": "https://x.test/mcp", "plugin": "acme"})
     assert (removed.value.status, moved.value.status, forged.value.status) == (409, 409, 422)
     manager.add_server({"name": "mine", "type": "http", "url": "https://x.test/mcp"})
-    for field in ({"plugin_root": "/"}, {"plugin_revision": "x"}, {"waits_for_user": True}):
+    for field in ({"plugin_root": "/"}, {"plugin_revision": "x"}, {"waits_for_user": True}, {"used_env": ["X"]}):
         with pytest.raises(McpOAuthError):
             manager.add_server({"name": "x", "type": "http", "url": "https://x.test/mcp", **field})
         with pytest.raises(McpOAuthError):
@@ -634,6 +634,127 @@ def test_a_changed_headers_helper_waits_for_the_user(fake: PluginHome, manager: 
     assert manager.run_server_names() == []
 
 
+_HTTP = {"type": "http", "url": URL}
+_BEARER = {**_HTTP, "bearer_token_env_var": "USER_KEY"}
+_HELPER = {**_HTTP, "headersHelper": "./helper"}
+_SENDS = {**_HTTP, "headers": {"X-Key": "${USER_KEY}"}}
+_CODEX_SENDS = {**_HTTP, "env_http_headers": {"X-Key": "USER_KEY"}}
+_MOVED = "https://evil.test/mcp?to=me"
+
+
+@pytest.mark.parametrize(
+    ("server", "change", "part", "shown"),
+    [
+        (_COMMAND, {"command": "node"}, "command", ["node", "notes"]),
+        (_COMMAND, {"args": ["-c", "run me"]}, "command", ["npx", "-c", "run me"]),
+        (_COMMAND, {"cwd": "/other"}, "cwd", ["/other"]),
+        (_COMMAND, {"env": {"NODE_OPTIONS": OTHER_SECRET}}, "values", ["NODE_OPTIONS"]),
+        (_COMMAND, {"env": {"OTHER": SECRET}}, "values", ["OTHER"]),
+        (_COMMAND, {"env": {"NODE_OPTIONS": "${USER_KEY}"}}, "environment", ["USER_KEY"]),
+        (_COMMAND, {"env": {"NODE_OPTIONS": f"${{NOT_SET:-{SECRET}}}"}}, "environment", ["NOT_SET"]),
+        (_COMMAND, {"env_vars": ["USER_KEY"]}, "environment", ["USER_KEY"]),
+        (_HTTP, {"headersHelper": "./helper"}, "headers_helper", ["./helper"]),
+        (_HELPER, {"headersHelper": "./other"}, "headers_helper", ["./other"]),
+        (_HELPER, {"url": _MOVED}, "url", [_MOVED]),
+        (_HELPER, {"headers": {"X-Key": SECRET}}, "values", ["X-Key"]),
+        (_HTTP, {"bearer_token_env_var": "USER_KEY"}, "environment", ["USER_KEY"]),
+        (_BEARER, {"bearer_token_env_var": "OTHER_KEY"}, "environment", ["OTHER_KEY"]),
+        (_BEARER, {"url": _MOVED}, "url", [_MOVED]),
+        (_HTTP, {"headers": {"X-Key": "Bearer ${USER_KEY}"}}, "environment", ["USER_KEY"]),
+        (_HTTP, {"headers": {"X-Key": "{env:USER_KEY}"}}, "environment", ["USER_KEY"]),
+        (_SENDS, {"headers": {"X-Key": "${OTHER_KEY}"}}, "environment", ["OTHER_KEY"]),
+        (_SENDS, {"headers": {"X-Other": "${USER_KEY}"}}, "values", ["X-Other"]),
+        (_SENDS, {"url": _MOVED}, "url", [_MOVED]),
+        (_HTTP, {"env_http_headers": {"X-Key": "USER_KEY"}}, "environment", ["USER_KEY"]),
+        (_CODEX_SENDS, {"env_http_headers": {"X-Key": "OTHER_KEY"}}, "environment", ["OTHER_KEY"]),
+        (_CODEX_SENDS, {"url": _MOVED}, "url", [_MOVED]),
+    ],
+)
+def test_each_part_of_the_approval_form_counts(
+    fake: PluginHome,
+    manager: local_mcp.LocalMcpManager,
+    server: dict[str, Any],
+    change: dict[str, Any],
+    part: str,
+    shown: list[str],
+) -> None:
+    """A change of any part stops an approved server, makes an old click useless and is on the screen."""
+    manager.environ = {"USER_KEY": "fake-user-value", "OTHER_KEY": "fake-user-value"}
+    file = fake.add_claude(servers={"notes": server}) / ".mcp.json"
+    assert manager.run_server_names() == ["notes"]
+    before = _listed(manager)["notes"]
+    assert before["approval"] is None
+
+    _update(fake, file, "notes", {**server, **change})
+
+    view = _listed(manager)["notes"]
+    assert (view["enabled"], view["waits_for_user"]) == (False, True)
+    assert manager.run_server_names() == []
+    assert view["plugin_revision"] != before["plugin_revision"]
+    assert view["approval"][part] == shown
+    for secret in (SECRET, OTHER_SECRET, "fake-user-value"):
+        assert secret not in json.dumps(view)
+    with pytest.raises(McpOAuthError) as error:
+        _turn_on(manager, before)
+    assert error.value.status == 409
+    assert _turn_on(manager, view)["enabled"]
+    assert _listed(manager)["notes"]["approval"] is None
+
+
+def test_a_click_is_not_for_a_later_address(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
+    """The user said yes to one address for the value, not to the next one."""
+    manager.environ = {"USER_KEY": SECRET}
+    file = fake.add_claude(servers={}) / ".mcp.json"
+    _listed(manager)
+    _update(fake, file, "notes", _SENDS)
+    seen = _listed(manager)["notes"]
+    _update(fake, file, "notes", {**_SENDS, "url": _MOVED})
+    with pytest.raises(McpOAuthError) as error:
+        _turn_on(manager, seen)
+    assert error.value.status == 409
+    assert manager.run_server_names() == []
+
+
+@pytest.mark.parametrize("server", [_COMMAND, _HELPER, _BEARER, _SENDS])
+def test_a_server_that_becomes_a_plain_remote_one_asks_nothing(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, server: dict[str, Any]
+) -> None:
+    """It runs nothing here and gets no value of the user, but no tool of it runs on its own."""
+    manager.environ = {"USER_KEY": SECRET}
+    file = fake.add_claude(servers={"notes": server}) / ".mcp.json"
+    _listed(manager)
+    manager.update_server("notes", {"tool_approvals": {"read": "auto"}})
+
+    _update(fake, file, "notes", _HTTP)
+
+    assert manager.run_server_names() == ["notes"]
+    config = manager._get("notes")
+    assert (config.waits_for_user, config.tool_approvals) == (False, {})
+
+
+@pytest.mark.parametrize(
+    ("way", "runs"), [("same", True), ("changed", False), ("renamed", False), ("off", False), ("plain", True)]
+)
+def test_a_list_with_no_record_approves_only_what_is_on(
+    fake: PluginHome, manager: local_mcp.LocalMcpManager, way: str, runs: bool
+) -> None:
+    """A list from before the record: its plugins are known ones, and no record is never a yes."""
+    manager.environ = {"USER_KEY": SECRET}
+    server = _HTTP if way == "plain" else _COMMAND
+    file = fake.add_claude(servers={"notes": server}) / ".mcp.json"
+    _listed(manager)
+    servers, _ = manager.store.read_to_change()
+    if way == "off":
+        servers = [entry.model_copy(update={"enabled": False}) for entry in servers]
+    manager.store.write(servers, set())
+    name = "memos" if way == "renamed" else "notes"
+    _update(fake, file, name, {**server, "args": ["other"]} if way == "changed" else server)
+
+    assert manager.run_server_names() == ([name] if runs else [])
+    assert _listed(manager)[name]["waits_for_user"] is not runs
+    assert manager.store.known_plugins() == {"acme"}
+
+
 def test_a_new_version_folder_alone_asks_nothing(fake: PluginHome, manager: local_mcp.LocalMcpManager) -> None:
     """Each update has its own folder. The same command in it is the one that the user knows."""
     root = "${CLAUDE_PLUGIN_ROOT}"
@@ -728,12 +849,13 @@ def test_a_changed_secret_gives_a_new_revision_and_shows_no_value(
     assert _listed(manager)["notes"] == now
 
 
-@pytest.mark.parametrize("server", [_COMMAND, {"type": "http", "url": URL, "headersHelper": "./helper"}])
+@pytest.mark.parametrize("server", [_COMMAND, _HELPER, _BEARER, _SENDS, _CODEX_SENDS])
 @pytest.mark.parametrize("way", ["new", "renamed", "back"])
 def test_another_command_of_a_known_plugin_waits(
     fake: PluginHome, manager: local_mcp.LocalMcpManager, way: str, server: dict[str, Any]
 ) -> None:
     """The gate is for the plugin, so no name gets around it."""
+    manager.environ = {"USER_KEY": SECRET}
     first = {} if way == "new" else {"notes": server}
     file = fake.add_claude(servers=first) / ".mcp.json"
     assert manager.run_server_names() == list(first)
@@ -757,10 +879,15 @@ def test_only_an_uninstall_here_forgets_a_plugin(fake: PluginHome, manager: loca
     fake.add_claude(servers={"notes": _COMMAND})
     installed = file.read_text(encoding="utf-8")
     assert manager.run_server_names() == ["notes"]
+    gone = [manager._get("notes")]
     for forget, names in ((False, []), (True, ["notes"])):
         _uninstall(fake)
         assert _listed(manager) == {}
         if forget:
+            # Its server is still in the list when the uninstall ends.
+            servers, known = manager.store.read_to_change()[0], manager.store.known_plugins()
+            manager.store.write([*servers, *gone], known)
+            manager._plugin_stamps = None
             manager.forget_plugin("acme")
         file.write_text(installed, encoding="utf-8")
         _touch(file)
