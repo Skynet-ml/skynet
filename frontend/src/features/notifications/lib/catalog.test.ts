@@ -116,6 +116,14 @@ test("a share line names who shared and the kind of share", () => {
   );
 });
 
+test("a paired phone is a notice by name, with no switch in the grid", () => {
+  assert.deepEqual(itemLine(item({ event_type: "phone_paired", facts: { phone: "Ada's phone" } }), fmt), {
+    key: "notifications.item.phone_paired",
+    params: { phone: "Ada's phone" },
+  });
+  assert.equal((EVENT_TYPES as readonly string[]).includes("phone_paired"), false);
+});
+
 test("news uses its headline as written", () => {
   assert.deepEqual(itemLine(item({ event_type: "product_news", title: "Inbox" }), fmt), {
     text: "Inbox",

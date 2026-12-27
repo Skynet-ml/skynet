@@ -28,6 +28,7 @@ NEW_BEST: Final = "new_best"
 STUCK: Final = "stuck"
 SHARED: Final = "shared"
 PRODUCT_NEWS: Final = "product_news"
+PHONE_PAIRED: Final = "phone_paired"
 
 EVENT_TYPES: Final[tuple[str, ...]] = (
     BUDGET_NEAR,
@@ -37,14 +38,16 @@ EVENT_TYPES: Final[tuple[str, ...]] = (
     STUCK,
     SHARED,
     PRODUCT_NEWS,
+    PHONE_PAIRED,
 )
 
 # The inbox's Focused tab: what the user has to act on or wants to know at once.
-FOCUSED_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR, FAILED, FINISHED})
+FOCUSED_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR, FAILED, FINISHED, PHONE_PAIRED})
 # Urgent events skip the hold and go out at once on every enabled channel.
 URGENT_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR})
-# Events that only ever land in the inbox, whatever the grid says.
-INBOX_ONLY_EVENTS: Final[frozenset[str]] = frozenset({PRODUCT_NEWS})
+# Events that only ever land in the inbox, whatever the grid says. A paired phone also sends a security
+# email, outside the grid, so no setting can hide it.
+INBOX_ONLY_EVENTS: Final[frozenset[str]] = frozenset({PRODUCT_NEWS, PHONE_PAIRED})
 
 
 def _row(inbox: bool, email: bool, chrome: bool, slack: bool) -> dict[str, bool]:
@@ -73,6 +76,7 @@ DEFAULT_GRID: Final[dict[str, dict[str, bool]]] = {
     STUCK: _row(True, False, False, False),
     SHARED: _row(True, False, False, False),
     PRODUCT_NEWS: _row(True, False, False, False),
+    PHONE_PAIRED: _row(True, False, False, False),
 }
 
 # A local-mode channel's default cells: the same events Chrome push gets by default.

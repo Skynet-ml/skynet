@@ -1,6 +1,7 @@
 import {
   AppleLogo,
   Check,
+  DeviceMobile,
   Envelope,
   type FillableIcon,
   GoogleChromeLogo,
@@ -26,6 +27,7 @@ export const EVENT_ICONS: Record<NotificationEventType, Icon> = {
   stuck: Hourglass,
   shared: ShareNetwork,
   product_news: Megaphone,
+  phone_paired: DeviceMobile,
 };
 
 export const CHANNEL_ICONS: Record<GridChannel, FillableIcon> = {

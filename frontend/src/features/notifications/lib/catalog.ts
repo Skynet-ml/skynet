@@ -13,8 +13,11 @@ import type {
 } from "@/shared/lib/api";
 import type { MessageKey } from "@/shared/lib/messages";
 
+/** An event with a row in the settings grid. A paired phone is a security notice, so it has no switch. */
+export type GridEventType = Exclude<NotificationEventType, "phone_paired">;
+
 /** Grid row order: what needs the user first, product news last. */
-export const EVENT_TYPES: readonly NotificationEventType[] = [
+export const EVENT_TYPES: readonly GridEventType[] = [
   "budget_near",
   "failed",
   "finished",
@@ -143,7 +146,7 @@ export function cellEditable(
   return channelLive(channel, slackConfigured);
 }
 
-export const EVENT_KEYS: Record<NotificationEventType, { label: MessageKey; tip: MessageKey }> = {
+export const EVENT_KEYS: Record<GridEventType, { label: MessageKey; tip: MessageKey }> = {
   budget_near: {
     label: "notifications.event.budget_near",
     tip: "notifications.event.budget_near_tip",
@@ -240,6 +243,8 @@ export function itemLine(item: NotificationItem, fmt: FactFormatters): ItemLine 
     }
     case "product_news":
       return { text: item.title };
+    case "phone_paired":
+      return { key: "notifications.item.phone_paired", params: { phone: facts.phone ?? "" } };
   }
 }
 

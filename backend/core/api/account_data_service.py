@@ -123,6 +123,9 @@ from ..storage.models import (
     OptimizationShareGrantModel,
     OptimizationShareLinkModel,
     PushSubscriptionModel,
+    RemoteAuditModel,
+    RemoteComputerModel,
+    RemotePhoneModel,
     ScheduleRunModel,
     SetupBillingPreferenceModel,
     SetupDraftModel,
@@ -180,6 +183,68 @@ def _iso(value: datetime | None) -> str | None:
         The ISO-8601 rendering, or ``None`` when the input was ``None``.
     """
     return value.isoformat() if value is not None else None
+
+
+def _export_remote_control(session: Session, username: str) -> dict[str, Any]:
+    """Collect the computers, paired phones and audit rows of phone control (SKY-1736).
+
+    Args:
+        session: An open session on the store's engine.
+        username: The caller's lowercased-email identity.
+
+    Returns:
+        The rows, JSON-safe. A key of a device is public, so it is data and no secret.
+    """
+    computers = session.scalars(
+        select(RemoteComputerModel)
+        .where(RemoteComputerModel.username == username)
+        .order_by(RemoteComputerModel.created_at)
+    )
+    phones = session.scalars(
+        select(RemotePhoneModel).where(RemotePhoneModel.username == username).order_by(RemotePhoneModel.created_at)
+    )
+    audit = session.scalars(
+        select(RemoteAuditModel).where(RemoteAuditModel.username == username).order_by(RemoteAuditModel.created_at)
+    )
+    return {
+        "computers": [
+            {
+                "id": row.id,
+                "link_id": row.link_id,
+                "public_key": row.public_key,
+                "name": row.name,
+                "platform": row.platform,
+                "enabled": row.enabled,
+                "created_at": _iso(row.created_at),
+                "last_seen_at": _iso(row.last_seen_at),
+            }
+            for row in computers
+        ],
+        "phones": [
+            {
+                "id": row.id,
+                "computer_id": row.computer_id,
+                "link_id": row.link_id,
+                "name": row.name,
+                "device_public_key": row.device_public_key,
+                "command_public_key": row.command_public_key,
+                "created_at": _iso(row.created_at),
+                "removed_at": _iso(row.removed_at),
+                "removal_confirmed_at": _iso(row.removal_confirmed_at),
+            }
+            for row in phones
+        ],
+        "audit": [
+            {
+                "actor": row.actor,
+                "computer_id": row.computer_id,
+                "command_type": row.command_type,
+                "result": row.result,
+                "created_at": _iso(row.created_at),
+            }
+            for row in audit
+        ],
+    }
 
 
 def export_account(session: Session, username: str) -> dict[str, Any]:
@@ -522,6 +587,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         }
         for link in desktop_link_rows
     ]
+    remote_control = _export_remote_control(session, username)
 
     provider_keys = session.scalars(
         select(BillingProviderKeyModel).where(BillingProviderKeyModel.username == username)
@@ -682,6 +748,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "billing": billing,
         "api_token": api_token,
         "desktop_links": desktop_links,
+        "remote_control": remote_control,
         "provider_keys": provider_keys_out,
         "passkeys": passkeys_out,
         "sign_in_methods": sign_in_methods,
@@ -1042,6 +1109,11 @@ def delete_account(
     deleted += len(desktop_link_ids)
     if desktop_link_ids:
         _run_delete(delete(DesktopTokenModel).where(DesktopTokenModel.link_id.in_(desktop_link_ids)))
+    # Computers before phones: a removal that the computer confirms locks the computer, then the phone.
+    # The audit goes last, because a change that already holds one of these rows still writes one.
+    _run_delete(delete(RemoteComputerModel).where(RemoteComputerModel.username == username))
+    _run_delete(delete(RemotePhoneModel).where(RemotePhoneModel.username == username))
+    _run_delete(delete(RemoteAuditModel).where(RemoteAuditModel.username == username))
     # Same order as the desktop rows: an MCP refresh locks the grant, then the token.
     _run_delete(delete(McpAuthCodeModel).where(McpAuthCodeModel.username == username))
     mcp_grant_ids = list(

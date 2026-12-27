@@ -1027,6 +1027,37 @@ export function removeDesktopLink(linkId: string) {
   });
 }
 
+/** A phone that is paired with a computer for phone control. */
+export interface PairedPhone {
+  id: string;
+  name: string;
+  created_at: string;
+  /** True while the computer did not confirm the removal yet. */
+  removed: boolean;
+}
+
+/** A computer with phone control and its paired phones. */
+export interface PhoneControlComputer {
+  id: string;
+  name: string;
+  platform: "mac" | "windows";
+  enabled: boolean;
+  last_seen_at: string;
+  phones: PairedPhone[];
+}
+
+/** List the computers with phone control of the caller, each with its paired phones. */
+export function listPhoneControlComputers() {
+  return request<PhoneControlComputer[]>("/remote-control/devices");
+}
+
+/** Remove a paired phone. The server stops it at once; the computer confirms it later. */
+export function removePairedPhone(phoneId: string) {
+  return request<void>(`/remote-control/phones/${encodeURIComponent(phoneId)}`, {
+    method: "DELETE",
+  });
+}
+
 /** Stop a linked Google or GitHub account from signing in to the caller's account. */
 export function unlinkIdentity(provider: string) {
   return request<{ ok: boolean }>(`/auth/security/identities/${encodeURIComponent(provider)}`, {
@@ -1126,7 +1157,8 @@ export type NotificationEventType =
   | "new_best"
   | "stuck"
   | "shared"
-  | "product_news";
+  | "product_news"
+  | "phone_paired";
 export type NotificationChannel = "inbox" | "email" | "chrome" | "slack";
 /** The channels a non-urgent event may wait on before it goes out. */
 export type NotificationHeldChannel = Exclude<NotificationChannel, "inbox">;
@@ -1543,6 +1575,8 @@ interface NotificationFacts {
   /** A share's kind: an invite, a role change or an ownership transfer. */
   kind?: "invite" | "role" | "transfer" | null;
   role?: string | null;
+  /** The name of a phone that was paired. */
+  phone?: string | null;
 }
 
 export interface NotificationItem {

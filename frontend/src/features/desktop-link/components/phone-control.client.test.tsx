@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { after, test } from "node:test";
+import * as React from "react";
+import { JSDOM } from "jsdom";
+import { buildActiveCatalog } from "@/shared/lib/messages.server";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {
+  url: "https://example.test/",
+  pretendToBeVisual: true,
+});
+Object.assign(globalThis, {
+  React,
+  window: dom.window,
+  self: dom.window,
+  document: dom.window.document,
+  HTMLElement: dom.window.HTMLElement,
+  Element: dom.window.Element,
+  Node: dom.window.Node,
+  Event: dom.window.Event,
+  MouseEvent: dom.window.MouseEvent,
+  CustomEvent: dom.window.CustomEvent,
+  MutationObserver: dom.window.MutationObserver,
+  getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
+  requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+  cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  sessionStorage: dom.window.sessionStorage,
+  IS_REACT_ACT_ENVIRONMENT: true,
+  BroadcastChannel: undefined,
+  ResizeObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
+});
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.window.navigator });
+dom.window.matchMedia = (query: string) => ({
+  matches: false,
+  media: query,
+  onchange: null,
+  addListener() {},
+  removeListener() {},
+  addEventListener() {},
+  removeEventListener() {},
+  dispatchEvent: () => true,
+});
+// The provider-logo styles read matchMedia from the global scope when they load.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  customElements: dom.window.customElements,
+  HTMLStyleElement: dom.window.HTMLStyleElement,
+  DocumentFragment: dom.window.DocumentFragment,
+  ShadowRoot: dom.window.ShadowRoot,
+});
+(dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
+  buildActiveCatalog("en");
+
+(dom.window as unknown as { __APP_ENV__: unknown }).__APP_ENV__ = {
+  apiUrl: "https://api.example.test",
+};
+
+const phone = (id: string, name: string, removed = false) => ({
+  id, name, created_at: "2026-12-01T10:00:00Z", removed,
+});
+type Computer = { id: string; name: string; phones: Array<ReturnType<typeof phone>> };
+let computers: Computer[] = [];
+const calls: Array<{ call: string; body: unknown }> = [];
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const call = `${init?.method ?? "GET"} ${new URL(String(input)).pathname}`;
+  calls.push({ call, body: init?.body ? JSON.parse(String(init.body)) : null });
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  if (call === "GET /remote-control/devices") return json(computers);
+  if (call === "DELETE /remote-control/phones/p1") {
+    computers = computers.map((c) => ({ ...c, phones: c.phones.map((p) => ({ ...p, removed: p.removed || p.id === "p1" })) }));
+    return new Response(null, { status: 204 });
+  }
+  // The approval stops here, so the page never opens the app URL.
+  if (call === "POST /desktop/link/authorize") return json({ code: "desktop.invalid_scope" }, 400);
+  throw new Error(`unexpected request ${call}`);
+}) as typeof fetch;
+// CSS has no behavior in this DOM test; the real component and controls still mount.
+registerHooks({ load(url, context, nextLoad) {
+  if (url.endsWith(".css")) return { format: "module", source: "export {};", shortCircuit: true };
+  return nextLoad(url, context);
+} });
+const { createRoot } = await import("react-dom/client");
+const { SessionProvider } = await import("next-auth/react");
+const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
+const { DesktopLinkConsent } = await import("./DesktopLinkConsent");
+const { PairedPhonesSection } = await import("./PairedPhonesSection");
+after(() => dom.window.close());
+
+const OFFLINE =
+  "Your computer is offline. To stop a direct connection now, remove the phone on the computer.";
+const session = {
+  user: { email: "fixture@example.test" }, expires: "2099-01-01", backendAccessToken: "token",
+} as never;
+const settle = () => React.act(async () => { await new Promise((done) => setTimeout(done, 20)); });
+
+/** Mount one component, run the checks, and take it away. */
+async function mounted(node: React.ReactNode, check: (box: HTMLElement) => Promise<void>) {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  calls.length = 0;
+  forgetResource("settings:paired-phones");
+  try {
+    await React.act(async () => root.render(
+      <SessionProvider session={session} refetchOnWindowFocus={false}>{node}</SessionProvider>,
+    ));
+    await settle();
+    await check(container);
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+}
+const button = (scope: ParentNode, text: string) =>
+  [...scope.querySelectorAll("button")].find((b) => (b.getAttribute("aria-label") ?? b.textContent) === text);
+const query = (scope: string) => new URLSearchParams({
+  response_type: "code", client_id: "skynet-desktop", redirect_uri: "skynet://link/callback",
+  code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", code_challenge_method: "S256",
+  state: "s", scope, device_name: "Studio Mac",
+}).toString();
+const approvals = () => calls.filter(({ call }) => call === "POST /desktop/link/authorize");
+
+void test("a request for phone control sends nothing before Allow", async () => {
+  await mounted(<DesktopLinkConsent query={query("identity remote")} />, async (box) => {
+    assert.match(box.textContent ?? "", /Allow phone control\?Studio Mac asks for phone control/);
+    assert.equal(approvals().length, 0);
+    await React.act(async () => button(box, "Allow")!.click());
+    await settle();
+    assert.equal(approvals().length, 1);
+    assert.equal((approvals()[0]!.body as { scope: string }).scope, "identity remote");
+  });
+});
+
+void test("every other link goes on by itself", async () => {
+  await mounted(<DesktopLinkConsent query={query("identity sync")} />, async (box) => {
+    assert.equal(button(box, "Allow"), undefined);
+    assert.equal(approvals().length, 1);
+  });
+});
+
+void test("the section is empty while no computer is known", async () => {
+  computers = [];
+  await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
+    assert.equal(box.textContent, "");
+  });
+});
+
+void test("a computer with no phone shows an empty list", async () => {
+  computers = [{ id: "c1", name: "Studio Mac", phones: [] }];
+  await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
+    assert.match(box.textContent ?? "", /No phones are paired\./);
+  });
+});
+
+void test("a removal needs a confirmation and stays until the computer confirms it", async () => {
+  computers = [{ id: "c1", name: "Studio Mac", phones: [phone("p1", "Ada's phone"), phone("p2", "Old phone", true)] }];
+  await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
+    assert.match(box.textContent ?? "", /Ada's phonePaired with Studio Mac on 2026-12-01/);
+    const waiting = () => (box.textContent ?? "").split(OFFLINE).length - 1;
+    assert.equal(waiting(), 1);
+    assert.equal(button(box, "Remove Old phone"), undefined);
+    await React.act(async () => button(box, "Remove Ada's phone")!.click());
+    assert.equal(calls.some(({ call }) => call.startsWith("DELETE")), false);
+    await React.act(async () => button(document, "Remove")!.click());
+    await settle();
+    assert.deepEqual(calls.filter(({ call }) => call.startsWith("DELETE")).map(({ call }) => call), [
+      "DELETE /remote-control/phones/p1",
+    ]);
+    assert.equal(waiting(), 2);
+    assert.equal(button(box, "Remove Ada's phone"), undefined);
+  });
+});

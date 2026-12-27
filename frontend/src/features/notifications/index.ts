@@ -15,6 +15,7 @@ export {
   localOffReason,
   slackGridReady,
   type GridChannel,
+  type GridEventType,
 } from "./lib/catalog";
 export { useLocalNotificationChannels } from "./hooks/use-native-notifications";
 export { requestNativePermission } from "./lib/native";

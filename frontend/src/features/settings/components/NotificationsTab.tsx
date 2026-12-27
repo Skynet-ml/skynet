@@ -11,6 +11,7 @@ import {
   EVENT_ICONS,
   EVENT_KEYS,
   EVENT_TYPES,
+  type GridEventType,
   HELD_CHANNELS,
   LOCAL_CHANNELS,
   cellEditable,
@@ -45,7 +46,6 @@ import {
   type LocalNotificationChannels,
   type SlackConnection,
   type NotificationChannel,
-  type NotificationEventType,
   type NotificationPreferences,
   type NotificationPreferencesPatch,
 } from "@/shared/lib/api";
@@ -150,7 +150,7 @@ function Tip({
   );
 }
 
-function EventHeader({ event }: { event: NotificationEventType }) {
+function EventHeader({ event }: { event: GridEventType }) {
   const EventIcon = EVENT_ICONS[event];
   const keys = EVENT_KEYS[event];
   return (
@@ -195,7 +195,7 @@ function ChannelHeader({
 }
 
 interface CellProps {
-  event: NotificationEventType;
+  event: GridEventType;
   channel: GridChannel;
   checked: boolean;
   disabled: boolean;
@@ -249,7 +249,7 @@ function IconCell({ event, channel, checked, disabled, slackReady, local, onChan
 }
 
 /** The bone of an event's row header: its icon and its label, at their real size. */
-function EventBone({ event }: { event: NotificationEventType }) {
+function EventBone({ event }: { event: GridEventType }) {
   const EventIcon = EVENT_ICONS[event];
   return (
     <span className="inline-flex min-w-0 items-center gap-3 text-sm font-medium">
@@ -541,7 +541,7 @@ export function NotificationsTab() {
   };
 
   // The macOS column lives on its own local route; same optimistic save as the grid.
-  const writeMacosCell = async (event: NotificationEventType, on: boolean) => {
+  const writeMacosCell = async (event: GridEventType, on: boolean) => {
     if (!local) return;
     const before = local;
     setLocal({ ...local, macos: { ...local.macos, [event]: on } });
@@ -557,7 +557,7 @@ export function NotificationsTab() {
   // Turning macOS on asks for permission first; this click is the user gesture it needs.
   const turnOnMacos = async () => (await requestNativePermission()) === "granted";
 
-  const writeCell = (event: NotificationEventType, channel: NotificationChannel, on: boolean) => {
+  const writeCell = (event: GridEventType, channel: NotificationChannel, on: boolean) => {
     const now = latest.current;
     if (!now) return;
     const grid = { ...now.grid, [event]: { ...now.grid[event], [channel]: on } };
@@ -566,7 +566,7 @@ export function NotificationsTab() {
 
   // Turning a Chrome cell on in a browser that can't receive pushes yet asks for
   // permission first (this click is the user gesture Chrome requires).
-  const setCell = async (event: NotificationEventType, channel: GridChannel, on: boolean) => {
+  const setCell = async (event: GridEventType, channel: GridChannel, on: boolean) => {
     if (channel === "macos") {
       if (on && !(await turnOnMacos())) return;
       return void writeMacosCell(event, on);
@@ -631,7 +631,7 @@ export function NotificationsTab() {
   const localGrid = isLocalMode() && !webPicked();
   const slackReady = slackGridReady(slackConfigured(slack), localGrid);
   const columns = local ? LOCAL_CHANNELS : CHANNELS;
-  const cellProps = (event: NotificationEventType, channel: GridChannel): CellProps => ({
+  const cellProps = (event: GridEventType, channel: GridChannel): CellProps => ({
     event,
     channel,
     checked: cellShownOn(
