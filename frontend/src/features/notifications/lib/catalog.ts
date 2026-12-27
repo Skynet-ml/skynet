@@ -265,6 +265,9 @@ export function itemLine(item: NotificationItem, fmt: FactFormatters): ItemLine 
       return { key: `notifications.item.${item.event_type}`, params: {} };
     case "product_news":
       return { text: item.title };
+    default:
+      // A type from a server that is newer than this app.
+      return { key: "notifications.bell.label", params: {} };
   }
 }
 

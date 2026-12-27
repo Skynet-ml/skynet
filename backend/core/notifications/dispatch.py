@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -164,6 +164,7 @@ def notify(
     title: str = "",
     link: str | None = None,
     dedupe_key: str | None = None,
+    settled: Callable[[Session], bool] | None = None,
     now: datetime | None = None,
 ) -> str | None:
     """Record one event for one user and route it to their channels.
@@ -180,6 +181,8 @@ def notify(
         title: The run's display name (or the news headline).
         link: App path the item opens; defaults to the run's page.
         dedupe_key: Makes a repeated emit for the same identity a no-op.
+        settled: Tells, in the transaction that stores the row, that the person needs it no more. What it locks
+            stays locked until the row is stored. Then nothing is recorded.
         now: Clock override for tests.
 
     Returns:
@@ -189,13 +192,20 @@ def notify(
     if engine is None or not username:
         return None
     try:
-        return _notify(engine, username, event_type, optimization_id, facts, title, link, dedupe_key, now)
+        return _notify(engine, username, event_type, optimization_id, facts, title, link, dedupe_key, settled, now)
     except Exception:
         logger.warning("Notification %s for %s failed", event_type, optimization_id, exc_info=True)
         return None
 
 
-def notify_chat(username: str, event_type: str, conversation_id: str, key: str) -> str | None:
+def notify_chat(
+    username: str,
+    event_type: str,
+    conversation_id: str,
+    key: str,
+    *,
+    settled: Callable[[Session], bool] | None = None,
+) -> str | None:
     """Tell one user that a chat waits or is done, at most once for each ``key``.
 
     The only sender of the chat events. It takes no text on purpose: each channel shows the fixed text of
@@ -206,6 +216,7 @@ def notify_chat(username: str, event_type: str, conversation_id: str, key: str) 
         event_type: One of ``CHAT_EVENTS``.
         conversation_id: The chat, which the notification opens.
         key: The tool call that waits, or the reply that is ready.
+        settled: As in :func:`notify`.
 
     Returns:
         The notification id, or ``None`` when nothing was recorded.
@@ -215,6 +226,7 @@ def notify_chat(username: str, event_type: str, conversation_id: str, key: str) 
         event_type,
         link=chat_link(conversation_id),
         dedupe_key=chat_dedupe_key(event_type, conversation_id, key),
+        settled=settled,
     )
 
 
@@ -227,6 +239,7 @@ def _notify(
     title: str,
     link: str | None,
     dedupe_key: str | None,
+    settled: Callable[[Session], bool] | None,
     now: datetime | None,
 ) -> str | None:
     """Do the work of :func:`notify`; see it for the arguments.
@@ -240,6 +253,7 @@ def _notify(
         title: Display title.
         link: App path the item opens.
         dedupe_key: Idempotency key.
+        settled: Tells that the row is not needed.
         now: Clock override.
 
     Returns:
@@ -265,6 +279,8 @@ def _notify(
         hold_until=now + timedelta(minutes=settings.hold_minutes) if held else None,
     )
     with Session(engine) as session:
+        if settled is not None and settled(session):
+            return None
         session.add(row)
         try:
             session.commit()

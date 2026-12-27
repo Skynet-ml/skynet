@@ -123,6 +123,14 @@ test("a chat line has fixed wording, whatever the item carries", () => {
   }
 });
 
+test("a type from a newer server gets a plain line and not an error", () => {
+  const event_type = "from_the_future" as NotificationItem["event_type"];
+  assert.deepEqual(itemLine(item({ event_type }), fmt), {
+    key: "notifications.bell.label",
+    params: {},
+  });
+});
+
 test("a chat event has every hosted channel and no macOS cell", () => {
   for (const event of ["approval_needed", "question", "answer_ready"] as const) {
     assert.deepEqual(

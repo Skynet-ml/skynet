@@ -39,6 +39,7 @@ from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Annotated, Any, NamedTuple, Protocol
 
 import anyio
@@ -51,6 +52,7 @@ from starlette.types import Receive, Scope, Send
 
 from ...async_tasks import keep_until_closed, log_failure
 from ...config import settings
+from ...constants import WAKE_MARK
 from ...notifications.catalog import ANSWER_READY, QUESTION
 from ...notifications.dispatch import chat_dedupe_key, chat_link, notify_chat
 from ...notifications.inbox import mark_chat_read
@@ -946,26 +948,60 @@ async def join_running_turn(turn_id: str) -> StreamingResponse | None:
         return None
 
 
-def _send_notice(username: str, event_type: str, conversation_id: str, key: str) -> None:
-    """Send one notification of a chat, unless the chat is gone. Runs in a thread and can take long.
+def _settled(
+    session: Session, conversation_id: str, username: str, reply_id: int | None, waits: Callable[[], bool]
+) -> bool:
+    """Tell whether a notification of a chat comes too late, and keep the chat as it is until the row is stored.
+
+    A new message locks the chat's row, and :func:`read_chat_notices` runs after it is stored. So either this sees
+    the message, or that call sees the notification.
+
+    Args:
+        session: The transaction that stores the notification.
+        conversation_id: The chat.
+        username: Who would get it.
+        reply_id: The reply that it tells of, or ``None`` for a call that waits.
+        waits: Tells whether the turn still has it to tell.
+
+    Returns:
+        Whether the chat is gone, the turn has it to tell no more, or the person wrote after the reply.
+    """
+    chat = select(AgentConversationModel.id).where(AgentConversationModel.id == conversation_id).with_for_update()
+    # The chat first: the wait for the lock can be long. Another API process can also have deleted it.
+    if session.scalar(chat) is None or not waits():
+        return True
+    if reply_id is None:
+        return False
+    meta = AgentMessageModel.router_metadata
+    newer = select(AgentMessageModel.id).where(
+        AgentMessageModel.conversation_id == conversation_id,
+        AgentMessageModel.id > reply_id,
+        AgentMessageModel.role == "user",
+        # Not the turns that Skynet starts in the person's name.
+        AgentMessageModel.content != WAKE_MARK,
+        meta["scheduled"].as_string().is_(None),
+        meta[AUTHOR_KEY].as_string() == author_mark(username),
+    )
+    return session.scalar(newer.limit(1)) is not None
+
+
+def _send_notice(
+    username: str, event_type: str, conversation_id: str, key: str, reply_id: int | None, waits: Callable[[], bool]
+) -> None:
+    """Send one notification of a chat, unless it comes too late. Runs in a thread and can take long.
 
     Args:
         username: Whose turn it is.
         event_type: The chat event.
         conversation_id: The chat.
         key: The tool call or the reply.
+        reply_id: As in :func:`_settled`.
+        waits: As in :func:`_settled`.
     """
-    engine = notification_engine()
-    if engine is None or chat_deleted(conversation_id):
+    if chat_deleted(conversation_id):
         return
-    with Session(engine) as session:
-        # Another API process can delete the chat.
-        if (
-            session.scalar(select(AgentConversationModel.id).where(AgentConversationModel.id == conversation_id))
-            is None
-        ):
-            return
-    notify_chat(username, event_type, conversation_id, key)
+    settled = partial(_settled, conversation_id=conversation_id, username=username, reply_id=reply_id, waits=waits)
+    notify_chat(username, event_type, conversation_id, key, settled=settled)
 
 
 def read_chat_notices(username: str, conversation_id: str, event_type: str = "", key: str = "") -> None:
@@ -1011,8 +1047,10 @@ class TurnNotices:
         self._began = time.monotonic()
         # The calls that wait now, with their event type.
         self._open: dict[str, str] = {}
-        self._result: tuple[str, str] | None = None
+        # The event type, the key and the reply of what the end of the turn has to tell.
+        self._result: tuple[str, str, int] | None = None
         self._ended = False
+        self._stopped = False
         self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
 
@@ -1043,9 +1081,9 @@ class TurnNotices:
             question: The call whose question the reply ends on, or ``None``.
         """
         if question is not None:
-            self._result = (QUESTION, question)
+            self._result = (QUESTION, question, reply_id)
         elif time.monotonic() - self._began > ANSWER_READY_SECONDS:
-            self._result = (ANSWER_READY, str(reply_id))
+            self._result = (ANSWER_READY, str(reply_id), reply_id)
         else:
             return
         self._tell()
@@ -1058,6 +1096,7 @@ class TurnNotices:
         """
         self._open.clear()
         self._ended = True
+        self._stopped = stopped
         if stopped:
             self._result = None
         self._wake.set()
@@ -1074,6 +1113,7 @@ class TurnNotices:
     async def _run(self) -> None:
         """Send what the turn has to tell once nobody follows it, and mark it as read when it is settled."""
         told: dict[str, str] = {}
+        result: tuple[str, str, int] | None = None
         alone_since: float | None = None
         while True:
             self._wake.clear()
@@ -1084,6 +1124,9 @@ class TurnNotices:
             untold = [(event_type, call_id) for call_id, event_type in self._open.items() if call_id not in told]
             if not untold and self._result is None:
                 if self._ended and not told:
+                    if self._stopped and result is not None:
+                        # The stop came after the reply was told.
+                        await asyncio.to_thread(read_chat_notices, self._username, self._conversation_id, *result[:2])
                     return
                 alone_since = None
                 await self._wake.wait()
@@ -1098,11 +1141,13 @@ class TurnNotices:
                 if now - alone_since >= _ALONE_SECONDS or (self._ended and server_stops()):
                     for event_type, call_id in untold:
                         if call_id in self._open:
-                            await self._send(event_type, call_id)
+                            # An end between this look and the insert sends nothing. One after it finds the call in
+                            # ``told``.
+                            await self._send(event_type, call_id, None, partial(self._open.__contains__, call_id))
                             told[call_id] = event_type
-                    result, self._result = self._result, None
-                    if result is not None:
-                        await self._send(*result)
+                    if self._result is not None:
+                        result, self._result = self._result, None
+                        await self._send(*result, lambda: not self._stopped)
                     continue
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), _LOOK_SECONDS)
@@ -1119,16 +1164,25 @@ class TurnNotices:
             return self._ended and await turn_log_store().end_seen(self._turn_id)
         return False
 
-    async def _send(self, event_type: str, key: str) -> None:
+    async def _send(self, event_type: str, key: str, reply_id: int | None, waits: Callable[[], bool]) -> None:
         """Send one notification; never raise.
 
         Args:
             event_type: The chat event.
             key: The tool call or the reply.
+            reply_id: As in :func:`_settled`.
+            waits: As in :func:`_settled`.
         """
         try:
             await asyncio.get_running_loop().run_in_executor(
-                _NOTICE_THREADS, _send_notice, self._username, event_type, self._conversation_id, key
+                _NOTICE_THREADS,
+                _send_notice,
+                self._username,
+                event_type,
+                self._conversation_id,
+                key,
+                reply_id,
+                waits,
             )
         except Exception as error:
             logger.warning("Could not send a chat's notification: %s", type(error).__name__)

@@ -27,6 +27,10 @@ from ..errors import DomainError
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 TabValue = Literal["focused", "everything"]
+ChatEventsParam = Annotated[
+    bool,
+    Query(description="Whether the app can show chat events. A Mac app that does not say so gets none of them."),
+]
 _PAGE_DEFAULT = 20
 _PAGE_MAX = 50
 _USER_AGENT_MAX = 512
@@ -132,6 +136,22 @@ class SlackTargetUpdate(BaseModel):
     )
 
 
+def _shows_chat_events(user: AuthenticatedUser, chat_events: bool) -> bool:
+    """Tell whether the caller's app can show ``CHAT_EVENTS``.
+
+    A Mac app from before these types fails on them until it is updated, so only an app that says so gets them.
+    The web app is always the newest one, and a phone app is newer than the types.
+
+    Args:
+        user: The caller.
+        chat_events: What the request says.
+
+    Returns:
+        Whether it can.
+    """
+    return chat_events or user.phone or not user.desktop
+
+
 def _item(row: NotificationModel) -> NotificationItem:
     """Render one stored notification.
 
@@ -230,6 +250,7 @@ def create_notifications_router(*, job_store) -> APIRouter:
         tab: TabValue = "everything",
         cursor: str | None = None,
         limit: Annotated[int, Query(ge=1, le=_PAGE_MAX)] = _PAGE_DEFAULT,
+        chat_events: ChatEventsParam = False,
     ) -> NotificationPage:
         """Return one page of the caller's inbox, newest first.
 
@@ -238,28 +259,34 @@ def create_notifications_router(*, job_store) -> APIRouter:
             tab: ``focused`` (near-budget, failed, finished) or ``everything``.
             cursor: ``next_cursor`` from the previous page.
             limit: Page size.
+            chat_events: Whether the app can show the chat events.
 
         Returns:
             The page and the cursor for the next one.
         """
         with Session(job_store.engine) as session:
             ensure_news(session, user.username)
-            rows, next_cursor = list_page(session, user.username, tab, cursor, limit)
+            rows, next_cursor = list_page(
+                session, user.username, tab, cursor, limit, chat_events=_shows_chat_events(user, chat_events)
+            )
             return NotificationPage(items=[_item(row) for row in rows], next_cursor=next_cursor)
 
     @router.get("/notifications/unread-count", response_model=UnreadCounts, summary="Count unread inbox items")
-    def get_unread_count(user: AuthenticatedUserDep) -> UnreadCounts:
+    def get_unread_count(user: AuthenticatedUserDep, chat_events: ChatEventsParam = False) -> UnreadCounts:
         """Return the caller's unread counts per tab.
 
         Args:
             user: Authenticated caller.
+            chat_events: Whether the app can show the chat events.
 
         Returns:
             Unread counts for Focused and Everything.
         """
         with Session(job_store.engine) as session:
             ensure_news(session, user.username)
-            return UnreadCounts(**unread_counts(session, user.username))
+            return UnreadCounts(
+                **unread_counts(session, user.username, chat_events=_shows_chat_events(user, chat_events))
+            )
 
     @router.post("/notifications/read-all", response_model=MarkedRead, summary="Mark a tab's items read")
     def read_all(user: AuthenticatedUserDep, tab: TabValue = "everything") -> MarkedRead:

@@ -3441,6 +3441,7 @@ async def _wrap_with_persistence(
     late_subagents: LateSubagents | None = None,
     turn_end: TurnEnd | None = None,
     turn_id: str | None = None,
+    turn_notices: TurnNotices | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -3490,6 +3491,7 @@ async def _wrap_with_persistence(
         late_subagents: Stores the ends of the subagents that work on after the reply.
         turn_end: Why the turn ended. A cut-off turn stores its open calls by it.
         turn_id: The id with which a client can follow the turn again, or ``None`` when none can.
+        turn_notices: Tells the person that the chat waits or is done, or ``None`` when the turn tells nobody.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -3500,9 +3502,6 @@ async def _wrap_with_persistence(
     if on_start is not None:
         on_start()
     turn_end = turn_end or TurnEnd()
-    # Only a turn that a client can follow tells who follows it. The others tell nobody: an attached turn has its
-    # client, and nobody waits for a turn that Skynet starts.
-    turn_notices = TurnNotices(turn_id, conversation_id, turn_end.owner) if turn_id and conversation_id else None
     assistant_buf: list[str] = []
     tool_calls: dict[str, dict[str, Any]] = {}
     tool_order: list[str] = []
@@ -5983,9 +5982,6 @@ def create_generalist_agent_router(
                         _with_wake_replies, job_store, req.conversation_id, req.chat_history
                     )
                     req = req.model_copy(update={"chat_history": history})
-            if req.persist and req.conversation_id:
-                # Who writes in the chat saw what it told. Before the turn starts, so its own items stay unread.
-                await asyncio.to_thread(read_chat_notices, current_user.username, req.conversation_id)
             response = await _start_turn(req, current_user, authorization, held, new_chat=new_chat)
             if held and not is_host_cli_model(req.model):
                 # Only a CLI can begin a turn by itself, so only a CLI turn holds the chat until it ends.
@@ -6557,6 +6553,10 @@ def create_generalist_agent_router(
             )
             async with store_lock:
                 conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if conversation_id and req.conversation_id and schedule is None and follow_up is None and not away:
+                # Who writes in the chat saw what it told. After the message is stored, as ``_settled`` needs it, and
+                # before the turn runs, so its own items stay unread.
+                await asyncio.to_thread(read_chat_notices, current_user.username, conversation_id)
             if uses_turn_log(req.detach) and user_message_id is not None:
                 # The turn can outlive the caller's token. A turn that is not stored ends with its client.
                 authorization = _wake_authorization(
@@ -7114,6 +7114,13 @@ def create_generalist_agent_router(
             # Clients that do not send ``detach`` compare on the stream as it was, and their turn has no events to follow.
             # Only the chat's owner can follow a turn.
             turn_id=turn_id if uses_turn_log(req.detach) and not guest else None,
+            # Only a turn with a log knows who follows it, also an editor's, whose own request follows it. The others
+            # tell nobody: an attached turn has its client, and nobody waits for a turn that Skynet starts.
+            turn_notices=(
+                TurnNotices(turn_id, conversation_id, current_user.username)
+                if turn_id is not None and conversation_id and uses_turn_log(req.detach)
+                else None
+            ),
         )
         if title_task is not None and conversation_id:
             if cli_title:

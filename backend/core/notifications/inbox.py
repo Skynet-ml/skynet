@@ -18,12 +18,13 @@ from .news import live_news_keys
 InboxTab = Literal["focused", "everything"]
 
 
-def _tab_filter(username: str, tab: InboxTab) -> list[ColumnElement[bool]]:
+def _tab_filter(username: str, tab: InboxTab, chat_events: bool = True) -> list[ColumnElement[bool]]:
     """Return the WHERE clauses selecting one user's visible items on a tab.
 
     Args:
         username: Inbox owner.
         tab: ``focused`` or ``everything``.
+        chat_events: False leaves out ``CHAT_EVENTS``, which an old Mac app cannot show.
 
     Returns:
         SQL conditions to AND together. Product news shows only while its
@@ -36,6 +37,8 @@ def _tab_filter(username: str, tab: InboxTab) -> list[ColumnElement[bool]]:
         NotificationModel.event_type.in_(EVENT_TYPES),
         or_(NotificationModel.event_type != PRODUCT_NEWS, NotificationModel.dedupe_key.in_(live_news_keys())),
     ]
+    if not chat_events:
+        clauses.append(NotificationModel.event_type.not_in(sorted(CHAT_EVENTS)))
     if tab == "focused":
         clauses.append(NotificationModel.event_type.in_(sorted(FOCUSED_EVENTS)))
     return clauses
@@ -86,7 +89,7 @@ def decode_cursor(cursor: str) -> tuple[datetime, str] | None:
 
 
 def list_page(
-    session: Session, username: str, tab: InboxTab, cursor: str | None, limit: int
+    session: Session, username: str, tab: InboxTab, cursor: str | None, limit: int, *, chat_events: bool = True
 ) -> tuple[list[NotificationModel], str | None]:
     """Return one page of a tab, newest first.
 
@@ -96,11 +99,12 @@ def list_page(
         tab: ``focused`` or ``everything``.
         cursor: Cursor from the previous page, or ``None`` for the first page.
         limit: Page size.
+        chat_events: As in :func:`_tab_filter`.
 
     Returns:
         ``(rows, next_cursor)``; ``next_cursor`` is ``None`` on the last page.
     """
-    query = select(NotificationModel).where(*_tab_filter(username, tab))
+    query = select(NotificationModel).where(*_tab_filter(username, tab, chat_events))
     position = decode_cursor(cursor) if cursor else None
     if position is not None:
         created, row_id = position
@@ -120,12 +124,13 @@ def list_page(
     return rows, None
 
 
-def unread_counts(session: Session, username: str) -> dict[str, int]:
+def unread_counts(session: Session, username: str, *, chat_events: bool = True) -> dict[str, int]:
     """Count unread items per tab.
 
     Args:
         session: Open session.
         username: Inbox owner.
+        chat_events: As in :func:`_tab_filter`.
 
     Returns:
         ``{"focused": n, "everything": m}``.
@@ -136,7 +141,7 @@ def unread_counts(session: Session, username: str) -> dict[str, int]:
             func.count().filter(NotificationModel.event_type.in_(sorted(FOCUSED_EVENTS))),
         )
         .select_from(NotificationModel)
-        .where(*_tab_filter(username, "everything"), NotificationModel.read_at.is_(None))
+        .where(*_tab_filter(username, "everything", chat_events), NotificationModel.read_at.is_(None))
     ).one()
     return {"focused": focused, "everything": everything}
 

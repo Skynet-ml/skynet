@@ -12,19 +12,26 @@ import logging
 import threading
 import time
 from collections.abc import AsyncIterator, Generator
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import fakeredis
 import httpx
 import pytest
 from cryptography.fernet import Fernet
 from pydantic import SecretStr
-from sqlalchemy import select
+from sqlalchemy import create_engine, delete, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
 from ...async_tasks import closing_tasks
+from ...config import app_env
+from ...constants import WAKE_MARK
 from ...notifications import channels as channels_mod
+from ...notifications import dispatch as dispatch_mod
 from ...notifications import slack
 from ...notifications.catalog import CHAT_EVENTS
 from ...notifications.channels import Delivery, DeliveryState, NotificationChannel
@@ -32,6 +39,8 @@ from ...notifications.dispatch import notify_chat
 from ...notifications.preferences import configure_notification_preferences
 from ...service_gateway.agents.chat_stop import end_detached_turns
 from ...storage.models import (
+    AgentConversationModel,
+    AgentMessageModel,
     BillingCustomerModel,
     ChatShareGrantModel,
     NotificationModel,
@@ -39,6 +48,7 @@ from ...storage.models import (
     PushSubscriptionModel,
     SlackConnectionModel,
 )
+from ...storage.tests.test_remote_jobstore_postgres import migrate_test_db
 from ..routers import generalist_agent as agent_mod
 from ..routers import turn_events
 from ..routers.turn_events import MemoryTurnLogs, TurnNotices
@@ -60,6 +70,7 @@ from .test_turn_events import (
 
 __all__ = ["chat", "running_chat", "store"]
 
+TEST_DB_URL = app_env("APP_TEST_DB_URL")
 _ALICE = "alice@example.com"
 _EDITOR = "mallory@example.com"
 _ALONE = 0.3
@@ -369,6 +380,163 @@ async def test_a_reply_that_ends_on_a_question_says_so_until_the_person_answers(
 
 
 @pytest.mark.usefixtures("store")
+async def test_a_message_within_the_wait_leaves_nothing_to_tell(
+    chat: _RunningChat, pushed: _Channel, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The person read the reply on a device that did not follow the turn, and wrote before the notification."""
+    monkeypatch.setattr(turn_events, "_ALONE_SECONDS", 1.5)
+    go_on = asyncio.Event()
+    _runs(monkeypatch, *_ASK_USER, go_on, _DONE)
+    client = _start(chat)
+    await client.until("tool_end")
+    await client.leave()
+    go_on.set()
+    await _ended()
+    _runs(monkeypatch, _DONE)
+    await _start(chat, text="A", detach=False).end()
+    await _settled()
+    assert _items(chat) == []
+    assert pushed.sent == []
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize(
+    ("row", "late"),
+    [
+        ({"author": _ALICE}, True),
+        ({"author": _ALICE, "steer": True}, True),
+        ({"author": _EDITOR}, False),
+        ({"author": _ALICE, "scheduled": {"id": "s", "title": "t"}}, False),
+        ({"author": _ALICE, "content": WAKE_MARK}, False),
+    ],
+)
+async def test_only_the_persons_own_newer_message_makes_it_late(
+    chat: _RunningChat, pushed: _Channel, row: dict[str, Any], late: bool
+) -> None:
+    """Another writer, a schedule or Skynet itself says nothing about what this person saw."""
+    with Session(chat.engine) as session:
+        reply = AgentMessageModel(conversation_id=chat.conversation_id, role="assistant", content="answer")
+        session.add(reply)
+        session.commit()
+        reply_id = reply.id
+    fields: dict[str, Any] = {"content": "next", **row}
+    agent_mod._persist_user_turn(chat.app.state.job_store, chat.conversation_id, fields.pop("content"), **fields)
+    turn_events._send_notice(_ALICE, "answer_ready", chat.conversation_id, str(reply_id), reply_id, lambda: True)
+    assert _items(chat) == ([] if late else [("answer_ready", False)])
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize("before", [True, False])
+@pytest.mark.parametrize("end", ["answered", "ended"])
+async def test_an_approval_that_ends_around_the_insert_stays_not_unread(
+    chat: _RunningChat, pushed: _Channel, monkeypatch: pytest.MonkeyPatch, before: bool, end: str
+) -> None:
+    """It ends just before the row is stored, and then none is, or just after it, and then the row is read."""
+    notices = TurnNotices("1", chat.conversation_id, _ALICE)
+    loop = asyncio.get_running_loop()
+    send = dispatch_mod._notify
+
+    def close() -> None:
+        """End the call on the turn's loop, as the stream does, and wait for it."""
+        step = partial(notices.answered, "call-1") if end == "answered" else partial(notices.end, False)
+        closed = threading.Event()
+        loop.call_soon_threadsafe(lambda: (step(), closed.set()))
+        assert closed.wait(5)
+
+    def around(*args: Any) -> str | None:
+        """End the call before or after the insert."""
+        if before:
+            close()
+        made = send(*args)
+        if not before:
+            close()
+        return made
+
+    monkeypatch.setattr(dispatch_mod, "_notify", around)
+    notices.waits("approval_needed", "call-1")
+    if before:
+        await asyncio.sleep(3 * _ALONE)
+    else:
+        await _until(lambda: _items(chat) == [("approval_needed", True)])
+    notices.end(stopped=False)
+    await _settled()
+    assert _items(chat) == ([] if before else [("approval_needed", True)])
+    assert len(pushed.sent) == int(not before)
+
+
+@pytest.mark.usefixtures("store")
+async def test_a_stop_after_the_answer_was_told_marks_it_as_read(chat: _RunningChat, pushed: _Channel) -> None:
+    """The stream can go on for some seconds after the reply, and Stop still ends it."""
+    notices = TurnNotices("1", chat.conversation_id, _ALICE)
+    notices.finished(10**6, "ask-1")
+    await _until(lambda: _items(chat) == [("question", False)])
+    notices.end(stopped=True)
+    await _settled()
+    assert _items(chat) == [("question", True)]
+
+
+@pytest.mark.skipif(not (TEST_DB_URL or "").startswith("postgresql"), reason="APP_TEST_DB_URL is no PostgreSQL URL")
+@pytest.mark.parametrize("message_first", [True, False])
+def test_a_message_and_a_notification_at_the_same_time_on_postgres(message_first: bool) -> None:
+    """The chat's row lock puts them in an order, so no unread item stays in either one."""
+    migrate_test_db(TEST_DB_URL or "")
+    engine = create_engine(TEST_DB_URL or "")
+    user, chat_id = f"{uuid4()}@example.com", str(uuid4())
+    store = SimpleNamespace(engine=engine)
+    holding, go_on = threading.Event(), threading.Event()
+
+    def waits() -> bool:
+        """Hold the notification's transaction, which has the lock now."""
+        if not message_first:
+            holding.set()
+            assert go_on.wait(10)
+        return True
+
+    def write() -> None:
+        """Store the person's message as a turn's start does, then mark the chat's items."""
+        with Session(engine) as session:
+            agent_mod._ensure_conversation(store, chat_id, user, "next", session=session)
+            agent_mod._persist_user_turn(store, chat_id, "next", author=user, session=session)
+            if message_first:
+                holding.set()
+                assert go_on.wait(10)
+            session.commit()
+        turn_events.read_chat_notices(user, chat_id)
+
+    configure_notification_preferences(engine)
+    try:
+        with Session(engine) as session:
+            session.add(AgentConversationModel(id=chat_id, username=user, title="t"))
+            session.flush()
+            reply = AgentMessageModel(conversation_id=chat_id, role="assistant", content="answer")
+            session.add(reply)
+            session.commit()
+            reply_id = reply.id
+        notify = partial(turn_events._send_notice, user, "answer_ready", chat_id, str(reply_id), reply_id, waits)
+        first, second = (write, notify) if message_first else (notify, write)
+        with ThreadPoolExecutor(2) as threads:
+            one = threads.submit(first)
+            assert holding.wait(10)
+            other = threads.submit(second)
+            time.sleep(0.3)
+            assert not other.done()
+            go_on.set()
+            one.result(10)
+            other.result(10)
+        with Session(engine) as session:
+            rows = session.scalars(select(NotificationModel).where(NotificationModel.username == user)).all()
+            assert [row.read_at is not None for row in rows] == ([] if message_first else [True])
+    finally:
+        go_on.set()
+        configure_notification_preferences(None)
+        with Session(engine) as session:
+            session.execute(delete(NotificationModel).where(NotificationModel.username == user))
+            session.execute(delete(AgentConversationModel).where(AgentConversationModel.id == chat_id))
+            session.commit()
+        engine.dispose()
+
+
+@pytest.mark.usefixtures("store")
 async def test_a_server_that_stops_does_not_wait_to_tell_of_a_ready_answer(
     chat: _RunningChat, pushed: _Channel, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -399,10 +567,11 @@ async def test_a_turn_without_a_log_sends_nothing(
 
 
 @pytest.mark.usefixtures("store")
+@pytest.mark.parametrize("stays", [True, False])
 async def test_the_person_whose_turn_it_is_gets_the_notification(
-    chat: _RunningChat, pushed: _Channel, monkeypatch: pytest.MonkeyPatch
+    chat: _RunningChat, pushed: _Channel, monkeypatch: pytest.MonkeyPatch, stays: bool
 ) -> None:
-    """An editor's turn in a shared chat tells the editor, and not the owner."""
+    """An editor's turn tells the editor, and not the owner. The editor's own request counts while it stays open."""
     with Session(chat.engine) as session:
         session.add(
             ChatShareGrantModel(
@@ -416,14 +585,17 @@ async def test_the_person_whose_turn_it_is_gets_the_notification(
         )
         session.commit()
     _took_a_minute(monkeypatch)
-    chat.gate.set()
     body = {"user_message": "slow", "conversation_id": chat.conversation_id, "steer_key": _KEY, "detach": True}
     client = _Stream(chat.app, "POST", _POST, name=_EDITOR, json=body)
-    await client.until("conversation_meta")
-    await client.leave()
+    await client.until("partial")
+    assert "turn_id" not in client.text
+    if not stays:
+        await client.leave()
+    chat.gate.set()
+    await client.task if stays else await _ended()
     await _settled()
     with Session(chat.engine) as session:
-        assert session.scalars(select(NotificationModel.username)).all() == [_EDITOR]
+        assert session.scalars(select(NotificationModel.username)).all() == ([] if stays else [_EDITOR])
 
 
 async def test_a_redis_that_does_not_answer_counts_as_nobody(
@@ -570,9 +742,9 @@ async def test_no_channel_gets_any_part_of_the_chat(
 
 def test_a_deleted_chat_sends_nothing(chat: _RunningChat, pushed: _Channel) -> None:
     """Another API process deleted it, so only the database knows."""
-    turn_events._send_notice(_ALICE, "answer_ready", "gone", "1")
+    turn_events._send_notice(_ALICE, "answer_ready", "gone", "1", 10**6, lambda: True)
     assert pushed.sent == []
-    turn_events._send_notice(_ALICE, "answer_ready", chat.conversation_id, "1")
+    turn_events._send_notice(_ALICE, "answer_ready", chat.conversation_id, "1", 10**6, lambda: True)
     assert len(pushed.sent) == 1
 
 
