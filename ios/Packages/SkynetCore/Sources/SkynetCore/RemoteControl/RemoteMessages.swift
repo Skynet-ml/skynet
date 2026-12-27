@@ -97,7 +97,7 @@ public struct RemoteCommandStatus: Decodable, Sendable, Equatable {
     }
 
     public let state: State
-    /// `ok`, or why it was refused. `result_unknown` after a stop of the app: the work can have happened.
+    /// `ok`, or why it was refused or failed. `result_unknown` after a stop of the app: the work can have happened.
     public let code, reason, message: String?
     /// What the command made, such as `turn_id` or `queued_message_id`.
     public let ids: [String: String]?

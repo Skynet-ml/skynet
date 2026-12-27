@@ -629,9 +629,13 @@ def test_status_tells_what_became_of_a_command() -> None:
     log.finish("phone", command.command_id, Result(Code.OK, {"queued_message_id": "q-1"}))
     done = {"state": "done", "code": "ok", "ids": {"queued_message_id": "q-1"}}
     assert ask_status(log, command.command_id) == done
-    log.finish("phone", command.command_id, Result(Code.FAILED, {}, "turn_running", "A turn runs."))
-    failure = {"state": "done", "code": "failed", "reason": "turn_running", "message": "A turn runs.", "ids": {}}
+    log.finish("phone", command.command_id, Result(Code.FAILED, {}, "hook_timeout", "A hook did not end."))
+    failure = {"state": "done", "code": "failed", "reason": "hook_timeout", "message": "A hook did not end.", "ids": {}}
     assert ask_status(log, command.command_id) == failure
+    for reason in ("turn_running", "other_turn", "already_started"):
+        log.finish("phone", command.command_id, Result(Code.FAILED, {}, reason))
+        nothing = {"state": "refused", "code": "failed", "reason": reason, "ids": {}}
+        assert ask_status(log, command.command_id) == nothing
     log.finish("phone", command.command_id, Result(Code.NOT_ALLOWED, {}, "mode"))
     refusal = {"state": "refused", "code": "not_allowed", "reason": "mode", "ids": {}}
     assert ask_status(log, command.command_id) == refusal

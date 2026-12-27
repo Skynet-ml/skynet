@@ -290,7 +290,7 @@ A phone gets an answer only for its own commands.
 | `state` | Meaning |
 | --- | --- |
 | `done` | It ended. With the code `ok`, `ids` has what it made. With `failed`, `reason` says what went wrong. A part of the work can have happened, for example a push that got no answer in time. After a stop of the app in the middle, `code` is `result_unknown`: the work can have happened. |
-| `refused` | The computer did not start it. `code` and `reason` say why. |
+| `refused` | The computer did not start it. `code` and `reason` say why. The reasons `turn_running`, `other_turn` and `already_started` are here too, although their code is `failed`. |
 | `running` | The work runs now |
 | `not_known` | The computer does not have this command now |
 
@@ -380,8 +380,10 @@ The encrypted text is about one third larger.
   leaves the queue held. A message keeps the settings of the moment when the person sent it. The computer checks the
   limits again when it starts. If they refuse it, it stays in the held queue with a `problem`.
   * `chats.edit_queued` replaces the text. With `media_ids` it also replaces the files. Without them the files stay.
-    The text is from the phone now, so `from_device` becomes the phone and its limits hold. The mode limit checks the
-    mode of the message: a phone cannot edit or send a message of the computer that has a wider mode.
+    The text is from the phone now, so `from_device` becomes the phone.
+  * **Mode limit.** For `chats.edit_queued` and `chats.send_queued` the computer checks the mode of that message against
+    the limit of now, also when the message is from the computer or from another phone. `chats.resume_queue` is refused
+    when any waiting message has a wider mode. The code is `not_allowed`, and the queue stays held.
   * `chats.take_back` removes a message and gives back its text and files. When it began, the reason is
     `already_started`. This is also true for the other commands with a `queued_message_id`.
   * `chats.send_queued` starts one message now. During a turn it steers this turn, and the head must have its id.

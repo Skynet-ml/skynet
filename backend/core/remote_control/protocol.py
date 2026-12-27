@@ -1409,6 +1409,10 @@ def earlier_result(log: CommandLog, phone_id: str, command: Command | ExpiredCom
     return Result(Code.IN_PROGRESS if entry.state == "running" else Code.RESULT_UNKNOWN)
 
 
+# With these reasons a command of a chat did nothing, so the phone can offer to send the text again.
+_NOT_STARTED = frozenset({"turn_running", "other_turn", "already_started"})
+
+
 def _status(entry: LogEntry | None) -> Result:
     """Tell a phone what became of one of its commands, with no text of a chat.
 
@@ -1423,9 +1427,10 @@ def _status(entry: LogEntry | None) -> Result:
     if entry.state == "running":
         return Result(Code.OK, {"state": "running"})
     result = entry.result or Result(Code.RESULT_UNKNOWN)
+    # A handler can fail after a part of the work, and after a crash nobody knows. So both are not "refused".
+    has_run = result.code in (Code.OK, Code.FAILED, Code.RESULT_UNKNOWN) and result.reason not in _NOT_STARTED
     body: dict[str, Any] = {
-        # A handler can fail after a part of the work, and after a crash nobody knows. So both are not "refused".
-        "state": "done" if result.code in (Code.OK, Code.FAILED, Code.RESULT_UNKNOWN) else "refused",
+        "state": "done" if has_run else "refused",
         "code": str(result.code),
         "ids": {name: result.body[name] for name in RESULT_IDS if name in result.body},
     }
