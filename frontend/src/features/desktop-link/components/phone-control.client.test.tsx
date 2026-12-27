@@ -64,7 +64,7 @@ const phone = (id: string, name: string, removed = false, signed_out = false) =>
 });
 type Computer = ReturnType<typeof mac>;
 const mac = (id: string, name: string, phones: Array<ReturnType<typeof phone>>) => ({
-  id, name, phones, removal_id: `rc_${id}`, enabled: true, last_seen_at: "2026-12-02T10:00:00Z",
+  id, name, phones, removal_id: `rc_${id}`, enabled: true, signed_out: false, last_seen_at: "2026-12-02T10:00:00Z",
 });
 let computers: Computer[] = [];
 let duringDelete = () => {};
@@ -236,5 +236,13 @@ void test("a person removes a computer after a confirmation", async () => {
     assert.equal((box.textContent ?? "").includes("Old Mac"), false);
     assert.equal((box.textContent ?? "").includes("Ada's phone"), false);
     assert.ok(button(box, "Remove Studio Mac"));
+  });
+});
+
+void test("a computer that signed out does not show phone control as on", async () => {
+  computers = [{ ...mac("c1", "Old Mac", []), enabled: false, signed_out: true }];
+  await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
+    assert.match(box.textContent ?? "", /Old MacSigned out · Last used 2026-12-02/);
+    assert.ok(button(box, "Remove Old Mac"));
   });
 });

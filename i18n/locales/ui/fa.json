@@ -1559,6 +1559,7 @@
   "settings.security.computers.description": "تلفن‌های جفت‌شدهٔ شما می‌توانند این رایانه‌ها را کنترل کنند. رایانه‌ای را که دیگر استفاده نمی‌کنید حذف کنید.",
   "settings.security.computers.on": "کنترل با تلفن روشن است",
   "settings.security.computers.off": "کنترل با تلفن خاموش است",
+  "settings.security.computers.signed_out": "از حساب خارج شده",
   "settings.security.computers.confirm_body": "هیچ تلفنی دیگر نمی‌تواند {name} را کنترل کند. رایانه در حساب شما می‌ماند. برای استفادهٔ دوباره، کنترل با تلفن را در آن روشن کنید، در مرورگر تأیید کنید و تلفن‌هایتان را دوباره جفت کنید. برای قطع فوری اتصال مستقیم، کنترل با تلفن را در خود رایانه خاموش کنید.",
   "settings.security.passkeys.add": "افزودن کلید عبور",
   "settings.security.passkeys.added": "کلید عبور اضافه شد",

@@ -167,7 +167,8 @@ class ComputerWithPhones(BaseModel):
     removal_id: str = Field(description="Removes the computer.")
     name: str
     platform: str = Field(description="`mac` or `windows`.")
-    enabled: bool
+    enabled: bool = Field(description="Whether phone control is on. False for a computer that signed out.")
+    signed_out: bool = Field(description="True when the sign-in of the computer ended.")
     last_seen_at: datetime
     phones: list[PairedPhone]
 
@@ -401,14 +402,17 @@ def create_remote_control_router(*, job_store) -> APIRouter:
             The computers. A removed phone stays until the computer confirms it.
         """
         _require_web(request, user)
+        now = datetime.now(UTC)
         with Session(job_store.engine) as session:
+            signed_out = registry.signed_out_computers(session, user.username, now)
             return [
                 ComputerWithPhones(
                     id=computer.id,
                     removal_id=computer.removal_id,
                     name=computer.name,
                     platform=computer.platform,
-                    enabled=computer.enabled,
+                    enabled=computer.enabled and computer.id not in signed_out,
+                    signed_out=computer.id in signed_out,
                     last_seen_at=as_utc(computer.last_seen_at),
                     phones=[
                         PairedPhone(
@@ -421,7 +425,7 @@ def create_remote_control_router(*, job_store) -> APIRouter:
                         for phone, ended in phones
                     ],
                 )
-                for computer, phones in registry.account_devices(session, user.username, datetime.now(UTC))
+                for computer, phones in registry.account_devices(session, user.username, now)
             ]
 
     @router.delete("/phones/{phone_id}", status_code=204, summary="Remove a paired phone")

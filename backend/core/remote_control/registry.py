@@ -25,12 +25,13 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import ColumnElement, Engine, and_, delete, exists, func, select, update
 from sqlalchemy.orm import Session
 
-from ..api.desktop_auth import REMOTE_SCOPE, has_live_refresh_token
+from ..api.desktop_auth import REMOTE_SCOPE, as_utc, has_live_refresh_token
 from ..api.errors import DomainError
 from ..api.phone_auth import CLIENT_KIND_DESKTOP
 from ..api.token_hashing import hash_api_token
 from ..config import settings
 from ..storage.models import (
+    DesktopLinkCodeModel,
     DesktopLinkModel,
     RemoteAuditModel,
     RemoteComputerModel,
@@ -331,6 +332,37 @@ def create_challenge(session: Session, link_id: str, now: datetime) -> str:
     return challenge
 
 
+def _take_remote_scope(session: Session, link_id: str) -> None:
+    """Take the ``remote`` scope from a link, which stays signed in for everything else.
+
+    Args:
+        session: Open session; the caller commits.
+        link_id: The desktop link.
+    """
+    link = session.get(DesktopLinkModel, link_id, with_for_update=True, populate_existing=True)
+    if link is not None:
+        link.scopes = " ".join(scope for scope in link.scopes.split() if scope != REMOTE_SCOPE)
+
+
+def _approved_at(session: Session, link_id: str) -> datetime:
+    """Return when a person approved a link in the browser.
+
+    The link starts only when the computer exchanges the code, up to a minute
+    after the approval.
+
+    Args:
+        session: Open session.
+        link_id: A desktop link that exists.
+
+    Returns:
+        The time of the link code, or of the link when it has no code.
+    """
+    approved = session.scalar(
+        select(func.min(DesktopLinkCodeModel.created_at)).where(DesktopLinkCodeModel.link_id == link_id)
+    )
+    return as_utc(approved or session.get_one(DesktopLinkModel, link_id).created_at)
+
+
 def register_computer(
     session: Session,
     username: str,
@@ -366,7 +398,8 @@ def register_computer(
     Raises:
         DomainError: 400 ``remote.challenge_invalid``, ``remote.invalid_key``
             or ``remote.invalid_signature``; 401 when the account is gone; 403
-            ``desktop.scope_missing`` when the computer was removed; 409
+            ``desktop.scope_missing`` when the computer was removed after the
+            person approved this link; 409
             ``remote.computer_limit``.
     """
     # One UPDATE decides, so two calls with one challenge cannot both pass.
@@ -401,6 +434,12 @@ def register_computer(
     )
     if REMOTE_SCOPE not in (scopes or "").split():
         raise DomainError("desktop.scope_missing", status=403, scope=REMOTE_SCOPE)
+    row = session.get(RemoteComputerModel, (username, computer), with_for_update=True, populate_existing=True)
+    if row is not None and row.removed_at is not None and _approved_at(session, link_id) <= as_utc(row.removed_at):
+        # The key shows that this link belongs to the removed computer, so it loses the scope as the other one did.
+        _take_remote_scope(session, link_id)
+        session.commit()
+        raise DomainError("desktop.scope_missing", status=403, scope=REMOTE_SCOPE)
     _detach_other_computers(session, username, link_id, computer, now)
     # A computer that signed out or turned phone control off frees its place: no phone can use it.
     others = session.scalar(
@@ -415,7 +454,6 @@ def register_computer(
     )
     if (others or 0) >= settings.remote_control_max_computers:
         raise DomainError("remote.computer_limit", status=409, limit=settings.remote_control_max_computers)
-    row = session.get(RemoteComputerModel, (username, computer), with_for_update=True)
     if row is None:
         row = RemoteComputerModel(username=username, id=computer, public_key=public_key, created_at=now)
         session.add(row)
@@ -713,6 +751,24 @@ def account_devices(
     return [(computer, [entry for entry in phones if entry[0].computer_id == computer.id]) for computer in computers]
 
 
+def signed_out_computers(session: Session, username: str, now: datetime) -> set[str]:
+    """Return the ids of the computers whose link cannot sign in any more.
+
+    Args:
+        session: Open session.
+        username: The account.
+        now: Current UTC time.
+
+    Returns:
+        The computer ids.
+    """
+    return set(
+        session.scalars(
+            select(RemoteComputerModel.id).where(RemoteComputerModel.username == username, ~_computer_linked(now))
+        )
+    )
+
+
 def phone_computers(
     session: Session, username: str, phone_link_id: str, now: datetime
 ) -> list[tuple[RemoteComputerModel, str | None]]:
@@ -810,8 +866,8 @@ def remove_computer(session: Session, username: str, removal_id: str, now: datet
         raise DomainError("remote.computer_not_found", status=404)
     if row.link_id == _NO_LINK:
         return
-    link = session.get(DesktopLinkModel, row.link_id, with_for_update=True, populate_existing=True)
-    if link is not None:
-        link.scopes = " ".join(scope for scope in link.scopes.split() if scope != REMOTE_SCOPE)
+    _take_remote_scope(session, row.link_id)
+    # The row stays, so register_computer can refuse a link that a person approved before this moment.
+    row.removed_at = now
     _detach(session, row, now, actor=actor, command_type="remove_computer")
     session.commit()

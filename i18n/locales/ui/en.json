@@ -2011,6 +2011,7 @@
   "settings.security.computers.description": "Your paired phones can control these computers. Remove a computer that you do not use any more.",
   "settings.security.computers.on": "Phone control is on",
   "settings.security.computers.off": "Phone control is off",
+  "settings.security.computers.signed_out": "Signed out",
   "settings.security.computers.confirm_body": "No phone can control {name} any more. The computer stays signed in. To use it again, turn on phone control there, approve it in the browser and pair your phones again. To stop a direct connection now, turn off phone control on the computer.",
   "settings.security.passkeys.add": "Add passkey",
   "settings.security.passkeys.added": "Passkey added",

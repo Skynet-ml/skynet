@@ -120,7 +120,13 @@ export function PhoneControlComputersList({
               {computer.name}
             </p>
             <p className="text-xs text-muted-foreground">
-              {msg(computer.enabled ? "settings.security.computers.on" : "settings.security.computers.off")}
+              {msg(
+                computer.signed_out
+                  ? "settings.security.computers.signed_out"
+                  : computer.enabled
+                    ? "settings.security.computers.on"
+                    : "settings.security.computers.off",
+              )}
               {" · "}
               {formatMsg("settings.security.macs.last_used", {
                 date: formatDate(computer.last_seen_at).replace(/\s/g, "\u00a0"),
