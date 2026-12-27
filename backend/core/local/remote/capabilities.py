@@ -111,6 +111,8 @@ class Model:
     key_id: str | None = None
     # Whether the name comes from OpenRouter's catalog, and not from a CLI or a server of the person.
     from_catalog: bool = False
+    # Whether the model reads images, or ``None`` when nobody told this computer.
+    images: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,8 @@ class Choices:
     keys: Mapping[str, ProviderKeyView]
     folders: Mapping[str, str]
     repositories: Mapping[str, Repository]
+    # ``ready``, ``loading`` or ``unknown``.
+    models_state: str
 
 
 @dataclass(frozen=True)
@@ -297,7 +301,26 @@ def read_choices(
         repositories={
             opaque("repository", repository.name.lower()): repository for repository in _repositories(engine, limits)
         },
+        models_state=_models_state(clis, menu),
     )
+
+
+def _models_state(clis: Sequence[KnownCli], menu: Sequence[CatalogModel]) -> str:
+    """Tell whether the list of the models is complete, so that the phone never shows a missing model as gone.
+
+    Args:
+        clis: The CLIs.
+        menu: The models of the saved keys and of Skynet credit.
+
+    Returns:
+        ``ready`` when each CLI that can run and the server gave their lists. ``loading`` while a missing list of a CLI
+        is on its way, else ``unknown``.
+    """
+    missing = [cli for cli in clis if cli.installed and cli.enabled and not cli.is_listed]
+    if any(cli.is_listing for cli in missing):
+        return "loading"
+    # Phone control needs the account link, and its catalog is never empty.
+    return "unknown" if missing or all(row.byok_provider for row in menu) else "ready"
 
 
 def _cli_model(cli: KnownCli, row: Mapping[str, Any]) -> Model:
@@ -342,6 +365,8 @@ def _menu_model(row: CatalogModel, key: ProviderKeyView | None) -> Model | None:
         return None
     efforts = tuple(level for level in row.reasoning_efforts or [] if _is(level, EFFORT))
     default = row.default_reasoning_effort
+    # A key with an own endpoint lists what that server names, also under the name of OpenRouter.
+    from_catalog = not provider or (key is not None and not key.api_base)
     return Model(
         id="",
         value=row.value,
@@ -355,8 +380,8 @@ def _menu_model(row: CatalogModel, key: ProviderKeyView | None) -> Model | None:
         # Skynet's own agent has no plan mode.
         plan=False,
         key_id=key.id if key else None,
-        # A key with an own endpoint lists what that server names, also under the name of OpenRouter.
-        from_catalog=not provider or (key is not None and not key.api_base),
+        from_catalog=from_catalog,
+        images=row.supports_vision if from_catalog else None,
     )
 
 
@@ -574,6 +599,7 @@ def _model_rows(models: Iterable[Model]) -> list[dict[str, Any]]:
             **({"cli_id": model.cli_id} if model.cli_id else {}),
             **({"default_effort": model.default_effort} if model.default_effort else {}),
             **({"key_id": model.key_id} if model.key_id else {}),
+            **({"images": model.images} if model.images is not None else {}),
         }
         for model in models
     ]
@@ -646,10 +672,12 @@ def report(choices: Choices, *, name: str, app_version: str, limits: Mapping[str
                 "installed": cli.installed,
                 "enabled": cli.enabled,
                 "signed_in": _cli_sign_in(cli, accounts.get(cli.id, [])),
+                "steer": "into_turn" if cli.steers else "none",
             }
             for cli in choices.clis
         ],
         "models": _model_rows(choices.models.values()),
+        "models_state": choices.models_state,
         "accounts": account_rows,
         "saved_keys": [
             {

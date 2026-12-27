@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
+from pathlib import Path
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -21,16 +22,17 @@ from sqlalchemy.orm import Session
 
 from ....api.errors import DomainError
 from ....config import settings
+from ....connectors.github import PROVIDER
 from ....connectors.github_repo import RepoFetchError
 from ....remote_control.protocol import Code, Command, Result
 from ....storage.models import AgentConversationModel
-from ... import byok_sync, cli_accounts, command_sandbox, workspace
+from ... import byok_sync, cli_accounts, command_sandbox, git_access, workspace
 from ...clones import WorkspaceError
 from .. import capabilities, policy
 from ..capabilities import Choice, ChoiceError, Choices
 from ..policy import LimitError, Limits
 from ..turns import RemoteTurn
-from .base import CommandContext, GroupHandler, Run, Services
+from .base import CommandContext, FixedText, GroupHandler, Run, Services
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +48,9 @@ _START_REFUSALS = {
     "billing.byok_missing_connection": ("key_not_working", capabilities.REFUSALS["key_not_working"]),
     "billing.byok_key_undecryptable": ("key_not_working", capabilities.REFUSALS["key_not_working"]),
 }
+_NOT_STARTED = ("start_failed", "The chat did not start.")
+# How often the phone hears of a step that goes on, so that a phone that comes back sees it too.
+_TELL_SECONDS = 10.0
 # Two copies of one start at the same time wait for each other.
 _starts: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 
@@ -143,6 +148,26 @@ def ask_sign_in(provider_id: str, account: cli_accounts.CliAccount | None) -> bo
     return capabilities.known_sign_in(provider_id, account)
 
 
+def has_branch(choice: Choice) -> bool:
+    """Ask GitHub whether the branch of a new clone is still there, before anything is downloaded.
+
+    Args:
+        choice: The choice, with a repository.
+
+    Returns:
+        Whether the repository has exactly this branch.
+
+    Raises:
+        RepoFetchError: Git cannot read the repository.
+    """
+    method = git_access.method_for(PROVIDER)
+    if method is None or choice.repository is None:
+        raise RepoFetchError("Only the desktop app clones a repository into a local folder.")
+    ref = f"refs/heads/{choice.branch}"
+    # The list can also have a longer name that ends the same.
+    return any(name == ref for _, name in git_access._ls_remote(method, choice.repository, ref))
+
+
 def clone(choice: Choice) -> None:
     """Clone the repository of a new chat when it has no clone yet.
 
@@ -165,6 +190,9 @@ class Steps:
     start: Callable[[NewChat], Awaitable[None]]
     # Asks the limits again, and raises ``LimitError``.
     check_limits: Callable[[], None]
+    has_branch: Callable[[Choice], bool]
+    # Tells the phone the step that runs now: ``clone`` or ``start``.
+    tell: Callable[[str], None]
     signed_in: Callable[[str, cli_accounts.CliAccount | None], bool | None] = ask_sign_in
     clone: Callable[[Choice], None] = clone
 
@@ -174,13 +202,13 @@ def refused(reason: str, message: str | None = None) -> Result:
 
     Args:
         reason: A code of :data:`~..capabilities.REFUSALS`, or ``no_credit`` or ``start_failed``.
-        message: Another text than the one of the code.
+        message: Another text than the one of the code, with no value in it.
 
     Returns:
         ``not_allowed`` for a mode above a limit, else ``failed``.
     """
     code = Code.NOT_ALLOWED if reason in ("mode_above_limit", "full_access_off") else Code.FAILED
-    return Result(code, reason=reason, message=message or capabilities.REFUSALS[reason])
+    return Result(code, reason=reason, message=FixedText(message or capabilities.REFUSALS[reason]))
 
 
 def limit_refused(error: LimitError, body: Mapping[str, Any]) -> Result:
@@ -235,8 +263,9 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
             return started
         try:
             choice = await asyncio.to_thread(_choose, body, steps)
-            if choice.repository is not None:
-                await asyncio.to_thread(_clone, choice, steps)
+            if choice.repository is not None and not (Path(choice.folder) / ".git").is_dir():
+                await _clone(choice, steps)
+            steps.tell("start")
             await steps.start(
                 NewChat(
                     chat_id=chat_id,
@@ -258,26 +287,52 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
             return refused("repository_not_allowed", "Your computer cannot clone this repository.")
         except DomainError as error:
             logger.warning("A new chat of a phone did not start (%s)", error.code)
-            reason, message = _START_REFUSALS.get(error.code, ("start_failed", "The chat did not start."))
+            reason, message = _START_REFUSALS.get(error.code, _NOT_STARTED)
             return refused(reason, message)
+        except Exception as error:
+            logger.warning("A new chat of a phone failed (%s)", type(error).__name__)
+            return refused(*_NOT_STARTED)
     return started
 
 
-def _clone(choice: Choice, steps: Steps) -> None:
-    """Clone the repository directly after a new check of the limits.
+async def _clone(choice: Choice, steps: Steps) -> None:
+    """Clone the repository, and tell the phone about it until the clone ends.
 
-    Both are in one call, because a change of a limit can cancel the task only between two calls. The clone can take
-    minutes, so it does not hold back a change. The start asks the limits again before it stores the message.
+    The limits are asked directly before each contact with GitHub. The clone can take minutes, so it does not hold back
+    a change of a limit. The start asks the limits again before it stores the message. A clone that fails leaves
+    nothing at its place, so the next try starts new.
 
     Args:
         choice: The choice, with a repository.
         steps: What the start calls.
 
     Raises:
+        ChoiceError: GitHub does not have the branch any more.
         LimitError: A limit changed after the choices were checked.
     """
-    steps.check_limits()
-    steps.clone(choice)
+
+    def find_branch() -> bool:
+        """Look for the branch, in one call with the check of the limits."""
+        steps.check_limits()
+        return steps.has_branch(choice)
+
+    def clone_now() -> None:
+        """Clone, in one call with the check of the limits."""
+        steps.check_limits()
+        steps.clone(choice)
+
+    if not await asyncio.to_thread(find_branch):
+        raise ChoiceError("branch_not_found")
+    work = asyncio.create_task(asyncio.to_thread(clone_now))
+    try:
+        while not work.done():
+            steps.tell("clone")
+            await asyncio.wait({work}, timeout=_TELL_SECONDS)
+    except asyncio.CancelledError:
+        # The thread goes on to its end, and nobody waits for its error any more.
+        work.add_done_callback(lambda task: task.cancelled() or task.exception())
+        raise
+    work.result()
 
 
 def _choose(body: Mapping[str, Any], steps: Steps) -> Choice:
@@ -306,6 +361,8 @@ class Handler(GroupHandler):
     """The handler of the group ``new_chat``."""
 
     group = "new_chat"
+    # A clone can take minutes, and nothing else of the group needs its result. Two copies of one start have a lock.
+    urgent = frozenset({"new_chat.capabilities", "new_chat.start"})
 
     def __init__(self, services: Services) -> None:
         """Start with no known model.
@@ -443,8 +500,19 @@ class Handler(GroupHandler):
             with context.commit(context.body["permission_mode"]):
                 pass
 
+        def tell(step: str) -> None:
+            """Send the step to each open session of the phone.
+
+            Args:
+                step: The step.
+            """
+            event = {"type": "new_chat.progress", "client_turn_id": context.body["client_turn_id"], "step": step}
+            self.services.emit(context.phone_id, [event])
+
         steps = Steps(
             check_limits=check_limits,
+            has_branch=has_branch,
+            tell=tell,
             read=lambda: self._read(policy.read_limits(engine, username)),
             is_stored=partial(is_stored, engine, username),
             sync_keys=partial(sync_keys, engine, username),

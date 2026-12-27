@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -48,6 +49,8 @@ from .clones import WorkspaceError, clone_folder, existing_clone
 _CLONE_TIMEOUT_SECONDS = 600.0
 # A virus scanner keeps new files open for a moment, and Windows moves no folder with an open file.
 _RENAME_WAITS_SECONDS = (0.1, 0.4, 1.0, 2.0)
+# What ``mkdtemp`` adds to the name of a scratch folder.
+_SCRATCH_END = re.compile(r"[a-z0-9_]{8}")
 _LOCKS_GUARD = threading.Lock()
 _LOCKS: dict[Path, threading.Lock] = {}
 
@@ -155,6 +158,26 @@ def _move(target: Path, folder: Path) -> None:
     target.rename(folder)
 
 
+def _remove_half_clones(folder: Path) -> None:
+    """Remove what an app that ended in the middle of a clone left next to the clone's place.
+
+    Hold the lock of the folder: no other clone of the repository runs then.
+
+    Args:
+        folder: The clone's place.
+    """
+    prefix = f".{folder.name}.clone-"
+    for entry in list(folder.parent.iterdir()):
+        # A repository can have such a name too, and only its clone has a ".git" of its own.
+        if (
+            entry.name.startswith(prefix)
+            and _SCRATCH_END.fullmatch(entry.name.removeprefix(prefix))
+            and not is_link(entry)
+            and not (entry / ".git").exists()
+        ):
+            remove_tree(entry)
+
+
 def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> tuple[Path, bool]:
     """Clone a repository into its folder once, and return the folder.
 
@@ -194,6 +217,7 @@ def ensure_clone(state_dir: str, repository: str, branch: str | None = None) -> 
             raise RepoFetchError("Only the desktop app clones a repository into a local folder.")
         remote, environment = git_access.host_remote_and_env(method, repository)
         folder.parent.mkdir(parents=True, exist_ok=True)
+        _remove_half_clones(folder)
         # Clone next to the folder and rename at the end, so a failed clone leaves nothing at the folder.
         scratch = Path(tempfile.mkdtemp(dir=folder.parent, prefix=f".{folder.name}.clone-"))
         try:

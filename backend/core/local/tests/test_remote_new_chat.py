@@ -36,13 +36,14 @@ from ...storage.models import (
     AgentMessageModel,
     Base,
     BillingProviderKeyModel,
+    ChatMediaModel,
     RemoteControlChatModel,
     RemoteControlCommandModel,
     RemoteControlFolderModel,
     RemoteControlLimitsModel,
     RemoteControlPhoneModel,
 )
-from .. import byok_sync, cli_accounts, cli_commands, cli_quota, command_sandbox, workspace
+from .. import byok_sync, cli_accounts, cli_commands, cli_quota, command_sandbox, git_access, workspace
 from ..chat_providers import acp_registry, antigravity_sign_in, registry
 from ..chat_providers.base import ChatMode, ProviderModel, SignedOutModels
 from ..cli_accounts import CliAccount
@@ -52,6 +53,7 @@ from ..remote import capabilities, command_log, policy
 from ..remote.bridge import Bridge
 from ..remote.capabilities import ChoiceError, Choices
 from ..remote.handlers import new_chat
+from ..remote.handlers.base import FixedText
 from ..remote.handlers.new_chat import NewChat, Steps
 from ..remote.policy import LimitError
 from ..remote.turns import TurnSettings
@@ -138,7 +140,8 @@ def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     for name in ("_codex_rows", "_last_models", "_installed"):
         monkeypatch.setattr(registry, name, {})
-    monkeypatch.setattr(registry, "_signed_out", set())
+    for name in ("_signed_out", "_answered"):
+        monkeypatch.setattr(registry, name, set())
     monkeypatch.setattr(antigravity_sign_in, "SIGN_IN", antigravity_sign_in.SignIn())
     monkeypatch.setattr(cli_quota, "_cache", {})
     monkeypatch.setattr(cli_quota, "_last_good", {})
@@ -188,6 +191,7 @@ class Computer:
         )
         model = ProviderModel("m1", "Model 1", efforts=("low", "high"))
         registry._installed.update(dict.fromkeys(BUILT_IN, True))
+        registry._answered.update(BUILT_IN)
         registry._last_models.update({name: [model] for name in BUILT_IN if name not in ("codex-cli", "antigravity")})
         registry._codex_rows["first"] = registry._menu_rows(registry.PROVIDERS["codex-cli"], None, [model], {})  # fmt: skip
 
@@ -679,6 +683,140 @@ def test_a_very_large_computer_fits(computer: Computer) -> None:
     assert to_parts(_dump(made, CAPABILITIES))
 
 
+# --- What a CLI does with a text into its turn ---
+
+
+def test_the_steer_support_of_each_cli(computer: Computer) -> None:
+    """The report says what the code of each provider does. No CLI here ends its running tool for a text."""
+    steers = {cli["cli_id"]: cli["steer"] for cli in computer.report()["clis"]}
+    assert steers == {**dict.fromkeys(BUILT_IN, "into_turn"), "kiro": "none", "copilot": "none"}
+
+
+async def test_a_cli_with_no_steer_takes_no_text() -> None:
+    """``none`` is true: the session refuses the text, and the message then waits for the next turn."""
+    for name in ("kiro", "copilot"):
+        assert await registry.PROVIDERS[name].create().steer("text") is False
+
+
+@pytest.mark.parametrize("name", ["codex-cli", "muse"])
+async def test_a_text_during_a_requested_compaction_stops_nothing(name: str) -> None:
+    """The session refuses the text and sends nothing to the CLI, so the compaction and the text both stay."""
+    session: Any = registry.PROVIDERS[name].create()
+    session._turn_id = session._thread_id = "turn"
+    session._compacting = True
+
+    async def refuse(*_args: Any, **_kwargs: Any) -> None:
+        """Fail on each request."""
+        raise AssertionError("A request went to the CLI.")
+
+    session._request = session._command = refuse
+    assert await session.steer("text") is False
+
+
+async def test_pi_refuses_a_text_during_a_compaction_with_no_harm() -> None:
+    """Pi answers with an error then, and the text goes back to wait."""
+    session: Any = registry.PROVIDERS["pi"].create()
+    session._in_turn = True
+    sent: list[dict[str, Any]] = []
+
+    async def answer(command: dict[str, Any], *_args: Any, **_kwargs: Any) -> None:
+        """Refuse the prompt."""
+        sent.append(command)
+        raise importlib.import_module("core.local.chat_providers.pi").PiRpcError("compacting")
+
+    session._request = answer
+    assert await session.steer("text") is False
+    assert [command["type"] for command in sent] == ["prompt"]
+
+
+# --- The state of the model lists ---
+
+
+def test_the_state_of_the_model_lists(computer: Computer) -> None:
+    """A list that nobody read is ``unknown``, and ``loading`` while the desk reads it. Antigravity waits for a person."""
+    assert computer.report()["models_state"] == "ready"
+    registry._answered.remove("antigravity")
+    assert computer.report()["models_state"] == "ready"
+    registry._answered.remove("muse")
+    assert computer.report()["models_state"] == "unknown"
+    registry._listing["muse"] += 1
+    assert computer.report()["models_state"] == "loading"
+    registry._listing.clear()
+    # A CLI that is not installed has no list.
+    registry._installed["muse"] = False
+    assert computer.report()["models_state"] == "ready"
+    # Without the catalog of Skynet credit, the models of the server are missing.
+    computer.menu = [row for row in computer.menu if row.byok_provider]
+    assert computer.report()["models_state"] == "unknown"
+
+
+async def test_the_models_stay_after_a_restart(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A new process has the lists of the last one, says that they are old, and can start with the default model."""
+    provider, codex = registry.PROVIDERS["claude-code"], registry.PROVIDERS["codex-cli"]
+    seen: list[str] = []
+
+    async def listed(*_args: Any) -> list[ProviderModel]:
+        """Answer with one model, and note the state during the list."""
+        seen.append(computer.report()["models_state"])
+        return [ProviderModel("kept", "Kept", efforts=("low",), modes=(ChatMode.SUPERVISED,))]
+
+    for one in (provider, codex):
+        monkeypatch.setattr(type(one), "available", lambda _self: True)
+        monkeypatch.setattr(one, "list_models", listed)
+    registry._answered.difference_update(("claude-code", "codex-cli"))
+    for name in ("claude-code", "codex-cli"):
+        await registry.host_cli_listing(provider_id=name)
+    assert seen[0] == "loading"
+
+    def restart() -> None:
+        """Forget everything of the process."""
+        for part in (registry._last_models, registry._codex_rows, registry._answered, registry._installed):
+            part.clear()
+        for binary in ("claude", "codex"):
+            program = computer.state.parent / "bin" / binary
+            program.write_text("")
+            program.chmod(0o755)
+
+    restart()
+    made = computer.report()
+    assert (made["models_state"], made["default_model"]) == ("unknown", "claude-code/kept")
+    models = _by(made["models"], "model")
+    assert models["claude-code/kept"]["permission_modes"] == ["supervised"]
+    assert "codex-cli/kept" in models
+    for model in ("claude-code/kept", "codex-cli/kept"):
+        assert capabilities.resolve(computer.read(), computer.body(model=model, permission_mode="supervised"))
+    # A list that fails does not remove them.
+    monkeypatch.setattr(provider, "list_models", lambda: asyncio.sleep(0, []))
+    await registry.host_cli_listing(provider_id="claude-code")
+    assert "claude-code/kept" in _by(computer.report()["models"], "model")
+    assert computer.report()["models_state"] == "unknown"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["broken", "[]", '{"claude-code": []}', '{"claude-code": {"": [{"value": "claude-code/x"}]}}',
+     '{"claude-code": {"": [{"value": "pi/x", "label": "x", "reasoning_efforts": [], "capabilities": [], "modes": []}]}}'],
+)  # fmt: skip
+def test_a_damaged_list_file_counts_as_none(computer: Computer, text: str) -> None:
+    """The report works without the file, and the next list writes it again."""
+    file = computer.state / "chat-providers" / registry.KEPT_FILE
+    file.parent.mkdir(exist_ok=True)
+    file.write_text(text)
+    registry._last_models.clear()
+    assert not [model for model in computer.report()["models"] if model.get("cli_id") == "claude-code"]
+
+
+def test_images_only_when_the_catalog_knows(computer: Computer) -> None:
+    """A CLI and an own endpoint do not say if a model reads images, so the field is absent."""
+    seeing = {"supports_vision": True}
+    computer.menu = [row.model_copy(update=seeing if row.value.endswith("managed") else {}) for row in computer.menu]
+    models = _by(computer.report()["models"], "model")
+    assert models["openrouter/a/managed"]["images"] is True
+    assert models["openrouter::openrouter/a/keyed"]["images"] is False
+    assert "images" not in models["lab::openai/local-1"]
+    assert "images" not in models["codex-cli/m1"]
+
+
 # --- The ids ---
 
 
@@ -910,6 +1048,8 @@ class Desk:
         self.on_sync: Callable[[], None] = lambda: None
         self.error: Exception | None = None
         self.cloned: list[str | None] = []
+        self.has_branch = True
+        self.steps: list[str] = []
 
     async def start(self, chat: NewChat) -> None:
         """Store the chat as the chat route does.
@@ -946,6 +1086,8 @@ class Desk:
             signed_in=capabilities.known_sign_in,
             clone=lambda choice: self.cloned.append(choice.repository),
             check_limits=lambda: None,
+            has_branch=lambda _choice: self.has_branch,
+            tell=self.steps.append,
         )
         result = await new_chat.start_chat(USER, phone, body, steps)
         if result.code == Code.OK:
@@ -1024,6 +1166,7 @@ async def test_a_refused_start_does_no_work(desk: Desk) -> None:
         (DomainError("billing.insufficient_funds", status=402), "no_credit"),
         (DomainError("agent.media.changed", status=409), "start_failed"),
         (RepoFetchError("/Users/MARKER/clones"), "repository_not_allowed"),
+        (RuntimeError("/Users/MARKER/clones"), "start_failed"),
         (LimitError("folder"), "folder_not_allowed"),
     ],
 )
@@ -1033,6 +1176,11 @@ async def test_a_failed_start_has_no_private_text(desk: Desk, error: Exception, 
     result = await desk.run(desk.computer.body())
     assert (result.code, result.reason) == (Code.FAILED, reason)
     assert "MARKER" not in result.message
+    # The log keeps only a fixed text, and ``command.status`` gives it again.
+    assert isinstance(result.message, FixedText)
+    # The id is free again.
+    desk.error = None
+    assert (await desk.run(desk.computer.body())).code == Code.OK
     assert result.message
 
 
@@ -1047,6 +1195,45 @@ async def test_a_repository_is_cloned_first(desk: Desk) -> None:
     request = GeneralistAgentRequest(**desk.started[0].request_fields())
     assert request.workspace is not None
     assert (request.workspace.repository, request.workspace.repo_branch) == ("owner/later", "dev")
+
+
+async def test_a_missing_branch_does_no_work(desk: Desk) -> None:
+    """GitHub deleted the branch that an earlier chat had. The phone hears it before a clone, and can try again."""
+    desk.computer.approve_clones()
+    desk.computer.chat("owner/later", "dev")
+    row = desk.computer.report()["repositories"][0]
+    body = desk.computer.body(folder_id=None, repository={"repository_id": row["repository_id"], "branch": "dev"})
+    desk.has_branch = False
+    result = await desk.run(body)
+    assert (result.code, result.reason) == (Code.FAILED, "branch_not_found")
+    assert (desk.cloned, desk.started, desk.steps) == ([], [], [])
+    desk.has_branch = True
+    assert (await desk.run(body)).code == Code.OK
+    assert desk.steps == ["clone", "start"]
+
+
+async def test_a_chat_in_a_present_clone_has_no_clone_step(desk: Desk) -> None:
+    """The phone hears only of work that is there."""
+    desk.computer.approve_clones()
+    desk.computer.clone("owner/repo")
+    row = desk.computer.report()["repositories"][0]
+    desk.has_branch = False
+    wanted = {"repository_id": row["repository_id"], "branch": "main"}
+    assert (await desk.run(desk.computer.body(folder_id=None, repository=wanted))).code == Code.OK
+    assert (desk.steps, desk.cloned) == (["start"], [])
+
+
+def test_the_branch_is_asked_at_github(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the exact branch counts, because git also lists a longer name that ends the same."""
+    computer.approve_clones()
+    computer.chat("owner/later", "dev")
+    row = computer.report()["repositories"][0]
+    body = computer.body(folder_id=None, repository={"repository_id": row["repository_id"], "branch": "dev"})
+    choice = capabilities.resolve(computer.read(), body)
+    monkeypatch.setattr(git_access, "method_for", lambda _provider: "ssh")
+    answers = [[("a" * 40, "refs/heads/dev")], [("a" * 40, "refs/heads/x/refs/heads/dev")], []]
+    monkeypatch.setattr(git_access, "_ls_remote", lambda *_: answers.pop(0))
+    assert [new_chat.has_branch(choice) for _ in range(3)] == [True, False, False]
 
 
 async def test_the_request_of_the_chat_route(desk: Desk) -> None:
@@ -1258,6 +1445,7 @@ class PhoneWorld:
             return git.parent, True
 
         monkeypatch.setattr(workspace, "ensure_clone", clone)
+        monkeypatch.setattr(new_chat, "has_branch", lambda _choice: True)
         self.add(
             RemoteControlFolderModel(username=USER, path=str(clones.resolve()), kind="clones"),
             AgentConversationModel(
@@ -1302,6 +1490,7 @@ async def phoned(world: World, picked: None, monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(registry, "_last_models", {"fake": [model]})
     monkeypatch.setattr(registry, "_codex_rows", {"first": registry._menu_rows(codex, None, [model], {})})
     monkeypatch.setattr(registry, "_signed_out", set())
+    monkeypatch.setattr(registry, "_answered", {"fake", "codex-cli"})
     paused = CliAccount("a" * 32, "codex-cli", "Work", paused=True)
     cli_accounts._write({"codex-cli": [CliAccount("first", "codex-cli", "", default=True), paused], "claude-code": []})
     menu = [row for row in MENU if row.value in ("openrouter/a/managed", "lab::openai/local-1")]
@@ -1631,3 +1820,81 @@ async def test_who_pays_through_the_bridge(phoned: PhoneWorld, monkeypatch: pyte
     assert key.extra["api_key"] == FAKE_KEY
     # One sync, before the third turn.
     assert synced == [2]
+
+
+async def test_a_slow_clone_shows_its_state(phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The phone sees the step, ``command.status`` says ``running``, and other commands of the group do not wait."""
+    wanted = await phoned.approve_clones(monkeypatch)
+    phone = phoned.phone
+    clone, go_on = workspace.ensure_clone, threading.Event()
+
+    def slow(*arguments: Any) -> Any:
+        """Clone when the test says so."""
+        assert go_on.wait(10)
+        return clone(*arguments)
+
+    monkeypatch.setattr(workspace, "ensure_clone", slow)
+    monkeypatch.setattr(new_chat, "_TELL_SECONDS", 0.05)
+    command_id = phone.command("new_chat.start", await phoned.body(folder_id=None, repository=wanted))
+    try:
+        for _ in range(2):
+            # The step comes again and again, also for a phone that came back.
+            told = await phone.event("new_chat.progress")
+            assert (told["client_turn_id"], told["step"]) == ("turn-1", "clone")
+        assert (await phone.ask("command.status", {"command_id": command_id}))["body"] == {"state": "running"}
+        assert (await phoned.report())["models"]
+        assert phoned.new_chats() == []
+    finally:
+        go_on.set()
+    answer = await phone.result(command_id)
+    assert answer["code"] == "ok"
+    assert [event["step"] for event in phone.events if event["type"] == "new_chat.progress"][-1] == "start"
+    status = (await phone.ask("command.status", {"command_id": command_id}))["body"]
+    assert (status["state"], status["ids"]) == ("done", answer["body"])
+    await phoned.finished(answer["body"]["chat_id"])
+
+
+async def test_a_failed_clone_leaves_the_next_try_free(phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The phone gets a fixed reason, also from the log, and the same id then starts one chat."""
+    wanted = await phoned.approve_clones(monkeypatch)
+    phone = phoned.phone
+    clone = workspace.ensure_clone
+
+    def fail(*_args: Any) -> None:
+        """Fail as git does."""
+        raise RepoFetchError("/Users/MARKER/clones failed")
+
+    monkeypatch.setattr(workspace, "ensure_clone", fail)
+    body = await phoned.body(folder_id=None, repository=wanted)
+    command_id = phone.command("new_chat.start", body)
+    refused = await phone.result(command_id)
+    assert (refused["code"], refused["reason"]) == ("failed", "repository_not_allowed")
+    status = (await phone.ask("command.status", {"command_id": command_id}))["body"]
+    assert (status["reason"], status["message"]) == (refused["reason"], refused["message"])
+    assert "MARKER" not in json.dumps([refused, status])
+    monkeypatch.setattr(workspace, "ensure_clone", clone)
+    answer = await phone.ask("new_chat.start", {**body, "text": "Again"})
+    assert answer["code"] == "ok"
+    await phoned.finished(answer["body"]["chat_id"])
+    assert len(phoned.new_chats()) == 1
+
+
+async def test_the_first_message_carries_files(phoned: PhoneWorld) -> None:
+    """The files that this phone sent go into the message of the new chat. Another file starts nothing."""
+    body = await phoned.body(media_ids=["file-1"])
+    refused = await phoned.phone.ask("new_chat.start", body)
+    assert (refused["code"], refused["reason"]) == ("failed", "unknown_file")
+    assert phoned.new_chats() == []
+    phoned.add(
+        ChatMediaModel(
+            id="file-1", username=USER, filename="a.png", mime_type="image/png", kind="image", data=b"x",
+            byte_size=1,
+        )
+    )  # fmt: skip
+    files = phoned.world.bridge.handlers["attachments"]
+    test_remote_bridge.replace_part(files, "is_own_file", lambda phone_id, _media: phone_id == phoned.phone.id)
+    answer = await phoned.phone.ask("new_chat.start", body)
+    assert (answer["code"], answer["reason"]) == ("ok", "")
+    await phoned.finished(answer["body"]["chat_id"])
+    metadata = phoned.world.messages(answer["body"]["chat_id"])[0].router_metadata or {}
+    assert [item["name"] for item in metadata["media"]] == ["a.png"]
