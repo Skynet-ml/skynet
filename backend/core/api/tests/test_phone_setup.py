@@ -925,7 +925,24 @@ async def test_a_submit_during_the_turn_is_not_undone_by_a_later_write(phone: _P
         )
 
     results = await _turn(phone, *before, delete, {"task_background": "Later."})
-    assert results[-1]["setup_draft"]["reason"] == "submitted"
+    assert results[-1]["setup_draft"]["reason"] == "deleted"
+    assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_discard_during_the_turn_is_not_called_a_run(phone: _Phone) -> None:
+    """The person discards the setup in a web page. The turn brings nothing back and does not say that a run started."""
+    phone.store(_state())
+
+    def discard() -> None:
+        """Delete the setup as the web page does."""
+        params = {**_CHAT, "revision": phone.setup.row_of("phone-chat", ALICE).revision}
+        assert phone.client.delete(_DRAFT, params=params, headers=phone.other).json()["changed"] is True
+
+    results = await _turn(phone, discard, {"task_background": "Later."})
+    answer = results[-1]["setup_draft"]
+    assert (answer["reason"], answer["fields"], answer["skipped"]) == ("deleted", [], ["task_background"])
+    assert "Do not say that a run started" in answer["note"]
     assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
 
 
@@ -950,7 +967,7 @@ async def test_a_phone_submits_during_its_turn(phone: _Phone) -> None:
     results = await _turn(phone, _PATCH, {"metric_code": code}, files, submit, {"task_background": "Later."})
     assert (answers[0].status_code, _code(answers[0])) == (409, "wizard.setup_draft.changed")
     assert answers[1].status_code == 201, answers[1].text
-    assert results[-1]["setup_draft"]["reason"] == "submitted"
+    assert results[-1]["setup_draft"]["reason"] == "deleted"
     assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
 
 

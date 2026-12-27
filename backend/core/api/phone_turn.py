@@ -113,7 +113,8 @@ _SKIPPED_NOTE = "The setup does not hold the fields in `skipped`. Tell the perso
 _REASON_NOTES = {
     "locked": "Another open window or turn edits this setup, so nothing was saved. ",
     "submitting": "This setup is starting a run now, so nothing was saved. ",
-    "submitted": "This setup became a run during this turn, so nothing was saved. ",
+    "deleted": "This setup became a run or was discarded during this turn, so nothing was saved. "
+    "Do not say that a run started. ",
     "refused": "The server refused the save, so nothing was saved. ",
     "failed": "The save failed, so nothing was saved. ",
 }
@@ -335,8 +336,9 @@ def save_turn_patch(
         if keeps_own_setup(holder):
             reason = "submitting" if (holder or "").startswith(SUBMIT_CLIENT_PREFIX) else "locked"
             return _answer(row.revision, [], _setup_keys(patch), reason), False
+        # The row does not say if a submit or the person deleted it. Both end the setup that this turn works on.
         if row.deleted and (row.deleted_revision or 0) > deleted_before:
-            return _answer(row.revision, [], _setup_keys(patch), "submitted"), False
+            return _answer(row.revision, [], _setup_keys(patch), "deleted"), False
         previous = load_chat_setup_draft(session, username, conversation_id)
         stored = (previous or {}).get("values") or {}
         state, fields, skipped = apply_wizard_patch(draft_wizard_state(previous) or initial_wizard_state(), patch)
@@ -394,7 +396,7 @@ class PhoneTurn:
         self.used = False
 
     def start(self) -> None:
-        """Read the draft's last delete, so no save brings back a setup submitted since; never raise."""
+        """Read the draft's last delete, so no save brings back a setup deleted since; never raise."""
         if self._conversation_id is None:
             return
         try:

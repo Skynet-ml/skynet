@@ -36,7 +36,7 @@ the tool result. The agent and the app get the same `setup_draft`:
   - `locked`: an open page or a web or Mac turn holds the edit lease. That page
     keeps its own setup.
   - `submitting`: a submit starts the run now.
-  - `submitted`: the setup became a run during this turn.
+  - `deleted`: the setup became a run during this turn, or a person discarded it.
   - `refused`: the server refused the save. `code` has the error code.
   - `failed`: the save failed.
 - `note`: English text for the agent, with `skipped`. An app does not show it.
