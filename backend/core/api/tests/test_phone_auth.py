@@ -378,7 +378,7 @@ def test_phone_control_opens_only_the_list_and_the_removals(full_app: FastAPI) -
     assert len(served) == 11
     assert served & PHONE_ROUTES == {
         ("GET", "/remote-control/computers"),
-        ("DELETE", "/remote-control/phones/{phone_id}"),
+        ("DELETE", "/remote-control/phones/{pairing_id}"),
         ("DELETE", "/remote-control/computers/{removal_id}"),
     }
     assert "remote" not in PHONE_SCOPES
