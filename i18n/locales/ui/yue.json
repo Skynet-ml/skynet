@@ -2713,6 +2713,7 @@
   "settings.security.computers.on": "用手機控制已開啟",
   "settings.security.computers.off": "用手機控制已關閉",
   "settings.security.computers.signed_out": "已登出",
+  "settings.security.computers.removed": "已移除。如果要即刻停止直接連線，請喺電腦度關閉用手機控制。",
   "settings.security.computers.confirm_body": "冇手機可以再控制 {name}。部電腦會保持登入。如果要再用，請喺嗰度開返用手機控制，喺瀏覽器批准，再重新配對你啲手機。如果要即刻停止直接連線，請喺電腦度關閉用手機控制。",
   "settings.security.passkeys.add": "新增通行密鑰 (Passkey)",
   "settings.security.passkeys.added": "已新增 Passkey",

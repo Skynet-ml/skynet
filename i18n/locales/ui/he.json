@@ -2140,6 +2140,7 @@
   "settings.security.computers.on": "השליטה מהטלפון פועלת",
   "settings.security.computers.off": "השליטה מהטלפון כבויה",
   "settings.security.computers.signed_out": "לא מחובר לחשבון",
+  "settings.security.computers.removed": "הוסר. כדי לעצור עכשיו חיבור ישיר, כבו את השליטה מהטלפון במחשב.",
   "settings.security.computers.confirm_body": "אף טלפון לא יוכל עוד לשלוט ב-{name}. המחשב יישאר מחובר לחשבון. כדי להשתמש בו שוב, הפעילו שם שליטה מהטלפון, אשרו אותה בדפדפן וצמדו מחדש את הטלפונים. כדי לעצור עכשיו חיבור ישיר, כבו את השליטה מהטלפון במחשב.",
   "settings.security.passkeys.add": "הוספת מפתח גישה",
   "settings.security.passkeys.added": "מפתח הגישה נוסף",

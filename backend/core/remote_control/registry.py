@@ -51,6 +51,9 @@ from .pairing import (
 )
 
 CHALLENGE_TTL = timedelta(seconds=120)
+# How long the web warns about the phones of a detached computer. A computer that gets no list of removed phones from
+# this server for 24 hours refuses direct commands (SKY-1697, point 14), so after that the warning is not true any more.
+DETACHED_WARNING = timedelta(hours=24)
 AUDIT_RETENTION = timedelta(days=90)
 ACTOR_COMPUTER = "computer"
 ACTOR_WEB = "web"
@@ -730,9 +733,10 @@ def account_devices(
 ) -> list[tuple[RemoteComputerModel, list[tuple[RemotePhoneModel, bool]]]]:
     """List each computer of an account with its phones, for the web.
 
-    A computer that a key change detached is left out, because nobody can act
-    on it. Its removals stay unconfirmed: if the old key comes back, that
-    computer still learns which phones it must delete.
+    A computer that a person removed or that a key change detached comes only
+    with the phones that it did not delete yet, and only while they can still
+    have a direct connection to it. The rows stay unconfirmed after that: if
+    the key comes back, that computer still learns which phones it must delete.
 
     Args:
         session: Open session.
@@ -742,13 +746,33 @@ def account_devices(
     Returns:
         The computers by name. Each phone has True when its pairing ended.
     """
-    phones = _open_phones(session, username, now)
+    phones: dict[str, list[tuple[RemotePhoneModel, bool]]] = {}
+    for phone, ended in _open_phones(session, username, now):
+        phones.setdefault(phone.computer_id, []).append((phone, ended))
     computers = session.scalars(
         select(RemoteComputerModel)
-        .where(RemoteComputerModel.username == username, RemoteComputerModel.link_id != _NO_LINK)
+        .where(RemoteComputerModel.username == username)
         .order_by(RemoteComputerModel.name, RemoteComputerModel.id)
     ).all()
-    return [(computer, [entry for entry in phones if entry[0].computer_id == computer.id]) for computer in computers]
+    devices = []
+    for computer in computers:
+        own = phones.get(computer.id, [])
+        if is_detached(computer):
+            own = [(phone, ended) for phone, ended in own if _can_still_connect(phone, now)]
+            if not own:
+                continue
+        devices.append((computer, own))
+    return devices
+
+
+def is_detached(computer: RemoteComputerModel) -> bool:
+    """Return whether a person removed a computer, or a key change replaced it."""
+    return computer.link_id == _NO_LINK
+
+
+def _can_still_connect(phone: RemotePhoneModel, now: datetime) -> bool:
+    """Return whether a removed phone can still have a direct connection to a computer that did not hear of it."""
+    return phone.removed_at is not None and as_utc(phone.removed_at) + DETACHED_WARNING > now
 
 
 def signed_out_computers(session: Session, username: str, now: datetime) -> set[str]:

@@ -1594,6 +1594,7 @@
   "settings.security.computers.on": "O controlo por telemóvel está ativado",
   "settings.security.computers.off": "O controlo por telemóvel está desativado",
   "settings.security.computers.signed_out": "Sessão terminada",
+  "settings.security.computers.removed": "Removido. Para parar já uma ligação direta, desative o controlo por telemóvel no computador.",
   "settings.security.computers.confirm_body": "Nenhum telemóvel poderá controlar {name}. O computador mantém a sessão iniciada. Para o usar de novo, ative aí o controlo por telemóvel, aprove-o no navegador e emparelhe novamente os seus telemóveis. Para parar já uma ligação direta, desative o controlo por telemóvel no computador.",
   "settings.security.passkeys.add": "Adicionar passkey",
   "settings.security.passkeys.added": "Passkey adicionada",

@@ -1594,6 +1594,7 @@
   "settings.security.computers.on": "फ़ोन से नियंत्रण चालू है",
   "settings.security.computers.off": "फ़ोन से नियंत्रण बंद है",
   "settings.security.computers.signed_out": "साइन आउट है",
+  "settings.security.computers.removed": "हटाया गया। सीधा कनेक्शन अभी रोकने के लिए, कंप्यूटर पर फ़ोन से नियंत्रण बंद करें।",
   "settings.security.computers.confirm_body": "अब कोई भी फ़ोन {name} को नियंत्रित नहीं कर सकेगा। कंप्यूटर साइन इन रहेगा। इसे फिर से उपयोग करने के लिए, वहाँ फ़ोन से नियंत्रण चालू करें, ब्राउज़र में मंज़ूरी दें और अपने फ़ोन दोबारा पेयर करें। सीधा कनेक्शन अभी रोकने के लिए, कंप्यूटर पर फ़ोन से नियंत्रण बंद करें।",
   "settings.security.passkeys.add": "पासकी जोड़ें",
   "settings.security.passkeys.added": "पासकी जोड़ी गई",

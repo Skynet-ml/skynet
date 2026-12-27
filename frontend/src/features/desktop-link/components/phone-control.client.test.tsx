@@ -64,7 +64,7 @@ const phone = (id: string, name: string, removed = false, signed_out = false) =>
 });
 type Computer = ReturnType<typeof mac>;
 const mac = (id: string, name: string, phones: Array<ReturnType<typeof phone>>) => ({
-  id, name, phones, removal_id: `rc_${id}`, enabled: true, signed_out: false, last_seen_at: "2026-12-02T10:00:00Z",
+  id, name, phones, removal_id: `rc_${id}`, enabled: true, signed_out: false, removed: false, last_seen_at: "2026-12-02T10:00:00Z",
 });
 let computers: Computer[] = [];
 let duringDelete = () => {};
@@ -244,5 +244,16 @@ void test("a computer that signed out does not show phone control as on", async 
   await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
     assert.match(box.textContent ?? "", /Old MacSigned out · Last used 2026-12-02/);
     assert.ok(button(box, "Remove Old Mac"));
+  });
+});
+
+void test("a removed computer has no button and says how to stop a direct connection", async () => {
+  computers = [{ ...mac("c1", "Old Mac", [phone("p1", "Ada's phone", true)]), enabled: false, removed: true }];
+  await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
+    const text = box.textContent ?? "";
+    assert.ok(text.includes(OFFLINE));
+    assert.ok(text.includes("Removed. To stop a direct connection now, turn off phone control on the computer."));
+    assert.equal(button(box, "Remove Old Mac"), undefined);
+    assert.equal(button(box, "Remove Ada's phone"), undefined);
   });
 });

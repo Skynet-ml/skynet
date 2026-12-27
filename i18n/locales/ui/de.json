@@ -1594,6 +1594,7 @@
   "settings.security.computers.on": "Steuerung per Telefon ist an",
   "settings.security.computers.off": "Steuerung per Telefon ist aus",
   "settings.security.computers.signed_out": "Abgemeldet",
+  "settings.security.computers.removed": "Entfernt. Um eine direkte Verbindung jetzt zu beenden, schalten Sie die Steuerung per Telefon am Computer aus.",
   "settings.security.computers.confirm_body": "Kein Telefon kann {name} mehr steuern. Der Computer bleibt angemeldet. Um ihn wieder zu verwenden, schalten Sie dort die Steuerung per Telefon ein, erlauben Sie sie im Browser und koppeln Sie Ihre Telefone erneut. Um eine direkte Verbindung jetzt zu beenden, schalten Sie die Steuerung per Telefon am Computer aus.",
   "settings.security.passkeys.add": "Passkey hinzufügen",
   "settings.security.passkeys.added": "Passkey hinzugefügt",

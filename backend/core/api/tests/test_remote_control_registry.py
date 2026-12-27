@@ -783,10 +783,11 @@ def test_one_link_holds_one_computer(harness: Any) -> None:
     seen = client.get("/remote-control/computers", headers=phone.headers).json()
     assert [row["paired"] for row in seen] == [False, False]
     rows = {row["id"]: row for row in _devices(client)}
-    # Nobody can act on the detached computer or its phones, so the web leaves them out.
-    assert {name: (row["enabled"], row["phones"]) for name, row in rows.items()} == {
-        new.id: (True, []),
-        bystander_key.id: (True, []),
+    # The web still warns about the phone of the detached computer.
+    assert {name: (row["removed"], row["enabled"], len(row["phones"])) for name, row in rows.items()} == {
+        old.id: (True, False, 1),
+        new.id: (False, True, 0),
+        bystander_key.id: (False, True, 0),
     }
     with Session(engine) as session:
         detached = session.get_one(RemoteComputerModel, (ALICE, old.id))
@@ -830,7 +831,7 @@ def test_a_person_removes_a_computer(harness: Any, caller: str) -> None:
     for who in (phone, other):
         seen = client.get("/remote-control/computers", headers=who.headers).json()
         assert [row["paired"] for row in seen] == [False]
-    assert [row["id"] for row in _devices(client)] == [bystander_key.id]
+    assert {row["id"]: row["removed"] for row in _devices(client)} == {key.id: True, bystander_key.id: False}
     phones = f"/remote-control/computers/{key.id}/phones"
     assert _answer(client.get(phones, headers=link.headers)) == (403, "desktop.scope_missing")
     assert client.get("/desktop/v1/whoami", headers=link.headers).json()["scopes"] == ["identity", "sync"]
@@ -945,6 +946,69 @@ def test_the_web_shows_a_signed_out_computer_as_such(harness: Any) -> None:
     assert web() == (False, True)
     assert client.delete(f"/remote-control/computers/{_removal_id(client, key)}", headers=_web()).status_code == 204
     assert _devices(client) == []
+
+
+def _shift_removals(engine: Engine, age: timedelta) -> None:
+    """Move the end of each pairing ``age`` into the past."""
+    with Session(engine) as session, session.begin():
+        session.execute(
+            update(RemotePhoneModel)
+            .where(RemotePhoneModel.removed_at.is_not(None))
+            .values(removed_at=datetime.now(UTC) - age)
+        )
+
+
+@pytest.mark.parametrize("cause", ["removal", "key change"])
+def test_the_web_warns_for_24_hours_about_a_detached_computer(harness: Any, cause: str) -> None:
+    """The warning ends when a direct command can no longer work. The row waits longer for its confirmation."""
+    client, engine = harness
+    link, key, _, pairing_id = _paired(client, engine)
+    if cause == "removal":
+        removal = f"/remote-control/computers/{_removal_id(client, key)}"
+        assert client.delete(removal, headers=_web()).status_code == 204
+    else:
+        assert _register(client, link, Key()).status_code == 200
+
+    def detached() -> list[tuple[Any, ...]]:
+        """Return the states of the detached computer and of its phones in the web list."""
+        return [
+            (row["removed"], row["enabled"], row["signed_out"], [(one["id"], one["removed"]) for one in row["phones"]])
+            for row in _devices(client)
+            if row["id"] == key.id
+        ]
+
+    warning = [(True, False, False, [(pairing_id, True)])]
+    assert detached() == warning
+    _shift_removals(engine, timedelta(hours=23, minutes=59))
+    assert detached() == warning
+    _shift_removals(engine, timedelta(hours=24))
+    assert detached() == []
+    with Session(engine) as session:
+        assert session.get_one(RemotePhoneModel, pairing_id).removal_confirmed_at is None
+    assert [row["removed"] for row in _devices(client)] == ([] if cause == "removal" else [False])
+
+
+def test_a_confirmation_ends_the_warning(harness: Any) -> None:
+    """A computer that comes back within the 24 hours confirms its phones, and is no removed computer any more."""
+    client, engine = harness
+    _, key, _, pairing_id = _paired(client, engine)
+    removal = f"/remote-control/computers/{_removal_id(client, key)}"
+    assert client.delete(removal, headers=_web()).status_code == 204
+    back = Link(engine)
+    assert _register(client, back, key).status_code == 200
+    assert [(row["removed"], len(row["phones"])) for row in _devices(client)] == [(False, 1)]
+    confirm = f"/remote-control/computers/{key.id}/phones/{pairing_id}/removed"
+    assert client.post(confirm, headers=back.headers).status_code == 204
+    assert [(row["removed"], row["phones"]) for row in _devices(client)] == [(False, [])]
+
+
+def test_an_attached_computer_keeps_the_warning_until_it_confirms(harness: Any) -> None:
+    """The 24 hours are only for a computer that no one can act on any more."""
+    client, engine = harness
+    _, _, _, pairing_id = _paired(client, engine)
+    assert client.delete(f"/remote-control/phones/{pairing_id}", headers=_web()).status_code == 204
+    _shift_removals(engine, timedelta(days=3))
+    assert [row["removed"] for row in _devices(client)[0]["phones"]] == [True]
 
 
 def test_a_removed_computer_frees_its_place(harness: Any) -> None:
@@ -1200,7 +1264,8 @@ def test_one_link_keeps_one_computer_when_two_keys_register_and_a_phone_pairs(da
     )
     assert answers[0] == 200
     assert max(answers) < 500
-    assert [(row["id"], row["enabled"], row["phones"]) for row in _devices(client)] == [(second.id, True, [])]
+    present = [row for row in _devices(client) if not row["removed"]]
+    assert [(row["id"], row["enabled"], row["phones"]) for row in present] == [(second.id, True, [])]
     with Session(database) as session:
         assert session.get_one(RemoteComputerModel, (ALICE, first.id)).enabled is False
         assert all(session.scalars(select(RemotePhoneModel.removed_at.is_not(None))))
@@ -1223,7 +1288,7 @@ def test_a_removal_and_a_proof_at_one_moment_leave_no_way_back(database: Engine,
     )
     assert answers[:2] == [204, 204]
     assert max(answers) < 500
-    assert _devices(client) == []
+    assert [(row["removed"], row["enabled"]) for row in _devices(client)] == [(True, False)]
     assert _answer(client.post("/remote-control/challenge", headers=link.headers)) == (403, "desktop.scope_missing")
 
 

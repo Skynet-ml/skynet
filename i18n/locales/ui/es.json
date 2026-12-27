@@ -1594,6 +1594,7 @@
   "settings.security.computers.on": "El control desde el teléfono está activado",
   "settings.security.computers.off": "El control desde el teléfono está desactivado",
   "settings.security.computers.signed_out": "Sesión cerrada",
+  "settings.security.computers.removed": "Quitado. Para detener ahora una conexión directa, desactiva el control desde el teléfono en el ordenador.",
   "settings.security.computers.confirm_body": "Ningún teléfono podrá controlar {name}. El ordenador mantiene la sesión iniciada. Para volver a usarlo, activa allí el control desde el teléfono, apruébalo en el navegador y vincula de nuevo tus teléfonos. Para detener ahora una conexión directa, desactiva el control desde el teléfono en el ordenador.",
   "settings.security.passkeys.add": "Añadir passkey",
   "settings.security.passkeys.added": "Passkey añadida",

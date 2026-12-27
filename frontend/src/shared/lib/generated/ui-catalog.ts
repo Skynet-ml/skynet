@@ -4059,6 +4059,7 @@ export type MessageKey =
   | "settings.security.computers.label"
   | "settings.security.computers.off"
   | "settings.security.computers.on"
+  | "settings.security.computers.removed"
   | "settings.security.computers.signed_out"
   | "settings.security.connected.description"
   | "settings.security.connected.github"
