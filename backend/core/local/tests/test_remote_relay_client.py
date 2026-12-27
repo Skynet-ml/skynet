@@ -24,8 +24,9 @@ from ...remote_control.pairing import (
     to_base64,
     verify_signature,
 )
+from ...remote_control.protocol import MAX_WIRE_BYTES
 from ..remote import relay_client
-from ..remote.relay import PairingText, PhoneText, RelayError, RemovedPhones, SessionWanted
+from ..remote.relay import PairingText, PairingWanted, PhoneText, RelayError, RemovedPhones, SessionWanted
 from ..remote.relay_client import MAX_EVENT_BYTES, HostedRelay, read_events, read_frame
 
 PHONE, OTHER = "a" * 32, "b" * 32
@@ -46,16 +47,15 @@ async def chunks(parts: Iterable[bytes]) -> AsyncIterator[bytes]:
         yield part
 
 
-# The fields of each body that SKY-1736 fixes, and the ones that this client proposes for SKY-1700.
+# The fields of each body in ``core/api/routers/remote_control.py`` of SKY-1736 and SKY-1700.
 FIELDS = {
     "challenge": None,
     "register": {"challenge", "public_key", "signature", "name", "platform"},
     "add": {"phone_link_id", "name", "device_public_key", "command_public_key"},
     "off": None,
     "removed": None,
-    "beat": {"batch_id", "messages"},
-    "phone": {"batch_id", "phone_id", "messages"},
-    "pairing": {"batch_id", "pairing_id", "messages"},
+    "events": {"messages"},
+    "message": {"phone_link_id", "message"},
 }
 
 
@@ -71,6 +71,8 @@ class Server:
         self.is_on = False
         self.link_id = "link-1"
         self.computer_link: str | None = None
+        # What the server says to each message of a batch, when it is not the normal answer.
+        self.results: list[str] = []
         # Stays open after its content, as the real stream does.
         self.is_open = False
         self.answer: Callable[[httpx.Request], httpx.Response | None] = lambda _request: None
@@ -138,9 +140,13 @@ class Server:
             is_known, self.phones = len(left) < len(self.phones), left
             return httpx.Response(204) if is_known else refusal(404, "remote.phone_not_found")
         if (request.method, rest) == ("POST", "/events"):
-            assert set(body) in (FIELDS["beat"], FIELDS["phone"], FIELDS["pairing"])
-            assert body["messages"] or set(body) == FIELDS["beat"]
-            return httpx.Response(204)
+            assert set(body) == FIELDS["events"]
+            assert all(set(message) == FIELDS["message"] for message in body["messages"])
+            known = {row["phone_link_id"] for row in self.phones} | {"pairing-link"}
+            results = [
+                "sent" if message["phone_link_id"] in known else "remote.not_paired" for message in body["messages"]
+            ]
+            return httpx.Response(200, json={"results": self.results or results})
         assert (request.method, rest) == ("GET", "/commands")
         return httpx.Response(200, content=self.stream(self.streams.pop(0)))
 
@@ -227,6 +233,19 @@ def row(pairing_id: str, phone_id: str, *, removed: bool = False, phone_link_id:
     return {**ids, **keys, "name": "Phone", "created_at": "2026-12-27T00:00:00Z", "removed": removed}
 
 
+def names(phone_id: str | None, link: str = "link") -> dict[str, Any]:
+    """Name a phone as the relay does in each event.
+
+    Args:
+        phone_id: The id of the pairing contract, or ``None`` for a phone that is not paired.
+        link: Its sign-in.
+
+    Returns:
+        The fields.
+    """
+    return {"phone_link_id": link, "pairing_id": phone_id and "rp_1", "phone_id": phone_id}
+
+
 def event(name: str, data: Any, event_id: str | None = None) -> bytes:
     """Write one event of the stream.
 
@@ -277,7 +296,7 @@ def client(server: Server) -> HostedRelay:
 async def test_the_computer_proves_its_key_one_time_and_reads_the_stream(server: Server) -> None:
     """It signs the challenge with its link, reads each event, and continues after the last id with no new proof."""
     server.phones = [row("rp_1", PHONE, removed=True), row("rp_2", OTHER)]
-    connected = event("phone_connected", {"phone_id": OTHER}, "7")
+    connected = event("phone_connected", names(OTHER), "7")
     server.streams = [b": hello\n\n" + event("ready", {}) + connected + event("later", {}), event("removed_phones", {})]
     relay = client(server)
     assert [frame async for frame in relay.frames()] == [RemovedPhones((PHONE,)), SessionWanted(OTHER)]
@@ -329,7 +348,7 @@ async def test_a_lost_place_starts_again_at_the_newest_command(server: Server) -
 
 async def test_a_command_that_the_bridge_did_not_get_comes_again(server: Server) -> None:
     """The bridge can fail at the list of removed phones while the next command waits. That command is not lost."""
-    message = event("message", {"phone_id": PHONE, "text": "sealed"}, "7")
+    message = event("message", {**names(PHONE), "message": "sealed"}, "7")
     server.streams = [event("ready", {}, "6") + message, event("ready", {}) + message]
     relay = client(server)
     frames = cast(AsyncGenerator[Any], relay.frames())
@@ -361,8 +380,7 @@ async def test_the_computer_stays_online(server: Server, monkeypatch: pytest.Mon
     assert await asyncio.wait_for(anext(frames), 5) == RemovedPhones((PHONE,))
     beats = [body for _m, path, body, _h in server.requests if path.endswith("/events")]
     assert len(beats) >= 3
-    assert all(body["messages"] == [] for body in beats)
-    assert len({body["batch_id"] for body in beats}) == len(beats)
+    assert all(body == {"messages": []} for body in beats)
     await frames.aclose()
     count = len(server.requests)
     await asyncio.sleep(0.05)
@@ -401,27 +419,66 @@ async def test_the_server_ends_the_stream(server: Server) -> None:
 async def test_what_goes_out(server: Server) -> None:
     """Each call goes to the path of this computer with the desktop token and exactly the fields of the server."""
     server.streams = [event("ready", {})]
+    server.phones = [row("rp_0", OTHER, phone_link_id="link-0")]
     relay = client(server)
     _ = [frame async for frame in relay.frames()]
     start = len(server.requests)
-    await relay.post("b-1", "phone", PHONE, ["one", "two"])
-    await relay.post("b-2", "pairing", "p", ["three"])
+    await relay.post("phone", OTHER, ["one", "two"])
+    await relay.post("pairing", "pairing-link", ["three"])
     device, command = (public_key_bytes(ec.generate_private_key(ec.SECP256R1())) for _ in range(2))
     phone = PairedPhone(phone_id_for(device, command), "Phone", "account", device, command)
     await relay.add_phone(phone, "phone-link")
-    assert server.phones[0]["phone_link_id"] == "phone-link"
+    assert server.phones[1]["phone_link_id"] == "phone-link"
+    await relay.post("phone", phone.phone_id, ["four"])
+    assert server.requests[-1][2] == {"messages": [{"phone_link_id": "phone-link", "message": "four"}]}
     # The id of the server names the pairing in the path, and a phone that stays gets no call.
-    await relay.keep_phones([phone.phone_id])
-    await relay.confirm_removed([OTHER])
-    assert len(server.requests) == start + 3
+    await relay.keep_phones([phone.phone_id, OTHER])
+    await relay.confirm_removed(["c" * 32])
+    assert len(server.requests) == start + 4
+    await relay.keep_phones([OTHER])
+    assert server.requests[-1][1] == f"/remote-control/computers/{ID}/phones/rp_2/removed"
     await relay.keep_phones([])
-    assert server.requests[-1][1] == f"/remote-control/computers/{ID}/phones/rp_1/removed"
     assert server.phones == []
     await relay.turn_off()
     assert (server.is_on, relay._is_proved) == (False, False)
     _method, _path, body, headers = server.requests[start]
-    assert body == {"batch_id": "b-1", "phone_id": PHONE, "messages": ["one", "two"]}
+    # The relay knows a phone by its sign-in.
+    assert body == {"messages": [{"phone_link_id": "link-0", "message": text} for text in ("one", "two")]}
     assert headers["authorization"] == "Bearer old"
+
+
+async def test_a_list_from_before_a_pairing_keeps_the_new_phone(server: Server) -> None:
+    """The server can make its list before it stores the phone, and answer after. A phone that is gone still goes."""
+    server.phones = [row("rp_1", OTHER, phone_link_id="link-1")]
+    server.streams = [event("ready", {})]
+    relay = client(server)
+    _ = [frame async for frame in relay.frames()]
+    is_asked, go = asyncio.Event(), asyncio.Event()
+    call = relay._call
+
+    async def slow(method: str, path: str, body: Any = None) -> Any:
+        """Hold the list of phones back after the server made it."""
+        answer = await call(method, path, body)
+        if method == "GET" and path.endswith("/phones"):
+            is_asked.set()
+            await go.wait()
+        return answer
+
+    relay.__dict__["_call"] = slow
+    server.phones = []
+    listing = asyncio.create_task(relay._removed())
+    await is_asked.wait()
+    device, command = (public_key_bytes(ec.generate_private_key(ec.SECP256R1())) for _ in range(2))
+    phone = PairedPhone(phone_id_for(device, command), "Phone", "account", device, command)
+    await relay.add_phone(phone, "phone-link")
+    go.set()
+    assert await listing == RemovedPhones(())
+    await relay.post("phone", phone.phone_id, ["one"])
+    assert list(relay._server_ids) == [phone.phone_id]
+    # The next list knows the phone, so now the list decides again.
+    server.phones = []
+    await relay._removed()
+    assert relay._server_ids == {}
 
 
 async def test_a_removal_that_the_server_does_not_know_is_done(server: Server) -> None:
@@ -437,24 +494,78 @@ async def test_a_removal_that_the_server_does_not_know_is_done(server: Server) -
         await relay.keep_phones([])
 
 
+@pytest.mark.parametrize(
+    ("results", "code", "final"),
+    [
+        (["sent", "repeated"], None, False),
+        (["remote.queue_full", "remote.queue_full"], "remote.queue_full", False),
+        (["remote.offline", "remote.offline"], "remote.offline", True),
+        (["sent", "remote.wrong_device"], "remote.wrong_device", True),
+        (["sent"], "bad_answer", False),
+        (["sent", "a text with a marker"], "bad_answer", True),
+    ],
+)
+async def test_the_answer_for_each_message(server: Server, results: list[str], code: str | None, final: bool) -> None:
+    """A batch arrived when each message did. Only a full mailbox can take the same messages later.
+
+    Args:
+        server: The fake server.
+        results: What it says to the two messages.
+        code: The expected code, or ``None``.
+        final: Whether the phone cannot get it any more.
+    """
+    server.streams, server.phones, server.results = [event("ready", {})], [row("rp_1", PHONE)], results
+    relay = client(server)
+    _ = [frame async for frame in relay.frames()]
+    if code is None:
+        await relay.post("phone", PHONE, ["one", "two"])
+        return
+    with pytest.raises(RelayError) as refused:
+        await relay.post("phone", PHONE, ["one", "two"])
+    assert (refused.value.code, refused.value.final) == (code, final)
+
+
+async def test_a_phone_with_no_pairing_at_the_server_gets_nothing(server: Server) -> None:
+    """No text goes out for a phone that the server did not name."""
+    with pytest.raises(RelayError) as refused:
+        await client(server).post("phone", PHONE, ["x"])
+    assert (refused.value.code, refused.value.final, server.requests) == ("remote.not_paired", True, [])
+
+
+async def test_a_computer_that_the_server_has_as_off_proves_its_key_again(server: Server) -> None:
+    """Phone control is on here, so the next connection turns it on at the server."""
+    server.streams = [event("ready", {}), event("ready", {})]
+    relay = client(server)
+    _ = [frame async for frame in relay.frames()]
+    server.answer = lambda request: (
+        refusal(409, "remote.phone_control_off") if request.url.path.endswith("/commands") else None
+    )
+    with pytest.raises(RelayError):
+        _ = [frame async for frame in relay.frames()]
+    server.answer = lambda _request: None
+    assert [frame async for frame in relay.frames()] == [RemovedPhones(())]
+    assert server.paths("POST").count("/remote-control/computers") == 2
+
+
 async def test_a_large_answer_is_cut_off(server: Server) -> None:
     """The memory for an answer has a limit."""
     server.answer = lambda _request: httpx.Response(200, content=b"x" * (relay_client.MAX_ANSWER_BYTES + 1))
     with pytest.raises(RelayError) as refused:
-        await client(server).post("b", "phone", PHONE, ["x"])
+        await client(server).post("pairing", "pairing-link", ["x"])
     assert refused.value.code == "too_large"
 
 
 async def test_a_refused_token_is_renewed_one_time(server: Server) -> None:
     """After ``desktop.token_expired`` the call goes out with a new token, and a second refusal is an error."""
     server.answer = lambda request: httpx.Response(
-        204 if request.headers["authorization"] == "Bearer new" else 401, json={"code": "desktop.token_expired"}
+        200 if request.headers["authorization"] == "Bearer new" else 401,
+        json={"code": "desktop.token_expired", "results": ["sent"]},
     )
-    await client(server).post("b", "phone", PHONE, ["x"])
+    await client(server).post("pairing", "pairing-link", ["x"])
     assert len(server.requests) == 2
     server.answer = lambda _request: httpx.Response(401, json={"code": "desktop.token_expired"})
     with pytest.raises(RelayError) as refused:
-        await client(server).post("b", "phone", PHONE, ["x"])
+        await client(server).post("pairing", "pairing-link", ["x"])
     assert (refused.value.code, refused.value.final) == ("desktop.token_expired", False)
 
 
@@ -481,7 +592,7 @@ async def test_refusals(server: Server, status: int, body: Any, code: str, final
     """
     server.answer = lambda _request: httpx.Response(status, json=body)
     with pytest.raises(RelayError) as refused:
-        await client(server).post("b", "phone", PHONE, ["x"])
+        await client(server).post("pairing", "pairing-link", ["x"])
     assert (refused.value.code, refused.value.final) == (code, final)
 
 
@@ -499,12 +610,15 @@ async def test_events_in_any_pieces() -> None:
 
 
 def test_frames() -> None:
-    """Each frame has its own type, and a wrong one is skipped."""
-    assert read_frame("message", json.dumps({"phone_id": PHONE, "text": "t"})) == PhoneText(PHONE, "t")
-    pairing = {"pairing_id": "p", "phone_link_id": "l", "text": "t"}
-    assert read_frame("message", json.dumps(pairing)) == PairingText("p", "t", "l")
-    assert read_frame("phone_connected", json.dumps({"phone_id": PHONE})) == SessionWanted(PHONE)
-    wrong = ("", "[]", "null", "{}", '{"phone_id": "../x", "text": "t"}', '{"phone_id": 1, "text": 2}', "[" * 10_000)
-    wrong += (json.dumps({**pairing, "phone_link_id": None}), json.dumps({**pairing, "pairing_id": "x" * 129}))
+    """Each frame has its own type, a phone with no pairing wants to pair, and a wrong event is skipped."""
+    assert read_frame("message", json.dumps({**names(PHONE), "message": "t"})) == PhoneText(PHONE, "t")
+    assert read_frame("message", json.dumps({**names(None, "l"), "message": "t"})) == PairingText("l", "t")
+    assert read_frame("phone_connected", json.dumps(names(PHONE))) == SessionWanted(PHONE)
+    assert read_frame("phone_connected", json.dumps(names(None, "l"))) == PairingWanted("l")
+    good = {**names(PHONE), "message": "t"}
+    changes = ({"phone_id": "../x"}, {"phone_id": 1}, {"phone_link_id": None}, {"phone_link_id": "x" * 129})
+    wrong = ["", "[]", "null", "{}", "[" * 10_000, *(json.dumps({**good, **change}) for change in changes)]
     for name in ("message", "phone_connected", "other"):
         assert [read_frame(name, data) for data in wrong] == [None] * len(wrong)
+    assert read_frame("message", json.dumps({**good, "message": "x" * (MAX_WIRE_BYTES + 1)})) is None
+    assert read_frame("other", json.dumps(good)) is None
