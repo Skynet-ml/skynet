@@ -183,7 +183,12 @@ void test("the host reason goes with a correct host and waits for the next leave
     await React.act(async () => field("saved-secret-host").focus());
     await enter("bad host");
     assert.equal(reason(), null);
-    await React.act(async () => field("saved-secret-host").blur());
+    await React.act(async () => {
+      field("saved-secret-host").blur();
+      // A press that leaves the field shows the reason when the click ends.
+      window.dispatchEvent(new window.Event("mouseup"));
+      await new Promise((resolve) => setTimeout(resolve));
+    });
     assert.ok(reason());
     await enter("api.example.com");
     await enter("api.example.com x");
