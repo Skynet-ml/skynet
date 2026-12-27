@@ -44,7 +44,7 @@ MAX_QUEUED = 20
 MAX_FEED_BYTES = 16 * 1024 * 1024
 # How long a feed stays after the last phone left its chat.
 FEED_SECONDS = 300.0
-# A direct connection ends above 4 MB that the phone did not read, and base64 adds a third.
+# A direct connection ends above 20 MB that the phone did not read, and base64 adds a third.
 _MESSAGES_CHARS = 1_000_000
 _TURN_CHARS = 500_000
 _MAX_EVENT_CHARS = 1_000_000

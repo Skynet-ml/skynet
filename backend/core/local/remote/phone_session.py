@@ -61,6 +61,7 @@ class PhoneSession:
         on_end: Callable[[PhoneSession], None],
         limits_shown: Callable[[Limits], dict[str, Any]],
         limits_now: Callable[[], Limits],
+        is_cut: Callable[[PhoneSession], bool],
     ) -> None:
         """Start a session after a correct handshake.
 
@@ -73,12 +74,14 @@ class PhoneSession:
             on_end: Called one time when the session ends.
             limits_shown: Writes the limits for the phone.
             limits_now: Returns the limits now.
+            is_cut: Tells immediately before each batch of events that this session must not get it.
         """
         self.phone = phone
         self.link = link
         self.since = datetime.now(UTC)
         self.shown_limits = limits_shown
         self._limits_now = limits_now
+        self._is_cut = is_cut
         self.chat_id: str | None = None
         # The moment when the relay said that the phone left, on the monotonic clock.
         self.lost_at: float | None = None
@@ -250,7 +253,9 @@ class PhoneSession:
             batch += await self._chat_events(self.chat_id)
         if not batch:
             return False
-        self._send(lambda: self._channel.events(batch))
+        # After the last wait, so that no event goes out late.
+        if not self._is_cut(self):
+            self._send(lambda: self._channel.events(batch))
         return True
 
     async def _list_events(self, position: int) -> list[dict[str, Any]]:

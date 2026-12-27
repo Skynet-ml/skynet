@@ -140,10 +140,8 @@ class DirectLink:
             self._connection.send(text)
 
     async def has_room(self) -> None:
-        """Wait until the phone read most of what was sent. The listener ends a connection above 4 MB."""
-        # A connection that cannot tell its size never waits.
-        unsent = getattr(self._connection, "unsent_bytes", None)
-        while unsent is not None and unsent() > DIRECT_ROOM_BYTES:  # noqa: ASYNC110 - the socket is in another loop
+        """Wait until the phone read most of what was sent. The listener ends a connection above its own limit."""
+        while self._connection.unsent_bytes() > DIRECT_ROOM_BYTES:  # noqa: ASYNC110 - the socket is in another loop
             await asyncio.sleep(0.05)
 
     def close(self) -> None:
@@ -203,7 +201,7 @@ class Bridge:
         self._listener: LocalListener | None = None
         # The end of the last list of removed phones. It is not stored, so after a start the first list must come.
         self._list_deadline: Deadline | None = None
-        # Direct sessions that missed events while the list was too old.
+        # Direct sessions that missed events or the real limits while the list was too old.
         self._cut: set[PhoneSession] = set()
         self._topics = Topics(engine, job_store, self._user, turns)
         services = Services(
@@ -494,8 +492,7 @@ class Bridge:
         for session in sessions:
             if session.chat_id is not None and session.chat_id not in allowed:
                 session.follow_chat(None)
-            if not self._is_cut(session):
-                session.push([{"type": "limits.changed", "limits": self._shown_limits(limits)}])
+            session.push([{"type": "limits.changed", "limits": self._shown_limits(limits)}])
         self._topics.refresh_list()
 
     def _allowed_chats(self, limits: Limits, chat_ids: set[str]) -> set[str]:
@@ -536,14 +533,6 @@ class Bridge:
 
     def _end_old(self) -> None:
         """End sessions whose time is over or whose phone is away, and tell the handlers."""
-        for session in self._sessions():
-            if (session.chat_id is not None or session.follows_list) and self._is_cut(session):
-                session.follow_chat(None)
-                session.follow_list(None)
-        if self._has_fresh_list():
-            # The phone must see that it missed events, so it connects again.
-            for session in tuple(self._cut):
-                session.end()
         now = time.monotonic()
         relay_lost = self.relay.lost_at
         for phone_id, phone in list(self._phones.items()):
@@ -892,7 +881,15 @@ class Bridge:
         old = phone.sessions.get(route_name)
         phone.gone_at = None
         session = PhoneSession(
-            paired, link, opened, channel, self._topics, self._session_ended, self._shown_limits, self._limits_or_refuse
+            paired,
+            link,
+            opened,
+            channel,
+            self._topics,
+            self._session_ended,
+            self._shown_limits,
+            self._limits_or_refuse,
+            self._is_cut,
         )
         phone.sessions[route_name] = session
         if old is not None:
@@ -901,11 +898,18 @@ class Bridge:
                 # The phone cannot read the texts of the old session any more.
                 self.relay.forget("phone", phone_id)
         link.send([finish])
-        shown = self._shown_limits(limits)
-        if route_name == "direct" and not self._has_fresh_list():
-            # The phone can be one that the person removed on the web.
-            shown["folders"] = []
-        session.send_ready(shown, APP_VERSION)
+        if self._is_cut(session):
+            # The phone can be one that the person removed on the web, so it gets the lowest limits and no folder name.
+            limits = replace(
+                limits,
+                all_chats=False,
+                max_mode=ChatMode.SUPERVISED,
+                full_access=False,
+                groups=frozenset(),
+                session_approval=False,
+                folders=(),
+            )
+        session.send_ready(self._shown_limits(limits), APP_VERSION)
 
     def _limits_or_refuse(self) -> Limits:
         """Return the limits from memory.
@@ -1000,8 +1004,7 @@ class Bridge:
             """Hand the events over on the event loop."""
             phone = self._phones.get(phone_id)
             for session in list(phone.sessions.values()) if phone is not None else []:
-                if not self._is_cut(session):
-                    session.push(events)
+                session.push(events)
 
         if self._loop is not None:
             self._loop.call_soon_threadsafe(push)
@@ -1278,6 +1281,9 @@ class Bridge:
             # In its own task: it can end the connection that calls this.
             self._run(self._apply())
         self._list_deadline = Deadline(REMOVED_LIST_SECONDS)
+        # The phone must see that it missed something, so it connects again.
+        for session in tuple(self._cut):
+            session.end()
 
     def paired_ids(self) -> list[str]:
         """Return the ids of all paired phones."""
@@ -1396,7 +1402,7 @@ class Bridge:
         return self._list_deadline is not None and not self._list_deadline.passed()
 
     def _is_cut(self, session: PhoneSession) -> bool:
-        """Tell whether a session gets no events now, and remember that it missed some.
+        """Tell whether a session gets no events and no limits now, and remember that it missed something.
 
         Args:
             session: The session.

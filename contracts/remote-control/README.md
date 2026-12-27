@@ -212,7 +212,7 @@ route then.
 | Message before the answer is correct | 4 KB |
 | Message after it | 256 KB (262,144 bytes) of text, which is a body of 190 KB |
 | Silent phone | a ping after 20 seconds, the end after 20 more |
-| Messages that the phone does not read | 4 MB, then the end |
+| Messages that the phone does not read | 20 MB, then the end. The largest answer has 64 parts, which is 16 MB. |
 | Connections of one phone | 1. A new one ends the old one. |
 
 **Address and port.** Only a private IPv4 address (RFC 1918) of a real Ethernet or Wi-Fi adapter, and an address in
@@ -222,8 +222,9 @@ address, all addresses use the next free port. When the addresses change, connec
 **List of removed phones.** The computer gets the full list from the server at each connection to it. If the last list
 is 24 hours old, or if none came since the app started, the computer runs no command on this route. Each one gets
 `server_needed`, and is not in the log, so the same command id works later or on the other route. The connection stays
-open for these answers, but it sends no more events. After the next list the computer ends a connection that missed
-events, and the phone connects again.
+open for these answers, but it sends no more events. A new session gets the lowest limits and no folder names in
+`remote.ready`. After the next list the computer ends a connection that missed something, and the phone connects again.
+The server sends the list again on an open connection, and each list starts the 24 hours again.
 
 **Two routes.** The log of command ids is the same for both routes. One command id runs one time.
 

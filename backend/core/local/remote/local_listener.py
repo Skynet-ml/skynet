@@ -65,6 +65,7 @@ from ...remote_control.pairing import (
     to_base64,
     verify_signature,
 )
+from ...remote_control.protocol import MAX_PARTS
 from ...remote_control.session import MAX_MESSAGE_WIRE_BYTES
 from .network_addresses import current_addresses
 
@@ -81,8 +82,9 @@ MAX_HEADERS = 20
 MAX_UNAUTHENTICATED = 10
 TRIES_PER_MINUTE = 5
 MAX_TRACKED_ADDRESSES = 1024
-# 16 of the largest messages. A phone that reads slower than this loses the connection.
-MAX_UNSENT_BYTES = 4 * 1024 * 1024
+# The largest answer has 64 parts, which is 16 MB, and 4 MB can wait before it. A phone that reads slower loses the
+# connection.
+MAX_UNSENT_BYTES = (MAX_PARTS + 16) * MAX_MESSAGE_WIRE_BYTES
 _READ_BYTES = 64 * 1024
 _GOODBYE_SECONDS = 1.0
 
@@ -434,6 +436,9 @@ class DirectConnection:
         self._frames: deque[Frame] = deque()
         self._message = bytearray()
         self._is_closed = False
+        # Texts that other threads gave to the event loop, and that it did not take yet.
+        self._waiting_bytes = 0
+        self._lock = threading.Lock()
         self._protocol = WebSocketProtocol(Side.SERVER, max_size=MAX_ANSWER_BYTES, logger=_SILENT_LOGGER)
 
     def send(self, text: str) -> None:
@@ -442,7 +447,19 @@ class DirectConnection:
         Args:
             text: The JSON text.
         """
+        with self._lock:
+            self._waiting_bytes += len(text)
         _post(self._loop, self._send, text)
+
+    def unsent_bytes(self) -> int:
+        """Return how much the phone did not take yet, from any thread.
+
+        Returns:
+            The bytes that wait here. The system holds some more. 0 after the end.
+        """
+        if self._is_closed:
+            return 0
+        return self._waiting_bytes + self._transport.get_write_buffer_size()
 
     def close(self) -> None:
         """End the connection at once. What the phone did not get yet is lost."""
@@ -539,6 +556,8 @@ class DirectConnection:
         Args:
             text: The JSON text.
         """
+        with self._lock:
+            self._waiting_bytes -= len(text)
         if not self._is_closed:
             self._protocol.send_text(text.encode())
             self._flush()
@@ -623,18 +642,9 @@ class LocalListener:
             self._thread.join(timeout=5)
 
     def refresh(self) -> None:
-        """Ask the host again now. Call this after each change of its answers."""
+        """Ask the host again now, and close the connection of each removed phone. Call this after each change."""
         if self._loop is not None:
             _post(self._loop, self._wake.set)
-
-    def revoke(self, phone_id: str) -> None:
-        """Close the connection of a phone at once. Take it out of ``paired_phones`` first.
-
-        Args:
-            phone_id: The removed phone.
-        """
-        if self._loop is not None:
-            _post(self._loop, self._abort_phone, phone_id)
 
     def _abort_phone(self, phone_id: str) -> None:
         """Close the connection of a phone, if it has one.

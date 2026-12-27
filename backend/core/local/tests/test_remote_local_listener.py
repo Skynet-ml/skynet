@@ -23,6 +23,7 @@ import threading
 import time
 from collections.abc import Callable, Coroutine, Generator
 from contextlib import contextmanager, suppress
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -55,6 +56,7 @@ from core.local.tests.fake_phone import FakePhone, base
 from core.local.tests.test_remote_bridge import CHAT, USER, World, desk_answers, on_thread, until, world  # noqa: F401
 from core.remote_control import pairing
 from core.remote_control.pairing import RemoteControlError
+from core.remote_control.protocol import Code, Result
 from core.remote_control.session import MAX_MESSAGE_WIRE_BYTES
 from core.storage.models import RemoteControlCommandModel, RemoteControlPhoneModel
 
@@ -906,12 +908,12 @@ def test_silent_phone_gets_a_ping_then_the_end(host: FakeHost) -> None:
         run(phone())
 
 
-@pytest.mark.parametrize("way", ["revoke", "list", "off", "error"])
+@pytest.mark.parametrize("way", ["refresh", "list", "off", "error"])
 def test_removal_closes_the_socket_within_a_second(host: FakeHost, way: str) -> None:
     """A removal ends the connection from another thread, and also if nobody calls the listener."""
     # With this slow check, only the call can end the connection in time.
     called = Timing(handshake=2.0, ping=5.0, check=30.0, check_when_off=0.05, addresses=30.0)
-    with running(host, timing=called if way in ("revoke", "off") else FAST) as listener:
+    with running(host, timing=called if way in ("refresh", "off") else FAST) as listener:
 
         async def phone() -> None:
             """Connect and wait for the end."""
@@ -927,15 +929,15 @@ def test_removal_closes_the_socket_within_a_second(host: FakeHost, way: str) -> 
                     host.is_allowed = lambda: 1 / 0  # ty: ignore[invalid-assignment]
                 else:
                     host.phones = []
-                    if way == "revoke":
-                        await asyncio.to_thread(listener.revoke, vectors.PHONE.phone_id)
+                    if way == "refresh":
+                        await asyncio.to_thread(listener.refresh)
                 with pytest.raises(ConnectionClosed):
                     await client.recv()
                 assert time.monotonic() - start < 1
 
         run(phone())
         wait_for(lambda: host.ended == 1)
-        assert (open_route(listener) is not None) if way in ("revoke", "list") else (listener.route is None)
+        assert (open_route(listener) is not None) if way in ("refresh", "list") else (listener.route is None)
 
 
 def test_message_that_waits_is_lost_after_a_removal(host: FakeHost) -> None:
@@ -1139,6 +1141,16 @@ class DirectPhone(FakePhone):
 with_port = pytest.mark.parametrize("world", [on_loopback], indirect=True, ids=["port"])
 
 
+def slow_check(computer: World) -> None:
+    """Make the listener look at the host only when the bridge calls it.
+
+    Args:
+        computer: The computer.
+    """
+    slow = Timing(handshake=2.0, ping=5.0, check=30.0, check_when_off=0.05, addresses=30.0)
+    computer.bridge._make_listener = partial(on_loopback, timing=slow)
+
+
 async def paired_on_both(computer: World) -> tuple[FakePhone, DirectPhone]:
     """Pair a phone, and connect it on both routes.
 
@@ -1249,7 +1261,8 @@ async def test_command_id_over_both_routes_runs_one_time(world: World) -> None: 
 
 @with_port
 async def test_removal_at_the_computer_works_without_internet(world: World) -> None:  # noqa: F811
-    """The socket closes within one second, and the phone cannot come back."""
+    """The socket closes within one second, also in the middle of its handshake, and the phone cannot come back."""
+    slow_check(world)
     _relayed, phone = await paired_on_both(world)
     listener = world.bridge._listener
     assert listener is not None
@@ -1260,6 +1273,8 @@ async def test_removal_at_the_computer_works_without_internet(world: World) -> N
     world.relay.is_down = True
     world.relay.frames_in.put_nowait(None)
     await until(lambda: world.bridge.connection != "online")
+    # The bridge does not know the session of this one, so only the listener can end it.
+    world.bridge._phones[phone.id].sessions.pop("direct")
     start = time.monotonic()
     status, _body = await desk_answers(world.app, f"/local/remote-control/phones/{phone.id}", method="DELETE")
     assert status == 200
@@ -1309,7 +1324,9 @@ async def test_old_list_of_removed_phones_stops_the_direct_route(
         assert (answer["code"], answer["body"]) == ("server_needed", {})
     assert (world.calls, len(world.rows(RemoteControlCommandModel))) == ([], before)
     world.relay.is_down = False
-    await until(lambda: world.bridge.connection == "online")
+    # The session began with an old list, so the phone connects again.
+    await phone.closed_after(0)
+    phone = await DirectPhone(world.relay).dial(world.bridge)
     sent = await phone.ask("chats.send", body, command_id=b"chats.send".ljust(16), chat=CHAT)
     assert (sent["code"], sent["repeated"]) == ("ok", False)
     await until(lambda: len(world.messages()) == 2)
@@ -1329,7 +1346,8 @@ async def test_restart_without_the_server_runs_no_command(world: World) -> None:
     phone = await DirectPhone(world.relay).dial(second)
     assert (await phone.ask("chats.list"))["code"] == "server_needed"
     world.relay.is_down = False
-    await until(lambda: second.connection == "online")
+    await phone.closed_after(0)
+    phone = await DirectPhone(world.relay).dial(second)
     assert (await phone.ask("chats.list"))["code"] == "ok"
     await second.stop()
 
@@ -1346,33 +1364,126 @@ async def until_chat_event(phone: FakePhone) -> None:
 
 @with_port
 async def test_old_list_stops_the_events_too(world: World) -> None:  # noqa: F811
-    """A phone that follows a chat reads nothing new, and connects again after the next list."""
+    """From the first moment without a fresh list no event goes out, and the next list makes the phone connect again."""
     relayed, phone = await paired_on_both(world)
     for route in (relayed, phone):
         opened = (await route.ask("chats.open", chat=CHAT))["body"]
         await route.ask("chats.follow", {"log_id": opened["log_id"]}, chat=CHAT)
         await route.ask("chats.follow_list", {"after": "none"})
-    fresh = world.bridge._list_deadline
     window = world.desk(text="while the list is new")
     await window.task
     for route in (relayed, phone):
         await until_chat_event(route)
-    world.bridge._list_deadline = None
-    session = world.bridge._phones[phone.id].sessions["direct"]
-    # The bridge does this every 5 seconds.
-    world.bridge._end_old()
-    assert (session.chat_id, session.follows_list) == (None, False)
     # What was on its way before the list got old.
-    await phone.ask("limits.read")
-    phone.events.clear()
-    await relayed.ask("limits.read")
-    relayed.events.clear()
+    await until(lambda: not live_turns.running(CHAT))
+    for route in (relayed, phone):
+        await route.ask("limits.read")
+        await asyncio.sleep(0.2)
+        await route.ask("limits.read")
+        route.events.clear()
+    world.bridge._list_deadline = None
     window = world.desk()
     await window.task
     await until_chat_event(relayed)
     world.bridge.emit(phone.id, [{"type": "list.removed", "event_id": "e", "chat_id": CHAT}])
+    await world.change(session_approval=True)
+    await relayed.event("limits.changed")
     assert (await phone.ask("limits.read"))["code"] == "server_needed"
     assert phone.events == []
-    world.bridge._list_deadline = fresh
-    world.bridge._end_old()
-    assert await phone.closed_after(time.monotonic()) < 1
+    start = time.monotonic()
+    world.relay.frames_in.put_nowait(RemovedPhones(()))
+    assert await phone.closed_after(start) < 1
+    phone = await DirectPhone(world.relay).dial(world.bridge)
+    assert (await phone.ask("chats.list"))["code"] == "ok"
+
+
+@with_port
+async def test_new_session_with_an_old_list_shows_no_limits(world: World) -> None:  # noqa: F811
+    """The first message has the lowest limits and no folder. After the next list a new session has the real ones."""
+    await world.change(all_chats=True, max_mode="auto", session_approval=True)
+    relayed, _phone = await paired_on_both(world)
+    real = (await relayed.ask("limits.read"))["body"]
+    world.bridge._list_deadline = None
+    phone = await DirectPhone(world.relay).dial(world.bridge)
+    shown = phone.ready["limits"]
+    assert (shown["all_chats"], shown["folders"], shown["highest_mode"], shown["session_approval"]) == (
+        False,
+        [],
+        "supervised",
+        False,
+    )
+    assert {group["group"]: group["state"] for group in shown["groups"]}["route"] == "off"
+    assert str(world.project.name) not in json.dumps(phone.ready)
+    start = time.monotonic()
+    world.relay.frames_in.put_nowait(RemovedPhones(()))
+    assert await phone.closed_after(start) < 1
+    phone = await DirectPhone(world.relay).dial(world.bridge)
+    assert phone.ready["limits"] == real
+
+
+@with_port
+async def test_list_on_an_open_stream_renews_the_day(world: World, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    """The server sends the list again on the same connection, also an empty one, and the 24 hours start again."""
+    now = [0.0]
+    clocks = SimpleNamespace(monotonic=lambda: time.monotonic() + now[0], time=lambda: time.time() + now[0])
+    monkeypatch.setattr(pairing, "time", clocks)
+    await paired_on_both(world)
+    connections, first = world.relay.connections, world.bridge._list_deadline
+    now[0] = 23 * 3600.0
+    world.relay.frames_in.put_nowait(RemovedPhones(()))
+    await until(lambda: world.bridge._list_deadline is not first)
+    now[0] = 46 * 3600.0
+    phone = await DirectPhone(world.relay).dial(world.bridge)
+    assert (await phone.ask("chats.list"))["code"] == "ok"
+    now[0] = 48 * 3600.0
+    phone = await DirectPhone(world.relay).dial(world.bridge)
+    assert (await phone.ask("chats.list"))["code"] == "server_needed"
+    assert world.relay.connections == connections
+
+
+@with_port
+async def test_slow_phone_skips_output_and_stays(world: World) -> None:  # noqa: F811
+    """A handler waits for a phone that does not read, so little waits here, and the phone goes on after a gap."""
+    _relayed, phone = await paired_on_both(world)
+    session = world.bridge._phones[phone.id].sessions["direct"]
+    assert isinstance(session.link, bridge_module.DirectLink)
+    connection = session.link._connection
+    phone.client.transport.pause_reading()
+    made, sent, most = 0, 0, 0
+    is_done = asyncio.Event()
+
+    async def produce() -> None:
+        """Send the newest output each time when there is room, as a terminal does."""
+        nonlocal sent, most
+        while not is_done.is_set():
+            await session.has_room()
+            skipped, sent = made - sent, made
+            data = {"terminal_id": "t", "position": made, "data": "x" * 100_000, "skipped": skipped}
+            session.push([{"type": "terminal.output", **data}])
+            await asyncio.sleep(0.001)
+            most = max(most, connection.unsent_bytes())
+
+    producer = asyncio.create_task(produce())
+    await until(lambda: connection.unsent_bytes() > bridge_module.DIRECT_ROOM_BYTES)
+    stopped = sent
+    made += 1_000
+    await asyncio.sleep(0.3)
+    assert (session.is_open, sent) == (True, stopped)
+    phone.client.transport.resume_reading()
+    while not any(event.get("skipped") == 1_000 for event in phone.events):
+        phone.events.clear()
+        await phone.read()
+    is_done.set()
+    await producer
+    assert most < 3 * bridge_module.DIRECT_ROOM_BYTES
+    assert (await phone.ask("chats.list"))["code"] == "ok"
+
+
+@with_port
+async def test_largest_message_reaches_the_phone(world: World) -> None:  # noqa: F811
+    """One answer can have 64 parts. A phone that reads gets all of it on this route."""
+    _relayed, phone = await paired_on_both(world)
+    size = 11 * 1024 * 1024
+    world.bridge._commands["changes.diff"] = lambda _context: Result(Code.OK, {"diff": "x" * size, "truncated": False})
+    answer = await phone.ask("changes.diff", {"path": "a"}, chat=CHAT)
+    assert (answer["code"], len(answer["body"].get("diff", ""))) == ("ok", size)
