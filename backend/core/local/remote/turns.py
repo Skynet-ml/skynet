@@ -50,6 +50,8 @@ _ENDED_KEPT = 200
 _TITLE_CHARS = 200
 # What gives a chat back to the lists after its turn: the last event of a turn that failed.
 _FAILED_EVENTS = frozenset({"error"})
+# The last event of each log of SKY-1699, with ``{}``.
+_LOG_END = "turn_end"
 
 
 @dataclass(frozen=True)
@@ -164,6 +166,8 @@ class LiveTurn:
     folder: tuple[str, str] = ("", "")
     id: str = field(default_factory=lambda: str(uuid4()))
     started_at: int = field(default_factory=lambda: int(time.time() * 1000))
+    # Names the log of this turn. ``<log_id>:<n>`` is the id of an event, and ``n`` starts at 1 with no gap.
+    log_id: str = field(default_factory=lambda: uuid4().hex)
     # The JSON of each event. Only this is held, and :attr:`events` reads it again.
     texts: deque[str] = field(default_factory=deque, repr=False)
     last_event: str | None = None
@@ -199,6 +203,15 @@ class LiveTurn:
         """Return the events that are still here, oldest first. Each call reads them again, in any thread."""
         return [json.loads(text) for text in self.texts.copy()]
 
+    @property
+    def position(self) -> int:
+        """Return the number of the newest event."""
+        return self.dropped + len(self.texts)
+
+    def event_id(self) -> str:
+        """Return the id of the newest event."""
+        return f"{self.log_id}:{self.position}"
+
     def add(self, event: dict[str, Any]) -> str:
         """Append an event, and wake the followers.
 
@@ -212,7 +225,9 @@ class LiveTurn:
         # A lone surrogate from a tool cannot go into UTF-8.
         text = text.encode("utf-8", "replace").decode()
         self.texts.append(text)
-        self.last_event = event.get("event")
+        if event.get("event") != _LOG_END:
+            # The end of the log says nothing about how the turn ended.
+            self.last_event = event.get("event")
         self.size += held_bytes(text) + _EVENT_BYTES
         self.wake()
         return text
@@ -252,8 +267,11 @@ class LiveTurn:
         self.stop_wanted = True
         return stop_ending(self.end)
 
-    async def follow(self) -> AsyncIterator[dict[str, Any]]:
-        """Give each event from the start of the turn until its end.
+    async def follow(self, after: int = 0) -> AsyncIterator[dict[str, Any]]:
+        """Give each event after a number until the end of the turn.
+
+        Args:
+            after: The number of the last event that the follower has. 0 is the start.
 
         Yields:
             The events.
@@ -261,10 +279,10 @@ class LiveTurn:
         Raises:
             RuntimeError: The follower is so slow that the next event is gone.
         """
-        position = 0
+        position = after
         while True:
             changed = self._changed
-            while position < self.dropped + len(self.texts):
+            while position < self.position:
                 if position < self.dropped:
                     raise RuntimeError("The follower of a turn is too slow.")
                 event = json.loads(self.texts[position - self.dropped])

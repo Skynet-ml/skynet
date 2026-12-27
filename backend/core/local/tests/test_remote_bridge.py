@@ -2058,6 +2058,30 @@ async def test_off_ends_the_session_and_nothing_goes_out(world: World) -> None:
     with pytest.raises(RemoteControlError):
         session.channel.events([])
     assert (world.bridge.connection, session.is_open) == ("off", False)
+    assert world.relay.times_off == 1
+    # An empty list would remove each phone at the server.
+    with pytest.raises(policy.LimitError):
+        world.bridge.paired_ids()
+
+
+async def test_a_quit_leaves_phone_control_on_at_the_server(world: World) -> None:
+    """Only the person turns it off. A server that does not answer does not hold the switch."""
+    await until(lambda: world.bridge.connection == "online")
+    await world.bridge.stop()
+    assert world.relay.times_off == 0
+    await world.bridge.start()
+
+    async def never() -> None:
+        """Do not answer."""
+        await asyncio.Event().wait()
+
+    replace_part(world.relay, "turn_off", never)
+    replace_part(bridge_module, "_TURN_OFF_SECONDS", 0.05)
+    try:
+        await asyncio.wait_for(world.change(enabled=False), 5)
+    finally:
+        replace_part(bridge_module, "_TURN_OFF_SECONDS", 3.0)
+    assert world.bridge.connection == "off"
 
 
 async def test_disconnect_now_holds_the_phone_off(world: World) -> None:
@@ -2427,6 +2451,23 @@ async def test_a_window_that_reads_late_gets_the_end_of_a_fast_turn(world: World
     assert len(turn.texts) == 0
 
 
+async def test_a_follower_joins_after_a_number() -> None:
+    """The numbers start at 1 and have no gap, and the end of the log does not hide how the turn ended."""
+    turn = LiveTurn(CHAT, USER, TurnSettings(), TurnEnd())
+    ids = []
+    for name in ("a", "error", "turn_end"):
+        turn.add({"event": name, "data": {}})
+        ids.append(turn.event_id())
+    assert ids == [f"{turn.log_id}:{number}" for number in (1, 2, 3)]
+    assert turn.last_event == "error"
+    turn.ended = True
+    assert [item["event"] async for item in turn.follow(1)] == ["error", "turn_end"]
+    turn.forget_oldest()
+    assert turn.event_id() == ids[-1]
+    with pytest.raises(RuntimeError):
+        _ = [item async for item in turn.follow()]
+
+
 async def test_push_signals_are_known_but_not_sent(world: World) -> None:
     """One place knows each request, answer and end. With no listener nothing goes out, and a signal has no text."""
     phone = await world.phone()
@@ -2553,7 +2594,7 @@ async def test_a_phone_pairs_after_allow(world: World) -> None:
     await until(lambda: world.bridge.connection == "online")
     code, offer = await start_pairing(world)
     phone = phone_pairing(code)
-    world.relay.frames_in.put_nowait(PairingText(code["id"], phone.request(offer)))
+    world.relay.frames_in.put_nowait(PairingText(code["id"], phone.request(offer), "phone-link"))
     asking = await state_of(world, code["id"], "asking")
     posted = world.relay.posted[code["id"]]
     digits = phone.digits(await asyncio.wait_for(posted.get(), 10))
@@ -2566,6 +2607,8 @@ async def test_a_phone_pairs_after_allow(world: World) -> None:
     phone.finish(await asyncio.wait_for(posted.get(), 10), digits_confirmed=True)
     assert (await state_of(world, code["id"], "paired"))["change_id"] == asking["change_id"]
     assert [added.name for added in world.relay.added] == ["New phone"]
+    # The server gave the sign-in of the phone with its request, and needs it back.
+    assert world.relay.added_links == ["phone-link"]
     await until(lambda: world.relay.closed_pairings == [code["id"]])
     assert (await FakePhone(world.relay).connect()).ready["limits"]["all_chats"] is True
 
