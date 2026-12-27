@@ -16,7 +16,7 @@ import logging
 import secrets
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -32,8 +32,9 @@ from ..api.errors import DomainError
 from ..billing.mcp_oauth_client import KIND_DATASET
 from ..config import HOSTED_TARGET_STAMP, settings
 from ..connectors.vault import ConnectorVault, ConnectorView, vault_cipher
-from ..storage.models import McpServerConnectionModel, UserConnectorModel
+from ..storage.models import McpServerConnectionModel, RemoteControlLimitsModel, UserConnectorModel
 from . import hosted_dns
+from .remote import dialog_proof, policy
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +49,8 @@ _REPO_HOSTS = ("github", "gitlab")
 _RETIRED_REPO_HOSTS = ("bitbucket",)
 CLIENT_ID = "skynet-desktop"
 SCOPES = "identity balance:read sync models connectors web"
+# Only for a computer whose person turns on phone control (SKY-1706).
+REMOTE_SCOPE = "remote"
 # The Mac app opens the consent page in the default browser, which hands the
 # result back through this URL; the app then calls ``finish_link`` (SKY-228).
 APP_CALLBACK_URI = "skynet://link/callback"
@@ -92,12 +95,42 @@ _TRANSPORT: httpx.BaseTransport | None = None
 _REFRESH_LOCK = threading.Lock()
 _USED_STATES: dict[str, float] = {}
 _USED_STATES_LOCK = threading.Lock()
+# Learns that phone control lost its phones, so that open connections end at once.
+_ON_SIGN_OUT: Callable[[str], None] | None = None
 
 
 def clear_used_states() -> None:
     """Forget the used link-state nonces (tests start each flow clean)."""
     with _USED_STATES_LOCK:
         _USED_STATES.clear()
+
+
+def on_sign_out(hook: Callable[[str], None] | None) -> None:
+    """Set who learns that this computer signed out, or that another account signed in.
+
+    Args:
+        hook: Gets the local user after the phones are removed. ``None`` for nobody.
+    """
+    global _ON_SIGN_OUT
+    _ON_SIGN_OUT = hook
+
+
+def _forget_phones(engine: Engine, username: str) -> None:
+    """Turn phone control off and remove each paired phone, because the pairs belong to the account.
+
+    A user who never used phone control gets no new row.
+
+    Args:
+        engine: Local database.
+        username: The local user.
+    """
+    dialog_proof.drop_all(username)
+    with Session(engine) as session:
+        if session.get(RemoteControlLimitsModel, username) is None:
+            return
+    policy.forget(engine, username)
+    if _ON_SIGN_OUT is not None:
+        _ON_SIGN_OUT(username)
 
 
 def _client(timeout: httpx.Timeout = _TIMEOUT) -> httpx.Client:
@@ -152,7 +185,14 @@ def app_callback_uri(stamp_file: Path = HOSTED_TARGET_STAMP) -> str:
     return STAGING_APP_CALLBACK_URI if stamp == "staging" else APP_CALLBACK_URI
 
 
-def start_link(username: str, *, device_name: str, device_hash: str | None = None, provider: str | None = None) -> str:
+def start_link(
+    username: str,
+    *,
+    device_name: str,
+    device_hash: str | None = None,
+    provider: str | None = None,
+    remote: bool = False,
+) -> str:
     """Begin a link and return the hosted consent URL to open in the browser.
 
     Args:
@@ -160,6 +200,7 @@ def start_link(username: str, *, device_name: str, device_hash: str | None = Non
         device_name: The Mac name shown on the hosted consent screen.
         device_hash: Hashed hardware id of this Mac; hosted keeps one link per hash.
         provider: ``"google"`` or ``"github"``: sign in with that provider.
+        remote: Also ask for the scope of phone control, which the person approves in the browser.
 
     Returns:
         The hosted URL with PKCE and an encrypted state: ``/desktop/link``, or
@@ -182,7 +223,7 @@ def start_link(username: str, *, device_name: str, device_hash: str | None = Non
         "code_challenge": _challenge(verifier),
         "code_challenge_method": "S256",
         "state": state,
-        "scope": SCOPES,
+        "scope": f"{SCOPES} {REMOTE_SCOPE}" if remote else SCOPES,
         "device_name": device_name,
     }
     if device_hash:
@@ -272,7 +313,12 @@ def _save_pair(engine: Engine, username: str, body: dict[str, Any]) -> Connector
     account = body.get("account")
     if not isinstance(account, dict):
         account = {}
-    return ConnectorVault(engine).save(
+    vault = ConnectorVault(engine)
+    before = vault.get(username, PROVIDER)
+    if before is not None and before.account_label != (str(account.get("email") or "") or None):
+        # Before the new link is there, so that no phone of the old account meets it.
+        _forget_phones(engine, username)
+    return vault.save(
         username,
         PROVIDER,
         access_token=access,
@@ -493,7 +539,7 @@ def drop_old_mac_tokens(engine: Engine) -> int:
 
 
 def clear_link(engine: Engine, username: str) -> None:
-    """Delete the hosted link.
+    """Delete the hosted link, and remove the paired phones of its account.
 
     Local runs, datasets and settings stay (addendum 2.8).
 
@@ -501,6 +547,7 @@ def clear_link(engine: Engine, username: str) -> None:
         engine: Local database.
         username: The local user.
     """
+    _forget_phones(engine, username)
     with Session(engine) as session:
         session.query(UserConnectorModel).filter(
             UserConnectorModel.username == username,
