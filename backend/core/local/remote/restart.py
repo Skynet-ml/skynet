@@ -8,7 +8,7 @@ that it did not read go to the queue.
 
 from __future__ import annotations
 
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, or_, select
 from sqlalchemy.orm import Session
 
 from ...api.routers.agent_history import TURN_RUNS_KEY
@@ -21,7 +21,7 @@ REASON = "app_restarted"
 # turn has no reply.
 OPEN_KEY = "open_requests"
 UNREAD_KEY = "unread_steers"
-LOST_KEY = "lost"
+ENDED_KEY = "lost"
 
 
 def keep_open(engine: Engine, turn: LiveTurn) -> None:
@@ -44,7 +44,7 @@ def keep_open(engine: Engine, turn: LiveTurn) -> None:
 
 
 def end_lost_turns(engine: Engine, username: str) -> set[str]:
-    """End each turn that ran when the app stopped.
+    """End each turn that ran when the app stopped, and give its unread texts to the queue.
 
     Args:
         engine: The local database.
@@ -61,7 +61,11 @@ def end_lost_turns(engine: Engine, username: str) -> set[str]:
             .where(
                 AgentConversationModel.username == username,
                 AgentMessageModel.role == "user",
-                AgentMessageModel.router_metadata[TURN_RUNS_KEY].as_boolean().is_(True),
+                or_(
+                    AgentMessageModel.router_metadata[TURN_RUNS_KEY].as_boolean().is_(True),
+                    # The app can also stop after the reply is stored and before the queue has the texts.
+                    AgentMessageModel.router_metadata[UNREAD_KEY].as_string().is_not(None),
+                ),
             )
             .with_for_update()
         ).all()
@@ -70,22 +74,26 @@ def end_lost_turns(engine: Engine, username: str) -> set[str]:
                 # This process runs it.
                 continue
             meta = dict(message.router_metadata or {})
-            meta.pop(TURN_RUNS_KEY)
+            was_running = bool(meta.pop(TURN_RUNS_KEY, False))
             unread = meta.pop(UNREAD_KEY, ())
             waiting = [{**request, "outcome": "expired", "reason": REASON} for request in meta.pop(OPEN_KEY, ())]
             if waiting:
                 meta["answers"] = [*meta.get("answers", ()), *waiting]
-            message.router_metadata = {**meta, LOST_KEY: REASON}
-            if chat.activity_at is not None and as_utc(chat.activity_at) < PROCESS_STARTED:
+            message.router_metadata = {**meta, ENDED_KEY: REASON} if was_running else meta
+            if was_running and chat.activity_at is not None and as_utc(chat.activity_at) < PROCESS_STARTED:
                 # The last mark of the old process would show the chat as working for some time.
                 chat.activity = chat.activity_at = None
             if unread:
                 queue = session.get(RemoteControlQueueModel, chat.id) or RemoteControlQueueModel(
                     conversation_id=chat.id, username=username, messages=[]
                 )
-                queue.held, queue.messages = True, [*unread, *queue.messages]
+                # The app can stop after the queue got a text and before the turn lost it.
+                queued = {text["id"] for text in queue.messages}
+                queue.held = True
+                queue.messages = [*(text for text in unread if text["id"] not in queued), *queue.messages]
                 session.add(queue)
-            found.add(chat.id)
+            if was_running:
+                found.add(chat.id)
     return found
 
 
@@ -102,10 +110,15 @@ def lost_turn(engine: Engine, chat_id: str) -> dict[str, str] | None:
     with Session(engine) as session:
         row = session.execute(
             select(AgentMessageModel.id, AgentMessageModel.router_metadata)
-            .where(AgentMessageModel.conversation_id == chat_id, AgentMessageModel.role == "user")
+            .where(
+                AgentMessageModel.conversation_id == chat_id,
+                AgentMessageModel.role == "user",
+                # A text that the turn read is a later row of the same turn.
+                AgentMessageModel.router_metadata["steer"].as_boolean().is_not(True),
+            )
             .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
             .limit(1)
         ).first()
-    if row is None or (row.router_metadata or {}).get(LOST_KEY) != REASON:
+    if row is None or (row.router_metadata or {}).get(ENDED_KEY) != REASON:
         return None
     return {"turn_id": str(row.id), "state": "lost", "reason": REASON}

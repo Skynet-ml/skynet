@@ -43,7 +43,9 @@ from ...config import settings
 from ...connectors.vault import ConnectorVault
 from ...remote_control.pairing import RemoteControlError, read_base64, to_base64
 from ...remote_control.protocol import (
+    COMMAND_KEY,
     COMMANDS,
+    DEVICE_KEY,
     EVENTS,
     GROUPS,
     MAX_PARTS,
@@ -1739,6 +1741,252 @@ async def test_a_broken_store_does_not_start_a_message_again_and_again(
     assert len(starts) == 1
 
 
+@pytest.mark.parametrize("command", ["chats.send", "chats.queue", "chats.resume_queue", "chats.send_queued"])
+async def test_two_phones_start_one_turn(world: World, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    """The first phone has the chat from its first step, also while the computer still reads its message."""
+    phone, second = await world.phone(), await world.phone(other_phone(world.relay))
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    waiting = chats.QueuedMessage(second.id, second.name, "waits", TurnSettings(model=MODEL))
+    if command in ("chats.resume_queue", "chats.send_queued"):
+        await handler.queues.change(CHAT, lambda _queue: chats.Queue(True, (waiting,)))
+    read, reading, release = handler._message, asyncio.Event(), asyncio.Event()
+
+    async def slow(context: Any) -> Any:
+        """Hold the first phone after its check."""
+        if context.body["text"] == "first":
+            reading.set()
+            await release.wait()
+        return await read(context)
+
+    monkeypatch.setattr(handler, "_message", slow)
+    first = phone.command("chats.send", {"client_turn_id": "1", "text": "first"}, chat=CHAT)
+    await asyncio.wait_for(reading.wait(), 10)
+    bodies = {"chats.resume_queue": {}, "chats.send_queued": {"queued_message_id": waiting.id}}
+    answer = await second.ask(command, bodies.get(command, {"client_turn_id": "2", "text": "waits"}), chat=CHAT)
+    shown = {
+        "chats.send": ("failed", "turn_running", []),
+        "chats.queue": ("ok", "", ["queued_message_id"]),
+        "chats.resume_queue": ("ok", "", []),
+        "chats.send_queued": ("failed", "other_turn", []),
+    }
+    assert (answer["code"], answer["reason"], list(answer["body"])) == shown[command]
+    await asyncio.sleep(0.05)
+    assert world.messages() == []
+    release.set()
+    assert (await phone.result(first))["code"] == "ok"
+    # What waits starts after the turn, if nothing holds it.
+    texts = ["first", "waits"] if command in ("chats.queue", "chats.resume_queue") else ["first"]
+    await until(lambda: len(world.messages()) == 2 * len(texts) and not live_turns.running(CHAT))
+    assert [row.content for row in world.messages() if row.role == "user"] == texts
+
+
+async def test_a_start_that_fails_lets_the_queue_go_on(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A phone let the queue go on while the text of another one started. That text fails, and the queue starts."""
+    phone, second = await world.phone(), await world.phone(other_phone(world.relay))
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    waiting = chats.QueuedMessage(second.id, second.name, "waits", TurnSettings(model=MODEL))
+    await handler.queues.change(CHAT, lambda _queue: chats.Queue(True, (waiting,)))
+    reading, release = asyncio.Event(), asyncio.Event()
+
+    async def broken(_context: Any) -> Any:
+        """Fail later."""
+        reading.set()
+        await release.wait()
+        raise RuntimeError("broken")
+
+    monkeypatch.setattr(handler, "_message", broken)
+    first = phone.command("chats.send", {"client_turn_id": "1", "text": "first"}, chat=CHAT)
+    await asyncio.wait_for(reading.wait(), 10)
+    assert (await second.ask("chats.resume_queue", chat=CHAT))["code"] == "ok"
+    release.set()
+    assert (await phone.result(first))["code"] == "failed"
+    await until(lambda: len(world.messages()) == 2 and not live_turns.running(CHAT))
+    assert world.messages()[0].content == "waits"
+
+
+async def test_the_files_of_a_message_stay_with_their_phone(world: World) -> None:
+    """After an edit by another phone, only the phone that sent the files gets their ids, and they go away with it."""
+    phone, second = await world.phone(), await world.phone(other_phone(world.relay))
+    world.script = holding(asyncio.Event())
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    with Session(world.engine) as session, session.begin():
+        session.add(
+            ChatMediaModel(
+                id="file-1",
+                username=USER,
+                filename="a.png",
+                kind="image",
+                mime_type="image/png",
+                byte_size=1,
+                data=b"x",
+            )
+        )
+    replace_part(world.bridge.handlers["attachments"], "is_own_file", lambda owner, _file: owner == phone.id)
+    named = [{"queued_message_id": await put(phone, text, media_ids=["file-1"])} for text in ("a", "b", "c")]
+    for each in named:
+        assert (await second.ask("chats.edit_queued", {**each, "text": "better"}, chat=CHAT))["code"] == "ok"
+    assert (await second.ask("chats.take_back", named[0], chat=CHAT))["body"] == {"text": "better"}
+    taken = await phone.ask("chats.take_back", named[1], chat=CHAT)
+    assert taken["body"] == {"text": "better", "media_ids": ["file-1"]}
+    [stored] = queue_of(world).messages
+    assert chats.QueuedMessage.read(json.loads(json.dumps(stored.stored()))) == stored
+    # The person removes the first phone. The text is from the second one, and the file is not.
+    await on_thread(policy.remove_phone, world.engine, USER, phone.id)
+    await on_thread(world.bridge.limits_changed)
+    await until(lambda: queue_of(world).messages[0].media == ())
+    assert queue_of(world).messages[0].text == "better"
+
+
+@pytest.mark.parametrize("way", ["end", "off"])
+async def test_a_crash_never_loses_an_unread_text(world: World, monkeypatch: pytest.MonkeyPatch, way: str) -> None:
+    """The text is in the queue before its turn forgets it. A start after a stop between the two has it one time."""
+    phone = await world.phone()
+    release = asyncio.Event()
+    world.script = holding(release)
+    sent = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    steer = await phone.ask("chats.steer", {"text": "also this"}, chat=CHAT, turn=sent["body"]["turn_id"])
+    assert steer["code"] == "ok"
+    turn = await world.turn()
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    store, seen = handler.queues._store, []
+
+    def looks(*args: Any) -> None:
+        """Look at the turn before and after the store of the queue."""
+        seen.append("unread_steers" in (world.messages()[0].router_metadata or {}))
+        store(*args)
+        seen.append("unread_steers" in (world.messages()[0].router_metadata or {}))
+
+    replace_part(handler.queues, "_store", looks)
+    if way == "end":
+        turn.stop()
+    else:
+        await world.change(enabled=False)
+    await until(lambda: queue_of(world).messages and seen)
+    await until(lambda: "unread_steers" not in (world.messages()[0].router_metadata or {}))
+    assert seen[:2] == [True, True]
+    release.set()
+    await until(lambda: not live_turns.running(CHAT))
+
+
+@pytest.mark.parametrize("what", ["delivered", "given back", "never given back"])
+async def test_a_text_that_a_turn_holds_at_its_end(world: World, monkeypatch: pytest.MonkeyPatch, what: str) -> None:
+    """The agent has the first text, or the turn gives it back late. No text is lost, and none runs two times."""
+    monkeypatch.setattr(chats, "CLAIM_SECONDS", 0.3 if what == "never given back" else 10.0)
+    release = asyncio.Event()
+    world.script = holding(release)
+    phone = await world.phone()
+    sent = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    for text in ("first", "second"):
+        steer = await phone.ask("chats.steer", {"text": text}, chat=CHAT, turn=sent["body"]["turn_id"])
+        assert steer["code"] == "ok"
+    turn, store = await world.turn(), chats.get_steer_store()
+    # The turn takes the text, and ends before it says so.
+    taken = await on_thread(store.take, USER, turn.steer_key, [next(iter(turn.steer_ids))])
+    assert [text for _, text in taken] == ["first"]
+    if what == "delivered":
+        await on_thread(store.mark_delivered, USER, turn.steer_key, taken)
+    if what == "never given back":
+        # Without a stop the queue goes on by itself, but nobody knows whether the agent has the first text.
+        release.set()
+    else:
+        turn.stop()
+    await until(lambda: not live_turns.running(CHAT))
+    if what == "given back":
+        await asyncio.sleep(0.2)
+        assert queue_of(world).messages == ()
+        await on_thread(store.return_unread, USER, turn.steer_key, taken)
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    await until(lambda: not handler.is_starting(CHAT))
+    texts = ["second"] if what == "delivered" else ["first", "second"]
+    assert (queue_of(world).held, [message.text for message in queue_of(world).messages]) == (True, texts)
+    assert "unread_steers" not in (world.messages()[0].router_metadata or {})
+    assert turn.steer_ids == {}
+    assert [row.content for row in world.messages() if row.role == "user"] == ["one"]
+
+
+@pytest.mark.parametrize("first_end", ["waits for the first text", "writes the queue", "is over"])
+async def test_a_text_that_comes_after_the_end_of_its_turn(
+    world: World, monkeypatch: pytest.MonkeyPatch, first_end: str
+) -> None:
+    """The post of the second text ends after the turn. Both texts go to the queue in their order."""
+    monkeypatch.setattr(chats, "CLAIM_SECONDS", 1.0)
+    release, is_ended = asyncio.Event(), threading.Event()
+    world.script = holding(release)
+    phone = await world.phone()
+    sent = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    turn, store, post = await world.turn(), chats.get_steer_store(), chats.get_steer_store().post
+    where = {"chat": CHAT, "turn": sent["body"]["turn_id"]}
+    assert (await phone.ask("chats.steer", {"text": "first"}, **where))["code"] == "ok"
+    if first_end == "waits for the first text":
+        taken = await on_thread(store.take, USER, turn.steer_key, list(turn.steer_ids))
+        assert [text for _, text in taken] == ["first"]
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    change, is_writing, may_write = handler.queues.change, asyncio.Event(), asyncio.Event()
+
+    async def slow_change(*args: Any) -> Any:
+        """Hold the first write of the queue."""
+        if not is_writing.is_set():
+            is_writing.set()
+            await may_write.wait()
+        return await change(*args)
+
+    if first_end == "writes the queue":
+        monkeypatch.setattr(handler.queues, "change", slow_change)
+    is_posting = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def late_post(*args: str) -> str:
+        """Store the text only after the turn ended."""
+        loop.call_soon_threadsafe(is_posting.set)
+        assert is_ended.wait(10)
+        return post(*args)
+
+    monkeypatch.setattr(store, "post", late_post)
+    second = asyncio.create_task(phone.ask("chats.steer", {"text": "second"}, **where))
+    await asyncio.wait_for(is_posting.wait(), 10)
+    turn.stop()
+    await until(lambda: not live_turns.running(CHAT))
+    if first_end == "waits for the first text":
+        await asyncio.sleep(0.2)
+    elif first_end == "writes the queue":
+        await asyncio.wait_for(is_writing.wait(), 10)
+    else:
+        await until(lambda: [message.text for message in queue_of(world).messages] == ["first"])
+        await until(lambda: not handler.is_starting(CHAT))
+    is_ended.set()
+    assert (await second)["code"] == "ok"
+    await asyncio.sleep(0.2)
+    may_write.set()
+    await until(lambda: not handler.is_starting(CHAT))
+    assert [message.text for message in queue_of(world).messages] == ["first", "second"]
+    assert turn.steer_ids == {}
+
+
+@pytest.mark.parametrize("is_queued", [False, True])
+async def test_a_start_finds_an_unread_text_of_an_ended_turn(world: World, is_queued: bool) -> None:
+    """The app stopped after the reply was stored. The text goes to the queue one time, and the turn is not lost."""
+    phone = await world.phone()
+    await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    await until(lambda: len(world.messages()) == 2 and not live_turns.running(CHAT))
+    text = chats.QueuedMessage(phone.id, phone.name, "also this", TurnSettings(model=MODEL)).stored()
+    with Session(world.engine) as session, session.begin():
+        first = session.scalars(select(AgentMessageModel).order_by(AgentMessageModel.id)).first()
+        assert first is not None
+        first.router_metadata = {**(first.router_metadata or {}), "unread_steers": [text]}
+        first.created_at = datetime(2026, 1, 1, tzinfo=UTC)
+        if is_queued:
+            session.add(RemoteControlQueueModel(conversation_id=CHAT, username=USER, held=False, messages=[text]))
+    assert restart_module.end_lost_turns(world.engine, USER) == set()
+    [row] = world.rows(RemoteControlQueueModel)
+    assert (row.held, row.messages) == (True, [text])
+    assert not {"unread_steers", "lost"} & (world.messages()[0].router_metadata or {}).keys()
+
+
 async def test_an_edit_makes_the_message_the_phones_own(world: World) -> None:
     """The text and the device change, the settings and the files stay, and each follower gets the full queue."""
     phone, second = await world.phone(), await world.phone(other_phone(world.relay))
@@ -2393,6 +2641,9 @@ async def test_a_restart_gives_each_open_thing_an_end(
         first.router_metadata = kept
         for row in rest:
             session.delete(row)
+        # A text that the turn read before is a later row of the same turn.
+        steer = AgentMessageModel(conversation_id=CHAT, role="user", content="read", router_metadata={"steer": True})
+        session.add(steer)
         chat = session.get_one(AgentConversationModel, CHAT)
         chat.activity, chat.activity_at = "running", datetime.now(UTC)
         session.query(RemoteControlQueueModel).delete()
@@ -2423,7 +2674,7 @@ async def test_a_restart_gives_each_open_thing_an_end(
     assert restart_module.end_lost_turns(world.engine, USER) == set()
     world.script = finish_turn
     assert (await phone.ask("chats.send", {"client_turn_id": "n", "text": "new"}, chat=CHAT))["code"] == "ok"
-    await until(lambda: len(world.messages()) == 3 and not live_turns.running(CHAT))
+    await until(lambda: len(world.messages()) == 4 and not live_turns.running(CHAT))
     assert "ended" not in (await phone.ask("chats.open", chat=CHAT))["body"]
 
 
@@ -2851,6 +3102,33 @@ async def test_one_phone_cannot_fill_the_computer(world: World, monkeypatch: pyt
     assert (await phone.ask("limits.read"))["code"] == "ok"
 
 
+async def test_a_flood_of_commands_is_one_line_in_the_log(
+    world: World, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The log has one line for each flood, and not one for each command."""
+    monkeypatch.setattr(bridge_module, "MAX_RUNNING", 1)
+    monkeypatch.setattr(bridge_module, "_MAX_ANSWERING", 2)
+    phone = await world.phone()
+    known = world.bridge._phones[phone.id]
+    begin = world.bridge._log.begin
+    for number in (1, 2):
+        release = threading.Event()
+
+        def slow(*args: Any, held: threading.Event = release) -> Any:
+            """Hold each command at the log."""
+            held.wait(10)
+            return begin(*args)
+
+        monkeypatch.setattr(world.bridge._log, "begin", slow)
+        for _ in range(6):
+            phone.command("limits.read")
+        await until(lambda: world.relay.frames_in.empty() and known.running == 2)
+        await asyncio.sleep(0.05)
+        assert caplog.text.count("more commands than this computer answers") == number
+        release.set()
+        await until(lambda: known.running == 0)
+
+
 async def test_a_phone_that_does_not_read_loses_its_session(world: World) -> None:
     """The queue of one phone has a limit, and the other work goes on."""
     phone = await world.phone()
@@ -3143,6 +3421,52 @@ async def test_a_phone_hears_that_its_chat_is_gone(world: World, way: str) -> No
         world.bridge._topics.add(CHAT, {"type": topics.SNAPSHOT_MARK})
     assert (await phone.event("chat.removed"))["chat_id"] == CHAT
     assert world.bridge.connected()[0]["conversation_id"] is None
+
+
+@pytest.mark.parametrize("presence_first", [True, False])
+async def test_a_new_connection_starts_one_handshake(world: World, presence_first: bool) -> None:
+    """The relay names a phone two times, in any order, and the answer to the first hello still opens the session."""
+    phone = FakePhone(world.relay)
+    world.pair(phone)
+    await on_thread(world.bridge.limits_changed)
+    await until(lambda: world.bridge.connection == "online")
+    frames = [PhonePresence(phone.id, True), SessionWanted(phone.id)]
+    for frame in frames if presence_first else reversed(frames):
+        world.relay.frames_in.put_nowait(frame)
+    hello = await phone.text()
+    if presence_first:
+        # The relay drops this repeat, or the phone lost the first one with its old stream.
+        assert await phone.text() == hello
+    await asyncio.sleep(0.05)
+    assert world.relay.posted[phone.id].empty()
+    handshake = base.PhoneHandshake(
+        ec.generate_private_key(ec.SECP256R1()), phone.keys[DEVICE_KEY], phone.keys[COMMAND_KEY]
+    )
+    phone.push(handshake.answer(hello))
+    phone.session = handshake.finish(await phone.text())
+    assert await phone.read() == "remote.ready"
+    # The next stream of the phone starts a new session.
+    world.relay.frames_in.put_nowait(SessionWanted(phone.id))
+    assert await phone.text() != hello
+
+
+async def test_an_old_hello_does_not_come_again(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The time for an answer is short, so a late start of a stream gets a new hello. The limit of hellos holds."""
+    phone = FakePhone(world.relay)
+    world.pair(phone)
+    await on_thread(world.bridge.limits_changed)
+    await until(lambda: world.bridge.connection == "online")
+    world.relay.frames_in.put_nowait(SessionWanted(phone.id))
+    first = await phone.text()
+    known = world.bridge._phones[phone.id]
+    known.relay_hello = (first, known.relay_hello[1] - 31)
+    world.relay.frames_in.put_nowait(SessionWanted(phone.id))
+    assert await phone.text() != first
+    for _ in range(20):
+        world.relay.frames_in.put_nowait(SessionWanted(phone.id))
+    await until(world.relay.frames_in.empty)
+    await asyncio.sleep(0.1)
+    assert world.relay.posted[phone.id].qsize() == bridge_module.HELLOS_PER_MINUTE - 2
 
 
 async def test_a_phone_whose_stream_goes_on_gets_a_hello(world: World) -> None:
