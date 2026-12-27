@@ -1377,6 +1377,17 @@ test("the desktop app hears which chats work, and a chat that waits for the pers
     assert.deepEqual(next(), []);
     await act(() => h.onToolEnd!({ id: "s2", tool: "Task", status: "ok", result: "" }));
     assert.deepEqual(next(), [["c1", false]], "only the subagent that waits is left");
+
+    // A steer starts a new reply, and the work from before it still counts.
+    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true }));
+    await act(() => h.onToolStart!({ id: "b1", tool: "Bash", reason: "", arguments: { command: "npm test" }, kind: "command" }));
+    await act(() => h.onToolEnd!({ id: "b1", tool: "Bash", status: "ok", result: "", background: true }));
+    await act(() => h.onSteerApplied!({ ids: ["steer-1"], text: "also this" }));
+    next();
+    await act(() => h.onPendingApproval!({ ...ask, arguments: command }));
+    assert.deepEqual(next(), [], "the background command works");
+    await act(() => h.onBackgroundEnd!({ id: "b1", backgroundEnd: "completed", backgroundEndedAt: 7 }));
+    assert.deepEqual(next(), [["c1", false]], "the call from before the steer waits");
     await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true }));
     await act(() => h.onToolEnd!({ id: "c1", tool: "Bash", status: "ok", result: "" }));
     await act(() => h.onToolEnd!({ id: "s1", tool: "Task", status: "ok", result: "" }));

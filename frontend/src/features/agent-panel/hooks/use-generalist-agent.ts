@@ -734,10 +734,12 @@ function onlyWaits(session: SessionView): boolean {
     ...session.pendingApprovals.map((card) => ({ ...card, questions: null })),
     ...requestsIn(session.inputs, "open").map((ask) => ({ ...ask, id: ask.requestId, arguments: null, detail: null })),
   ];
-  const last = session.messages.slice(-1);
-  if (asks.length === 0 || leftRunning(last).length > 0) return false;
+  // A steer cuts the turn into more replies.
+  const start = session.messages.findLastIndex((m) => m.role === "user" && !m.steer);
+  const turn = session.messages.slice(Math.max(0, start));
+  if (asks.length === 0 || leftRunning(turn).length > 0) return false;
   const calls = new Map(
-    last.flatMap((m) => m.toolCalls ?? []).filter((c) => c.status === "running").map((c) => [c.id, c]),
+    turn.flatMap((m) => m.toolCalls ?? []).filter((c) => c.status === "running").map((c) => [c.id, c]),
   );
   const waiting = new Set<string>();
   for (const ask of asks) {

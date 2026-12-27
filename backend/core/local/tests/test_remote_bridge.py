@@ -2955,6 +2955,23 @@ async def test_a_pairing_needs_phone_control(world: World) -> None:
     assert world.rows(RemoteControlPhoneModel) == []
 
 
+async def test_no_code_is_made_when_phone_control_goes_off_first(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The screen asks for a code while phone control is on, and it is off when the code would be made."""
+    await until(lambda: world.bridge.connection == "online")
+    on_loop = world.bridge.on_loop
+
+    def off_first(call: Callable[..., Any], *arguments: Any) -> Any:
+        """Turn phone control off in the gap."""
+        world.limits(enabled=False)
+        world.bridge.limits_changed()
+        return on_loop(call, *arguments)
+
+    monkeypatch.setattr(world.bridge, "on_loop", off_first)
+    with pytest.raises(policy.LimitError):
+        await on_thread(world.bridge.start_pairing)
+    assert not world.bridge.pairings.expects()
+
+
 @pytest.mark.parametrize(
     "way", ["off", "off while a change is applied", "off and on at once", "sign out", "other account"]
 )

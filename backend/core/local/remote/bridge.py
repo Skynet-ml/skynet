@@ -1386,12 +1386,17 @@ class Bridge:
             LimitError: Phone control is off.
         """
         self._read_state()
-        limits, account = self._limits, self._account
-        if limits is None or not limits.enabled:
-            raise LimitError("off")
-        if not account:
-            return None
-        return self.on_loop(self.pairings.start, self.username, public_key_bytes(self._key), account)
+
+        def start() -> dict[str, Any] | None:
+            """Make the code, unless another thread read "off" before this step."""
+            with self._gate:
+                if self._limits is None or not self._limits.enabled:
+                    raise LimitError("off")
+                if not self._account:
+                    return None
+                return self.pairings.start(self.username, public_key_bytes(self._key), self._account)
+
+        return self.on_loop(start)
 
     def change_confirmed(self, change: Change) -> None:
         """Apply a change that the person allowed. Call it after ``policy.confirm`` returned.
