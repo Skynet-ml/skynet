@@ -270,6 +270,7 @@
     "auth.not_configured": "Автентифікацію бекенду не налаштовано.",
     "auth.desktop_token_not_allowed": "Прив’язка застосунку для комп’ютера не дозволяє виконати цю дію. Виконайте її на сайті {term.appName}.",
     "auth.phone_route_not_allowed": "Застосунок для iPhone не може виконати цю дію. Виконайте її на сайті {term.appName}.",
+    "auth.phone_session_required": "Цю дію може виконати лише застосунок для iPhone.",
     "desktop.scope_missing": "Прив’язка застосунку для комп’ютера не має дозволу {scope}. Прив’яжіть застосунок для комп’ютера знову.",
     "dataset.column_roles_invalid": "Недійсні значення ролей (мають бути 'input', 'output' або 'ignore'): {bad}",
     "dataset.column_roles_need_input": "Щонайменше один стовпець повинен мати роль 'input'.",
