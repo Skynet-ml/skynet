@@ -128,6 +128,7 @@
     "connectors.oauth_failed": "L'accesso con {provider} non è stato completato. Riprova.",
     "connectors.oauth_not_configured": "L'accesso con {provider} non è configurato su questa installazione. Incolla le credenziali.",
     "connectors.oauth_state_invalid": "Il link di accesso non è valido o è scaduto. Ricomincia.",
+    "connectors.phone_client_refused": "Questa versione dell'app per telefono non può connettersi a questo server. Installa la versione corretta e riprova.",
     "connectors.provider_error": "{provider} ha restituito un errore imprevisto (HTTP {status_code}). Riprova tra poco.",
     "connectors.rejected": "{provider} ha rifiutato la richiesta. Le tue credenziali potrebbero non avere accesso a questo elemento.",
     "connectors.unknown_provider": "Connettore sconosciuto: {provider}.",

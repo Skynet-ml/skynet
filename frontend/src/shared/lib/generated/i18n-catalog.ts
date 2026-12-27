@@ -1319,6 +1319,7 @@ export const I18N_KEY = {
   CONNECTORS_OAUTH_NOT_CONFIGURED: "connectors.oauth_not_configured",
   CONNECTORS_OAUTH_STATE_INVALID: "connectors.oauth_state_invalid",
   CONNECTORS_OTHER_REPO_HOST: "connectors.other_repo_host",
+  CONNECTORS_PHONE_CLIENT_REFUSED: "connectors.phone_client_refused",
   CONNECTORS_PROVIDER_ERROR: "connectors.provider_error",
   CONNECTORS_QUERY_FAILED: "connectors.query_failed",
   CONNECTORS_RATE_LIMITED: "connectors.rate_limited",

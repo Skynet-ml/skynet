@@ -128,6 +128,7 @@
     "connectors.oauth_failed": "Die Anmeldung bei {provider} wurde nicht abgeschlossen. Bitte versuchen Sie es erneut.",
     "connectors.oauth_not_configured": "Die Anmeldung mit {provider} ist für diese Instanz nicht eingerichtet. Fügen Sie stattdessen Anmeldedaten ein.",
     "connectors.oauth_state_invalid": "Der Anmeldelink ist ungültig oder abgelaufen. Bitte beginnen Sie erneut.",
+    "connectors.phone_client_refused": "Diese Version der Telefon-App kann keine Verbindung zu diesem Server herstellen. Installieren Sie die richtige Version und versuchen Sie es erneut.",
     "connectors.provider_error": "{provider} hat einen unerwarteten Fehler zurückgegeben (HTTP {status_code}). Versuchen Sie es in Kürze erneut.",
     "connectors.rejected": "{provider} hat die Anfrage abgelehnt. Ihre Anmeldedaten haben möglicherweise keinen Zugriff auf dieses Element.",
     "connectors.unknown_provider": "Unbekannter Connector: {provider}.",
