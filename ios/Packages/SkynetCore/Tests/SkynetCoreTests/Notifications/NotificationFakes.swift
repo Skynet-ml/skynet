@@ -18,6 +18,8 @@ actor NotificationFakeServer: NotificationTransport {
     /// Newest first.
     var items: [Item] = []
     var grid: [String: [String: Bool]] = [:]
+    /// The server has a key of Apple.
+    var isConfigured: Bool? = true
     /// Token -> session, as the unique token column gives it.
     private(set) var devices: [String: SessionAccount] = [:]
     private(set) var log: [String] = []
@@ -32,6 +34,7 @@ actor NotificationFakeServer: NotificationTransport {
     func set(items: [Item]) { self.items = items }
     func add(_ item: Item) { items.insert(item, at: 0) }
     func drop(_ id: String) { items.removeAll { $0.id == id } }
+    func set(isConfigured: Bool?) { self.isConfigured = isConfigured }
     func set(grid: [String: [String: Bool]]) { self.grid = grid }
     /// Each call that starts with `call` gets `status` until `fail(call, nil)`.
     func fail(_ call: String, _ status: Int?) { failures[call] = status }
@@ -91,11 +94,11 @@ actor NotificationFakeServer: NotificationTransport {
             devices = devices.filter { $0.value != account }
             return try json([:])
         case "GET /account/notification-preferences":
-            return try json(["grid": grid, "hold_minutes": 10])
+            return try json(preferences)
         case "PATCH /account/notification-preferences":
             let body = try JSONDecoder().decode(PreferenceGrid.self, from: request.body!)
             for (event, cells) in body.grid { grid[event, default: [:]].merge(cells) { $1 } }
-            return try json(["grid": grid, "hold_minutes": 10])
+            return try json(preferences)
         default:
             let parts = request.path.split(separator: "/")
             guard let index = items.firstIndex(where: { $0.id == parts[1] }) else {
@@ -104,6 +107,12 @@ actor NotificationFakeServer: NotificationTransport {
             if request.method == "DELETE" { items.remove(at: index) } else { items[index].read = true }
             return try json(["marked": 1])
         }
+    }
+
+    private var preferences: [String: Any] {
+        var answer: [String: Any] = ["grid": grid, "hold_minutes": 10, "held_channels": ["email"]]
+        answer["ios_configured"] = isConfigured
+        return answer
     }
 
     private func row(_ item: Item) -> [String: Any] {

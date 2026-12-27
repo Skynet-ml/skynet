@@ -79,7 +79,7 @@ import SkynetCore
     /// session can be over: then nobody is asked.
     func reached(_ moment: PushPermission.Moment, in session: AppSession) async {
         guard session === self.session else { return }
-        await prompt.reached(moment)
+        await prompt.reached(moment) { await session.pushSettings.canSend() }
         if session !== self.session { await prompt.closed() }
     }
 
@@ -131,6 +131,17 @@ import SkynetCore
 }
 
 extension AppSession {
+    /// Without a network, the balance and the notification settings fail together. Then the balance has the one
+    /// button for both. Each other failure has its own cause and its own button.
+    var settingsHaveOwnRetry: Bool { balance.failure != .offline }
+
+    func retryBalance() async {
+        let isForBoth = !settingsHaveOwnRetry && pushSettings.status == .failed
+        async let balance: Void = balance.load()
+        if isForBoth { await pushSettings.retry() }
+        await balance
+    }
+
     /// Opens the screen of a notification.
     func open(_ target: PushTarget) {
         switch target {

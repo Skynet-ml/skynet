@@ -10,8 +10,14 @@ import SkynetCore
         self.permission = permission
     }
 
-    func reached(_ moment: PushPermission.Moment) async {
-        if await permission.shouldExplain(at: moment) { isShown = true }
+    /// - Parameter canSend: Whether the server can send a push now. Nobody is asked when it cannot.
+    func reached(_ moment: PushPermission.Moment, canSend: () async -> Bool) async {
+        guard await permission.shouldExplain(at: moment) else { return }
+        if await canSend() {
+            isShown = true
+        } else {
+            await permission.dismissed()
+        }
     }
 
     func answer(accepted: Bool) async {

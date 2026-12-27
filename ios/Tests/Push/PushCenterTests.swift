@@ -28,6 +28,7 @@ extension Launch {
 
 /// The notifications on the session of the app, from the sign-in to each end of the session.
 @MainActor @Suite(.serialized, .timeLimit(.minutes(1))) struct PushCenterTests {
+    private static let preferences = "/account/notification-preferences"
     private static let devices = "/notifications/push/devices"
     private static let revoke = "/desktop/link/revoke"
     private static let chat = PushTarget.chat("c1")
@@ -189,6 +190,7 @@ extension Launch {
 
     @Test func theFirstMessageOfANewChatAsksForNotifications() async throws {
         let launch = Launch(server: server, notifications: store, status: .notDetermined)
+        await server.set(Self.preferences, 200, #"{"grid": {"finished": {"ios": true}}, "ios_configured": true}"#)
         try await launch.run {
             try await launch.signIn()
             let session = try #require(launch.model.signedIn)
@@ -209,6 +211,7 @@ extension Launch {
 
     @Test func aLateAnswerAfterTheSignOutAsksNobody() async throws {
         let launch = Launch(server: server, notifications: store, status: .notDetermined)
+        await server.set(Self.preferences, 200, #"{"grid": {"finished": {"ios": true}}, "ios_configured": true}"#)
         try await launch.run {
             try await launch.signIn()
             let session = try #require(launch.model.signedIn)
@@ -218,6 +221,52 @@ extension Launch {
             #expect(!launch.model.push.prompt.isShown)
             try await launch.signIn()
             #expect(!launch.model.push.prompt.isShown)
+        }
+    }
+
+    @Test func aServerWithoutAKeyAsksNobody() async throws {
+        let launch = Launch(server: server, notifications: store, status: .notDetermined)
+        await server.set(Self.preferences, 200, #"{"grid": {"finished": {"ios": true}}, "ios_configured": false}"#)
+        try await launch.run {
+            try await launch.signIn()
+            let session = try #require(launch.model.signedIn)
+            await launch.model.push.reached(.chatTurnStarted, in: session)
+            #expect(!launch.model.push.prompt.isShown)
+            #expect(session.pushSettings.status == .ready)
+            #expect(!session.pushSettings.isAvailable)
+            #expect(!store.declined)
+        }
+    }
+
+    @Test func aMissingNetworkHasOneRetryForTheAccount() async throws {
+        try await launch.run {
+            try await launch.signIn()
+            let session = try #require(launch.model.signedIn)
+            await server.drop("/billing/wallet")
+            await session.balance.load()
+            await session.pushSettings.load()
+            #expect(session.pushSettings.status == .failed)
+            #expect(!session.settingsHaveOwnRetry)
+            await server.set("/billing/wallet", 200, #"{"balance_cents": 1}"#)
+            await server.set(Self.preferences, 200, #"{"grid": {}}"#)
+            await session.retryBalance()
+            #expect(session.balance.failure == nil)
+            #expect(session.pushSettings.status == .ready)
+        }
+    }
+
+    @Test func aFailureOfOnePartHasItsOwnRetry() async throws {
+        try await launch.run {
+            try await launch.signIn()
+            let session = try #require(launch.model.signedIn)
+            await server.set("/billing/wallet", 402, #"{"code": "billing.insufficient_funds"}"#)
+            await server.set(Self.preferences, 404, "{}")
+            await session.balance.load()
+            await session.pushSettings.load()
+            #expect(session.settingsHaveOwnRetry)
+            let before = await server.paths.filter { $0 == Self.preferences }.count
+            await session.retryBalance()
+            #expect(await server.paths.filter { $0 == Self.preferences }.count == before)
         }
     }
 }

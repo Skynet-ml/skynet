@@ -12,7 +12,7 @@ private final class BundleMark {}
     @Test(arguments: [
         ("chat-approval", chat), ("chat-question", chat), ("chat-answer", chat),
         ("run-finished", run), ("run-failed", run), ("run-near-limit", run),
-        ("unknown-path", .inbox), ("outside-path", .inbox), ("encoded-path", .inbox),
+        ("no-path", .inbox), ("unknown-path", .inbox), ("outside-path", .inbox), ("encoded-path", .inbox),
     ])
     func opensItsScreen(name: String, target: PushTarget) throws {
         let url = try #require(Bundle(for: BundleMark.self).url(forResource: "push-\(name)", withExtension: "json"))

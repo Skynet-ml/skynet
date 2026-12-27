@@ -6,6 +6,8 @@ import UIKit
 /// The notification part of the Account tab. It does not scroll by itself.
 struct PushSettingsView: View {
     let model: PushSettingsModel
+    /// False when another part of the screen failed for the same reason and has the button for both.
+    let hasOwnRetry: Bool
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
 
@@ -13,7 +15,7 @@ struct PushSettingsView: View {
         VStack(alignment: .leading, spacing: SpacingTokens.md) {
             SkynetText(Localized.text("mobile.push.title"), style: TypeTokens.heading)
                 .accessibilityAddTraits(.isHeader)
-            permission
+            if model.isAvailable { permission }
             events
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -48,6 +50,8 @@ struct PushSettingsView: View {
             ProgressView()
                 .frame(minHeight: TouchTarget.minimum)
                 .accessibilityLabel(Text(verbatim: Localized.text("mobile.common.loading")))
+        case .failed where !hasOwnRetry:
+            SkynetBanner(Localized.text("mobile.push.load_error"), kind: .error)
         case .failed:
             SkynetBanner(
                 Localized.text("mobile.push.load_error"),
@@ -55,7 +59,7 @@ struct PushSettingsView: View {
                 actionTitle: Localized.text("mobile.common.retry"),
                 action: { Task { await model.retry() } }
             )
-        case .ready where model.rows.isEmpty:
+        case .ready where !model.isAvailable:
             SkynetText(
                 Localized.text("mobile.push.unavailable"), style: TypeTokens.secondary, color: ColorTokens.text2)
         case .ready:

@@ -137,7 +137,7 @@ final class SmokeTests: XCTestCase {
         signIn(app)
         app.tabBars.buttons["Account"].tap()
         for (index, (error, fact)) in Self.moneyErrors.enumerated() {
-            if index > 0 { app.buttons["Try again"].tap() }
+            if index > 0 { app.buttons["balance-failure"].tap() }
             XCTAssertTrue(app.element(saying: fact).waitForExistence(timeout: Self.wait), error)
             let texts = try app.snapshot().labels.joined(separator: "\n").lowercased()
             XCTAssertTrue(texts.contains(fact.lowercased()), error)

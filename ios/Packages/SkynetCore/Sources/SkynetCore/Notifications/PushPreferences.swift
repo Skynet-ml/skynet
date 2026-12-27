@@ -1,6 +1,13 @@
 /// The part of the preference routes that the phone uses: event type -> channel -> on.
 struct PreferenceGrid: Codable, Sendable {
     var grid: [String: [String: Bool]]
+    /// Whether the server can send to an iPhone. Only an answer has it.
+    var isConfigured: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case grid
+        case isConfigured = "ios_configured"
+    }
 }
 
 /// The iPhone column of the notification settings.
@@ -32,6 +39,7 @@ public actor PushPreferences {
     private let client: NotificationClient
     private var calls = SerialCalls()
     private var stored: [String: Bool] = [:]
+    private var isConfigured = false
     private var saving: [String: (isOn: Bool, press: Int)] = [:]
     private var presses = 0
 
@@ -45,6 +53,9 @@ public actor PushPreferences {
             stored[event].map { Row(eventType: event, isOn: saving[event]?.isOn ?? $0) }
         }
     }
+
+    /// Whether a push can come at all. Without it, the switches do nothing.
+    public var isAvailable: Bool { isConfigured && !rows.isEmpty }
 
     public func load() async throws {
         try await calls.add { try await self.read() }.value
@@ -73,5 +84,6 @@ public actor PushPreferences {
 
     private func keep(_ answer: PreferenceGrid) {
         stored = answer.grid.compactMapValues { $0[Self.channel] }
+        isConfigured = answer.isConfigured ?? false
     }
 }

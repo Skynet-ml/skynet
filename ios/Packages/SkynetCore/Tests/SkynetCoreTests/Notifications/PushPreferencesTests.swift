@@ -19,6 +19,19 @@ import Testing
         ])
     }
 
+    /// Without a key of Apple the cells do nothing. An older server does not say it, and also sends nothing.
+    @Test(arguments: [(true, true), (false, false), (nil, false)] as [(Bool?, Bool)])
+    func theServerSaysIfItCanSend(isConfigured: Bool?, isAvailable: Bool) async throws {
+        await server.set(grid: ["finished": ["ios": true]])
+        await server.set(isConfigured: isConfigured)
+        #expect(await !preferences.isAvailable)
+        try await preferences.load()
+        #expect(await preferences.isAvailable == isAvailable)
+        await server.set(grid: [:])
+        try await preferences.load()
+        #expect(await !preferences.isAvailable)
+    }
+
     @Test func changesOnlyTheIPhoneCell() async throws {
         await server.set(grid: ["finished": ["ios": true, "email": true]])
         try await preferences.load()

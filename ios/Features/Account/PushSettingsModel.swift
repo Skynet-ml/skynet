@@ -9,6 +9,8 @@ import SkynetCore
 
     private(set) var status = Status.loading
     private(set) var rows: [PushPreferences.Row] = []
+    /// False when the server cannot send to an iPhone.
+    private(set) var isAvailable = false
     /// Nil until iOS answers.
     private(set) var permission: PushPermission.State?
     private(set) var saveFailed = false
@@ -32,10 +34,17 @@ import SkynetCore
         do {
             try await preferences.load()
             rows = await preferences.rows
+            isAvailable = await preferences.isAvailable
             status = .ready
         } catch {
             if status != .ready { status = .failed }
         }
+    }
+
+    /// Whether a push can come. iOS lets the app ask one time only, so it must not ask before that.
+    func canSend() async -> Bool {
+        if !isAvailable { await load() }
+        return isAvailable
     }
 
     /// The person can change it in iOS Settings, so the view calls this each time that the app comes back.

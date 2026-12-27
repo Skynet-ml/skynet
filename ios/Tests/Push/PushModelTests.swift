@@ -20,26 +20,35 @@ import Testing
     @Test func notNowClosesTheSentenceForGood() async {
         let prompt = PushPromptModel(permission: stubPushPermission(.notDetermined, store: store))
         #expect(!prompt.isShown)
-        await prompt.reached(.chatTurnStarted)
+        await prompt.reached(.chatTurnStarted) { true }
         #expect(prompt.isShown)
         await prompt.answer(accepted: false)
         // SwiftUI also reports that the sheet closed.
         await prompt.closed()
-        await prompt.reached(.activeRunOpened)
+        await prompt.reached(.activeRunOpened) { true }
         #expect(!prompt.isShown)
     }
 
     @Test func aSentenceWithoutAnAnswerCanComeAgain() async {
         let prompt = PushPromptModel(permission: stubPushPermission(.notDetermined, store: store))
-        await prompt.reached(.chatTurnStarted)
+        await prompt.reached(.chatTurnStarted) { true }
         await prompt.closed()
         #expect(!prompt.isShown)
-        await prompt.reached(.activeRunOpened)
+        await prompt.reached(.activeRunOpened) { true }
+        #expect(prompt.isShown)
+    }
+
+    /// iOS lets the app ask one time only.
+    @Test func nobodyIsAskedWhileTheServerCannotSend() async {
+        let prompt = PushPromptModel(permission: stubPushPermission(.notDetermined, store: store))
+        await prompt.reached(.chatTurnStarted) { false }
+        #expect(!prompt.isShown)
+        await prompt.reached(.chatTurnStarted) { true }
         #expect(prompt.isShown)
     }
 
     @Test func settingsLoadAfterARefusal() async {
-        let grid = #"{"grid": {"finished": {"ios": true}, "product_news": {"ios": true}}}"#
+        let grid = #"{"grid": {"finished": {"ios": true}, "product_news": {"ios": true}}, "ios_configured": true}"#
         let model = PushSettingsModel(
             preferences: PushPreferences(
                 account: stubNotificationAccount,
@@ -47,6 +56,7 @@ import Testing
             permission: stubPushPermission(.denied, store: store))
         await model.load()
         #expect(model.permission == .openSettings)
+        #expect(model.isAvailable)
         #expect(model.status == .ready)
         #expect(model.rows == [.init(eventType: "finished", isOn: true)])
         // The change has no answer, so the switch goes back.
