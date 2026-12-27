@@ -6,7 +6,8 @@ import SkynetUI
 
 /// Draws the content blocks in the app. The tests of their logic are in the SkynetUI package.
 @Suite(.serialized) @MainActor struct ContentBlockTests {
-    static let blocks = [
+    // `@Test(arguments:)` reads the list outside the main actor.
+    nonisolated static let blocks = [
         "# Title", "A **bold** text, `code` and [a link](https://example.com).", "הטקסט בעברית עם `code`.", "- item\n  1. inner",
         "- [x] done", "> quote", "```python\ndef run(): # הערה\n    pass\n```", "```mermaid\ngraph TD\n```", "$$\\sqrt{x}$$",
         "| a | b |\n| --- | ---: |\n| 1 | A long text that needs more than one line in the cell of this table |", "---",
