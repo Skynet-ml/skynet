@@ -83,8 +83,24 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # Account. The delete also needs a fresh email code and the second factor.
         ("GET", "/account/export"),
         ("POST", "/account/delete"),
+        # GitHub (SKY-1704). PHONE_FIXED_PARAMS closes the other providers.
+        ("GET", "/connectors"),
+        ("POST", "/connectors/{provider}/oauth/start"),
+        ("POST", "/connectors/{provider}/oauth/finish"),
+        ("DELETE", "/connectors/{provider}"),
+        ("GET", "/connectors/github/repos"),
+        ("GET", "/connectors/github/branches"),
+        # A phone gets a short view with no script, variable or image.
+        ("GET", "/agent/environments"),
     }
 )
+
+# A line of the list opens only for these exact values of its path parameters.
+PHONE_FIXED_PARAMS: dict[tuple[str, str], dict[str, str]] = {
+    ("POST", "/connectors/{provider}/oauth/start"): {"provider": "github"},
+    ("POST", "/connectors/{provider}/oauth/finish"): {"provider": "github"},
+    ("DELETE", "/connectors/{provider}"): {"provider": "github"},
+}
 
 
 def is_phone(client_kind: str | None) -> bool:
@@ -104,13 +120,18 @@ def phone_route_allowed(request: Request) -> bool:
 
     Args:
         request: Incoming request. Its route template decides, never the raw
-            URL, so a path parameter cannot change the answer.
+            URL. A path parameter can only close a route, through
+            :data:`PHONE_FIXED_PARAMS`.
 
     Returns:
-        True when the list holds the method and the template.
+        True when the list holds the method and the template, and each fixed
+        path parameter has its value.
     """
-    path = getattr(request.scope.get("route"), "path", None)
-    return (request.scope.get("method"), path) in PHONE_ROUTES
+    call = (request.scope.get("method"), getattr(request.scope.get("route"), "path", None))
+    if call not in PHONE_ROUTES:
+        return False
+    params = request.scope.get("path_params", {})
+    return all(params.get(name) == value for name, value in PHONE_FIXED_PARAMS.get(call, {}).items())
 
 
 def require_phone_route(request: Request) -> None:

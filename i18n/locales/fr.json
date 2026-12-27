@@ -128,6 +128,7 @@
     "connectors.oauth_failed": "La connexion avec {provider} n'a pas abouti. Réessayez.",
     "connectors.oauth_not_configured": "La connexion avec {provider} n'est pas configurée sur ce déploiement. Collez plutôt vos identifiants.",
     "connectors.oauth_state_invalid": "Le lien de connexion n'est pas valide ou a expiré. Recommencez.",
+    "connectors.phone_client_refused": "Cette version de l'application pour téléphone ne peut pas se connecter à ce serveur. Installez la bonne version et réessayez.",
     "connectors.provider_error": "{provider} a renvoyé une erreur inattendue (HTTP {status_code}). Réessayez dans un instant.",
     "connectors.rejected": "{provider} a refusé la demande. Il se peut que vos identifiants n'aient pas accès à cet élément.",
     "connectors.unknown_provider": "Connecteur inconnu : {provider}.",
