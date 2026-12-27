@@ -270,6 +270,20 @@ import FoundationNetworking
         #expect(requests.allSatisfy { $0 == requests[0] })
     }
 
+    /// The first turn became ready between the two requests, so the second one gets its events and no JSON.
+    @Test func aRepeatedSendThatFindsTheTurnLateReadsItsStream() async throws {
+        let fixture = ChatFixture.named("text")
+        let server = FakeChatServer(fixture.log)
+        await server.refuse([.contentType("application/json")])
+        await server.answer("/optimizations/generalist-agent", 200, "event: turn_end\ndata: {}\n\n")
+        let turn = ChatTurnRequest(message: fixture.userMessage, conversationID: "c-1")
+        let result = try await play(fixture, client(server).send(turn))
+        #expect(result.chat.neutral == fixture.transcript)
+        #expect(result.updates.first == .reconnecting(attempt: 1))
+        let requests = await server.requests
+        #expect(requests.count == 3 && requests.allSatisfy { $0 == requests[0] })
+    }
+
     /// The person opens a chat whose turn runs. What came before shows, but asks for nothing again.
     @Test func aJoinTellsWhichEventsAreOld() async throws {
         let fixture = ChatFixture.named("joined")
