@@ -62,7 +62,12 @@ final class ComputerControls {
     }
 
     /// The modes that the model has. A mode above the limit is there too, so that the screen can say why.
-    var modes: [ComputerControlMode] { model?.modes ?? ComputerControlMode.allCases }
+    /// A chat whose model is gone can only go down. A chat with no model of its own has the default model.
+    var modes: [ComputerControlMode] {
+        if let model { return model.modes }
+        guard let settings = loaded?.settings, settings.model != nil else { return ComputerControlMode.allCases }
+        return ComputerControlMode.allCases.filter { $0 <= settings.mode }
+    }
 
     func isAboveLimit(_ mode: ComputerControlMode) -> Bool { mode > (computer.access?.highestMode ?? .supervised) }
 

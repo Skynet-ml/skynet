@@ -263,10 +263,11 @@ def test_an_unknown_model_still_gets_a_stricter_mode(controls: SessionControls) 
     Args:
         controls: The controls.
     """
-    controls.desk_message("chat", _desk(trust_mode="auto", fast_mode=True))
+    controls.desk_message("chat", _desk(model="gone", trust_mode="auto", fast_mode=True))
     changed = controls.change("chat", {"mode": "supervised", "fast": False}, models=(), limits=_Limits())
     assert (changed.mode, changed.fast) == ("supervised", False)
-    assert _code(lambda: controls.change("chat", {"plan": True}, models=(), limits=_WIDEST)) == "model_not_found"
+    for wider in ({"plan": True}, {"mode": "auto"}, {"mode": "yolo"}):
+        assert _code(lambda wider=wider: controls.change("chat", wider, models=(), limits=_WIDEST)) == "model_not_found"
 
 
 def test_a_full_disk_refuses_the_phone_but_not_the_desk(

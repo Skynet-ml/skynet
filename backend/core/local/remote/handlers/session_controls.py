@@ -523,8 +523,10 @@ def _changed(old: ChatSettings, fields: Mapping[str, Any], models: Sequence[Mode
         raise ControlRefusedError("invalid")
     choice = next((choice for choice in models if choice.value == model), None)
     if choice is None:
-        # The computer can still take a stricter mode, or turn things off, when it does not know the model.
-        if "model" in fields or any(fields.get(name) for name in ("effort", "fast", "plan")):
+        # The computer can still take a stricter mode, or turn things off, when it does not know the model. A chat
+        # with no model of its own runs Skynet's agent on the default model, which has every mode.
+        wider = model is not None and _MODES.index(mode) > _MODES.index(old.mode)
+        if wider or "model" in fields or any(fields.get(name) for name in ("effort", "fast", "plan")):
             raise ControlRefusedError("model_not_found")
         return replace(old, effort=effort, fast=fast, plan=plan, mode=mode)
     if effort is not None and effort not in choice.efforts:

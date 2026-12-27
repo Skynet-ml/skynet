@@ -154,7 +154,15 @@ import Testing
         // The computer no longer lists the model.
         computer.current.settings.model = "gone"
         await controls.load()
-        #expect(controls.model == nil && controls.canChange(.mode(.auto)) && !controls.canChange(.planMode(true)))
+        #expect(controls.model == nil && !controls.canChange(.mode(.auto)) && !controls.canChange(.planMode(true)))
+        computer.current.settings.mode = .auto
+        await controls.load()
+        #expect(controls.modes == [.supervised, .autoAcceptEdits, .auto])
+        #expect(controls.canChange(.mode(.supervised)))
+        computer.current.settings.model = nil
+        await controls.load()
+        #expect(controls.canChange(.mode(.fullAccess)) == !controls.isAboveLimit(.fullAccess))
+        #expect(controls.modes == ComputerControlMode.allCases)
     }
 
     @Test func aSecondCommandWaitsForTheFirst() async {
