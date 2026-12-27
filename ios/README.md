@@ -32,8 +32,8 @@ The project takes whole folders. A new file or feature folder needs no change in
 | `Skynet` | Skynet | `com.skynetml.ios` | `skynet-ios` | `api.skynetml.com` |
 | `Skynet-Staging` | Skynet Staging | `com.skynetml.ios.staging` | `skynet-ios-staging` | `api-staging.skynetml.com` |
 
-To run on an iPhone, set `APPLE_TEAM_ID` in the shell before you generate the project. A signing team that you select in
-Xcode is lost each time the project is generated.
+A build for an iPhone needs a signing team. Set `APPLE_TEAM_ID` in the shell before you generate the project, or select
+the team in Xcode again each time after you generate it.
 
 ## Measure the chat list on an iPhone
 
