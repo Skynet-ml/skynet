@@ -140,6 +140,7 @@ async function mount(
   accounts?: ModelMenuAccounts,
   cliModels?: ModelMenuCliModels,
   start: string | null = (models ?? WEB)[0]!.value,
+  keyModels?: CatalogModel[],
 ) {
   const calls: Calls = { model: [], effort: [], fast: [], ultrafast: [] };
   const container = document.createElement("div");
@@ -175,6 +176,7 @@ async function mount(
           }}
           models={models ?? undefined}
           allModels={allModels}
+          keyModels={keyModels}
           onAddProvider={onAddProvider}
           side={side}
           accounts={accounts}
@@ -1083,3 +1085,75 @@ for (const side of ["local", "web"] as const)
         }
       });
     }
+
+const KEY_ROW: CatalogModel = {
+  ...LISTED[0]!,
+  value: "openai::openai/gpt-5.5",
+  provider: "openai",
+  byok_provider: "openai",
+  featured: false,
+};
+const webMenu = (start: string | null, keys?: CatalogModel[]) =>
+  mount(null, null, undefined, undefined, undefined, undefined, undefined, start, keys);
+const sources = () =>
+  [...document.querySelectorAll<HTMLElement>(".model-view-toggle button, .model-view-toggle [role=radio]")].map(
+    (el) => el.getAttribute("aria-label") ?? el.textContent ?? "",
+  );
+
+void test("a hosted chat lists the saved keys next to Skynet credit, and each row names who pays", async () => {
+  const m = await webMenu(null, [KEY_ROW]);
+  try {
+    await click(document.querySelector('button[aria-label^="Choose a model:"]')!);
+    assert.match(sources().join("|"), /Skynet credit/);
+    assert.match(sources().join("|"), /Your keys/);
+    assert.ok(menuRows().every((row) => row.includes("Skynet credit pays")), menuRows().join("|"));
+    const keys = [...document.querySelectorAll(".model-view-toggle button")].find((el) =>
+      /Your keys/.test(`${el.getAttribute("aria-label")}${el.textContent}`),
+    )!;
+    await click(keys);
+    assert.equal(menuRows().length, 1);
+    assert.match(menuRows()[0]!, /GPT-5\.5.*Your OpenAI key pays/);
+    // The payer follows the page's direction, and the model id stays left to right.
+    const payer = [...document.querySelectorAll('[role="menuitem"] span')].find(
+      (el) => el.textContent === "Your OpenAI key pays",
+    )!;
+    assert.equal(payer.getAttribute("dir"), "auto");
+    await click(document.querySelector('[role="menuitem"]')!);
+    assert.equal(m.calls.model.at(-1), KEY_ROW.value);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a hosted chat without a saved key shows no key group and no payer", async () => {
+  const m = await webMenu(null, []);
+  try {
+    await click(document.querySelector('button[aria-label^="Choose a model:"]')!);
+    assert.doesNotMatch(document.body.textContent ?? "", /Your keys|key pays|credit pays/);
+    assert.doesNotMatch(sources().join("|"), /Your keys/);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a hosted pick of a deleted key stays, so the next message does not run on credit", async () => {
+  for (const keys of [[], [{ ...KEY_ROW, value: "groq::groq/llama", byok_provider: "groq" }]]) {
+    const m = await webMenu(KEY_ROW.value, keys);
+    try {
+      assert.deepEqual(m.calls.model, []);
+      assert.match(m.trigger.textContent ?? "", /gpt-5\.5/i);
+    } finally {
+      await m.unmount();
+    }
+  }
+});
+
+void test("saved keys alone never become the model of a chat with no pick", async () => {
+  const m = await webMenu(null, [{ ...KEY_ROW, is_default: true }]);
+  try {
+    assert.doesNotMatch(m.trigger.textContent ?? "", /key/);
+    assert.deepEqual(m.calls.model, []);
+  } finally {
+    await m.unmount();
+  }
+});
