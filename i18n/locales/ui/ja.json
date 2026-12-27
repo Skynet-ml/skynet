@@ -6046,6 +6046,7 @@
   "mobile.computer_new_chat.problem.changed": "その間に変更がありました。何も送信されていません。",
   "mobile.computer_new_chat.problem.not_started": "チャットは始まりませんでした。もう一度送信してください。",
   "mobile.computer_new_chat.problem.start_unknown": "チャットが始まったかどうかわかりません。コンピュータで確認してください。",
+  "mobile.computer_new_chat.problem.started_before": "前のメッセージでチャットが始まりました。このコンピュータの一覧にあります。ここのテキストは送信されていません。",
   "mobile.computer_new_chat.problem.folder_gone": "このフォルダまたはブランチではチャットを始められません。別のものを選択してください。",
   "mobile.computer_new_chat.problem.model_gone": "このモデルはコンピュータにもうありません。別のモデルを選択してください。",
   "mobile.computer_new_chat.problem.account_paused": "このアカウントは今使えません。別のアカウントを選択してください。",

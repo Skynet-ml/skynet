@@ -6046,6 +6046,7 @@
   "mobile.computer_new_chat.problem.changed": "За цей час щось змінилося. Нічого не надіслано.",
   "mobile.computer_new_chat.problem.not_started": "Чат не почався. Надішліть ще раз.",
   "mobile.computer_new_chat.problem.start_unknown": "Ми не знаємо, чи почався чат. Подивіться на комп’ютері.",
+  "mobile.computer_new_chat.problem.started_before": "Ваше попереднє повідомлення почало чат. Він є у списку цього комп’ютера. Текст тут не надіслано.",
   "mobile.computer_new_chat.problem.folder_gone": "У цій папці або гілці не можна почати чат. Виберіть іншу.",
   "mobile.computer_new_chat.problem.model_gone": "На комп’ютері більше немає цієї моделі. Виберіть іншу.",
   "mobile.computer_new_chat.problem.account_paused": "Цей обліковий запис зараз не можна використати. Виберіть інший.",

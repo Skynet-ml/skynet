@@ -76,7 +76,7 @@ struct ComputerRowView: View {
         case .offline(let lastSeen):
             parts.append(Localized.text("mobile.computers.offline"))
             if let lastSeen {
-                let time = lastSeen.formatted(.relative(presentation: .named))
+                let time = lastSeen.formatted(.relative(presentation: .named).locale(Localized.locale))
                 parts.append(Localized.text("mobile.computers.last_seen", time))
             }
         }

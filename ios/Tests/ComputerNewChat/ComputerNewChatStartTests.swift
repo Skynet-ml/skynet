@@ -257,6 +257,157 @@ struct ComputerNewChatStartTests {
         #expect(link.starts.inputs.count == 1)
     }
 
+    /// Loses the answer, and ends the connection while the phone does not know the result.
+    private func loseConnection() async {
+        await world.ready()
+        let send = await loseAnswer()
+        await link.results.finish(0, .success(.unknown))
+        await send.value
+        link.stream.continuation.finish()
+        await eventually("the connection is gone") { model.report == nil }
+    }
+
+    @Test func aNewConnectionAfterAStopStillAsksForTheLostStart() async {
+        await loseConnection()
+        await model.retry()
+        #expect(world.links.count == 2)
+        link.emit(.connected)
+        await link.reports.finish(0, .success(.full))
+        await eventually("the report is here") { model.report != nil }
+        await eventually("the phone asks for the lost start") { link.results.inputs.count == 1 }
+        #expect(link.results.inputs == [world.links[0].starts.inputs[0].clientTurnID])
+        #expect(!model.canSend)
+        await link.results.finish(0, .success(.started(chatID: "chat1")))
+        await eventually("the chat is known") { model.started?.chatID == "chat1" }
+        #expect(link.starts.inputs.isEmpty)
+        #expect(world.memory.saved.keys.sorted() == ["c1/folder:f1"])
+    }
+
+    @Test func aChangedRequestWaitsForTheResultOfTheLostStart() async {
+        await loseConnection()
+        #expect(model.obstacle == .startUnknown && model.canChange)
+        model.text = "Another text"
+        await model.retry()
+        link.emit(.connected)
+        await link.reports.finish(0, .success(.full))
+        await eventually("the report is here") { model.report != nil }
+        await eventually("the phone asks") { link.results.inputs.count == 1 }
+        model.choose(folder: "f2")
+        await model.send()
+        #expect(link.starts.inputs.isEmpty && model.target == nil && !model.canChange)
+        await link.results.finish(0, .success(.notStarted))
+        await eventually("the start is open again") { model.problem == .notStarted }
+        model.choose(folder: "f2")
+        await send(.success("chat2"))
+        #expect(link.starts.inputs[0].text == "Another text")
+        #expect(link.starts.inputs[0].clientTurnID == world.links[0].starts.inputs[0].clientTurnID)
+        #expect(model.started?.chatID == "chat2")
+    }
+
+    @Test func aNewerTextStaysWhenTheLostStartHasAChat() async {
+        await loseConnection()
+        model.text = "Another text"
+        await model.retry()
+        link.results.answer = { _ in .started(chatID: "chat1") }
+        link.emit(.connected)
+        await link.reports.finish(0, .success(.full))
+        await eventually("the report is here") { model.report != nil }
+        await eventually("the phone says so") { model.problem == .startedBefore }
+        #expect(model.started == nil && model.text == "Another text")
+        model.choose(folder: "f1")
+        await send(.success("chat2"))
+        #expect(link.starts.inputs[0].clientTurnID != world.links[0].starts.inputs[0].clientTurnID)
+        #expect(model.started?.chatID == "chat2")
+    }
+
+    @Test func aLostStartStaysWithItsComputer() async {
+        await loseConnection()
+        await world.open(on: "c4")
+        model.choose(folder: "f1")
+        #expect(model.canSend && link.results.inputs.isEmpty)
+        await model.select(.computer("c1"))
+        link.emit(.connected)
+        await link.reports.finish(0, .success(.full))
+        await eventually("the report is here") { model.report != nil }
+        await link.results.finish(0, .success(.unknown))
+        await eventually("the result is unknown") { model.sending == .unknown }
+        model.choose(folder: "f1")
+        await model.send()
+        #expect(link.starts.inputs.isEmpty)
+    }
+
+    @Test func aNewConnectionDuringTheOldQuestionAsksAgain() async {
+        await world.ready()
+        let send = await loseAnswer()
+        let old = link
+        old.emit(.stopped(.updateNeeded(.computer)))
+        await eventually("the connection stops") { model.connection == .stopped(.updateNeeded(.computer)) }
+        await model.retry()
+        link.emit(.connected)
+        await eventually("the new connection is open") { model.connection == .connected }
+        await old.results.finish(0, .failure(RelayFailure.answerLost))
+        await link.results.finish(0, .success(.started(chatID: "chat1")))
+        await send.value
+        #expect(model.started?.chatID == "chat1" && link.starts.inputs.isEmpty)
+    }
+
+    // MARK: The end of a pairing
+
+    private static let last = ComputerNewChatSettings(model: "codex/big")
+
+    private func remember() {
+        world.memory.saved = ["c1/folder:f1": Self.last, "c4/folder:f1": Self.last]
+    }
+
+    @Test func aRemovalInTheListDeletesTheLastChoices() async {
+        remember()
+        await model.computers.remove("c1")
+        #expect(world.memory.saved.keys.sorted() == ["c4/folder:f1"])
+    }
+
+    @Test func aRemovalInTheChatsDeletesTheLastChoices() async throws {
+        remember()
+        let chats = try #require(model.computers.select("c1"))
+        await chats.open()
+        world.world.connections.last?.state.continuation.yield(.stopped(.removed))
+        await eventually("the choices are gone") { world.memory.saved.keys.sorted() == ["c4/folder:f1"] }
+    }
+
+    @Test(arguments: ["c1", "c9"])
+    func aNewPairingDeletesTheLastChoicesOfTheOldOne(newID: String) async {
+        remember()
+        let add = model.computers.makeAddModel(replacing: "c1")
+        add.typeCode()
+        let pairing = Task { await add.submit("code") }
+        world.world.pairing.allow(PairedComputer(id: newID, name: "Studio", keys: Data([9])))
+        await pairing.value
+        #expect(world.memory.saved.keys.sorted() == ["c4/folder:f1"])
+    }
+
+    @Test func aSignOutDeletesTheLastChoices() throws {
+        remember()
+        try model.computers.signOut()
+        #expect(world.memory.saved.isEmpty)
+    }
+
+    /// The pairing ends in another place while the start is on its way.
+    @Test(arguments: [true, false])
+    func aStartOfAnEndedPairingLeavesNothing(isPairedAgain: Bool) async throws {
+        await world.ready()
+        let send = Task { await model.send() }
+        await eventually("the start is on its way") { link.starts.inputs.count == 1 }
+        let services = model.computers.services
+        try services.store.delete("c1")
+        let new = PairedComputer(id: "c1", name: "Studio", keys: Data([9]))
+        if isPairedAgain { try services.store.save(new) }
+        await link.starts.finish(0, .success("chat1"))
+        await send.value
+        #expect(world.memory.saved.isEmpty && model.started == nil && model.problem == .startUnknown)
+        link.emit(.stopped(.removed))
+        await eventually("the phone forgets the folders") { model.report == nil }
+        #expect(world.world.store.saved.contains(new) == isPairedAgain)
+    }
+
     // MARK: Offline and removed
 
     @Test func theComputerGoesOfflineWhileTheSheetIsOpen() async {
@@ -307,7 +458,8 @@ struct ComputerNewChatStartTests {
         link.results.answer = { _ in throw RelayFailure.removed }
         await link.starts.finish(0, answersAfterIt ? .success("chat1") : .failure(RelayFailure.answerLost))
         await send.value
-        #expect(model.problem == .startUnknown && model.sending == .no && model.started == nil)
+        #expect(model.sending == .no && model.started == nil && !model.canSend)
+        #expect(answersAfterIt ? model.problem == .startUnknown : model.obstacle == .startUnknown)
         #expect(world.memory.saved.isEmpty && model.canChange)
     }
 
@@ -317,7 +469,7 @@ struct ComputerNewChatStartTests {
         await link.results.finish(0, .success(.unknown))
         await send.value
         link.emit(.stopped(.removed))
-        await eventually("the phone stops to ask") { model.problem == .startUnknown }
+        await eventually("the phone stops to ask") { model.obstacle == .startUnknown }
         #expect(model.sending == .no && link.starts.inputs.count == 1)
     }
 

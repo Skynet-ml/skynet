@@ -6046,6 +6046,7 @@
   "mobile.computer_new_chat.problem.changed": "Bu sırada bir şey değişti. Hiçbir şey gönderilmedi.",
   "mobile.computer_new_chat.problem.not_started": "Sohbet başlamadı. Yeniden gönderin.",
   "mobile.computer_new_chat.problem.start_unknown": "Sohbetin başlayıp başlamadığını bilmiyoruz. Bilgisayarınıza bakın.",
+  "mobile.computer_new_chat.problem.started_before": "Önceki mesajınız bir sohbet başlattı. Bu bilgisayarın listesinde bulabilirsiniz. Buradaki metin gönderilmedi.",
   "mobile.computer_new_chat.problem.folder_gone": "Sohbet bu klasörde veya dalda başlatılamıyor. Başka birini seçin.",
   "mobile.computer_new_chat.problem.model_gone": "Bu model artık bilgisayarınızda yok. Başka bir model seçin.",
   "mobile.computer_new_chat.problem.account_paused": "Bu hesap şu anda kullanılamıyor. Başka bir hesap seçin.",

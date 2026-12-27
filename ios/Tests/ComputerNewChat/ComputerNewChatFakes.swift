@@ -42,18 +42,6 @@ final class FakeNewChatLink: ComputerNewChatLink {
     func emit(_ state: RelayState) { stream.continuation.yield(.state(state)) }
 }
 
-@MainActor
-final class FakeNewChatMemory: ComputerNewChatMemory {
-    var saved: [String: ComputerNewChatSettings] = [:]
-
-    func settings(computerID: String, key: String) -> ComputerNewChatSettings? { saved[computerID + "/" + key] }
-    func save(_ settings: ComputerNewChatSettings, computerID: String, key: String) {
-        saved[computerID + "/" + key] = settings
-    }
-    func delete(computerID: String) { saved = saved.filter { !$0.key.hasPrefix(computerID + "/") } }
-    func deleteAll() { saved = [:] }
-}
-
 extension ComputerNewChatReport {
     /// A computer with each payer. The limit is `auto`.
     static let full = ComputerNewChatReport(
@@ -83,7 +71,7 @@ extension ComputerNewChatReport {
 @MainActor
 final class NewChatWorld {
     let world = World()
-    let memory = FakeNewChatMemory()
+    var memory: FakeNewChatMemory { world.newChatMemory }
     var links: [FakeNewChatLink] = []
     let model: ComputerNewChatModel
     private let make: Maker
@@ -103,7 +91,7 @@ final class NewChatWorld {
         world.add("c3", "Not paired")
         world.add("c4", "Tower")
         model = ComputerNewChatModel(
-            computers: ComputersModel(services: world.services), memory: memory, hasConsent: hasConsent,
+            computers: ComputersModel(services: world.services), hasConsent: hasConsent,
             language: "he", timeZone: "Asia/Jerusalem", connect: { _ in make.links() })
         make.links = { [unowned self] in
             let link = FakeNewChatLink()

@@ -19,6 +19,18 @@ final class FakeStore: ComputerPairingStore {
     func deleteAll() throws { saved = [] }
 }
 
+@MainActor
+final class FakeNewChatMemory: ComputerNewChatMemory {
+    var saved: [String: ComputerNewChatSettings] = [:]
+
+    func settings(computerID: String, key: String) -> ComputerNewChatSettings? { saved[computerID + "/" + key] }
+    func save(_ settings: ComputerNewChatSettings, computerID: String, key: String) {
+        saved[computerID + "/" + key] = settings
+    }
+    func delete(computerID: String) { saved = saved.filter { !$0.key.hasPrefix(computerID + "/") } }
+    func deleteAll() { saved = [:] }
+}
+
 /// One answer that a test sends later.
 final class Gate: Sendable {
     private let answer = AsyncThrowingStream<[Computer], any Error>.makeStream()
@@ -127,6 +139,7 @@ final class World {
     let pairing = FakePairing()
     let camera = FakeCamera()
     let key = FakeKey()
+    let newChatMemory = FakeNewChatMemory()
     let timer = AsyncStream<Void>.makeStream()
     var connections: [FakeConnection] = []
     var time = ContinuousClock.now
@@ -142,7 +155,7 @@ final class World {
             let connection = FakeConnection()
             connections.append(connection)
             return connection
-        })
+        }, newChatMemory: newChatMemory)
 
     static let studio = PairedComputer(id: "c1", name: "Studio", keys: Data([1]))
 

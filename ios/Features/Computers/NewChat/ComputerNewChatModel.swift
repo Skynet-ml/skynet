@@ -4,7 +4,8 @@ import SkynetCore
 
 /// The "New chat" sheet: the place, and for a computer its choices and the start.
 ///
-/// One sheet starts at most one chat. After a lost answer it only asks the computer.
+/// After a lost answer it sends nothing to that computer until the computer says what became of the
+/// start, also after another place or a new connection.
 @MainActor
 @Observable
 final class ComputerNewChatModel {
@@ -52,10 +53,13 @@ final class ComputerNewChatModel {
     private(set) var started: Started?
 
     @ObservationIgnored private let connect: (PairedComputer) -> any ComputerNewChatLink
-    @ObservationIgnored private let memory: any ComputerNewChatMemory
     @ObservationIgnored private let language: String
     @ObservationIgnored private let timeZone: String
     @ObservationIgnored private var link: (any ComputerNewChatLink)?
+    /// The pairing of the link. A later pairing with the same computer is another one.
+    @ObservationIgnored private var computer: PairedComputer?
+    /// How many times a connection opened.
+    @ObservationIgnored private var connects = 0
     @ObservationIgnored private var events: Task<Void, Never>?
     /// An answer counts only in the visit to the computer in which its question started.
     @ObservationIgnored private var visit = 0
@@ -63,18 +67,17 @@ final class ComputerNewChatModel {
     @ObservationIgnored private var read = 0
     @ObservationIgnored private var isAsking = false
     @ObservationIgnored private var isClosed = false
-    /// One id for each computer, for as long as the sheet is open.
+    /// The id of the next start on each computer. It changes only after a chat started with it.
     @ObservationIgnored private var turnIDs: [String: String] = [:]
-    /// The start with a lost answer.
-    @ObservationIgnored private var lost: Start?
+    /// The start with a lost answer on each computer.
+    private var lost: [String: Start] = [:]
 
     init(
-        computers: ComputersModel, memory: any ComputerNewChatMemory, hasConsent: Bool, language: String,
+        computers: ComputersModel, hasConsent: Bool, language: String,
         timeZone: String = TimeZone.current.identifier,
         connect: @escaping (PairedComputer) -> any ComputerNewChatLink
     ) {
         self.computers = computers
-        self.memory = memory
         self.hasConsent = hasConsent
         self.language = language
         self.timeZone = timeZone
@@ -133,6 +136,7 @@ final class ComputerNewChatModel {
     func close() {
         isClosed = true
         leave()
+        lost = [:]
         text = ""
         sending = .no
     }
@@ -144,7 +148,7 @@ final class ComputerNewChatModel {
         events?.cancel()
         events = nil
         link = nil
-        lost = nil
+        computer = nil
         access = .locked
         connection = .connecting
         problem = nil
@@ -169,6 +173,7 @@ final class ComputerNewChatModel {
         events?.cancel()
         let link = connect(computer)
         self.link = link
+        self.computer = computer
         connection = .connecting
         events = Task { [weak self] in
             for await event in await link.events() {
@@ -190,6 +195,7 @@ final class ComputerNewChatModel {
         connection = state
         switch state {
         case .connected:
+            connects += 1
             Task { await load() }
             Task { await askAgain() }
         case .stopped(let failure):
@@ -210,10 +216,16 @@ final class ComputerNewChatModel {
     /// The keys and the choices have no use now, and this phone must not show the folders any more.
     private func removed() {
         forget()
-        guard case .computer(let id) = place else { return }
-        memory.delete(computerID: id)
-        try? computers.services.store.delete(id)
+        // The old connection must not act on a new pairing.
+        guard isPaired, let computer else { return }
+        try? computers.services.store.delete(computer.id)
         Task { [computers] in await computers.load() }
+    }
+
+    /// The pairing of the link is still there.
+    private var isPaired: Bool {
+        guard let computer else { return false }
+        return (try? computers.services.store.pairings().contains(computer)) == true
     }
 
     // MARK: - Choices
@@ -282,7 +294,7 @@ final class ComputerNewChatModel {
         self.target = target
         problem = nil
         gone = []
-        settle(memory.settings(computerID: computerID, key: target.memoryKey))
+        settle(computers.services.newChatMemory.settings(computerID: computerID, key: target.memoryKey))
     }
 
     func choose(model id: String) {
@@ -355,6 +367,7 @@ final class ComputerNewChatModel {
     /// Why the person cannot start a chat on the computer now.
     var obstacle: ComputerNewChatObstacle? {
         if access != .open { return .locked }
+        if sending == .no, case .computer(let id) = place, lost[id] != nil { return .startUnknown }
         if connection != .connected { return .notConnected }
         guard let report, loadFailure == nil else { return .notLoaded }
         if !hasConsent { return .noConsent }
@@ -408,15 +421,22 @@ final class ComputerNewChatModel {
 
     /// Asks the computer what became of a start with a lost answer. It sends no start.
     func askAgain() async {
-        guard sending == .unknown, let lost, let link else { return }
+        guard sending == .unknown || sending == .no, case .computer(let id) = place, let start = lost[id]
+        else { return }
         let visit = visit
         sending = .asking
-        let result = try? await link.result(of: lost.request.clientTurnID)
-        guard visit == self.visit else { return }
+        var result: ComputerNewChatResult?
+        var before: Int
+        repeat {
+            before = connects
+            result = try? await link?.result(of: start.request.clientTurnID)
+            guard visit == self.visit else { return }
+            // A new connection can open while the old question still waits.
+        } while result == nil && before != connects && connection == .connected
         switch result {
-        case .started(let chatID): finish(lost, chatID: chatID)
+        case .started(let chatID): finish(start, chatID: chatID)
         case .notStarted:
-            self.lost = nil
+            lost[id] = nil
             sending = .no
             problem = .notStarted
         case .unknown, nil:
@@ -428,7 +448,7 @@ final class ComputerNewChatModel {
     private func explain(_ error: any Error, of start: Start) async {
         switch error as? RelayFailure {
         case .answerLost, .badEvent, .eventExpired, .sessionEnded, nil:
-            lost = start
+            lost[start.computerID] = start
             sending = .unknown
             await askAgain()
         case .noConsent:
@@ -446,24 +466,28 @@ final class ComputerNewChatModel {
     }
 
     private func finish(_ start: Start, chatID: String) {
-        lost = nil
+        lost[start.computerID] = nil
+        turnIDs[start.computerID] = nil
         sending = .no
-        guard connection != .stopped(.removed) else {
+        guard isPaired else {
             // This phone cannot open the chat any more.
             problem = .startUnknown
             return
         }
-        memory.save(start.settings, computerID: start.computerID, key: start.key)
+        computers.services.newChatMemory.save(start.settings, computerID: start.computerID, key: start.key)
+        guard trimmedText == start.request.text else {
+            // The person wrote another text while nobody knew the result.
+            problem = .startedBefore
+            return
+        }
         text = ""
         started = Started(computerID: start.computerID, chatID: chatID)
     }
 
-    /// The connection ended for good, so no answer can come. The person must look at the computer.
+    /// No answer can come on this connection. The person can go to another place, and the next
+    /// connection to this computer asks again.
     private func giveUpAsking() {
-        guard sending == .unknown else { return }
-        lost = nil
-        sending = .no
-        problem = .startUnknown
+        if sending == .unknown { sending = .no }
     }
 
     /// A start as the person saw it.

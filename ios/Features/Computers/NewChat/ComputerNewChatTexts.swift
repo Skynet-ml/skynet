@@ -4,6 +4,8 @@ import SkynetCore
 enum ComputerNewChatObstacle: Equatable {
     case locked, notConnected, notLoaded, noConsent, noFolders, noText
     case missing(ComputerNewChatPart)
+    /// The answer to a start got lost, and the phone cannot ask now.
+    case startUnknown
 }
 
 /// The result of the last start that the person must know.
@@ -15,8 +17,10 @@ enum ComputerNewChatProblem: Equatable {
     case changed
     /// The answer got lost, and the computer says that no chat started.
     case notStarted
-    /// The answer got lost, and the phone cannot ask any more.
+    /// The phone lost the computer during the start.
     case startUnknown
+    /// The start with the lost answer has a chat, and the text on the screen is a newer one.
+    case startedBefore
     case folderGone, modelGone, signedOut, accountPaused, keyNotWorking, modeAboveLimit, noCredit
     case failed(RelayFailure)
 
@@ -43,6 +47,7 @@ extension ComputerNewChatObstacle {
     var textKey: String? {
         switch self {
         case .noConsent: "mobile.computers.error.no_consent"
+        case .startUnknown: ComputerNewChatProblem.startUnknown.textKey
         case .noFolders: "mobile.computer_new_chat.no_folders"
         case .missing(.account): "mobile.computer_new_chat.account.choose"
         case .missing(.branch): "mobile.computer_new_chat.branch.choose"
@@ -62,6 +67,7 @@ extension ComputerNewChatProblem {
         case .changed: "mobile.computer_new_chat.problem.changed"
         case .notStarted: "mobile.computer_new_chat.problem.not_started"
         case .startUnknown: "mobile.computer_new_chat.problem.start_unknown"
+        case .startedBefore: "mobile.computer_new_chat.problem.started_before"
         case .folderGone: "mobile.computer_new_chat.problem.folder_gone"
         case .modelGone: "mobile.computer_new_chat.problem.model_gone"
         case .signedOut: ComputerNewChatBlock.signedOut.textKey

@@ -6046,6 +6046,7 @@
   "mobile.computer_new_chat.problem.changed": "在此期间有内容发生了变化，未发送任何内容。",
   "mobile.computer_new_chat.problem.not_started": "对话未开始。请重新发送。",
   "mobile.computer_new_chat.problem.start_unknown": "我们不确定对话是否已开始。请在电脑上查看。",
+  "mobile.computer_new_chat.problem.started_before": "你之前的消息已开始一个对话，可在此电脑的列表中找到。这里的文字未发送。",
   "mobile.computer_new_chat.problem.folder_gone": "无法在此文件夹或分支中开始对话。请另选一个。",
   "mobile.computer_new_chat.problem.model_gone": "你的电脑上已没有此模型。请另选一个。",
   "mobile.computer_new_chat.problem.account_paused": "此账户目前无法使用。请另选一个。",

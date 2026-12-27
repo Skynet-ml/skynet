@@ -145,7 +145,8 @@ struct ComputerNewChatPickerView: View {
 
     private func text(of pause: ComputerNewChatReport.Pause) -> String {
         guard case .limitReached(let end?) = pause else { return Localized.text(pause.textKey) }
-        return Localized.text(pause.textKey, end.formatted(date: .abbreviated, time: .shortened))
+        let style = Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Localized.locale)
+        return Localized.text(pause.textKey, end.formatted(style))
     }
 
     private var accounts: some View {

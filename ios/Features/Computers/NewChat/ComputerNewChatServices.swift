@@ -62,3 +62,27 @@ protocol ComputerNewChatMemory {
     func delete(computerID: String)
     func deleteAll()
 }
+
+/// A pairing store that also deletes the last choices when a pairing ends or gets a new one in its
+/// place. Every end of a pairing goes through the store.
+struct ComputerPairingStoreWithMemory: ComputerPairingStore {
+    let store: any ComputerPairingStore
+    let memory: any ComputerNewChatMemory
+
+    func pairings() throws -> [PairedComputer] { try store.pairings() }
+
+    func save(_ computer: PairedComputer) throws {
+        memory.delete(computerID: computer.id)
+        try store.save(computer)
+    }
+
+    func delete(_ computerID: String) throws {
+        memory.delete(computerID: computerID)
+        try store.delete(computerID)
+    }
+
+    func deleteAll() throws {
+        memory.deleteAll()
+        try store.deleteAll()
+    }
+}

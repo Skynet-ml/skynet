@@ -6046,6 +6046,7 @@
   "mobile.computer_new_chat.problem.changed": "Something changed in the meantime. Nothing was sent.",
   "mobile.computer_new_chat.problem.not_started": "The chat did not start. Send it again.",
   "mobile.computer_new_chat.problem.start_unknown": "We do not know if the chat started. Look on your computer.",
+  "mobile.computer_new_chat.problem.started_before": "Your earlier message started a chat. It is in the list of this computer. The text here was not sent.",
   "mobile.computer_new_chat.problem.folder_gone": "The chat cannot start in this folder or branch. Choose another one.",
   "mobile.computer_new_chat.problem.model_gone": "Your computer no longer has this model. Choose another one.",
   "mobile.computer_new_chat.problem.account_paused": "This account cannot be used now. Choose another one.",

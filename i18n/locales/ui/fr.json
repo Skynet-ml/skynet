@@ -6046,6 +6046,7 @@
   "mobile.computer_new_chat.problem.changed": "Quelque chose a changé entre-temps. Rien n’a été envoyé.",
   "mobile.computer_new_chat.problem.not_started": "La discussion n’a pas commencé. Envoyez-la de nouveau.",
   "mobile.computer_new_chat.problem.start_unknown": "Nous ne savons pas si la discussion a commencé. Regardez sur votre ordinateur.",
+  "mobile.computer_new_chat.problem.started_before": "Votre message précédent a lancé une discussion. Elle figure dans la liste de cet ordinateur. Le texte ici n’a pas été envoyé.",
   "mobile.computer_new_chat.problem.folder_gone": "La discussion ne peut pas commencer dans ce dossier ou cette branche. Choisissez-en un autre.",
   "mobile.computer_new_chat.problem.model_gone": "Votre ordinateur n’a plus ce modèle. Choisissez-en un autre.",
   "mobile.computer_new_chat.problem.account_paused": "Ce compte n’est pas utilisable pour le moment. Choisissez-en un autre.",

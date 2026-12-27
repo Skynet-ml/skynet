@@ -68,4 +68,20 @@ struct ComputerServices {
     let unlock: ComputerUnlock
     let makePairing: () -> any ComputerPairing
     let connect: (PairedComputer) -> any ComputerConnection
+    let newChatMemory: any ComputerNewChatMemory
+
+    init(
+        directory: any ComputerDirectory, store: any ComputerPairingStore, camera: any CameraPermission,
+        unlock: ComputerUnlock, makePairing: @escaping () -> any ComputerPairing,
+        connect: @escaping (PairedComputer) -> any ComputerConnection,
+        newChatMemory: any ComputerNewChatMemory = ComputerNewChatDefaults()
+    ) {
+        self.directory = directory
+        self.store = ComputerPairingStoreWithMemory(store: store, memory: newChatMemory)
+        self.camera = camera
+        self.unlock = unlock
+        self.makePairing = makePairing
+        self.connect = connect
+        self.newChatMemory = newChatMemory
+    }
 }

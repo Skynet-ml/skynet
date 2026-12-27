@@ -6046,6 +6046,7 @@
   "mobile.computer_new_chat.problem.changed": "Inzwischen hat sich etwas geändert. Es wurde nichts gesendet.",
   "mobile.computer_new_chat.problem.not_started": "Der Chat wurde nicht gestartet. Sende ihn noch einmal.",
   "mobile.computer_new_chat.problem.start_unknown": "Wir wissen nicht, ob der Chat gestartet ist. Sieh auf deinem Computer nach.",
+  "mobile.computer_new_chat.problem.started_before": "Deine frühere Nachricht hat einen Chat gestartet. Er steht in der Liste dieses Computers. Der Text hier wurde nicht gesendet.",
   "mobile.computer_new_chat.problem.folder_gone": "In diesem Ordner oder Branch kann kein Chat starten. Wähle einen anderen.",
   "mobile.computer_new_chat.problem.model_gone": "Dein Computer hat dieses Modell nicht mehr. Wähle ein anderes.",
   "mobile.computer_new_chat.problem.account_paused": "Dieses Konto kann gerade nicht verwendet werden. Wähle ein anderes.",
