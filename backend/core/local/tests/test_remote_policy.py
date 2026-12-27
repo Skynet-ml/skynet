@@ -24,14 +24,23 @@ from typing import Any
 import pytest
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from sqlalchemy import Engine, create_engine, event, inspect, text, update
+from pydantic import SecretStr
+from sqlalchemy import Engine, create_engine, event, inspect, select, text, update
 from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
 from ...config import Settings, app_env, settings
-from ...remote_control.pairing import ComputerPairing, PairedPhone, PhoneRequest, RemoteControlError, phone_id_for
+from ...remote_control.pairing import (
+    ComputerPairing,
+    PairedPhone,
+    PhoneRequest,
+    RemoteControlError,
+    phone_id_for,
+    read_base64,
+)
 from ...remote_control.protocol import COMMANDS, Code, Command, Result, earlier_result
 from ...remote_control.tests import test_pairing, test_protocol
 from ...storage.models import (
@@ -111,6 +120,12 @@ def secrets_file(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.M
     dialog_proof.drop_all(USER)
     yield file
     dialog_proof.drop_all(USER)
+
+
+@pytest.fixture(autouse=True)
+def vault_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the backend a vault key, as local mode always has one."""
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
 
 
 @pytest.fixture
@@ -1037,7 +1052,7 @@ def test_a_repeat_gets_the_first_result(ready: Engine) -> None:
     with pytest.raises(RemoteControlError, match="removed"):
         log.begin("unknown", _command("chats.send", command_id="command-2"))
     with pytest.raises(NoResultFound):
-        log.lookup("unknown", first.command_id)
+        log.lookup("unknown", first)
 
 
 @pytest.mark.parametrize("finished", [True, False])
@@ -1050,6 +1065,18 @@ def test_the_same_id_with_other_content_is_refused(ready: Engine, finished: bool
     for other in (_command("chats.send", text="other"), _command("chats.send", "chat-2"), _command("chats.compact")):
         assert other.command_id == first.command_id
         assert earlier_result(log, PHONE, other) == Result(Code.COMMAND_CHANGED)
+
+
+def test_nobody_can_guess_a_short_text_from_the_log(ready: Engine) -> None:
+    """One typed key has few values. Their hashes are not in the database, also not in another form."""
+    typed = _command("terminal.input", "", data="q")
+    assert earlier_result(_log(ready), PHONE, typed) is None
+    with Session(ready) as session:
+        row = session.scalars(select(RemoteControlCommandModel)).one()
+        stored = " ".join(str(getattr(row, column.key)) for column in row.__table__.columns)
+    digest = read_base64(typed.content_hash)
+    for form in (typed.content_hash, digest.hex(), hashlib.sha256(typed.content_hash.encode()).hexdigest()):
+        assert form not in stored
 
 
 def test_the_log_is_per_account(ready: Engine) -> None:
