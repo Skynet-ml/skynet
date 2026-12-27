@@ -425,6 +425,8 @@ interface SessionRuntime {
   controller: AbortController | null;
   /** The server started the running turn: its conversation meta arrived. */
   started: boolean;
+  /** The composer's pick when the user left this chat on the web. Its queued work still runs on it. */
+  leftPick?: { model: string | null; effort: string | null };
   replyBuf: string;
   // Sticky overlay of wizard fields derived synchronously this session
   // (e.g. ``staged_dataset_id`` from an in-panel upload). The panel-only
@@ -813,13 +815,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   }, []);
   // The pick to give back after a chat that put its own key's model in the composer.
   const pickBeforeRef = React.useRef<{ model: string | null; effort: string | null } | null>(null);
-  const setModel = React.useCallback(
-    (next: string | null) => {
-      pickBeforeRef.current = null;
-      applyModel(next);
-    },
-    [applyModel],
-  );
   const [reasoningEffort, setReasoningEffortState] = React.useState<string | null>(() =>
     liveEffort(composerSeed(isLocalMode()).effort),
   );
@@ -982,11 +977,31 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     return rt;
   }, []);
 
+  const setModel = React.useCallback(
+    (next: string | null) => {
+      pickBeforeRef.current = null;
+      applyModel(next);
+      if (!isLocalMode()) patchSession(activeKeyRef.current, { keyPick: isSavedKeyPick(next) ? next : null });
+    },
+    [applyModel, patchSession],
+  );
+
+  /** The pick a chat's turn runs on. A chat in the background must not take the payer of the open one. */
+  const pickOf = React.useCallback((key: string) => {
+    const left = key === activeKeyRef.current ? undefined : runtimesRef.current.get(key)?.leftPick;
+    return left ?? { model: modelRef.current, effort: effortRef.current };
+  }, []);
+
   const setActive = React.useCallback(
     (key: string) => {
-      // The Mac app keeps one pick for all chats. On the web, a chat brings its own key's
-      // model, and that model leaves with it: another chat must not bill the key.
+      // The Mac app keeps one pick for all chats. On the web, a chat brings its own key's model,
+      // and that model leaves with it. A pick the user made by hand stays in the composer, as
+      // each model choice does, until the user or a chat with its own key changes it.
       if (!isLocalMode() && key !== activeKeyRef.current) {
+        // A chat that was just dropped has no queued work and must not get a runtime again.
+        if (sessionsRef.current.has(activeKeyRef.current)) {
+          getRuntime(activeKeyRef.current).leftPick = { model: modelRef.current, effort: effortRef.current };
+        }
         const keyPick = sessionsRef.current.get(key)?.keyPick ?? null;
         const before = pickBeforeRef.current;
         if (keyPick && keyPick !== modelRef.current) {
@@ -1002,7 +1017,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       activeKeyRef.current = key;
       setActiveKey(key);
     },
-    [applyModel, setReasoningEffort],
+    [applyModel, getRuntime, setReasoningEffort],
   );
 
   const appendReply = React.useCallback(
@@ -1253,12 +1268,13 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // final stats, must not touch the turn that runs next.
       let settled = false;
       const ended = () => controller.signal.aborted || settled;
+      const turnPick = pickOf(key);
 
       patchSession(key, {
         status: "streaming",
         statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
-        turnModel: modelRef.current ?? "",
-        keyPick: isSavedKeyPick(modelRef.current) ? modelRef.current : null,
+        turnModel: turnPick.model ?? "",
+        keyPick: isSavedKeyPick(turnPick.model) ? turnPick.model : null,
         error: null,
         errorCode: null,
         pendingApprovals: [],
@@ -1292,7 +1308,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const saved = savedId ? parseSourceKey(savedId) : null;
       const source: ApiSource = saved ? saved.source : webPicked() ? "hosted" : "local";
       rt.source = source;
-      const onTurnEnd = callbacksRef.current.onTurnStart?.(source, modelRef.current);
+      const onTurnEnd = callbacksRef.current.onTurnStart?.(source, turnPick.model);
       // A new chat's first turn waits for a model title until it comes.
       let titleWait: { id: string; cutTitle: string } | null = null;
       const steerKey = newSteerKey();
@@ -1345,7 +1361,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // by the unmount-time abort) cannot leak state writes or window events
       // into the live view.
       const hosted = source === "hosted";
-      const turnModel = modelRef.current;
+      const turnModel = turnPick.model;
       // The label names what the turn still waits for: an approval, then a question, else it goes on.
       const waitLabel = (busy = msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.3")) => {
         const session = sessionsRef.current.get(key);
@@ -1355,9 +1371,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (session?.inputs.some((entry) => entry.state === "open")) return msg("agent.input.waiting");
         return busy;
       };
-      rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
+      rememberComposerPick(isLocalMode(), turnPick.model, turnPick.effort);
       // The model list can take a while, and the turn keeps what the user chose when they sent it.
-      const [pickedEffort, pickedFast, pickedUltrafast] = [effortRef.current, fastRef.current, ultrafastRef.current];
+      const [pickedEffort, pickedFast, pickedUltrafast] = [turnPick.effort, fastRef.current, ultrafastRef.current];
       const cliAccounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
       const pickedMode = run.interactionMode;
       let turnLists: TurnLists | null = null;
@@ -1941,6 +1957,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       patchMessages,
       patchSession,
       patchThinking,
+      pickOf,
       pushToolCall,
       requestPump,
       steerQueueFor,
@@ -2119,7 +2136,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const usageStays =
         !regenerate &&
         !editUserTurn &&
-        (lastModel === modelRef.current || lastModel === hostCliTurnModel(modelRef.current));
+        (lastModel === pickOf(key).model || lastModel === hostCliTurnModel(pickOf(key).model));
       commit((draft) => {
         const cur = draft.get(key);
         if (!cur) return;
@@ -2147,7 +2164,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         });
       }
     },
-    [abortSession, commit, getRuntime, modeOf, patchSession, startStream],
+    [abortSession, commit, getRuntime, modeOf, patchSession, pickOf, startStream],
   );
 
   /**
@@ -2457,9 +2474,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       patchSession(key, { compacting: { reason: "manual", startedAt }, error: null, errorCode: null });
       const fail = (text: string) => toast.error(text);
       let chatGone = false;
+      const compactPick = pickOf(key);
       const [picked, pickedEffort, pickedFast, pickedUltrafast] = [
-        modelRef.current,
-        effortRef.current,
+        compactPick.model,
+        compactPick.effort,
         fastRef.current,
         ultrafastRef.current,
       ];
@@ -2546,7 +2564,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           if (held && now && !chatGone) sendTurn(key, held.message, queuedTurn({ hidden: true, wizardState: held.override }), false, held.mode);
         });
     },
-    [getRuntime, patchMessages, patchSession, sendTurn],
+    [getRuntime, patchMessages, patchSession, pickOf, sendTurn],
   );
 
   // A stop during a summary call leaves its cost unknown here; the server

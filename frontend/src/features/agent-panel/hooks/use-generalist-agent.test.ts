@@ -4820,6 +4820,67 @@ test("a chat that sent a turn on a key gets the key pick back when it opens agai
   }
 });
 
+const CREDIT_PICK = "openrouter/acme/credit";
+const askedModel = () => (globalThis as any).modelAsks.at(-1)[0];
+
+/** Chat "a" streams with a follow-up in its queue, the user opens chat "b", and "a" then ends its turn. */
+async function followUpBehind(chatA: { keyPick?: string }, chatB: { keyPick?: string }) {
+  const { agent, calls, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().setModel(CREDIT_PICK));
+    await act(() => agent().openConversation("a", [], chatA));
+    await act(() => void agent().send("one"));
+    await act(() => void agent().midTurn.queue("follow-up"));
+    await act(() => agent().openConversation("b", [], chatB));
+    const composer = agent().model;
+    await act(() =>
+      calls[0]!.handlers.onDone!({ assistant_message: "hi", model: null, served_model: null, stats: null } as any),
+    );
+    await act(() => calls[0]!.close());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)) as any);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.req.conversation_id, "a");
+    return { composer, followUp: askedModel() };
+  } finally {
+    await unmount();
+  }
+}
+
+test("a queued follow-up of a chat on a key stays on the key when a chat on credit is open", async () => {
+  assert.deepEqual(await followUpBehind({ keyPick: KEY_PICK }, {}), { composer: CREDIT_PICK, followUp: KEY_PICK });
+});
+
+test("a queued follow-up of a chat on credit stays on credit when a chat on a key is open", async () => {
+  assert.deepEqual(await followUpBehind({}, { keyPick: KEY_PICK }), { composer: KEY_PICK, followUp: CREDIT_PICK });
+});
+
+test("a key picked by hand stays in the composer for a new chat", async () => {
+  const { agent, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().openConversation("a", []));
+    await act(() => agent().setModel(KEY_PICK));
+    await act(() => void agent().send("one"));
+    await act(() => agent().newSession());
+    assert.equal(agent().model, KEY_PICK);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a chat on a key that the user moves to credit does not take the key back", async () => {
+  const { agent, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    await act(() => void agent().send("one"));
+    await act(() => agent().setModel(CREDIT_PICK));
+    await act(() => agent().openConversation("b", []));
+    await act(() => void agent().activateConversation("a"));
+    assert.equal(agent().model, CREDIT_PICK);
+  } finally {
+    await unmount();
+  }
+});
+
 test("the Mac app keeps one pick for all chats", async () => {
   const { agent, act, unmount } = await mount();
   try {
