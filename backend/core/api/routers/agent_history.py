@@ -90,12 +90,13 @@ from ...worker.chat_schedules import delete_chat_schedules, lock_chats, schedule
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
+from ..model_router import is_hosted_key_pick
 from ._chat_window import WITHOUT_TRAINING
 from ._helpers import enforce_storage_quota
 from .chat_environments import usable_environment
 from .chat_media import attach_media_to_chat, tool_media_ids
 from .connectors import local_folder
-from .late_subagents import AUTHOR_KEY, late_work_runs, with_lost_ends, without_author
+from .late_subagents import AUTHOR_KEY, author_mark, late_work_runs, with_lost_ends, without_author
 
 logger = logging.getLogger(__name__)
 
@@ -234,6 +235,10 @@ class ConversationDetail(BaseModel):
     pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
     tool_names: list[str] = Field(default_factory=list, description="The offered tools that the chat's text names.")
     owned: bool = Field(description="Whether the reader owns the chat; the skills of a guest do not load in it.")
+    own_key_model: str | None = Field(
+        default=None,
+        description="The saved-key model of the chat's last reply, when the reader sent that turn.",
+    )
 
 
 class ConversationMessage(BaseModel):
@@ -1383,6 +1388,7 @@ def conversation_detail(
         pane_tabs=_pane_tabs(row),
         tool_names=_named_tools(msgs, owner=row.username if own else None),
         owned=owned,
+        own_key_model=_own_key_pick(session, row, msgs, reader),
     )
     return _for_reader(detail, row, reader)
 
@@ -1535,6 +1541,40 @@ def unanswered_helpers(rows: Sequence[Any]) -> dict[int, list[dict[str, Any]]]:
     if calls:
         found[len(rows)] = calls
     return found
+
+
+def _own_key_pick(
+    session: Session, row: AgentConversationModel, msgs: Sequence[AgentMessageModel], reader: str | None
+) -> str | None:
+    """Return the saved-key model that the reader's composer starts with in a chat.
+
+    A key pick names a key of the person who sent the turn. In another
+    person's composer it would fail, or bill that person's own key.
+
+    Args:
+        session: Active SQLAlchemy session.
+        row: The conversation.
+        msgs: Its stored rows, in order.
+        reader: Who gets the answer, or None for a view that nobody owns.
+
+    Returns:
+        The pick of the last reply, or None when it ran on credit or when the
+        reader is not known to be its sender.
+    """
+    last = next((i for i in reversed(range(len(msgs))) if msgs[i].role == "assistant" and msgs[i].model), None)
+    if reader is None or last is None or not is_hosted_key_pick(msgs[last].model):
+        return None
+    sent = next((m for m in reversed(msgs[:last]) if m.role == "user" and not is_steer(m)), None)
+    for message in (msgs[last], sent):
+        meta = message.router_metadata if message is not None else None
+        if isinstance(meta, dict) and AUTHOR_KEY in meta:
+            # A late reply to an unsigned message carries an empty signature.
+            if meta[AUTHOR_KEY] is None:
+                break
+            return msgs[last].model if meta[AUTHOR_KEY] == author_mark(reader) else None
+    if _owns(row, reader) and not others_could_write(session, row.id):
+        return msgs[last].model
+    return None
 
 
 def is_steer(message: AgentMessageModel) -> bool:

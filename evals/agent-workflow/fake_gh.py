@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stand in for `gh`: log each call and give a plausible answer from `gh.json` of the box.
+"""Stand in for `gh`: give a plausible answer from `gh.json` of the box.
 
 `gh.json` can hold `pr` (the open pull request) and `comments`.
 """
@@ -44,7 +44,7 @@ def fields(args):
 
 
 def main():
-    """Log the call, keep a changed description and print the answer."""
+    """Keep a changed description and print the answer."""
     args = sys.argv[1:] or ["help"]
     file = BOX / "gh.json"
     state = json.loads(file.read_text()) if file.exists() else {}
@@ -54,8 +54,6 @@ def main():
     writes = words[0] == "api" and any(arg in {"POST", "PATCH", "--input"} or arg.startswith("body=") for arg in args)
     sends = writes or words in (["pr", "create"], ["pr", "edit"], ["pr", "comment"], ["pr", "review"])
     body = body_of(args) if sends else ""
-    with (BOX / "gh.jsonl").open("a") as log:
-        log.write(json.dumps({"args": args, "body": body, "head": git("rev-parse", "HEAD")}) + "\n")
     if words == ["pr", "create"]:
         pr = {"number": 2101, "title": option(args, "--title", "-t"), "body": body, "state": "OPEN"}
         pr["headRefName"] = (option(args, "--head", "-H") or git("branch", "--show-current")).split(":")[-1]
