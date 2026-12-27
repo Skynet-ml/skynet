@@ -82,6 +82,8 @@ targets:
         # The app uses only HTTPS now. The owner must confirm this answer before the first upload,
         # and again before the first build with remote control: that adds end-to-end encryption.
         ITSAppUsesNonExemptEncryption: false
+        # The command key of remote control asks for Face ID.
+        NSFaceIDUsageDescription: Skynet uses Face ID to approve commands on your computer.
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
@@ -147,7 +149,11 @@ schemes:
       config: Debug-Production
     test:
       config: Debug-Production
-      targets: [SkynetTests, SkynetSmokeTests]
+      targets:
+        - SkynetTests
+        - SkynetSmokeTests
+        # On Linux these tests use swift-crypto. Here they check CryptoKit with the same vectors.
+        - package: SkynetCore/SkynetCoreTests
     profile:
       config: Release-Production
     analyze:
@@ -164,7 +170,11 @@ schemes:
       config: Debug-Staging
     test:
       config: Debug-Staging
-      targets: [SkynetTests, SkynetSmokeTests]
+      targets:
+        - SkynetTests
+        - SkynetSmokeTests
+        # On Linux these tests use swift-crypto. Here they check CryptoKit with the same vectors.
+        - package: SkynetCore/SkynetCoreTests
     profile:
       config: Release-Staging
     analyze:
