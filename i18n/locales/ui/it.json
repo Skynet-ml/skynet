@@ -5969,5 +5969,6 @@
   "agent.phone.from": "Da {name}",
   "agent.phone.answered": "Risposta data su {name}",
   "settings.phone.offline_note": "Quando questo computer è in stop o spento, o {term.appName} è chiuso, il telefono lo mostra offline.",
-  "agent.phone.answered_elsewhere": "Un altro dispositivo ha già risposto."
+  "agent.phone.answered_elsewhere": "Un altro dispositivo ha già risposto.",
+  "app.shell.search.kw.phone_control": "sicurezza controllo dal telefono remoto cellulare associare terminale file stop security phone remote pair terminal"
 }

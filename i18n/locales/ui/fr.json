@@ -5969,5 +5969,6 @@
   "agent.phone.from": "Depuis {name}",
   "agent.phone.answered": "Réponse donnée sur {name}",
   "settings.phone.offline_note": "Quand cet ordinateur est en veille ou éteint, ou que {term.appName} est fermé, le téléphone l’affiche hors ligne.",
-  "agent.phone.answered_elsewhere": "Un autre appareil y a déjà répondu."
+  "agent.phone.answered_elsewhere": "Un autre appareil y a déjà répondu.",
+  "app.shell.search.kw.phone_control": "sécurité contrôle par téléphone à distance mobile associer terminal fichiers veille security phone remote pair terminal"
 }

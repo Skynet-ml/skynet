@@ -224,6 +224,11 @@ void test("the global search lists each tab and row, only where it shows", async
         assert.equal(visibleSettingsTabs(false, true).includes("security"), !localMode || bridge);
         assert.equal(entries.some((entry) => entry.label === msg("settings.security.totp.label")), !localMode);
         const own = entries.find((entry) => entry.id === "security");
+        // The words of account security find the tab only where it holds account security.
+        for (const word of ["passkey", "2FA", "TOTP", "recovery"])
+          assert.equal(!!own && fuzzyScoreEntry(word, own.label, own.keywords) > 0, !localMode, word);
+        for (const word of ["phone", "remote"])
+          assert.equal(!!own && fuzzyScoreEntry(word, own.label, own.keywords) > 0, drawn, word);
         for (const key of phone.phoneRowKeys!)
           assert.equal(entries.some((entry) => entry.label === msg(key)), drawn, key);
         for (const key of phone.phoneWordKeys!) {

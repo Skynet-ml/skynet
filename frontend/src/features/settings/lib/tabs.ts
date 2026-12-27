@@ -75,7 +75,8 @@ export type SettingsTabMeta = {
   linkedRowKeys?: readonly MessageKey[];
   /** Titles that show only in some states, or that name data. The search finds the tab by them. */
   wordKeys?: readonly MessageKey[];
-  /** `rowKeys` and `wordKeys` of phone control, only in the desktop app of macOS and Windows. */
+  /** The keywords (in place of `keywordsKey`), `rowKeys` and `wordKeys` of phone control, only in the desktop app of macOS and Windows. */
+  phoneKeywordsKey?: MessageKey;
   phoneRowKeys?: readonly MessageKey[];
   phoneWordKeys?: readonly MessageKey[];
   group: "account" | "workflows" | "integrations" | "billing" | "system";
@@ -215,6 +216,7 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
       "settings.security.connected.label",
       "settings.security.macs.label",
     ],
+    phoneKeywordsKey: "app.shell.search.kw.phone_control",
     phoneRowKeys: ["settings.phone.label", "settings.phone.awake.label", "settings.phone.log.label"],
     phoneWordKeys: [
       "settings.phone.pair.button",
@@ -367,7 +369,7 @@ export function settingsSearchEntries(
         label,
         description: msg("app.shell.search.settings_description"),
         keywords: [
-          meta.keywordsKey,
+          (phone && meta.phoneKeywordsKey) || meta.keywordsKey,
           ...(meta.wordKeys ?? []),
           ...((phone ? meta.phoneWordKeys : undefined) ?? []),
         ].flatMap((key) => splitKeywords(msg(key))),

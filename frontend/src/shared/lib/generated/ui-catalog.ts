@@ -1061,6 +1061,7 @@ export type MessageKey =
   | "app.shell.search.kw.new_optimization"
   | "app.shell.search.kw.notifications"
   | "app.shell.search.kw.open_agent"
+  | "app.shell.search.kw.phone_control"
   | "app.shell.search.kw.plugins"
   | "app.shell.search.kw.privacy"
   | "app.shell.search.kw.privacy_policy"
