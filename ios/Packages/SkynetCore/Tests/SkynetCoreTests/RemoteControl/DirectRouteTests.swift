@@ -31,16 +31,23 @@ struct DirectRouteTests {
         let answer = try #require(JSONSerialization.jsonObject(with: socket.sent[0]) as? [String: String])
         #expect(answer["phone"] == "p1")
         let signature = try #require(answer["signature"].flatMap { Data(base64Encoded: $0) })
-        #expect(signature == Data("signed ".utf8) + DirectChallenge.signedBytes(
+        var signed = Data("signed ".utf8)
+        signed.append(DirectChallenge.signedBytes(
             challenge: FakeSocket.challenge, computerID: "c1", keyHash: FakeHome.keyHash))
+        #expect(signature == signed)
         withExtendedLifetime(stream) {}
     }
 
     @Test func theSignedBytesHaveOneFixedForm() {
         let bytes = DirectChallenge.signedBytes(
             challenge: Data([1, 2]), computerID: "c1", keyHash: Data([3]))
-        #expect(bytes == Data([0, 0, 0, 23]) + Data("skynet-remote-direct-v1".utf8)
-            + Data([0, 0, 0, 2, 1, 2, 0, 0, 0, 2]) + Data("c1".utf8) + Data([0, 0, 0, 1, 3]))
+        // One long sum takes the compiler on a Mac too long.
+        var expected = Data([0, 0, 0, 23])
+        expected.append(Data("skynet-remote-direct-v1".utf8))
+        expected.append(Data([0, 0, 0, 2, 1, 2, 0, 0, 0, 2]))
+        expected.append(Data("c1".utf8))
+        expected.append(Data([0, 0, 0, 1, 3]))
+        #expect(bytes == expected)
     }
 
     @Test func aDifferentKeyGetsNoData() async {
