@@ -374,10 +374,10 @@ def create_remote_control_router(*, job_store) -> APIRouter:
             The full row of a paired computer, and only the name of each other one.
 
         Raises:
-            DomainError: 403 ``remote.phone_required`` for each other caller.
+            DomainError: 403 ``auth.phone_session_required`` for each other caller.
         """
         if not user.phone or user.link_id is None:
-            raise DomainError("remote.phone_required", status=403)
+            raise DomainError("auth.phone_session_required", status=403)
         now = datetime.now(UTC)
         with Session(job_store.engine) as session:
             signed_out = registry.signed_out_computers(session, user.username, now)

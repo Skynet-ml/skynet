@@ -304,11 +304,11 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
     session_only = (403, "desktop.session_required")
     refusals = {
         "none": dict.fromkeys(("computer", "phone", "web"), (401, "auth.missing_token")),
-        "api_token": {"computer": invalid, "phone": (403, "remote.phone_required"), "web": session_only},
-        "web": {"computer": invalid, "phone": (403, "remote.phone_required")},
+        "api_token": {"computer": invalid, "phone": (403, "auth.phone_session_required"), "web": session_only},
+        "web": {"computer": invalid, "phone": (403, "auth.phone_session_required")},
         "remote_mac": {"phone": not_for_mac, "web": not_for_mac},
         "plain_mac": {"computer": (403, "desktop.scope_missing"), "phone": not_for_mac, "web": not_for_mac},
-        "mac_chat": {"computer": invalid, "phone": (403, "remote.phone_required"), "web": session_only},
+        "mac_chat": {"computer": invalid, "phone": (403, "auth.phone_session_required"), "web": session_only},
         "phone": {"computer": off_list, "web": off_list},
         "phone_chat": {"computer": off_list, "web": off_list},
     }
