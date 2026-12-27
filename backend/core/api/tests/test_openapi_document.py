@@ -45,3 +45,19 @@ async def test_the_full_document_is_built_one_time_and_not_on_the_event_loop(app
     assert on_loop == [False]
     assert full.json() == again.json() == app.openapi()
     assert [public.status_code, head.status_code] == [200, 200]
+
+
+def test_the_mobile_config_route_is_open_and_only_in_the_full_document(app_client) -> None:
+    """The real app serves the route with no sign-in, and the public reference does not list it.
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    client = app_client[0]
+    assert client.get("/mobile/config").status_code == 200
+    document = client.get("/openapi.json").json()
+    operation = document["paths"]["/mobile/config"]["get"]
+    assert "parameters" not in operation
+    assert "security" not in operation
+    assert document["components"]["schemas"]["MobileConfigResponse"]["required"] == ["minimum_version"]
+    assert "/mobile/config" not in client.get("/openapi.public.json").json()["paths"]
