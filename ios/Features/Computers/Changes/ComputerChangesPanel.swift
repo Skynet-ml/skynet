@@ -8,7 +8,7 @@ import SwiftUI
 /// while that panel is off.
 struct ComputerChangesPanel<DiffBlock: View>: View {
     let changes: ComputerChanges
-    let openFile: ((String) -> Void)?
+    let openFile: (@MainActor (String) -> Void)?
     @ViewBuilder let diffBlock: (String) -> DiffBlock
 
     var body: some View {
@@ -114,7 +114,7 @@ private struct ComputerChangedFileRow: View {
 
 private struct ComputerDiffView<DiffBlock: View>: View {
     let changes: ComputerChanges
-    let openFile: ((String) -> Void)?
+    let openFile: (@MainActor (String) -> Void)?
     @ViewBuilder let diffBlock: (String) -> DiffBlock
 
     var body: some View {
