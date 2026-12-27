@@ -1,3 +1,4 @@
+import SkynetCore
 import Testing
 
 @testable import Skynet
@@ -7,7 +8,7 @@ import Testing
     let computer = FakeControlsComputer()
     let faceID = FakeControlsConfirming()
     let allowance: ComputerSessionAllowance
-    let request = ComputerSessionRequest.sample()
+    let request = ComputerChatApproval.sample()
 
     init() {
         allowance = ComputerSessionAllowance(computer: computer, confirming: faceID)
@@ -31,6 +32,10 @@ import Testing
         #expect(!allowance.isOffered(.sample("c2")))
         // The same call with another command is another request.
         #expect(!allowance.isOffered(.sample(text: "make deploy")))
+        for other in [ComputerChatApproval.sample("c3", reach: nil), .sample("c4", text: nil)] {
+            computer.waiting.append(other)
+            #expect(!allowance.isOffered(other))
+        }
         computer.access?.allowsSessionApproval = false
         #expect(!allowance.isOffered(request))
         allowance.ask(request)
@@ -83,7 +88,7 @@ import Testing
     }
 
     @Test func oneRequestAtATime() async {
-        let other = ComputerSessionRequest.sample("c2")
+        let other = ComputerChatApproval.sample("c2")
         computer.waiting.append(other)
         computer.commands.isOn = true
         allowance.ask(request)

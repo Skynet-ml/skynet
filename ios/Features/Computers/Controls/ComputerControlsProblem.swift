@@ -1,3 +1,5 @@
+import SkynetCore
+
 /// Why a command did not work, or why the phone does not offer it.
 enum ComputerControlsProblem: String, CaseIterable, Equatable {
     case notSent = "not_sent"
@@ -57,19 +59,18 @@ enum ComputerControlsProblem: String, CaseIterable, Equatable {
 
 // Keys of the text catalog.
 
-extension ComputerControlMode {
-    /// The same words as `agent.mode` on the web.
-    var textKey: String { "mobile.computer_controls.mode.\(rawValue)" }
-    /// What the mode does, in plain words.
-    var effectKey: String { textKey + ".effect" }
+extension ComputerChatMode {
+    /// What the mode does, in plain words. The person reads it before a change, so each mode has one.
+    var controlsEffectKey: String { "mobile.computer_controls.mode.\(rawValue).effect" }
 }
 
-extension ComputerSessionRequest {
-    /// Names what the session allows.
-    var reachKey: String {
-        switch reach {
+extension ComputerChatApproval {
+    /// Names what the session allows. Nothing when the request does not offer it.
+    var reachKey: String? {
+        switch sessionReach {
         case .action: "mobile.computer_controls.session.reach.action"
         case .kind: "mobile.computer_controls.session.reach.\(kind.rawValue)"
+        case nil: nil
         }
     }
 }

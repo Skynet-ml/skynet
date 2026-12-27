@@ -1,4 +1,5 @@
 import Foundation
+import SkynetCore
 
 @testable import Skynet
 
@@ -23,14 +24,14 @@ final class Hold {
 final class FakeControlsComputer: ComputerControlling {
     enum Command: Equatable {
         case change(ComputerControlChange)
-        case approve(String, ComputerControlMode)
+        case approve(String, ComputerChatMode)
         case revise(String, String)
-        case allow(ComputerSessionRequest)
+        case allow(ComputerChatApproval)
     }
 
     var access: ComputerControlsAccess? = ComputerControlsAccess(highestMode: .auto, allowsSessionApproval: true)
     var current: ComputerControlsState
-    var waiting: [ComputerSessionRequest] = []
+    var waiting: [ComputerChatApproval] = []
     var stateError: (any Error)?
     /// The computer does not do the next command.
     var commandError: (any Error)?
@@ -44,7 +45,7 @@ final class FakeControlsComputer: ComputerControlling {
 
     init(_ state: ComputerControlsState = .sample) { current = state }
 
-    func isWaiting(_ request: ComputerSessionRequest) -> Bool { waiting.contains(request) }
+    func isWaiting(_ request: ComputerChatApproval) -> Bool { waiting.contains(request) }
 
     func state() async throws -> ComputerControlsState {
         loads += 1
@@ -67,7 +68,7 @@ final class FakeControlsComputer: ComputerControlling {
         }
     }
 
-    func approve(_ plan: ComputerProposedPlan, mode: ComputerControlMode) async throws -> ComputerControlSettings {
+    func approve(_ plan: ComputerProposedPlan, mode: ComputerChatMode) async throws -> ComputerControlSettings {
         try await run(.approve(plan.id, mode)) {
             current.settings.mode = mode
             current.settings.isPlanning = false
@@ -79,7 +80,7 @@ final class FakeControlsComputer: ComputerControlling {
         try await run(.revise(plan.id, feedback)) { current.plan = nil }
     }
 
-    func allowForSession(_ request: ComputerSessionRequest) async throws {
+    func allowForSession(_ request: ComputerChatApproval) async throws {
         _ = try await run(.allow(request)) { waiting.removeAll { $0 == request } }
     }
 
@@ -122,7 +123,7 @@ extension ComputerControlsState {
         models: [
             ComputerControlModel(
                 id: "codex-cli/gpt", name: "GPT", efforts: ["low", "high"], hasFastAnswers: true,
-                modes: ComputerControlMode.allCases, hasPlanMode: true),
+                modes: ComputerChatMode.allCases, hasPlanMode: true),
             ComputerControlModel(
                 id: "kiro/auto", name: "Kiro", efforts: [], hasFastAnswers: false,
                 modes: [.supervised, .fullAccess], hasPlanMode: false),
@@ -130,8 +131,8 @@ extension ComputerControlsState {
         runningMode: nil, plan: ComputerProposedPlan(id: "p1", markdown: "# Plan"))
 }
 
-extension ComputerSessionRequest {
-    static func sample(_ id: String = "c1", text: String = "make test") -> Self {
-        Self(id: id, turnID: "t1", kind: .command, shownAction: text, reach: .kind)
+extension ComputerChatApproval {
+    static func sample(_ id: String = "c1", text: String? = "make test", reach: Reach? = .kind) -> Self {
+        Self(id: id, turnID: "t1", kind: .command, tool: "bash", command: text, folder: "f1", sessionReach: reach)
     }
 }

@@ -18,7 +18,8 @@
                             Text(LocalizedStringKey(mode.textKey)).tag(mode)
                         }
                     }
-                    Text(LocalizedStringKey(controls.planMode.effectKey)).font(.footnote).foregroundStyle(.secondary)
+                    Text(LocalizedStringKey(controls.planMode.controlsEffectKey))
+                        .font(.footnote).foregroundStyle(.secondary)
                     Button("mobile.computer_controls.plan.approve") {
                         let mode = controls.planMode
                         Task { await controls.approve(plan, mode: mode) }

@@ -1,10 +1,11 @@
 #if canImport(SwiftUI)
+    import SkynetCore
     import SwiftUI
 
     /// "Allow for this session" on an approval card. The approval card of the chat shows it.
     struct ComputerSessionAllowButton: View {
         let allowance: ComputerSessionAllowance
-        let request: ComputerSessionRequest
+        let request: ComputerChatApproval
 
         var body: some View {
             if allowance.sending == request {
@@ -23,8 +24,9 @@
                 NavigationStack {
                     List {
                         Section {
-                            Text(LocalizedStringKey(request.reachKey)).font(.headline)
-                            Text(verbatim: request.shownAction).font(.body.monospaced())
+                            Text(LocalizedStringKey(request.reachKey ?? "")).font(.headline)
+                            Text(verbatim: request.shownCommand ?? "").font(.body.monospaced())
+                                .environment(\.layoutDirection, .leftToRight)
                         } footer: {
                             Text("mobile.computer_controls.session.end")
                         }
@@ -54,7 +56,7 @@
         var body: some View {
             if let failure = allowance.failure {
                 VStack(alignment: .leading) {
-                    Text(verbatim: failure.request.shownAction).font(.footnote.monospaced()).lineLimit(2)
+                    Text(verbatim: failure.request.shownCommand ?? "").font(.footnote.monospaced()).lineLimit(2)
                     ComputerControlsProblemRow(problem: failure.problem) { allowance.closeFailure() }
                 }
             }

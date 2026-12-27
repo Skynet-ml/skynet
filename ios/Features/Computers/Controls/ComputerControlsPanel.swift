@@ -44,7 +44,7 @@
                 Button("mobile.computer_controls.wider.confirm") { Task { await controls.confirmQuestion(question) } }
                 Button("mobile.computer_controls.cancel", role: .cancel) { controls.cancelQuestion() }
             } message: { question in
-                Text(LocalizedStringKey(question.to.effectKey))
+                Text(LocalizedStringKey(question.to.controlsEffectKey))
             }
         }
 
@@ -88,7 +88,8 @@
                         HStack {
                             VStack(alignment: .leading) {
                                 Text(LocalizedStringKey(mode.textKey))
-                                Text(LocalizedStringKey(mode.effectKey)).font(.footnote).foregroundStyle(.secondary)
+                                Text(LocalizedStringKey(mode.controlsEffectKey))
+                                    .font(.footnote).foregroundStyle(.secondary)
                                 if controls.isAboveLimit(mode) {
                                     Text("mobile.computer_controls.above_limit").font(.footnote)
                                 }

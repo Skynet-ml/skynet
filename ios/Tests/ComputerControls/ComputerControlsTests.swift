@@ -1,4 +1,5 @@
 import Foundation
+import SkynetCore
 import Testing
 
 @testable import Skynet
@@ -162,7 +163,7 @@ import Testing
         computer.current.settings.model = nil
         await controls.load()
         #expect(controls.canChange(.mode(.fullAccess)) == !controls.isAboveLimit(.fullAccess))
-        #expect(controls.modes == ComputerControlMode.allCases)
+        #expect(controls.modes == ComputerChatMode.allCases)
     }
 
     @Test func aSecondCommandWaitsForTheFirst() async {
@@ -422,12 +423,13 @@ import Testing
             .appending(path: "../../../i18n/locales/ui/en.json")
         let catalog = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         var keys = ComputerControlsProblem.allCases.map(\.textKey)
-        keys += ComputerControlMode.allCases.flatMap { [$0.textKey, $0.effectKey] }
+        keys += ComputerChatMode.allCases.flatMap { [$0.textKey, $0.controlsEffectKey] }
         keys += ["none", "minimal", "low", "medium", "high", "xhigh", "max"].compactMap(ComputerControlEffort.textKey)
-        for kind in ComputerSessionRequest.Kind.allCases {
-            for reach in [ComputerSessionRequest.Reach.action, .kind] {
-                keys.append(
-                    ComputerSessionRequest(id: "c", turnID: "t", kind: kind, shownAction: "", reach: reach).reachKey)
+        for kind in ComputerChatApproval.Kind.allCases {
+            for reach in [ComputerChatApproval.Reach.action, .kind] {
+                let request = ComputerChatApproval(
+                    id: "c", turnID: "t", kind: kind, tool: "", command: "", folder: "", sessionReach: reach)
+                keys.append(try #require(request.reachKey))
             }
         }
         #expect(ComputerControlEffort.textKey("warp") == nil)

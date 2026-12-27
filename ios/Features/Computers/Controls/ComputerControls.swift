@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SkynetCore
 
 /// The model, the modes and the plan of one computer chat.
 ///
@@ -10,8 +11,8 @@ import Observation
 final class ComputerControls {
     /// A wider mode that the person must confirm.
     struct Question: Equatable {
-        let from: ComputerControlMode
-        let to: ComputerControlMode
+        let from: ComputerChatMode
+        let to: ComputerChatMode
     }
 
     /// The last state. A failed load keeps it.
@@ -24,7 +25,7 @@ final class ComputerControls {
     private(set) var question: Question?
     /// It stays until the computer has it.
     var feedback = ""
-    private var pickedPlanMode: ComputerControlMode?
+    private var pickedPlanMode: ComputerChatMode?
 
     @ObservationIgnored private let computer: any ComputerControlling
     @ObservationIgnored private let confirming: any ComputerControlsConfirming
@@ -63,16 +64,16 @@ final class ComputerControls {
 
     /// The modes that the model has. A mode above the limit is there too, so that the screen can say why.
     /// A chat whose model is gone can only go down. A chat with no model of its own has the default model.
-    var modes: [ComputerControlMode] {
+    var modes: [ComputerChatMode] {
         if let model { return model.modes }
-        guard let settings = loaded?.settings, settings.model != nil else { return ComputerControlMode.allCases }
-        return ComputerControlMode.allCases.filter { $0 <= settings.mode }
+        guard let settings = loaded?.settings, settings.model != nil else { return ComputerChatMode.allCases }
+        return ComputerChatMode.allCases.filter { $0 <= settings.mode }
     }
 
-    func isAboveLimit(_ mode: ComputerControlMode) -> Bool { mode > (computer.access?.highestMode ?? .supervised) }
+    func isAboveLimit(_ mode: ComputerChatMode) -> Bool { mode > (computer.access?.highestMode ?? .supervised) }
 
     /// The mode for the work of the plan: the mode of the chat until the person picks one, up to the limit.
-    var planMode: ComputerControlMode {
+    var planMode: ComputerChatMode {
         get {
             let open = modes.filter { !isAboveLimit($0) }
             let wanted = pickedPlanMode ?? loaded?.settings.mode ?? .supervised
@@ -159,7 +160,7 @@ final class ComputerControls {
     // MARK: - Plan
 
     /// Starts the work of a plan. The plan and the mode are the ones on the screen.
-    func approve(_ plan: ComputerProposedPlan, mode: ComputerControlMode) async {
+    func approve(_ plan: ComputerProposedPlan, mode: ComputerChatMode) async {
         let isDone = await send(.askAgain) {
             if let planBlock = self.planBlock { return planBlock }
             if self.loaded?.plan != plan { return .oldPlan }

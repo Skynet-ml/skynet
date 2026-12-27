@@ -1,14 +1,4 @@
-/// The permission mode of a computer chat, from the narrowest to the widest.
-enum ComputerControlMode: String, CaseIterable, Comparable, Sendable {
-    case supervised
-    case autoAcceptEdits = "auto_accept_edits"
-    case auto
-    case fullAccess = "full_access"
-
-    static func < (left: Self, right: Self) -> Bool {
-        allCases.firstIndex(of: left)! < allCases.firstIndex(of: right)!
-    }
-}
+import SkynetCore
 
 /// What the next turn of the chat runs with.
 struct ComputerControlSettings: Equatable, Sendable {
@@ -17,7 +7,7 @@ struct ComputerControlSettings: Equatable, Sendable {
     /// Nothing for the default of the model.
     var effort: String?
     var isFast: Bool
-    var mode: ComputerControlMode
+    var mode: ComputerChatMode
     var isPlanning: Bool
 }
 
@@ -28,7 +18,7 @@ struct ComputerControlModel: Identifiable, Equatable, Sendable {
     let name: String
     let efforts: [String]
     let hasFastAnswers: Bool
-    let modes: [ComputerControlMode]
+    let modes: [ComputerChatMode]
     let hasPlanMode: Bool
 }
 
@@ -43,7 +33,7 @@ struct ComputerControlsState: Equatable, Sendable {
     var settings: ComputerControlSettings
     var models: [ComputerControlModel]
     /// The mode of the turn that runs now. A change does not reach it.
-    var runningMode: ComputerControlMode?
+    var runningMode: ComputerChatMode?
     var plan: ComputerProposedPlan?
 }
 
@@ -52,34 +42,8 @@ enum ComputerControlChange: Equatable, Sendable {
     case model(String)
     case effort(String?)
     case fastAnswers(Bool)
-    case mode(ComputerControlMode)
+    case mode(ComputerChatMode)
     case planMode(Bool)
-}
-
-/// An approval that offers "Allow for this session".
-struct ComputerSessionRequest: Identifiable, Equatable, Sendable {
-    enum Kind: String, CaseIterable, Sendable {
-        case command, other
-        case fileChange = "file_change"
-        case fileRead = "file_read"
-        case mcpTool = "mcp_tool"
-    }
-
-    /// What one "Allow for this session" allows. The CLI decides it.
-    enum Reach: String, Sendable {
-        /// Only the same action again.
-        case action
-        /// Each action of this kind.
-        case kind
-    }
-
-    /// The call id.
-    let id: String
-    let turnID: String
-    let kind: Kind
-    /// The complete text on the approval card, with visible marks.
-    let shownAction: String
-    let reach: Reach
 }
 
 /// The present limits of the computer, and what the phone can do now.
@@ -88,7 +52,7 @@ struct ComputerControlsAccess: Equatable, Sendable {
     /// The person allows the use of AI.
     var hasConsent = true
     /// `fullAccess` only when its own switch is on.
-    var highestMode: ComputerControlMode
+    var highestMode: ComputerChatMode
     /// "Allow for this session" is on.
     var allowsSessionApproval = false
 }
@@ -110,15 +74,15 @@ protocol ComputerControlling {
     /// Nothing before the limits are here, when the computer does not allow this group, and after
     /// the chat closed. The controls read it again after each wait.
     var access: ComputerControlsAccess? { get }
-    /// True while exactly this request waits for an answer.
-    func isWaiting(_ request: ComputerSessionRequest) -> Bool
+    /// True while exactly this request waits, and this phone has no answer to it on its way.
+    func isWaiting(_ request: ComputerChatApproval) -> Bool
 
     func state() async throws -> ComputerControlsState
     /// Returns all settings after the change.
     func change(_ change: ComputerControlChange) async throws -> ComputerControlSettings
-    func approve(_ plan: ComputerProposedPlan, mode: ComputerControlMode) async throws -> ComputerControlSettings
+    func approve(_ plan: ComputerProposedPlan, mode: ComputerChatMode) async throws -> ComputerControlSettings
     func revise(_ plan: ComputerProposedPlan, feedback: String) async throws -> ComputerControlSettings
-    func allowForSession(_ request: ComputerSessionRequest) async throws
+    func allowForSession(_ request: ComputerChatApproval) async throws
 }
 
 enum ComputerControlsConfirmation: Equatable, Sendable {
