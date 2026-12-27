@@ -200,8 +200,7 @@ struct MarkdownSegment: Sendable {
         default:
             var text = bytes[...]
             // The header of a table looks like a paragraph until the line below it is there.
-            if isStreaming, kind == .text, tableLines == nil,
-               MarkdownLine(bytes[lastLine...]).content.first == UInt8(ascii: "|") {
+            if isStreaming, tableLines == nil, startsTable(bytes[lastLine...]) {
                 text = bytes[..<lastLine]
             }
             contents = MarkdownParser.contents(of: text, firstNumber: number, isStreaming: isStreaming)
@@ -210,5 +209,11 @@ struct MarkdownSegment: Sendable {
         for (index, content) in contents.enumerated() {
             blocks.append(MarkdownBlock(id: start + index, content: content))
         }
+    }
+
+    private func startsTable(_ bytes: ArraySlice<UInt8>) -> Bool {
+        var line = MarkdownLine(bytes.prefix { $0 != UInt8(ascii: "\n") })
+        while line.isQuote { line = MarkdownLine(line.content.dropFirst()) }
+        return line.content.first == UInt8(ascii: "|")
     }
 }

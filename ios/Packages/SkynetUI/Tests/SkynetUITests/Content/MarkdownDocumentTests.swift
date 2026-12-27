@@ -188,6 +188,67 @@ import Testing
         #expect(stream.blocks.first?.inline?.text.trimmingCharacters(in: .whitespaces) == shown.trimmingCharacters(in: .whitespaces))
     }
 
+    /// At each character, the screen shows the start of the final text in its final styles.
+    @Test(arguments: [
+        "see _note_ and _it_, not snake_case_name", "a __bold__ b", "a ***both*** b", "a **b *c* d** e", "a **b *c*** d", "***a** b* c",
+        "a ~~old~~ b", "a **[link](https://a.b)** c", "**`code`** b", "a [label](https://a.b/c_(d)?x=1) b", "a [**bold** x](https://a.b) c",
+        "[![alt](https://a.b/i.png)](https://a.b) c", "wow ![alt](https://a.b/i.png) b", "a <https://a.b/c_d> b", "a <me@a.b> c",
+        "R&amp;D &copy; 2026 &#8212; AT&T x", "a \\*b\\* c", "a \\(x_1 + y\\) b", "a $$x_1$$ b", "costs $5 or $6 now", "x \\[y\\] z",
+        "go to https://a.b/_x/y_z now", "f(\\*args) and a*(b+c) d", "a `x *y* _z_` b", "- item\n  - **a** b\n  - _c_ d",
+        "- text\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |", "> | a | b |\n> |---|---|\n> | _c_ | d |", "> **a** b\n>\n> _c_ d",
+        "# A **b** _c_", "- [ ] _a_ b", "“**a**” b", "**א _ב_** ג", "x<y and a < b",
+        "2*3 is **6** d", "[1. a](https://a.b) c", "_https://a.b/_c_ d", "~~https://a.b/_~~ d", "**f(a*b)** c",
+    ])
+    func streamedTextNeverJumps(text: String) {
+        expectNoJump(text)
+    }
+
+    /// The same rule for random text. No style is inside itself, because its marks would be ambiguous.
+    @Test func randomStyledTextNeverJumps() {
+        let words = [
+            "word", "שלום", "snake_case", "a<b", "x&y", "(note)", "“q”", "1.", "c++", "$5", "`a_*b`", "&lt;", "\\*", "\\(x_1\\)", "wow!", "a:",
+            "https://a.b/_c_d", "<https://a.b/_c>", "![i](https://a.b/_i_.png)", "[l](https://a.b/(c)_d)", "**ה**בית", "**f(a*b)**", "-", "'",
+        ]
+        var random = SeededRandom(state: 5)
+        func text(_ marks: [String]) -> String {
+            guard let mark = marks.randomElement(using: &random), Int.random(in: 0..<4, using: &random) > 0 else {
+                // A link holds no link, and a `*` in a word is clear only outside `*` styles.
+                let hasStar = marks.contains("*") && marks.contains("**")
+                return words[..<(!marks.contains("[") ? 16 : hasStar ? 24 : 20)].randomElement(using: &random)!
+            }
+            let inner = (0..<Int.random(in: 1...3, using: &random)).map { _ in text(marks.filter { $0 != mark }) }
+                .joined(separator: " ")
+            // The marks of `***a** b*` have no clear order before their ends.
+            if mark.hasPrefix("*") { return "\(mark)w \(inner) w\(mark)" }
+            return mark == "[" ? "[\(inner)](https://a.b)" : mark + inner + mark
+        }
+        for _ in 0..<100 {
+            expectNoJump((0..<3).map { _ in text(["*", "**", "_", "~~", "["]) }.joined(separator: " "))
+        }
+    }
+
+    private func expectNoJump(_ text: String) {
+        let final = characters(MarkdownDocument(text).blocks)
+        var stream = MarkdownDocument()
+        var shown = ""
+        for character in text {
+            stream.append(String(character))
+            shown.append(character)
+            var now = characters(stream.blocks)
+            while now.last?.first == " " { now.removeLast() }
+            guard now == Array(final.prefix(now.count)) else {
+                Issue.record("after \(shown) of \(text): \(now) and not \(final)")
+                return
+            }
+        }
+    }
+
+    @Test func openStyleInAnItemDoesNotChangeTheNextItem() {
+        var stream = MarkdownDocument()
+        stream.append("- a\n  - 2 **b\n  - c")
+        #expect(characters(stream.blocks).suffix(1) == ["c 0"])
+    }
+
     @Test func tableDoesNotShowAsAParagraphFirst() {
         var stream = MarkdownDocument()
         for character in "Scores:\n\n| a | b |\n|---|---|\n| 1 | 2 |\n" {
@@ -277,6 +338,23 @@ import Testing
     }
 
     // MARK: Outline
+
+    /// Each character on the screen with its styles.
+    private func characters(_ blocks: [MarkdownBlock]) -> [String] {
+        func inline(_ text: InlineText) -> [String] {
+            text.runs.flatMap { run in run.text.map { "\($0) \(run.style.rawValue)" } }
+        }
+        return blocks.flatMap { block -> [String] in
+            switch block.content {
+            case .heading(_, let text), .paragraph(let text): inline(text)
+            case .listItem(let item): characters(item.blocks)
+            case .quote(let blocks): characters(blocks)
+            case .table(let table): (table.header + table.rows.joined()).flatMap(inline)
+            case .code(let code): code.text.map(String.init)
+            case .rule: []
+            }
+        }
+    }
 
     private func outline(_ block: MarkdownBlock) -> String {
         switch block.content {

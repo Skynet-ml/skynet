@@ -83,4 +83,36 @@ import Testing
         #expect(tokens.map(\.text).joined() == "\u{200E}x = 1\n\u{200E}# שלום")
         #expect(tokens.last?.kind == .comment)
     }
+
+    @Test(arguments: [
+        ("py", "x = 1#note\nf()# \"a", ["#note", "# \"a"]), ("toml", "a = 1#note", ["#note"]), ("yaml", "a: b#c #d", ["#d"]),
+        ("sh", "echo a#b $# ${#x} #c\nls;#d", ["#c", "#d"]), ("dockerfile", "RUN a#b #c", ["#c"]),
+        ("ini", "; a\nb = c # d", ["; a", "# d"]), ("scss", "a { b: url(https://x.y) } // c's", ["// c's"]),
+        ("swift", "/* a /* b */ c */ d", ["/* a /* b */ c */"]), ("rust", "/* a /* b */ c */ d", ["/* a /* b */ c */"]),
+        ("c", "/* a /* b */ c", ["/* a /* b */"]), ("ts", #"x.replace(/\/*$/, 1) // a"#, ["// a"]),
+        ("js", #"/https?:\/\//.test(x) // b"#, ["// b"]), ("js", "a / b // c", ["// c"]),
+    ] as [(String, String, [String])])
+    func findsTheComments(language: String, code: String, comments: [String]) {
+        #expect(texts(.comment, code, language) == comments)
+    }
+
+    @Test(arguments: [
+        ("sh", "curl -d '{\n \"a\": 1\n}' x", ["'{\n \"a\": 1\n}'"]), ("sh", #"a 'b\' c \"d"#, [#"'b\'"#]),
+        ("sh", "echo foo\"${b}\"\nls", ["\"${b}\""]), ("go", #"a := `\` + b"#, [#"`\`"#]), ("sql", #"x = 'C:\' and y"#, [#"'C:\'"#]),
+        ("yaml", "a: '''b'\nc: d", ["'''b'"]), ("toml", #"a = 'C:\' # b"#, [#"'C:\'"#]),
+        ("java", "a = \"\"\"\n it's\n\"\"\"; b", ["\"\"\"\n it's\n\"\"\""]), ("kotlin", #"a = """\"""; b"#, [#""""\""""#]),
+        ("rust", #"a == '"' && b::<'a>('\'', 'c')"#, [#"'"'"#, #"'\''"#, "'c'"]), ("cpp", "int a = 1'000'000; b", []),
+        ("js", #"a.split(/['"]/g, 1)"#, [#"/['"]/g"#]), ("js", "a = b / c / d", []),
+        ("svg", "<path d=\"M0\n 1\" x='y'/>", ["\"M0\n 1\"", "'y'"]), ("html", "a < b's <i>", []), ("py", #"r"\d" + 1"#, [#""\d""#]),
+    ] as [(String, String, [String])])
+    func findsTheStrings(language: String, code: String, strings: [String]) {
+        #expect(texts(.string, code, language) == strings)
+    }
+
+    @Test func keyAndNumberEndWhereTheLanguageSays() {
+        #expect(texts(.property, "url: https://a.b:80\nrun: A=1", "yaml") == ["url", "run"])
+        #expect(texts(.property, "a = \"b\"\nd=1", "toml") == ["a", "d"])
+        #expect(texts(.number, "0..<10 1.5 2.max(3)", "swift") == ["0", "10", "1.5", "2", "3"])
+        #expect(texts(.number, "1'000'000", "cpp") == ["1'000'000"])
+    }
 }

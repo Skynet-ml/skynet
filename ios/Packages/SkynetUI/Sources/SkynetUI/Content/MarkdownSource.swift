@@ -1,7 +1,7 @@
 /// The text that goes to cmark, with marks for what cmark does not know.
 ///
 /// - A formula becomes a code span, so that cmark does not read its `\` and `_`.
-/// - `]:` gets a mark, so that `[label]: url` stays text.
+/// - `]:` gets a mark, so that `[label]: url` stays text. An open `[` becomes the same mark.
 /// - At the end of a text that streams, open styles close and an open link shows its label.
 ///
 /// The marks are Unicode noncharacters. `clean` removes them again.
@@ -22,11 +22,17 @@ struct MarkdownSource {
 
     private struct OpenStyle {
         let character: UInt8
-        let count: Int
+        var count: Int
+        /// Where its text starts in the output.
+        var start: Int
     }
 
     private var styles: [OpenStyle] = []
-    private var bracket: Range<Int>?
+    /// The places of each `[` or `![` without its end.
+    private var brackets: [Range<Int>] = []
+
+    /// More text can come at the end of this paragraph.
+    private var canGrow: Bool { isStreaming && paragraphEnd == input.endIndex }
 
     init(_ input: ArraySlice<UInt8>, isStreaming: Bool) {
         self.input = input
@@ -97,7 +103,7 @@ struct MarkdownSource {
     private mutating func endParagraph(at end: Int) {
         paragraphEnd = end
         styles = []
-        bracket = nil
+        brackets = []
         missing = []
     }
 
@@ -105,33 +111,51 @@ struct MarkdownSource {
         var end = index
         while end < input.endIndex {
             let next = input[end...].firstIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? input.endIndex
-            let line = MarkdownLine(input[end..<next].prefix { $0 != UInt8(ascii: "\n") })
-            if end > index, line.isBlank || line.fence != nil { break }
+            var line = MarkdownLine(input[end..<next].prefix { $0 != UInt8(ascii: "\n") })
+            while line.isQuote { line = MarkdownLine(line.content.dropFirst()) }
+            if end > index, line.isBlank || line.fence != nil || line.isHeading || line.listMarker != nil { break }
             end = next
         }
         endParagraph(at: end)
     }
 
     private mutating func readInline(lineEnd: Int) {
+        let isLast = canGrow && index + 1 == paragraphEnd
         switch input[index] {
         case UInt8(ascii: "\\"):
             let next = index + 1 < paragraphEnd ? input[index + 1] : 0
             if next == UInt8(ascii: "("), copyMath(closer: Array("\\)".utf8)) { return }
             if next == UInt8(ascii: "["), copyMath(closer: Array("\\]".utf8)) { return }
-            copy(to: min(index + 2, paragraphEnd))
+            if isLast { hold() } else { copy(to: min(index + 2, paragraphEnd)) }
         case UInt8(ascii: "$"):
             if input[index..<paragraphEnd].starts(with: Array("$$".utf8)), copyMath(closer: Array("$$".utf8)) { return }
-            copy(to: index + 1)
+            if isLast { hold() } else { copy(to: index + 1) }
+        case UInt8(ascii: "!") where isLast:
+            hold()
         case UInt8(ascii: "`"):
             readCodeSpan()
-        case UInt8(ascii: "*"), UInt8(ascii: "~"):
+        case UInt8(ascii: "*"), UInt8(ascii: "~"), UInt8(ascii: "_"):
             readStyle()
         case UInt8(ascii: "["):
             let hasImageMark = output.last == UInt8(ascii: "!")
-            bracket = output.count - (hasImageMark ? 1 : 0)..<output.count + 1
+            brackets.append(output.count - (hasImageMark ? 1 : 0)..<output.count + 1)
             copy(to: index + 1)
         case UInt8(ascii: "]"):
             readBracketEnd()
+        case UInt8(ascii: "<"):
+            // An address in angle brackets. It shows without them, so it waits for its end.
+            let end = wordEnd(from: index + 1) { $0 == UInt8(ascii: "<") || $0 == UInt8(ascii: ">") }
+            if end == paragraphEnd, canGrow { return hold() }
+            copy(to: end < paragraphEnd && input[end] == UInt8(ascii: ">") ? end + 1 : index + 1)
+        case UInt8(ascii: "&"):
+            // An entity such as `&amp;` shows as one character.
+            let end = wordEnd(from: index + 1) { !CodeLanguage.isWord($0) && $0 != UInt8(ascii: "#") }
+            if end == paragraphEnd, canGrow, end - index <= 32 { hold() } else { copy(to: index + 1) }
+        case UInt8(ascii: ":") where input[index..<paragraphEnd].starts(with: Array("://".utf8)):
+            // A `_` in an address is no style. At its end, it can be one.
+            var end = wordEnd(from: index + 1) { Self.addressEnds.contains($0) }
+            while input[end - 1] == UInt8(ascii: "_") { end -= 1 }
+            copy(to: end)
         default:
             var end = index + 1
             while end < lineEnd, !Self.special.contains(input[end]) { end += 1 }
@@ -139,7 +163,22 @@ struct MarkdownSource {
         }
     }
 
-    private static let special = Array("\\$`*~[]".utf8)
+    private static let special = Array("\\$`*_~[]<&:!".utf8)
+    private static let addressEnds = Array("*~`)]<\"".utf8)
+
+    private func wordEnd(from start: Int, orAt isEnd: (UInt8) -> Bool) -> Int {
+        var end = start
+        while end < paragraphEnd, !Self.isSpace(input[end]), !isEnd(input[end]) { end += 1 }
+        return end
+    }
+
+    private static func isSpace(_ byte: UInt8) -> Bool { MarkdownLine.isSpace(byte) || byte == UInt8(ascii: "\n") }
+
+    /// Not a space and no punctuation, for the style rules. A `_` is punctuation there.
+    private static func isLetter(_ byte: UInt8) -> Bool { CodeLanguage.isWord(byte) && byte != UInt8(ascii: "_") }
+
+    /// Does not show the rest of the text, because the next characters decide what it is.
+    private mutating func hold() { index = paragraphEnd }
 
     private mutating func copy(to end: Int) {
         output.append(contentsOf: input[index..<end])
@@ -158,18 +197,26 @@ struct MarkdownSource {
     }
 
     private mutating func copyMath(closer: [UInt8]) -> Bool {
-        guard let end = find(closer, from: index + 2) else { return false }
-        let formula = input[index..<end + 2]
-        let tex = formula.dropFirst(2).dropLast(2)
         let tick = UInt8(ascii: "`")
-        guard !tex.allSatisfy({ MarkdownLine.isSpace($0) || $0 == UInt8(ascii: "\n") }), !tex.contains(tick),
-              output.last != tick, end + 2 == input.endIndex || input[end + 2] != tick else { return false }
+        let end = find(closer, from: index + 2)
+        guard end != nil || canGrow else { return false }
+        var tex = input[index + 2..<(end ?? paragraphEnd)]
+        // The first half of the closer.
+        if end == nil, tex.last == closer[0] { tex.removeLast() }
+        let after = end.map { $0 + 2 } ?? paragraphEnd
+        if tex.allSatisfy(Self.isSpace) {
+            if end == nil { hold() }
+            return end == nil
+        }
+        guard !tex.contains(tick), output.last != tick, after == input.endIndex || input[after] != tick else { return false }
         output.append(tick)
         output += Self.mathStart
-        output += formula
+        output += input[index..<index + 2]
+        output += tex
+        output += closer
         output += Self.mathEnd
         output.append(tick)
-        index = end + 2
+        index = after
         return true
     }
 
@@ -201,61 +248,117 @@ struct MarkdownSource {
         index = paragraphEnd
     }
 
+    /// Opens and closes styles by the CommonMark rules for the characters on both sides.
     private mutating func readStyle() {
         let character = input[index]
         let count = input[index..<paragraphEnd].prefix { $0 == character }.count
         let end = index + count
-        guard isStreaming, paragraphEnd == input.endIndex, count <= 3, character == UInt8(ascii: "*") || count == 2 else {
-            return copy(to: end)
-        }
-        let isSpaceBefore = output.last.map { MarkdownLine.isSpace($0) || $0 == UInt8(ascii: "\n") } ?? true
-        let isSpaceAfter = end == paragraphEnd || MarkdownLine.isSpace(input[end]) || input[end] == UInt8(ascii: "\n")
-        if !isSpaceBefore, let open = styles.last, open.character == character {
-            if open.count <= count {
-                styles.removeLast()
-            } else if end == paragraphEnd {
-                // One half of the closer is here.
-                index = end
-                return
-            }
-        } else if !isSpaceAfter {
-            styles.append(OpenStyle(character: character, count: count))
-        } else if end == paragraphEnd {
-            // The text of this style is not here yet.
-            index = end
-            return
-        }
+        guard canGrow else { return copy(to: end) }
+        // The next characters decide if these open or close a style. `closeOpenSpans` closes the open ones.
+        if end == paragraphEnd { return hold() }
+        let before = index > input.startIndex ? input[index - 1] : UInt8(ascii: " ")
+        let after = input[end]
+        let isWordBefore = Self.isLetter(before), isWordAfter = Self.isLetter(after)
+        let isLeft = !Self.isSpace(after) && (isWordAfter || !isWordBefore)
+        let isRight = !Self.isSpace(before) && (isWordBefore || !isWordAfter)
+        guard character != UInt8(ascii: "~") || count == 2 else { return copy(to: end) }
         copy(to: end)
+        let isInWord = isWordBefore && isWordAfter
+        if character == UInt8(ascii: "_"), isInWord { return }
+        var rest = count
+        if isRight { rest = close(character, count: count, canOpen: isLeft) }
+        // "2*3" is much more common than a style that starts in a word.
+        if rest > 0, isLeft, !(isInWord && count == 1 && before < 0x80) {
+            styles.append(OpenStyle(character: character, count: rest, start: output.count))
+        }
+    }
+
+    /// - Returns: How many of the characters closed nothing.
+    private mutating func close(_ character: UInt8, count: Int, canOpen: Bool) -> Int {
+        var rest = count
+        while rest > 0, let open = styles.lastIndex(where: { $0.character == character }) {
+            let size = styles[open].count
+            // The CommonMark rule for `*` in `**f(a*b)**`.
+            if canOpen, (size + count) % 3 == 0, size % 3 != 0 { return rest }
+            styles.removeSubrange((open + 1)...)
+            if size > rest {
+                styles[open].count -= rest
+                return 0
+            }
+            rest -= size
+            styles.removeLast()
+        }
+        return rest
     }
 
     private mutating func readBracketEnd() {
         let end = index + 1
-        guard end < paragraphEnd else { return copy(to: end) }
+        if end == paragraphEnd {
+            if canGrow, !brackets.isEmpty { hold() } else { copy(to: end) }
+            return
+        }
         if input[end] == UInt8(ascii: ":") {
             copy(to: end)
             output += Self.definitionMark
-        } else if input[end] == UInt8(ascii: "(") {
-            if let close = find([UInt8(ascii: ")")], from: end) {
-                copy(to: close + 1)
-            } else if isStreaming, paragraphEnd == input.endIndex, bracket != nil {
-                // The label is complete and the address is not.
-                index = paragraphEnd
-                return
-            } else {
-                copy(to: end)
-            }
+        } else if input[end] == UInt8(ascii: "("), let close = addressEnd(from: end) {
+            copy(to: close + 1)
+        } else if input[end] == UInt8(ascii: "("), canGrow, !brackets.isEmpty {
+            // The label is complete and the address is not.
+            return hold()
         } else {
             copy(to: end)
         }
-        bracket = nil
+        _ = brackets.popLast()
+    }
+
+    /// The `)` that belongs to the `(` at `start`. A longer address than the limit is no link.
+    private func addressEnd(from start: Int) -> Int? {
+        var depth = 0
+        var position = start
+        while position < min(paragraphEnd, start + 2048) {
+            switch input[position] {
+            case UInt8(ascii: "\\"): position += 1
+            case UInt8(ascii: "("): depth += 1
+            case UInt8(ascii: ")"):
+                depth -= 1
+                if depth == 0 { return position }
+            default: break
+            }
+            position += 1
+        }
+        return nil
     }
 
     private mutating func closeOpenSpans() {
-        if let bracket { output.removeSubrange(bracket) }
-        guard !styles.isEmpty else { return }
-        while let last = output.last, MarkdownLine.isSpace(last) || last == UInt8(ascii: "\n") { output.removeLast() }
+        removeOpenBrackets()
         for style in styles.reversed() {
-            output.append(contentsOf: repeatElement(style.character, count: style.count))
+            while let last = output.last, Self.isSpace(last) { output.removeLast() }
+            if output.count <= style.start {
+                // The style has no text yet.
+                output.removeSubrange((style.start - style.count)...)
+            } else {
+                output.append(contentsOf: repeatElement(style.character, count: style.count))
+            }
         }
+    }
+
+    private mutating func removeOpenBrackets() {
+        guard !brackets.isEmpty else { return }
+        var kept: [UInt8] = []
+        var start = 0
+        var style = 0
+        for bracket in brackets {
+            while style < styles.count, styles[style].start <= bracket.lowerBound {
+                styles[style].start -= start - kept.count
+                style += 1
+            }
+            kept += output[start..<bracket.lowerBound]
+            start = bracket.upperBound
+            // Without a mark, "1. " of "[1. a" starts a list. Before a style, the mark would be a letter.
+            if start < output.count, !Array("*_~".utf8).contains(output[start]) { kept += Self.definitionMark }
+        }
+        kept += output[start...]
+        for index in style..<styles.count { styles[index].start -= output.count - kept.count }
+        output = kept
     }
 }
