@@ -328,8 +328,8 @@ def set_enabled(entry: InstalledSkill, enabled: bool) -> None:
         enabled: True to turn it on.
 
     Raises:
-        OSError: A file cannot be renamed. The files that were renamed first get their names back.
-            An old leftover file stays in the trash.
+        OSError: A file cannot be renamed. The files that were renamed first get their names back,
+            except one that is locked by then. An old leftover file stays in the trash.
     """
     if entry.enabled == enabled:
         return
