@@ -2,6 +2,16 @@
 import SkynetCore
 import SwiftUI
 
+/// Opens the check of the keys. A release build does not have it.
+struct RemoteKeyCheckButton: View {
+    @State private var isOpen = false
+
+    var body: some View {
+        Button { isOpen = true } label: { Text(verbatim: "Check the remote control keys") }
+            .sheet(isPresented: $isOpen) { RemoteKeyCheckView() }
+    }
+}
+
 /// Makes both Secure Enclave keys and signs one test text with each.
 ///
 /// The command that checks the result is in `contracts/remote-control/README.md`.
