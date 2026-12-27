@@ -233,6 +233,10 @@ WRITE_SWIFT_VECTORS=1 swift test    # writes pairing-swift.json; run the Python 
 swift test
 ```
 
+`just ios-check` runs the Swift tests with CryptoKit, so CryptoKit reads what Python made. For the other direction, run
+the block above on a Mac: there `WRITE_SWIFT_VECTORS=1 swift test` writes the file with CryptoKit, and the Python tests
+read it.
+
 **Keys on a real iPhone.** Open `RemoteKeyCheckView` in a debug build. The device key must sign with no question. The
 command key must ask for Face ID. Copy a line from the screen and check it. No error means that Python accepts it:
 
