@@ -71,6 +71,7 @@ start with `skynet-remote/`. In the table, *roles* means the two text fields `co
 | `session/signature` | role that signs, transcript | ECDSA |
 | `session/traffic-key` | role that sends | HKDF info. Input: the ECDH result. Salt: SHA-256 of the transcript. 32 bytes. |
 | `session/message` | role that sends, chosen version, versions of the sender, computer id, phone id, session id, counter, type, size | Authenticated data of the cipher |
+| `server/register` | server challenge, computer id, desktop link id | ECDSA of the computer key. The computer proves its key to the server, not to a phone: `backend/core/remote_control/registry.py`. |
 
 ## Strict JSON
 

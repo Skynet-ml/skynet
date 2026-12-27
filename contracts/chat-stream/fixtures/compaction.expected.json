@@ -1,0 +1,88 @@
+{
+  "user_message": "Go on",
+  "checkpoints": [
+    {
+      "after_events": 2,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-compaction",
+          "title": "Go on"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Go on"
+          },
+          {
+            "role": "assistant"
+          }
+        ],
+        "compacting": {
+          "reason": "threshold",
+          "summarized_turns": 6
+        }
+      }
+    },
+    {
+      "after_events": 4,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-compaction",
+          "title": "Go on"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Go on",
+            "side_cents": 0.2
+          },
+          {
+            "role": "assistant"
+          }
+        ],
+        "compacting": {
+          "reason": "threshold",
+          "summarized_turns": 6
+        }
+      }
+    }
+  ],
+  "transcript": {
+    "state": "done",
+    "conversation": {
+      "id": "c-compaction",
+      "title": "Go on"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Go on",
+        "compaction": {
+          "summary": "The user wants a fix for the test.",
+          "reason": "threshold",
+          "summarized_turns": 6,
+          "tokens_before": 170000,
+          "tokens_after": 9000,
+          "cents": 1.5
+        },
+        "side_cents": 0.2
+      },
+      {
+        "role": "assistant",
+        "text": "I go on.",
+        "model": "acme/large",
+        "stats": {
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cents": 0.4,
+          "duration_ms": 4200
+        }
+      }
+    ]
+  }
+}

@@ -1052,6 +1052,7 @@ _COLUMNS = {
     "allowed_tools": set(),
     "tool_schema_hashes": set(),
     "created_at": set(),
+    "client_turn_id": set(),
 }
 
 
