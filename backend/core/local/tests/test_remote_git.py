@@ -16,26 +16,14 @@ from typing import Any
 import pytest
 
 from ...platform_compat import IS_WINDOWS
+from ...remote_control import protocol
 from .. import git_access, git_actions
-from ..git_actions import Expected, GitActionError
+from ..git_actions import Expected, GitActionError, to_answer
 
 # The backend conftest replaces this check in every test; here the fake ``gh`` answers it.
 _REAL_GH_SIGNED_IN = git_access.gh_signed_in
 
 pytestmark = pytest.mark.skipif(IS_WINDOWS, reason="The hooks and the fake gh are shell scripts")
-
-
-def _private(_root: Path, path: str) -> bool:
-    """Stand in for the shared check of private files.
-
-    Args:
-        _root: The repository folder.
-        path: The file.
-
-    Returns:
-        Whether a part of the path is a ``.env`` name.
-    """
-    return any(part.lower().startswith(".env") for part in path.split("/"))
 
 
 def _idle() -> bool:
@@ -101,7 +89,7 @@ class _Folder:
         Returns:
             The status.
         """
-        return git_actions.read_status(self.path, _private)
+        return git_actions.read_status(self.path)
 
     def seen(self) -> Expected:
         """Return what a phone binds after a status.
@@ -139,7 +127,6 @@ class _Folder:
             "expected": self.seen(),
             "files": self.files(*paths),
             "message": message,
-            "is_private": _private,
             "agent_works": _idle,
         }
         return git_actions.commit_files(self.path, **{**arguments, **fields})
@@ -237,7 +224,7 @@ def test_the_status_lists_each_kind_of_change(repo: _Folder) -> None:
 
     assert (status.branch, status.default_branch, status.on_default_branch) == ("work", "main", False)
     assert status.commit == repo.run("rev-parse", "HEAD")
-    assert [(file.path, file.kind, file.staged) for file in status.files] == [
+    assert [(file.path, file.change, file.staged) for file in status.files] == [
         ("a.txt", "modified", False),
         ("b.txt", "deleted", True),
         ("c.txt", "added", True),
@@ -308,6 +295,8 @@ def test_reads_start_no_program_of_the_repository(repo: _Folder) -> None:
 
     assert {"a.txt", "b.txt"} <= {file.path for file in repo.status().files}
     assert git_actions.list_branches(repo.path).current == "work"
+    for path, bound in repo.files("a.txt", "b.txt", ".gitattributes").items():
+        assert git_actions.read_diff(repo.path, path, bound).diff.startswith("diff --git ")
     assert not repo.marker.exists()
 
     # The settings do work: a plain status starts the programs.
@@ -325,12 +314,12 @@ def test_a_status_of_a_partial_clone_fetches_nothing(repo: _Folder) -> None:
     repo.run("read-tree", "HEAD", cwd=partial)
     (partial / "a.txt").write_text("one\n")
 
-    git_actions.read_status(partial, _private)
+    git_actions.read_status(partial)
 
     assert not repo.marker.exists()
 
 
-@pytest.mark.parametrize("name", ["new\nline", "quote'\"", "-rf", ":(glob)*", "*", "a b", "שלום.txt"])
+@pytest.mark.parametrize("name", ["quote'\"", "-rf", "*", "[ab]?", "a b", "שלום.txt"])
 def test_a_strange_file_name_is_committed_as_it_is(repo: _Folder, name: str) -> None:
     """A name is never a pattern or an option, and only the chosen file is in the commit.
 
@@ -344,6 +333,22 @@ def test_a_strange_file_name_is_committed_as_it_is(repo: _Folder, name: str) -> 
     repo.commit(name)
 
     assert repo.run("show", "--format=", "--name-only", "-z", "HEAD") == f"{name}\0"
+
+
+@pytest.mark.parametrize("name", ["new\nline", ":(glob)*", "back\\slash", "~x", "x" * 200 + "/" + "y" * 200])
+def test_a_name_that_a_command_cannot_hold_is_blocked(repo: _Folder, name: str) -> None:
+    """The protocol refuses such a path, so the status gives no hash for it.
+
+    Args:
+        repo: The clone.
+        name: The file name.
+    """
+    deep = "/".join([name] * 3) if "/" in name else name
+    repo.write(deep, "x")
+
+    (file,) = repo.status().files
+
+    assert (file.path, file.blocked, file.hash) == (deep, "name", None)
 
 
 def test_a_name_that_is_not_utf8_is_shown_but_not_committed(repo: _Folder) -> None:
@@ -370,19 +375,24 @@ def test_blocked_files_are_named_and_refused(repo: _Folder) -> None:
     repo.write("a.txt", "later\n")
     repo.run("rm", "-q", "--cached", "b.txt")
 
-    files = {file.path: (file.blocked, file.hash) for file in repo.status().files}
+    (repo.path / "server.KEY").write_text("x")
+
+    files = {file.path: (file.blocked, file.private, file.hash) for file in repo.status().files}
 
     assert files == {
-        ".env": ("private", None),
-        "a.txt": ("partly_staged", None),
-        "b.txt": ("partly_staged", None),
-        "link": ("link", None),
-        "nested/": ("nested_repository", None),
+        ".env": ("private", True, None),
+        "a.txt": ("partly_staged", False, None),
+        "b.txt": ("partly_staged", False, None),
+        "link": ("link", True, None),
+        "nested/": ("nested_repository", False, None),
+        "server.KEY": ("private", True, None),
     }
     before = repo.run("rev-parse", "HEAD")
-    for path in files:
-        error = _refused("file_refused", lambda path=path: repo.commit(path))
+    for path, (_, private, _) in files.items():
+        code = "private_file" if private else "file_refused"
+        error = _refused(code, lambda path=path: repo.commit(path))
         assert path in error.detail
+        _refused(code, lambda path=path: git_actions.read_diff(repo.path, path, ""))
     assert repo.run("rev-parse", "HEAD") == before
     assert not (repo.path / ".git/index.lock").exists()
 
@@ -732,7 +742,7 @@ def test_an_unusual_state_refuses_each_write(repo: _Folder, prepare: Callable[[_
     expected = Expected(status.branch or "", status.commit or "", status.remote_key)
 
     _refused(code, lambda: repo.commit(expected=expected, files={"a.txt": "x"}))
-    _refused(code, lambda: git_actions.make_branch(repo.path, expected, "new"))
+    _refused(code, lambda: git_actions.make_branch(repo.path, expected, "new", _idle))
     _refused(code, lambda: git_actions.switch_branch(repo.path, expected, "main", _idle))
     _refused(code, lambda: git_actions.pull(repo.path, expected))
     _refused(code, lambda: git_actions.push(repo.path, expected))
@@ -748,6 +758,8 @@ def test_an_agent_in_the_folder_refuses_commit_and_switch(repo: _Folder) -> None
 
     _refused("agent_working", lambda: repo.commit("a.txt", agent_works=lambda: True))
     _refused("agent_working", lambda: git_actions.switch_branch(repo.path, repo.seen(), "main", lambda: True))
+    _refused("agent_working", lambda: git_actions.make_branch(repo.path, repo.seen(), "new", lambda: True))
+    assert "new" not in repo.run("branch")
 
 
 def test_another_git_command_refuses_the_commit_and_keeps_its_lock(repo: _Folder) -> None:
@@ -785,11 +797,15 @@ def test_make_and_switch_branch_keep_uncommitted_work(repo: _Folder) -> None:
     """A new branch starts at the bound commit, and a switch carries the changes over."""
     repo.write("a.txt", "two\n")
 
-    made = git_actions.make_branch(repo.path, repo.seen(), "feat/שם")
-    assert repo.status().branch == "work"
-    switched = git_actions.switch_branch(repo.path, repo.seen(), "feat/שם", _idle)
+    repo.run("config", "branch.autoSetupMerge", "always")
+    head = repo.run("rev-parse", "HEAD")
 
-    assert made == switched
+    made = git_actions.make_branch(repo.path, repo.seen(), "feat/שם", _idle)
+
+    assert made == git_actions.ActionResult("feat/שם", head)
+    assert repo.status().branch == "feat/שם"
+    assert git_actions.switch_branch(repo.path, repo.seen(), "work", _idle).branch == "work"
+    git_actions.switch_branch(repo.path, repo.seen(), "feat/שם", _idle)
     assert (repo.path / "a.txt").read_text() == "two\n"
     listed = git_actions.list_branches(repo.path)
     assert listed.current == "feat/שם"
@@ -811,7 +827,7 @@ def test_a_branch_name_has_a_strict_form(repo: _Folder, name: str) -> None:
     """
     seen = repo.seen()
     before = repo.run("for-each-ref")
-    _refused("bad_branch_name", lambda: git_actions.make_branch(repo.path, seen, name))
+    _refused("bad_branch_name", lambda: git_actions.make_branch(repo.path, seen, name, _idle))
     _refused("bad_branch_name", lambda: git_actions.switch_branch(repo.path, seen, name, _idle))
     assert repo.run("for-each-ref") == before
 
@@ -821,7 +837,7 @@ def test_a_branch_that_exists_or_is_missing_is_refused(repo: _Folder) -> None:
     seen = repo.seen()
     repo.run("tag", "v1")
     for name in ("work", "WORK", "work/below"):
-        _refused("branch_exists", lambda name=name: git_actions.make_branch(repo.path, seen, name))
+        _refused("branch_exists", lambda name=name: git_actions.make_branch(repo.path, seen, name, _idle))
     _refused("branch_not_found", lambda: git_actions.switch_branch(repo.path, seen, "v1", _idle))
 
 
@@ -868,6 +884,158 @@ def test_pull_moves_forward_only(repo: _Folder) -> None:
     status = repo.status()
     assert (status.ahead, status.behind) == (1, 1)
     assert newer != status.commit
+
+
+def test_ahead_and_behind_count_only_against_the_same_branch(repo: _Folder) -> None:
+    """A branch that the remote does not have gives no numbers, also when it follows the default branch."""
+    repo.run("branch", "-q", "--set-upstream-to=origin/main")
+    repo.write("a.txt", "two\n")
+    repo.commit("a.txt")
+    status = repo.status()
+    assert (status.ahead, status.behind) == (None, None)
+
+    # A clone of one branch has no rule for the note of another branch.
+    repo.run("config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+    assert git_actions.push(repo.path, repo.seen()).changed
+    assert (repo.status().ahead, repo.status().behind) == (0, 0)
+    repo.run("update-ref", "-d", "refs/remotes/origin/work")
+    assert not git_actions.push(repo.path, repo.seen()).changed
+    assert (repo.status().ahead, repo.status().behind) == (0, 0)
+
+
+def _diff(repo: _Folder, path: str) -> git_actions.FileDiff:
+    """Read the diff of a file with its present hash.
+
+    Args:
+        repo: The clone.
+        path: The file.
+
+    Returns:
+        The diff.
+    """
+    return git_actions.read_diff(repo.path, path, repo.files(path)[path])
+
+
+def test_a_diff_shows_each_kind_of_change(repo: _Folder) -> None:
+    """Changed, new, deleted and staged files, a new mode and a Hebrew name are in the usual format."""
+    repo.write("a.txt", "two\n")
+    repo.write("שלום [x]*.txt", "new\n")
+    repo.write("other.txt", "not this one\n")
+    repo.run("rm", "-q", "b.txt")
+
+    changed = _diff(repo, "a.txt")
+    assert changed.diff.splitlines()[2:] == ["--- a/a.txt", "+++ b/a.txt", "@@ -1 +1 @@", "-one", "+two"]
+    assert not changed.cut
+    new = _diff(repo, "שלום [x]*.txt").diff
+    assert "new file mode 100644" in new
+    assert "+++ b/שלום [x]*.txt" in new
+    assert "not this one" not in new
+    deleted = _diff(repo, "b.txt").diff
+    assert "deleted file mode 100644" in deleted
+    assert deleted.endswith("-bee\n")
+    repo.write("a.txt", "one\n")
+    (repo.path / "a.txt").chmod(0o755)
+    assert "new mode 100755" in _diff(repo, "a.txt").diff
+
+
+def test_a_diff_names_a_binary_file_and_leaves_no_object(repo: _Folder) -> None:
+    """A binary file gives one line, and the repository gets nothing new."""
+    before = repo.run("count-objects")
+    (repo.path / "a.txt").write_bytes(b"\0\1\2")
+
+    assert _diff(repo, "a.txt").diff.endswith("Binary files a/a.txt and b/a.txt differ\n")
+
+    assert repo.run("count-objects") == before
+    assert repo.run("diff", "--cached") == ""
+
+
+def test_a_long_diff_is_cut_at_a_line(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The limit is in bytes, and one long line is cut too."""
+    monkeypatch.setattr(git_actions, "_MAX_DIFF_BYTES", 1000)
+    repo.write("a.txt", "שורה\n" * 1000)
+    long = _diff(repo, "a.txt")
+    assert long.cut
+    assert 980 < len(long.diff.encode()) <= 1000
+    assert long.diff.endswith("+שורה\n")
+    # More than Git may print for another command.
+    monkeypatch.setattr(git_actions, "_MAX_OUTPUT_BYTES", 5000)
+    assert _diff(repo, "a.txt").cut
+
+
+def test_a_diff_is_bound_to_the_status(repo: _Folder) -> None:
+    """Another content, a file without a change and a missing file need a new status."""
+    repo.write("a.txt", "two\n")
+    bound = repo.files("a.txt")["a.txt"]
+    repo.write("a.txt", "three\n")
+    for path in ("a.txt", "b.txt", "gone.txt", "../x"):
+        error = _refused("file_changed", lambda path=path: git_actions.read_diff(repo.path, path, bound))
+        assert error.reason == "changed"
+
+
+def test_a_diff_uses_the_line_end_setting(repo: _Folder) -> None:
+    """Windows line ends of a checkout are not changes."""
+    repo.run("config", "core.autocrlf", "true")
+    (repo.path / "b.txt").write_bytes(b"bee\r\nnew\r\n")
+    assert [line for line in _diff(repo, "b.txt").diff.splitlines()[4:] if line[0] in "+-"] == ["+new"]
+
+
+def test_a_diff_works_before_the_first_commit(repo: _Folder) -> None:
+    """Each file is new then."""
+    _unborn(repo)
+    repo.write("n.txt", "n\n")
+    assert "new file mode" in _diff(repo, "n.txt").diff
+
+
+def _fits(command: str, body: dict[str, Any]) -> None:
+    """Check an answer against the message list of the phone.
+
+    Args:
+        command: The command.
+        body: The answer.
+    """
+    protocol._check(body, protocol.COMMANDS[command].result)
+
+
+def test_the_answers_fit_the_message_list(repo: _Folder) -> None:
+    """The handler adds only what this module cannot know: the folder's id and name, and the agent."""
+    folder = {"folder_id": "f1", "folder_name": "app", "agent_works": False}
+    repo.write("a.txt", "two\n")
+    repo.write("new\nline", "x")
+    repo.write(".env", "x")
+    (repo.path / "b.txt").unlink()
+    status = to_answer(repo.status())
+    _fits("git.status", {**folder, **status})
+    assert "ahead" not in status
+    assert {file["path"] for file in status["files"] if "hash" not in file} == {".env", "new\nline"}
+    assert all("hash" in file for file in status["files"] if file["change"] == "deleted")
+    _fits("git.diff", to_answer(_diff(repo, "a.txt")))
+    _fits("git.branches", to_answer(git_actions.list_branches(repo.path)))
+    _fits("git.commit", to_answer(repo.commit("a.txt")))
+    _unborn(repo)
+    unborn = to_answer(repo.status())
+    _fits("git.status", {**folder, **unborn})
+    assert unborn["problem"] == "unborn_branch"
+    assert "commit" not in unborn
+
+
+def test_the_phone_gets_one_reason_for_each_refusal() -> None:
+    """The reasons are short codes, and a code that the phone does not know keeps its message."""
+    assert git_actions.REASONS.keys() <= git_actions.MESSAGES.keys()
+    assert set(git_actions.REASONS.values()) == {
+        "agent_works",
+        "branch_exists",
+        "changed",
+        "conflicts",
+        "default_branch",
+        "not_fast_forward",
+        "not_on_github",
+        "not_signed_in",
+        "private_file",
+        "push_refused",
+    }
+    for code in git_actions.MESSAGES:
+        protocol._check(GitActionError(code).reason, protocol.WORD)
+    assert GitActionError("fork_not_supported").reason == "fork_not_supported"
 
 
 def test_pull_without_the_remote_branch(repo: _Folder) -> None:
@@ -980,7 +1148,7 @@ def test_a_repository_without_one_remote_address(repo: _Folder) -> None:
     _refused("unsupported_remote", lambda: git_actions.push(repo.path, repo.seen()))
     repo.run("remote", "remove", "origin")
     status = repo.status()
-    assert (status.remote_name, status.push_address) == (None, None)
+    assert (status.remote_address, status.on_github) == (None, False)
     _refused("no_remote", lambda: git_actions.push(repo.path, repo.seen()))
 
 
@@ -990,7 +1158,7 @@ def test_an_address_is_shown_without_its_password(repo: _Folder) -> None:
     first = repo.status()
     repo.run("remote", "set-url", "origin", "https://user:second@example.invalid/a.git")
 
-    assert first.push_address == "https://example.invalid/a.git"
+    assert first.remote_address == "https://example.invalid/a.git"
     assert "first" not in repr(first)
     assert repo.status().remote_key != first.remote_key
 
@@ -998,23 +1166,23 @@ def test_an_address_is_shown_without_its_password(repo: _Folder) -> None:
 def test_only_the_folders_own_repository_is_used(repo: _Folder) -> None:
     """A folder in a repository, a borrowed Git folder and a plain folder are refused; a worktree works."""
     (repo.path / "sub").mkdir()
-    _refused("not_repository_root", lambda: git_actions.read_status(repo.path / "sub", _private))
+    _refused("not_repository_root", lambda: git_actions.read_status(repo.path / "sub"))
     plain = repo.base / "plain"
     plain.mkdir()
-    _refused("not_repository", lambda: git_actions.read_status(plain, _private))
+    _refused("not_repository", lambda: git_actions.read_status(plain))
     (plain / ".git").write_text(f"gitdir: {repo.path / '.git'}\n")
-    _refused("unsupported_repository", lambda: git_actions.read_status(plain, _private))
+    _refused("unsupported_repository", lambda: git_actions.read_status(plain))
     (plain / ".git").unlink()
     (plain / ".git").symlink_to(repo.path / ".git")
-    _refused("unsupported_repository", lambda: git_actions.read_status(plain, _private))
+    _refused("unsupported_repository", lambda: git_actions.read_status(plain))
 
     tree = repo.base / "tree"
     repo.run("worktree", "add", "-q", "-b", "side", str(tree))
     (tree / "a.txt").write_text("side\n")
-    status = git_actions.read_status(tree, _private)
+    status = git_actions.read_status(tree)
     expected = Expected("side", status.commit or "", status.remote_key)
     files = {"a.txt": status.files[0].hash or ""}
-    done = git_actions.commit_files(tree, expected, files, "side", _private, _idle)
+    done = git_actions.commit_files(tree, expected, files, "side", _idle)
     assert repo.run("rev-parse", "side") == done.commit
     _refused("branch_in_use", lambda: git_actions.switch_branch(repo.path, repo.seen(), "side", _idle))
 
@@ -1112,6 +1280,8 @@ def test_a_pull_request_opens_one_time(repo: _Folder, github: Path) -> None:
     first = _open_pull(repo)
     second = _open_pull(repo)
 
+    _fits("git.open_pull_request", to_answer(first))
+    assert repo.status().on_github
     assert first == second == git_actions.PullRequest(7, "https://github.com/acme/app/pull/7", draft=True)
     calls = (github / "calls").read_text()
     assert calls.count("pr\0create\0") == 1
@@ -1189,6 +1359,7 @@ def test_a_pull_request_shows_its_state_and_checks(repo: _Folder, github: Path) 
     found = git_actions.read_pull_request(repo.path)
 
     assert found is not None
+    _fits("git.read_pull_request", {"pull_request": to_answer(found)})
     assert (found.number, found.state, found.base, found.mergeable) == (3, "open", "main", "mergeable")
     assert [(check.name, check.state) for check in found.checks] == [
         ("unit", "passed"),

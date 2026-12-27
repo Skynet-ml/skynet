@@ -1,8 +1,9 @@
 """Do a small, fixed list of Git and pull request actions in one repository folder (SKY-1715).
 
-The caller decides who may act and in which folder. This module knows nothing
-of phones or of the network link. It takes a folder path, does one action, and
-answers with a typed result or a :class:`GitActionError` with a stable code.
+The caller decides who may act and in which folder. This module takes a folder
+path, does one action, and answers with a typed result or a
+:class:`GitActionError`. :func:`to_answer` gives a result the field names of
+the ``git`` commands in :mod:`core.remote_control.protocol`.
 
 A folder can hold a hostile repository, so these rules hold for each action:
 
@@ -22,7 +23,7 @@ A folder can hold a hostile repository, so these rules hold for each action:
 - **Nothing is lost.** There is no force push, reset, branch delete, or change of
   a remote or a setting. Git also may not overwrite ignored files.
 
-No command takes a pathspec, so a file name is never a pattern. Commit, push,
+Only the diff takes a pathspec, and Git reads it as a plain name, not as a pattern. Commit, push,
 pull and switch run the hooks, filters and signing program of the user, as Git
 does. Git cannot stop such a program from opening its own window. The macOS
 keychain and a GPG pinentry are examples.
@@ -43,20 +44,20 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Generator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from ..connectors.github import BRANCH_LIMIT
 from ..connectors.github_repo import RepoFetchError, git_command, git_environment
 from ..platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
+from ..remote_control.protocol import PROJECT_PATH
 from ..safe_paths import check_name, is_redirect, open_below
 from . import git_access
 from .claude_code import search_path
 from .cli_probe import cli_env
+from .remote.private_files import is_private_file
 
-# Tells whether the root folder's file at a ``/``-joined relative path may not be shown or committed.
-PrivateCheck = Callable[[Path, str], bool]
 AgentCheck = Callable[[], bool]
 
 BlockedReason = Literal[
@@ -105,6 +106,7 @@ MESSAGES = {
     "not_repository_root": "This folder is only a part of a repository. Allow its top folder.",
     "not_signed_in": "Sign in on your computer.",
     "nothing_to_commit": "The chosen files have no change to commit.",
+    "private_file": "A chosen file is private, so a phone cannot see or commit it.",
     "pull_request_failed": "GitHub did not accept the pull request.",
     "rebase_in_progress": "A rebase is not finished. Finish it on your computer.",
     "remote_moved": "The remote branch has commits that this folder does not have. Pull first.",
@@ -121,6 +123,22 @@ MESSAGES = {
 }
 # After one of these, the caller sends a new status.
 STALE_CODES = frozenset({"state_changed", "file_changed", "hook_changed_files"})
+# The reasons that the phone knows. Each other code is its own reason, and the phone shows its message.
+REASONS = {
+    **dict.fromkeys(STALE_CODES, "changed"),
+    "agent_working": "agent_works",
+    "branch_exists": "branch_exists",
+    "conflicts": "conflicts",
+    "default_branch": "default_branch",
+    "default_branch_unknown": "default_branch",
+    "diverged": "not_fast_forward",
+    "local_changes": "conflicts",
+    "not_github": "not_on_github",
+    "not_signed_in": "not_signed_in",
+    "private_file": "private_file",
+    "remote_moved": "not_fast_forward",
+    "remote_refused": "push_refused",
+}
 
 MAX_STATUS_FILES = 500
 MAX_COMMIT_FILES = 200
@@ -134,6 +152,8 @@ _MAX_OUTPUT_BYTES = 32 * 1024**2
 _MAX_INFO_BYTES = 1024**2
 _MAX_LFS_BYTES = 1024**3
 _MAX_DETAIL_CHARS = 600
+_MAX_DIFF_BYTES = 256 * 1024
+_MAX_SHOWN_CHARS = 4096
 _MAX_CHECKS = 100
 _READ_SECONDS = 60.0
 _NETWORK_SECONDS = 180.0
@@ -189,6 +209,8 @@ _PUSH_SETTINGS = (
     # A server can merge or skip its checks for such an option. An empty value clears the user's list.
     ("push.pushOption", ""),
 )
+# By default Git overwrites an ignored file, such as ``.env``, without a word.
+_SWITCH = ("--no-guess", "--no-recurse-submodules", "--no-overwrite-ignore", "--no-progress")
 # ``ext::`` and ``git-remote-*`` helpers start any program, and ``git://`` proves no server.
 _PROTOCOLS = "https:http:ssh:file"
 _BUSY = re.compile(r"index\.lock|\.lock': File exists|Another git process")
@@ -227,7 +249,7 @@ _LIVE_DEFAULTS: dict[tuple[Path, str], tuple[float, str]] = {}
 
 
 class GitActionError(RuntimeError):
-    """An action that was refused or failed, with a stable code."""
+    """An action that was refused or failed, with a stable code and the reason for the phone."""
 
     def __init__(self, code: str, detail: str = "") -> None:
         """Hold the code, its message and more text.
@@ -238,6 +260,7 @@ class GitActionError(RuntimeError):
         """
         super().__init__(f"{MESSAGES[code]} {detail}".strip())
         self.code = code
+        self.reason = REASONS.get(code, code)
         self.message = MESSAGES[code]
         self.detail = detail
 
@@ -256,7 +279,8 @@ class ChangedFile:
     """One changed file. A file with ``blocked`` has no hash and cannot be committed."""
 
     path: str
-    kind: Literal["added", "modified", "deleted"]
+    change: Literal["added", "modified", "deleted"]
+    private: bool
     staged: bool
     size: int | None = None
     hash: str | None = None
@@ -265,14 +289,17 @@ class ChangedFile:
 
 @dataclass(frozen=True)
 class RepositoryStatus:
-    """The state of a folder. ``problem`` is the code that each write answers in this state."""
+    """The state of a folder. ``problem`` is the code that each write answers in this state.
+
+    ``ahead`` and ``behind`` compare the branch with the branch of the same name on the remote, as of the
+    last fetch or push. They are ``None`` when the remote does not have it.
+    """
 
     branch: str | None
     commit: str | None
     remote_key: str
-    remote_name: str | None
-    push_address: str | None
-    pull_address: str | None
+    remote_address: str | None
+    on_github: bool
     default_branch: str | None
     on_default_branch: bool
     problem: str | None
@@ -280,6 +307,14 @@ class RepositoryStatus:
     behind: int | None
     files: tuple[ChangedFile, ...]
     truncated: bool
+
+
+@dataclass(frozen=True)
+class FileDiff:
+    """The unified diff of one file. ``cut`` says that the end is missing because it is too long."""
+
+    diff: str = field(repr=False)
+    cut: bool
 
 
 @dataclass(frozen=True)
@@ -408,6 +443,21 @@ class _Change:
     blocked: BlockedReason | None = None
 
 
+def to_answer(value: Any) -> Any:
+    """Turn a result into the fields of an answer.
+
+    Args:
+        value: A result of this module, or a part of it.
+
+    Returns:
+        The same as plain JSON values. A field with no value is left out.
+    """
+    if is_dataclass(value):
+        pairs = {item.name: getattr(value, item.name) for item in fields(value)}
+        return {name: to_answer(item) for name, item in pairs.items() if item is not None}
+    return [to_answer(item) for item in value] if isinstance(value, tuple) else value
+
+
 def _clean(text: str, root: Path | None = None) -> str:
     """Take passwords, tokens, private paths and control characters out of a program's text.
 
@@ -491,6 +541,7 @@ def _git(
     extra: Mapping[str, str] | None = None,
     data: bytes = b"",
     seconds: float = _READ_SECONDS,
+    cut_at: int | None = None,
 ) -> _Done:
     """Run one Git command in the repository, with a time limit and an output limit.
 
@@ -502,6 +553,7 @@ def _git(
         extra: More environment variables.
         data: The input.
         seconds: The time limit.
+        cut_at: Keep only this much output and stop Git there; ``None`` refuses too much output.
 
     Returns:
         The finished command, also when it failed.
@@ -545,16 +597,19 @@ def _git(
                     code = None
                 if time.monotonic() > end:
                     raise GitActionError("timed_out")
+                if cut_at is not None and os.fstat(out.fileno()).st_size > cut_at:
+                    code = 0
+                    break
                 if max(os.fstat(out.fileno()).st_size, os.fstat(err.fileno()).st_size) > _MAX_OUTPUT_BYTES:
                     raise GitActionError("too_large")
         finally:
             if process.returncode is None:
                 _stop(process)
-        if os.fstat(out.fileno()).st_size > _MAX_OUTPUT_BYTES:
+        if cut_at is None and os.fstat(out.fileno()).st_size > _MAX_OUTPUT_BYTES:
             raise GitActionError("too_large")
         out.seek(0)
         err.seek(max(0, os.fstat(err.fileno()).st_size - 64 * 1024))
-        return _Done(code, out.read(), err.read().decode("utf-8", "replace"))
+        return _Done(code, out.read(cut_at), err.read().decode("utf-8", "replace"))
 
 
 def _failure(done: _Done, root: Path, code: str = "git_failed") -> GitActionError:
@@ -916,6 +971,18 @@ def _status_folder(repo: _Repo, folder: Path) -> dict[str, str]:
     }
 
 
+def _status_settings(repo: _Repo) -> tuple[tuple[str, str], ...]:
+    """Return the harmless settings of the repository and the user that change how Git compares a file.
+
+    Args:
+        repo: The repository.
+
+    Returns:
+        The settings.
+    """
+    return tuple((key, repo.config[key][-1]) for key in _STATUS_SETTINGS if key in repo.config)
+
+
 def _changes(repo: _Repo) -> dict[str, _Change]:
     """Read the changed files with a command that starts no other program.
 
@@ -925,11 +992,10 @@ def _changes(repo: _Repo) -> dict[str, _Change]:
     Returns:
         The changes by path, sorted.
     """
-    settings = tuple((key, repo.config[key][-1]) for key in _STATUS_SETTINGS if key in repo.config)
     options = ("--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=dirty")
     with tempfile.TemporaryDirectory(prefix="skynet-git-") as folder:
         extra = _status_folder(repo, Path(folder))
-        done = _must(_git(repo.root, "status", *options, settings=settings, extra=extra), repo.root)
+        done = _must(_git(repo.root, "status", *options, settings=_status_settings(repo), extra=extra), repo.root)
     changes: dict[str, _Change] = {}
     for entry in filter(None, done.out.decode("utf-8", "surrogateescape").split("\0")):
         change = _change(entry)
@@ -1034,29 +1100,42 @@ def _fingerprint(mode: str, data: bytes) -> str:
     return hashlib.sha256(f"{mode}\0".encode() + data).hexdigest()
 
 
-def _inspect(repo: _Repo, change: _Change, is_private: PrivateCheck, budget: int) -> tuple[ChangedFile, str, bytes]:
+def _shown(text: str) -> str:
+    """Make a name from Git fit an answer.
+
+    Args:
+        text: The name; bytes that are not UTF-8 are surrogates.
+
+    Returns:
+        The name as UTF-8 text, not longer than an answer allows.
+    """
+    return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")[:_MAX_SHOWN_CHARS]
+
+
+def _inspect(repo: _Repo, change: _Change, budget: int) -> tuple[ChangedFile, str, bytes]:
     """Read one changed file once, so the hash and the content are of the same bytes.
 
     Args:
         repo: The repository.
         change: The change.
-        is_private: The check for private files.
         budget: The most bytes to read.
 
     Returns:
         The file to show, its Git mode and its content.
     """
-    path = change.path.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    path = _shown(change.path)
     blocked: BlockedReason | None = change.blocked
     mode, data = "000000", b""
-    if path != change.path:
+    private = is_private_file(repo.root, change.path.rstrip("/"))
+    named = len(path) <= PROJECT_PATH["maxLength"] and re.fullmatch(PROJECT_PATH["pattern"], path.rstrip("/"))
+    if path != change.path or not named:
         blocked = "name"
-    elif is_private(repo.root, change.path):
+    elif blocked != "link" and is_redirect(repo.root / change.path):
+        blocked = "link"
+    elif blocked != "link" and private:
         blocked = "private"
     elif blocked is None and change.kind == "deleted":
         blocked = "unreadable" if os.path.lexists(repo.root / change.path) else None
-    elif blocked is None and is_redirect(repo.root / change.path):
-        blocked = "link"
     elif blocked is None:
         limit = min(MAX_FILE_BYTES, budget)
         try:
@@ -1072,7 +1151,8 @@ def _inspect(repo: _Repo, change: _Change, is_private: PrivateCheck, budget: int
                 mode = change.index_mode if change.index_mode in ("100644", "100755") else "100644"
     shown = ChangedFile(
         path=path,
-        kind=change.kind,
+        change=change.kind,
+        private=private,
         staged=change.staged,
         size=None if blocked else len(data),
         hash=None if blocked else _fingerprint(mode, data),
@@ -1094,24 +1174,11 @@ def _upstream(repo: _Repo) -> str:
     return merge.removeprefix("refs/heads/") if merge.startswith("refs/heads/") else str(repo.branch)
 
 
-def _address(remote: _Remote | None) -> str | None:
-    """Return a remote's addresses to show, without a password.
-
-    Args:
-        remote: The remote.
-
-    Returns:
-        The addresses, or ``None``.
-    """
-    return ", ".join(_clean(url) for url in remote.urls) if remote else None
-
-
-def read_status(folder: str | os.PathLike[str], is_private: PrivateCheck) -> RepositoryStatus:
+def read_status(folder: str | os.PathLike[str]) -> RepositoryStatus:
     """Read the state of a repository and its changed files. It starts no program but Git.
 
     Args:
         folder: The top folder of the repository.
-        is_private: The check for private files.
 
     Returns:
         The status, with at most ``MAX_STATUS_FILES`` files.
@@ -1124,24 +1191,25 @@ def read_status(folder: str | os.PathLike[str], is_private: PrivateCheck) -> Rep
     files = []
     budget = MAX_TOTAL_BYTES
     for change in changes[:MAX_STATUS_FILES]:
-        shown, _, data = _inspect(repo, change, is_private, budget)
+        shown, _, data = _inspect(repo, change, budget)
         budget -= len(data)
         files.append(shown)
     ahead = behind = None
-    if repo.commit and repo.branch and repo.pull:
-        tracking = f"refs/remotes/{repo.pull.name}/{_upstream(repo)}"
+    remote = repo.push or repo.pull
+    if repo.commit and repo.branch and remote:
+        tracking = f"refs/remotes/{remote.name}/{repo.branch}"
         counts = _git(repo.root, "rev-list", "--left-right", "--count", f"{repo.commit}...{tracking}", "--")
         if counts.code == 0:
             ahead, behind = map(int, counts.text.split())
-    remote = repo.push or repo.pull
+    urls = _urls(repo)
     return RepositoryStatus(
-        branch=repo.branch,
+        branch=_shown(repo.branch) if repo.branch else None,
         commit=repo.commit,
         remote_key=repo.remote_key,
-        remote_name=remote.name if remote else None,
-        push_address=_address(repo.push),
-        pull_address=_address(repo.pull),
-        default_branch=repo.defaults[0] if repo.defaults else None,
+        # Only the first address: a remote with more than one takes no push from here.
+        remote_address=_clean(remote.urls[0]) if remote else None,
+        on_github=bool(urls) and all(_GITHUB.fullmatch(url) for url in urls),
+        default_branch=_shown(repo.defaults[0]) if repo.defaults else None,
         on_default_branch=repo.branch is not None and _default_problem(repo, repo.branch) is not None,
         problem=repo.problem,
         ahead=ahead,
@@ -1149,6 +1217,57 @@ def read_status(folder: str | os.PathLike[str], is_private: PrivateCheck) -> Rep
         files=tuple(files),
         truncated=len(changes) > MAX_STATUS_FILES,
     )
+
+
+def read_diff(folder: str | os.PathLike[str], path: str, bound: str) -> FileDiff:
+    """Compare one changed file with the present commit. It starts no program but Git.
+
+    The new side is the content that was compared with the hash. Git gets it as an
+    object in a private folder, so a later change on disk cannot get into the diff. A binary file gives
+    the line ``Binary files ... differ``.
+
+    Args:
+        folder: The top folder of the repository.
+        path: The file, from the status.
+        bound: Its hash, from the status.
+
+    Returns:
+        The diff, at most 256 KB.
+
+    Raises:
+        GitActionError: When the file changed after the status, or a phone may not see it.
+    """
+    repo = _open(folder)
+    change = _changes(repo).get(path)
+    if change is None:
+        raise GitActionError("file_changed")
+    shown, mode, data = _inspect(repo, change, MAX_TOTAL_BYTES)
+    _refuse_blocked(shown)
+    if shown.hash != bound:
+        raise GitActionError("file_changed", shown.path)
+    settings = (*_status_settings(repo), ("core.quotePath", "false"), ("core.bigFileThreshold", str(MAX_FILE_BYTES)))
+    with tempfile.TemporaryDirectory(prefix="skynet-git-") as private:
+        extra = _status_folder(repo, Path(private))
+        objects = Path(private) / "objects"
+        (objects / "info").mkdir()
+        (objects / "info" / "alternates").write_bytes(os.fsencode(extra["GIT_OBJECT_DIRECTORY"]) + b"\n")
+        extra |= {"GIT_OBJECT_DIRECTORY": str(objects), "GIT_INDEX_FILE": str(Path(private) / "index")}
+        base = repo.commit or _must(_git(repo.root, "mktree", extra=extra), repo.root).text
+        if change.kind != "deleted":
+            store = ("hash-object", "-w", "--stdin", f"--path={path}")
+            blob = _must(_git(repo.root, *store, data=data, settings=settings, extra=extra), repo.root).text
+            entry = f"{mode} {blob}\t{path}\0".encode()
+            _must(_git(repo.root, "update-index", "-z", "--index-info", data=entry, extra=extra), repo.root)
+        options = ("--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--submodule=short")
+        command = ("--literal-pathspecs", "diff", *options, "--src-prefix=a/", "--dst-prefix=b/", base, "--", path)
+        done = _git(repo.root, *command, settings=settings, extra=extra, cut_at=_MAX_DIFF_BYTES + 1)
+    found = _must(done, repo.root).out
+    cut = len(found) > _MAX_DIFF_BYTES
+    if cut:
+        # A half line would look like a change of the file.
+        end = found.rfind(b"\n", 0, _MAX_DIFF_BYTES)
+        found = found[: end + 1 if end >= 0 else _MAX_DIFF_BYTES]
+    return FileDiff(found.decode("utf-8", "replace"), cut)
 
 
 def list_branches(folder: str | os.PathLike[str]) -> BranchList:
@@ -1168,27 +1287,28 @@ def list_branches(folder: str | os.PathLike[str]) -> BranchList:
     remote = _refs(repo, f"refs/remotes/{repo.pull.name}/") if repo.pull else []
     names = [branch.name for branch in remote]
     return BranchList(
-        current=repo.branch,
-        default_branch=repo.defaults[0] if repo.defaults else None,
+        current=_shown(repo.branch) if repo.branch else None,
+        default_branch=_shown(repo.defaults[0]) if repo.defaults else None,
         branches=tuple(local[:BRANCH_LIMIT]),
         remote_branches=tuple(names[:BRANCH_LIMIT]),
         truncated=max(len(local), len(names)) > BRANCH_LIMIT,
     )
 
 
-def make_branch(folder: str | os.PathLike[str], expected: Expected, name: str) -> ActionResult:
-    """Make a branch at the present commit, and do not switch to it.
+def make_branch(folder: str | os.PathLike[str], expected: Expected, name: str, agent_works: AgentCheck) -> ActionResult:
+    """Make a branch at the present commit and switch to it. All uncommitted work stays.
 
     Args:
         folder: The top folder of the repository.
         expected: What the person saw.
         name: The new branch.
+        agent_works: Tells whether an agent works in the folder now.
 
     Returns:
         The new branch and its commit.
 
     Raises:
-        GitActionError: When the name is not allowed or exists, or the repository changed.
+        GitActionError: When the name is not allowed or exists, an agent works, or the repository changed.
     """
     repo = _open(folder)
     _, commit = _check(repo, expected)
@@ -1201,8 +1321,12 @@ def make_branch(folder: str | os.PathLike[str], expected: Expected, name: str) -
     # Two names that differ only in letter case are one file on a Mac or on Windows.
     if _fold(name) in {_fold(branch.name) for branch in _refs(repo, "refs/heads/")}:
         raise GitActionError("branch_exists")
-    done = _git(repo.root, "branch", "--no-track", "--no-recurse-submodules", name, commit, writes=True)
-    if done.code != 0:
+    if agent_works():
+        raise GitActionError("agent_working")
+    done = _git(repo.root, "switch", *_SWITCH, "--no-track", "-c", name, commit, writes=True, seconds=_HOOK_SECONDS)
+    after = _open(folder)
+    # A failed post-checkout hook gives a failure although the switch is done.
+    if (after.branch, after.commit) != (name, commit):
         # Git also refuses ``a/b`` next to a branch ``a``.
         taken = "already exists" in done.err or "cannot lock ref" in done.err
         raise _failure(done, repo.root, "branch_exists" if taken else "git_failed")
@@ -1235,9 +1359,7 @@ def switch_branch(
         raise GitActionError("branch_not_found")
     if agent_works():
         raise GitActionError("agent_working")
-    # By default Git overwrites an ignored file, such as ``.env``, without a word.
-    options = ("--no-guess", "--no-recurse-submodules", "--no-overwrite-ignore", "--no-progress")
-    done = _git(repo.root, "switch", *options, "--", name, writes=True, seconds=_HOOK_SECONDS)
+    done = _git(repo.root, "switch", *_SWITCH, "--", name, writes=True, seconds=_HOOK_SECONDS)
     after = _open(folder)
     # A failed post-checkout hook gives a failure although the switch is done.
     if after.branch != name or after.commit is None:
@@ -1357,7 +1479,6 @@ def commit_files(
     expected: Expected,
     files: Mapping[str, str],
     message: str,
-    is_private: PrivateCheck,
     agent_works: AgentCheck,
 ) -> ActionResult:
     """Commit the chosen files, and leave all other work as it is.
@@ -1371,7 +1492,6 @@ def commit_files(
         expected: What the person saw.
         files: The path of each chosen file and its hash from the status.
         message: The commit message.
-        is_private: The check for private files.
         agent_works: Tells whether an agent works in the folder now.
 
     Returns:
@@ -1406,7 +1526,7 @@ def commit_files(
         _refuse_default(repo, branch)
         if agent_works():
             raise GitActionError("agent_working")
-        entries = _chosen_entries(repo, files, is_private)
+        entries = _chosen_entries(repo, files)
         index, next_index = Path(private) / "index", Path(private) / "next"
         tree = _build_tree(repo, commit, entries, index)
         _hook(repo, "pre-commit", index)
@@ -1440,13 +1560,12 @@ def commit_files(
     return ActionResult(branch, new)
 
 
-def _chosen_entries(repo: _Repo, files: Mapping[str, str], is_private: PrivateCheck) -> bytes:
+def _chosen_entries(repo: _Repo, files: Mapping[str, str]) -> bytes:
     """Compare each chosen file with its bound hash, and store the compared bytes in Git.
 
     Args:
         repo: The repository.
         files: The path of each file and its hash.
-        is_private: The check for private files.
 
     Returns:
         The index entries for ``git update-index --index-info``, deleted files first.
@@ -1464,10 +1583,9 @@ def _chosen_entries(repo: _Repo, files: Mapping[str, str], is_private: PrivateCh
         if change is None:
             # A private or strange name that is not in the status stays out of the answer.
             raise GitActionError("file_changed")
-        shown, mode, data = _inspect(repo, change, is_private, budget)
+        shown, mode, data = _inspect(repo, change, budget)
         budget -= len(data)
-        if shown.blocked is not None:
-            raise GitActionError("file_refused", f"{shown.path}: {shown.blocked}")
+        _refuse_blocked(shown)
         if shown.hash != bound:
             raise GitActionError("file_changed", shown.path)
         if change.kind == "deleted":
@@ -1479,6 +1597,21 @@ def _chosen_entries(repo: _Repo, files: Mapping[str, str], is_private: PrivateCh
         )
         added.append(f"{mode} {_must(stored, repo.root).text}\t{path}\0")
     return "".join([*deleted, *added]).encode("utf-8", "surrogateescape")
+
+
+def _refuse_blocked(file: ChangedFile) -> None:
+    """Stop an action on a file that the phone cannot see or commit.
+
+    Args:
+        file: The file.
+
+    Raises:
+        GitActionError: ``private_file`` or ``file_refused``.
+    """
+    if file.private:
+        raise GitActionError("private_file", file.path)
+    if file.blocked is not None:
+        raise GitActionError("file_refused", f"{file.path}: {file.blocked}")
 
 
 def _build_tree(repo: _Repo, commit: str, entries: bytes, index: Path) -> str:
@@ -1577,13 +1710,12 @@ def _connection(repo: _Repo, remote: _Remote | None) -> tuple[str, tuple[tuple[s
     # repository cannot send the real address to another place.
     settings = [
         (f"remote.{name}.url", f"{name}:"),
+        # The status needs a note of the pushed branch, and a clone of one branch has no rule for others. No other
+        # rule of the user counts, because one can write to local branches.
+        (f"remote.{name}.fetch", f"+refs/heads/*:refs/remotes/{remote.name}/*"),
         (f"url.{url}.insteadOf", f"{name}:"),
         (f"url.{url}.pushInsteadOf", f"{name}:"),
     ]
-    # Only the usual rule: another one can write to local branches.
-    tracking = f"+refs/heads/*:refs/remotes/{remote.name}/*"
-    if tracking in repo.config.get(f"remote.{remote.name}.fetch", []):
-        settings.append((f"remote.{name}.fetch", tracking))
     if re.match(r"https://(?:[^/@]*@)?github\.com/", url, re.IGNORECASE) and git_access.gh_signed_in():
         settings += git_access.gh_credentials()
     return name, tuple(settings)
@@ -1691,7 +1823,8 @@ def push(folder: str | os.PathLike[str], expected: Expected) -> ActionResult:
     _refuse_default(repo, branch)
     name, settings = _connection(repo, repo.push)
     present = _ask_remote(repo, name, settings, branch)
-    if present == commit:
+    if present == commit and repo.push is not None:
+        _git(repo.root, "update-ref", f"refs/remotes/{repo.push.name}/{branch}", commit, writes=True)
         return ActionResult(branch, commit, changed=False)
     options = ("--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no", "--no-signed")
     command = ("push", *options, "--no-progress", name, f"{commit}:refs/heads/{branch}")
@@ -1707,6 +1840,18 @@ def push(folder: str | os.PathLike[str], expected: Expected) -> ActionResult:
     return ActionResult(branch, commit)
 
 
+def _urls(repo: _Repo) -> tuple[str, ...]:
+    """Return the addresses of push and pull.
+
+    Args:
+        repo: The repository.
+
+    Returns:
+        All addresses, or none when there is no remote.
+    """
+    return (*repo.push.urls, *repo.pull.urls) if repo.push and repo.pull else ()
+
+
 def _github_repository(repo: _Repo) -> str:
     """Return the GitHub repository of the remotes, for a pull request.
 
@@ -1720,9 +1865,9 @@ def _github_repository(repo: _Repo) -> str:
         GitActionError: When a remote is missing or not on github.com, pull and push use two repositories, or ``gh``
             has no sign-in.
     """
-    if repo.push is None or repo.pull is None:
+    found = [_GITHUB.fullmatch(url) for url in _urls(repo)]
+    if not found:
         raise GitActionError("no_remote")
-    found = [_GITHUB.fullmatch(url) for url in (*repo.push.urls, *repo.pull.urls)]
     names = [match[1] for match in found if match]
     if len(names) != len(found):
         raise GitActionError("not_github")
