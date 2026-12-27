@@ -35,7 +35,7 @@ MAX_RESULTS = 100
 MAX_TEXT_BYTES = 1024 * 1024
 MAX_PICTURE_BYTES = 5 * 1024 * 1024
 # A message of the relay holds 256 KB, so a file goes in parts.
-PART_BYTES = 192 * 1024
+PART_BYTES = 128 * 1024
 MAX_PATH = 4096
 
 # A separator, a drive or a stream (``.env::$DATA``), or a dot or space that Windows drops from the end.
