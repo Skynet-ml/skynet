@@ -193,7 +193,7 @@ for LLM features, a LiteLLM proxy on `:4000` (`deploy/litellm/`,
   `skynet-pr-workflow` skill lists the gates. Implementation and review
   agents never merge, and never post `Approved for merge` or
   `Changes requested:`.
-- A PR merges into `staging` when one Opus 5.5 review at medium effort
+- A PR merges into `staging` when one fresh review at medium effort
   approves its current head commit with 0 findings, and CI passes (Gilad,
   2026-11-11). This includes CI (`.github/**`), deploy and infra config, and
   the agent rule files. A PR that Gilad marks "do not merge" stays unmerged.
