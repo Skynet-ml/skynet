@@ -11,7 +11,9 @@ from typing import Any
 import pytest
 
 from core.config import Settings
+from core.exceptions import ServiceError
 from core.i18n import t
+from core.local.cli_probe import DOCKER_NOT_INSTALLED, DOCKER_NOT_RUNNING, DOCKER_WINDOWS_CONTAINERS
 from core.worker import engine
 
 from .. import sandbox as sandbox_mod
@@ -149,7 +151,55 @@ def test_worker_start_removes_idle_sandbox_networks_only_in_local_mode(
 def test_unavailable_reason_explains_a_missing_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Name Docker as the missing piece when its CLI is not installed."""
     settings = _settings(monkeypatch, docker_bin=str(tmp_path / "missing"), local_sandbox_image=_IMAGE)
-    assert docker_sandbox_unavailable_reason(settings) == t("sandbox.docker_unavailable")
+    assert docker_sandbox_unavailable_reason(settings) == t("sandbox.docker_not_installed")
+
+
+@pytest.mark.parametrize(
+    ("reason", "code"),
+    [
+        (DOCKER_NOT_INSTALLED, "sandbox.docker_not_installed_windows"),
+        (DOCKER_NOT_RUNNING, "sandbox.docker_unavailable_windows"),
+        (DOCKER_WINDOWS_CONTAINERS, "sandbox.docker_windows_containers"),
+    ],
+)
+def test_unavailable_reason_names_the_docker_step_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reason: str, code: str
+) -> None:
+    """Give the Windows step, and word it in the language of the screen."""
+    monkeypatch.setattr(sandbox_mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(sandbox_mod, "docker_status", lambda _settings: (False, reason))
+    settings = _settings(monkeypatch, docker_bin=str(tmp_path / code), local_sandbox_image=_IMAGE)
+    found = docker_sandbox_unavailable_reason(settings)
+    assert found == reason
+    assert sandbox_mod.localized_sandbox_reason(found, "en") == reason
+    assert sandbox_mod.localized_sandbox_reason(found, "he") == t(code) != code
+
+
+def test_docker_that_stops_before_the_image_check_gives_the_windows_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Docker can stop between the status and the image check, and Windows still names its own step."""
+
+    def stopped(*_args: object, **_kwargs: object) -> None:
+        """Fail as the CLI does without a daemon.
+
+        Raises:
+            ServiceError: Always.
+        """
+        raise ServiceError("docker image did not answer")
+
+    monkeypatch.setattr(sandbox_mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(sandbox_mod, "docker_status", lambda _settings: (True, None))
+    monkeypatch.setattr(sandbox_mod, "_docker", stopped)
+    settings = _settings(monkeypatch, local_sandbox_image=_IMAGE)
+    assert docker_sandbox_unavailable_reason(settings) == DOCKER_NOT_RUNNING
+
+
+def test_only_known_reasons_get_another_wording() -> None:
+    """Word a known text in the locale and leave any other text as it is."""
+    assert "Install Docker Desktop or OrbStack" in str(
+        sandbox_mod.localized_sandbox_reason(t("sandbox.docker_not_installed"), "en")
+    )
+    assert sandbox_mod.localized_sandbox_reason("other", "en") == "other"
+    assert sandbox_mod.localized_sandbox_reason(None, "en") is None
 
 
 @pytest.mark.parametrize(
@@ -218,3 +268,29 @@ def test_hosted_settings_refuse_the_docker_runtime(monkeypatch: pytest.MonkeyPat
     assert runtime is None or (isinstance(runtime, AsyncBridgeRuntime) and runtime.provider == "vercel")
 
     assert native_runtime_unavailable_reason("docker", settings) is not None
+
+
+def test_a_late_docker_probe_does_not_replace_a_newer_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the new answer when a probe from before the forget ends last (SKY-1503)."""
+    newer: list[str | None] = []
+
+    def slow_probe(settings: Settings) -> str:
+        """Let another request forget the answers and ask again while this probe runs.
+
+        Args:
+            settings: The backend settings.
+
+        Returns:
+            The old refusal.
+        """
+        monkeypatch.setattr(sandbox_mod, "_probe_docker", lambda _settings: None)
+        sandbox_mod.forget_local_probes()
+        newer.append(sandbox_mod.docker_sandbox_unavailable_reason(settings))
+        return "not running"
+
+    monkeypatch.setattr(sandbox_mod, "_probe_docker", slow_probe)
+    settings = _settings(monkeypatch, local_mode=True)
+
+    assert sandbox_mod.docker_sandbox_unavailable_reason(settings) == "not running"
+    assert newer == [None]
+    assert sandbox_mod.docker_sandbox_unavailable_reason(settings) is None

@@ -598,7 +598,7 @@ export function submitRepoRun(
 export function getOptimizerCatalog(mode: DataMode, signal?: AbortSignal, source?: ApiSource) {
   return request<OptimizerCatalogResponse>(
     `/optimizers?data_mode=${encodeURIComponent(mode)}`,
-    { signal },
+    { signal, headers: { "Accept-Language": getActiveLocale() } },
     source,
   );
 }
