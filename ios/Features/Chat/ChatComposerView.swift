@@ -165,7 +165,7 @@ private struct ChatDraftRow: View {
         .onChange(of: photos) { _, items in
             guard !items.isEmpty else { return }
             photos = []
-            Task { await composer.addPhotos(items) }
+            Task { await page.addPhotos(items) }
         }
         .fileImporter(isPresented: $picksFiles, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             guard case .success(let urls) = result else { return }

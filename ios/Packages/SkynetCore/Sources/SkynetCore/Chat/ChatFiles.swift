@@ -59,6 +59,21 @@ public enum ChatPhotoRule {
     }
 }
 
+/// Names the photos of a draft, because the photo picker gives no names. A number never comes back, also not after
+/// its photo is removed: the person and the model know a photo only by its name.
+public struct ChatPhotoNames: Sendable {
+    private var last = 0
+
+    public init() {}
+
+    /// The next name, with no ending. `names` are the files that the draft has now.
+    public mutating func next(beside names: [String]) -> String {
+        let used = names.map { ($0 as NSString).deletingPathExtension.lowercased() }
+        repeat { last += 1 } while used.contains("photo-\(last)")
+        return "photo-\(last)"
+    }
+}
+
 /// A file that the person picked, with its bytes.
 public struct ChatFile: Sendable {
     public enum Kind: String, Sendable {

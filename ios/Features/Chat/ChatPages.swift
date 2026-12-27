@@ -34,6 +34,7 @@ final class ChatPageStore: Hashable {
     let chat: ChatStore
     let input: ChatComposerStore
     let setup: ChatSetupStore
+    var photoNames = ChatPhotoNames()
     private let openedID: String?
 
     init(id: String?, _ model: ChatModel, client: ChatClient, history: ChatHistoryClient) {
