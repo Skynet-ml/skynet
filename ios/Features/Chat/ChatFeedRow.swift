@@ -22,21 +22,31 @@ struct ChatFeedRow: View {
                 SkynetListRow(Localized.text("mobile.chat.compaction"), icon: .chatText) {
                     store.openDetail(item, title: Localized.text("mobile.chat.compaction"))
                 }
-            case .user(let message): ChatUserRow(message: message)
             case .startSteps(let steps): ChatStartRow(steps: steps)
             case .work(let work): ChatWorkRow(work: work, isOpen: isOpen) { store.toggle(row.id) }
-            case .plan(let text): ChatPlanRow(text: text)
             case .todos(let todos): ChatTodosRow(todos: todos)
             case .notice(let notice): ChatNoticeRow(notice: notice)
-            case .answer(let text): ChatAnswerText(text: text)
+            // Each of these comes as `.text`.
+            case .user, .plan, .answer: EmptyView()
             case .working(let since): ChatWorkingRow(since: since)
             case .ending(let ending): ChatEndingRow(ending: ending, onRetry: retry(ending))
             }
         case .step(_, let step, let depth):
             ChatStepRow(step: step) { store.openDetail(item, title: $0) }
-                .padding(.leading, SpacingTokens.lg * CGFloat(depth + 1))
+                .padding(.leading, indent(depth))
+        case .text(_, let part, let depth):
+            switch part.kind {
+            case .answer(let openFence): ChatAnswerText(text: part.text, openFence: openFence)
+            case .plan(let openFence): ChatPlanRow(part: part, openFence: openFence)
+            case .user(let files): ChatUserRow(part: part, files: files)
+            case .narration:
+                SkynetText(part.text, style: TypeTokens.secondary, color: ColorTokens.text2)
+                    .padding(.leading, indent(depth))
+            }
         }
     }
+
+    private func indent(_ depth: Int) -> CGFloat { SpacingTokens.lg * CGFloat(depth + 1) }
 
     private func retry(_ ending: ChatEnding) -> (() -> Void)? {
         guard isNewest else { return nil }
@@ -48,9 +58,12 @@ struct ChatFeedRow: View {
     }
 }
 
-/// The text of an answer. SKY-1743 puts its Markdown block here, and nowhere else: until then it is plain text.
+/// One part of an answer or a plan. SKY-1743 puts its Markdown block here, and nowhere else: until then it is
+/// plain text.
 struct ChatAnswerText: View {
     let text: String
+    /// The first line of a code block that began in the part before. SKY-1743 puts it before `text`.
+    let openFence: String?
 
     var body: some View {
         SkynetText(text)
@@ -58,26 +71,24 @@ struct ChatAnswerText: View {
 }
 
 private struct ChatUserRow: View {
-    let message: ChatMessage
+    let part: ChatTextPart
+    let files: [ChatToolMedia]
 
     var body: some View {
         VStack(alignment: .leading, spacing: SpacingTokens.sm) {
-            if !message.text.isEmpty { SkynetText(message.text) }
-            ForEach(Array(message.media.enumerated()), id: \.offset) { _, file in
+            if !part.text.isEmpty { SkynetText(part.text) }
+            ForEach(Array(files.enumerated()), id: \.offset) { _, file in
                 HStack(spacing: SpacingTokens.sm) {
                     SkynetIcon(.paperclip, size: 16)
                     SkynetText(
-                        chatLeftToRight(file.name ?? file.kind), style: TypeTokens.secondary, color: ColorTokens.text2)
+                        chatLeftToRight(file.shownName), style: TypeTokens.secondary, color: ColorTokens.text2)
                 }
             }
         }
         .padding(SpacingTokens.md)
         .background(ColorTokens.muted.color, in: RoundedRectangle(cornerRadius: RadiusTokens.xl))
         .accessibilityElement(children: .combine)
-        // On the screen, the place of the row says who wrote it.
-        .accessibilityLabel(
-            ([Localized.text("mobile.chat.you"), message.text] + message.media.compactMap(\.name))
-                .joined(separator: ", "))
+        .accessibilityLabel(part.spoken(author: Localized.text("mobile.chat.you")))
         .padding(.leading, SpacingTokens.xxl)
         .frame(maxWidth: .infinity, alignment: .trailing)
     }
@@ -113,7 +124,7 @@ private struct ChatWorkRow: View {
         return Localized.text("mobile.chat.work.steps", work.items.count)
     }
 
-    private var current: String? { work.current.map { ChatStepText($0).title } }
+    private var current: String? { work.current.map { ChatStepText($0).title }.flatMap { $0.isEmpty ? nil : $0 } }
 }
 
 private struct ChatStepRow: View {
@@ -122,8 +133,8 @@ private struct ChatStepRow: View {
 
     var body: some View {
         switch step {
-        case .narration(_, let part):
-            SkynetText(part.text, style: TypeTokens.secondary, color: ColorTokens.text2)
+        // It comes as `.text`.
+        case .narration: EmptyView()
         case .unknown(let name):
             VStack(alignment: .leading, spacing: SpacingTokens.xs) {
                 SkynetText(
@@ -151,7 +162,7 @@ struct ChatStepText {
         case .thinking(_, let part):
             (title, detail, state, icon) = (Localized.text("mobile.chat.thinking"), part.headline, nil, .brain)
         case .narration(_, let part):
-            (title, detail, state, icon) = (part.text, nil, nil, .chatText)
+            (title, detail, state, icon) = (part.headline ?? "", nil, nil, .chatText)
         case .unknown:
             (title, detail, state, icon) = (Localized.text("mobile.chat.unknown"), nil, nil, .question)
         case .tool(let tool):
@@ -179,13 +190,16 @@ struct ChatStepText {
 }
 
 private struct ChatPlanRow: View {
-    let text: String
+    let part: ChatTextPart
+    let openFence: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: SpacingTokens.sm) {
-            SkynetText(Localized.text("mobile.chat.plan"), style: TypeTokens.heading)
-                .accessibilityAddTraits(.isHeader)
-            ChatAnswerText(text: text)
+            if part.isFirst {
+                SkynetText(Localized.text("mobile.chat.plan"), style: TypeTokens.heading)
+                    .accessibilityAddTraits(.isHeader)
+            }
+            ChatAnswerText(text: part.text, openFence: openFence)
         }
         .chatCard()
     }
