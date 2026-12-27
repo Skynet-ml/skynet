@@ -85,6 +85,7 @@ from ..routers.generalist_agent import (
     _plain_chat_state,
     _ReplyPart,
 )
+from ..routers.late_subagents import AUTHOR_KEY, author_mark
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 
@@ -1859,7 +1860,8 @@ def test_the_running_turn_shows_to_the_owner_only_and_stays_out_of_a_fork() -> N
     """Only the owner can follow the turn, and it runs for its own chat."""
     client, store = _client(_ALICE)
     _seed(store, ("mine", "alice"), ("theirs", "bob"))
-    turns = {chat: str(_user_row(store, chat, {agent_history.TURN_RUNS_KEY: True})) for chat in ("mine", "theirs")}
+    runs = {agent_history.TURN_RUNS_KEY: True, AUTHOR_KEY: author_mark("alice")}
+    turns = {chat: str(_user_row(store, chat, runs)) for chat in ("mine", "theirs")}
     assert _listed(client)["mine"]["turn_id"] is None
     for chat in turns:
         _set_row(store, chat, activity="approval", activity_at=datetime.now(UTC))

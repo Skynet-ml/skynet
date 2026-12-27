@@ -95,7 +95,7 @@ from ._helpers import enforce_storage_quota
 from .chat_environments import usable_environment
 from .chat_media import attach_media_to_chat, tool_media_ids
 from .connectors import local_folder
-from .late_subagents import AUTHOR_KEY, late_work_runs, with_lost_ends, without_author
+from .late_subagents import AUTHOR_KEY, author_mark, late_work_runs, with_lost_ends, without_author
 
 logger = logging.getLogger(__name__)
 
@@ -127,8 +127,8 @@ ACTIVITY_STALE_SECONDS = 90
 # On the user row of a turn from its start to its end. The turn has the id of that row.
 TURN_RUNS_KEY = "turn_runs"
 TURN_ID_TEXT = (
-    "The id of the turn that runs now; null when none runs. The reader can follow the events of a turn that "
-    "they sent with ``detach``. The events route answers 410 for a turn without it, and 404 for one of another user."
+    "The id of the reader's own turn that runs now, in a chat that they own; else null. A client can follow the "
+    "events of a turn that was sent with ``detach``. The events route answers 410 for another turn."
 )
 ENVIRONMENT_ID_TEXT = "The environment of the chat's sandboxes, or null for the owner's default."
 EXTRA_REPOSITORIES_TEXT = "The GitHub repositories that the user added to the chat's own one."
@@ -2078,10 +2078,11 @@ def _running_turns(
         reader: Who gets the answer; only the owner may see the steps.
 
     Returns:
-        By chat id: the mark of each chat whose running turn starts a sandbox, and the newest running turn.
+        By chat id: the mark of each chat whose running turn starts a sandbox, and the newest running turn of the
+        reader.
     """
     # A turn whose process died leaves its row marked, and only the chat's old heartbeat tells.
-    busy = [row.id for row in rows if row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle"]
+    busy = [row.id for row in rows if turn_may_run(row)]
     if not busy:
         return {}, {}
     working = {row.id for row in rows if row_activity(row) == "working" and _owns(row, reader)}
@@ -2096,14 +2097,16 @@ def _running_turns(
         )
         .group_by(AgentMessageModel.conversation_id)
     )
-    # The newest turn can end before an older one that overlaps it.
-    running = turns.where(meta[TURN_RUNS_KEY].as_boolean().is_(True))
+    # The newest turn can end before an older one that overlaps it. Only the sender can follow a turn.
+    running = turns.where(
+        meta[TURN_RUNS_KEY].as_boolean().is_(True), meta[AUTHOR_KEY].as_string() == author_mark(reader or "")
+    )
     found = session.execute(
         select(
             AgentMessageModel.conversation_id,
             AgentMessageModel.id,
             meta["start_steps"],
-            meta[TURN_RUNS_KEY].as_boolean(),
+            AgentMessageModel.id.in_(running),
         )
         .where(or_(AgentMessageModel.id.in_(turns), AgentMessageModel.id.in_(running)))
         .order_by(AgentMessageModel.id)
