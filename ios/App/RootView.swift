@@ -60,6 +60,7 @@ struct RootView: View {
                     // A new sign-in starts with new screens.
                     .id(session.account)
                     .pushPrompt(model.push.prompt)
+                    .closesCovers(session.openedTargets)
             }
         }
     }

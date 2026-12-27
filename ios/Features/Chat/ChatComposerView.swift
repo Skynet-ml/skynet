@@ -171,6 +171,8 @@ private struct ChatDraftRow: View {
             guard case .success(let urls) = result else { return }
             Task { await composer.addFiles(urls) }
         }
+        .closesForNewScreen($picksPhotos)
+        .closesForNewScreen($picksFiles)
     }
 
     private var placeholder: Text { Text(verbatim: Localized.text("mobile.composer.placeholder")) }

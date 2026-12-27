@@ -18,6 +18,8 @@ final class AppSession {
     let pushSettings: PushSettingsModel
     /// A feature sets it to open another tab.
     var tab = Tab.runs
+    /// Counts the screens that notifications opened. Each one closes the sheets that would cover it.
+    var openedTargets = 0
 
     var account: SessionAccount { client.account }
 

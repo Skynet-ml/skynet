@@ -33,6 +33,7 @@ struct InboxListView: View {
             } message: {
                 Text(verbatim: Localized.text("mobile.inbox.clear_confirm"))
             }
+            .closesForNewScreen($asksToClear)
     }
 
     @ViewBuilder private var content: some View {

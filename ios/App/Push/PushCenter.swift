@@ -145,6 +145,7 @@ extension AppSession {
 
     /// Opens the screen of a notification.
     func open(_ target: PushTarget) {
+        openedTargets += 1
         switch target {
         case .run(let id): openRun(id)
         case .chat(let id): openChat(id)

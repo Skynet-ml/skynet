@@ -4,7 +4,7 @@
 # Before: open the simulator, install the app, sign in with a test account, and turn on notifications in the
 # Account tab. The chat and the run of the payloads do not exist, so their screens say "not found". That is correct.
 #
-#   ios/Tests/Push/send-payloads.sh [closed|background|front|all]
+#   ios/Tests/Push/send-payloads.sh [closed|background|front|sheet|all]
 #
 # SIMULATOR is a device id (the open simulator without it). BUNDLE_ID is the app (staging without it).
 set -euo pipefail
@@ -64,16 +64,33 @@ front() {
   expect "The chat is on the screen, and no banner came."
 }
 
+# An open sheet must not cover the screen of the notification.
+sheet() {
+  local open
+  xcrun simctl launch "$device" "$app" >/dev/null
+  for open in "a file of a run" "the details of a step in a chat" "the model list of a chat" \
+    "a web page from a chat" "the photo picker" "the question before a sign-out" "Licenses in the Account tab"; do
+    echo "sheet: open $open."
+    expect "It is open."
+    send run-finished
+    expect "A banner came. Tap it: it closed, and one run is on the screen."
+    send run-finished
+    expect "The run is on the screen, and no banner came."
+  done
+}
+
 case ${1:-all} in
   closed | background) tap_each "$1" ;;
   front) front ;;
+  sheet) sheet ;;
   all)
     tap_each closed
     tap_each background
     front
+    sheet
     ;;
   *)
-    echo "usage: $0 [closed|background|front|all]" >&2
+    echo "usage: $0 [closed|background|front|sheet|all]" >&2
     exit 2
     ;;
 esac

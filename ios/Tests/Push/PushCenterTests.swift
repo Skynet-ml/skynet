@@ -141,6 +141,23 @@ extension Launch {
         }
     }
 
+    /// Each tap closes the sheets, also when its screen is in the tab that is open already.
+    @Test func eachTapClosesTheCovers() async throws {
+        try await launch.run {
+            try await signInAndRegister()
+            let session = try #require(launch.model.signedIn)
+            #expect(session.openedTargets == 0)
+            push.tapped(Self.run)
+            push.tapped(Self.run)
+            #expect(session.openedTargets == 2)
+            push.tapped(Self.chat)
+            push.tapped(.inbox)
+            #expect(session.openedTargets == 4)
+            session.tab = .runs
+            #expect(session.openedTargets == 4)
+        }
+    }
+
     @Test func aDeletedAccountLeavesNoOwner() async throws {
         await server.set("/account/delete", 200, "{}")
         try await launch.run {
