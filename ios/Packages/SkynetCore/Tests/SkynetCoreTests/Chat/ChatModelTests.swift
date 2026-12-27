@@ -469,6 +469,33 @@ struct ChatModelTests {
         model.stop()
     }
 
+    /// No event of the turn tells a new name, and the chat does not load again when nothing else changes.
+    @Test(arguments: [true, false]) func aNameFromTheWebShowsAfterALiveTurn(loadsInTheTurn: Bool) async {
+        let fixture = ChatFixture.named("rejoin")
+        run(fixture)
+        server.log = Array(fixture.log.prefix(5))
+        let model = model()
+        model.start()
+        await chatEventually("live") { model.place == "5" }
+        server.title = "Renamed"
+        server.version += 1
+        if loadsInTheTurn {
+            await model.refresh()
+            #expect(model.state.title == "Renamed")
+            #expect(model.state.isWorking)
+            await chatEventually("follows again") { server.streams.count == 2 }
+        }
+        let log = fixture.log.withTurnEnd
+        server.turnID = nil
+        server.version += 1
+        server.rows = FakeChatBackend.turns(1) + StoredChats.rows(fixture.name)
+        for event in log[5...] { server.streams.last?.send(event) }
+        await chatEventually("whole") { isQuiet(model) }
+        await chatEventually("renamed") { model.state.title == "Renamed" }
+        #expect(texts(model) == wholeTexts(fixture))
+        model.stop()
+    }
+
     /// The turn went on after the join from its start, so the next refusal is no loop.
     @Test func aLongTurnCanBeReadFromItsStartMoreThanOnce() async {
         let fixture = ChatFixture.named("rejoin")
