@@ -160,8 +160,15 @@ private struct Reader {
                     links.append(ContentLink.url(string(cmark_node_get_url(node))))
                     if isImage { imageStarts.append(length) }
                 } else {
-                    // The view loads no image. One without a description shows its address.
-                    if isImage, imageStarts.popLast() == length { add(String(string(cmark_node_get_url(node)).prefix(200))) }
+                    // The view loads no image. The address shows when the description is empty or cannot be a link.
+                    if isImage {
+                        let address = String(string(cmark_node_get_url(node)).prefix(200))
+                        if imageStarts.popLast() == length {
+                            add(address)
+                        } else if !address.isEmpty, (links.last ?? nil) == nil {
+                            add(" (\(address))")
+                        }
+                    }
                     links.removeLast()
                 }
             default:

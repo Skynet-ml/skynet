@@ -75,7 +75,7 @@ import UIKit
     }
 
     @Test func everyFontIconAndLibraryHasItsLicense() {
-        for name in ["Geist", "Heebo", "Onest", "Phosphor", "swift-cmark"] {
+        for name in ["Geist", "Heebo", "Onest", "Phosphor", "Sentry", "swift-cmark"] {
             #expect(Bundle.main.url(forResource: name, withExtension: "txt") != nil, "\(name)")
         }
     }

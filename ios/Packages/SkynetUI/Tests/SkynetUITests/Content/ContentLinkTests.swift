@@ -28,6 +28,12 @@ import Testing
         #expect(runs.map(\.link?.absoluteString) == ["https://example.com/c.png", nil, "https://example.com/d.png"])
     }
 
+    @Test func imageWithARefusedAddressShowsTheAddress() {
+        let runs = MarkdownDocument("![A chart](http://example.com/c.png)").blocks[0].inline!.runs
+        #expect(runs.map(\.text).joined() == "A chart (http://example.com/c.png)")
+        #expect(runs.allSatisfy { $0.link == nil })
+    }
+
     @Test func imageInALinkKeepsTheTextOfBoth() {
         let runs = MarkdownDocument("[![alt](https://example.com/i.png) text](https://example.com)").blocks[0].inline!.runs
         #expect(runs.map(\.link?.absoluteString) == ["https://example.com/i.png", "https://example.com"])
