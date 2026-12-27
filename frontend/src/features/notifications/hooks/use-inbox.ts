@@ -25,7 +25,7 @@ import { RESOURCE_MODE_EVENT } from "@/shared/lib/resource-mode";
 import { msg } from "@/shared/lib/messages";
 
 import { appendPage, mergeHead } from "../lib/catalog";
-import { inClear, sendClear, stillUnread, type InboxClear } from "../lib/inbox-clear";
+import { inClear, sendClear, stillUnread, type InboxClear, type ReadPress } from "../lib/inbox-clear";
 
 const INBOX_POLL_MS = 30_000;
 
@@ -83,6 +83,8 @@ export interface Inbox {
 
 // Outside the hook, as a page change can mount the bell again in the undo time.
 let clears: InboxClear[] = [];
+/** The "Mark all read" presses that have no answer yet. */
+const waitingReads = new Set<ReadPress>();
 /** Start the list and the counts of every mounted inbox over. */
 const restarts = new Set<() => void>();
 const inboxSide = (account: string) => `${webPicked() ? "web" : "local"}:${account}`;
@@ -322,7 +324,7 @@ export function useInbox({
         ? NO_UNREAD
         : { focused: 0, everything: Math.max(0, prev.everything - prev.focused) },
     );
-    void sendRead(
+    return sendRead(
       items.filter((item) => !item.read_at),
       () => markAllNotificationsRead(tab),
       () => {
@@ -391,16 +393,20 @@ export function useInbox({
   const clearAll = (event: React.MouseEvent<HTMLElement>) => {
     const oldest = shownItems.at(-1);
     if (!oldest) return;
-    const { focused, everything } = shownCounts;
+    const side = inboxSide(account);
+    // The counts are already without the items of a press that waits; the server can refuse it.
+    const waiting = [...waitingReads].filter((press) => press.side === side);
+    const focused = waiting.reduce((n, { took }) => n + took.focused, shownCounts.focused);
+    const everything = waiting.reduce((n, { took }) => n + took.everything, shownCounts.everything);
     const clear: InboxClear = {
       id: `inbox:${crypto.randomUUID()}`,
-      side: inboxSide(account),
+      side,
       tab,
       ids: new Set(shownItems.map((item) => item.id)),
       oldest: oldest.created_at,
       older: cursor !== null && !allCleared,
       unread: { focused, everything: tab === "everything" ? everything : focused },
-      reads: new Set(),
+      reads: new Set(waiting),
     };
     clears = [...clears.filter(({ id }) => isDeleteHeld(id)), clear];
     const panel = event.currentTarget.closest<HTMLElement>("[role=dialog]");
@@ -442,13 +448,20 @@ export function useInbox({
     markRead,
     markAllRead: () => {
       // The server marks the cleared items read too, so its next counts are without them.
-      const press = { tab };
+      const { focused, everything } = shownCounts;
+      const press: ReadPress = {
+        side: inboxSide(account),
+        tab,
+        took: { focused, everything: tab === "everything" ? everything : focused },
+        refused: false,
+      };
       for (const { reads } of standing) reads.add(press);
-      markAllRead(() => {
-        for (const { reads } of standing) reads.delete(press);
+      waitingReads.add(press);
+      void markAllRead(() => {
+        press.refused = true;
         // The next counts can be equal to the last ones, and then nothing draws the badge again.
         setCounts((prev) => ({ ...prev }));
-      });
+      }).finally(() => waitingReads.delete(press));
     },
     remove,
     clearAll,

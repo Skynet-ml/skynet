@@ -7,6 +7,15 @@ import {
   type NotificationUnreadCounts,
 } from "@/shared/lib/api";
 
+/** One "Mark all read" press, with the unread items that it took from the counts. */
+export interface ReadPress {
+  side: string;
+  tab: NotificationTab;
+  took: NotificationUnreadCounts;
+  /** The server did not mark the items read. */
+  refused: boolean;
+}
+
 /** One "Clear all" press: what it covered, so an item that comes later is not part of it. */
 export interface InboxClear {
   id: string;
@@ -21,13 +30,13 @@ export interface InboxClear {
   older: boolean;
   /** The unread items it covers, while the server still counts them. */
   unread: NotificationUnreadCounts;
-  /** The "Mark all read" presses since then. A press that the server refuses leaves the set. */
-  reads: Set<{ tab: NotificationTab }>;
+  /** The "Mark all read" presses that waited then, and those since then. */
+  reads: Set<ReadPress>;
 }
 
 /** The unread items of a clear that the server still counts: it marks cleared items read too. */
 export function stillUnread({ unread, reads }: InboxClear): NotificationUnreadCounts {
-  const tabs = [...reads].map((press) => press.tab);
+  const tabs = [...reads].filter((press) => !press.refused).map((press) => press.tab);
   if (tabs.includes("everything")) return { focused: 0, everything: 0 };
   if (tabs.includes("focused"))
     return { focused: 0, everything: unread.everything - unread.focused };
