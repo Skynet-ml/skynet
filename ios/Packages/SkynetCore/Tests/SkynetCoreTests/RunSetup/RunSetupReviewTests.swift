@@ -448,6 +448,31 @@ struct RunSetupReviewTests {
         #expect(model.state.optionsProblem == nil)
     }
 
+    /// The person adds a key while the first list is still on its way.
+    @Test func lateOptionsDoNotReplaceTheNewOnes() async {
+        let gate = SetupGate()
+        server.intercept = { request in
+            func models(_ name: String) -> RunSetupResponse {
+                .ok(["models": [["value": name, "label": "M", "provider": "gemini", "byok_provider": "google"]]])
+            }
+            switch request.target {
+            case "/blackbox/engines": return .ok(["auto_available": true, "engines": [[String: Any]]()])
+            case "/billing/byok/models":
+                if gate.isReached { return models("new") }
+                await gate.pass()
+                return models("old")
+            default: return .ok(["models": [[String: Any]]()])
+            }
+        }
+        let model = model()
+        let old = Task { await model.loadOptions() }
+        await setupEventually("the old options are on their way") { gate.isReached }
+        await model.loadOptions()
+        gate.open()
+        await old.value
+        #expect(model.state.options?.keyModels.map(\.name) == ["new"])
+    }
+
     // MARK: Start
 
     @Test func aDoubleSlideGivesOneRun() async {

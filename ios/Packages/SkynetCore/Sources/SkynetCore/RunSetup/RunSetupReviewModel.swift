@@ -110,6 +110,7 @@ public final class RunSetupReviewModel {
     /// Work from an older epoch is out of date, and its answer is dropped.
     private var epoch = 0
     private var loadNumber = 0
+    private var optionsNumber = 0
     private var leaseTask: Task<Void, Never>?
 
     /// - Parameters:
@@ -171,11 +172,14 @@ public final class RunSetupReviewModel {
     // MARK: What the person can change
 
     public func loadOptions() async {
+        optionsNumber += 1
+        let number = optionsNumber
         state.optionsProblem = nil
         do {
-            state.options = try await client.options()
+            let options = try await client.options()
+            if number == optionsNumber { state.options = options }
         } catch {
-            state.optionsProblem = RunSetupProblem(RunSetupFailure(error))
+            if number == optionsNumber { state.optionsProblem = RunSetupProblem(RunSetupFailure(error)) }
         }
     }
 
