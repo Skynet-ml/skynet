@@ -46,7 +46,7 @@ from ...remote_control.protocol import (
     earlier_result,
     push_signal,
 )
-from ...remote_control.session import ComputerHandshake
+from ...remote_control.session import HANDSHAKE_SECONDS, ComputerHandshake
 from ...storage.models import AgentConversationModel
 from .. import hosted_link
 from ..chat_providers.base import ChatMode
@@ -156,8 +156,12 @@ class _Phone:
     sessions: dict[Route, PhoneSession] = field(default_factory=dict)
     handshakes: dict[Route, tuple[ComputerHandshake, PhoneLink]] = field(default_factory=dict)
     hellos: list[float] = field(default_factory=list)
+    # The last hello over the relay, and when it went out.
+    relay_hello: tuple[str, float] = ("", 0.0)
     lanes: dict[str, _Lane] = field(default_factory=dict)
     running: int = 0
+    # It sent more commands than the computer answers, and the log says so already.
+    is_flooding: bool = False
     held_until: float = 0.0
     # Since when it has no session. ``None`` also means that its handlers know that it is gone.
     gone_at: float | None = None
@@ -888,7 +892,28 @@ class Bridge:
             link.close()
             return
         phone.handshakes[link.route] = (handshake, link)
+        if link.route == "relay":
+            phone.relay_hello = (hello, now)
         link.send([hello])
+
+    def _greet(self, phone_id: str) -> None:
+        """Answer the start of a phone's stream at the relay.
+
+        At a new connection of the computer, the relay says two times that a phone is here, in any order. A second
+        handshake would refuse the answer to the first hello, so a fresh one stays and the same text goes out again.
+        The relay drops the repeat, unless the phone lost the first one with its old stream.
+
+        Args:
+            phone_id: The phone. The caller can be a server that nobody trusts.
+        """
+        phone, now = self._phones.get(phone_id), time.monotonic()
+        if phone is None or "relay" not in phone.handshakes or now - phone.relay_hello[1] >= HANDSHAKE_SECONDS / 2:
+            self._open_link(phone_id, RelayLink(self.relay, phone_id))
+            return
+        phone.hellos = [moment for moment in phone.hellos if now - moment < 60]
+        if now >= phone.held_until and len(phone.hellos) < HELLOS_PER_MINUTE:
+            phone.hellos.append(now)
+            phone.handshakes["relay"][1].send([phone.relay_hello[0]])
 
     def _is_same_phone(self, phone: PairedPhone) -> bool:
         """Tell whether exactly this phone is still paired. It answers from memory, in any thread.
@@ -1094,7 +1119,9 @@ class Bridge:
         """
         if phone.running >= _MAX_ANSWERING:
             # The phone asks with ``command.status`` for a command that has no answer.
-            logger.warning("A phone sent more commands than this computer answers at one time")
+            if not phone.is_flooding:
+                phone.is_flooding = True
+                logger.warning("A phone sent more commands than this computer answers at one time")
             return
         phone.running += 1
         running = _Running(session.phone.phone_id, is_too_much=phone.running > MAX_RUNNING)
@@ -1112,6 +1139,8 @@ class Bridge:
         def done(_task: asyncio.Task[None]) -> None:
             """Count the command out, also one that was cancelled before its first step."""
             phone.running -= 1
+            if phone.running <= MAX_RUNNING:
+                phone.is_flooding = False
             self._running.discard(running)
             turn.leave()
 
@@ -1439,7 +1468,7 @@ class Bridge:
         if isinstance(frame, PhoneText):
             self._receive(frame.phone_id, "relay", frame.text)
         elif isinstance(frame, SessionWanted):
-            self._open_link(frame.phone_id, RelayLink(self.relay, frame.phone_id))
+            self._greet(frame.phone_id)
         elif isinstance(frame, PhonePresence):
             self._phone_moved(frame.phone_id, frame.connected)
         elif isinstance(frame, PairingText) and self.pairings.expects(frame.offer_id):

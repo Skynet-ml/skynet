@@ -717,19 +717,22 @@ class TurnLog:
 
 # The logs that a window of this computer follows.
 _WINDOWS: weakref.WeakSet[TurnLog] = weakref.WeakSet()
+# A window that reads takes a waiting event in much less time than this.
+_STALLED_SECONDS = 5.0
 
 
 def _fit_windows() -> None:
     """End the stream of the window that did not read for the longest time until all fit into the memory limit.
 
     The desktop window cannot join a turn again, so no count of events ends its stream. A window that reads can have
-    the largest event, so the size does not choose.
+    the largest event, so the size does not choose. One event that just came says nothing about its window, so it can
+    stay above the limit for a moment.
     """
     while sum(log.waiting()[1] for log in _WINDOWS) > MAX_MEMORY_BYTES:
-        long = [log for log in _WINDOWS if log.waiting()[0] > 1]
-        if not long:
+        oldest = min((log for log in _WINDOWS if log.waiting()[0]), key=lambda log: log.waits_since)
+        if oldest.waiting()[0] == 1 and time.monotonic() - oldest.waits_since < _STALLED_SECONDS:
             return
-        min(long, key=lambda log: log.waits_since).end_client()
+        oldest.end_client()
 
 
 class _FollowerResponse(StreamingResponse):
