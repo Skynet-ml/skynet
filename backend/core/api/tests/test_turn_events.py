@@ -11,6 +11,7 @@ import base64
 import contextlib
 import json
 import logging
+import sys
 import time
 from collections.abc import AsyncIterator, Callable, Generator
 from datetime import UTC, datetime
@@ -19,9 +20,11 @@ from typing import Any
 import anyio
 import fakeredis
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ...config import settings
 from ...service_gateway.agents import generalist
 from ...service_gateway.agents.chat_stop import (
     TurnEnd,
@@ -512,6 +515,44 @@ async def test_the_log_keeps_the_newest_events_within_both_limits(store: Any, mo
     assert await kept(600) == (17, 18)
     log.append(TURN_END)
     await asyncio.wait_for(writing, 2)
+
+
+async def test_all_logs_in_memory_have_one_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The memory of a computer has a limit for all turns. An ended turn gives way first, and keeps its last event."""
+    monkeypatch.setattr(turn_events, "MAX_MEMORY_BYTES", 100_000)
+    logs = turn_events.MemoryTurnLogs()
+    for turn in ("ended", "small", "large"):
+        await logs.create(turn, turn)
+    size = 0
+    for number in range(1, 40):
+        await logs.write("ended", "ended", [turn_events.Entry(number, "x" * 1000)], 1, False)
+    await logs.write("ended", "ended", [turn_events.Entry(40, turn_events.TURN_END)], 1, True)
+    await logs.write("small", "small", [turn_events.Entry(1, "x" * 1000)], 1, False)
+    for number in range(1, 200):
+        await logs.write("large", "large", [turn_events.Entry(number, "\u05d0" * 1000)], 1, False)
+        size = sum(sys.getsizeof(entry.text) for log in logs._logs.values() for entry in log.entries)
+        assert size == sum(log.size for log in logs._logs.values()) <= 100_000
+    assert size > 80_000
+    assert await logs.state("ended") == turn_events.LogState("ended", 40, 40, True)
+    assert await logs.state("small") == turn_events.LogState("small", 1, 1, False)
+    # What is left has no gap, and a client that needs a lost event hears it.
+    kept = [entry.n for entry in logs._logs["large"].entries]
+    assert kept == list(range(kept[0], 200))
+    with pytest.raises(HTTPException) as gone:
+        await turn_events._join(logs, "large", "large:1")
+    assert gone.value.status_code == 410
+
+
+@pytest.mark.parametrize(
+    ("local", "detach", "followed", "expected"),
+    [(False, True, False, True), (False, False, True, False), (True, True, False, False), (True, False, True, True)],
+)
+def test_one_place_decides_who_gets_a_log(
+    monkeypatch: pytest.MonkeyPatch, local: bool, detach: bool, followed: bool, expected: bool
+) -> None:
+    """A hosted turn has a log when its client asks, and a local one only while phone control follows it."""
+    monkeypatch.setattr(settings, "local_mode", local)
+    assert turn_events.uses_turn_log(detach, followed=followed) is expected
 
 
 @pytest.mark.parametrize("ahead", [False, True])

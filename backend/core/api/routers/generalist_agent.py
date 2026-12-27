@@ -87,7 +87,6 @@ from ...local.remote.policy import LimitError, allow_started_chat
 from ...local.remote.turns import (
     DEVICE_KEY,
     SETTINGS_KEY,
-    DetachedResponse,
     LiveTurn,
     RemoteTurn,
     TurnSettings,
@@ -1894,23 +1893,47 @@ async def _run_detached(response: _TurnStreamingResponse, log: TurnLog) -> None:
         await asyncio.wait({writing})
 
 
-def _detach(response: _TurnStreamingResponse, turn_id: str) -> StreamingResponse:
-    """Give a turn to a task of its own, and answer its client with the turn's events.
+async def _run_with_phone_control(response: _TurnStreamingResponse, live: LiveTurn, log: TurnLog) -> None:
+    """Run a turn that the bridge to the phones follows, and tell the bridge its end after the reply is saved.
+
+    Args:
+        response: The turn.
+        live: What the bridge knows about it.
+        log: Its log.
+    """
+    try:
+        if live.stop_wanted and live.take_back is not None:
+            # The person removed the phone after the store of its message.
+            await response.close()
+            await asyncio.to_thread(live.take_back)
+            return
+        if live.stop_wanted:
+            response.turn_end.record("stopped")
+        await _run_detached(response, log)
+    except Exception as error:
+        logger.warning("The message of a removed phone was not taken back (%s)", type(error).__name__)
+    finally:
+        live_turns.finish(live)
+
+
+def _detach(response: _TurnStreamingResponse, turn_id: str) -> TurnLog:
+    """Give a turn to a task of its own.
 
     Args:
         response: The turn, which did not start.
         turn_id: Its id.
 
     Returns:
-        The response that follows the turn.
+        The log of the turn, which has no event yet. Its ``follow`` answers the client.
     """
     response.turn_end.detached = True
     log = TurnLog(turn_id)
-    follower = log.follow()
-    task = asyncio.create_task(_run_detached(response, log))
+    live = response.live
+    run = _run_detached(response, log) if live is None else _run_with_phone_control(response, live, log)
+    task = asyncio.create_task(run)
     _DETACHED_TASKS.add(task)
     task.add_done_callback(_DETACHED_TASKS.discard)
-    return follower
+    return log
 
 
 def _saved_times(before: datetime | None, after: datetime) -> dict[str, str | None]:
@@ -5930,9 +5953,11 @@ def create_generalist_agent_router(
             raise
         for lock in held:
             response.then(lock.release)
-        if uses_turn_log(req.detach) and response.turn_id is not None:
-            return _detach(response, response.turn_id)
-        return live_turns.detach(response, failed=_FAILED_EVENT, deleted=_CHAT_DELETED_EVENT)
+        if uses_turn_log(req.detach, followed=response.live is not None) and response.turn_id is not None:
+            log = _detach(response, response.turn_id)
+            # A phone follows the turn over its own session, so nobody would read the events for a client.
+            return log.follow() if remote is None else response
+        return response
 
     async def _start_turn(
         req: GeneralistAgentRequest,
@@ -7067,6 +7092,7 @@ def create_generalist_agent_router(
                 conversation_id,
                 req,
                 turn_end,
+                turn_id=turn_id,
                 remote=remote,
                 by_desk=by_person and remote is None,
             )
@@ -7155,10 +7181,8 @@ def create_generalist_agent_router(
         req = GeneralistAgentRequest.model_validate({**fields, "steer_key": uuid4().hex, "subagent_accounts": picks})
         user = AuthenticatedUser(turn.username, "user", ())
         response = await _run_message(req, user, _wake_authorization(turn.username, None), turn)
-        if not isinstance(response, DetachedResponse):
+        if not isinstance(response, _TurnStreamingResponse) or response.live is None:
             raise TypeError("The turn of a phone must be followed.")
-        # The phone follows the turn over its own session.
-        response.leave()
         if response.live.stop_wanted:
             # The person removed the phone after the store. The task of the turn takes the message back.
             raise LimitError("phone")

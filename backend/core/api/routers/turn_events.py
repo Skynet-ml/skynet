@@ -24,6 +24,7 @@ import asyncio
 import contextlib
 import logging
 import secrets
+import sys
 import time
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -67,6 +68,8 @@ FOLLOWER_SECONDS = 15
 # The oldest events leave a log above either limit. One tool result can be large, so a count alone is no limit.
 MAX_EVENTS = 50_000
 MAX_CHARS = 16_000_000
+# What all logs of the memory store hold together, in bytes. Python needs up to 4 bytes for each character.
+MAX_MEMORY_BYTES = 32 * 1024 * 1024
 # One write or read takes at most this much, so a long backlog does not need one long command.
 _BATCH_EVENTS = 200
 _BATCH_CHARS = 1_000_000
@@ -324,6 +327,17 @@ class _MemoryLog:
     entries: list[Entry] = field(default_factory=list)
     changed: asyncio.Condition = field(default_factory=asyncio.Condition)
     followers: dict[str, float] = field(default_factory=dict)
+    size: int = 0
+    ended: bool = False
+
+    def drop_oldest(self, count: int) -> None:
+        """Forget the oldest entries.
+
+        Args:
+            count: How many.
+        """
+        self.size -= sum(sys.getsizeof(entry.text) for entry in self.entries[:count])
+        del self.entries[:count]
 
 
 class MemoryTurnLogs:
@@ -355,11 +369,26 @@ class MemoryTurnLogs:
         log = self._logs[turn_id]
         async with log.changed:
             log.entries.extend(entries)
+            log.size += sum(sys.getsizeof(entry.text) for entry in entries)
             if log.entries:
-                del log.entries[: first - log.entries[0].n]
+                log.drop_oldest(max(0, first - log.entries[0].n))
             log.changed.notify_all()
+        log.ended = ended
+        self._fit()
         if ended:
             asyncio.get_running_loop().call_later(KEEP_SECONDS, self._forget, turn_id, log)
+
+    def _fit(self) -> None:
+        """Forget the oldest events until all logs fit into the memory limit: first of an ended turn, then of the largest.
+
+        A client that still needs one of them gets 410, as for each other event that is gone.
+        """
+        while sum(log.size for log in self._logs.values()) > MAX_MEMORY_BYTES:
+            long = [log for log in self._logs.values() if len(log.entries) > 1]
+            if not long:
+                return
+            log = max(long, key=lambda one: (one.ended, one.size))
+            log.drop_oldest(max(1, len(log.entries) // 8))
 
     def _forget(self, turn_id: str, log: _MemoryLog) -> None:
         """Delete a log, unless a newer one took its place.
@@ -475,16 +504,18 @@ def turn_log_store() -> TurnLogStore:
     return _store
 
 
-def uses_turn_log(detach: bool) -> bool:
+def uses_turn_log(detach: bool, *, followed: bool = False) -> bool:
     """Decide if a turn runs without its client and writes a log. No other place decides it.
 
     Args:
         detach: Whether the client asked for it.
+        followed: Whether phone control follows the local turn.
 
     Returns:
-        True for a hosted turn whose client asked. A local turn always ends with its client.
+        True for a hosted turn whose client asked, and for a local turn while phone control is on. Each other local
+        turn ends with its client.
     """
-    return detach and not settings.local_mode
+    return followed if settings.local_mode else detach
 
 
 async def follower_count(turn_id: str) -> int:

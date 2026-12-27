@@ -123,6 +123,9 @@ def stoppable_turn(conversation_id: str | None, end: TurnEnd) -> Generator[anyio
         if conversation_id is not None and chat_deleted(conversation_id):
             end.record("stopped")
             scope.cancel()
+        # A Stop can also come before the task of a detached turn takes its first step.
+        if end.cause == "stopped":
+            scope.cancel()
         # As for a delete: the stop of the server did not find a turn that began later.
         if end.detached and server_stops():
             end.record("app_closed")

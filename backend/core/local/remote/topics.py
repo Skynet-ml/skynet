@@ -271,7 +271,7 @@ class Topics:
             call_id: The request.
         """
         if self.push is not None:
-            self.push.waiting(turn.chat_id, call_id, turn.event_id())
+            self.push.waiting(turn.chat_id, call_id, f"{turn.id}:{turn.dropped + len(turn.texts)}")
 
     def answered(self, turn: LiveTurn, call_id: str, *, expired: bool) -> None:
         """Tell the followers who answered a request.
@@ -301,7 +301,7 @@ class Topics:
         self.refresh_chat(turn.chat_id)
         if self.push is not None:
             end = "failed" if self._turns.outcome(turn.chat_id) == "failed" else "done"
-            self.push.ended(turn.chat_id, f"{turn.log_id}:end", None if turn.end.cause == "stopped" else end)
+            self.push.ended(turn.chat_id, f"{turn.id}:end", None if turn.end.cause == "stopped" else end)
         self.after_turn(turn)
 
     async def chat_list(self, limits: Limits, cursor: str | None = None) -> dict[str, Any]:
