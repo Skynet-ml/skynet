@@ -183,8 +183,9 @@ class LiveTurn:
     answers: list[dict[str, Any]] = field(default_factory=list, repr=False)
     # When each request came, on the monotonic clock, and its short text. The approval of a host CLI does not say that its time ended.
     asked: dict[str, tuple[float, str]] = field(default_factory=dict, repr=False)
-    # The texts that a phone sent into the turn, with the name of the phone, and their ids in the steer store.
-    steers: dict[str, str] = field(default_factory=dict, repr=False)
+    # The texts that phones sent into the turn, with the name of each phone that sent the same one, oldest first. Then
+    # their ids in the steer store.
+    steers: dict[str, list[str]] = field(default_factory=dict, repr=False)
     steer_ids: dict[str, Any] = field(default_factory=dict, repr=False)
     # The requests that ended with no answer event, because their call was cancelled.
     withdrawn: set[str] = field(default_factory=set, repr=False)
@@ -202,6 +203,38 @@ class LiveTurn:
     def events(self) -> list[dict[str, Any]]:
         """Return the events that are still here, oldest first. Each call reads them again, in any thread."""
         return [json.loads(text) for text in self.texts.copy()]
+
+    def add_steer(self, text: str, device: str) -> None:
+        """Note who sends a text into the turn.
+
+        Args:
+            text: The text.
+            device: The name of the phone.
+        """
+        self.steers.setdefault(text, []).append(device)
+
+    def drop_steer(self, text: str, device: str) -> None:
+        """Forget one text of a phone. The same text of another phone keeps its name.
+
+        Args:
+            text: The text.
+            device: The name of the phone.
+        """
+        # An empty list stays: a worker thread can add to it at the same time.
+        names = self.steers.get(text, [])
+        if device in names:
+            names.remove(device)
+
+    def steer_device(self, text: str) -> str | None:
+        """Return the phone whose text the turn reads next.
+
+        Args:
+            text: The text.
+
+        Returns:
+            Its name, or ``None`` when no phone sent the text.
+        """
+        return next(iter(self.steers.get(text, ())), None)
 
     @property
     def position(self) -> int:
@@ -549,8 +582,9 @@ class LiveTurns:
         more: dict[str, Any] = {}
         if name == "conversation_meta":
             more = {"turn_id": turn.id, **({DEVICE_KEY: turn.device} if turn.device else {})}
-        elif name == "steer_applied" and data.get("text") in turn.steers:
-            more = {DEVICE_KEY: turn.steers[data["text"]]}
+        elif name == "steer_applied" and (device := turn.steer_device(str(data.get("text")))) is not None:
+            more = {DEVICE_KEY: device}
+            turn.drop_steer(str(data.get("text")), device)
         elif name in ("approval_resolved", "user_input_resolved") and not data.get("expired"):
             call_id = str(data.get("id") or data.get("request_id"))
             asked, title = turn.asked.get(call_id, (time.monotonic(), ""))

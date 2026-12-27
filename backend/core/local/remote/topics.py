@@ -72,6 +72,8 @@ class QueuedText:
     # Starts the turn with the settings that the chat has then. It asks the limits again.
     start: Callable[[TurnSettings], Awaitable[Any]] = field(repr=False)
     text: str = field(repr=False)
+    # The name of the phone.
+    device: str
     id: str = field(default_factory=lambda: str(uuid4()))
 
 

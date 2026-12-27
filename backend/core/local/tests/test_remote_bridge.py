@@ -1220,21 +1220,55 @@ async def test_a_removed_phone_takes_its_unread_steer_along(
         async def slow(call: Any, *args: Any, **named: Any) -> Any:
             """Remove the phone after the post, before the handler knows the id."""
             found = await real(call, *args, **named)
-            if getattr(call, "__name__", "") == "post" and MARKER in turn.steers:
+            if getattr(call, "__name__", "") == "post" and turn.steer_device(MARKER):
                 monkeypatch.setattr(asyncio, "to_thread", real)
                 await remove()
             return found
 
         monkeypatch.setattr(asyncio, "to_thread", slow)
         phone.command("chats.steer", {"text": MARKER}, chat=CHAT, turn=turn.id)
-        await until(lambda: MARKER in turn.steers)
-    await until(lambda: MARKER not in turn.steers)
+        await until(lambda: turn.steer_device(MARKER))
+    await until(lambda: turn.steer_device(MARKER) is None)
     left, _ = store.withdraw(USER, turn.steer_key, None)
     assert left == list(turn.steer_ids)
     assert [text.text for text in turn.steer_ids.values()] == ["stays"]
     release.set()
     await asyncio.wait_for(window.task, 10)
     assert MARKER not in repr([row.content for row in world.messages()])
+
+
+@pytest.mark.parametrize("removed_first", [True, False])
+async def test_the_same_steer_of_two_phones_keeps_the_right_name(world: World, removed_first: bool) -> None:
+    """The text of the phone that stays has its name, whichever phone sent first. A failed one changes no name."""
+    release = asyncio.Event()
+    world.script = holding(release)
+    gone = await world.phone()
+    stays = await world.phone(other_phone(world.relay))
+    world.desk()
+    turn = await world.turn()
+    for phone in (gone, stays) if removed_first else (stays, gone):
+        assert (await phone.ask("chats.steer", {"text": "ok"}, chat=CHAT, turn=turn.id))["code"] == "ok"
+    first = gone if removed_first else stays
+    assert turn.steer_device("ok") == first.name
+    await on_thread(policy.remove_phone, world.engine, USER, gone.id)
+    await on_thread(world.bridge.limits_changed)
+    assert turn.steer_device("ok") == stays.name
+    assert [text.device for text in turn.steer_ids.values()] == [stays.name]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(chats.get_steer_store(), "post", lambda *_: (_ for _ in ()).throw(chats.SteerLimitError("full")))
+        assert (await stays.ask("chats.steer", {"text": "ok"}, chat=CHAT, turn=turn.id))["reason"] == "queue_full"
+    assert turn.steers["ok"] == [stays.name]
+    release.set()
+
+
+def test_each_steer_takes_its_own_name() -> None:
+    """Two phones sent the same text, and the turn reads one after the other."""
+    turn = LiveTurn(CHAT, USER, TurnSettings(), TurnEnd())
+    turn.add_steer("ok", "A")
+    turn.add_steer("ok", "B")
+    applied = {"event": "steer_applied", "data": {"ids": ["1"], "text": "ok"}}
+    named = [live_turns._with_device(turn, applied)["data"].get("from_device") for _ in range(3)]
+    assert named == ["A", "B", None]
 
 
 # These say nothing about a chat. A new event needs a ``chat_id``, or a place here after a decision.
@@ -1458,7 +1492,7 @@ async def test_a_steer_that_nobody_read_is_the_next_message(world: World) -> Non
     assert wrong["code"] == "not_waiting"
     assert (await phone.ask("chats.steer", {"text": "also this"}, chat=CHAT, turn=turn_id))["code"] == "ok"
     turn = await world.turn()
-    assert turn.steers == {"also this": phone.name}
+    assert turn.steer_device("also this") == phone.name
     world.script = finish_turn
     release.set()
     await until(lambda: len(world.messages()) == 4)
@@ -1473,7 +1507,7 @@ async def test_a_refused_steer_leaves_nothing(world: World) -> None:
     turn = await world.turn()
     answer = await phone.ask("chats.steer", {"text": "x" * 30_000}, chat=CHAT, turn=turn.id)
     assert answer["reason"] == "too_long"
-    assert (turn.steers, turn.steer_ids) == ({}, {})
+    assert (turn.steer_device("x" * 30_000), turn.steer_ids) == (None, {})
 
 
 async def test_compact_is_only_for_a_waiting_chat_on_a_skynet_model(world: World) -> None:
