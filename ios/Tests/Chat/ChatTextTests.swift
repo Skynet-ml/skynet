@@ -48,7 +48,9 @@ import Testing
         let texts = try #require(NSDictionary(contentsOf: file) as? [String: String])
         let chatTexts = texts.filter { $0.key.hasPrefix("mobile.chat.") }
         #expect(!chatTexts.isEmpty)
-        for (key, text) in chatTexts {
+        for (key, value) in chatTexts {
+            // `%1$@` is a placeholder and not a price.
+            let text = value.replacing(/%[0-9]+\$/, with: "%")
             for word in ["add funds", "add credit", "top up", "buy", "http", "$"] {
                 #expect(!text.lowercased().contains(word), "\(key)")
             }
