@@ -38,7 +38,7 @@ from functools import partial
 from pathlib import Path
 from types import AsyncGeneratorType
 from typing import Annotated, Any, Literal, NamedTuple, cast
-from uuid import uuid4
+from uuid import UUID, uuid4, uuid5
 
 import anyio
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -53,8 +53,9 @@ from pydantic import (
 )
 from sqlalchemy import ColumnElement, Engine, and_, delete, exists, literal, null, or_, select, type_coerce, update
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
-from starlette.responses import StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
 from ...async_tasks import keep_until_closed
@@ -284,7 +285,7 @@ from .setup_draft import (
     hold_agent_setup_lock,
     release_agent_setup_lock,
 )
-from .turn_events import TURN_END, TurnLog, uses_turn_log
+from .turn_events import TURN_END, TurnLog, join_running_turn, owns_turn, uses_turn_log
 
 logger = logging.getLogger(__name__)
 # A suggestion has a larger prompt than a thinking label, and on a CLI engine a
@@ -332,6 +333,17 @@ _WAKE_TOKEN_SECONDS = 900
 _DETACHED_TOKEN_SECONDS = 24 * 60 * 60
 # How often a detached turn looks for a Stop that another API process stored. The user sees it within 2 seconds.
 _STORED_STOP_SECONDS = 1.0
+# A client that did not start a turn stops and steers it with this and the turn's id, in place of the steer key.
+_TURN_KEY_PREFIX = "turn:"
+# On a detached turn's user row: the steer key that this stands for.
+_STEER_KEY = "steer_key"
+# On the user row of a send that failed before its turn ran. The same send may then start the turn.
+_UNSTARTED_KEY = "turn_unstarted"
+# A chat that a send creates gets its id from the send's own id, so a repeated send meets the same chat.
+_NEW_CHATS = UUID("0b8a5d0c-6f0f-4c5e-9d5e-3f1f6d9b7a14")
+# How long a repeated send waits for the log of a turn that starts now, and how often it looks.
+_FIRST_TURN_SECONDS = 15.0
+_FIRST_TURN_LOOK_SECONDS = 0.2
 # The turns that run without their client, so each task needs a reference until it ends.
 _DETACHED_TASKS: set[asyncio.Task[None]] = set()
 _WAKE_FAILED = "Claude Code did not finish its reply to a background task that ended."
@@ -750,7 +762,25 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "Whether the turn goes on when the client leaves. Its events then have an ``id``, and ``turn_end`` is the "
             "last one. ``conversation_meta`` names the ``turn_id`` with which a client can follow the turn again. "
-            "Send a ``steer_key`` too: Stop needs it. A turn that is not saved, and the desktop app, ignore it."
+            "Stop and steer also take ``turn:<turn_id>`` as the key of such a turn. A turn that is not saved, and the "
+            "desktop app, ignore it."
+        ),
+    )
+    client_turn_id: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9_-]{16,64}$",
+        description=(
+            "Random id that the client gives this message, for example a UUID. A second request with the same id in "
+            "the same chat, or with no ``conversation_id`` when the first one had none, starts and charges no turn: "
+            "it returns the first turn. A client that lost the reply to its request sends the same request again. "
+            "A turn that is not saved ignores it."
+        ),
+    )
+    history: Literal["stored"] | None = Field(
+        default=None,
+        description=(
+            "``stored`` builds the model's history from the saved chat, as the web app does from the messages on "
+            "view. ``chat_history`` and ``compaction_summary`` are then not allowed, and the turn has to be saved."
         ),
     )
 
@@ -781,6 +811,22 @@ class GeneralistAgentRequest(BaseModel):
         """
         if not set(self.media_cards) <= set(self.media_ids):
             raise ValueError("media_cards keys must be in media_ids.")
+        return self
+
+    @model_validator(mode="after")
+    def _one_history(self) -> GeneralistAgentRequest:
+        """Refuse a stored history next to one of the client's own, or without a saved chat.
+
+        Returns:
+            The request.
+
+        Raises:
+            ValueError: ``history`` comes with a field that it does not allow.
+        """
+        if self.history is not None and (
+            "chat_history" in self.model_fields_set or self.compaction_summary is not None or not self.persist
+        ):
+            raise ValueError("history does not go with chat_history, compaction_summary or persist=false.")
         return self
 
 
@@ -865,9 +911,12 @@ class SubagentStopRequest(BaseModel):
     )
 
 
+_STEER_KEY_TEXT = "The turn's key, or ``turn:<turn_id>`` for a detached turn in the caller's own chat."
+
+
 # The key is the ``steer_key`` of the turn's own request, because a new chat has no id yet.
 class TurnStopRequest(BaseModel):
-    steer_key: str = Field(..., min_length=1, max_length=STEER_KEY_MAX_CHARS, description="The running turn's key.")
+    steer_key: str = Field(..., min_length=1, max_length=STEER_KEY_MAX_CHARS, description=_STEER_KEY_TEXT)
 
 
 # T3's confirmed subagent outcome (``ProviderAdapterSubagentOutcome.status``).
@@ -878,7 +927,7 @@ class SubagentStopResponse(BaseModel):
 class SteerMessageRequest(BaseModel):
     """A message for an agent turn that is still running."""
 
-    steer_key: str = Field(..., min_length=1, max_length=STEER_KEY_MAX_CHARS, description="The running turn's key.")
+    steer_key: str = Field(..., min_length=1, max_length=STEER_KEY_MAX_CHARS, description=_STEER_KEY_TEXT)
     text: str = Field(..., min_length=1, max_length=STEER_TEXT_MAX_CHARS, description="The message text.")
     model_parts: list[tuple[int, int]] = Field(
         default_factory=list,
@@ -908,7 +957,7 @@ class SteerMessageResponse(BaseModel):
 class SteerWithdrawRequest(BaseModel):
     """Take back the messages a finished turn never read."""
 
-    steer_key: str = Field(..., min_length=1, max_length=STEER_KEY_MAX_CHARS, description="The turn's key.")
+    steer_key: str = Field(..., min_length=1, max_length=STEER_KEY_MAX_CHARS, description=_STEER_KEY_TEXT)
     ids: list[str] | None = Field(
         default=None, max_length=100, description="Take back only these messages; omitted takes back every one."
     )
@@ -1869,6 +1918,7 @@ def _ensure_conversation(
     environment_id: str | None = None,
     extra_repositories: Sequence[ExtraRepository] = (),
     by_user: bool = True,
+    new_id: str | None = None,
 ) -> tuple[str, str]:
     """Create a new conversation row when one isn't supplied; touch existing rows.
 
@@ -1890,6 +1940,7 @@ def _ensure_conversation(
         environment_id: The caller's environment for a new conversation.
         extra_repositories: The repositories added to a new conversation's own one.
         by_user: False for a follow-up turn, which the user did not read.
+        new_id: The id of a new chat; ``None`` for a random one.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -1914,7 +1965,7 @@ def _ensure_conversation(
                 # The owner's own message: they read the chat to write it.
                 row.last_seen_at = cast(Any, now)
             return cast(str, row.id), cast(str, row.title)
-        new_id = str(uuid4())
+        new_id = new_id or str(uuid4())
         title = schedule_title or _derive_title(user_message, media_name)
         row = AgentConversationModel(
             id=new_id,
@@ -2150,6 +2201,8 @@ def _persist_user_turn(
     scheduled: dict[str, str] | None = None,
     author: str | None = None,
     chained: bool = False,
+    client_turn_id: str | None = None,
+    steer_key: str | None = None,
     session: Session | None = None,
 ) -> int:
     """Insert the user's message into ``agent_messages``.
@@ -2177,6 +2230,8 @@ def _persist_user_turn(
         author: Who sends the message, since an editor also writes in the owner's chat. The chat's
             reads never return it.
         chained: Whether Skynet starts the turn by itself for subagents that such a turn started.
+        client_turn_id: The id that the client gave the send. No other row of the chat has it.
+        steer_key: The key of a detached turn, for a client that knows only the turn.
         session: The caller's open session; None opens one and commits it.
 
     Returns:
@@ -2195,6 +2250,8 @@ def _persist_user_turn(
         metadata[AUTHOR_KEY] = author_mark(author)
     if chained:
         metadata[CHAINED_KEY] = True
+    if steer_key:
+        metadata[_STEER_KEY] = steer_key
     if model_tags:
         metadata["model_tags"] = model_tags
     if scheduled:
@@ -2226,11 +2283,134 @@ def _persist_user_turn(
             tool_calls=None,
             model=None,
             router_metadata=metadata or None,
+            client_turn_id=client_turn_id,
             created_at=datetime.now(UTC),
         )
         session.add(message)
         session.flush()
         return message.id
+
+
+class _RepeatedSendError(Exception):
+    """The chat already has the message of this send, so the send starts no turn."""
+
+
+def _stored_send(session: Session, conversation_id: str | None, client_turn_id: str) -> AgentMessageModel | None:
+    """Find the message that an earlier request with the same id stored.
+
+    Args:
+        session: The open session.
+        conversation_id: The chat.
+        client_turn_id: The send's id.
+
+    Returns:
+        The message, or ``None``.
+    """
+    return session.scalar(
+        select(AgentMessageModel).where(
+            AgentMessageModel.conversation_id == conversation_id, AgentMessageModel.client_turn_id == client_turn_id
+        )
+    )
+
+
+def _never_ran(message: AgentMessageModel) -> bool:
+    """Tell whether a send failed after it stored its message and before its turn ran.
+
+    Args:
+        message: The message.
+
+    Returns:
+        Whether it did.
+    """
+    return bool((message.router_metadata or {}).get(_UNSTARTED_KEY))
+
+
+def _new_chat_id(username: str, client_turn_id: str) -> str:
+    """Return the id of the chat that a send creates.
+
+    The primary key then lets only one of two equal sends create it. The username keeps the chats of two
+    users apart.
+
+    Args:
+        username: The user.
+        client_turn_id: The send's id.
+
+    Returns:
+        The id.
+    """
+    return str(uuid5(_NEW_CHATS, f"{username}\n{client_turn_id}"))
+
+
+class _FirstSend(NamedTuple):
+    """What an earlier request with the same id left: its chat, and its turn if that one ran.
+
+    ``logs`` tells whether that turn is one that writes its events to a log.
+    """
+
+    conversation_id: str
+    turn_id: str | None = None
+    runs: bool = False
+    logs: bool = False
+
+
+def _first_send(engine: Engine, conversation_id: str | None, client_turn_id: str, username: str) -> _FirstSend | None:
+    """Look for an earlier request with the same id.
+
+    Args:
+        engine: The chat database.
+        conversation_id: The chat of the send, or ``None`` for a new one.
+        client_turn_id: The send's id.
+        username: The caller.
+
+    Returns:
+        What it left, or ``None`` when the send is the first one.
+
+    Raises:
+        DomainError: 403 when the caller may not write in the chat, or another user sent the message.
+    """
+    chat_id = conversation_id or _new_chat_id(username, client_turn_id)
+    with Session(engine) as session:
+        chat = session.get(AgentConversationModel, chat_id)
+        if chat is None:
+            return None
+        if not may_continue(session, chat, username):
+            raise DomainError("agent.conversation.forbidden", status=403)
+        message = _stored_send(session, chat_id, client_turn_id)
+        if message is None or _never_ran(message):
+            return _FirstSend(chat_id)
+        metadata = message.router_metadata or {}
+        if metadata.get(AUTHOR_KEY) != author_mark(username):
+            raise DomainError("agent.conversation.forbidden", status=403)
+        # A new chat has no heartbeat before its turn writes one. A process that died leaves the mark of the turn.
+        fresh = datetime.now(UTC) - as_utc(message.created_at) < timedelta(seconds=ACTIVITY_STALE_SECONDS)
+        runs = bool(metadata.get(TURN_RUNS_KEY)) and (fresh or turn_may_run(chat))
+        return _FirstSend(chat_id, str(message.id), runs, _STEER_KEY in metadata)
+
+
+def _turn_key(engine: Engine | None, key: str, username: str) -> tuple[str, str]:
+    """Resolve the key with which a client stops or steers a turn.
+
+    Args:
+        engine: The chat database.
+        key: The turn's steer key, or ``turn:<turn_id>``.
+        username: The caller.
+
+    Returns:
+        The user who started the turn, and the turn's steer key. A key that names no turn of the
+        caller's own chat comes back unchanged, and it reaches nothing.
+    """
+    turn_id = key.removeprefix(_TURN_KEY_PREFIX)
+    if engine is None or turn_id == key or not owns_turn(engine, turn_id, username):
+        return username, key
+    with Session(engine) as session:
+        message = session.get(AgentMessageModel, int(turn_id))
+        chat = session.get(AgentConversationModel, message.conversation_id) if message is not None else None
+        if message is None or chat is None:
+            return username, key
+        metadata = message.router_metadata or {}
+        # The mark is a hash, so the name comes from the users who may write in the chat.
+        by_mark = {author_mark(writer): writer for writer in chat_writers(session, chat)}
+        return by_mark.get(metadata.get(AUTHOR_KEY, ""), username), metadata.get(_STEER_KEY) or key
 
 
 def _may_have_helpers(session: Session, conversation_id: str) -> bool:
@@ -2853,12 +3033,13 @@ def _follows_wake_turn(job_store, conversation_id: str, user_message_id: int) ->
     return before == _WAKE_MARK
 
 
-def _end_turn_mark(job_store, user_message_id: int) -> None:
+def _end_turn_mark(job_store, user_message_id: int, *, unstarted: bool = False) -> None:
     """Take the mark of a running turn from its user row; never raise.
 
     Args:
         job_store: Job-store instance whose engine backs the DB session.
         user_message_id: The row.
+        unstarted: Whether the turn never ran, so the same send may start it.
     """
     try:
         with Session(job_store.engine) as session:
@@ -2867,6 +3048,8 @@ def _end_turn_mark(job_store, user_message_id: int) -> None:
             if message is None:
                 return
             kept = {key: value for key, value in (message.router_metadata or {}).items() if key != TURN_RUNS_KEY}
+            if unstarted and message.client_turn_id is not None:
+                kept[_UNSTARTED_KEY] = True
             message.router_metadata = kept or None
             session.commit()
     except Exception:
@@ -5609,7 +5792,7 @@ def create_generalist_agent_router(
         req: GeneralistAgentRequest,
         current_user: AuthenticatedUserDep,
         authorization: str | None = Header(default=None),
-    ) -> StreamingResponse:
+    ) -> Response:
         """Stream the generalist agent's reasoning, tool calls, and reply as SSE.
 
         Event types: ``conversation_meta`` (only when persistence is on),
@@ -5617,6 +5800,18 @@ def create_generalist_agent_router(
         ``pending_approval``, ``approval_resolved``, ``message_patch``,
         ``message_reset``, ``media_notice`` (the attached files the model cannot
         view), ``done``, ``error``.
+
+        A request that repeats the ``client_turn_id`` of an earlier one starts no turn and
+        costs nothing. The answer depends on the first turn:
+
+        * It runs and writes its events (``detach``): the same stream as
+          ``GET /optimizations/generalist-agent/turns/{turn_id}/events``, from the first event.
+        * Else: a JSON object ``{"conversation_id": "...", "turn_id": "...", "state": "..."}``.
+          ``state`` is ``finished``, or ``running`` for a turn whose events nobody can follow.
+          The client loads the conversation, which holds the reply of a finished turn.
+
+        A client tells the two apart by ``Content-Type``. When the first request failed before its
+        turn ran, the repeated one starts the turn.
 
         Args:
             req: Request body with user message, chat history, wizard
@@ -5629,13 +5824,74 @@ def create_generalist_agent_router(
                 ``get_authenticated_user`` on the same FastAPI app.
 
         Returns:
-            A :class:`StreamingResponse` of Server-Sent Events.
+            Server-Sent Events, or the JSON object above.
+        """
+        send_id = req.client_turn_id
+        if send_id is None or engine is None or not req.persist:
+            return await _answer(req, current_user, authorization)
+        while True:
+            # Before the balance check, so the answer to a repeated send does not depend on what is left.
+            first = await asyncio.to_thread(_first_send, engine, req.conversation_id, send_id, current_user.username)
+            if first is not None and first.turn_id is not None:
+                answer = await _joined(engine, first, send_id, current_user.username)
+                if isinstance(answer, Response):
+                    return answer
+                first = answer
+            if first is not None and req.conversation_id is None:
+                # The first send created its chat and failed.
+                req = req.model_copy(update={"conversation_id": first.conversation_id})
+            # An equal send can store its message after the look. Then the next look finds it.
+            with contextlib.suppress(_RepeatedSendError):
+                return await _answer(req, current_user, authorization)
+
+    async def _joined(engine: Engine, first: _FirstSend, client_turn_id: str, username: str) -> Response | _FirstSend:
+        """Answer a repeated send with its first turn.
+
+        Args:
+            engine: The chat database.
+            first: The first turn.
+            client_turn_id: The send's id.
+            username: The caller.
+
+        Returns:
+            The response, or what the first send left when it failed before its turn ran.
+        """
+        # The turn stores its message some time before it has a log.
+        looks_until = time.monotonic() + _FIRST_TURN_SECONDS
+        while first.runs and first.logs:
+            if (response := await join_running_turn(str(first.turn_id))) is not None:
+                return response
+            if time.monotonic() > looks_until:
+                break
+            await asyncio.sleep(_FIRST_TURN_LOOK_SECONDS)
+            again = await asyncio.to_thread(_first_send, engine, first.conversation_id, client_turn_id, username)
+            if again is None or again.turn_id is None:
+                return again or first
+            first = again
+        state = "running" if first.runs else "finished"
+        return JSONResponse({"conversation_id": first.conversation_id, "turn_id": first.turn_id, "state": state})
+
+    async def _answer(
+        req: GeneralistAgentRequest, current_user: AuthenticatedUser, authorization: str | None
+    ) -> StreamingResponse:
+        """Start a user's turn and stream it.
+
+        Args:
+            req: The request of :func:`generalist_agent`.
+            current_user: The authenticated caller.
+            authorization: The caller's bearer token.
+
+        Returns:
+            The stream.
         """
         # A message without the setting, as of an old window, must not store the default as the user's "off".
         if settings.local_mode and "command_sandbox" in req.model_fields_set:
             await asyncio.to_thread(command_sandbox.remember, req.command_sandbox)
         detached = uses_turn_log(req.detach)
         if detached:
+            if req.steer_key is None:
+                # Stop needs a key, also when the client sent none.
+                req = req.model_copy(update={"steer_key": uuid4().hex})
             authorization = _wake_authorization(
                 current_user.username, authorization, current_user.link_id, _DETACHED_TOKEN_SECONDS
             )
@@ -5729,6 +5985,9 @@ def create_generalist_agent_router(
                     "user_message": _WAKE_MARK,
                     "conversation_id": conversation_id,
                     "chat_history": [],
+                    # Both belong to the user's own message.
+                    "client_turn_id": None,
+                    "history": None,
                     "media_ids": [],
                     "model_tags": [],
                     "model_parts": [],
@@ -5821,6 +6080,8 @@ def create_generalist_agent_router(
                         "compaction_summary": summary,
                         # No client asked for this turn, so nobody follows it.
                         "detach": False,
+                        "client_turn_id": None,
+                        "history": None,
                         "media_ids": [],
                         "model_tags": [],
                         "model_parts": [],
@@ -5879,8 +6140,8 @@ def create_generalist_agent_router(
             stream starts. Auth is already enforced by the route dependency, so
             the turn is always attributed to ``current_user``. A conversation
             ``DomainError`` (403/404), the storage quota ``DomainError`` (409),
-            the ``agent.media.changed`` ``DomainError`` (409) and the attachment
-            404 ``HTTPException`` propagate.
+            the ``agent.media.changed`` ``DomainError`` (409), the attachment
+            404 ``HTTPException`` and a repeated send propagate.
 
             Returns:
                 ``(conversation_id, title, user_message_id, held, keep)``. ``held`` maps
@@ -5891,6 +6152,7 @@ def create_generalist_agent_router(
             """
             if job_store is None or not req.persist:
                 return None, None, None, {}, None
+            new_id = _new_chat_id(current_user.username, req.client_turn_id) if req.client_turn_id else None
             try:
                 # Check the quota for file copies before a new chat is created and
                 # before an edit deletes turns, so a refused copy leaves no empty
@@ -5910,6 +6172,14 @@ def create_generalist_agent_router(
                         .where(AgentConversationModel.id == req.conversation_id)
                         .with_for_update(key_share=True)
                     )
+                    # The lock above holds an equal send back until this one is stored.
+                    earlier = (
+                        _stored_send(session, req.conversation_id or new_id, req.client_turn_id)
+                        if req.client_turn_id
+                        else None
+                    )
+                    if earlier is not None and not _never_ran(earlier):
+                        raise _RepeatedSendError
                     cid, ttl = _ensure_conversation(
                         job_store,
                         req.conversation_id,
@@ -5922,6 +6192,7 @@ def create_generalist_agent_router(
                         environment_id=req.environment_id,
                         extra_repositories=req.extra_repositories,
                         by_user=follow_up is None,
+                        new_id=new_id,
                     )
                     # A scheduled turn runs without code mode, so it leaves a new chat's mode open.
                     if schedule is None and not is_host_cli_model(req.model):
@@ -5945,7 +6216,12 @@ def create_generalist_agent_router(
                         if _rewinds(req)
                         else set()
                     )
-                    if req.edit_user_text is not None:
+                    if earlier is not None:
+                        # The send failed after it had replaced the old turns, so only its own message goes.
+                        carried = (earlier.router_metadata or {}).get("compaction")
+                        session.delete(earlier)
+                        session.flush()
+                    elif req.edit_user_text is not None:
                         found, carried = _discard_from_user_turn(
                             job_store, cid, req.edit_user_text, req.edit_user_occurrence, session=session
                         )
@@ -5979,7 +6255,7 @@ def create_generalist_agent_router(
                         raise DomainError("agent.follow_up.busy", status=409)
                     # An older client sends only its cut history, so its check follows the discard. The
                     # summary of a replaced message covers every run before that message.
-                    if guarded and seen is None and carried is None:
+                    if guarded and seen is None and carried is None and req.history is None:
                         shown = max((turn.id or 0 for turn in req.chat_history), default=0)
                         if misses_scheduled_turn(session, cid, shown):
                             raise DomainError("agent.schedule.running", status=409)
@@ -6017,8 +6293,14 @@ def create_generalist_agent_router(
                         model_parts=req.model_parts,
                         author=current_user.username,
                         chained=chained,
+                        client_turn_id=req.client_turn_id,
+                        steer_key=req.steer_key if uses_turn_log(req.detach) else None,
                         session=session,
                     )
+                    if req.history is not None:
+                        # With the new message, as a summary can be on it. The message itself is no history.
+                        turns, req.compaction_summary = stored_window(session, cid)
+                        req.chat_history = [ChatTurn(**turn) for turn in turns if turn["id"] != user_message_id]
                     # The turn names the chat's own copy of each file, in the
                     # order of ``media``.
                     stored = session.get(AgentMessageModel, user_message_id).router_metadata or {}
@@ -6028,10 +6310,17 @@ def create_generalist_agent_router(
                     session.commit()
                 if after:
                     saved_times.update(_saved_times(before, after))
-            except (DomainError, HTTPException):
+            except (DomainError, HTTPException, _RepeatedSendError):
                 raise
-            except Exception:
+            except Exception as error:
+                if req.client_turn_id and isinstance(error, IntegrityError):
+                    with Session(job_store.engine) as session:
+                        if _stored_send(session, req.conversation_id or new_id, req.client_turn_id) is not None:
+                            raise _RepeatedSendError from error
                 logger.exception("Failed to persist user turn")
+                if req.client_turn_id or req.history is not None:
+                    # Nothing would stop a second turn for this send, and its stored history is not there.
+                    raise HTTPException(status_code=503, detail="The message was not saved. Send it again.") from error
                 return None, None, None, {}, None
             return cid, ttl, user_message_id, held, keep
 
@@ -6060,6 +6349,7 @@ def create_generalist_agent_router(
             await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
             raise _ChatWorksError
         owner = claim.owner
+        user_message_id: int | None = None
         # The claim's ``working`` mark keeps an ownership transfer out until the
         # persistence wrapper takes it over; a turn that stops before then puts it
         # back, here or in the response when the stream never starts.
@@ -6303,6 +6593,8 @@ def create_generalist_agent_router(
             if not conversation_id:
                 await asyncio.to_thread(_release_turn_claim, job_store, req.conversation_id, claim)
         except BaseException:
+            if user_message_id is not None:
+                await _finish_in_thread(_end_turn_mark, job_store, user_message_id, unstarted=True)
             if claim.beat is not None:
                 await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
             raise
@@ -6782,7 +7074,7 @@ def create_generalist_agent_router(
             if stream_started.is_set():
                 return
             if user_message_id is not None:
-                await _finish_in_thread(_end_turn_mark, job_store, user_message_id)
+                await _finish_in_thread(_end_turn_mark, job_store, user_message_id, unstarted=True)
             if claim.beat is not None:
                 await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
 
@@ -7093,10 +7385,12 @@ def create_generalist_agent_router(
 
         Args:
             req: The turn's key.
-            current_user: The authenticated caller; only their own turns stop.
+            current_user: The authenticated caller; only their own turns stop, and with ``turn:<turn_id>``
+                the turns of their own chats.
         """
-        if not stop_turn(current_user.username, req.steer_key) and not settings.local_mode:
-            await asyncio.to_thread(get_pi_subagent_stops().store_turn_stop, req.steer_key, current_user.username)
+        starter, key = await asyncio.to_thread(_turn_key, engine, req.steer_key, current_user.username)
+        if not stop_turn(starter, key) and not settings.local_mode:
+            await asyncio.to_thread(get_pi_subagent_stops().store_turn_stop, key, starter)
 
     @router.post(
         "/optimizations/generalist-agent/subagent-stop",
@@ -7172,6 +7466,21 @@ def create_generalist_agent_router(
             raise HTTPException(status_code=409, detail="The CLI did not confirm the subagent stop.")
         return SubagentStopResponse(outcome=outcome)
 
+    def _own_key(key: str, username: str) -> str:
+        """Resolve the key of a turn that the caller steers.
+
+        Another user's turn uses that user's tools and wallet, so no text of the chat's owner goes into it.
+
+        Args:
+            key: As for :func:`_turn_key`.
+            username: The caller.
+
+        Returns:
+            The steer key of the caller's own turn, else ``key``.
+        """
+        starter, steer_key = _turn_key(engine, key, username)
+        return steer_key if starter == username else key
+
     @router.post(
         "/optimizations/agent-steer",
         response_model=SteerMessageResponse,
@@ -7186,7 +7495,7 @@ def create_generalist_agent_router(
 
         Args:
             req: The turn's key and the message.
-            current_user: The authenticated caller; only their own turns read it.
+            current_user: The authenticated caller; only turns that they started read it.
 
         Returns:
             The stored message's id.
@@ -7197,7 +7506,9 @@ def create_generalist_agent_router(
         """
         try:
             message_id = get_steer_store().post(
-                current_user.username, req.steer_key, mark_model_text(req.text, req.model_parts)
+                current_user.username,
+                _own_key(req.steer_key, current_user.username),
+                mark_model_text(req.text, req.model_parts),
             )
         except SteerInputError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -7224,7 +7535,9 @@ def create_generalist_agent_router(
         Returns:
             Newly withdrawn ids and ids already read by the agent.
         """
-        ids, delivered = get_steer_store().withdraw(current_user.username, req.steer_key, req.ids)
+        ids, delivered = get_steer_store().withdraw(
+            current_user.username, _own_key(req.steer_key, current_user.username), req.ids
+        )
         return SteerWithdrawResponse(ids=ids, delivered=delivered)
 
     @router.post(

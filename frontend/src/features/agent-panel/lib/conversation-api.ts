@@ -35,7 +35,7 @@ import { noteTools } from "./known-tools";
 import { parseStartSteps } from "./start-steps";
 import { parseStoredMedia } from "./stored-media";
 import { parseStoredModelParts, parseStoredModelTags } from "./stored-model-tags";
-import { storedNotices, storedTodos } from "./stream-events";
+import { noteRunningTurn, storedNotices, storedTodos } from "./stream-events";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
 // and freezes the build-time localhost fallback. See shared/lib/api.ts.
@@ -120,13 +120,16 @@ interface RawMessage {
 
 interface RawDetail extends RawSummary {
   owned?: unknown;
+  /** The turn that runs now; null when none runs or the reader does not own the chat. */
+  turn_id?: string | null;
   messages: RawMessage[];
   tool_names?: string[];
 }
 
-/** Read a chat's messages, and note the tools that its text names. */
+/** Read a chat's messages, and note the tools that its text names and the turn that runs. */
 function readMessages(raw: RawDetail, source: ApiSource = "local"): AgentMessage[] {
   noteTools(sourceKey(source, raw.id), raw.tool_names ?? []);
+  noteRunningTurn(sourceKey(source, raw.id), raw.turn_id ?? null);
   return toMessages(raw.messages);
 }
 
