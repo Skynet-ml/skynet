@@ -1014,6 +1014,10 @@ def qr_text_cases(text: str) -> list[dict[str, Any]]:
     cases = [
         ("valid", text, None),
         ("newer version", f"skynet-pair:2:{computer_id}:{secret}", "update_phone"),
+        ("newer version with more fields", f"skynet-pair:2:{computer_id}:{secret}:more", "update_phone"),
+        ("newer version with fewer fields", "skynet-pair:2:other", "update_phone"),
+        ("name only", "skynet-pair", "bad_code"),
+        ("too many fields", f"{text}:more", "bad_code"),
         ("version zero", f"skynet-pair:0:{computer_id}:{secret}", "bad_code"),
         ("version with a zero in front", f"skynet-pair:01:{computer_id}:{secret}", "bad_code"),
         ("version with a sign", f"skynet-pair:+1:{computer_id}:{secret}", "bad_code"),

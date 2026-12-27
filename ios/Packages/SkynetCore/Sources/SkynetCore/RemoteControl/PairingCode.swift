@@ -9,7 +9,7 @@ public struct PairingCode: Sendable {
     /// Reads the text of the QR code.
     public init(scanned text: String) throws {
         let parts = text.utf8.split(separator: UInt8(ascii: ":"), omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
-        guard parts.count == 4, sameBytes(parts[0], "skynet-pair"),
+        guard parts.count >= 2, sameBytes(parts[0], "skynet-pair"),
             (1...5).contains(parts[1].utf8.count), parts[1].utf8.first != UInt8(ascii: "0"),
             parts[1].utf8.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) }),
             let version = Int(parts[1])
@@ -18,7 +18,7 @@ public struct PairingCode: Sendable {
         guard remoteControlVersions.contains(version) else {
             throw version > remoteControlVersions.max() ?? 0 ? RemoteControlError.updatePhone : .updateComputer
         }
-        guard isDeviceID(parts[2]) else { throw RemoteControlError.badCode }
+        guard parts.count == 4, isDeviceID(parts[2]) else { throw RemoteControlError.badCode }
         computerID = parts[2]
         secret = try Self.decode(Array(parts[3].utf8))
     }
