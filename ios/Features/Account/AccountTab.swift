@@ -72,7 +72,9 @@ struct AccountTab: View {
                                 .background(ColorTokens.background.color)
                         }
                 case .consent:
-                    AIConsentAccountView(model: session.consent) { tab in
+                    AIConsentAccountView(
+                        model: session.consent, running: RunningWorkModel(client: session.client)
+                    ) { tab in
                         self.sheet = nil
                         session.tab = tab
                     }

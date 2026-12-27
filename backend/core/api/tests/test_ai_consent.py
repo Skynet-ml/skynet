@@ -493,6 +493,52 @@ def test_a_phone_starts_a_run_only_with_the_consent(phone: _Phone) -> None:
     assert after["counts"][0] == before["counts"][0] + 1
 
 
+def test_a_phone_cancels_a_run_of_the_web_without_the_consent(phone: _Phone) -> None:
+    """After a withdrawal the person can still stop a run, wherever it began.
+
+    Args:
+        phone: A phone over the real run tables, in each token form.
+    """
+    with Session(phone.setup.engine) as session, session.begin():
+        session.add(
+            JobModel(
+                optimization_id="from-web",
+                username=ALICE,
+                status="running",
+                created_at=datetime.now(UTC),
+                payload_overview={"username": ALICE, "optimization_type": "blackbox"},
+            )
+        )
+        session.execute(delete(AiConsentModel))
+
+    assert phone.call("POST", "/optimizations/from-web/cancel").status_code == 200
+
+    assert _run_state(phone)["runs"] == [("from-web", "cancelled")]
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_stops_a_turn_without_the_consent(
+    work: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """The stop of a turn asks for no consent.
+
+    Args:
+        work: The production app and its phone.
+        monkeypatch: Records the stopped turn.
+        form: The token form.
+    """
+    stopped: list[tuple[str, str]] = []
+    monkeypatch.setattr(agent_mod, "stop_turn", lambda owner, key: stopped.append((owner, key)) or True)
+    headers = _headers(form, work.pair)
+    assert work.client.get("/agent/conversations?previews=false&limit=100&offset=0", headers=headers).status_code == 200
+
+    body = {"steer_key": "turn:t"}
+    response = work.client.post("/optimizations/generalist-agent/stop", json=body, headers=headers)
+
+    assert response.status_code == 204
+    assert stopped == [(ALICE, "turn:t")]
+
+
 @pytest.mark.parametrize("path", ["/wizard/setup-draft/submit", "/optimizations/generalist-agent"])
 def test_only_the_web_reads_to_add_funds(work: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, path: str) -> None:
     """The refusal of a low balance states the fact to a phone, and the web and the Mac keep the exact old text.

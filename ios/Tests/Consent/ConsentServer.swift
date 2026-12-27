@@ -45,7 +45,9 @@ actor ConsentServer: SessionTransport {
         guard let (status, body) = answer else { throw URLError(.timedOut) }
         return SessionResponse(status: status, body: Data(body.utf8))
     }
+}
 
+extension SessionTransport {
     /// A client of a signed-in person.
     func signedInClient() async throws -> SignedInClient {
         let store = StubStore()

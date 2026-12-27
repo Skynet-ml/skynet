@@ -25,7 +25,8 @@ struct AIConsentRow: View {
 /// Shows the text again, and gives the consent or takes it back.
 struct AIConsentAccountView: View {
     let model: AIConsentModel
-    /// Opens a tab where the person can stop work that runs.
+    @State var running: RunningWorkModel
+    /// Opens a tab where the person can stop work that this screen cannot stop.
     let openTab: (AppSession.Tab) -> Void
     @State private var isTakenBack = false
     @Environment(\.dismiss) private var dismiss
@@ -51,7 +52,9 @@ struct AIConsentAccountView: View {
                     }
                     .accessibilityIdentifier("take-back-ai")
                 case .notAccepted:
-                    if isTakenBack { stopOffer }
+                    if isTakenBack {
+                        RunningWorkView(model: running) { openTab(.chat) }
+                    }
                     SkynetButton(Localized.text("mobile.consent.allow")) {
                         Task {
                             await model.accept()
@@ -59,7 +62,9 @@ struct AIConsentAccountView: View {
                         }
                     }
                 case .updateRequired:
-                    if isTakenBack { stopOffer }
+                    if isTakenBack {
+                        RunningWorkView(model: running) { openTab(.chat) }
+                    }
                     SkynetText(Localized.text("mobile.consent.update"), color: ColorTokens.text2)
                 }
                 if let failure = model.failure { StepFailure(textKey: failure.textKey) }
@@ -67,19 +72,11 @@ struct AIConsentAccountView: View {
             }
             .padding(SpacingTokens.lg)
         }
-        .disabled(model.isSaving)
-        .overlay { if model.isSaving { WorkingIndicator() } }
+        .disabled(model.isSaving || running.isStopping)
+        .overlay { if model.isSaving || running.isStopping { WorkingIndicator() } }
         .background(ColorTokens.background.color)
-        .interactiveDismissDisabled(model.isSaving)
+        .interactiveDismissDisabled(model.isSaving || running.isStopping)
         .task { await model.load() }
-    }
-
-    private var stopOffer: some View {
-        VStack(alignment: .leading, spacing: SpacingTokens.sm) {
-            SkynetBanner(Localized.text("mobile.consent.taken_back"))
-            SkynetButton(Localized.text("mobile.delete_account.open_runs"), kind: .secondary) { openTab(.runs) }
-            SkynetButton(Localized.text("mobile.consent.open_chat"), kind: .secondary) { openTab(.chat) }
-        }
     }
 }
 #endif
