@@ -19,16 +19,37 @@ final class FakeStore: ComputerPairingStore {
     func deleteAll() throws { saved = [] }
 }
 
+/// One answer that a test sends later.
+final class Gate: Sendable {
+    private let answer = AsyncThrowingStream<[Computer], any Error>.makeStream()
+    private let waiting = AsyncStream<Void>.makeStream()
+
+    func wait() async throws -> [Computer] {
+        waiting.continuation.yield()
+        for try await list in answer.stream { return list }
+        return []
+    }
+    /// Returns when a call waits here.
+    func isReached() async { for await _ in waiting.stream { return } }
+    func open(_ list: [Computer] = []) { answer.continuation.yield(list) }
+    func fail(_ error: any Error) { answer.continuation.finish(throwing: error) }
+}
+
 final class FakeDirectory: ComputerDirectory, @unchecked Sendable {
     var list: [Computer] = []
     var error: (any Error)?
     var removed: [String] = []
+    /// Holds call number n of `computers`, and each `remove`, until its gate opens.
+    var listGates: [Gate] = []
+    var removeGate: Gate?
 
     func computers() async throws -> [Computer] {
+        if !listGates.isEmpty { return try await listGates.removeFirst().wait() }
         if let error { throw error }
         return list
     }
     func remove(_ computerID: String) async throws {
+        _ = try await removeGate?.wait()
         if let error { throw error }
         removed.append(computerID)
     }
@@ -58,8 +79,10 @@ final class FakePairing: ComputerPairing, @unchecked Sendable {
 final class FakeCamera: CameraPermission {
     var isAllowed = true
     var requests = 0
+    var gate: Gate?
     func request() async -> Bool {
         requests += 1
+        _ = try? await gate?.wait()
         return isAllowed
     }
 }
@@ -70,10 +93,13 @@ final class FakeKey: ComputerKeyUnlocking {
     var questions = 0
     var isOpen = false
     var during: () -> Void = {}
+    /// Holds the question for one computer.
+    var gates: [String: Gate] = [:]
 
     func unlock(_ computerID: String) async throws {
         questions += 1
         during()
+        _ = try await gates[computerID]?.wait()
         if let error { throw error }
         isOpen = true
     }

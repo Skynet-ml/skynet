@@ -23,6 +23,7 @@ final class ComputerChatsModel {
     @ObservationIgnored private var link: (any ComputerConnection)?
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var isAsking = false
+    @ObservationIgnored private var isClosed = false
 
     init(computer: PairedComputer, services: ComputerServices) {
         self.computer = computer
@@ -49,15 +50,17 @@ final class ComputerChatsModel {
     /// Asks for Face ID or the passcode, then connects. A second call does nothing, so a view
     /// that appears again does not ask.
     func open() async {
-        guard access != .open, !isAsking else { return }
+        guard access != .open, !isAsking, !isClosed else { return }
         isAsking = true
         defer { isAsking = false }
         do {
             try await services.unlock.unlock(computer.id)
         } catch {
+            guard !isClosed else { return }
             access = error as? UnlockFailure == .noPasscode ? .noPasscode : .locked
             return
         }
+        guard !isClosed else { return }
         access = .open
         if link == nil { connect() }
     }
@@ -70,17 +73,32 @@ final class ComputerChatsModel {
     /// Tries again at once.
     func retry() async {
         if listFailure != nil {
-            close()
+            disconnect()
             connect()
         } else {
             await link?.start()
         }
     }
 
+    /// Ends the use of this model, for example after a removal or a sign-out.
     func close() {
+        isClosed = true
+        access = .locked
+        chats = nil
+        listFailure = nil
+        disconnect()
+    }
+
+    private func disconnect() {
         for task in tasks { task.cancel() }
+        if let link {
+            // The start can still run, and a start after the stop would connect again.
+            Task { [tasks] in
+                await tasks.last?.value
+                await link.stop()
+            }
+        }
         tasks = []
-        if let link { Task { await link.stop() } }
         link = nil
     }
 
@@ -100,15 +118,23 @@ final class ComputerChatsModel {
                 do {
                     for try await chats in await link.chats() {
                         guard !Task.isCancelled else { return }
-                        self?.chats = chats
+                        self?.update(chats)
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
                     self?.listFailure = error as? RelayFailure ?? .unreachable
                 }
             },
-            Task { await link.start() },
+            Task {
+                guard !Task.isCancelled else { return }
+                await link.start()
+            },
         ]
+    }
+
+    /// The list and the state come from two streams, so a list can arrive after the removal.
+    private func update(_ chats: [ComputerChat]) {
+        if connection != .stopped(.removed) { self.chats = chats }
     }
 
     private func update(_ state: RelayState) {

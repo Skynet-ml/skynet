@@ -12,6 +12,7 @@ final class ComputerUnlock {
     private var open: (computerID: String, end: ContinuousClock.Instant)?
     private var timer: Task<Void, Never>?
     private var locks = 0
+    private var questions = 0
 
     init(
         key: any ComputerKeyUnlocking,
@@ -34,11 +35,14 @@ final class ComputerUnlock {
         if isOpen(computerID) { return }
         lock()
         let before = locks
+        questions += 1
+        let question = questions
         // The time counts from the question, so that the key is never open for longer.
         let end = now().advanced(by: Self.lifetime)
         try await key.unlock(computerID)
         guard before == locks, now() < end else {
-            key.lock()
+            // After a newer question the key belongs to another computer.
+            if question == questions { key.lock() }
             throw UnlockFailure.cancelled
         }
         open = (computerID, end)

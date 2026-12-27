@@ -22,6 +22,10 @@ final class AddComputerModel {
     @ObservationIgnored private let replacedID: String?
     @ObservationIgnored private let sleep: @Sendable (Duration) async throws -> Void
     @ObservationIgnored private var pairing: (any ComputerPairing)?
+    /// Changes with each new try and each cancel.
+    @ObservationIgnored private var attempt = 0
+    /// Runs before a pairing is saved or replaced, with the id of the computer.
+    @ObservationIgnored var willSave: (String) -> Void = { _ in }
 
     /// - Parameter replacedID: The old pairing, when the key of the computer changed.
     init(
@@ -36,8 +40,9 @@ final class AddComputerModel {
     /// Opens the scanner. This is the only place that asks for the camera.
     func scan() async {
         cancel()
+        let before = attempt
         let isAllowed = await services.camera.request()
-        guard step == .explain else { return }
+        guard before == attempt else { return }
         step = isAllowed ? .scan : .typeCode(cameraRefused: true)
     }
 
@@ -78,6 +83,7 @@ final class AddComputerModel {
     func cancel() {
         pairing?.cancel()
         pairing = nil
+        attempt += 1
         step = .explain
     }
 
@@ -99,11 +105,15 @@ final class AddComputerModel {
     }
 
     private func save(_ computer: PairedComputer) throws {
+        willSave(computer.id)
         do {
             try services.store.save(computer)
         } catch {
             throw PairingFailure.notSaved
         }
-        if let replacedID, replacedID != computer.id { try? services.store.delete(replacedID) }
+        if let replacedID, replacedID != computer.id {
+            willSave(replacedID)
+            try? services.store.delete(replacedID)
+        }
     }
 }

@@ -62,6 +62,16 @@ struct ComputerChatsModelTests {
         #expect(world.store.saved.isEmpty)
     }
 
+    @Test func aListAfterTheRemovalIsNotShown() async throws {
+        let (model, connection) = try await world.openStudio()
+        connection.state.continuation.yield(.stopped(.removed))
+        await eventually("removed") { model.failure == .removed }
+        connection.list.continuation.yield([ComputerChat(id: "1", title: "Fix", mark: .done)])
+        connection.list.continuation.finish()
+        for _ in 0..<50 { await Task.yield() }
+        #expect(model.chats == nil)
+    }
+
     @Test func aChangedKeyAsksToPairAgain() async throws {
         let (model, connection) = try await world.openStudio()
         connection.state.continuation.yield(.stopped(.keyChanged))
@@ -122,6 +132,18 @@ struct ComputerUnlockTests {
         await #expect(throws: UnlockFailure.cancelled) { try await world.unlock.unlock("c1") }
         #expect(!world.unlock.isOpen("c1"))
         #expect(!world.key.isOpen)
+    }
+
+    @Test func aLateAnswerForTheOldComputerDoesNotCloseTheNewKey() async throws {
+        let gate = Gate()
+        world.key.gates = ["c1": gate]
+        let old = Task { try await world.unlock.unlock("c1") }
+        await gate.isReached()
+        try await world.unlock.unlock("c2")
+        gate.open()
+        await #expect(throws: UnlockFailure.cancelled) { try await old.value }
+        #expect(world.unlock.isOpen("c2"))
+        #expect(world.key.isOpen)
     }
 
     @Test func anotherComputerAsksAgain() async throws {
