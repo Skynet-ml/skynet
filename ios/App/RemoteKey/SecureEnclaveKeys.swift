@@ -38,7 +38,7 @@ struct SecureEnclaveDeviceKey: RemoteKeySigner {
 /// The key that needs Face ID or the passcode.
 ///
 /// `open` asks once and is valid for at most 5 minutes. `end` stops it, and so
-/// does the lock of the phone. `signatureAskingAgain` always asks.
+/// do a move to the background and the lock of the phone. `signatureAskingAgain` always asks.
 actor SecureEnclaveCommandKey: RemoteKeySigner {
     static let maxOpenTime = Duration.seconds(5 * 60)
 
@@ -73,12 +73,10 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
                 try? await Task.sleep(until: until, clock: .continuous)
                 if !Task.isCancelled { await self?.end() }
             },
-            Task { [weak self] in
-                let locks = NotificationCenter.default.notifications(
-                    named: UIApplication.protectedDataWillBecomeUnavailableNotification
-                ).map { _ in }
-                for await _ in locks { await self?.end() }
-            },
+            // The lock notice can come after iOS suspends the app, so the move to the background also ends the use.
+            // The Face ID question does not move the app to the background.
+            watch(UIApplication.didEnterBackgroundNotification),
+            watch(UIApplication.protectedDataWillBecomeUnavailableNotification),
         ]
     }
 
@@ -104,6 +102,12 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
         let context = try await Self.authenticate(reason: reason)
         defer { context.invalidate() }
         return try sign(data, context: context)
+    }
+
+    private func watch(_ name: Notification.Name) -> Task<Void, Never> {
+        Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: name).map({ _ in }) { await self?.end() }
+        }
     }
 
     private func sign(_ data: Data, context: LAContext) throws -> Data {

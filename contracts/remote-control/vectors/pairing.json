@@ -1137,6 +1137,10 @@
     {
       "typed": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
       "clean": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "typed": "ㅤDana⠀ ❤️󠄀",
+      "clean": "Dana ❤"
     }
   ],
   "typed_codes": [

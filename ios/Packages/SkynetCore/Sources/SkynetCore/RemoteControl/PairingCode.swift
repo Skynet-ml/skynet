@@ -55,10 +55,10 @@ public struct PairingCode: Sendable {
 }
 
 /// Makes the name that the computer shows: NFC, at most 64 characters, one kind
-/// of space, and no control or direction characters. The computer refuses others.
+/// of space, and no control, direction or blank characters. The computer refuses others.
 func cleanPhoneName(_ name: String) -> String {
     var kept = String.UnicodeScalarView()
-    for scalar in name.unicodeScalars {
+    for scalar in name.unicodeScalars where !isBlankInName(scalar) {
         switch scalar.properties.generalCategory {
         case .spaceSeparator: kept.append(" ")
         case .control, .format, .surrogate, .privateUse, .lineSeparator, .paragraphSeparator: break
@@ -67,6 +67,16 @@ func cleanPhoneName(_ name: String) -> String {
     }
     let normal = trimSpaces(String(kept).precomposedStringWithCanonicalMapping)
     return trimSpaces(String(String.UnicodeScalarView(normal.unicodeScalars.prefix(64))))
+}
+
+/// Letters, marks and symbols that show as nothing. `pairing.py` has a copy.
+private func isBlankInName(_ scalar: Unicode.Scalar) -> Bool {
+    switch scalar.value {
+    case 0x034F, 0x115F, 0x1160, 0x17B4, 0x17B5, 0x180B...0x180D, 0x180F, 0x2800, 0x3164, 0xFE00...0xFE0F, 0xFFA0,
+        0xE0100...0xE01EF:
+        true
+    default: false
+    }
 }
 
 private func trimSpaces(_ text: String) -> String {

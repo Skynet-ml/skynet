@@ -36,6 +36,7 @@ PHONE_NAMES = [
     ("הטלפון של דנה", "הטלפון של דנה"),
     ("\U0001f4f1" * 70, "\U0001f4f1" * 64),
     ("a" * 63 + " b", "a" * 63),
+    ("\u3164Dana\u2800 \u2764\ufe0f\U000e0100", "Dana \u2764"),
 ]
 BODY_TO_COMPUTER = '{"text":"שלום from the phone"}'.encode()
 BODY_TO_PHONE = b'{"text":"hello from the computer"}'

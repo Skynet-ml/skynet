@@ -81,8 +81,9 @@ Both decoders must accept the same texts. `strict_json` in the vectors tests thi
 * Bytes are base64url with no padding, and unused bits are zero.
 * A version list has 1 to 16 numbers from 1 to 65535 that only go up.
 * An account and a phone name are compared as bytes. Swift alone would call two Unicode forms equal.
-* A phone name has 1 to 64 characters in NFC, with no control, direction or invisible characters, and U+0020 as the
-  only space. The phone cleans the name. The computer refuses a name that is not clean.
+* A phone name has 1 to 64 characters in NFC, with no control, direction or blank characters, and U+0020 as the
+  only space. The blank characters are U+034F, U+115F, U+1160, U+17B4, U+17B5, U+180B to U+180D, U+180F, U+2800,
+  U+3164, U+FE00 to U+FE0F, U+FFA0 and U+E0100 to U+E01EF. The phone cleans the name. The computer refuses a name that is not clean.
 
 A message with two faults is always refused, but the two sides can give different codes for it.
 
@@ -331,7 +332,7 @@ PYTHONPATH=. uv run --extra dev python ../contracts/remote-control/generate_vect
 PYTHONPATH=. uv run --extra dev python ../contracts/remote-control/generate_protocol_vectors.py
 uv run --extra dev pytest core/remote_control -q
 
-cd ios/Packages/SkynetCore
+cd ../ios/Packages/SkynetCore
 WRITE_SWIFT_VECTORS=1 swift test    # writes the two Swift files; run the Python tests after it
 swift test
 ```

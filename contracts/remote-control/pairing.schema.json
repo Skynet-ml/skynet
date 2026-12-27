@@ -42,7 +42,7 @@
       }
     },
     "account": {
-      "description": "Opaque account name, 1 to 256 UTF-8 bytes.",
+      "description": "Opaque account name. maxLength counts characters; both sides also refuse more than 256 UTF-8 bytes.",
       "type": "string",
       "minLength": 1,
       "maxLength": 256
