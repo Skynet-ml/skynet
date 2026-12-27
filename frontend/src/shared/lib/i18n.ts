@@ -35,7 +35,7 @@ export function isolateValue(value: string): string {
 // A number under one of these names is an amount. Other names can hold a year, a line or an id,
 // where a separator is wrong.
 const AMOUNT_NAMES = new Set(
-  "count n total shown max min chars rows added removed additions deletions done failed selected skipped deleted tokens".split(
+  "count n total train_count val_count test_count index current shown max chars rows added removed additions deletions done failed selected skipped deleted tokens".split(
     " ",
   ),
 );

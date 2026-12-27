@@ -22,6 +22,8 @@ void test("amounts get digit groups, and years, lines and ids do not", () => {
   assert.equal(formatTemplate(lines, { count: 1 }, "en"), "1 line");
   assert.equal(formatTemplate("{count} of {max}", { count: 1200, max: 8000 }, "de"), "1.200 of 8.000");
   assert.equal(formatTemplate("{from} to {to}, #{number}", { from: 2026, to: 2046, number: 2178 }, "en"), "2026 to 2046, #2178");
+  assert.equal(formatTemplate("{min} to {max}", { min: 1900, max: "2100" }, "en"), "1900 to 2100");
+  assert.equal(formatTemplate("{index} of {total}", { index: 1200, total: 1500 }, "en"), "1,200 of 1,500");
   assert.equal(formatTemplate("{total}", { total: 0.25 }, "en"), "0.25");
 });
 
