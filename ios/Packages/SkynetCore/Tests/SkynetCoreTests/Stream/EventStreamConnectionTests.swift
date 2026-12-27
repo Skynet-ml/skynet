@@ -63,4 +63,15 @@ private struct ConnectionLost: Error {}
         do { try checkEventStreamResponse(response) } catch { thrown = error as? EventStreamError }
         #expect(thrown == expected)
     }
+
+    /// A short body can end before the caller has the stream.
+    @Test(.timeLimit(.minutes(1))) func theEndOfAShortStreamIsReported() async throws {
+        for _ in 0..<2000 {
+            let (ended, end) = AsyncStream.makeStream(of: Void.self)
+            for try await _ in eventStream(from: AsyncStream<[UInt8]> { $0.finish() }, onEnd: { end.yield() }) {}
+            var ends = ended.makeAsyncIterator()
+            // A lost handler gives `nil`: nothing holds `end` then.
+            #expect(await ends.next() != nil)
+        }
+    }
 }
