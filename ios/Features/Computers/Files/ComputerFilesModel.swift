@@ -1,0 +1,304 @@
+import Foundation
+import Observation
+
+/// The files panel of a computer chat: the tree of one approved folder, the search, and one open file.
+///
+/// It keeps everything in memory only. When the computer takes the permission back, it drops everything.
+@MainActor
+@Observable
+final class ComputerFilesModel {
+    struct Row: Identifiable, Equatable {
+        enum Kind: Equatable {
+            case folder(isOpen: Bool)
+            case file
+            /// The folder at `path` has no files that the phone can see.
+            case empty
+            case loading
+            /// The folder at `path` has another page.
+            case more
+            case failed(ComputerFileFailure)
+        }
+
+        let path: String
+        let name: String
+        let depth: Int
+        let kind: Kind
+
+        var id: String {
+            switch kind {
+            case .folder, .file: path
+            // No file name has a NUL.
+            case .empty, .loading, .more, .failed: path + "\0"
+            }
+        }
+    }
+
+    enum Search: Equatable {
+        case none
+        case searching
+        case found(ComputerFileMatches)
+        case failed(ComputerFileFailure)
+    }
+
+    struct OpenFile: Equatable {
+        enum Phase: Equatable {
+            case loading
+            case ready(ComputerFileContent)
+            case failed(ComputerFileFailure)
+        }
+
+        let path: String
+        /// The line that a chat or a diff named.
+        let line: Int?
+        fileprivate(set) var phase: Phase = .loading
+        /// The size on the computer.
+        fileprivate(set) var size = 0
+        /// False shows a Markdown file as its source.
+        fileprivate(set) var showsMarkdown: Bool
+
+        var name: String { path.split(separator: "/").last.map(String.init) ?? path }
+
+        var isMarkdown: Bool {
+            ["md", "markdown"].contains((path as NSString).pathExtension.lowercased())
+        }
+
+        /// The line to show, when the phone has it.
+        var shownLine: Int? {
+            guard let line, case .ready(.text(let lines, _)) = phase, line <= lines.count else { return nil }
+            return line
+        }
+
+        var isLineMissing: Bool {
+            guard line != nil, case .ready(.text) = phase else { return false }
+            return shownLine == nil
+        }
+    }
+
+    private struct Listing {
+        let request = UUID()
+        var entries: [ComputerFileEntry] = []
+        var next: String?
+        var isLoading = true
+        var failure: ComputerFileFailure?
+    }
+
+    /// The approved folders. Empty while files are off on the computer.
+    private(set) var folders: [ComputerFileFolder] = []
+    private(set) var folder: ComputerFileFolder?
+    /// The computer took back the permission while the panel was in use.
+    private(set) var wasTurnedOff = false
+    private(set) var search: Search = .none
+    private(set) var file: OpenFile?
+
+    private var listings: [String: Listing] = [:]
+    private var openFolders: Set<String> = []
+
+    @ObservationIgnored private let computer: any ComputerFileReading
+    /// An answer of an earlier search or file does not count.
+    @ObservationIgnored private var searchRequest = UUID()
+    @ObservationIgnored private var fileRequest = UUID()
+
+    init(computer: any ComputerFileReading) {
+        self.computer = computer
+    }
+
+    /// The tree as a flat list, for a lazy list on the screen.
+    var rows: [Row] { rows(in: "", depth: 0) }
+
+    // MARK: - Folders
+
+    /// Call it with the limits that the computer sends, at the start and after each change.
+    func update(folders: [ComputerFileFolder]) async {
+        self.folders = folders
+        if let folder {
+            if let present = folders.first(where: { $0.id == folder.id }) {
+                self.folder = present
+            } else {
+                turnOff()
+            }
+        } else if let first = folders.first {
+            await choose(first)
+        }
+    }
+
+    func choose(_ folder: ComputerFileFolder) async {
+        guard folders.contains(folder) else { return }
+        clear()
+        self.folder = folder
+        wasTurnedOff = false
+        await load("")
+    }
+
+    // MARK: - Tree
+
+    func toggle(_ path: String) async {
+        if openFolders.remove(path) != nil { return }
+        openFolders.insert(path)
+        if listings[path] == nil || listings[path]?.failure != nil { await load(path) }
+    }
+
+    /// Loads the next page of a folder, or tries again after an error.
+    func loadMore(_ path: String) async {
+        guard let listing = listings[path], !listing.isLoading else { return }
+        await load(path, after: listing)
+    }
+
+    /// Loads the first page of each open folder again.
+    func refresh() async {
+        guard folder != nil else { return }
+        let paths = openFolders.filter { listings[$0] != nil }.sorted()
+        listings = [:]
+        await load("")
+        for path in paths where openFolders.contains(path) { await load(path) }
+    }
+
+    private func load(_ path: String, after last: Listing? = nil) async {
+        guard let folder else { return }
+        var listing = Listing()
+        listing.entries = last?.entries ?? []
+        listing.next = last?.next
+        listings[path] = listing
+        let request = listing.request
+        do {
+            let page = try await computer.list(folder.id, path: path, after: listing.next)
+            guard listings[path]?.request == request else { return }
+            let known = Set(listing.entries.map(\.name))
+            listing.entries += page.entries.filter { !known.contains($0.name) }
+            listing.next = page.next
+        } catch {
+            guard listings[path]?.request == request, !isTurnedOff(error) else { return }
+            listing.failure = ComputerFileFailure(error)
+        }
+        listing.isLoading = false
+        listings[path] = listing
+    }
+
+    private func rows(in path: String, depth: Int) -> [Row] {
+        guard let listing = listings[path] else { return [] }
+        var rows: [Row] = []
+        for entry in listing.entries {
+            let child = path.isEmpty ? entry.name : "\(path)/\(entry.name)"
+            let isOpen = openFolders.contains(child)
+            rows.append(Row(
+                path: child, name: entry.name, depth: depth, kind: entry.isFolder ? .folder(isOpen: isOpen) : .file))
+            if entry.isFolder, isOpen { rows += self.rows(in: child, depth: depth + 1) }
+        }
+        let end: Row.Kind? =
+            if listing.isLoading { .loading }
+            else if let failure = listing.failure { .failed(failure) }
+            else if listing.next != nil { .more }
+            else if listing.entries.isEmpty { .empty }
+            else { nil }
+        if let end { rows.append(Row(path: path, name: "", depth: depth, kind: end)) }
+        return rows
+    }
+
+    // MARK: - Search
+
+    /// An empty text shows the tree again.
+    func find(_ text: String) async {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = UUID()
+        searchRequest = request
+        guard let folder, !query.isEmpty else {
+            search = .none
+            return
+        }
+        search = .searching
+        do {
+            let matches = try await computer.search(folder.id, query: query)
+            if searchRequest == request { search = .found(matches) }
+        } catch {
+            guard searchRequest == request, !isTurnedOff(error) else { return }
+            search = .failed(ComputerFileFailure(error))
+        }
+    }
+
+    // MARK: - File
+
+    /// Opens a file of the present folder. A chat or a diff gives the line too.
+    func open(_ path: String, line: Int? = nil) async {
+        guard let folder else { return }
+        let request = UUID()
+        fileRequest = request
+        var opened = OpenFile(path: path, line: line, showsMarkdown: line == nil)
+        file = opened
+        do {
+            let (content, size) = try await read(path, in: folder, request: request)
+            opened.size = size
+            opened.phase = .ready(content)
+        } catch {
+            guard fileRequest == request, !isTurnedOff(error) else { return }
+            opened.phase = .failed(ComputerFileFailure(error))
+        }
+        // The person closed the file, or opened another one.
+        if fileRequest == request, file != nil { file = opened }
+    }
+
+    func tryFileAgain() async {
+        guard let file else { return }
+        await open(file.path, line: file.line)
+    }
+
+    func showMarkdown(_ shows: Bool) {
+        file?.showsMarkdown = shows
+    }
+
+    func closeFile() {
+        fileRequest = UUID()
+        file = nil
+    }
+
+    private func read(
+        _ path: String, in folder: ComputerFileFolder, request: UUID
+    ) async throws -> (ComputerFileContent, size: Int) {
+        do {
+            return try await readParts(path, in: folder, request: request)
+        } catch ComputerFileError.refused("changed") {
+            // An agent often writes the file that the person reads.
+            return try await readParts(path, in: folder, request: request)
+        }
+    }
+
+    private func readParts(
+        _ path: String, in folder: ComputerFileFolder, request: UUID
+    ) async throws -> (ComputerFileContent, size: Int) {
+        var part = try await computer.read(folder.id, path: path, offset: 0, version: nil)
+        let first = part
+        var data = part.data
+        let limit = first.kind == .picture ? ComputerFileLimits.pictureBytes : ComputerFileLimits.textBytes
+        while let next = part.next {
+            guard fileRequest == request else { throw CancellationError() }
+            guard next == data.count, !part.data.isEmpty, data.count < limit else {
+                throw ComputerFileError.refused("invalid")
+            }
+            part = try await computer.read(folder.id, path: path, offset: next, version: first.version)
+            data += part.data
+        }
+        return (ComputerFileContent(kind: first.kind, data: data, isCut: first.isCut), first.size)
+    }
+
+    // MARK: - Permission
+
+    /// Handles the refusal of a computer that does not allow the folder any more.
+    private func isTurnedOff(_ error: any Error) -> Bool {
+        guard error as? ComputerFileError == .refused("not_allowed") else { return false }
+        folders.removeAll { $0.id == folder?.id }
+        turnOff()
+        return true
+    }
+
+    private func turnOff() {
+        clear()
+        folder = nil
+        wasTurnedOff = true
+    }
+
+    private func clear() {
+        closeFile()
+        listings = [:]
+        openFolders = []
+        searchRequest = UUID()
+        search = .none
+    }
+}
