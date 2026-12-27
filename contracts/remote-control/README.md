@@ -1,4 +1,4 @@
-# Remote control: pairing and encrypted sessions
+# Remote control: pairing, encrypted sessions and the message list
 
 A phone can steer chats that run commands on a person's computer. This contract lets the two devices trust each
 other's keys and encrypt between them. The server between them is not trusted. The module has no network, storage or
@@ -6,10 +6,10 @@ screen code, and it does not know which route carries a message.
 
 | Side | Code |
 | --- | --- |
-| Computer | `backend/core/remote_control/pairing.py`, `session.py` |
+| Computer | `backend/core/remote_control/pairing.py`, `session.py`, `protocol.py` |
 | Phone | `ios/Packages/SkynetCore/Sources/SkynetCore/RemoteControl/`, keys in `ios/App/RemoteKey/` |
-| Shapes | `pairing.schema.json` |
-| Test vectors | `vectors/pairing.json` (made by Python), `vectors/pairing-swift.json` (made by Swift) |
+| Shapes | `pairing.schema.json`, `protocol.schema.json` (made from the table in `protocol.py`) |
+| Test vectors | `vectors/pairing.json`, `vectors/protocol.json` (made by Python), `vectors/pairing-swift.json`, `vectors/protocol-swift.json` (made by Swift) |
 
 ## Threats and controls
 
@@ -19,8 +19,8 @@ Python tests are in `backend/core/remote_control/tests/`. Swift tests are in
 | Threat | Control | Test |
 | --- | --- | --- |
 | Someone takes the account | A sign-in alone gives no control. A phone must pair, and a person at the computer confirms it. | `test_no_allow_stores_nothing`, `test_sixth_try_is_refused`, `test_late_secret_is_refused` |
-| Someone takes the phone session token | Each session and each command needs a signature from a P-256 key in the Secure Enclave. The keys cannot leave the phone. | `test_computer_refuses_a_bad_answer` (wrong phone). The command signature comes with the command list. The Secure Enclave needs the check on an iPhone below. |
-| Someone takes the open phone | The command key asks for Face ID or the passcode when a computer is opened. This is valid for at most 5 minutes, also while the app stays open, and ends when the phone locks. Each approve asks again. So does each text in a chat that acts with no question. The computer or web can remove the phone at once. | `test_removed_phone_is_refused`. The Face ID part needs the check on an iPhone below. |
+| Someone takes the phone session token | Each session and each command needs a signature from a P-256 key in the Secure Enclave. The keys cannot leave the phone. | `test_computer_refuses_a_bad_answer` (wrong phone), `test_command_vectors` and `test_invalid_commands` (wrong key and signature). The Secure Enclave needs the check on an iPhone below. |
+| Someone takes the open phone | The command key asks for Face ID or the passcode when a computer is opened. This is valid for at most 5 minutes, also while the app stays open, and ends when the phone locks. Each approve asks again. So does each text in a chat that acts with no question. The computer or web can remove the phone at once. | `test_removed_phone_is_refused`, `eachCommandUsesItsKey`. The Face ID part needs the check on an iPhone below. |
 | Our server reads content | The body of each message is encrypted between phone and computer. | `test_messages_go_both_ways`, `test_changed_message_is_refused_and_changes_nothing`, `refusesAChangedMessage` |
 | Our server swaps a key | Both keys have a MAC from a secret that never goes to the server. | `test_computer_refuses_a_bad_request`, `test_offer_shows_no_secret`, `refusesABadMessage` |
 | Someone sees the pairing code and uses it first | The phone and the computer show the same 6 digits. The person compares them before "Allow". | `test_changed_keys_or_name_change_the_digits`, `test_phone_needs_the_person_for_a_typed_code`, `test_used_secret_is_refused`, `changedNameOrKeysChangeTheDigits` |
@@ -181,16 +181,121 @@ an old app cannot name the older side.
 Each time limit uses a monotonic clock and the wall clock, and ends when one of them reaches it. A monotonic clock can
 stop while a computer sleeps, and a person can set a wall clock back.
 
+## Message list
+
+`COMMANDS` in `protocol.py` is the one table: the type of each command, its group, its key, the ids that it needs, its
+body and its result. The limits, the relay and the handlers import it. `protocol.schema.json` shows every field. A
+test compares the Swift list with it.
+
+| Column | Meaning |
+| --- | --- |
+| `group` | The limit on the computer that holds for the command. A group that is off gives `not_allowed`. A group that is not built gives `not_supported`. |
+| `key` | `device` signs with no question. `command` needs Face ID or the passcode. The computer refuses the other key with `wrong_key`, in both directions. |
+| `work` | The command starts or continues work, so the mode limit holds for it. |
+| `consent` | The command sends new content to a model, so the server first checks the AI consent. |
+
+**Form.** The plaintext in a session message is a head line in JSON, one line feed, and the body in JSON. The type is in
+the readable header of the session. It must be the same as the type in the head, which the signature covers. The
+strict JSON rules above hold for commands, and a body can also have `true` and `false`. The phone ignores a field or an
+event that it does not know, so that a newer computer can add one.
+
+| Message | From | Head |
+| --- | --- | --- |
+| a command type | phone | `type`, `command_id`, `counter`, `expires_at`, `chat_id`, `turn_id`, `call_id`, `signature`. An id that is not used is empty. |
+| `remote.ready` | computer | none. The body has the time of the computer, the app version and the limits. It is the first message. |
+| `remote.result` | computer | `command_id`, `type`, `code`, `reason`, `message`, `repeated` |
+| `remote.events` | computer | `sequence`, `signature` |
+
+**Parts.** Each message from the computer goes in 1 to 64 parts. A part is its number (4 bytes, big-endian, from 1), the
+count (4 bytes), and the bytes. The parts of two messages never mix. A command has no parts and must fit into 256 KB.
+
+**Signed bytes.** These labels follow the rules of the canonical bytes above:
+
+| Label | Fields | Use |
+| --- | --- | --- |
+| `message/command` | version, computer id, phone id, session id, counter, expiry, command id, type, chat id, turn id, call id, SHA-256 of the body | ECDSA of the phone |
+| `message/events` | version, computer id, phone id, session id, sequence, SHA-256 of the body | ECDSA of the computer |
+| `message/approval` | kind, tool, title, detail, reason, arguments, folder id, folder name, session warning, count of choices, each choice | SHA-256, the request hash |
+| `message/content` | type, chat id, turn id, call id, SHA-256 of the body | SHA-256. It tells if a repeat has the same content. |
+
+The two hashes of the body cover its exact bytes. Nobody writes the JSON again, so number forms and Unicode cannot
+change a hash.
+
+**Refused fields.** No command has a field for a provider key, password, token, sign-in command, raw folder path or
+sandbox switch. A test walks all schemas and fails for such a name. A folder, account and saved key is an opaque id. It
+cannot have `/`, `\`, `.`, `:` or `@`. A `path` is a place inside the project: no start at a root, drive or home folder,
+no `.` or `..` step, no backslash and no colon. The handler must still check links.
+
+### Time and repeats
+
+* `remote.ready` has the time of the computer. The phone adds the time that passed on its own steady clock, and 60
+  seconds. So a wrong date on the phone does not matter. A server that delays a message only makes commands end earlier.
+* Each command has a counter that only goes up in a session. A lower one is `replayed`.
+* A command id is 16 random bytes. The computer stores it before the work starts. `CommandLog` is the interface of the
+  store, and `earlier_result` decides:
+
+| The id is | Answer |
+| --- | --- |
+| new | Do the work, then store the result |
+| known, and the content is the same | The first result, with `repeated` true. The store can keep only the code and ids, so the body can miss fields. |
+| known, and the content is not the same | `command_changed` |
+| known, and the work still runs | `in_progress` |
+| known, and the app stopped before the result | `result_unknown`. The work does not run again. |
+
+To read a list again, the phone sends a new command id.
+
+### Approvals
+
+The snapshot and the event `chat.approval` have exactly the fields that the phone shows and hashes. `arguments` is text:
+the computer makes it one time, keeps it, and hashes the same text later. The phone shows each of these fields. It also
+makes control and direction characters visible. The signature binds the chat, turn and call. The hash binds the rest.
+
+A request can have 20,000 code points in title, detail, reason and arguments together. A larger one arrives cut, with
+`complete` false. Then the Swift type refuses to make an approval, and the screen says "Approve this on your computer".
+The computer refuses it too. Deny always works. Swift makes an approval only from the request, never from a free hash.
+
+`check_approval` runs under the lock of the waiting requests, together with the answer. So the first answer wins. The
+others get `not_waiting`, and the event `chat.answered` with the name of the device that answered.
+
+### Events and snapshots
+
+* The number of a batch goes up by 1 in the session, over all chats. A changed batch is `bad_signature`. A repeated one
+  is `replayed`. After a gap or a wrong order, all is `events_missing`: the phone shows an error and opens a new session.
+* `chats.open` returns a snapshot, and live events of that chat follow. A phone follows one chat at a time. The events
+  `chat.changed` and `chat.gone` come for each chat that it may see.
+* `chats.follow` continues after `last_event_id` in the log `log_id`. When the id is gone or the log is new, the result
+  has a new `snapshot`.
+* **Seam to the chat stream contract.** `data` in `chat.event`, in a message and in `turn` is the JSON text of the chat
+  stream contract. This module carries it as text and never reads it. The app gives `data` of `chat.event` to the
+  reducer of that contract. For the approval and question cards it uses `chat.approval` and `chat.question`, and not the
+  matching events inside `data`.
+* `terminal.output` has the position of its text in code points from the start of the terminal. `skipped` counts the
+  code points that were left out before it: the screen shows "output skipped".
+* The push signal goes to our server and is not encrypted. It has a type, the opaque chat id and the event id only.
+
+**Size of a snapshot**, measured with 50 messages of one length:
+
+| Characters in each message | English | Hebrew |
+| --- | --- | --- |
+| 1,000 | 53 KB, 1 part | 92 KB, 1 part |
+| 4,000 | 199 KB, 1 part | 356 KB, 2 parts |
+| 20,000 | 981 KB, 4 parts | 1,762 KB, 7 parts |
+
+The encrypted text is about one third larger.
+
 ## Error codes
 
-Both sides: `malformed`, `too_large`, `bad_key`, `bad_mac`, `bad_commitment`, `bad_signature`, `bad_message`,
-`wrong_account`, `wrong_computer`, `wrong_phone`, `wrong_session`, `wrong_state`, `reused_key`, `replayed`, `expired`,
-`closed`, `session_full`, `update_phone`, `update_computer`. Only the phone: `bad_code`, `refused`,
-`digits_not_confirmed`. Only the computer:
-`used`, `too_many_tries`, `removed`.
+`Code` in `protocol.py` and `RemoteControlError` in Swift have the same list. A test compares them. With no common
+version, the code names the older side: `update_phone` ("Update Skynet on your phone") or `update_computer` ("Update
+Skynet on your computer"). A handler puts its own short code, such as `branch_exists`, in `reason` with the code
+`failed`, and its plain text in `message`.
 
 ## What the caller must do
 
+* Give each command from `ComputerChannel.read` to `earlier_result` first, then to the limits, then to the handler.
+  Store a refusal of the limits as its result. Answer a `CommandRefusedError` with its code. A text that is no command
+  gets no answer.
+* Send the texts of one channel in the order in which they were made.
 * Take the account from the own sign-in, never from a message. Remove the pairs of an account when it signs out.
 * On the phone, follow the rule for the phone screen above.
 * On the computer, answer `is_paired` from the current list. The module asks before each use of a session. A removed
@@ -218,15 +323,16 @@ not tested.
 All keys in the vectors are test keys. The files hold no private key and no derived key. Both languages make each
 private key from its name: a zero byte, then the first 31 bytes of SHA-256 of `skynet-remote TEST ONLY <name>`. The
 pairing secret is only in the QR text and the typing code. Python signs them with RFC 6979, so a new run gives the same file. Swift uses
-random numbers in a signature, so a new run changes the signatures in `pairing-swift.json`.
+random numbers in a signature, so a new run changes the signatures in the two Swift files.
 
 ```bash
 cd backend
 PYTHONPATH=. uv run --extra dev python ../contracts/remote-control/generate_vectors.py
-uv run --extra dev pytest core/remote_control/tests/test_pairing.py core/remote_control/tests/test_session.py -q
+PYTHONPATH=. uv run --extra dev python ../contracts/remote-control/generate_protocol_vectors.py
+uv run --extra dev pytest core/remote_control -q
 
 cd ios/Packages/SkynetCore
-WRITE_SWIFT_VECTORS=1 swift test    # writes pairing-swift.json; run the Python tests after it
+WRITE_SWIFT_VECTORS=1 swift test    # writes the two Swift files; run the Python tests after it
 swift test
 ```
 
