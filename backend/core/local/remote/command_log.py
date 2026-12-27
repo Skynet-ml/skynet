@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
-from typing import TypeGuard
+from typing import Any, TypeGuard
 from uuid import uuid4
 
 from sqlalchemy import Engine, delete, select, update
@@ -125,7 +126,7 @@ class StoredCommandLog(CommandLog):
             return False
         return True
 
-    def finish(self, phone_id: str, command_id: str, result: Result, detail: str | None = None) -> None:
+    def finish(self, phone_id: str, command_id: str, result: Result, detail: Mapping[str, str] | None = None) -> None:
         """Store the code, the reason and the ids of a result. The first result stays.
 
         The rest of the body and the message are not stored, because they can hold text of a chat or a file.
@@ -134,8 +135,8 @@ class StoredCommandLog(CommandLog):
             phone_id: The phone.
             command_id: The id of the command.
             result: The result.
-            detail: What the person reads in the log: a folder, a path, a branch or a commit. Never text of a
-                message, an answer, terminal input or a file.
+            detail: What only the person at this computer reads in the log, such as ``folder``, ``path``,
+                ``branch`` and ``commit``. Never text of a message, an answer, terminal input or a file.
         """
         with Session(self._engine) as session, session.begin():
             session.execute(
@@ -152,7 +153,7 @@ class StoredCommandLog(CommandLog):
                     # A handler gives a short word here. Anything else could be text.
                     reason=result.reason if re.fullmatch(WORD["pattern"], result.reason) else None,
                     ids={name: value for name, value in result.body.items() if _is_id(name, value)},
-                    detail=detail[:DETAIL_MAX] if detail else None,
+                    detail={name: value[:DETAIL_MAX] for name, value in detail.items()} if detail else None,
                 )
             )
 
@@ -172,7 +173,7 @@ class StoredCommandLog(CommandLog):
             return LogEntry(row.content_hash, _state(row), result)
 
 
-def entries(engine: Engine, username: str, limit: int = 200) -> list[dict[str, str | None]]:
+def entries(engine: Engine, username: str, limit: int = 200) -> list[dict[str, Any]]:
     """List the newest commands for the person.
 
     Args:

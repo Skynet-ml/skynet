@@ -293,7 +293,7 @@ def create_local_remote_control_router(*, job_store: Any) -> APIRouter:
     @router.get("/local/remote-control/log", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def read_log(
         user: AuthenticatedUserDep, limit: Annotated[int, Query(ge=1, le=1000)] = 200
-    ) -> dict[str, list[dict[str, str | None]]]:
+    ) -> dict[str, list[dict[str, Any]]]:
         """List the newest commands of the phones.
 
         Args:

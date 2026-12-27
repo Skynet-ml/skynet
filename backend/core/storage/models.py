@@ -3286,4 +3286,4 @@ class RemoteControlCommandModel(Base):
     result: Mapped[str | None] = mapped_column(String(64), nullable=True)
     reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     ids: Mapped[dict[str, str]] = mapped_column(JSON_STORE, nullable=False, default=dict)
-    detail: Mapped[str | None] = mapped_column(Text, nullable=True)
+    detail: Mapped[dict[str, str] | None] = mapped_column(JSON_STORE, nullable=True)

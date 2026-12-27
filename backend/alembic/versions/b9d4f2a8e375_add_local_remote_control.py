@@ -84,7 +84,7 @@ def upgrade() -> None:
         sa.Column("result", sa.String(length=64), nullable=True),
         sa.Column("reason", sa.String(length=64), nullable=True),
         sa.Column("ids", postgresql.JSONB(), nullable=False),
-        sa.Column("detail", sa.Text(), nullable=True),
+        sa.Column("detail", postgresql.JSONB(), nullable=True),
     )
     op.create_index("ix_remote_control_commands_received_at", "remote_control_commands", ["received_at"])
 

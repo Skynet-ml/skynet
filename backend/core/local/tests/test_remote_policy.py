@@ -45,7 +45,7 @@ from ..chat_providers.base import ChatMode
 from ..remote import command_log, dialog_proof, policy
 from ..remote.dialog_proof import Change, WaitingChange
 from ..remote.policy import LimitError
-from ..remote.private_files import PrivateFileError, check_path, is_private, open_shown
+from ..remote.private_files import PrivateFileError, is_private_file, is_private_name, open_shown
 
 USER = "local@skynet.local"
 TEST_SECRET = "ab" * 32
@@ -774,10 +774,9 @@ def test_each_private_name_is_refused(tmp_path: Path, name: str) -> None:
         f"{name}::$DATA",
         f"{name[:2]}\u200c{name[2:]}",
     ):
-        assert is_private(form), form
+        assert is_private_name(form), form
     for path in (name, f"src/{name.upper()}", f"{name}/config"):
-        with pytest.raises(PrivateFileError):
-            check_path(tmp_path, path)
+        assert is_private_file(tmp_path, path), path
 
 
 @pytest.mark.parametrize(
@@ -785,12 +784,12 @@ def test_each_private_name_is_refused(tmp_path: Path, name: str) -> None:
 )
 def test_a_usual_name_is_shown(name: str) -> None:
     """The check does not hide the code of a project."""
-    assert not is_private(name)
+    assert not is_private_name(name)
 
 
 def test_a_colon_does_not_hide_a_key_file() -> None:
     """On macOS a name can hold a colon."""
-    assert is_private("notes:server.key")
+    assert is_private_name("notes:server.key")
 
 
 @pytest.mark.parametrize(
@@ -798,12 +797,11 @@ def test_a_colon_does_not_hide_a_key_file() -> None:
 )
 def test_a_path_that_is_not_plain_is_refused(tmp_path: Path, path: str) -> None:
     """Only a path below the folder is good."""
-    with pytest.raises(PrivateFileError):
-        check_path(tmp_path, path)
+    assert is_private_file(tmp_path, path)
 
 
 def test_links_are_refused_and_a_file_opens(tmp_path: Path) -> None:
-    """A link to a file, a link to a folder and a pipe do not open. A missing file passes the check."""
+    """A link to a file, a link to a folder and a pipe do not open. The check also answers for a file that is gone."""
     root = tmp_path / "root"
     (root / "src").mkdir(parents=True)
     (root / "src" / "a.txt").write_text("hello")
@@ -812,14 +810,16 @@ def test_links_are_refused_and_a_file_opens(tmp_path: Path) -> None:
     (root / "inside-link").symlink_to(root / "src" / "a.txt")
     (root / "folder-link").symlink_to(tmp_path)
     for path in ("file-link", "inside-link", "folder-link", "folder-link/secret.txt"):
-        with pytest.raises(PrivateFileError):
-            check_path(root, path)
+        assert is_private_file(root, path), path
         with pytest.raises(PrivateFileError):
             open_shown(root, path)
     with open_shown(root, "src/a.txt") as file:
         assert file.read() == b"hello"
-    check_path(root, "src/deleted.txt")
-    check_path(root, "gone/deleted.txt")
+    assert not is_private_file(root, "src/a.txt")
+    assert not is_private_file(root, "src/deleted.txt")
+    assert not is_private_file(root, "gone/deleted.txt")
+    assert is_private_file(root, "gone/.env")
+    assert is_private_file(root, "folder-link/deleted.txt")
     with pytest.raises(PrivateFileError):
         open_shown(root, "src")
 
@@ -942,7 +942,7 @@ def test_the_log_keeps_no_text(ready: Engine) -> None:
     assert log.begin(PHONE, command)
     body = {"text": "SECRET-TEXT", "chat_id": "SECRET TEXT", "turn_id": "turn-9", "count": 3}
     result = Result(Code.FAILED, body, "branch_exists", "SECRET-TEXT")
-    log.finish(PHONE, command.command_id, result, "src/" + "a" * 2000)
+    log.finish(PHONE, command.command_id, result, {"folder": "project", "path": "a" * 2000})
     wordy = _command("chats.take_back", command_id="command-2")
     assert log.begin(PHONE, wordy)
     log.finish(PHONE, wordy.command_id, Result(Code.FAILED, {}, "SECRET TEXT"))
@@ -952,10 +952,11 @@ def test_the_log_keeps_no_text(ready: Engine) -> None:
     policy.remove_phone(ready, USER, PHONE)
     with ready.connect() as connection:
         assert "SECRET" not in str(connection.execute(text("SELECT * FROM remote_control_commands")).all())
-    _newest, entry = command_log.entries(ready, USER)
+    newest, entry = command_log.entries(ready, USER)
     assert (entry["phone_name"], entry["command"], entry["conversation_id"]) == ("Test phone", "chats.take_back", "in")
     assert (entry["state"], entry["result"]) == ("done", "failed")
-    assert len(entry["detail"] or "") == command_log.DETAIL_MAX
+    assert entry["detail"] == {"folder": "project", "path": "a" * command_log.DETAIL_MAX}
+    assert newest["detail"] is None
     assert datetime.fromisoformat(entry["received_at"] or "").tzinfo is not None
 
 
