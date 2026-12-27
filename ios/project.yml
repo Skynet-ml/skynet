@@ -67,6 +67,7 @@ targets:
             CFBundleURLSchemes: [$(APP_URL_SCHEME)]
         SkynetAPIHost: $(APP_API_HOST)
         SkynetURLScheme: $(APP_URL_SCHEME)
+        NSLocalNetworkUsageDescription: Skynet connects straight to your computer when both are on the same network.
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
