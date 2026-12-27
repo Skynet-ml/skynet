@@ -25,6 +25,9 @@ Object.assign(globalThis, {
   SVGElement: dom.window.SVGElement,
   Node: dom.window.Node,
   Event: dom.window.Event,
+  CustomEvent: dom.window.CustomEvent,
+  NodeFilter: dom.window.NodeFilter,
+  HTMLInputElement: dom.window.HTMLInputElement,
   MouseEvent: dom.window.MouseEvent,
   MutationObserver: dom.window.MutationObserver,
   getComputedStyle: dom.window.getComputedStyle.bind(dom.window),
@@ -328,6 +331,41 @@ void test("Escape leaves fullscreen only when no drawer is open", async () => {
   assert.ok(!fullscreen());
   assert.ok(document.activeElement === toggle());
   await climb.close();
+});
+
+void test("the agent run viewer returns the focus to the button that opened it", async () => {
+  const { AgentRunViewer } = await import("./AgentRunViewer");
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  function Page() {
+    const [open, setOpen] = React.useState(false);
+    return (
+      <>
+        <button onClick={() => setOpen(true)}>opener</button>
+        <AgentRunViewer optimizationId="o1" run={null} open={open} onOpenChange={setOpen} />
+      </>
+    );
+  }
+  await React.act(async () => root.render(<Page />));
+  const opener = host.querySelector("button")!;
+  await React.act(async () => {
+    opener.focus();
+    opener.click();
+  });
+  const viewer = document.querySelector('[role="dialog"]');
+  assert.ok(viewer?.contains(document.activeElement));
+  await React.act(async () => {
+    document.activeElement!.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+    );
+  });
+  // Radix gives the focus back in a timer.
+  await React.act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+  assert.equal(document.querySelector('[role="dialog"]'), null);
+  assert.ok(document.activeElement === opener);
+  await React.act(async () => root.unmount());
+  host.remove();
 });
 
 void test("a node with only a ring has a click area as large as the node, and a click selects it", async () => {
