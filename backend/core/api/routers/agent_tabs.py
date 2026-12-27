@@ -23,6 +23,7 @@ from __future__ import annotations
 import ast
 import json
 import time
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
@@ -746,7 +747,9 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
             ``replace``, a full storage budget, or a setup too large to store.
 
         Raises:
-            DomainError: 403 when a phone clones a run that uses a part of the Mac app.
+            DomainError: 403 when a phone clones a run that uses a part of the
+                Mac app; 409 when a phone would write over the setup of an open
+                page, a web or Mac turn or a submit.
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return _error("chat_not_found")
@@ -774,6 +777,9 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
                     return _queued_tab("setup", preview=True)
                 draft = setup_draft_payload(user.username, state, previous)
                 if user.phone:
+                    row = session.get(SetupDraftModel, (user.username, req.conversation_id))
+                    if setup_draft.keeps_own_setup(setup_draft._holder(row, datetime.now(UTC))):
+                        raise DomainError("wizard.setup_draft.locked", status=409)
                     # A run of the Mac app can hold parts that a phone may not add to a draft.
                     draft["values"] = phone_draft_values(draft["values"])
                     check_phone_draft(draft["values"], (previous or {}).get("values") or {})
