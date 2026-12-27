@@ -37,7 +37,10 @@ public func eventStream<Chunks: AsyncSequence & Sendable>(
     onEnd: @escaping @Sendable () -> Void = {}
 ) -> EventStream where Chunks.Element: Sequence<UInt8> {
     EventStream { continuation in
+        // The reader waits for `isReady`: a handler that is set after the end of the stream never runs.
+        let (isReady, ready) = AsyncStream.makeStream(of: Void.self)
         let task = Task {
+            for await _ in isReady {}
             do {
                 var parser = ServerSentEventParser()
                 for try await chunk in chunks {
@@ -52,5 +55,6 @@ public func eventStream<Chunks: AsyncSequence & Sendable>(
             task.cancel()
             onEnd()
         }
+        ready.finish()
     }
 }
