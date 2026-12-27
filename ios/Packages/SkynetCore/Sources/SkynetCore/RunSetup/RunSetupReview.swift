@@ -10,13 +10,16 @@ public struct RunSetupReview: Sendable, Equatable {
     public let editablePaths: [String]
     /// Read-only code or command.
     public let metric: String?
-    public let inputs: RunSetupInputs
+    /// `nil` for a run that needs no example data.
+    public let inputs: RunSetupInputs?
     public let engine: String?
     public let models: [RunSetupModel]
     public let missing: [RunSetupField]
     /// The parts of this setup that only the web app can finish.
     public let desktopParts: [RunSetupDesktopPart]
-    public let secrets: [RunSetupSecret]
+    let savedSecretIDs: [String]
+    /// The server cannot read the repository.
+    public let repositoryProblem: RunSetupProblem?
     let limitCents: Int?
 }
 
@@ -31,21 +34,22 @@ public struct RunSetupModel: Sendable, Equatable {
     public let name: String
     /// The source in the setup. `nil` when the setup names none that the phone knows.
     let payment: RunSetupPayment?
-    public let choices: [RunSetupPaymentChoice]
+    /// The payments that work for this model now.
+    public let choices: [RunSetupPayment]
 
     /// The person can choose this model on the phone.
     public var isMain: Bool { role == RunSetupContract.mainRole }
-}
-
-public struct RunSetupSecret: Sendable, Equatable {
-    public let name: String
-    let id: String?
 }
 
 /// Who pays for one model.
 public enum RunSetupPayment: Sendable, Hashable, Codable {
     case credit
     case key(provider: String)
+
+    /// The brand name of the key's provider, when a key pays.
+    public var keyName: String? {
+        if case .key(let provider) = self { KeyProvider.name(of: provider) } else { nil }
+    }
 
     var fields: [String: Any] {
         switch self {
@@ -55,26 +59,39 @@ public enum RunSetupPayment: Sendable, Hashable, Codable {
     }
 }
 
-public struct RunSetupPaymentChoice: Sendable, Equatable {
+/// One of the person's keys as a payment for one model.
+public struct RunSetupKeyChoice: Sendable, Equatable, Identifiable {
+    public let key: ProviderKey
     public let payment: RunSetupPayment
-    /// The person's own name for the key.
-    public let label: String?
-    public let last4: String?
-    public let works: Bool
+    /// The server says that this key can pay for this model.
+    public let canPay: Bool
+
+    public var id: String { key.id }
+
+    /// The server uses only the first key of a provider that is on, so only that one is a choice.
+    public static func all(keys: [ProviderKey], for model: RunSetupModel) -> [RunSetupKeyChoice] {
+        ProviderKeyGroup.groups(keys: keys, models: []).map { group in
+            let payment = RunSetupPayment.key(provider: group.key.provider)
+            return RunSetupKeyChoice(
+                key: group.key, payment: payment, canPay: group.key.state == .works && model.choices.contains(payment))
+        }
+    }
 }
 
 /// A part that the setup still needs. The server uses the setup agent's field names.
 public enum RunSetupField: Sendable, Hashable {
-    case goal, repository, localFolder, inputs, model, metric
+    case goal, repository, paths, localFolder, inputs, engine, model, metric
     case other(String)
 
     init(_ name: String) {
         self =
             switch name {
             case "task_objective": .goal
-            case "repository": .repository
+            case "repository", "commit": .repository
+            case "editable_paths": .paths
             case "repo_path": .localFolder
-            case "dataset": .inputs
+            case "dataset", "data_mode", "input_fields", "split": .inputs
+            case "engine": .engine
             case "reflection_model_config": .model
             case "metric_code": .metric
             default: .other(name)
@@ -84,24 +101,27 @@ public enum RunSetupField: Sendable, Hashable {
 
 /// A part that stays on the computer. The setup is saved for the web app.
 public enum RunSetupDesktopPart: Sendable, Hashable {
-    case metricCode, metricHardening, datasetUpload, columnMapping, localFolder, localCLI, shinkaEvolve
-    case engineSettings
+    case metricCode, inputs, localFolder, localCLI, shinkaEvolve, engineSettings
     case newSecret(name: String?)
+    /// The secret is saved, but not for the host that needs it.
+    case secretHost(name: String)
     case other(String)
 
-    init(_ code: String, name: String? = nil) {
+    /// - Parameter name: A name of the server's `unsupported` list: a part, or a field that the server does not know.
+    init(_ name: String) {
         self =
-            switch code {
-            case "metric_code": .metricCode
-            case "metric_hardening": .metricHardening
-            case "dataset_upload": .datasetUpload
-            case "column_mapping": .columnMapping
-            case "local_folder": .localFolder
-            case "local_cli": .localCLI
-            case "shinka_evolve": .shinkaEvolve
-            case "engine_settings": .engineSettings
-            case "new_secret": .newSecret(name: name)
-            default: .other(code)
+            switch name {
+            case "local_folder", "deleted_files", "deleted": .localFolder
+            case "subscription_cli": .localCLI
+            case "typed_secrets", "repository_secrets": .newSecret(name: nil)
+            // Each engine but this one starts from the phone.
+            case "engine": .shinkaEvolve
+            case "cases", "inputFields": .inputs
+            case "metricModel": .metricCode
+            case let name where name.hasPrefix("inputs."): .inputs
+            case let name where name.hasPrefix("workspace.metric"): .metricCode
+            case let name where name.hasPrefix("optimizer."): .engineSettings
+            default: .other(name)
             }
     }
 }
@@ -113,13 +133,16 @@ public enum RunSetupBlocker: Sendable, Hashable {
     case choosePayment(role: String)
     /// The chosen key does not work or is gone. The choice stays until the person changes it.
     case keyFails(role: String, provider: String)
+    /// Skynet credit has no price for this model, or the server says that the balance is empty.
+    case creditFails(role: String)
+    case repository(RunSetupProblem)
     case limitMissing
     case limitAboveBalance
     case balanceEmpty
 }
 
 /// What went wrong with a call. The view maps each case to its own text.
-public enum RunSetupProblem: Sendable, Equatable {
+public enum RunSetupProblem: Sendable, Hashable {
     case noConnection
     case gitHubNeeded
     case consentNeeded
@@ -148,13 +171,14 @@ public enum RunSetupProblem: Sendable, Equatable {
             switch code {
             case "connectors.not_connected", "connectors.expired", "connectors.reconnect_required": .gitHubNeeded
             case RunSetupContract.consent: .consentNeeded
+            case "connectors.not_found": .notFound
             case "wizard.setup_draft.locked": .openOnAnotherDevice
             case RunSetupContract.incomplete: .fieldMissing
             case RunSetupContract.unsupported: .onComputer
             case "submission.validation_failed": .checkFailed
             case "quota.reached", "quota.concurrent_reached": .tooManyRuns
             case "user.storage.quota_exceeded", "wizard.setup_draft.too_large": .storageFull
-            case let code? where RunSetupContract.changedRevision.contains(code): .setupChanged
+            case let code? where RunSetupContract.changed.contains(code): .setupChanged
             case let code? where code.hasPrefix("billing.byok_") || code.hasPrefix("submission.byok_"): .keyFailed
             default:
                 switch MoneyNotice(code: code, status: status) {

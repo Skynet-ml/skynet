@@ -29,11 +29,12 @@ actor RunSetupFakeServer: RunSetupConnection {
         case "/wizard/setup-draft/review":
             let credit = ["token_source": "managed"]
             let model: [String: Any] = [
-                "role": "reflection", "name": "openai/test", "token_source": "managed", "payment_choices": [credit],
+                "role": "reflection_model", "name": "openai/test", "current": credit, "choices": [credit],
             ]
             return try Self.json([
                 "revision": 1, "goal": "Make the parser faster", "repository": "octo/parser", "branch": "main",
-                "metric": "def score(): ...", "engine": "auto", "models": [model], "max_cost_cents": 300,
+                "metric": ["kind": "python", "text": "def score(): ..."], "inputs": ["needed": false],
+                "engine": "auto", "models": [model], "max_cost_cents": 300, "ready": true,
             ])
         case "/wizard/setup-draft/submit":
             guard let key = request.idempotencyKey else { return RunSetupResponse(status: 400, body: Data()) }

@@ -37,18 +37,20 @@ private final class ClosedSheet: GitHubSignInSheet {
         "/connectors": #"{"connectors":[{"provider":"github","connected":true,"status":"connected","oauth_available":true}]}"#,
         "/wizard/setup-draft/lock": #"{"held":true,"holder":"x","agent":false,"expires_at":null}"#,
         "/wizard/setup-draft/review":
-            #"{"revision":1,"goal":"Faster","repository":"octo/parser","branch":"main","max_cost_cents":300,"models":[{"role":"reflection","name":"a/b","token_source":"managed","payment_choices":[{"token_source":"managed"}]}]}"#,
+            #"{"revision":1,"goal":"Faster","repository":"octo/parser","branch":"main","max_cost_cents":300,"ready":true,"models":[{"role":"reflection_model","name":"a/b","current":{"token_source":"managed"},"choices":[{"token_source":"managed"}]}]}"#,
         "/billing/wallet": #"{"balance_cents":1000}"#,
     ])
 
     private func model(
         _ store: RunSetupStore, on server: (any RunSetupConnection)? = nil,
-        chat: any ChatRequestSender & EventStreamConnection = ChatFakeServer(), conversationID: String? = "chat-1"
+        chat: any ChatRequestSender & EventStreamConnection = ChatFakeServer(), pages: ChatPages? = nil,
+        conversationID: String? = "chat-1"
     ) throws -> RunSetupScreenModel {
         let host = try #require(URL(string: "https://api.example.com"))
         return RunSetupScreenModel(
             connection: server ?? connection, callback: try #require(GitHubCallback(urlScheme: "skynet-ios")),
-            sheet: ClosedSheet(), chat: RunSetupChatStore { ChatPages(host: host, connection: chat) }, store: store,
+            sheet: ClosedSheet(), chat: RunSetupChatStore(pages: pages ?? ChatPages(host: host, connection: chat)),
+            starts: RunSetupStarts(store: store),
             conversationID: conversationID)
     }
 
@@ -164,19 +166,40 @@ private final class ClosedSheet: GitHubSignInSheet {
         #expect(model.chat.page == nil)
     }
 
+    @Test func theChatTabCanStopTheTurnOfAClosedSetup() async throws {
+        let host = try #require(URL(string: "https://api.example.com"))
+        let pages = ChatPages(host: host, connection: ChatFakeServer())
+        let draft = pages.newChat()
+        draft.composer.setText("My own draft")
+        let model = try model(emptyStore(), on: RunSetupFakeServer(), pages: pages, conversationID: nil)
+        try await sendGoal(model)
+        let chat = model.chat
+        #expect(draft.input.state.text == "My own draft")
+        let page = try #require(chat.page)
+        try await waitUntil { page.composer.canStop }
+        #expect(pages.newChat() === draft)
+        chat.leave()
+        #expect(chat.page == nil)
+        #expect(pages.chat("chat") === page)
+        #expect(page.composer.canStop)
+    }
+
     /// The keys that the views and SkynetCore use. A key with no text shows as the key.
     @Test(arguments: ["en", "he", "ar", "de"]) func eachTextIsInTheApp(language: String) throws {
         let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"))
         let bundle = try #require(Bundle(path: path))
         let blockers: [RunSetupBlocker] = [
-            .choosePayment(role: "x"), .keyFails(role: "x", provider: "y"), .limitMissing, .limitAboveBalance,
+            .choosePayment(role: "x"), .keyFails(role: "x", provider: "y"), .creditFails(role: "x"), .limitMissing,
+            .limitAboveBalance,
             .balanceEmpty,
         ]
         let parts: [RunSetupDesktopPart] = [
-            .metricCode, .metricHardening, .datasetUpload, .columnMapping, .localFolder, .localCLI, .shinkaEvolve,
-            .engineSettings, .newSecret(name: nil), .newSecret(name: "x"), .other("x"),
+            .metricCode, .inputs, .localFolder, .localCLI, .shinkaEvolve, .engineSettings, .newSecret(name: nil),
+            .newSecret(name: "x"), .secretHost(name: "x"), .other("x"),
         ]
-        let fields: [RunSetupField] = [.goal, .repository, .localFolder, .inputs, .model, .metric, .other("x")]
+        let fields: [RunSetupField] = [
+            .goal, .repository, .paths, .localFolder, .inputs, .engine, .model, .metric, .other("x"),
+        ]
         let problems: [RunSetupProblem] = [
             .noConnection, .gitHubNeeded, .consentNeeded, .balanceEmpty, .limitTooLow, .notCovered, .keyFailed,
             .setupChanged, .openOnAnotherDevice, .fieldMissing, .onComputer, .checkFailed, .tooManyRuns, .storageFull,

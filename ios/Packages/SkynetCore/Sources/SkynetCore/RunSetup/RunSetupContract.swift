@@ -1,65 +1,63 @@
 import Foundation
 
-/// The names of server parts that did not exist when this file was written. All assumptions are here,
-/// so a change of a name changes only this file.
+/// The names of the review and the submit of a setup (SKY-1718). The server's side is
+/// `backend/core/api/setup_draft_request.py`. The consent code (SKY-1740) is assumed.
 ///
-/// The review and submit routes (SKY-1718) and the consent answer (SKY-1740) are assumed. A name that stays unknown makes a start impossible, never wrong:
-/// - a review with no `revision` cannot be read;
-/// - a model with no known payment source asks the person to choose one;
-/// - a secret with no id counts as a secret that is not saved.
+/// An unknown name makes a start impossible, never wrong.
 enum RunSetupContract {
     // MARK: Review
 
-    /// The role of the model that the person can change on the phone: the web setup's reflection model.
-    static let mainRole = "reflection"
+    /// The role of the model that the person can change on the phone.
+    static let mainRole = "reflection_model"
 
     static func review(_ json: SetupJSON) throws(RunSetupFailure) -> RunSetupReview {
-        guard let revision = json["revision"].int else { throw .unreadable }
-        let sharedChoices = choices(json["payment_choices"])
+        guard let revision = json["revision"].int, let ready = json["ready"].bool else { throw .unreadable }
         let models = (json["models"].array ?? []).compactMap { model -> RunSetupModel? in
             guard let role = model["role"].text, let name = model["name"].text else { return nil }
             return RunSetupModel(
-                role: role, name: name, payment: payment(model),
-                choices: choices(model["payment_choices"]) ?? sharedChoices ?? [])
+                role: role, name: name, payment: payment(model["current"]),
+                choices: (model["choices"].array ?? []).compactMap { payment($0) })
         }
-        let secrets = (json["secrets"].array ?? []).compactMap { secret -> RunSetupSecret? in
-            guard let name = secret["name"].text ?? secret.text else { return nil }
-            return RunSetupSecret(name: name, id: secret["id"].text)
-        }
+        let secrets = json["secrets"].array ?? []
         let missing = json["missing"].strings.map { RunSetupField($0) }
-        var parts = (json["unsupported"].array ?? []).compactMap { part in
-            (part["code"].text ?? part.text).map { RunSetupDesktopPart($0, name: part["name"].text) }
-        }
+        var parts = json["unsupported"].strings.map { RunSetupDesktopPart($0) }
         if missing.contains(.localFolder) { parts.append(.localFolder) }
-        parts += secrets.filter { $0.id == nil }.map { .newSecret(name: $0.name) }
-        // The phone does not show or change the settings of this engine.
-        if json["engine"].string == RunSetupEngine.shinkaID { parts.append(.shinkaEvolve) }
+        parts += secrets.compactMap { secret in
+            guard let name = secret["name"].text else { return nil }
+            return switch secret["issue"].string {
+            case "host_not_approved": .secretHost(name: name)
+            case nil where secret["saved_secret_id"].text != nil: nil
+            default: .newSecret(name: name)
+            }
+        }
+        let metric = json["metric"], inputs = json["inputs"]
+        let hasIssue = !missing.isEmpty || !parts.isEmpty
         return RunSetupReview(
             revision: revision,
             goal: json["goal"].text,
             repository: json["repository"].text,
             branch: json["branch"].text,
             editablePaths: json["editable_paths"].strings,
-            metric: json["metric"].text,
-            inputs: RunSetupInputs(
-                rowCount: json["inputs"]["row_count"].int, label: json["inputs"]["label"].text,
-                fields: json["inputs"]["fields"].strings),
+            metric: metric["text"].text ?? (metric["command"].array != nil ? metric["command"].strings.joined(separator: " ") : nil),
+            inputs: inputs["needed"].bool == true
+                ? RunSetupInputs(
+                    rowCount: inputs["rows"].int, label: inputs["label"].text,
+                    fields: inputs["input_fields"].strings)
+                : nil,
             engine: json["engine"].text,
             models: models,
-            missing: missing,
-            desktopParts: parts.reduce(into: []) { if !$0.contains($1) { $0.append($1) } },
-            secrets: secrets,
+            missing: unique(missing),
+            desktopParts: unique(parts),
+            savedSecretIDs: secrets.compactMap { $0["saved_secret_id"].text },
+            // The host's error stops the run only when nothing else explains why the setup is not ready.
+            repositoryProblem: ready || hasIssue
+                ? nil : RunSetupProblem(.refused(status: 0, code: json["repository_error"].string)),
             limitCents: json["max_cost_cents"].int)
     }
 
-    private static func choices(_ json: SetupJSON) -> [RunSetupPaymentChoice]? {
-        json.array?.compactMap { choice in
-            payment(choice).map {
-                RunSetupPaymentChoice(
-                    payment: $0, label: choice["label"].text, last4: choice["last4"].text,
-                    works: choice["works"].bool ?? true)
-            }
-        }
+    private static func unique<Value: Hashable>(_ values: [Value]) -> [Value] {
+        var seen: Set<Value> = []
+        return values.filter { seen.insert($0).inserted }
     }
 
     private static func payment(_ json: SetupJSON) -> RunSetupPayment? {
@@ -72,21 +70,22 @@ enum RunSetupContract {
 
     // MARK: Submit
 
+    /// The server refuses each other field.
     static func submit(_ start: RunSetupPendingStart) throws(RunSetupFailure) -> RunSetupRequest {
         try RunSetupRequest(
             .post, ["wizard", "setup-draft", "submit"],
-            // The phone holds the edit lease. A query field that the server does not know changes nothing.
-            query: [("writer", start.writer)],
             body: [
                 "conversation_id": start.conversationID,
                 "revision": start.revision,
                 "max_cost_cents": start.limitCents,
-                "models": start.payments.map { model in
-                    var fields: [String: Any] = ["role": model.role, "name": model.name]
+                "payments": start.payments.map { model in
+                    var fields: [String: Any] = ["role": model.role]
                     fields.merge(model.payment.fields) { $1 }
                     return fields
                 },
-                "secret_ids": start.secretIDs,
+                "saved_secret_ids": start.secretIDs,
+                // The phone holds the edit lease.
+                "writer": start.writer,
             ],
             idempotencyKey: start.key,
             // The server checks the repository and the metric in a sandbox before it answers.
@@ -100,7 +99,13 @@ enum RunSetupContract {
 
     // MARK: Error codes
 
-    static let changedRevision: Set<String> = ["wizard.setup_draft.stale", "wizard.setup_draft.revision_changed"]
+    /// The setup is not the one that the person saw: another revision, other models or other secrets.
+    static let changed: Set<String> = [
+        "wizard.setup_draft.changed", "wizard.setup_draft.payments", "wizard.setup_draft.secrets",
+        "wizard.setup_draft.not_found", "secrets.not_found", "secrets.network_only",
+    ]
+    /// The first request with the key still works on the server.
+    static let working: Set<String> = ["wizard.setup_draft.submitting", "budget.pending"]
     static let incomplete = "wizard.setup_draft.incomplete"
     static let unsupported = "wizard.setup_draft.unsupported"
     static let consent = "ai_consent.required"

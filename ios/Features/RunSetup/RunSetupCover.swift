@@ -1,3 +1,5 @@
+import Accessibility
+import Observation
 import SkynetCore
 import SkynetUI
 import SwiftUI
@@ -15,24 +17,22 @@ struct RunSetupCover: View {
     private let session: AppSession
     private let onClose: () -> Void
 
-    init(session: AppSession, conversationID: String?, onClose: @escaping () -> Void) {
+    init(
+        session: AppSession, starts: RunSetupStarts, conversationID: String?, onClose: @escaping () -> Void
+    ) {
         guard let callback = GitHubCallback(urlScheme: AppConfiguration.current.urlScheme) else {
             fatalError("The server does not know the URL scheme of this app")
         }
         self.session = session
         self.onClose = onClose
-        let host = AppConfiguration.current.apiBaseURL
-        let chat = RunSetupChatStore {
-            ChatPages(host: host, connection: ChatRoot.connection(session, host))
-        }
         _model = State(initialValue: RunSetupScreenModel(
-            connection: session.setupConnection, callback: callback, sheet: GitHubSheet(), chat: chat,
-            store: RunSetupStore(account: session.account.email), conversationID: conversationID))
+            connection: session.setupConnection, callback: callback, sheet: GitHubSheet(),
+            chat: RunSetupChatStore(pages: ChatPages.of(session)), starts: starts, conversationID: conversationID))
     }
 
     var body: some View {
         RunSetupView(
-            model: model, balance: session.balance, onClose: onClose,
+            model: model, balance: session.balance, keys: session.keys, onClose: onClose,
             onOpenRun: { id in
                 onClose()
                 session.openRun(id)
@@ -53,17 +53,50 @@ extension AppSession {
     }
 }
 
-/// Leads back to a start that got no answer.
-struct OpenStartBanner: View {
-    let onOpen: () -> Void
+/// Lets SwiftUI follow the starts that go on without their screen.
+@MainActor @Observable
+final class RunSetupStartsStore {
+    private(set) var shown: RunSetupStarts.Start?
+    @ObservationIgnored let model: RunSetupStarts
+
+    init(_ model: RunSetupStarts) {
+        self.model = model
+        shown = model.shown
+        model.onChange = { [weak self] in self?.shown = $0 }
+    }
+}
+
+/// Says how a start goes on or ended after its screen closed.
+struct RunStartBanner: View {
+    let start: RunSetupStarts.Start
+    let onOpenSetup: () -> Void
+    let onOpenRun: (String) -> Void
+    let onDismiss: () -> Void
 
     var body: some View {
-        SkynetBanner(
-            Localized.setup("pending.text"), kind: .warning, actionTitle: Localized.setup("pending.open"),
-            action: onOpen
-        )
+        let text = Localized.setup(start.status.text)
+        Group {
+            switch start.status {
+            case .sending:
+                SkynetBanner(text)
+            case .noAnswer:
+                SkynetBanner(
+                    text, kind: .warning, actionTitle: Localized.setup("pending.open"), action: onOpenSetup)
+            case .started(let runID):
+                SkynetBanner(
+                    text, kind: .success, actionTitle: Localized.setup("start.open"), onClose: onDismiss
+                ) { onOpenRun(runID) }
+            case .refused:
+                SkynetBanner(
+                    text, kind: .warning, actionTitle: Localized.setup("pending.open"), onClose: onDismiss,
+                    action: onOpenSetup)
+            }
+        }
         .padding(.horizontal, SpacingTokens.lg)
         .padding(.bottom, SpacingTokens.sm)
         .background(ColorTokens.background.color)
+        .onChange(of: start) { _, start in
+            AccessibilityNotification.Announcement(Localized.setup(start.status.text)).post()
+        }
     }
 }

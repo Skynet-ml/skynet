@@ -18,8 +18,9 @@ private struct RunsRoot: View {
     @State private var list: RunListStore
     @State private var path: [RunRoute] = []
     @State private var setup: RunSetupEntry?
-    /// The chat of a start with an open result, also from an earlier launch of the app.
-    @State private var openStart: String?
+    @State private var starts: RunSetupStartsStore
+    /// Keeps the chats of a setup, also when the Chat tab was never open.
+    @State private var chats: ChatPages
 
     // It has no account: each call brings its own token.
     private static let streams = URLSessionEventStreamConnection()
@@ -31,14 +32,24 @@ private struct RunsRoot: View {
         self.connection = connection
         _list = State(initialValue: RunListStore(
             RunListModel(connection: connection, me: session.account.email)))
+        _starts = State(initialValue: RunSetupStartsStore(
+            RunSetupStarts(store: RunSetupStore(account: session.account.email))))
+        _chats = State(initialValue: ChatPages.of(session))
     }
 
     var body: some View {
         NavigationStack(path: $path) {
             RunListScreen(store: list, balance: session.balance) { path = [RunRoute(id: $0.id)] }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if let openStart {
-                        OpenStartBanner { setup = RunSetupEntry(conversationID: openStart) }
+                    if let start = starts.shown {
+                        RunStartBanner(
+                            start: start,
+                            onOpenSetup: { setup = RunSetupEntry(conversationID: start.conversationID) },
+                            onOpenRun: { id in
+                                starts.model.dismiss()
+                                path = [RunRoute(id: id)]
+                            },
+                            onDismiss: { starts.model.dismiss() })
                     }
                 }
                 .toolbar {
@@ -57,18 +68,17 @@ private struct RunsRoot: View {
                         .id(route)
                 }
         }
-        .onAppear { findOpenStart() }
-        .fullScreenCover(item: $setup, onDismiss: { findOpenStart() }) { entry in
-            RunSetupCover(session: session, conversationID: entry.conversationID) { setup = nil }
+        .fullScreenCover(item: $setup) { entry in
+            RunSetupCover(session: session, starts: starts.model, conversationID: entry.conversationID) {
+                // Before the screen goes: what ends later is news.
+                starts.model.screenClosed()
+                setup = nil
+            }
         }
         .onChange(of: RunOpener.shared.request, initial: true) {
             guard let id = RunOpener.shared.take(for: session.account) else { return }
             path = [RunRoute(id: id)]
         }
-    }
-
-    private func findOpenStart() {
-        openStart = RunSetupStore(account: session.account.email).pendingStarts.keys.min()
     }
 }
 

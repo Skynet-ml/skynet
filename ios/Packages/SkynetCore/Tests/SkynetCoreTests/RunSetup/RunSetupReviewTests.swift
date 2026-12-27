@@ -53,7 +53,7 @@ struct RunSetupReviewTests {
         #expect(review?.metric == "def score(): ...")
         #expect(review?.inputs == RunSetupInputs(rowCount: 12, label: "cases", fields: ["text"]))
         #expect(review?.engine == "auto")
-        #expect(model.state.payments == ["reflection": .credit])
+        #expect(model.state.payments == ["reflection_model": .credit])
         #expect(model.state.limitCents == 300)
         #expect(model.state.blockers.isEmpty)
         #expect(model.state.canStart)
@@ -61,7 +61,8 @@ struct RunSetupReviewTests {
 
     @Test(arguments: [
         ("task_objective", RunSetupField.goal), ("repository", .repository), ("dataset", .inputs),
-        ("reflection_model_config", .model), ("metric_code", .metric), ("new_field", .other("new_field")),
+        ("reflection_model_config", .model), ("metric_code", .metric), ("split", .inputs), ("commit", .repository),
+        ("editable_paths", .paths), ("engine", .engine), ("ascent_toml", .other("ascent_toml")),
     ])
     func aMissingFieldBlocksTheStart(name: String, field: RunSetupField) async {
         server.missing = [name]
@@ -73,33 +74,58 @@ struct RunSetupReviewTests {
     }
 
     @Test(arguments: [
-        ("metric_code", RunSetupDesktopPart.metricCode), ("metric_hardening", .metricHardening),
-        ("dataset_upload", .datasetUpload), ("column_mapping", .columnMapping), ("local_folder", .localFolder),
-        ("local_cli", .localCLI), ("shinka_evolve", .shinkaEvolve), ("engine_settings", .engineSettings),
-        ("later", .other("later")),
+        ("local_folder", RunSetupDesktopPart.localFolder), ("deleted_files", .localFolder),
+        ("subscription_cli", .localCLI), ("engine", .shinkaEvolve), ("optimizer.budget", .engineSettings),
+        ("typed_secrets", .newSecret(name: nil)), ("repository_secrets", .newSecret(name: nil)),
+        ("inputs.split", .inputs), ("workspace.metricCli", .metricCode), ("local_mode", .other("local_mode")),
     ])
-    func aPartThatStaysOnTheComputerIsNamed(code: String, part: RunSetupDesktopPart) async {
-        server.unsupported = [["code": code], code]
+    func aPartThatStaysOnTheComputerIsNamed(name: String, part: RunSetupDesktopPart) async {
+        server.unsupported = [name, name]
         let model = await opened()
         #expect(model.state.blockers == [.onComputer(part)])
         #expect(!model.state.canStart)
     }
 
-    @Test func thePhoneFindsPartsForTheComputerByItself() async {
-        server.engine = "shinka_evolve"
+    @Test func aSecretThatCannotGoIsNamed() async {
+        func secret(_ name: String, id: String?, issue: String?) -> [String: Any] {
+            ["name": name, "host": "api.example.com", "saved_secret_id": id ?? NSNull(), "issue": issue ?? NSNull()]
+        }
         server.missing = ["repo_path"]
-        server.secrets = [["name": "API_TOKEN"], ["name": "SAVED", "id": "s1"]]
+        server.secrets = [
+            secret("NEW", id: nil, issue: "not_saved"), secret("HOST", id: nil, issue: "host_not_approved"),
+            secret("SAVED", id: "s1", issue: nil),
+        ]
         let model = await opened()
         #expect(
             model.state.blockers == [
-                .missing(.localFolder), .onComputer(.localFolder), .onComputer(.newSecret(name: "API_TOKEN")),
-                .onComputer(.shinkaEvolve),
+                .missing(.localFolder), .onComputer(.localFolder), .onComputer(.newSecret(name: "NEW")),
+                .onComputer(.secretHost(name: "HOST")),
             ])
     }
 
+    @Test(arguments: [
+        ("connectors.not_found", RunSetupProblem.notFound), ("connectors.unreachable", .other(status: 0)),
+        ("connectors.expired", .gitHubNeeded),
+    ])
+    func aRepositoryThatCannotBeReadBlocksTheStart(code: String, problem: RunSetupProblem) async {
+        server.repositoryError = code
+        let model = model()
+        var asked = 0
+        model.onNeedsGitHub = { asked += 1 }
+        await open(model)
+        #expect(model.state.blockers == [.repository(problem)])
+        #expect(!model.state.canStart)
+        #expect((asked > 0) == (problem == .gitHubNeeded))
+    }
+
     @Test func aReviewWithUnknownPartsStillReads() throws {
-        let review = try RunSetupContract.review(SetupJSON(["revision": 1, "models": [["role": 1]], "missing": "x"]))
+        let review = try RunSetupContract.review(
+            SetupJSON(["revision": 1, "ready": true, "models": [["role": 1]], "missing": "x"]))
         #expect(review.models.isEmpty)
+        #expect(review.repositoryProblem == nil)
+        let command = try RunSetupContract.review(
+            SetupJSON(["revision": 1, "ready": true, "metric": ["command": ["python", "score.py"]]]))
+        #expect(command.metric == "python score.py")
         #expect(throws: RunSetupFailure.unreadable) { try RunSetupContract.review(SetupJSON(["goal": "x"])) }
     }
 
@@ -149,7 +175,7 @@ struct RunSetupReviewTests {
         (422, "budget.invalid", .limitTooLow), (400, "billing.byok_model_not_served", .keyFailed),
         (400, "submission.byok_provider_unsupported", .keyFailed), (400, "submission.validation_failed", .checkFailed),
         (409, "quota.reached", .tooManyRuns), (429, "quota.concurrent_reached", .tooManyRuns),
-        (409, "wizard.setup_draft.unsupported", .onComputer), (409, "wizard.setup_draft.incomplete", .fieldMissing),
+        (422, "wizard.setup_draft.unsupported", .onComputer), (422, "wizard.setup_draft.incomplete", .fieldMissing),
         (403, "ai_consent.required", .consentNeeded), (409, "user.storage.quota_exceeded", .storageFull),
         (418, "x", .other(status: 418)),
     ])
@@ -167,67 +193,128 @@ struct RunSetupReviewTests {
     // MARK: Payment
 
     @Test func aRunWithAKeySendsTheKey() async throws {
-        server.secrets = [["name": "TOKEN", "id": "s1"]]
+        server.secrets = [["name": "TOKEN", "host": "a.example", "saved_secret_id": "s1", "issue": NSNull()]]
         let model = await opened()
-        model.setPayment(.key(provider: "other"), role: "reflection")
-        #expect(model.state.payments["reflection"] == .credit)
-        model.setPayment(.key(provider: "openai"), role: "reflection")
+        model.setPayment(.key(provider: "other"), role: "reflection_model")
+        #expect(model.state.payments["reflection_model"] == .credit)
+        model.setPayment(.key(provider: "openai"), role: "reflection_model")
         await model.start()
         #expect(model.state.startedRunID == "run-1")
+        // The server refuses each other field.
         let body = try SetupJSON(data: server.submits[0].body!)
+        #expect(
+            body.object?.keys.sorted() == [
+                "conversation_id", "max_cost_cents", "payments", "revision", "saved_secret_ids", "writer",
+            ])
         #expect(body["conversation_id"].string == "chat-1")
         #expect(body["revision"].int == 3)
         #expect(body["max_cost_cents"].int == 300)
-        #expect(body["secret_ids"].strings == ["s1"])
-        let sent = body["models"].array![0]
-        #expect(sent["role"].string == "reflection")
-        #expect(sent["name"].string == "openai/gpt-mini")
-        #expect(sent["token_source"].string == "byok")
-        #expect(sent["byok_provider"].string == "openai")
-        #expect(body["username"].string == nil)
+        #expect(body["saved_secret_ids"].strings == ["s1"])
+        #expect(body["writer"].string == "phone-1")
+        let payment = body["payments"].array![0].object as? [String: String]
+        #expect(payment == ["role": "reflection_model", "token_source": "byok", "byok_provider": "openai"])
+        #expect(server.submits[0].target == "/wizard/setup-draft/submit")
+    }
+
+    @Test func aCreditPaymentNamesNoProvider() async throws {
+        let model = await opened()
+        await model.start()
+        let body = try SetupJSON(data: server.submits[0].body!)
+        let payment = body["payments"].array![0].object as? [String: String]
+        #expect(payment == ["role": "reflection_model", "token_source": "managed"])
+    }
+
+    @Test func creditThatHasNoPriceForTheModelBlocksTheStart() async {
+        server.otherModels = [
+            [
+                "role": "metric_model", "name": "x/y", "current": ["token_source": "managed"],
+                "choices": [["token_source": "byok", "byok_provider": "openai"]],
+            ]
+        ]
+        let model = await opened()
+        #expect(model.state.blockers == [.creditFails(role: "metric_model")])
+        model.setPayment(.key(provider: "openai"), role: "metric_model")
+        #expect(model.state.canStart)
     }
 
     @Test func aKeyThatFailsAtTheStartDoesNotBecomeCredit() async {
         let model = await opened()
-        model.setPayment(.key(provider: "openai"), role: "reflection")
+        model.setPayment(.key(provider: "openai"), role: "reflection_model")
         server.keyWorks = false
         await model.start()
         #expect(model.state.notice == .problem(.keyFailed))
-        #expect(model.state.payments["reflection"] == .key(provider: "openai"))
-        #expect(model.state.blockers == [.keyFails(role: "reflection", provider: "openai")])
+        #expect(model.state.payments["reflection_model"] == .key(provider: "openai"))
+        #expect(model.state.blockers == [.keyFails(role: "reflection_model", provider: "openai")])
         await model.start()
         #expect(server.submits.count == 1)
         #expect(server.runs.isEmpty)
-        // Only the person moves it to credit.
-        model.setPayment(.credit, role: "reflection")
+        // Only the person moves it to credit. The changed request has its own key.
+        model.setPayment(.credit, role: "reflection_model")
         await model.start()
         #expect(model.state.startedRunID == "run-1")
+        #expect(Set(keys).count == 2)
+    }
+
+    /// The key page deleted or tested a key while the review is open.
+    @Test func aKeyThatIsDeletedBlocksTheStartAndNeverBecomesCredit() async {
+        let model = await opened()
+        model.setPayment(.key(provider: "openai"), role: "reflection_model")
+        #expect(model.state.canStart)
+        server.keyWorks = false
+        await model.keysChanged()
+        #expect(model.state.payments["reflection_model"] == .key(provider: "openai"))
+        #expect(model.state.blockers == [.keyFails(role: "reflection_model", provider: "openai")])
+        #expect(model.state.blockers[0].text.argument == "OpenAI")
+        await model.start()
+        #expect(server.submits.isEmpty)
+        server.keyWorks = true
+        await model.keysChanged()
+        #expect(model.state.canStart)
+    }
+
+    @Test func eachKeyOfThePersonIsAChoiceOnlyWhenItCanPay() throws {
+        func key(_ id: String, _ provider: String, _ status: String, off: Bool = false) -> String {
+            #"{"id":"\#(id)","provider":"\#(provider)","label":null,"last4":"1234","status":"\#(status)","disabled":\#(off)}"#
+        }
+        let list = [
+            key("off", "openai", "verified", off: true), key("a", "openai", "verified"),
+            key("second", "openai", "verified"), key("b", "groq", "verified"), key("c", "google", "invalid"),
+            key("d", "xai", "unverified"),
+        ].joined(separator: ",")
+        let keys = try JSONDecoder().decode(ProviderKeyList.self, from: Data(#"{"keys":[\#(list)]}"#.utf8)).keys
+        let choices = [RunSetupPayment.credit, .key(provider: "openai"), .key(provider: "google")]
+        let model = RunSetupModel(role: "reflection_model", name: "openai/x", payment: .credit, choices: choices)
+        let all = RunSetupKeyChoice.all(keys: keys, for: model)
+        #expect(all.map(\.id) == ["a", "b", "c", "d"])
+        #expect(all.map(\.canPay) == [true, false, false, false])
+        #expect(all[0].payment == .key(provider: "openai"))
     }
 
     @Test func aNewModelKeepsTheKeyOfTheOtherModel() async {
         let key: [String: Any] = ["token_source": "byok", "byok_provider": "openai"]
         server.otherModels = [
-            ["role": "metric", "name": "openai/judge", "token_source": "managed", "payment_choices": [key]]
+            ["role": "metric_model", "name": "openai/judge", "current": ["token_source": "managed"],
+             "choices": [["token_source": "managed"], key]]
         ]
         let model = await opened()
-        model.setPayment(.key(provider: "openai"), role: "metric")
-        model.setPayment(.key(provider: "openai"), role: "reflection")
+        model.setPayment(.key(provider: "openai"), role: "metric_model")
+        model.setPayment(.key(provider: "openai"), role: "reflection_model")
         await model.setModel(.init(name: "openai/gpt-mini", label: "GPT", payment: .credit))
         #expect(model.state.review?.models.map(\.isMain) == [true, false])
-        #expect(model.state.payments == ["metric": .key(provider: "openai"), "reflection": .credit])
+        #expect(model.state.payments == ["metric_model": .key(provider: "openai"), "reflection_model": .credit])
     }
 
     @Test func aKeyInTheSetupThatIsGoneBlocksTheStart() async {
         server.payment = ["token_source": "byok", "byok_provider": "gone"]
         let model = await opened()
-        #expect(model.state.blockers == [.keyFails(role: "reflection", provider: "gone")])
+        #expect(model.state.blockers == [.keyFails(role: "reflection_model", provider: "gone")])
     }
 
     @Test func anUnknownPaymentAsksThePerson() async {
         server.payment = ["token_source": "subscription"]
         let model = await opened()
-        #expect(model.state.blockers == [.choosePayment(role: "reflection")])
-        model.setPayment(.credit, role: "reflection")
+        #expect(model.state.blockers == [.choosePayment(role: "reflection_model")])
+        model.setPayment(.credit, role: "reflection_model")
         #expect(model.state.canStart)
     }
 
@@ -239,7 +326,7 @@ struct RunSetupReviewTests {
         await model.setModel(.init(name: "anthropic/claude", label: "Claude", payment: .key(provider: "anthropic")))
         #expect(model.state.review?.revision == 4)
         #expect(model.state.review?.models.first?.name == "anthropic/claude")
-        #expect(model.state.payments["reflection"] == .key(provider: "anthropic"))
+        #expect(model.state.payments["reflection_model"] == .key(provider: "anthropic"))
         #expect(model.state.limitCents == 500)
         let put = server.sent("PUT /wizard/setup-draft")[0]
         #expect(query(put, "base_revision") == "3")
@@ -315,8 +402,8 @@ struct RunSetupReviewTests {
         #expect(model.state.options?.engines.map(\.id) == ["auto", "gepa", "autoresearch"])
         #expect(model.state.options?.engines.map(\.isAvailable) == [true, true, false])
         #expect(model.state.options?.creditModels.map(\.name) == ["openai/gpt"])
-        #expect(model.state.options?.creditModels.first?.keyProvider == nil)
-        #expect(model.state.options?.keyModels.first?.keyProvider == "google")
+        #expect(model.state.options?.creditModels.first?.payment.keyName == nil)
+        #expect(model.state.options?.keyModels.first?.payment.keyName == "Google Gemini")
         #expect(
             model.state.options?.keyModels
                 == [.init(name: "gemini/pro", label: "Pro", payment: .key(provider: "google"))])
@@ -380,11 +467,16 @@ struct RunSetupReviewTests {
         #expect(server.runs.count == 1)
     }
 
-    @Test func aStartThatStillWorksOnTheServerStaysOpen() async {
+    @Test(arguments: ["budget.pending", "wizard.setup_draft.submitting"])
+    func aStartThatStillWorksOnTheServerStaysOpen(code: String) async {
         let model = await opened()
-        server.intercept = { $0.target.contains("/submit") ? .error(409, "budget.pending") : nil }
+        server.intercept = { $0.target.contains("/submit") ? .error(409, code) : nil }
         await model.start()
         #expect(model.state.notice == .startUnconfirmed)
+        server.intercept = { _ in nil }
+        await model.start()
+        #expect(model.state.startedRunID == "run-1")
+        #expect(server.submits[0] == server.submits[1])
     }
 
     @Test func theAppCanEndBetweenTwoSends() async throws {

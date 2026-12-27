@@ -29,7 +29,8 @@ final class FakeSetupServer: RunSetupConnection {
     var payment: [String: Any] = ["token_source": "managed"]
     var otherModels: [[String: Any]] = []
     var missing: [String] = []
-    var unsupported: [Any] = []
+    var unsupported: [String] = []
+    var repositoryError: String?
     var secrets: [[String: Any]] = []
     var limit: Int? = 300
     var balance = 1000
@@ -96,9 +97,9 @@ final class FakeSetupServer: RunSetupConnection {
 
     private func submit(_ request: RunSetupRequest, _ body: SetupJSON) -> RunSetupResponse {
         if let id = runs[request.idempotencyKey!] { return .ok(["optimization_id": id]) }
-        if body["revision"].int != revision { return .error(409, "wizard.setup_draft.stale") }
+        if body["revision"].int != revision { return .error(409, "wizard.setup_draft.changed") }
         if balance <= 0 { return .error(402, "billing.insufficient_funds") }
-        let usesKey = body["models"].array!.contains { $0["token_source"].string == "byok" }
+        let usesKey = body["payments"].array!.contains { $0["token_source"].string == "byok" }
         if usesKey, !keyWorks { return .error(400, "billing.byok_missing_connection") }
         let id = "run-\(runs.count + 1)"
         runs[request.idempotencyKey!] = id
@@ -121,25 +122,30 @@ final class FakeSetupServer: RunSetupConnection {
         ]
     }
 
+    /// The exact shape of `SetupReviewResponse` (SKY-1718).
     private var review: [String: Any] {
-        [
-            "revision": revision, "goal": "Make the parser faster", "repository": "octo/parser", "branch": "main",
-            "editable_paths": ["src"], "metric": "def score(): ...", "engine": engine,
-            "inputs": ["row_count": 12, "label": "cases", "fields": ["text"]],
-            "models": [
-                [
-                    "role": "reflection", "name": model,
-                    "payment_choices": [
-                        ["token_source": "managed"],
-                        [
-                            "token_source": "byok", "byok_provider": "openai", "label": "Work", "last4": "ab12",
-                            "works": keyWorks,
-                        ],
-                    ],
-                ].merging(payment) { $1 }
-            ] + otherModels,
-            "missing": missing, "unsupported": unsupported, "secrets": secrets,
-            "max_cost_cents": limit ?? NSNull(),
+        let credit: [String: Any] = ["token_source": "managed", "byok_provider": NSNull()]
+        let key: [String: Any] = ["token_source": "byok", "byok_provider": "openai"]
+        let choices = (balance > 0 ? [credit] : []) + (keyWorks ? [key] : [])
+        let main: [String: Any] = [
+            "role": "reflection_model", "name": model, "current": payment, "choices": choices,
+        ]
+        let isReady = missing.isEmpty && unsupported.isEmpty && repositoryError == nil
+        return [
+            "conversation_id": "chat-1", "revision": revision, "name": "", "goal": "Make the parser faster",
+            "background": "", "repository": "octo/parser", "repo_provider": "github", "branch": "main", "commit": "",
+            "editable_paths": ["src"], "changed_files": ["metric.py"], "setup_command": "",
+            "metric": [
+                "kind": "python", "source": "draft", "text": "def score(): ...", "command": NSNull(),
+                "model": NSNull(),
+            ],
+            "inputs": [
+                "needed": true, "mode": "pairs", "source": "library", "label": "cases", "rows": 12,
+                "input_fields": ["text"], "expected_field": "answer",
+            ],
+            "engine": engine, "sandbox_provider": NSNull(), "models": [main] + otherModels, "secrets": secrets,
+            "is_private": true, "max_cost_cents": limit ?? NSNull(), "missing": missing, "unsupported": unsupported,
+            "repository_error": repositoryError ?? NSNull(), "ready": isReady,
         ]
     }
 

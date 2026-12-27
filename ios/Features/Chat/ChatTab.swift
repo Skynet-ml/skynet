@@ -28,7 +28,7 @@ struct ChatRoot: View {
         self.session = session
         _list = State(
             initialValue: ChatListStore(ChatListModel(client: ChatHistoryClient(host: host, sender: connection))))
-        _pages = State(initialValue: ChatPages(host: host, connection: connection, keys: session.keys))
+        _pages = State(initialValue: ChatPages.of(session))
     }
 
     static func connection(

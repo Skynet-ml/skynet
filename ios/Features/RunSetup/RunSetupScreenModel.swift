@@ -14,16 +14,17 @@ final class RunSetupScreenModel {
     /// `nil` until the first review.
     private(set) var review: RunSetupReviewModel.State?
 
-    @ObservationIgnored private let store: RunSetupStore
+    @ObservationIgnored private let starts: RunSetupStarts
     @ObservationIgnored private weak var seenReview: RunSetupReviewModel?
 
     /// - Parameter conversationID: A chat that already has a setup: a copy of a run, or a start with an
-    ///   open result from `store.pendingStarts`.
+    ///   open result.
     init(
         connection: any RunSetupConnection, callback: GitHubCallback, sheet: any GitHubSignInSheet,
-        chat: RunSetupChatStore, store: RunSetupStore, conversationID: String? = nil
+        chat: RunSetupChatStore, starts: RunSetupStarts, conversationID: String? = nil
     ) {
-        self.store = store
+        let store = starts.store
+        self.starts = starts
         self.chat = chat
         let gitHub = GitHubConnectModel(connection: connection, callback: callback, sheet: sheet)
         let picker = RepositoryPickerModel(connection: connection, recent: store.recent)
@@ -41,7 +42,7 @@ final class RunSetupScreenModel {
     }
 
     private func show(_ picker: RepositoryPickerModel.State) {
-        if picker.recent != self.picker.recent { store.recent = picker.recent }
+        if picker.recent != self.picker.recent { starts.store.recent = picker.recent }
         self.picker = picker
     }
 
@@ -51,17 +52,7 @@ final class RunSetupScreenModel {
         seenReview?.onChange = nil
         seenReview = flow.review
         review = flow.review?.state
-        guard let model = flow.review else { return }
-        let id = model.conversationID
-        var kept = model.state.pendingStart
-        model.onChange = { [weak self, store] state in
-            // The start is on the disk before the request goes out. Only a change is written: a late answer
-            // must not bring back a value that the sign-out removed.
-            if state.pendingStart != kept {
-                kept = state.pendingStart
-                store.keep(kept, conversationID: id)
-            }
-            self?.review = state
-        }
+        // A start goes on when this screen is gone, and `starts` still hears of it.
+        flow.review?.follow(by: starts) { [weak self] in self?.review = $0 }
     }
 }

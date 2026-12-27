@@ -7,6 +7,7 @@ import SwiftUI
 struct ReviewStepView: View {
     let state: RunSetupReviewModel.State
     let model: RunSetupReviewModel
+    let keys: ProviderKeysModel
     let onAskForChange: () -> Void
     let onContinue: () -> Void
 
@@ -37,6 +38,11 @@ struct ReviewStepView: View {
             }
         }
         .task { await model.loadOptions() }
+        .task { await keys.flow.load() }
+        .onChange(of: keys.state.keys) { old, _ in
+            // The first list is no change. After that, a key was added, tested or deleted.
+            if old != nil { Task { await model.keysChanged() } }
+        }
         .skynetSheet(Localized.setup("review.engine"), isPresented: $showsEngines) {
             EngineChoices(state: state, model: model)
         }
@@ -47,7 +53,7 @@ struct ReviewStepView: View {
             LimitEditor(cents: state.limitCents) { model.setLimit(cents: $0) }
         }
         .skynetSheet(Localized.setup("review.payment"), isPresented: $showsPayments) {
-            if let role = paymentRole { PaymentChoices(state: state, model: model, role: role) }
+            if let role = paymentRole { PaymentChoices(state: state, model: model, keys: keys, role: role) }
         }
     }
 
@@ -72,11 +78,11 @@ struct ReviewStepView: View {
                 SkynetText(Localized.setup("review.none"), color: ColorTokens.text2)
             }
         }
-        if review.inputs.rowCount != nil || review.inputs.label != nil {
+        if let inputs = review.inputs {
             SetupSection(title: Localized.setup("review.inputs")) {
                 SkynetListRow(
-                    review.inputs.label ?? review.inputs.fields.joined(separator: ", "),
-                    value: review.inputs.rowCount.map { Localized.text("mobile.run_setup.review.rows", $0) })
+                    inputs.label ?? inputs.fields.joined(separator: ", "),
+                    value: inputs.rowCount.map { Localized.text("mobile.run_setup.review.rows", $0) })
             }
         }
         VStack(alignment: .leading, spacing: SpacingTokens.xs) {
@@ -137,8 +143,7 @@ struct ReviewStepView: View {
     }
 
     private func paymentName(_ item: RunSetupModel) -> String {
-        guard let payment = state.payments[item.role] else { return Localized.setup("review.none") }
-        return item.choices.first { $0.payment == payment }?.name ?? payment.name
+        state.payments[item.role]?.name ?? Localized.setup("review.none")
     }
 }
 
@@ -170,18 +175,7 @@ extension RunSetupEngine {
 }
 
 extension RunSetupPayment {
-    /// Without the person's own name for a key, the provider names it.
     var name: String {
-        switch self {
-        case .credit: Localized.setup("payment.credit")
-        case .key(let provider): provider
-        }
-    }
-}
-
-extension RunSetupPaymentChoice {
-    var name: String {
-        let name = label ?? payment.name
-        return last4.map { "\(name) \(leftToRight("…\($0)"))" } ?? name
+        keyName.map { Localized.text("mobile.composer.model.your_key", $0) } ?? Localized.setup("payment.credit")
     }
 }

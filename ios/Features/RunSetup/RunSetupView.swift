@@ -7,17 +7,20 @@ import SwiftUI
 struct RunSetupView: View {
     @State private var model: RunSetupScreenModel
     private let balance: BalanceModel
+    private let keys: ProviderKeysModel
     private let onClose: () -> Void
     private let onOpenRun: (String) -> Void
     @Environment(\.scenePhase) private var scenePhase
 
     /// - Parameter onOpenRun: Opens the run with this id. The setup is done then.
     init(
-        model: RunSetupScreenModel, balance: BalanceModel, onClose: @escaping () -> Void,
+        model: RunSetupScreenModel, balance: BalanceModel, keys: ProviderKeysModel,
+        onClose: @escaping () -> Void,
         onOpenRun: @escaping (String) -> Void
     ) {
         _model = State(initialValue: model)
         self.balance = balance
+        self.keys = keys
         self.onClose = onClose
         self.onOpenRun = onOpenRun
     }
@@ -40,7 +43,10 @@ struct RunSetupView: View {
         }
         .background(ColorTokens.background.color)
         .task { await model.flow.enterForeground() }
-        .onDisappear { model.flow.enterBackground() }
+        .onDisappear {
+            model.flow.enterBackground()
+            model.chat.leave()
+        }
         .onChange(of: scenePhase) { _, phase in
             switch phase {
             case .active: Task { await model.flow.enterForeground() }
@@ -86,7 +92,7 @@ struct RunSetupView: View {
         case .review:
             if let state = model.review, let review = flow.review {
                 ReviewStepView(
-                    state: state, model: review, onAskForChange: { flow.askForChange() },
+                    state: state, model: review, keys: keys, onAskForChange: { flow.askForChange() },
                     onContinue: { flow.goToStart() })
             }
         case .start:

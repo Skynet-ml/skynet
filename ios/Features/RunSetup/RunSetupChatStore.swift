@@ -3,23 +3,20 @@ import Observation
 import SkynetCore
 import SkynetUI
 
-/// The chat of one setup. It has its own chat stores, and they go with the setup.
+/// The chat of one setup. It is a page of the Chat tab's own stores, so a turn that runs after the setup closed can
+/// stop there.
 ///
 /// `ChatComposer` sends the first message as it sends each other one. After a lost answer it looks for the message
 /// in the person's chats, and it never starts a second turn without a tap.
 @MainActor @Observable
 final class RunSetupChatStore: RunSetupChat {
     private(set) var page: ChatPageStore?
-    @ObservationIgnored private let makePages: () -> ChatPages
-    @ObservationIgnored private var pages: ChatPages
+    @ObservationIgnored private let pages: ChatPages
 
-    init(makePages: @escaping () -> ChatPages) {
-        self.makePages = makePages
-        pages = makePages()
-    }
+    init(pages: ChatPages) { self.pages = pages }
 
     func begin(_ brief: RunSetupBrief) async -> String? {
-        let page = pages.newChat()
+        let page = pages.newSetupChat()
         self.page = page
         page.composer.start()
         page.composer.setRepository(brief.pick.repository)
@@ -30,15 +27,15 @@ final class RunSetupChatStore: RunSetupChat {
     }
 
     func leave() {
-        page?.composer.stop()
-        page = nil
-        // The old stores keep a message that got no answer, and a new chat must not start with it.
-        pages = makePages()
+        guard let page else { return }
+        page.composer.stop()
+        pages.leaveSetupChat(page)
+        self.page = nil
     }
 
     /// Shows a chat that already exists, such as the one of a copied run.
     func open(_ id: String) {
-        if page?.id != id { page = pages.chat(id) }
+        if page?.id != id { page = pages.setupChat(id) }
     }
 
     /// The words of the form, so that the agent reads the same text as the person.

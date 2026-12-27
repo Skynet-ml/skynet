@@ -55,12 +55,18 @@ public final class RunSetupReviewModel {
             for model in review.models {
                 switch payments[model.role] {
                 case nil: blockers.append(.choosePayment(role: model.role))
-                case .credit: break
+                case .credit:
+                    // The server offers no credit for an empty balance, which has its own words below.
+                    if !model.choices.contains(.credit), (balanceCents ?? 1) > 0 {
+                        blockers.append(.creditFails(role: model.role))
+                    }
                 case .key(let provider):
-                    let choice = model.choices.first { $0.payment == .key(provider: provider) }
-                    if choice?.works != true { blockers.append(.keyFails(role: model.role, provider: provider)) }
+                    if !model.choices.contains(.key(provider: provider)) {
+                        blockers.append(.keyFails(role: model.role, provider: provider))
+                    }
                 }
             }
+            if let problem = review.repositoryProblem { blockers.append(.repository(problem)) }
             if let balanceCents, balanceCents <= 0 {
                 // A run with a key also uses the balance, for the sandbox.
                 blockers.append(.balanceEmpty)
@@ -151,6 +157,12 @@ public final class RunSetupReviewModel {
         await load()
     }
 
+    /// The person added, tested or deleted a key. Only the server knows which payments work now.
+    public func keysChanged() async {
+        await refresh()
+        await loadOptions()
+    }
+
     public func dismissNotice() {
         guard state.pendingStart == nil else { return }
         state.notice = nil
@@ -175,7 +187,7 @@ public final class RunSetupReviewModel {
 
     public func setPayment(_ payment: RunSetupPayment, role: String) {
         guard state.canChange, let model = state.review?.models.first(where: { $0.role == role }),
-            model.choices.contains(where: { $0.payment == payment && $0.works })
+            model.choices.contains(payment)
         else { return }
         chosenPayments[role] = (model.name, payment)
         state.payments[role] = payment
@@ -231,7 +243,7 @@ public final class RunSetupReviewModel {
                 payments: review.models.compactMap { model in
                     state.payments[model.role].map { .init(role: model.role, name: model.name, payment: $0) }
                 },
-                secretIDs: review.secrets.compactMap(\.id))
+                secretIDs: review.savedSecretIDs)
         }
         state.busy = .start
         state.notice = nil
@@ -264,8 +276,7 @@ public final class RunSetupReviewModel {
     /// Whether a run can exist after this answer.
     private func isOpen(_ failure: RunSetupFailure, isRepeat: Bool) -> Bool {
         guard !failure.leavesResultOpen, case .refused(let status, let code) = failure else { return true }
-        // The first request with this key still works on the server.
-        if code == "budget.pending" { return true }
+        if let code, RunSetupContract.working.contains(code) { return true }
         // The server gives these before it looks for the key, so they say nothing about an earlier send.
         return isRepeat && [401, 403, 429].contains(status)
     }
@@ -343,6 +354,7 @@ public final class RunSetupReviewModel {
         }
         key = newKey()
         if let old, old.revision != review.revision { onReviewAgain?() }
+        if review.repositoryProblem == .gitHubNeeded { onNeedsGitHub?() }
     }
 
     private func note(_ failure: RunSetupFailure) -> RunSetupProblem {

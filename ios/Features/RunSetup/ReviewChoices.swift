@@ -44,7 +44,7 @@ struct ModelChoices: View {
         if !choices.isEmpty {
             SetupSection(title: title) {
                 ForEach(choices, id: \.self) { choice in
-                    SetupChoice(title: choice.label, detail: choice.keyProvider, isChosen: isChosen(choice)) {
+                    SetupChoice(title: choice.label, detail: choice.payment.keyName, isChosen: isChosen(choice)) {
                         dismiss()
                         Task { await model.setModel(choice) }
                     }
@@ -59,25 +59,63 @@ struct ModelChoices: View {
     }
 }
 
+/// Skynet credit, and each of the person's keys.
 struct PaymentChoices: View {
     let state: RunSetupReviewModel.State
     let model: RunSetupReviewModel
+    let keys: ProviderKeysModel
     let role: String
+    /// The key that the person tested here. A notice of the Account page does not belong in this list.
+    @State private var tested: String?
+    @State private var addsKey = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        let item = state.review?.models.first { $0.role == role }
-        if let item { SkynetText(leftToRight(item.name), color: ColorTokens.text2) }
-        ForEach(item?.choices ?? [], id: \.payment) { choice in
-            SetupChoice(
-                title: choice.name, detail: choice.works ? nil : Localized.setup("payment.key_fails"),
-                isChosen: state.payments[role] == choice.payment
-            ) {
-                dismiss()
-                model.setPayment(choice.payment, role: role)
+        if let item = state.review?.models.first(where: { $0.role == role }) {
+            SkynetText(leftToRight(item.name), color: ColorTokens.text2)
+            choice(.credit, canPay: item.choices.contains(.credit), detail: Localized.setup("review.unavailable"))
+            if let failure = keys.state.loadFailure {
+                SkynetBanner(
+                    Localized.text(failure.textKey), kind: .warning,
+                    actionTitle: Localized.text("mobile.common.retry")
+                ) { Task { await keys.flow.load() } }
             }
-            .disabled(!choice.works)
+            ForEach(RunSetupKeyChoice.all(keys: keys.state.keys ?? [], for: item)) { key in
+                if key.key.state == .works {
+                    choice(key.payment, canPay: key.canPay, detail: Localized.setup("payment.not_for_model"))
+                } else {
+                    untested(key)
+                }
+            }
         }
+        SkynetButton(Localized.text("mobile.provider_keys.add"), icon: .key, kind: .secondary) { addsKey = true }
+            .sheet(isPresented: $addsKey) { ProviderKeyAddView(model: keys) }
+            .onDisappear { if tested != nil { keys.flow.closeNotice() } }
+    }
+
+    private func choice(_ payment: RunSetupPayment, canPay: Bool, detail: String) -> some View {
+        SetupChoice(
+            title: payment.name, detail: canPay ? nil : detail, isChosen: state.payments[role] == payment
+        ) {
+            dismiss()
+            model.setPayment(payment, role: role)
+        }
+        .disabled(!canPay || !state.canChange)
+    }
+
+    /// A key that did not pass its test cannot pay. The test can change this.
+    @ViewBuilder private func untested(_ choice: RunSetupKeyChoice) -> some View {
+        let key = choice.key
+        SkynetListRow(choice.payment.name, value: Localized.text(key.state.textKey), icon: .key)
+        if tested == key.id, case .failed(let failure) = keys.state.notice {
+            StepFailure(textKey: failure.textKey)
+        }
+        SkynetButton(Localized.text("mobile.provider_keys.test"), kind: .secondary) {
+            tested = key.id
+            Task { await keys.flow.test(key.id) }
+        }
+        .disabled(keys.state.busy.contains(key.id))
+        .accessibilityLabel("\(Localized.text("mobile.provider_keys.test")), \(key.name)")
     }
 }
 

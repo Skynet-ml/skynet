@@ -104,8 +104,10 @@ extension RunSetupField {
         switch self {
         case .goal: RunSetupText("goal.title")
         case .repository: RunSetupText("repository.title")
+        case .paths: RunSetupText("review.paths")
         case .localFolder: RunSetupDesktopPart.localFolder.text
         case .inputs: RunSetupText("review.inputs")
+        case .engine: RunSetupText("review.engine")
         case .model: RunSetupText("review.model")
         case .metric: RunSetupText("review.metric")
         case .other: RunSetupText("computer.other")
@@ -117,15 +119,14 @@ extension RunSetupDesktopPart {
     public var text: RunSetupText {
         switch self {
         case .metricCode: RunSetupText("computer.metric_code")
-        case .metricHardening: RunSetupText("computer.metric_hardening")
-        case .datasetUpload: RunSetupText("computer.dataset_upload")
-        case .columnMapping: RunSetupText("computer.column_mapping")
+        case .inputs: RunSetupText("review.inputs")
         case .localFolder: RunSetupText("computer.local_folder")
         case .localCLI: RunSetupText("computer.local_cli")
         case .shinkaEvolve: RunSetupText("computer.shinka_evolve")
         case .engineSettings: RunSetupText("computer.engine_settings")
         case .newSecret(let name?): RunSetupText("computer.new_secret_named", name)
         case .newSecret(nil): RunSetupText("computer.new_secret")
+        case .secretHost(let name): RunSetupText("computer.secret_host", name)
         case .other: RunSetupText("computer.other")
         }
     }
@@ -137,7 +138,9 @@ extension RunSetupBlocker {
         case .missing(let field): field.text
         case .onComputer(let part): part.text
         case .choosePayment: RunSetupText("blocker.payment")
-        case .keyFails(_, let provider): RunSetupText("blocker.key", provider)
+        case .keyFails(_, let provider): RunSetupText("blocker.key", KeyProvider.name(of: provider))
+        case .creditFails: RunSetupText("blocker.credit")
+        case .repository(let problem): problem.text
         case .limitMissing: RunSetupText("blocker.limit_missing")
         case .limitAboveBalance: RunSetupText("blocker.limit_above_balance")
         case .balanceEmpty: RunSetupText("blocker.balance_empty")

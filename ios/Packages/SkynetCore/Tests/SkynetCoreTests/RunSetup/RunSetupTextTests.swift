@@ -44,7 +44,10 @@ struct RunSetupTextTests {
     @Test func aPartForTheComputerIsNotAlsoMissing() {
         var state = RunSetupReviewModel.State()
         state.review = try? RunSetupContract.review(
-            SetupJSON(["revision": 1, "missing": ["repo_path", "metric_code"], "secrets": ["TOKEN"]]))
+            SetupJSON([
+                "revision": 1, "ready": false, "missing": ["repo_path", "metric_code"],
+                "secrets": [["name": "TOKEN", "issue": "not_saved"]],
+            ]))
         #expect(state.missing == [.missing(.metric)])
         #expect(state.onComputer.map(\.text.key) == [
             "mobile.run_setup.computer.local_folder", "mobile.run_setup.computer.new_secret_named",

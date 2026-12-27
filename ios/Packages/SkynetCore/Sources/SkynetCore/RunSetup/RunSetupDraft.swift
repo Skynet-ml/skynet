@@ -81,11 +81,6 @@ public struct RunSetupModelChoice: Sendable, Hashable {
     public let name: String
     public let label: String
     public let payment: RunSetupPayment
-
-    /// The connection of the person's key, when a key pays.
-    public var keyProvider: String? {
-        if case .key(let provider) = payment { provider } else { nil }
-    }
 }
 
 /// What the person can pick on the review.
