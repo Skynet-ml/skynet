@@ -18,9 +18,9 @@ final class ComputerFilesEntry: ComputerPanelEntry {
     }
 
     /// Opens a path such as `src/main.py:12`. A text that names no file only opens the panel.
-    func show(_ item: String) {
-        guard let file = ComputerFileReference(item) else { return }
-        Task { [model] in await model.open(file.path, line: file.line) }
+    func show(_ item: String, in folderID: String?) {
+        guard let folderID, let file = ComputerFileReference(item) else { return }
+        Task { [model] in await model.open(file.path, line: file.line, in: folderID) }
     }
 
     #if canImport(SwiftUI) && canImport(UIKit)

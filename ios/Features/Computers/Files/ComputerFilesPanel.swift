@@ -11,13 +11,7 @@ struct ComputerFilesPanel: View {
     var body: some View {
         Group {
             if let reason = model.lock {
-                ContentUnavailableView {
-                    Label("mobile.computers.locked.title", systemImage: "lock")
-                } description: {
-                    Text(LocalizedStringKey(ComputerFileFailure.locked(reason).textKey))
-                } actions: {
-                    Button("mobile.computers.locked.unlock") { Task { await model.refresh() } }
-                }
+                ComputerLockedView(reason: reason) { await model.refresh() }
             } else {
                 files
             }

@@ -234,8 +234,13 @@ final class ComputerFilesModel {
 
     // MARK: - File
 
-    /// Opens a file of the present folder. A chat or a diff gives the line too.
-    func open(_ path: String, line: Int? = nil) async {
+    /// Opens a file of the present folder, or of the folder that a chat or a diff names. They give
+    /// the line too.
+    func open(_ path: String, line: Int? = nil, in folderID: String? = nil) async {
+        if let folderID, folder?.id != folderID {
+            guard let named = folders.first(where: { $0.id == folderID }) else { return }
+            select(named)
+        }
         guard let folder else { return }
         let request = UUID()
         fileRequest = request

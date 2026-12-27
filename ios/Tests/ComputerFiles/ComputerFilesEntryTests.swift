@@ -64,6 +64,7 @@ import Testing
     }
 
     @Test func aPathOfAnotherPanelOpensItsFile() async throws {
+        panels.update(status: ComputerChatStatus(mode: .supervised, folderID: "f1"))
         let model = try entry().model
         panels.context.open(.files, item: "src/main.py:12")
         #expect(panels.current == .files)
@@ -72,5 +73,16 @@ import Testing
         model.closeFile()
         panels.context.open(.files, item: "https://example.com/a.py")
         #expect(model.file == nil)
+    }
+
+    @Test func aPathOpensInTheFolderOfItsChat() async throws {
+        allow(folders: ["f1", "f2"])
+        let model = try entry().model
+        #expect(model.folder?.id == "f1")
+        panels.context.open(.files, item: "src/main.py", in: "f2")
+        await eventually("the file opens") { model.file?.path == "src/main.py" }
+        #expect(model.folder?.id == "f2")
+        panels.context.open(.files, item: "src/other.py", in: "f3")
+        #expect(model.file?.path == "src/main.py")
     }
 }
