@@ -7,10 +7,35 @@ public struct RunFiles: Sendable, Equatable {
         /// `nil` for a file that the version does not change.
         public let change: RunFileChange?
         public var id: String { path }
+
+        /// The language for the code view: the ending of the name, or the whole name of a file such as `Makefile`.
+        public var language: String {
+            let name = path.split(separator: "/").last?.lowercased() ?? ""
+            if ["dockerfile", "makefile"].contains(name) { return name }
+            // The dot of a name such as ".gitignore" starts no ending.
+            guard let dot = name.dropFirst().lastIndex(of: ".") else { return "" }
+            let ending = name[name.index(after: dot)...]
+            // Another character could change the first line of the code block.
+            return ending.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+") } ? String(ending) : ""
+        }
+
+        /// The text of this file as one Markdown code block. The code view takes no other text.
+        ///
+        /// The block has no closing mark: it ends with the text, so no line of the file can end it early.
+        public func codeBlock(_ text: String) -> String {
+            var (longest, count) = (0, 0)
+            for byte in text.utf8 {
+                count = byte == UInt8(ascii: "`") ? count + 1 : 0
+                longest = max(longest, count)
+            }
+            return String(repeating: "`", count: max(3, longest + 1)) + "\(language)\n\(text)"
+        }
     }
 
     /// The files in path order, without the files that the version deletes.
     public let files: [File]
+    public let changed: [File]
+    public let unchanged: [File]
     /// False when the list has only the changed files, or when the host cut a very large tree.
     public let isComplete: Bool
 
@@ -34,6 +59,8 @@ public struct RunFiles: Sendable, Equatable {
             files[change.path] = File(path: change.path, change: change)
         }
         self.files = files.values.sorted { $0.path < $1.path }
+        changed = self.files.filter { $0.change != nil }
+        unchanged = self.files.filter { $0.change == nil }
         self.isComplete = isComplete
     }
 }

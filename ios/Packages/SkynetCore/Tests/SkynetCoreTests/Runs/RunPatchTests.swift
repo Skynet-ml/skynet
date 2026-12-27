@@ -62,7 +62,29 @@ struct RunPatchTests {
         let change = try only("diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@\n--- a/x\n+++ b/y\n")
         #expect(change.path == "f")
         #expect(change.hunks[0].lines == ["--- a/x", "+++ b/y"])
-        #expect(change.unifiedDiff == "@@ -1,1 +1,1 @@\n--- a/x\n+++ b/y")
+        #expect(change.unifiedDiff == "--- \"a/f\"\n+++ \"b/f\"\n@@ -1,1 +1,1 @@\n--- a/x\n+++ b/y")
+    }
+
+    @Test func theDiffOfOneFileNamesItsFile() throws {
+        let headers = try [
+            "new file mode 100644\n--- /dev/null\n+++ b/f",
+            "deleted file mode 100644\n--- a/f\n+++ /dev/null",
+            "rename from f\nrename to g",
+            "Binary files a/f and b/f differ",
+        ].map { try only("diff --git a/f b/f\n\($0)\n").unifiedDiff }
+        #expect(headers == [
+            "--- /dev/null\n+++ \"b/f\"", "--- \"a/f\"\n+++ /dev/null", "--- \"a/f\"\n+++ \"b/g\"",
+            "--- \"a/f\"\n+++ \"b/f\"\nBinary files differ",
+        ])
+    }
+
+    @Test(arguments: ["a b\tc", "ש/קובץ.txt", #"q"\#u{5C}.txt"#, "line\nend", "x\u{7F}"])
+    func aDiffReadsBackWithItsPath(path: String) throws {
+        let quoted = RunPatch.quote("b/" + path)
+        #expect(RunPatch.unquote(quoted) == "b/" + path)
+        #expect(!quoted.contains("\n") && !quoted.contains("\t"))
+        let change = try only("diff --git \(RunPatch.quote("a/" + path)) \(quoted)\nnew file mode 100644\n--- /dev/null\n+++ \(quoted)\n@@ -0,0 +1 @@\n+x\n")
+        #expect(RunPatch.parse("diff --git \(quoted) \(quoted)\n" + change.unifiedDiff).map(\.path) == [path])
     }
 
     @Test func aCutPatchDoesNotCrash() {

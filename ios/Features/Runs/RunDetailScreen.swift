@@ -5,9 +5,8 @@ import SwiftUI
 
 /// One run. It needs a navigation stack around it, for its title and back button.
 struct RunDetailScreen: View {
-    // SKY-1743 adds `files` here: the files of the best version, read with the code view.
     enum Part: String, CaseIterable {
-        case overview, best, log, usage
+        case overview, best, files, log, usage
     }
 
     let store: RunDetailStore
@@ -71,6 +70,7 @@ struct RunDetailScreen: View {
             case .best:
                 RunBestPart(run: run)
                     .refreshable { await model.refresh() }
+            case .files: RunFilesPart(run: run, files: state.files, opened: state.opened, model: model)
             case .log: RunLogPart(state: state, onVisible: { model.setLogVisible($0) })
             case .usage: RunUsagePart(run: run, usage: state.usage, model: model)
             }
@@ -119,7 +119,12 @@ private struct RunOverviewPart<Repeat: View>: View {
                     workTime
                 }
                 score
-                // SKY-1743: the score chart goes here. It takes `run.points` and `run.scores?.lowerIsBetter`.
+                if let scores = run.scores, !run.points.isEmpty {
+                    ScoreChartView(ScoreSeries(
+                        // The chart counts its versions from 0 and shows them from 1.
+                        candidates: run.points.map { .init(id: $0.number - 1, score: $0.score) },
+                        baseline: scores.start, isLowerBetter: scores.lowerIsBetter))
+                }
                 if let budget = run.budget { self.budget(budget) }
                 controls
                 repeatPart
@@ -201,6 +206,9 @@ private struct RunOverviewPart<Repeat: View>: View {
 /// The best version: which files it changes, and its pull request.
 private struct RunBestPart: View {
     let run: RunDetail
+    // It stays after the sheet closes, so that the sheet is not empty while it goes away.
+    @State private var opened: RunFileChange?
+    @State private var isDiffShown = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -214,7 +222,6 @@ private struct RunBestPart: View {
                 case .changes(let changes):
                     SkynetText(Localized.text("mobile.runs.best.files"), style: TypeTokens.heading)
                         .accessibilityAddTraits(.isHeader)
-                    // SKY-1743: a row opens the diff of its file. The diff view takes `change.hunks`.
                     ForEach(changes) { change in row(change) }
                 case .text(let text):
                     SkynetText(text)
@@ -224,6 +231,9 @@ private struct RunBestPart: View {
             }
             .padding(SpacingTokens.lg)
         }
+        .skynetSheet(opened.map { runFileName($0.path) } ?? "", isPresented: $isDiffShown) {
+            if let opened { RunDiffView(change: opened).id(opened.path) }
+        }
     }
 
     private func row(_ change: RunFileChange) -> some View {
@@ -231,7 +241,11 @@ private struct RunBestPart: View {
         return SkynetListRow(
             leftToRight(change.path),
             detail: [Localized.text(change.kind.textKey), old].compactMap { $0 }.joined(separator: " · "),
-            value: change.isBinary ? nil : leftToRight("+\(change.addedCount) −\(change.removedCount)"))
+            value: change.isBinary ? nil : leftToRight("+\(change.addedCount) −\(change.removedCount)"),
+            action: {
+                opened = change
+                isDiffShown = true
+            })
     }
 
     @ViewBuilder private var pullRequest: some View {

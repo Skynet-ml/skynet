@@ -55,6 +55,34 @@ struct RunTextTests {
         ])
     }
 
+    @Test func whatAFileThatDoesNotShowSays() {
+        let contents: [RunFileContent] = [.text("x"), .text(""), .binary, .tooLarge, .missing, .changeDoesNotFit]
+        #expect(contents.map(\.textKey) == [
+            nil, "mobile.runs.file.empty", "mobile.content.diff.binary", "mobile.runs.file.too_large",
+            "mobile.runs.file.missing", "mobile.runs.file.no_fit",
+        ])
+        let closed = RunFailure.refused(status: 403, code: "auth.phone_route_not_allowed")
+        #expect(closed.fileListTextKey == "mobile.runs.files.closed" && !closed.canRetry)
+        #expect(closed.fileTextKey == "mobile.runs.file.closed")
+        #expect(RunFailure.unreachable.fileTextKey == "errors.network" && RunFailure.unreachable.canRetry)
+        #expect(RunFailure.unreadable.fileListTextKey == "errors.generic")
+    }
+
+    static let languages = [
+        ("app/main.py", "py"), ("Dockerfile", "dockerfile"), ("a/Makefile", "makefile"), ("x.TSX", "tsx"),
+        ("README", ""), (".gitignore", ""), ("a.b/c", ""), ("x.", ""), ("odd.a`b", ""), ("odd.a b", ""),
+    ]
+
+    @Test(arguments: languages) func theLanguageOfAFile(path: String, language: String) {
+        #expect(RunFiles.File(path: path, change: nil).language == language)
+    }
+
+    @Test func noTextOfAFileEndsItsCodeBlock() {
+        let file = RunFiles.File(path: "a.md", change: nil)
+        #expect(file.codeBlock("x\n") == "```md\nx\n")
+        #expect(file.codeBlock("````\nx\n````\n`") == "`````md\n````\nx\n````\n`")
+    }
+
     @Test func theBestVersionPart() throws {
         #expect(try detail(#""status":"running""#).bestTextKey == "mobile.runs.best.not_yet")
         #expect(try detail(#""status":"failed""#).bestTextKey == "mobile.runs.best.none")
