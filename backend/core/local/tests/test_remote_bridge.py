@@ -1220,21 +1220,55 @@ async def test_a_removed_phone_takes_its_unread_steer_along(
         async def slow(call: Any, *args: Any, **named: Any) -> Any:
             """Remove the phone after the post, before the handler knows the id."""
             found = await real(call, *args, **named)
-            if getattr(call, "__name__", "") == "post" and MARKER in turn.steers:
+            if getattr(call, "__name__", "") == "post" and turn.steer_device(MARKER):
                 monkeypatch.setattr(asyncio, "to_thread", real)
                 await remove()
             return found
 
         monkeypatch.setattr(asyncio, "to_thread", slow)
         phone.command("chats.steer", {"text": MARKER}, chat=CHAT, turn=turn.id)
-        await until(lambda: MARKER in turn.steers)
-    await until(lambda: MARKER not in turn.steers)
+        await until(lambda: turn.steer_device(MARKER))
+    await until(lambda: turn.steer_device(MARKER) is None)
     left, _ = store.withdraw(USER, turn.steer_key, None)
     assert left == list(turn.steer_ids)
     assert [text.text for text in turn.steer_ids.values()] == ["stays"]
     release.set()
     await asyncio.wait_for(window.task, 10)
     assert MARKER not in repr([row.content for row in world.messages()])
+
+
+@pytest.mark.parametrize("removed_first", [True, False])
+async def test_the_same_steer_of_two_phones_keeps_the_right_name(world: World, removed_first: bool) -> None:
+    """The text of the phone that stays has its name, whichever phone sent first. A failed one changes no name."""
+    release = asyncio.Event()
+    world.script = holding(release)
+    gone = await world.phone()
+    stays = await world.phone(other_phone(world.relay))
+    world.desk()
+    turn = await world.turn()
+    for phone in (gone, stays) if removed_first else (stays, gone):
+        assert (await phone.ask("chats.steer", {"text": "ok"}, chat=CHAT, turn=turn.id))["code"] == "ok"
+    first = gone if removed_first else stays
+    assert turn.steer_device("ok") == first.name
+    await on_thread(policy.remove_phone, world.engine, USER, gone.id)
+    await on_thread(world.bridge.limits_changed)
+    assert turn.steer_device("ok") == stays.name
+    assert [text.device for text in turn.steer_ids.values()] == [stays.name]
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(chats.get_steer_store(), "post", lambda *_: (_ for _ in ()).throw(chats.SteerLimitError("full")))
+        assert (await stays.ask("chats.steer", {"text": "ok"}, chat=CHAT, turn=turn.id))["reason"] == "queue_full"
+    assert turn.steers["ok"] == [stays.name]
+    release.set()
+
+
+def test_each_steer_takes_its_own_name() -> None:
+    """Two phones sent the same text, and the turn reads one after the other."""
+    turn = LiveTurn(CHAT, USER, TurnSettings(), TurnEnd())
+    turn.add_steer("ok", "A")
+    turn.add_steer("ok", "B")
+    applied = {"event": "steer_applied", "data": {"ids": ["1"], "text": "ok"}}
+    named = [live_turns._with_device(turn, applied)["data"].get("from_device") for _ in range(3)]
+    assert named == ["A", "B", None]
 
 
 # These say nothing about a chat. A new event needs a ``chat_id``, or a place here after a decision.
@@ -1458,7 +1492,7 @@ async def test_a_steer_that_nobody_read_is_the_next_message(world: World) -> Non
     assert wrong["code"] == "not_waiting"
     assert (await phone.ask("chats.steer", {"text": "also this"}, chat=CHAT, turn=turn_id))["code"] == "ok"
     turn = await world.turn()
-    assert turn.steers == {"also this": phone.name}
+    assert turn.steer_device("also this") == phone.name
     world.script = finish_turn
     release.set()
     await until(lambda: len(world.messages()) == 4)
@@ -1473,7 +1507,7 @@ async def test_a_refused_steer_leaves_nothing(world: World) -> None:
     turn = await world.turn()
     answer = await phone.ask("chats.steer", {"text": "x" * 30_000}, chat=CHAT, turn=turn.id)
     assert answer["reason"] == "too_long"
-    assert (turn.steers, turn.steer_ids) == ({}, {})
+    assert (turn.steer_device("x" * 30_000), turn.steer_ids) == (None, {})
 
 
 async def test_compact_is_only_for_a_waiting_chat_on_a_skynet_model(world: World) -> None:
@@ -2058,6 +2092,30 @@ async def test_off_ends_the_session_and_nothing_goes_out(world: World) -> None:
     with pytest.raises(RemoteControlError):
         session.channel.events([])
     assert (world.bridge.connection, session.is_open) == ("off", False)
+    assert world.relay.times_off == 1
+    # An empty list would remove each phone at the server.
+    with pytest.raises(policy.LimitError):
+        world.bridge.paired_ids()
+
+
+async def test_a_quit_leaves_phone_control_on_at_the_server(world: World) -> None:
+    """Only the person turns it off. A server that does not answer does not hold the switch."""
+    await until(lambda: world.bridge.connection == "online")
+    await world.bridge.stop()
+    assert world.relay.times_off == 0
+    await world.bridge.start()
+
+    async def never() -> None:
+        """Do not answer."""
+        await asyncio.Event().wait()
+
+    replace_part(world.relay, "turn_off", never)
+    replace_part(bridge_module, "_TURN_OFF_SECONDS", 0.05)
+    try:
+        await asyncio.wait_for(world.change(enabled=False), 5)
+    finally:
+        replace_part(bridge_module, "_TURN_OFF_SECONDS", 3.0)
+    assert world.bridge.connection == "off"
 
 
 async def test_disconnect_now_holds_the_phone_off(world: World) -> None:
@@ -2427,6 +2485,23 @@ async def test_a_window_that_reads_late_gets_the_end_of_a_fast_turn(world: World
     assert len(turn.texts) == 0
 
 
+async def test_a_follower_joins_after_a_number() -> None:
+    """The numbers start at 1 and have no gap, and the end of the log does not hide how the turn ended."""
+    turn = LiveTurn(CHAT, USER, TurnSettings(), TurnEnd())
+    ids = []
+    for name in ("a", "error", "turn_end"):
+        turn.add({"event": name, "data": {}})
+        ids.append(turn.event_id())
+    assert ids == [f"{turn.log_id}:{number}" for number in (1, 2, 3)]
+    assert turn.last_event == "error"
+    turn.ended = True
+    assert [item["event"] async for item in turn.follow(1)] == ["error", "turn_end"]
+    turn.forget_oldest()
+    assert turn.event_id() == ids[-1]
+    with pytest.raises(RuntimeError):
+        _ = [item async for item in turn.follow()]
+
+
 async def test_push_signals_are_known_but_not_sent(world: World) -> None:
     """One place knows each request, answer and end. With no listener nothing goes out, and a signal has no text."""
     phone = await world.phone()
@@ -2553,7 +2628,7 @@ async def test_a_phone_pairs_after_allow(world: World) -> None:
     await until(lambda: world.bridge.connection == "online")
     code, offer = await start_pairing(world)
     phone = phone_pairing(code)
-    world.relay.frames_in.put_nowait(PairingText(code["id"], phone.request(offer)))
+    world.relay.frames_in.put_nowait(PairingText(code["id"], phone.request(offer), "phone-link"))
     asking = await state_of(world, code["id"], "asking")
     posted = world.relay.posted[code["id"]]
     digits = phone.digits(await asyncio.wait_for(posted.get(), 10))
@@ -2566,6 +2641,8 @@ async def test_a_phone_pairs_after_allow(world: World) -> None:
     phone.finish(await asyncio.wait_for(posted.get(), 10), digits_confirmed=True)
     assert (await state_of(world, code["id"], "paired"))["change_id"] == asking["change_id"]
     assert [added.name for added in world.relay.added] == ["New phone"]
+    # The server gave the sign-in of the phone with its request, and needs it back.
+    assert world.relay.added_links == ["phone-link"]
     await until(lambda: world.relay.closed_pairings == [code["id"]])
     assert (await FakePhone(world.relay).connect()).ready["limits"]["all_chats"] is True
 
