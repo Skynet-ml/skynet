@@ -36,11 +36,15 @@ export function useOptimizerCatalog(mode: DataMode | null, runSource: ApiSource)
         loadRunning.current = false;
         setOptimizerCatalogLoading(false);
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      loadRunning.current = false;
+    };
   }, [mode, runSource, catalogLoads]);
 
   // The user starts Docker in another window, so an unavailable option can work when they come back.
   const canChange =
+    mode !== null &&
     runSource === "local" &&
     isLocalMode() &&
     Boolean(optimizerCatalog?.options.some((option) => !option.available));

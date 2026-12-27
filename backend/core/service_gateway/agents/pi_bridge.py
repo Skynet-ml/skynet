@@ -1098,7 +1098,7 @@ async def run_pi_turn(
             try:
                 await _drive(pi, app, translator, prompt)
             finally:
-                # Pi gets a grace period to exit, and a script must not call more tools in it.
+                # On Mac and Linux, Pi gets a grace period to exit. On every system, a script must not call more tools now.
                 app.stop.set()
                 await pi.stop()
     except Exception as error:
