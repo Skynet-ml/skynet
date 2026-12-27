@@ -22,23 +22,36 @@ public struct RunFileChange: Sendable, Equatable, Identifiable {
     public let kind: Kind
     public let isBinary: Bool
     public let hunks: [Hunk]
+    // Counted one time: a page draws its rows again with each change of the run.
+    public let addedCount: Int
+    public let removedCount: Int
     public var id: String { path }
 
-    public var addedCount: Int { count("+") }
-    public var removedCount: Int { count("-") }
-
-    private func count(_ mark: Unicode.Scalar) -> Int {
-        hunks.reduce(0) { sum, hunk in
-            sum + hunk.lines.reduce(0) { $0 + ($1.unicodeScalars.first == mark ? 1 : 0) }
+    init(path: String, oldPath: String?, kind: Kind, isBinary: Bool, hunks: [Hunk]) {
+        self.path = path
+        self.oldPath = oldPath
+        self.kind = kind
+        self.isBinary = isBinary
+        self.hunks = hunks
+        func count(_ mark: Character) -> Int {
+            hunks.reduce(0) { sum, hunk in sum + hunk.lines.count { $0.utf8.first == mark.asciiValue } }
         }
+        addedCount = count("+")
+        removedCount = count("-")
     }
 
-    /// The hunks as unified diff text, for the diff view.
+    /// The change as the unified diff of one file, for the diff view.
     public var unifiedDiff: String {
-        hunks.map { hunk in
-            (["@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@"] + hunk.lines)
-                .joined(separator: "\n")
-        }.joined(separator: "\n")
+        var lines = [
+            "--- " + (kind == .added ? "/dev/null" : RunPatch.quote("a/" + (oldPath ?? path))),
+            "+++ " + (kind == .deleted ? "/dev/null" : RunPatch.quote("b/" + path)),
+        ]
+        if isBinary { lines.append("Binary files differ") }
+        for hunk in hunks {
+            lines.append("@@ -\(hunk.oldStart),\(hunk.oldCount) +\(hunk.newStart),\(hunk.newCount) @@")
+            lines += hunk.lines
+        }
+        return lines.joined(separator: "\n")
     }
 }
 
@@ -227,6 +240,19 @@ enum RunPatch {
             let path = String(decoding: first, as: UTF8.self)
             return (path, path)
         }
+    }
+
+    /// Writes a path in quotes, as git does for a path with special characters.
+    static func quote(_ path: String) -> String {
+        "\"" + path.unicodeScalars.map { scalar in
+            switch scalar {
+            case "\\", "\"": "\\\(scalar)"
+            case "\0"..<" ", "\u{7F}":
+                "\\" + String(repeating: "0", count: scalar.value < 8 ? 2 : scalar.value < 64 ? 1 : 0)
+                    + String(scalar.value, radix: 8)
+            default: String(scalar)
+            }
+        }.joined() + "\""
     }
 
     /// Reads a path that git put in quotes. Its octal escapes are UTF-8 bytes.
