@@ -1251,13 +1251,17 @@ def test_the_status_of_a_failure_has_its_reason(ready: Engine) -> None:
     log.finish(
         PHONE, command.command_id, Result(Code.FAILED, {}, "turn_running", "A turn runs."), message_is_fixed=True
     )
-    # The work began, so it is not "refused".
-    wanted = {"state": "done", "code": "failed", "reason": "turn_running", "message": "A turn runs.", "ids": {}}
+    # The reason comes back with the state, because the protocol reads from it that nothing started.
+    wanted = {"state": "refused", "code": "failed", "reason": "turn_running", "message": "A turn runs.", "ids": {}}
     assert _status(ready, command) == wanted
     other = _command("chats.send", command_id="command-2")
     assert log.begin(PHONE, other)
     log.finish(PHONE, other.command_id, Result(Code.FAILED, {}, "turn_running", "SECRET"))
-    assert _status(ready, other) == {"state": "done", "code": "failed", "reason": "turn_running", "ids": {}}
+    assert _status(ready, other) == {"state": "refused", "code": "failed", "reason": "turn_running", "ids": {}}
+    begun = _command("chats.send", command_id="command-3")
+    assert log.begin(PHONE, begun)
+    log.finish(PHONE, begun.command_id, Result(Code.FAILED, {}, "error"))
+    assert _status(ready, begun) == {"state": "done", "code": "failed", "reason": "error", "ids": {}}
 
 
 def test_a_late_command_is_not_in_the_log(ready: Engine) -> None:
