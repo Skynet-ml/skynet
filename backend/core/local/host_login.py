@@ -5,7 +5,7 @@ and Claude desktop apps run their terminals: the user's login shell (``$SHELL -l
 CLI's login command is typed into it, and the raw output streams to an xterm.js terminal in
 the wizard. Keys and size changes come back as they are.
 
-Claude Code, Codex, Pi and OpenCode sign in on an account's folder. The key ``<provider id>@<account id>`` names
+Claude Code, Codex, Pi, OpenCode and fx sign in on an account's folder. The key ``<provider id>@<account id>`` names
 the account, and the bare provider id is the first account, the Mac's own sign-in. The VM sign-in in
 ``cli_login_folders`` stays for a Mac without Claude Code or Codex, and for Antigravity.
 
