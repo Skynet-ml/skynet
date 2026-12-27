@@ -71,4 +71,34 @@ struct ChatPhotoRuleTests {
         #expect(!ChatPhotoRule.mustRewrite(Data("GIF89a".utf8)))
         #expect(ChatPhotoRule.mustRewrite(Data([0xFF, 0xD8, 0xFF])))
     }
+
+    /// The expected names are the answers of `_safe_filename` in `chat_media.py`, but for the ones with a comment.
+    private static let names: [(String, String)] = [
+        ("notes.md", "notes.md"), ("a\"b.md", "ab.md"), ("dir/notes.md", "notes.md"), ("C:\\dir\\notes.md", "notes.md"),
+        ("a\r\nb\u{0}\u{1F}\u{7F}.md", "ab.md"), ("  notes.md \t", "notes.md"), ("e\u{301}.md", "\u{E9}.md"),
+        ("\"\"", "file"), ("", "file"), ("dir/", "file"), (" ", "file"), (".env", ".env"),
+        ("v1. my notes", "v1. my notes"),
+        (String(repeating: "a", count: 199) + " b", String(repeating: "a", count: 199)),
+        // These name no file.
+        (".", "file"), ("..", "file"),
+        // The ending stays.
+        (String(repeating: "a", count: 300) + ".md", String(repeating: "a", count: 197) + ".md"),
+    ]
+
+    @Test(arguments: names) func aNameIsCleanAsOnTheServer(_ name: String, _ expected: String) {
+        let clean = ChatFileName.make(name, .document, beside: [])
+        #expect(Array(clean.unicodeScalars) == Array(expected.unicodeScalars))
+        #expect(ChatFileName.make(clean, .document, beside: []) == clean)
+    }
+
+    @Test func aPhotoNeverGetsTheNameOfAnotherOne() {
+        var names = ChatPhotoNames()
+        #expect(names.next(beside: []) == "photo-1")
+        #expect(names.next(beside: ["photo-1"]) == "photo-2")
+        // The person removed the first one, or the newest one.
+        #expect(names.next(beside: ["photo-2"]) == "photo-3")
+        #expect(names.next(beside: []) == "photo-4")
+        // A file from the Files app can have such a name too.
+        #expect(names.next(beside: ["Photo-5.JPG", "photo-6.png"]) == "photo-7")
+    }
 }

@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "आपकी {provider} कुंजी अभी काम नहीं करती। इसे मॉडल सूची में जांचें, या दूसरा मॉडल चुनें।",
   "mobile.composer.notice.key_refused": "सर्वर आपकी {provider} कुंजी का इस्तेमाल नहीं कर सका। आपका संदेश अब भी यहां है। कुंजी जांचें, या दूसरा मॉडल चुनें।",
   "mobile.composer.notice.model_not_on_key": "यह चैट आपकी {provider} कुंजी पर इस मॉडल का इस्तेमाल नहीं कर सकती। आपका संदेश अब भी यहां है। दूसरा मॉडल चुनें।",
+  "mobile.composer.notice.keeps_key": "हो सकता है कि यह संदेश आपकी {provider} कुंजी पर पहुंच चुका हो। दोबारा भेजने पर वही कुंजी रहती है। अभी कुछ नहीं भेजा गया।",
+  "mobile.composer.notice.keeps_credit": "हो सकता है कि यह संदेश {term.appName} क्रेडिट पर पहुंच चुका हो। दोबारा भेजने पर वही क्रेडिट रहते हैं। अभी कुछ नहीं भेजा गया।",
   "mobile.composer.notice.key_turn_failed": "यह काम आपकी {provider} कुंजी पर चला और त्रुटि के साथ खत्म हुआ। कुंजी जांचें, या दूसरा मॉडल चुनें।",
   "mobile.composer.model.credit": "{term.appName} क्रेडिट",
   "mobile.composer.model.label": "मॉडल",

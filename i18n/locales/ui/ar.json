@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "مفتاح {provider} الخاص بك لا يعمل الآن. اختبره في قائمة النماذج، أو اختر نموذجًا آخر.",
   "mobile.composer.notice.key_refused": "تعذّر على الخادم استخدام مفتاح {provider} الخاص بك. رسالتك ما زالت هنا. اختبر المفتاح، أو اختر نموذجًا آخر.",
   "mobile.composer.notice.model_not_on_key": "لا يمكن لهذه الدردشة استخدام هذا النموذج بمفتاح {provider} الخاص بك. رسالتك ما زالت هنا. اختر نموذجًا آخر.",
+  "mobile.composer.notice.keeps_key": "ربما وصلت هذه الرسالة بمفتاح {provider} الخاص بك. يبقى التكرار على هذا المفتاح. لم يُرسل شيء بعد.",
+  "mobile.composer.notice.keeps_credit": "ربما وصلت هذه الرسالة بأرصدة {term.appName}. يبقى التكرار على هذه الأرصدة. لم يُرسل شيء بعد.",
   "mobile.composer.notice.key_turn_failed": "جرى هذا العمل بمفتاح {provider} الخاص بك وانتهى بخطأ. اختبر المفتاح، أو اختر نموذجًا آخر.",
   "mobile.composer.model.credit": "أرصدة {term.appName}",
   "mobile.composer.model.label": "نموذج",

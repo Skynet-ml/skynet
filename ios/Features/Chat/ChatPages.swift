@@ -35,6 +35,7 @@ final class ChatPageStore: Hashable {
     let input: ChatComposerStore
     let setup: ChatSetupStore
     let keys: ProviderKeysModel?
+    var photoNames = ChatPhotoNames()
     private let openedID: String?
 
     init(
@@ -82,8 +83,8 @@ final class ChatPages {
     private var setupPages: Set<ChatPageStore> = []
     /// The chat of the setup on the screen. It stays here also between two turns.
     private var openSetup: ChatPageStore?
-    /// The picks on a key, by the chat's id. A chat that opens again must not go to Skynet credit without a word.
-    private var keyPicks: [String: ChatModelChoice] = [:]
+    /// The person's picks, by the chat's id. A chat that opens again must not change who pays without a word.
+    private var picks: [String: ChatModelPick] = [:]
 
     init(
         host: URL, connection: any ChatRequestSender & EventStreamConnection, keys: ProviderKeysModel? = nil,
@@ -131,14 +132,12 @@ final class ChatPages {
 
     private func page(_ id: String?, _ make: () -> ChatModel) -> ChatPageStore {
         for page in pages {
-            guard let id = page.id else { continue }
-            let model = page.input.state.model
-            keyPicks[id] = model?.keyProvider == nil ? nil : model
+            if let id = page.id { picks[id] = page.composer.pick }
         }
         pages.removeAll { !$0.composer.holdsWork && $0 != openSetup }
         if let page = pages.first(where: { $0.id == id && (id != nil || !setupPages.contains($0)) }) { return page }
         let page = ChatPageStore(id: id, make(), client: client, history: history, keys: keys)
-        if let pick = id.flatMap({ keyPicks[$0] }) { page.composer.setModel(pick) }
+        if let pick = id.flatMap({ picks[$0] }) { page.composer.restore(pick) }
         pages.append(page)
         return page
     }

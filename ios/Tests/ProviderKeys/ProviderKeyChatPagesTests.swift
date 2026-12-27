@@ -29,7 +29,11 @@ import Testing
         let second = pages.chat("c-1")
         #expect(second !== first)
         #expect(second.input.state.model == model)
+        // "Auto" is a pick too, so the stored model of the chat cannot take its place.
         second.composer.setModel(nil)
-        #expect(pages.chat("c-1").input.state.model == nil)
+        let third = pages.chat("c-1")
+        #expect(third.input.state.model == nil)
+        #expect(third.composer.pick == second.composer.pick)
+        #expect(third.composer.pick != nil)
     }
 }

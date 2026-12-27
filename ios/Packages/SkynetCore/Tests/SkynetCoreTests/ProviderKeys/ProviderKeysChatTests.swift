@@ -32,7 +32,10 @@ struct ProviderKeysChatTests {
 
     private let onKey = ProviderKeysChatTests.model("openai/gpt-x", "openai")!
 
-    private func composer(isNew: Bool = false, repeatsSends: Bool = true) async -> ChatComposer {
+    private func composer(
+        on other: FakeTurnServer? = nil, isNew: Bool = false, repeatsSends: Bool = true
+    ) async -> ChatComposer {
+        let server = other ?? server
         let chat =
             isNew
             ? ChatModel(newChat: { server.source($0) }, pace: clock.pace)
@@ -152,8 +155,10 @@ struct ProviderKeysChatTests {
     }
 
     /// 422 is the answer of a server without SKY-1708. 400 is a key that it does not have or that does not work.
+    /// 409 is a busy chat, newer messages or a full storage, so it must not blame a key that works.
     @Test(arguments: [
-        (422, .modelNotOnKey("OpenAI")), (400, .keyRefused("OpenAI")), (409, .keyRefused("OpenAI")),
+        (422, .modelNotOnKey("OpenAI")), (400, .keyRefused("OpenAI")),
+        (409, .refused(.refused(status: 409, code: nil))),
         (402, .emptyBalance), (403, .refused(.refused(status: 403, code: nil))),
     ] as [(Int, ChatComposer.Notice)])
     func aRefusedKeyKeepsThePickAndTheDraft(status: Int, notice: ChatComposer.Notice) async {
@@ -195,6 +200,220 @@ struct ProviderKeysChatTests {
         composer.stop()
     }
 
+    private static func holdMainActor() { Thread.sleep(forTimeInterval: 0.002) }
+
+    /// The error can come before the send has its answer. That order is rare, so this looks at many turns.
+    @Test func aTurnThatFailsAtOnceNamesItsKey() async {
+        saved.keys = [Self.key("a")]
+        var notices: [ChatComposer.Notice?] = []
+        for _ in 0..<150 {
+            let server = FakeTurnServer()
+            server.rows = FakeChatBackend.turns(1)
+            server.beforeStream = {
+                server.emit("error", #"{"error":"Server text","code":"provider_quota"}"#)
+                // The main actor is busy, so both events wait for it together.
+                Task { Self.holdMainActor() }
+            }
+            let composer = await composer(on: server)
+            composer.setModel(onKey)
+            composer.setText("Hello")
+            await composer.tap()
+            await chatEventually("failed") { !composer.chat.state.isWorking }
+            notices.append(composer.state.notice)
+            composer.stop()
+        }
+        #expect(notices.filter { $0 != .keyTurnFailed("OpenAI") } == [])
+    }
+
+    @Test func aFailedTurnOnCreditNamesNoKey() async {
+        let composer = await composer()
+        saved.keys = [Self.key("a")]
+        composer.setModel(onKey)
+        composer.setText("Hello")
+        await composer.tap()
+        server.finish()
+        await chatEventually("ended") { composer.chat.state.turnID == nil && !composer.chat.state.isWorking }
+        composer.setModel(nil)
+        composer.setText("Again")
+        await composer.tap()
+        server.emit("error", #"{"error":"Server text","code":"provider_quota"}"#)
+        await chatEventually("failed") { !composer.chat.state.isWorking }
+        #expect(server.sends.count == 2)
+        #expect(composer.state.notice == nil)
+        composer.stop()
+    }
+
+    /// An answer with a code says more than its status.
+    @Test(arguments: [
+        (409, "billing.byok_key_undecryptable", .keyRefused("OpenAI")),
+        (400, "billing.byok_model_not_served", .modelNotOnKey("OpenAI")),
+        (422, "models.unknown_model", .modelNotOnKey("OpenAI")),
+        (409, "agent.schedule.running", nil), (400, "agent.other", nil), (422, "agent.other", nil),
+        (400, nil, .keyRefused("OpenAI")), (409, nil, nil), (422, nil, .modelNotOnKey("OpenAI")), (500, nil, nil),
+    ] as [(Int, String?, ChatComposer.Notice?)])
+    func onlyARefusalAboutTheKeyNamesIt(status: Int, code: String?, notice: ChatComposer.Notice?) {
+        #expect(ChatComposer.Notice(refusal: .refused(status: status, code: code), key: "OpenAI") == notice)
+        #expect(ChatComposer.Notice(refusal: .refused(status: status, code: code), key: nil) == nil)
+    }
+
+    // MARK: A lost message
+
+    /// A chat whose message "Hello" on `model` got no answer.
+    private func lost(
+        _ model: ChatModelChoice?, _ fault: FakeTurnServer.Fault = .neverArrives, isNew: Bool = false,
+        repeatsSends: Bool = false
+    ) async -> ChatComposer {
+        saved.keys = [Self.key("a")]
+        server.isIdempotent = repeatsSends
+        let composer = await composer(isNew: isNew, repeatsSends: repeatsSends)
+        composer.setModel(model)
+        composer.setText("Hello")
+        // A server that takes repeats gets one more try by itself.
+        if repeatsSends { server.isOnline = false } else { server.fault = fault }
+        await composer.tap()
+        #expect(composer.state.notice == .notConfirmed)
+        server.isOnline = true
+        return composer
+    }
+
+    @Test(arguments: [false, true]) func aRepeatKeepsItsOwnModel(repeatsSends: Bool) async {
+        let composer = await lost(onKey, repeatsSends: repeatsSends)
+        let before = server.sends.count
+        composer.setModel(Self.model("openai/other", "openai"))
+        await composer.tap()
+        #expect(server.sends.count == before + 1)
+        #expect(server.sends.last?["model"] == .string(onKey.id))
+        #expect(server.charges == 1)
+        composer.stop()
+    }
+
+    @Test(arguments: [(true, false), (true, true), (false, false), (false, true)])
+    func aRepeatNeverChangesItsPayerInSilence(isOnKey: Bool, repeatsSends: Bool) async {
+        let (first, second) = isOnKey ? (onKey, nil) : (nil, onKey)
+        let composer = await lost(first, repeatsSends: repeatsSends)
+        let before = server.sends
+        composer.setModel(second)
+        await composer.tap()
+        // Nothing went out, and the pick shows who pays for the repeat.
+        #expect(server.sends == before)
+        #expect(composer.state.notice == .keepsModel(first?.keyName))
+        #expect(composer.state.model == first)
+        #expect(composer.state.text == "Hello")
+        await composer.tap()
+        #expect(server.sends.count == before.count + 1)
+        #expect(server.sends.last?["model"] == first.map { .string($0.id) })
+        if let lost = before.first { #expect(server.sends.last?["client_turn_id"] == lost["client_turn_id"]) }
+        #expect(server.charges == 1)
+        composer.stop()
+    }
+
+    /// A key that the server refuses for the repeat is no reason to hold the message for ever.
+    @Test func thePersonMovesARefusedRepeatToAnotherPayer() async {
+        let composer = await lost(onKey)
+        server.fault = .status(400)
+        await composer.tap()
+        #expect(composer.state.notice == .keyRefused("OpenAI"))
+        #expect(composer.state.model == onKey)
+        composer.setModel(nil)
+        await composer.tap()
+        #expect(server.sends.count == 3)
+        #expect(server.sends[2]["model"] == nil)
+        #expect(Set(server.sends.map { $0.text("client_turn_id") }).count == 1)
+        composer.stop()
+    }
+
+    @Test(arguments: [[], [key("a", "openai", "invalid")], [key("a", off: true)]] as [[ProviderKey]])
+    func theLookSendsNothingAlsoWithABrokenKey(keys: [ProviderKey]) async {
+        let composer = await lost(onKey, isNew: true)
+        saved.keys = keys
+        #expect(composer.action == .check)
+        await composer.tap()
+        // The person sees why there is no "send again".
+        guard case .blocked = composer.state.notice else {
+            Issue.record("no reason: \(String(describing: composer.state.notice))")
+            return
+        }
+        #expect(composer.shownNotice?.phrase.argument == "OpenAI")
+        #expect(!composer.canSendAgain)
+        await composer.sendAgain()
+        #expect(server.sends.count == 1 && server.charges == 0)
+        #expect(composer.state.text == "Hello" && composer.state.model == onKey)
+        // Another payer is the person's own decision, and it still needs "send again".
+        composer.setModel(nil)
+        #expect(composer.action == .check && composer.canSendAgain)
+        #expect(server.sends.count == 1)
+        await composer.sendAgain()
+        #expect(server.sends.count == 2)
+        #expect(server.sends[1]["model"] == nil)
+        composer.stop()
+    }
+
+    @Test func theLookFindsAMessageOnABrokenKey() async {
+        let composer = await lost(onKey, .losesReply, isNew: true)
+        saved.keys = []
+        await composer.tap()
+        #expect(composer.chat.state.conversationID == "c-1")
+        #expect(server.sends.count == 1 && server.charges == 1)
+        #expect(composer.state.text == "")
+        composer.stop()
+    }
+
+    @Test func aKeyThatBreaksDuringTheLookStopsSendAgain() async {
+        let composer = await lost(onKey, isNew: true)
+        await composer.tap()
+        #expect(composer.canSendAgain)
+        let gate = ChatGate()
+        server.routes["/agent/conversations"] = { _ in
+            await gate.pass()
+            return (200, .array([]))
+        }
+        let sending = Task { await composer.sendAgain() }
+        await chatEventually("looks") { gate.isReached }
+        saved.keys = []
+        gate.open()
+        await sending.value
+        #expect(composer.state.notice == .blocked(.keyDeleted("OpenAI")))
+        #expect(server.sends.count == 1)
+        composer.stop()
+    }
+
+    private func storeQuestion() {
+        let question = #"""
+            {"tool_calls":[{"id":"q-1","tool":"ask_user","status":"done","payload":{"result":
+            {"questions":[{"question":"Which one?","options":[{"label":"A"},{"label":"B"}]}]}}}]}
+            """#
+        let fields = try! JSONDecoder().decode(ChatJSON.self, from: Data(question.utf8)).object!
+        server.rows = FakeChatBackend.turns(1)
+        server.rows.append(FakeChatBackend.message(3, "user", "Go on"))
+        server.rows.append(FakeChatBackend.message(4, "assistant", "Please choose.", fields))
+    }
+
+    /// "Skip" of a question is a send too.
+    @Test func skipObeysTheKey() async {
+        storeQuestion()
+        let composer = await composer()
+        #expect(composer.state.question != nil)
+        composer.setModel(onKey)
+        saved.keys = []
+        await composer.declineQuestion()
+        #expect(server.sends.isEmpty)
+        saved.keys = [Self.key("a")]
+        await composer.declineQuestion()
+        #expect(server.sends.map { $0["model"] } == [.string(onKey.id)])
+        composer.stop()
+    }
+
+    @Test func skipObeysTheLostMessage() async {
+        storeQuestion()
+        let composer = await lost(onKey, .losesReply)
+        #expect(composer.state.question != nil)
+        await composer.declineQuestion()
+        // The lost message is in the chat with its turn, so nothing goes before the person saw it.
+        #expect(server.sends.count == 1 && server.charges == 1)
+        #expect(server.userRows.last == "Hello")
+        composer.stop()
+    }
+
     // MARK: Stored chat
 
     private func storedModel(_ model: String) {
@@ -225,12 +444,122 @@ struct ProviderKeysChatTests {
         composer.stop()
     }
 
+    // MARK: A page that opens again
+
+    private let onCredit = ProviderKeysChatTests.model("openrouter/acme/small", nil)!
+
+    /// What `ChatPages` does when the page of a chat closes and opens again.
+    private func reopened(_ old: ChatComposer) async -> ChatComposer {
+        old.stop()
+        let chat = ChatModel(source: server.source("c-1"), pace: clock.pace)
+        let composer = ChatComposer(
+            chat: chat, client: server.client(repeatsSends: true), locale: { "en" }, timeZone: { "UTC" },
+            keys: { [saved] in saved.keys })
+        if let pick = old.pick { composer.restore(pick) }
+        composer.start()
+        await chatEventually("loaded again") { chat.state.phase == .ready }
+        return composer
+    }
+
+    /// Another device adds a turn to the stored chat.
+    private func turnElsewhere(_ model: String) {
+        server.rows.append(FakeChatBackend.message(server.rows.count + 1, "user", "From the web"))
+        server.rows.append(
+            FakeChatBackend.message(server.rows.count + 1, "assistant", "Done", ["model": .string(model)]))
+    }
+
+    @Test(arguments: [true, false]) func aPickOfCreditHoldsAgainstTheStoredKey(isAuto: Bool) async {
+        storedModel(onKey.id)
+        var composer = await composer()
+        #expect(composer.state.model?.id == onKey.id)
+        composer.setModel(isAuto ? nil : onCredit)
+        for _ in 0..<2 {
+            composer = await reopened(composer)
+            #expect(composer.state.model == (isAuto ? nil : onCredit))
+        }
+        composer.stop()
+    }
+
+    @Test func aPickOfAKeyHoldsAgainstStoredCredit() async {
+        storedModel("openrouter/acme/large")
+        var composer = await composer()
+        composer.setModel(onKey)
+        // The person did not send with this pick, so a turn of another device does not end it.
+        turnElsewhere("openrouter/acme/large")
+        composer = await reopened(composer)
+        #expect(composer.state.model == onKey)
+        composer.stop()
+    }
+
+    @Test func withoutAPickTheStoredModelCounts() async {
+        storedModel(onKey.id)
+        var composer = await composer()
+        #expect(composer.pick == nil)
+        turnElsewhere("openrouter/acme/large")
+        composer = await reopened(composer)
+        #expect(composer.state.model == nil)
+        composer.stop()
+    }
+
+    /// The fake server stores a plain model id, so this also shows that the own turn of the pick does not end it.
+    @Test(arguments: [true, false]) func afterASendANewerTurnOfAnotherDeviceCounts(isOnKey: Bool) async {
+        saved.keys = [Self.key("a")]
+        var composer = await composer()
+        let mine = isOnKey ? onKey : onCredit
+        composer.setModel(mine)
+        composer.setText("Hello")
+        await composer.tap()
+        server.finish()
+        await chatEventually("ended") { composer.chat.state.turnID == nil && !composer.chat.state.isWorking }
+        composer = await reopened(composer)
+        #expect(composer.state.model == mine)
+
+        turnElsewhere(isOnKey ? "openrouter/acme/large" : onKey.id)
+        composer = await reopened(composer)
+        #expect(composer.state.model?.id == (isOnKey ? nil : onKey.id))
+        #expect(composer.pick == nil)
+        composer.stop()
+    }
+
+    @Test(arguments: [true, false]) func aRefusedSendKeepsThePick(isOnKey: Bool) async {
+        saved.keys = [Self.key("a")]
+        storedModel(isOnKey ? "openrouter/acme/large" : onKey.id)
+        var composer = await composer()
+        let mine = isOnKey ? onKey : nil
+        composer.setModel(mine)
+        composer.setText("Hello")
+        server.fault = .status(422)
+        await composer.tap()
+        #expect(composer.state.model == mine)
+        composer = await reopened(composer)
+        #expect(composer.state.model == mine)
+        composer.stop()
+    }
+
+    @Test func aPickDuringTheSendIsForTheNextMessage() async {
+        saved.keys = [Self.key("a")]
+        var composer = await composer()
+        composer.setModel(onKey)
+        composer.setText("Hello")
+        server.beforeStream = { composer.setModel(nil) }
+        await composer.tap()
+        server.finish()
+        await chatEventually("ended") { composer.chat.state.turnID == nil && !composer.chat.state.isWorking }
+        turnElsewhere(onKey.id)
+        composer = await reopened(composer)
+        #expect(composer.state.model == nil)
+        composer.stop()
+    }
+
     @Test func eachTextIsInTheEnglishCatalog() throws {
         let root = (0..<7).reduce(URL(filePath: #filePath)) { url, _ in url.deletingLastPathComponent() }
         let texts = try JSONDecoder().decode(
             [String: String].self, from: Data(contentsOf: root.appending(path: "i18n/locales/ui/en.json")))
         let reasons: [ChatComposer.Reason] = [.keyDeleted("A"), .keyIsOff("A"), .keyNotWorking("A")]
-        let notices: [ChatComposer.Notice] = [.keyRefused("A"), .modelNotOnKey("A"), .keyTurnFailed("A")]
+        let notices: [ChatComposer.Notice] = [
+            .keyRefused("A"), .modelNotOnKey("A"), .keyTurnFailed("A"), .keepsModel("A"),
+        ]
+        #expect(texts[ChatComposer.Notice.keepsModel(nil).phrase.key] != nil)
         for phrase in reasons.compactMap(\.phrase) + notices.map(\.phrase) {
             #expect(phrase.argument == "A")
             #expect(texts[phrase.key]?.contains("{provider}") == true, "\(phrase.key)")

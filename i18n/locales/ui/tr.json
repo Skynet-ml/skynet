@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "{provider} anahtarınız şu anda çalışmıyor. Model listesinde test edin ya da başka bir model seçin.",
   "mobile.composer.notice.key_refused": "Sunucu {provider} anahtarınızı kullanamadı. Mesajınız hâlâ burada. Anahtarı test edin ya da başka bir model seçin.",
   "mobile.composer.notice.model_not_on_key": "Bu sohbet, bu modeli {provider} anahtarınızla kullanamıyor. Mesajınız hâlâ burada. Başka bir model seçin.",
+  "mobile.composer.notice.keeps_key": "Bu mesaj {provider} anahtarınızla zaten ulaşmış olabilir. Tekrar gönderim aynı anahtarda kalır. Henüz hiçbir şey gönderilmedi.",
+  "mobile.composer.notice.keeps_credit": "Bu mesaj {term.appName} kredileriyle zaten ulaşmış olabilir. Tekrar gönderim aynı kredilerde kalır. Henüz hiçbir şey gönderilmedi.",
   "mobile.composer.notice.key_turn_failed": "Bu iş {provider} anahtarınızla çalıştı ve bir hatayla sona erdi. Anahtarı test edin ya da başka bir model seçin.",
   "mobile.composer.model.credit": "{term.appName} kredileri",
   "mobile.composer.model.label": "Model",

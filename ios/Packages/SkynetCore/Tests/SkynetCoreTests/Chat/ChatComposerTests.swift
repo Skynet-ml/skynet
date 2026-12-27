@@ -37,8 +37,8 @@ struct ChatComposerTests {
     }
 
     /// Start a turn from this phone.
-    private func running(_ text: String = "Fix the test") async -> ChatComposer {
-        let composer = await composer()
+    private func running(_ text: String = "Fix the test", repeatsSends: Bool = true) async -> ChatComposer {
+        let composer = await composer(repeatsSends: repeatsSends)
         await write(text, composer)
         #expect(composer.chat.state.isWorking)
         return composer
@@ -787,8 +787,8 @@ struct ChatComposerTests {
         {"label":"Unit","description":""},{"label":"Lint","description":""}]}]}}
         """#
 
-    private func questioned() async -> ChatComposer {
-        let composer = await running()
+    private func questioned(repeatsSends: Bool = true) async -> ChatComposer {
+        let composer = await running(repeatsSends: repeatsSends)
         server.emit("tool_start", #"{"id":"q-1","tool":"ask_user","arguments":{}}"#)
         server.emit("tool_end", Self.asked)
         await chatSettle()
@@ -859,6 +859,161 @@ struct ChatComposerTests {
         second.stop()
     }
 
+    // MARK: A lost message and another send
+
+    /// What the person does while nobody knows whether "My draft" arrived.
+    enum Between: CaseIterable, Sendable { case decline, declineIsRefused, sendLastAgain, anotherText, compact }
+
+    /// A question waits, and the message "My draft" got no answer.
+    private func lostDraft(_ fault: FakeTurnServer.Fault) async -> ChatComposer {
+        server.isIdempotent = false
+        let composer = await questioned(repeatsSends: false)
+        // The load at the end of the turn must not find the message by itself.
+        await composer.chat.refresh()
+        server.fault = fault
+        await write("My draft", composer)
+        #expect(composer.state.notice == .notConfirmed)
+        #expect(composer.holdsWork)
+        return composer
+    }
+
+    private func act(_ between: Between, _ composer: ChatComposer) async {
+        switch between {
+        case .decline: await composer.declineQuestion()
+        case .declineIsRefused:
+            server.fault = .status(409)
+            await composer.declineQuestion()
+        case .sendLastAgain: await composer.sendLastAgain()
+        case .anotherText: await write("Another text", composer)
+        case .compact:
+            server.routes[Self.compactPath] = compacting("[]")
+            await composer.compact()
+        }
+        if server.turnID != nil {
+            server.finish()
+            await ended(composer)
+        }
+    }
+
+    private var draftSends: [[String: ChatJSON]] {
+        server.sends.filter { $0.text("user_message") == "My draft" }
+    }
+
+    @Test(arguments: Between.allCases) func aLostMessageThatArrivesLaterIsNotSentAgain(_ between: Between) async {
+        let composer = await lostDraft(.neverArrives)
+        await act(between, composer)
+        #expect(composer.holdsWork)
+        composer.setText("My draft")
+        server.startElsewhere("My draft")
+        server.finish()
+        let charges = server.charges
+        await composer.tap()
+        #expect(draftSends.count == 1)
+        #expect(server.charges == charges)
+        #expect(composer.state.text == "")
+        #expect(!composer.holdsWork)
+        composer.stop()
+    }
+
+    @Test(arguments: Between.allCases) func aLostMessageKeepsItsID(_ between: Between) async {
+        let composer = await lostDraft(.neverArrives)
+        await act(between, composer)
+        await write("My draft", composer)
+        #expect(draftSends.count == 2)
+        #expect(Set(draftSends.map { $0.text("client_turn_id") }).count == 1)
+        #expect(composer.state.text == "")
+        composer.stop()
+    }
+
+    /// The person must see the turn of the lost message first. The other send would be a second paid turn.
+    @Test(arguments: Between.allCases) func anotherSendLooksForTheLostMessage(_ between: Between) async {
+        let composer = await lostDraft(.losesReply)
+        server.finish("Here it is.")
+        #expect(server.charges == 2)
+        await act(between, composer)
+        #expect(server.charges == 2)
+        #expect(texts(composer).suffix(2) == ["My draft", "Here it is."])
+        #expect(composer.state.text == (between == .anotherText ? "Another text" : ""))
+        #expect(composer.state.notice != .notConfirmed)
+        if between == .anotherText {
+            await composer.tap()
+            #expect(server.charges == 3)
+            #expect(composer.state.text == "")
+        }
+        composer.stop()
+    }
+
+    @Test func aLostMessageThatWentAsASteerAndCameBackIsNotSentAgain() async {
+        let composer = await lostDraft(.neverArrives)
+        await composer.declineQuestion()
+        server.routes[FakeTurnServer.steerPath] = { _ in (200, .object(["id": .string("s-1")])) }
+        server.routes[FakeTurnServer.steerPath + "/withdraw"] = { _ in
+            (200, .object(["ids": .array([.string("s-1")]), "delivered": .array([])]))
+        }
+        #expect(composer.action == .steer)
+        await composer.tap()
+        #expect(composer.state.text == "")
+        server.finish()
+        await chatEventually("back") { composer.state.text == "My draft" && composer.action == .send }
+        server.startElsewhere("My draft")
+        server.finish()
+        await composer.tap()
+        #expect(draftSends.count == 1)
+        #expect(composer.state.text == "")
+        composer.stop()
+    }
+
+    @Test func twoLostMessagesKeepTheirIDs() async {
+        let composer = await lostDraft(.neverArrives)
+        server.fault = .neverArrives
+        await write("Another text", composer)
+        await write("My draft", composer)
+        #expect(draftSends.count == 2)
+        #expect(Set(draftSends.map { $0.text("client_turn_id") }).count == 1)
+        server.finish()
+        await ended(composer)
+        composer.setText("Another text")
+        server.startElsewhere("Another text")
+        server.finish()
+        await composer.tap()
+        #expect(server.sends.filter { $0.text("user_message") == "Another text" }.count == 1)
+        composer.stop()
+    }
+
+    /// The same words with another photo are another message.
+    @Test func aPhotoThatIsNotTheLostOneStaysInTheDraft() async {
+        let composer = await lostDraft(.neverArrives)
+        storing(composer)
+        composer.add([ChatFile(name: "photo.jpg", kind: .image, data: Self.jpeg)])
+        await chatEventually("stored") { composer.action == .send }
+        server.fault = .neverArrives
+        await composer.tap()
+        server.startElsewhere("My draft")
+        server.finish()
+        await composer.chat.refresh()
+        #expect(composer.state.text == "My draft")
+        #expect(composer.state.files.count == 1)
+        composer.stop()
+    }
+
+    @Test func eachLostNewChatIsLookedFor() async {
+        let composer = await lostNewChat(.neverArrives)
+        await composer.tap()
+        composer.setText("Another text")
+        server.fault = .neverArrives
+        await composer.sendAgain()
+        #expect(server.sends.count == 2)
+        server.otherChats = [("late", "2026-12-26T10:00:00Z", "2026-12-26T10:00:00Z", "Hello")]
+        composer.setText("Hello")
+        #expect(composer.action == .check)
+        #expect(!composer.canSendAgain)
+        await composer.tap()
+        #expect(server.sends.count == 2)
+        #expect(composer.chat.state.conversationID == "late")
+        #expect(composer.state.text == "")
+        composer.stop()
+    }
+
     // MARK: Files
 
     private static let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0]) + Data(count: 20)
@@ -884,7 +1039,7 @@ struct ChatComposerTests {
         composer.add([ChatFile(name: "photo.jpg", kind: .image, data: Self.jpeg)])
         #expect(composer.action == .none(.uploading))
         await chatEventually("stored") { composer.action == .send }
-        composer.add([ChatFile(name: "no\"tes.md", kind: .document, data: Data("# Hi".utf8))])
+        composer.add([ChatFile(name: "no<tes\".md", kind: .document, data: Data("# Hi".utf8))])
         await chatEventually("both") { composer.action == .send }
         await write("Read it", composer)
         let sent = server.sends[0]
@@ -896,8 +1051,8 @@ struct ChatComposerTests {
                 + "</attached_file>")
         #expect(composer.state.files.isEmpty)
         let upload = String(decoding: server.uploads[1], as: UTF8.self)
-        #expect(upload.contains("name=\"name\"\r\n\r\nno\"tes.md\r\n"))
-        #expect(upload.contains("filename=\"no_tes.md\""))
+        #expect(upload.contains("name=\"name\"\r\n\r\nno<tes.md\r\n"))
+        #expect(upload.contains("filename=\"no<tes.md\""))
         guard case let .user(row)? = composer.chat.state.turnRows.first?.content else {
             Issue.record("no message")
             return
@@ -998,6 +1153,98 @@ struct ChatComposerTests {
         composer.stop()
     }
 
+    // MARK: Names of files
+
+    /// The names that the server got, in the order of the uploads.
+    private var uploadedNames: [String] {
+        server.uploads.map { data in
+            let text = String(decoding: data, as: UTF8.self)
+            let start = text.range(of: "name=\"name\"\r\n\r\n")!.upperBound
+            return String(text[start...].prefix { $0 != "\r\n" })
+        }
+    }
+
+    /// Adds files one after the other, as the app does: it reads each one after it has its place.
+    private func pick(_ files: [(name: String, kind: ChatFile.Kind)], _ composer: ChatComposer) async {
+        for (name, kind) in files {
+            let id = composer.reserve(name, kind)!
+            let shown = composer.state.files.last!.name
+            composer.fill(id, .success(ChatFile(name: name, kind: kind, data: Self.jpeg)))
+            #expect(composer.state.files.last?.name == shown)
+            await chatEventually("stored") { composer.state.files.last?.status == .ready }
+        }
+    }
+
+    @Test(arguments: [
+        ([("IMG_1.HEIC", .image), ("img_1.png", .image)], ["IMG_1.jpg", "img_1-2.jpg"]),
+        ([("image.png", .image), ("image.png", .image), ("image.png", .image)],
+         ["image.jpg", "image-2.jpg", "image-3.jpg"]),
+        ([("photo-1", .image), ("photo-1.png", .image)], ["photo-1.jpg", "photo-1-2.jpg"]),
+        ([("notes.md", .document), ("Notes.md", .document)], ["notes.md", "Notes-2.md"]),
+        ([("Makefile", .document), ("Makefile", .document)], ["Makefile", "Makefile-2"]),
+        // Equal after the cleaning.
+        ([("a\"b.md", .document), ("ab.md", .document), ("x/a\u{7F}b.md", .document)],
+         ["ab.md", "ab-2.md", "ab-3.md"]),
+        ([("\"\"", .document), ("/", .document), ("\n", .image)], ["file", "file-2", "file.jpg"]),
+        // The server cuts a name after 200 bytes. A Hebrew letter has two.
+        ([(String(repeating: "\u{05D0}", count: 120) + ".md", .document),
+          (String(repeating: "\u{05D0}", count: 120) + ".md", .document)],
+         [String(repeating: "\u{05D0}", count: 98) + ".md", String(repeating: "\u{05D0}", count: 97) + "-2.md"]),
+        // A name with a number can be there already.
+        ([("a-2.md", .document), ("a.md", .document), ("a.md", .document)], ["a-2.md", "a.md", "a-3.md"]),
+    ] as [([(name: String, kind: ChatFile.Kind)], [String])])
+    func eachFileGoesUnderItsOwnShownName(_ files: [(name: String, kind: ChatFile.Kind)], _ names: [String]) async {
+        let composer = await composer()
+        storing(composer)
+        await pick(files, composer)
+        #expect(composer.state.files.map(\.name) == names)
+        #expect(uploadedNames == names)
+        composer.stop()
+    }
+
+    @Test func theNameOfARemovedFileIsFree() async {
+        let composer = await composer()
+        storing(composer)
+        await pick([("image.png", .image), ("image.png", .image)], composer)
+        composer.removeFile(composer.state.files[0].id)
+        await pick([("image.heic", .image)], composer)
+        #expect(composer.state.files.map(\.name) == ["image-2.jpg", "image.jpg"])
+        composer.stop()
+    }
+
+    @Test func aRetryKeepsTheName() async {
+        let composer = await composer()
+        storing(composer)
+        await pick([("image.png", .image)], composer)
+        server.routes["/agent/media"] = { _ in throw FakeTurnServer.Lost() }
+        composer.add([ChatFile(name: "image.png", kind: .image, data: Self.jpeg)])
+        await chatEventually("failed") { composer.state.files[1].canRetry }
+        // The first name is free now, and another file with the same name comes.
+        composer.removeFile(composer.state.files[0].id)
+        storing(composer)
+        await pick([("image-2.png", .image)], composer)
+        composer.retryUpload(composer.state.files[0].id)
+        await chatEventually("stored") { composer.state.files[0].status == .ready }
+        #expect(composer.state.files.map(\.name) == ["image-2.jpg", "image-2-2.jpg"])
+        #expect(uploadedNames == ["image.jpg", "image-2.jpg", "image-2-2.jpg", "image-2.jpg"])
+        composer.stop()
+    }
+
+    /// The app does not write a GIF again. Its bytes say what it is, and not its name.
+    @Test func theBytesSayTheEnding() async {
+        let composer = await composer()
+        storing(composer)
+        composer.add([
+            ChatFile(name: "a.gif", kind: .image, data: Self.jpeg),
+            ChatFile(name: "a.jpg", kind: .image, data: Data("GIF89a".utf8)),
+            ChatFile(name: "b.gif", kind: .image, data: Data("GIF89a".utf8)),
+        ])
+        await chatEventually("stored") { composer.state.files.allSatisfy { $0.status == .ready } }
+        #expect(composer.state.files.map(\.name) == ["a.jpg", "a-2.gif", "b.gif"])
+        #expect(Set(uploadedNames) == ["a.jpg", "a-2.gif", "b.gif"])
+        composer.stop()
+    }
+
     // MARK: Send again after a failure
 
     @Test func aFailedMessageTakesItsOwnPlaceAgain() async {
@@ -1047,6 +1294,38 @@ struct ChatComposerTests {
         await ended(composer)
         #expect(!composer.holdsWork)
         composer.stop()
+    }
+
+    @Test func answersAndThePicksOfANewChatAreWork() async {
+        let composer = await questioned()
+        #expect(!composer.holdsWork)
+        composer.answer("MySQL", question: 0)
+        #expect(composer.holdsWork)
+        composer.answer("", question: 0)
+        #expect(!composer.holdsWork)
+        composer.pick("SQLite", question: 0)
+        #expect(composer.holdsWork)
+        composer.stop()
+
+        let picks: [(ChatComposer) -> Void] = [
+            { $0.setRepository("acme/app") }, { $0.setEnvironment("env-1") }, { $0.setTrustMode(.auto) },
+            { $0.setModel(ChatModelChoice(.object(["value": .string("acme/large"), "available": .bool(true)]))) },
+        ]
+        for pick in picks {
+            let new = await self.composer(isNew: true)
+            #expect(!new.holdsWork)
+            pick(new)
+            #expect(new.holdsWork)
+            new.stop()
+        }
+        // After the first message, the server has the place.
+        let new = await self.composer(isNew: true)
+        new.setRepository("acme/app")
+        await write("Hello", new)
+        server.finish()
+        await ended(new)
+        #expect(!new.holdsWork)
+        new.stop()
     }
 
     // MARK: Compact

@@ -113,6 +113,15 @@ public struct ChatModelChoice: Sendable, Equatable, Identifiable {
     }
 }
 
+/// The model that the person picked in a chat, for the time when its page is closed.
+public struct ChatModelPick: Sendable, Equatable {
+    /// Nil is "Auto". That is a pick too.
+    let model: ChatModelChoice?
+    let effort: String?
+    /// The stored message of the newest turn that this phone started with the pick; nil before such a turn.
+    var turn: Int?
+}
+
 public struct ChatRepository: Sendable, Equatable, Identifiable {
     /// `owner/name`.
     public let id: String

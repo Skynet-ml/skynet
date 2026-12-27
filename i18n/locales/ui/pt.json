@@ -182,6 +182,8 @@
   "mobile.composer.reason.key_not_working": "A sua chave de {provider} não funciona agora. Teste-a na lista de modelos ou escolha outro modelo.",
   "mobile.composer.notice.key_refused": "O servidor não conseguiu usar a sua chave de {provider}. A sua mensagem continua aqui. Teste a chave ou escolha outro modelo.",
   "mobile.composer.notice.model_not_on_key": "Este chat não pode usar este modelo com a sua chave de {provider}. A sua mensagem continua aqui. Escolha outro modelo.",
+  "mobile.composer.notice.keeps_key": "Esta mensagem pode já ter chegado com a sua chave de {provider}. Uma repetição fica nessa chave. Ainda não foi enviado nada.",
+  "mobile.composer.notice.keeps_credit": "Esta mensagem pode já ter chegado com créditos {term.appName}. Uma repetição fica nesses créditos. Ainda não foi enviado nada.",
   "mobile.composer.notice.key_turn_failed": "Este trabalho usou a sua chave de {provider} e terminou com um erro. Teste a chave ou escolha outro modelo.",
   "mobile.composer.model.credit": "Créditos {term.appName}",
   "mobile.composer.model.label": "Modelo",

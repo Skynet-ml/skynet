@@ -9,7 +9,7 @@ import UniformTypeIdentifiers
 enum ChatPhoto {
     static func file(_ data: Data, name: String) -> Result<ChatFile, ChatDraftFile.Problem> {
         guard ChatPhotoRule.mustRewrite(data) else {
-            return .success(ChatFile(name: rename(name, "gif"), kind: .image, data: data))
+            return .success(ChatFile(name: name, kind: .image, data: data))
         }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -29,11 +29,7 @@ enum ChatPhoto {
         guard let photo else {
             return .failure(canWrite ? .tooLarge(limit: ChatFileLimit.imageBytes) : .unsupported)
         }
-        return .success(ChatFile(name: rename(name, "jpg"), kind: .image, data: photo))
-    }
-
-    private static func rename(_ name: String, _ ending: String) -> String {
-        "\((name as NSString).deletingPathExtension).\(ending)"
+        return .success(ChatFile(name: name, kind: .image, data: photo))
     }
 
     private static func image(_ source: CGImageSource, longestSide: Int) -> CGImage? {
