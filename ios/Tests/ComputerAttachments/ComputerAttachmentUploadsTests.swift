@@ -405,6 +405,13 @@ private func wait(
         #expect(await computer.steps.isEmpty)
     }
 
+    @Test func anSVGGoesAsItIs() async throws {
+        let uploads = uploads(photos: FakePhotos(fails: true))
+        uploads.add([try makeFile("logo.svg", Data("<svg/>".utf8), type: "image/svg+xml")])
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [Data("<svg/>".utf8)])
+    }
+
     @Test func aPreparedPhotoOverTheImageLimitIsNotSent() async throws {
         let uploads = uploads(photos: FakePhotos(bytes: Data(count: 3 * 1024 * 1024 + 1)))
         uploads.add([try makeFile("IMG_1.HEIC", Data("x".utf8), type: "image/heic")])

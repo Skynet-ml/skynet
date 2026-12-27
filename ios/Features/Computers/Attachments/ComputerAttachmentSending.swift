@@ -15,7 +15,8 @@ struct ComputerAttachmentFile: Equatable, Sendable {
     var name: String
     var type: String
 
-    var isImage: Bool { type.hasPrefix("image/") }
+    /// An SVG is text: the computer stores it as it is, and the phone cannot turn it into a JPEG.
+    var isImage: Bool { type.hasPrefix("image/") && type != "image/svg+xml" }
 }
 
 struct ComputerAttachmentOffer: Equatable, Sendable {
