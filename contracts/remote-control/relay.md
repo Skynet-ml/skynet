@@ -75,11 +75,13 @@ back with `connected: true`, for example after a restart of the app, it sends a 
 ## Pairing
 
 1. The computer shows a code and opens its offer: `{"offer_id", "offer"}`. The offer is open for 5 minutes, or until the
-   computer closes it or opens another one. After a new connection the computer can open the same offer again. This gives no
-   new tries.
+   computer closes it or opens another one. While the code is on the screen, the computer opens the same offer again after
+   each `ready` with `resumed: false`, because the server can have lost it. This gives no new tries.
 2. The phone opens `GET pairing`. It gets the open offer of each computer of its account, now and later. With a QR code it
    takes the offer with that computer id. With a typed code it takes the one with a correct MAC.
-   An older offer can come after a newer one, so check the MAC of each offer and do not keep only the last one.
+   A phone that continues also gets what was opened while it was away. An older offer can come after a newer one, so check
+   the MAC of each offer and do not keep only the last one. An offer that ended can still arrive. Its request then gets
+   `remote.not_pairing`.
 3. The phone sends `pair.request` to `POST computers/{id}/commands`, with the `computer_id` of that frame.
 4. The computer gets it with `offer_id` and `phone_link_id`. It sends `pair.reveal` and `pair.result` with `phone_link_id`,
    and gives the same `phone_link_id` to the registry. It adds the phone there before it sends `pair.result`.
@@ -93,7 +95,7 @@ Each failed step has its own code. 429 has `retry_after` in seconds and the head
 | Sign-in of this device | 401 `desktop.link_revoked` | Sign in again |
 | Computer | 403 `desktop.scope_missing` | A person removed this computer: ask for a new approval in the browser |
 | Caller | 403 `auth.phone_session_required` | Only a phone can call this route |
-| Relay | 503 `remote.unavailable` | Try again with growing waits, with the last id |
+| Relay | 503 `remote.unavailable` | Try again with growing waits, with the last id. Also while a server process stops. |
 | Computer | 404 `remote.computer_not_found` | Computer: prove the key again. This fails after a removal by a person. Phone: read the list again. |
 | Computer | 409 `remote.phone_control_off` | Tell the person to turn it on. Also after a person removed the computer. |
 | Computer | 409 `remote.computer_signed_out` | Tell the person to sign in on the computer and allow phone control |

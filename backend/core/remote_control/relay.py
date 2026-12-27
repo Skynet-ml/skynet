@@ -53,6 +53,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
 import uuid
 from collections import deque
@@ -66,7 +67,10 @@ from cryptography.fernet import InvalidToken
 from fastapi.concurrency import run_in_threadpool
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import ColumnElement, delete, exists, literal, select, text, update
+from sqlalchemy import ColumnElement, exists, literal, select, text, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
@@ -1357,6 +1361,8 @@ def _open_computers(session: Session, username: str) -> list[str]:
 # other threads only replace ones that still wait for a dead connection.
 _CHECKS = ThreadPoolExecutor(max_workers=16, thread_name_prefix="relay-check")
 _STREAMS: set[RelayStream] = set()
+# Set by the stop signal. The process can live for a while after it, and a new stream would hold it.
+_STOPPING = threading.Event()
 # The event loop keeps only weak references to its tasks.
 _LEAVING: set[asyncio.Task[None]] = set()
 
@@ -1365,8 +1371,9 @@ def close_streams() -> None:
     """End each open stream when the process gets a stop signal, so that the server can stop.
 
     The devices connect again to another copy and continue from their last id.
-    Safe in a signal handler.
+    This copy opens no stream any more. Safe in a signal handler.
     """
+    _STOPPING.set()
     for stream in tuple(_STREAMS):
         stream.stop()
 
@@ -1562,6 +1569,9 @@ class RelayStream(Response):
         tasks: list[asyncio.Task[Any]] = []
         code = None
         _STREAMS.add(self)
+        if _STOPPING.is_set():
+            # The signal came after the caller opened the stream, so ``close_streams`` did not see it.
+            self._stopped.set()
         self._checks.add(self)
         try:
             await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
@@ -1855,6 +1865,8 @@ class Relay:
         reading_extends: int | None,
         greet: Callable[[Any], Awaitable[None]],
         key: StreamKey,
+        *,
+        greets_again: bool = False,
     ) -> RelayStream:
         """Check the caller and attach a new stream.
 
@@ -1873,6 +1885,7 @@ class Relay:
             reading_extends: The life of the mailbox after each read, or ``None``.
             greet: Runs for a new session, with what the check found.
             key: The caller.
+            greets_again: Run ``greet`` also for a stream that continues.
 
         Returns:
             The stream.
@@ -1882,6 +1895,8 @@ class Relay:
                 ``remote.cursor_expired``, or a refusal of :func:`check_streams`.
         """
         store = self._require_store()
+        if _STOPPING.is_set():
+            raise _unavailable()
         access = await run_in_threadpool(self._read, stream_access, key)
         cursor = Cursor.read(last_event_id) if last_event_id else None
         if cursor is None:
@@ -1891,7 +1906,7 @@ class Relay:
         reader = secrets.token_hex(8)
         place = await store.attach(box, reader, cursor, ttl)
         try:
-            if cursor is None:
+            if cursor is None or greets_again:
                 await greet(access)
         except BaseException:
             # No stream will close this reader.
@@ -1981,7 +1996,10 @@ class Relay:
         """Open the stream of a phone that wants to pair.
 
         A typed code names no computer. So the phone gets the open offer of each
-        computer of its account, and finds the right one by its MAC.
+        computer of its account, and finds the right one by its MAC. A phone
+        that continues gets the offers too, because :meth:`open_offer` tells
+        only the phones that are connected. The mailbox takes each offer one
+        time.
 
         Args:
             username: The account of the phone.
@@ -2002,7 +2020,8 @@ class Relay:
                     await store.put(box, [_offer_item(computer, offer[1])], need_reader=False)
 
         life = PAIRING_SECONDS
-        return await self._open(box, last_event_id, life, life, greet, StreamKey(True, username, link_id))
+        key = StreamKey(True, username, link_id)
+        return await self._open(box, last_event_id, life, life, greet, key, greets_again=True)
 
     async def _open_offer(self, username: str, computer: str) -> tuple[str, str] | None:
         """Return the id and the text of the offer that a computer shows now, if any."""
@@ -2037,7 +2056,7 @@ class Relay:
         opens = Limit("remote.offer_rate", _box("offers", username), 1, OFFERS_PER_MINUTE, 60)
         if (refused := await store.take([opens])) is not None:
             raise _too_many(*refused)
-        # First the value and then the phones. A phone that connects in between reads the value itself.
+        # First the value and then the phones. A phone that is away or connects in between reads the value itself.
         await store.remember(
             _box("offer", username, computer), json.dumps([offer_id, text]), PAIRING_SECONDS, name=offer_id
         )
@@ -2067,10 +2086,15 @@ class Relay:
     ) -> int:
         """Pass a batch of a phone to its computer: all messages, or none.
 
-        A command of a paired phone that is inside the rate limits writes one
-        audit row with its type and result. This is also true when it is
-        refused, for example with no consent or because the computer is offline.
-        The rate limits bound the number of these rows.
+        **One command, one row.** The id of an audit row comes from the message,
+        so a repeat finds the row of the first try. The row has the result that
+        is known last, and ``ok`` stays: it means that the relay gave the
+        command to the connected computer. ``remote.unavailable`` means that
+        nobody knows, because Redis did not answer or this process died.
+
+        A command of a paired phone that is inside the rate limits has a row
+        also when it is refused, for example with no consent or because the
+        computer is offline. The rate limits bound the number of these rows.
 
         A command that a rate limit refuses, or that is refused before the
         limits count it, has no such bound: a phone can send any number of
@@ -2099,7 +2123,7 @@ class Relay:
             DomainError: The code says why the batch was refused.
         """
         messages = [read_message(text, from_phone=True) for text in texts]
-        commands = [message.command for message in messages if message.command]
+        commands = [message for message in messages if message.command]
         phone: Phone | None = None
         try:
             phone = await run_in_threadpool(self._read, phone_access, username, computer, link_id)
@@ -2112,18 +2136,19 @@ class Relay:
                 await self._audit_refusal(username, phone, computer, commands, refusal)
             raise
 
-        def audit(result: str) -> list[str]:
-            """Write one row for each command."""
-            return self._read(_add_audit, username, phone and phone.pairing_id, computer, commands, result)
+        async def audit(result: str) -> None:
+            """Write the result of each command."""
+            if phone and commands:
+                await run_in_threadpool(self._read, _save_audit, username, phone, computer, commands, result)
 
-        if any(COMMANDS[command].consent for command in commands):
+        if any(COMMANDS[message.command].consent for message in commands):
             try:
                 await run_in_threadpool(require_consent)
             except DomainError as refusal:
-                await run_in_threadpool(audit, refusal.code)
+                await audit(refusal.code)
                 raise
         # Written before the computer can run it, so no command is without a row.
-        rows = await run_in_threadpool(audit, RESULT_OK) if commands else []
+        await audit(_UNKNOWN_RESULT)
         items = [
             Item(
                 phone.names() if phone and not message.is_pairing else {"offer_id": offer_id, "phone_link_id": link_id},
@@ -2138,12 +2163,13 @@ class Relay:
                 computer_box(username, computer), items, need_reader=True, sender=_sender(phone and phone.link_id)
             )
         except DomainError as refusal:
-            await run_in_threadpool(self._read, _set_audit_result, rows, refusal.code)
+            await audit(refusal.code)
             raise
-        new_commands = [new for message, new in zip(messages, is_new, strict=True) if message.command]
-        repeats = [row for row, new in zip(rows, new_commands, strict=True) if not new]
-        if repeats:
-            await run_in_threadpool(self._read, _drop_audit, repeats)
+        try:
+            await audit(RESULT_OK)
+        except SQLAlchemyError as error:
+            # The computer has the commands, so the phone must not hear of a failure. The rows say "not known".
+            logger.warning("Phone control relay: an audit result was not stored (%s)", type(error).__name__)
         return sum(is_new)
 
     async def _admit(
@@ -2210,7 +2236,7 @@ class Relay:
         return store, offer_id
 
     async def _audit_refusal(
-        self, username: str, phone: Phone, computer: str, commands: Sequence[str], refusal: DomainError
+        self, username: str, phone: Phone, computer: str, commands: Sequence[WireMessage], refusal: DomainError
     ) -> None:
         """Write the rows of a batch that no rate limit counted: one for each command type, code and window.
 
@@ -2218,25 +2244,30 @@ class Relay:
             username: Owner of the computer.
             phone: The paired phone.
             computer: The computer id.
-            commands: The command types of the batch.
+            commands: The commands of the batch.
             refusal: Why the batch was refused.
         """
-        types = sorted(set(commands))
+        # A repeat of a command that went through has its row, and it must not use up the row of another command.
+        done = await run_in_threadpool(self._read, _finished, phone, computer, commands)
+        by_type = {command.command: command for command in reversed(commands) if command.dedup_id not in done}
+        first = [by_type[name] for name in sorted(by_type)]
+        if not first:
+            return
+        args = (username, phone, computer)
         if refusal.status_code != 503 and self._store is not None:
-            marks = [_box("refused", refusal.code, username, computer, phone.link_id, name) for name in types]
+            marks = [
+                _box("refused", refusal.code, username, computer, phone.link_id, command.command) for command in first
+            ]
             try:
                 is_new = await self._store.mark(marks, refusal.params.get("retry_after", 60))
             except DomainError:
                 # Redis failed only now.
                 pass
             else:
-                types = [name for name, new in zip(types, is_new, strict=True) if new]
-                if types:
-                    args = (username, phone.pairing_id, computer, types, refusal.code)
-                    await run_in_threadpool(self._read, _add_audit, *args)
+                first = [command for command, new in zip(first, is_new, strict=True) if new]
+                await run_in_threadpool(self._read, _save_audit, *args, first, refusal.code)
                 return
-        args = (username, phone.pairing_id, computer, types, refusal.code)
-        await run_in_threadpool(self._read, _add_audit_once_a_minute, *args)
+        await run_in_threadpool(self._read, _save_audit_once_a_minute, *args, first, refusal.code)
 
     async def send_events(
         self,
@@ -2326,77 +2357,105 @@ def _names_another(message: WireMessage, computer: str, phone: Phone | None) -> 
     )
 
 
-def _add_audit(
-    session: Session, username: str, pairing_id: str, computer: str, commands: Sequence[str], result: str
-) -> list[str]:
-    """Write one audit row for each command. It never has a body.
+# The first result of a command, until the relay knows more.
+_UNKNOWN_RESULT = "remote.unavailable"
+
+
+def _audit_id(phone: Phone, computer: str, command: WireMessage) -> str:
+    """Name the audit row of a command. Each repeat of the message has the same name."""
+    parts = (phone.pairing_id, computer, command.dedup_id, command.command)
+    return str(uuid.uuid5(uuid.NAMESPACE_OID, "\0".join(parts)))
+
+
+def _finished(session: Session, phone: Phone, computer: str, commands: Sequence[WireMessage]) -> set[str]:
+    """Return the ``dedup_id`` of each command that the computer got already.
 
     Args:
-        session: Open session; committed here.
-        username: Owner of the computer.
-        pairing_id: The pairing of the phone.
+        session: Open session.
+        phone: The paired phone.
         computer: The computer id.
-        commands: The command types.
-        result: The result code of all of them.
+        commands: The commands.
 
     Returns:
-        The row ids in the same order.
+        The ids.
     """
-    now = datetime.now(UTC)
-    rows = [
-        RemoteAuditModel(
-            id=str(uuid.uuid4()),
-            username=username,
-            actor=pairing_id,
-            computer_id=computer,
-            command_type=command,
-            result=result,
-            created_at=now,
-        )
-        for command in commands
-    ]
-    ids = [row.id for row in rows]
-    session.add_all(rows)
-    session.commit()
-    return ids
+    names = {_audit_id(phone, computer, command): command.dedup_id for command in commands}
+    rows = session.scalars(
+        select(RemoteAuditModel.id).where(RemoteAuditModel.id.in_(names), RemoteAuditModel.result == RESULT_OK)
+    )
+    return {names[row] for row in rows}
 
 
-def _add_audit_once_a_minute(
-    session: Session, username: str, pairing_id: str, computer: str, commands: Sequence[str], result: str
+def _save_audit(
+    session: Session, username: str, phone: Phone, computer: str, commands: Sequence[WireMessage], result: str
 ) -> None:
-    """Write one audit row for each command type that has none with this result from the last minute.
+    """Store the result of each command in its one row. It never has a body.
+
+    A row that says ``ok`` stays, whatever a repeat of the command gets.
 
     Args:
         session: Open session; committed here.
         username: Owner of the computer.
-        pairing_id: The pairing of the phone.
+        phone: The paired phone.
         computer: The computer id.
-        commands: The command types, each one time.
+        commands: The commands.
+        result: The result code of all of them.
+    """
+    now = datetime.now(UTC)
+    names = {_audit_id(phone, computer, command): command.command for command in commands}
+    if not names:
+        return
+    insert = postgresql_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+    session.execute(
+        insert(RemoteAuditModel)
+        .values(
+            [
+                {
+                    "id": name,
+                    "username": username,
+                    "actor": phone.pairing_id,
+                    "computer_id": computer,
+                    "command_type": names[name],
+                    "result": result,
+                    "created_at": now,
+                }
+                # One order for all, so that two repeats never wait for each other.
+                for name in sorted(names)
+            ]
+        )
+        .on_conflict_do_update(
+            index_elements=[RemoteAuditModel.id],
+            set_={"result": result},
+            where=RemoteAuditModel.result != RESULT_OK,
+        )
+    )
+    session.commit()
+
+
+def _save_audit_once_a_minute(
+    session: Session, username: str, phone: Phone, computer: str, commands: Sequence[WireMessage], result: str
+) -> None:
+    """Store the result of each command whose type has no row with this result from the last minute.
+
+    Args:
+        session: Open session; committed here.
+        username: Owner of the computer.
+        phone: The paired phone.
+        computer: The computer id.
+        commands: The commands, one for each type.
         result: The result code.
     """
     # The lock makes two batches of one phone wait for each other, so they cannot both see no row.
-    session.execute(select(RemotePhoneModel.id).where(RemotePhoneModel.id == pairing_id).with_for_update())
+    session.execute(select(RemotePhoneModel.id).where(RemotePhoneModel.id == phone.pairing_id).with_for_update())
     known = set(
         session.scalars(
             select(RemoteAuditModel.command_type).where(
                 RemoteAuditModel.username == username,
-                RemoteAuditModel.actor == pairing_id,
+                RemoteAuditModel.actor == phone.pairing_id,
                 RemoteAuditModel.computer_id == computer,
                 RemoteAuditModel.result == result,
                 RemoteAuditModel.created_at > datetime.now(UTC) - timedelta(minutes=1),
             )
         )
     )
-    _add_audit(session, username, pairing_id, computer, [name for name in commands if name not in known], result)
-
-
-def _set_audit_result(session: Session, rows: Sequence[str], result: str) -> None:
-    """Change the result of commands that did not reach the computer."""
-    session.execute(update(RemoteAuditModel).where(RemoteAuditModel.id.in_(rows)).values(result=result))
-    session.commit()
-
-
-def _drop_audit(session: Session, rows: Sequence[str]) -> None:
-    """Delete the rows of repeated commands: the first try already has its row."""
-    session.execute(delete(RemoteAuditModel).where(RemoteAuditModel.id.in_(rows)))
-    session.commit()
+    _save_audit(session, username, phone, computer, [one for one in commands if one.command not in known], result)

@@ -417,7 +417,8 @@ def sqlite_engine(path: Path) -> Engine:
 
 @pytest.fixture(autouse=True)
 def _keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Set the session signing key and the key for stored secrets."""
+    """Set the session signing key and the key for stored secrets, and forget a stop signal of another test."""
+    monkeypatch.setattr(relay, "_STOPPING", threading.Event())
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr("test-backend-auth-secret-0123456789"))
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
 
@@ -1406,8 +1407,12 @@ async def test_each_refusal_of_a_paired_phone_has_an_audit_row(home: Home, redis
 
     other = Channel(home.key.id)
     await refused(400, "remote.wrong_device", *(other.seal(name, "") for name in ("chats.stop", "chats.deny")))
-    batch = [home.channel.seal(name, "") for name in ("chats.stop", "chats.deny", "chats.stop")]
-    await refused(409, "remote.not_pairing", pair_request(home.key.id), *batch)
+
+    def batch() -> list[str]:
+        """Seal new commands."""
+        return [home.channel.seal(name, "") for name in ("chats.stop", "chats.deny", "chats.stop")]
+
+    await refused(409, "remote.not_pairing", pair_request(home.key.id), *batch())
 
     def change(**values: Any) -> None:
         """Change the computer in the database."""
@@ -1415,12 +1420,77 @@ async def test_each_refusal_of_a_paired_phone_has_an_audit_row(home: Home, redis
             session.execute(update(RemoteComputerModel).values(**values))
 
     change(enabled=False)
-    await refused(409, "remote.phone_control_off", *batch)
+    await refused(409, "remote.phone_control_off", *batch())
     change(enabled=True, link_id="")
-    await refused(409, "remote.computer_signed_out", *batch)
+    await refused(409, "remote.computer_signed_out", *batch())
     change(link_id=home.mac.id)
     redis_server.stop()
-    await refused(503, "remote.unavailable", *batch)
+    await refused(503, "remote.unavailable", *batch())
+
+
+@needs_redis
+async def test_one_command_has_one_row_with_its_real_result(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The computer got the command, and the answer was lost. No later refusal of the repeat changes the row."""
+    monkeypatch.setattr(settings, "remote_control_commands_per_minute", 4)
+    monkeypatch.setattr(phone_auth, "require_ai_consent", lambda *_: None)
+    computer = await home.computer()
+    await computer.next("ready")
+    real, is_lost = RedisStore.put, True
+
+    async def lost(store: RedisStore, *args: Any, **options: Any) -> list[bool]:
+        """Lose the first answer."""
+        nonlocal is_lost
+        answer = await real(store, *args, **options)
+        if is_lost:
+            is_lost = False
+            raise DomainError("remote.unavailable", status=503)
+        return answer
+
+    monkeypatch.setattr(RedisStore, "put", lost)
+    sent = home.channel.seal("chats.send", "text")
+    assert await home.command(sent) == (503, "remote.unavailable")
+    # Nobody knows yet if it went through.
+    assert home.audit() == [("chats.send", "remote.unavailable")]
+    assert await home.command(sent, sent) == (200, 0)
+    assert await home.got(computer, 1) == ["text"]
+    done = [("chats.send", "ok")]
+    assert home.audit() == done
+
+    async def refuse(_store: RedisStore, *_: Any, **__: Any) -> list[bool]:
+        """Refuse as a full mailbox does."""
+        raise DomainError("remote.queue_full", status=429)
+
+    monkeypatch.setattr(RedisStore, "put", refuse)
+    assert (await home.command(sent))[1] == "remote.queue_full"
+    monkeypatch.setattr(RedisStore, "put", real)
+    assert await home.command(sent) == (429, "remote.command_rate")
+    monkeypatch.setattr(settings, "remote_control_commands_per_minute", 1000)
+
+    def no_consent(*_: Any) -> None:
+        """Refuse as without consent."""
+        raise DomainError("ai_consent.required", status=403)
+
+    monkeypatch.setattr(phone_auth, "require_ai_consent", no_consent)
+    assert await home.command(sent) == (403, "ai_consent.required")
+    await computer.close()
+    await asyncio.sleep(0.5)
+    monkeypatch.setattr(phone_auth, "require_ai_consent", lambda *_: None)
+    assert await home.command(sent) == (409, "remote.offline")
+    with Session(home.engine) as session, session.begin():
+        session.execute(update(RemoteComputerModel).values(enabled=False))
+    assert await home.command(sent) == (409, "remote.phone_control_off")
+    assert home.audit() == done
+
+    # The other way: refused first, then it goes through. The refusal of a repeat used up no mark of a new command.
+    later = home.channel.seal("chats.send", "later")
+    assert await home.command(sent, later) == (409, "remote.phone_control_off")
+    assert sorted(home.audit()) == [*done, ("chats.send", "remote.phone_control_off")]
+    with Session(home.engine) as session, session.begin():
+        session.execute(update(RemoteComputerModel).values(enabled=True))
+    assert await home.command(later) == (409, "remote.offline")
+    computer = await home.computer(after=computer.last_id)
+    assert await home.command(later) == (200, 1)
+    assert home.audit() == done * 2
 
 
 async def test_a_hosted_server_with_no_redis_also_writes_the_refusal(
@@ -1611,6 +1681,90 @@ async def test_a_late_close_of_an_old_offer_keeps_the_new_one(
     assert await passes._open_offer(ALICE, home.key.id) == ("b", offers[1])
     await passes.close_offer(*caller, "b")
     assert await passes._open_offer(ALICE, home.key.id) is None
+
+
+@needs_redis
+async def test_a_phone_between_two_connections_misses_no_offer(home: Home, redis_server: RedisServer) -> None:
+    """The phone continues with its id. It gets the offer that is open now, one time, and none that ended."""
+    link = _phone_link(home.engine)
+    raw = pairing.public_key_bytes(home.key.private)
+    first, second, third, fourth = (pairing.ComputerPairing(raw, ALICE).offer() for _ in range(4))
+
+    async def pairing_stream(after: str | None = None) -> Sse:
+        """Open the pairing stream."""
+        stream = await open_sse(home.client, f"{home.second}/remote-control/pairing", link.headers, after)
+        assert (await stream.next("ready"))["resumed"] is (after is not None)
+        return stream
+
+    async def leave(stream: Sse) -> None:
+        """Break the connection and wait until the server knows it."""
+        await stream.close()
+        await asyncio.sleep(0.4)
+
+    phone = await pairing_stream()
+    await leave(phone)
+    assert await home.offer(first, "one") == (204, None)
+    phone = await pairing_stream(phone.last_id)
+    assert (await phone.next("message"))["text"] == first
+    # Replaced in the gap: only the new one.
+    await leave(phone)
+    assert await home.offer(second, "two") == (204, None)
+    assert await home.offer(third, "three") == (204, None)
+    phone = await pairing_stream(phone.last_id)
+    assert (await phone.next("message"))["text"] == third
+    # Nothing new in the gap, then opened and closed in the gap.
+    await leave(phone)
+    phone = await pairing_stream(phone.last_id)
+    await phone.quiet()
+    await leave(phone)
+    assert await home.offer(fourth, "four") == (204, None)
+    assert await home.close_offer("four") == 204
+    phone = await pairing_stream(phone.last_id)
+    await phone.quiet()
+    # Redis loses all. The computer opens its offer again, before or after the phone comes back.
+    redis_server.client.flushall()
+    assert (await phone.next("closed"))["code"] == "remote.stream_reset"
+    assert await home.offer(third, "three") == (204, None)
+    phone = await pairing_stream()
+    assert (await phone.next("message"))["text"] == third
+
+
+@needs_redis
+async def test_a_new_session_of_one_side_reaches_the_other_one_in_its_gap(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other side is between two connections and continues with its id."""
+    monkeypatch.setattr(relay, "PRESENCE_SECONDS", 0.2)
+    computer, phone = await home.computer(), await home.reader()
+    await computer.next("ready")
+    await computer.next("phone_connected")
+    await phone.next("ready")
+    # The phone starts new while the computer is away: the event waits.
+    await computer.close()
+    await phone.close()
+    await asyncio.sleep(0.4)
+    phone = await home.reader()
+    await phone.next("ready")
+    computer = await home.computer(after=computer.last_id)
+    assert (await computer.next("ready"))["resumed"] is True
+    assert await computer.next("phone_connected") == home.names
+    # The computer starts new while the phone is away. The phone does not start new, so its return is ``presence``.
+    await phone.close()
+    await computer.close()
+    await asyncio.sleep(0.4)
+    computer = await home.computer()
+    await computer.next("ready")
+    assert (await asyncio.wait_for(computer.presence.get(), 2))[1]["connected"] is False
+    phone = await home.reader(after=phone.last_id)
+    assert await phone.next("ready") == {"resumed": True, "computer_online": True}
+    assert (await asyncio.wait_for(computer.presence.get(), 2))[1]["connected"] is True
+    await computer.quiet(0.1)
+    # A removal in the gap is in the next first frame.
+    await computer.close()
+    await asyncio.sleep(0.4)
+    home.remove()
+    computer = await home.computer(after=computer.last_id)
+    assert (await computer.next("ready"))["removed_phones"] == [home.names]
 
 
 @needs_redis
@@ -2126,6 +2280,12 @@ async def test_a_device_that_leaves_and_a_server_that_stops_leave_no_stream(
     relay.close_streams()
     assert (await computer.next("closed"))["code"] == "remote.server_restart"
     assert (await phone.next("closed"))["code"] == "remote.server_restart"
+    # The process can live for a while after the signal. A new stream would hold it, so the device goes elsewhere.
+    for open_again in (home.computer, home.reader):
+        with pytest.raises(SseError) as refused:
+            await open_again()
+        assert refused.value.answer == (503, "remote.unavailable")
+    relay._STOPPING.clear()
     computer = await home.computer(home.second, computer.last_id)
     assert (await computer.next("ready"))["resumed"] is True
 
