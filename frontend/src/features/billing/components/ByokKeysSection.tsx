@@ -686,7 +686,7 @@ export function ByokKeysSection() {
     <ByokRoutingContext.Provider value={routing}>
       <div data-setup="model-keys" className="space-y-3">
         {!isLocalMode() && (
-          <p className="text-xs text-muted-foreground">{msg("settings.keys.description")}</p>
+          <p className="text-pretty text-xs text-muted-foreground">{msg("settings.keys.description")}</p>
         )}
 
         {/* The rows stay below the error, so a key can still be added. */}

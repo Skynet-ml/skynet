@@ -1505,7 +1505,10 @@ export function SettingsModal() {
                               aria-hidden="true"
                               className="size-4 shrink-0 transition-colors duration-200"
                             />
-                            <span className="flex-1 truncate text-start">{msg(labelKey)}</span>
+                            {/* A long name takes a second line in the rail. */}
+                            <span className="flex-1 truncate text-start md:whitespace-normal">
+                              {msg(labelKey)}
+                            </span>
                           </span>
                         </TabsTrigger>
                       );
