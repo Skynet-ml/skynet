@@ -573,11 +573,12 @@ async function workingChat(before?: (chat: { container: HTMLElement }) => Promis
   return { ...chat, next };
 }
 
-/** End the turn at the usage limit of account a0. */
-async function reachLimit() {
+/** End the turn at the usage limit of account a0. A CLI that is at its limit from the start says no text. */
+async function reachLimit(text = "") {
   const emit = (event: string, data: unknown) =>
     stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
   await React.act(async () => {
+    if (text) emit("message_patch", { chunk: text });
     emit("provider_notice", {
       level: "warning",
       kind: "account_limit",
@@ -590,7 +591,7 @@ async function reachLimit() {
         resets_at: null,
       },
     });
-    emit("done", { assistant_message: "partial", model: codex });
+    emit("error", { error: "The turn failed." });
     stream.close();
   });
   await wait(300);
@@ -629,6 +630,13 @@ async function rewindAndUndo() {
 void test("at the usage limit, a chat with no pick continues on the next account", async () => {
   const chat = await workingChat();
   await reachLimit();
+  assert.deepEqual(chat.next(), ["Continue @ a1"]);
+});
+
+void test("a limit in the middle of an answer continues on the next account too", async () => {
+  const chat = await workingChat();
+  await reachLimit("partial");
+  assert.match(document.body.textContent ?? "", /partial/);
   assert.deepEqual(chat.next(), ["Continue @ a1"]);
 });
 
