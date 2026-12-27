@@ -6,7 +6,9 @@ gate, which SKY-1709 adds: it runs the shared check before the route.
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,10 +20,12 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ...provider_registry import BYOK_PROVIDER_SLUGS
 from ...storage.models import AiConsentModel, Base
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..desktop_auth import desktop_sync_route_allowed
 from ..errors import DomainError
+from ..model_catalog import _PROVIDER_META
 from ..routers import ai_consent
 from ..routers.ai_consent import create_ai_consent_router, require_ai_consent
 
@@ -209,3 +213,16 @@ def test_a_mac_link_token_cannot_change_the_consent() -> None:
     """The Mac asks for no consent, so its token must not give one for the phone."""
     for method in ("GET", "PUT", "DELETE"):
         assert not desktop_sync_route_allowed("/ai-consent", method)
+
+
+def test_the_phone_app_holds_the_present_text_and_names_every_own_key_provider() -> None:
+    """The app's text version and its provider list follow the server's."""
+    folder = Path(__file__).parents[4] / "ios" / "Features" / "Consent"
+    names = (folder / "AIConsentProviders.swift").read_text(encoding="utf-8").split("static let ownKey")[1]
+    version = re.search(
+        r"static let textVersion = (\d+)", (folder / "AIConsentModel.swift").read_text(encoding="utf-8")
+    )
+
+    assert re.findall(r'"([^"]+)"', names) == [_PROVIDER_META[prefix][0] for _, prefix in BYOK_PROVIDER_SLUGS]
+    assert version is not None
+    assert int(version[1]) == ai_consent.AI_CONSENT_TEXT_VERSION

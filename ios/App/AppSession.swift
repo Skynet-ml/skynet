@@ -13,6 +13,8 @@ final class AppSession {
 
     let client: SignedInClient
     let balance: BalanceModel
+    /// A screen that starts AI work asks with `AIConsentPrompt`.
+    let consent: AIConsentModel
     /// A feature sets it to open another tab.
     var tab = Tab.runs
 
@@ -21,5 +23,6 @@ final class AppSession {
     init(account: SessionAccount, environment: AppEnvironment) {
         client = SignedInClient(account: account, session: environment.session, transport: environment.transport)
         balance = BalanceModel(client: client)
+        consent = AIConsentModel(client: client)
     }
 }

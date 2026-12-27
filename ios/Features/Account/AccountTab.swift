@@ -8,7 +8,7 @@ struct AccountTab: View {
     let signOut: @MainActor () async -> Bool
 
     private enum Sheet: String, Identifiable {
-        case licenses, export, delete
+        case licenses, consent, export, delete
         var id: Self { self }
     }
 
@@ -37,6 +37,7 @@ struct AccountTab: View {
                     LegalLinks()
                     SkynetListRow(Localized.text("mobile.licenses.title"), icon: .scroll) { sheet = .licenses }
                     Divider()
+                    AIConsentRow(model: session.consent) { sheet = .consent }
                     SkynetListRow(Localized.text("mobile.account.export"), icon: .downloadSimple) { sheet = .export }
                     SkynetListRow(Localized.text("mobile.account.sign_out"), icon: .signOut) { asksSignOut = true }
                         .accessibilityIdentifier("sign-out")
@@ -50,7 +51,11 @@ struct AccountTab: View {
             }
             .background(ColorTokens.background.color)
             .navigationTitle(Localized.text("mobile.nav.account"))
-            .refreshable { await session.balance.load() }
+            .refreshable {
+                async let balance: Void = session.balance.load()
+                async let consent: Void = session.consent.load()
+                _ = await (balance, consent)
+            }
             .alert(Localized.text("mobile.account.sign_out_question"), isPresented: $asksSignOut) {
                 Button(Localized.text("mobile.account.sign_out"), role: .destructive) {
                     Task { signOutFailed = await !signOut() }
@@ -61,6 +66,11 @@ struct AccountTab: View {
                 switch sheet {
                 case .licenses:
                     LicensesView()
+                case .consent:
+                    AIConsentAccountView(model: session.consent) { tab in
+                        self.sheet = nil
+                        session.tab = tab
+                    }
                 case .export:
                     AccountExportView(model: AccountExportModel(client: session.client))
                 case .delete:
