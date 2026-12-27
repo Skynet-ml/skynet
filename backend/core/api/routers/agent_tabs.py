@@ -538,7 +538,7 @@ def _names_metric_command(contract: str | None) -> bool:
     return isinstance(constraints.metric.entry, tuple)
 
 
-def missing_launch_fields(state: dict[str, Any]) -> list[str]:
+def missing_launch_fields(state: dict[str, Any], repo_contract: str | None = None) -> list[str]:
     """List what a setup still lacks before a launch, by the agent's field names.
 
     Mirrors the start slider's checks: an objective, a repository (or a local
@@ -547,10 +547,12 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     needs data and runs on input and output pairs. A task that needs no data
     ignores its inputs. The name is optional there, so it is not listed. The
     draft holds only the ``ascent.toml`` it changes: a metric command in the
-    repository's own file is not seen here, and ``metric_code`` is listed.
+    repository's own file is seen only through ``repo_contract``.
 
     Args:
         state: The wizard state of the chat's draft.
+        repo_contract: The repository's own ``ascent.toml`` text, when the
+            caller read it. The draft's file replaces it.
 
     Returns:
         The missing fields; empty when the setup can launch.
@@ -579,7 +581,8 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     cli_reflects = cli and optimizer.get("choice") != BLACKBOX_ENGINE_SHINKA_EVOLVE
     if not cli_reflects and not _text((_record(optimizer.get("reflectionModel")) or {}).get("name")):
         missing.append("reflection_model_config")
-    if not _text(workspace.get("metricCode")) and not _names_metric_command(_text(files.get(CONSTRAINTS_FILE))):
+    contract = _text(files.get(CONSTRAINTS_FILE)) or repo_contract
+    if not _text(workspace.get("metricCode")) and not _names_metric_command(contract):
         missing.append("metric_code")
     return missing
 
