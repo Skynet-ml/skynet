@@ -152,6 +152,8 @@ public final class ChatComposer {
         let mediaIDs: [String]
         /// The chat that it went to; nil for the first message of a new one. The server knows a repeat only with it.
         let conversationID: String?
+        /// Where a new chat works. The same words for another repository are another message.
+        let place: ChatPlace?
         /// It is the newest message of the chat, sent again after its turn failed.
         let replacesLast: Bool
         /// The newest stored message when it first went.
@@ -380,14 +382,15 @@ public final class ChatComposer {
         let message = withCards(text, files)
         let mediaIDs = last?.media.compactMap(\.id) ?? files.compactMap(\.stored?.id)
         let chatID = chat.state.conversationID
+        let place = chatID == nil ? options.place : nil
         var sent =
             unsent.first {
                 $0.message == message && $0.mediaIDs == mediaIDs && $0.conversationID == chatID
-                    && $0.replacesLast == (last != nil)
+                    && $0.replacesLast == (last != nil) && $0.place == place
             }
             ?? Unsent(
-                message: message, mediaIDs: mediaIDs, conversationID: chatID, replacesLast: last != nil,
-                after: chat.newestMessageID)
+                message: message, mediaIDs: mediaIDs, conversationID: chatID, place: place,
+                replacesLast: last != nil, after: chat.newestMessageID)
         sent.draft = draft
         if sent.canHaveArrived, !sent.keyFailed {
             // The server knows the message by its id, so a repeat must have the payer of the first send.

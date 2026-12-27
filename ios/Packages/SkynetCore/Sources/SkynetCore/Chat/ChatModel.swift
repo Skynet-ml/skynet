@@ -132,7 +132,8 @@ public final class ChatModel {
     private var unseenTurn: String?
     /// The turn that the person stopped here. The server can name it for a short time after the stop.
     private var stoppedTurn: (id: String, isChecked: Bool)?
-    /// The turn that this chat joined one more time after 410. It does that once, so that no refusal gives a loop.
+    /// The turn that this chat joined one more time after 410. It does that again only when a new event came in the
+    /// meantime, so that no refusal gives a loop.
     private var rejoinedTurn: String?
     /// The next event is the turn's first one again. Until it comes, the text so far stays.
     private var startsAgain = false
@@ -632,6 +633,7 @@ public final class ChatModel {
         if state.connection != .live { state.connection = .live }
         if state.isOffline { state.isOffline = false }
         if startsAgain { restartTurn() }
+        if !frame.isReplay, frame.place != nil { rejoinedTurn = nil }
         if case let .conversationMeta(_, _, _, userID?) = frame.event,
             chat.messages.last(where: \.startsTurn)?.id != userID, chat.messages.contains(where: { $0.id == userID }),
             let turnID
