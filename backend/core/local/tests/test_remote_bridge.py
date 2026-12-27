@@ -1936,7 +1936,9 @@ async def test_the_queue_has_a_limit(world: World) -> None:
 
 async def test_the_message_keeps_the_account_of_the_cli(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The desk can move the chat to another account before the message starts."""
-    monkeypatch.setattr(chats.cli_accounts, "recorded", lambda provider, _folder: f"account-of-{provider}")
+    # Only for the handler: the running turn reads the real accounts, and would end at once with this one.
+    accounts = SimpleNamespace(recorded=lambda provider, _folder: f"account-of-{provider}")
+    monkeypatch.setattr(chats, "cli_accounts", accounts)
     monkeypatch.setattr(chats, "is_host_cli_model", lambda _model: True)
     phone = await world.phone()
     world.script = holding(asyncio.Event())
