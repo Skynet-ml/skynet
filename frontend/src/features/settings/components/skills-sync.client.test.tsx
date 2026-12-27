@@ -66,6 +66,13 @@ function skill(name: string, secret = false) {
   return { name, digest: `digest-${name}`, secret };
 }
 
+/** A preview of the user's own skills, with no plugin. */
+const previewed = (send: unknown[], skipped: unknown[] = []) => ({
+  send,
+  skipped,
+  plugins: [],
+});
+
 /** The state of a sync that is on. */
 function running(more: Record<string, unknown> = {}) {
   return {
@@ -76,6 +83,8 @@ function running(more: Record<string, unknown> = {}) {
     waiting: [],
     skipped: [],
     copies: [],
+    choice: { all: true, skills: {}, all_plugins: true, plugins: {} },
+    plugins: {},
     ...more,
   };
 }
@@ -95,7 +104,7 @@ const OFF = { on: false, copies: [], copies_hidden: false };
 let state: Record<string, unknown> = OFF;
 let preview: { status: number; body: unknown } = {
   status: 200,
-  body: { send: [skill("deploy"), skill(HEBREW, true)], skipped: [] },
+  body: previewed([skill("deploy"), skill(HEBREW, true)]),
 };
 let stateStatus = 200;
 /** The files of each version, by its id. */
@@ -230,7 +239,7 @@ void test("the switch shows the list and sends nothing before the user confirms"
     await click(confirmLabel());
     // The marked skill is not approved by this answer; it waits for its own.
     assert.deepEqual(changes(), [
-      { call: "PUT /local/skills-sync", body: { on: true, approved: [] } },
+      { call: "PUT /local/skills-sync", body: { on: true, approved: [], target: { kind: "all" } } },
     ]);
     assert.equal(checked(), "true");
     assert.ok(!button(confirmLabel()), "the dialog closed");
@@ -304,7 +313,10 @@ void test("errors, skipped skills and kept copies are shown, and a copy comes ba
       assert.match(text(), /Last sync: /);
       assert.ok(text().includes(msg("settings.skills.sync.offline")));
       assert.match(text(), /one\u2069 is off in the web chat, so it was not added/);
-      assert.match(text(), /two\u2069 is off only in the web chat. It is still active on this computer/);
+      assert.match(
+        text(),
+        /two\u2069 is off only in the web chat. It is still active on this computer/,
+      );
       assert.match(text(), /three\u2069 did not sync/);
       assert.match(text(), /From the web, /);
       await click("Restore old");
@@ -328,7 +340,9 @@ void test("a kept version of another device shows the warning and sends its exac
       ],
     }),
     async () => {
-      assert.ok(text().includes(`${iso("deploy")} is different from the version on this computer.`));
+      assert.ok(
+        text().includes(`${iso("deploy")} is different from the version on this computer.`),
+      );
       assert.ok(!button("Restore deploy"));
       await click("Add deploy to this computer");
       assert.deepEqual(changes().at(-1), {
@@ -357,7 +371,9 @@ void test("a waiting version shows its source, its files and their texts as plai
     running({ waiting: [{ ...version("v-text", "deploy", { replaces: "mine" }), side: "web" }] }),
     async () => {
       const row = document.querySelector("li")!;
-      assert.ok(text().includes(`${iso("deploy")} is different from the version on this computer.`));
+      assert.ok(
+        text().includes(`${iso("deploy")} is different from the version on this computer.`),
+      );
       assert.ok(text().includes(msg("settings.skills.sync.source_mac")));
       assert.match(text(), /commands that an agent runs on this computer/);
       const parts = [...row.querySelectorAll("li")].map((node) => node.textContent);
@@ -617,7 +633,7 @@ void test("an answer for the former account shows nothing", () =>
 void test("the preview shows skills that cannot be sent, also without a skill to send", () =>
   withSync(OFF, async () => {
     const good = preview;
-    preview = { status: 200, body: { send: [], skipped: [{ name: "big", reason: "too_large" }] } };
+    preview = { status: 200, body: previewed([], [{ name: "big", reason: "too_large" }]) };
     await click(switchLabel());
     preview = good;
     assert.ok(text().includes(msg("settings.skills.sync.none")));

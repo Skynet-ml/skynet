@@ -42,6 +42,7 @@ from ...service_gateway.agents import web_skills
 from ...storage.models import AccountSkillDeletionModel, AccountSkillModel, Base
 from ...tests.windows_paths import make_junction, on_windows
 from .. import hosted_link, skills_sync
+from ..installed_plugins import InstalledPlugin, PluginServer
 from .fake_hosted import FakeHosted
 from .test_hosted_link import _USER, _link
 from .test_hosted_link import hosted as hosted
@@ -100,6 +101,7 @@ class Web:
         self.link: str | None = None
         self.calls: list[tuple[str, str]] = []
         self.before: Callable[[str, str], None] = lambda _method, _path: None
+        self.quota = 10**9
         server = FastAPI()
 
         @server.exception_handler(DomainError)
@@ -117,8 +119,8 @@ class Web:
 
         store = SimpleNamespace(
             engine=self.engine,
-            get_effective_user_storage_quota=lambda _username: 10**9,
-            compute_user_storage=lambda _username: SimpleNamespace(total=0),
+            get_effective_user_storage_quota=lambda _username: self.quota,
+            compute_user_storage=lambda _username: SimpleNamespace(total=self.stored()),
         )
         server.include_router(create_skills_router(job_store=store))
         server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
@@ -149,6 +151,16 @@ class Web:
         finally:
             self.link = None
         return httpx.Response(answer.status_code, content=answer.content, headers={"content-type": "application/json"})
+
+    def stored(self) -> int:
+        """Count the storage that the skills of the account use.
+
+        Returns:
+            The bytes.
+        """
+        with Session(self.engine) as session:
+            sizes = session.scalars(select(AccountSkillModel.byte_size).where(AccountSkillModel.username == self.user))
+            return sum(sizes)
 
     def skills(self) -> dict[str, dict[str, bytes]]:
         """Read the skills of the account.
@@ -394,6 +406,8 @@ def web(hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch) -> Iterator[Web]:
 
     monkeypatch.setattr(hosted_link, "_TRANSPORT", httpx.MockTransport(route))
     skills_sync._seen_folders.clear()
+    # No test reads the real plugins of this computer.
+    monkeypatch.setattr(skills_sync.installed_plugins, "installed_plugins", list)
     yield account
     account.engine.dispose()
 
@@ -1868,7 +1882,7 @@ def test_modes_and_git_history_stay_on_the_mac(mac: Mac, web: Web) -> None:
     assert (folder / ".git" / "HEAD").read_bytes() == b"ref"
 
 
-def test_limits_skip_one_skill_and_the_rest_syncs(mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_limits_skip_one_skill_and_the_rest_syncs(mac: Mac, web: Web) -> None:
     """A skill over 5 MB or 200 files stays on the Mac, and a full account is a plain reason."""
     mac.write("big", "b", extra={"data.bin": b"\0" * (5 * 1024 * 1024)})
     mac.write("many", "m", extra={f"f{n}": b"" for n in range(200)})
@@ -1880,7 +1894,7 @@ def test_limits_skip_one_skill_and_the_rest_syncs(mac: Mac, web: Web, monkeypatc
         ("big", "too_large"),
         ("many", "too_large"),
     }
-    monkeypatch.setattr(web_skills, "SKILLS_MAX", 1)
+    web.quota = web.stored()
     mac.write("next", "n")
     status = mac.sync()
     assert {"name": "next", "reason": "full"} in status["skipped"]
@@ -2818,6 +2832,7 @@ def test_a_hidden_character_in_a_name_or_a_path_is_shown(mac: Mac, web: Web) -> 
     assert [copy["name"] for copy in mac.sync()["copies"]] == ["gr\\u{3164}eet"]
     (mac.root / name).symlink_to(mac.config)
     assert [entry["name"] for entry in mac.sync()["skipped"]] == ["gr\\u{3164}eet"]
+    mac.off()
     assert [entry["name"] for entry in skills_sync.preview(mac.engine, _USER)["skipped"]] == ["gr\\u{3164}eet"]
     with pytest.raises(DomainError) as refused:
         skills_sync.restore(mac.engine, _USER, mac.status()["copies"][0]["id"])
@@ -3075,6 +3090,326 @@ def test_a_damaged_state_file_does_not_lose_the_copies(mac: Mac, web: Web) -> No
     assert mac.status() == {**_OFF, "copies": [copy]}
 
 
+class Plugins:
+    """The plugins of one Mac, as :func:`installed_plugins.installed_plugins` lists them."""
+
+    def __init__(self, folder: Path) -> None:
+        """Start without a plugin.
+
+        Args:
+            folder: A temporary folder.
+        """
+        self.folder = folder
+        self.enabled: dict[str, bool] = {}
+        self.servers: dict[str, tuple[PluginServer, ...]] = {}
+
+    def write(self, plugin: str, skill: str, body: str, extra: dict[str, bytes] | None = None) -> None:
+        """Write a skill of a plugin, as its CLI does.
+
+        Args:
+            plugin: The plugin.
+            skill: The skill's folder.
+            body: The instructions.
+            extra: More files.
+        """
+        self.enabled.setdefault(plugin, True)
+        folder = self.folder / plugin / "skills" / skill
+        folder.mkdir(parents=True, exist_ok=True)
+        for path, data in {"SKILL.md": _text(body), **(extra or {})}.items():
+            (folder / path).write_bytes(data)
+
+    def listed(self) -> list[Any]:
+        """List the plugins.
+
+        Returns:
+            Each plugin with one copy.
+        """
+        return [
+            InstalledPlugin(plugin, plugin.title(), (self._copy(plugin, enabled),))
+            for plugin, enabled in self.enabled.items()
+        ]
+
+    def _copy(self, plugin: str, enabled: bool) -> Any:
+        """Describe the copy of a plugin with only the fields that the sync reads.
+
+        Args:
+            plugin: The plugin.
+            enabled: True when it is on in the CLI.
+
+        Returns:
+            The copy.
+        """
+        files = sorted((self.folder / plugin / "skills").glob("*/SKILL.md"))
+        skills = tuple(SimpleNamespace(name=file.parent.name, skill=SimpleNamespace(path=file)) for file in files)
+        return SimpleNamespace(enabled=enabled, skills=skills, servers=self.servers.get(plugin, ()))
+
+    def files(self) -> dict[str, tuple[bytes, int]]:
+        """Read all files.
+
+        Returns:
+            The bytes and the time of each file by its path.
+        """
+        return {
+            str(path): (path.read_bytes(), path.stat().st_mtime_ns) for path in self.folder.rglob("*") if path.is_file()
+        }
+
+
+@pytest.fixture
+def plugins(mac: Mac, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Plugins:
+    """Give the Mac a folder of plugins.
+
+    Args:
+        mac: The Mac.
+        tmp_path: A temporary folder.
+        monkeypatch: Pytest's monkeypatch fixture.
+
+    Returns:
+        The plugins.
+    """
+    fake = Plugins(tmp_path / "plugins")
+    monkeypatch.setattr(skills_sync.installed_plugins, "installed_plugins", fake.listed)
+    return fake
+
+
+def _set(mac: Mac, kind: Any, name: str | None = None, *, on: bool = True) -> dict[str, Any]:
+    """Move one switch as the settings do: show the list, agree to all of it, and sync.
+
+    Args:
+        mac: The Mac.
+        kind: What the switch covers.
+        name: The skill or the plugin.
+        on: The new position.
+
+    Returns:
+        The status after it.
+    """
+    rows: list[dict[str, str]] = []
+    if on:
+        shown = skills_sync.preview(mac.engine, _USER, kind, name)
+        rows = [{**row, "side": "mac"} for plugin in shown["plugins"] for row in plugin["send"]]
+    skills_sync.switch(mac.engine, _USER, kind, name, on=on, approved=rows)
+    return mac.sync()
+
+
+def test_one_skill_off_deletes_nothing_and_joins_again(mac: Mac, web: Web) -> None:
+    """A skill that the user takes out stays on both sides, also when it was one of two."""
+    mac.write("one", "1")
+    mac.write("two", "2")
+    mac.on()
+    _set(mac, "skill", "one", on=False)
+    mac.remove("two")
+    mac.write("one", "changed")
+    mac.sync()
+    assert _shape(mac, web) == [{"one": _text("changed")}, {"one": _text("1")}]
+    mac.remove("one")
+    mac.sync()
+    assert set(web.skills()) == {"one"}
+    _set(mac, "skill", "one")
+    _same(mac, web, one="1")
+
+
+def test_all_skills_off_one_by_one_is_no_deletion(mac: Mac, web: Web) -> None:
+    """The last switch that goes off turns the sync off, and no side loses a skill."""
+    mac.write("one", "1")
+    _set(mac, "skill", "one")
+    assert _set(mac, "skill", "one", on=False) == _OFF
+    _same(mac, web, one="1")
+
+
+def test_one_skill_on_syncs_only_that_skill(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """With the switch for all off, one skill goes in both directions and nothing else moves."""
+    mac.write("one", "1")
+    mac.write("two", "2")
+    web.put("three", "3")
+    plugins.write("tools", "lint", "l")
+    status = _set(mac, "skill", "one")
+    assert (status["waiting"], status["plugins"]) == ([], {})
+    assert set(web.skills()) == {"one", "three"}
+    assert set(mac.skills()) == {"one", "two"}
+    web.put("one", "new")
+    mac.sync()
+    assert mac.skills()["one"]["SKILL.md"] == _text("new")
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_plugins_of_a_running_sync_wait_for_the_approval(mac: Mac, web: Web, plugins: Plugins, old: bool) -> None:
+    """All skills on means plugins on, but nothing of a plugin leaves before the user agreed to these files."""
+    mac.write("mine", "m")
+    status = mac.on()
+    if old:
+        with mac.edit_state() as state:
+            for name in ("choice", "from_plugins", "plugins"):
+                del state[name]
+    plugins.write("tools", "lint", "l")
+    status = mac.sync()
+    assert status["choice"]["all_plugins"]
+    assert [(row["name"], row["plugin"], row["secret"]) for row in status["waiting"]] == [("lint", "tools", False)]
+    assert set(web.skills()) == {"mine"}
+    assert status["plugins"]["tools"] == {
+        "name": "Tools",
+        "total": 1,
+        "synced": 0,
+        "waiting": 1,
+        "servers": [],
+    }
+    status = mac.approve_all(status)
+    assert set(web.skills()) == {"mine", "lint"}
+    assert status["plugins"]["tools"]["synced"] == 1
+    plugins.write("tools", "lint", "a new version")
+    assert [row["name"] for row in mac.sync()["waiting"]] == ["lint"]
+    assert web.skills()["lint"]["SKILL.md"] == _text("l")
+
+
+def test_a_plugin_goes_one_way_and_its_folder_stays(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """The account never changes a plugin's folder, and its skills never become the user's own ones."""
+    plugins.write("tools", "lint", "l")
+    before = plugins.files()
+    _set(mac, "all")
+    assert set(web.skills()) == {"lint"}
+    web.put("lint", "edited on the web")
+    status = mac.sync()
+    assert [(row["name"], row["reason"]) for row in status["skipped"]] == [("lint", "taken")]
+    assert web.skills()["lint"]["SKILL.md"] == _text("edited on the web")
+    _set(mac, "plugin", "tools", on=False)
+    mac.off()
+    mac.on()
+    _set(mac, "plugins", on=False)
+    assert mac.skills() == {}
+    assert plugins.files() == before
+
+
+def test_a_plugin_that_goes_away_deletes_nothing(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """A plugin that is off in its CLI leaves its skills in the account."""
+    plugins.write("tools", "lint", "l")
+    _set(mac, "plugin", "tools")
+    plugins.enabled["tools"] = False
+    assert mac.sync()["plugins"] == {}
+    assert set(web.skills()) == {"lint"}
+    assert mac.skills() == {}
+
+
+def test_a_plugin_never_replaces_another_skill(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """The user's own skill, a skill of the account and the first plugin keep their name."""
+    mac.write("mine", "m")
+    web.put("theirs", "t")
+    plugins.write("first", "lint", "first")
+    for name in ("mine", "theirs", "lint"):
+        plugins.write("second", name, "second")
+    status = _set(mac, "all")
+    taken = {row["name"] for row in status["skipped"] if row["reason"] == "taken" and row["plugin"] == "second"}
+    assert taken == {"mine", "theirs", "lint"}
+    assert {name: files["SKILL.md"] for name, files in web.skills().items()} == {
+        "mine": _text("m"),
+        "theirs": _text("t"),
+        "lint": _text("first"),
+    }
+
+
+def test_a_plugin_skill_with_a_secret_needs_its_own_approval(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """The consent to a whole plugin does not send a skill that seems to hold a secret."""
+    plugins.write("tools", "lint", "l")
+    plugins.write("tools", "deploy", "d", {"k": b"-----BEGIN OPENSSH PRIVATE KEY-----"})
+    status = _set(mac, "plugin", "tools")
+    assert set(web.skills()) == {"lint"}
+    assert [(row["name"], row["secret"]) for row in status["waiting"]] == [("deploy", True)]
+    mac.approve_all(status)
+    assert set(web.skills()) == {"lint", "deploy"}
+
+
+def test_the_number_of_skills_has_no_limit(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """More than the former 50 skills all go to the account."""
+    for number in range(30):
+        mac.write(f"mine-{number}", "m")
+        plugins.write("tools", f"tool-{number}", "t")
+    status = _set(mac, "all")
+    assert status["skipped"] == []
+    assert len(web.skills()) == 60
+
+
+def test_one_plugin_on_or_off_changes_no_other_choice(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """The switch of one plugin or one skill leaves the state of each other one as it was."""
+    mac.write("mine", "m")
+    mac.write("other", "o")
+    for name in ("alpha", "beta"):
+        plugins.write(name, f"{name}-skill", name)
+    status = _set(mac, "plugin", "alpha")
+    assert set(status["plugins"]) == {"alpha"}
+    assert set(web.skills()) == {"alpha-skill"}
+    status = _set(mac, "skill", "mine")
+    assert set(status["plugins"]) == {"alpha"}
+    assert set(web.skills()) == {"alpha-skill", "mine"}
+    _set(mac, "plugin", "beta")
+    status = _set(mac, "plugin", "alpha", on=False)
+    assert set(status["plugins"]) == {"beta"}
+    assert status["choice"] == {
+        "all": False,
+        "skills": {"mine": True},
+        "all_plugins": False,
+        "plugins": {"alpha": False, "beta": True},
+    }
+    plugins.write("alpha", "alpha-skill", "new")
+    mac.write("mine", "new")
+    mac.sync()
+    assert web.skills()["alpha-skill"]["SKILL.md"] == _text("alpha")
+    assert web.skills()["mine"]["SKILL.md"] == _text("new")
+
+
+def test_a_failed_skill_does_not_stop_its_plugin(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """A plugin with one skill that has no room is partly in the account, and the next plugin still goes."""
+    plugins.write("alpha", "large", "l", {"data.bin": b"\0" * 50_000})
+    plugins.write("alpha", "small", "s")
+    plugins.write("beta", "next", "n")
+    web.quota = 10_000
+    status = _set(mac, "plugins")
+    assert set(web.skills()) == {"small", "next"}
+    assert {name: (row["synced"], row["total"]) for name, row in status["plugins"].items()} == {
+        "alpha": (1, 2),
+        "beta": (1, 1),
+    }
+    assert status["skipped"] == [{"name": "large", "reason": "full", "plugin": "alpha"}]
+    assert status["error"] is None
+
+
+def test_a_plugin_skill_deleted_in_the_account_stays_deleted(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """Only a new switch of the plugin sends it again."""
+    plugins.write("tools", "lint", "l")
+    _set(mac, "plugin", "tools")
+    web.delete("lint")
+    status = mac.sync()
+    assert [(row["name"], row["reason"]) for row in status["skipped"]] == [("lint", "removed")]
+    assert web.skills() == {}
+    _set(mac, "plugin", "tools")
+    assert set(web.skills()) == {"lint"}
+
+
+def test_the_route_switches_one_skill_or_plugin(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """The settings use the routes of the skills sync for a plugin too, and consent only counts for shown files."""
+    server = FastAPI()
+    server.include_router(create_local_hosted_link_router(job_store=SimpleNamespace(engine=mac.engine)))
+    server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=_USER, role="user", groups=()
+    )
+    client = TestClient(server)
+    plugins.write("tools", "lint", "l")
+    target = {"kind": "plugin", "name": "tools"}
+    [shown] = client.get("/local/skills-sync/preview", params=target).json()["plugins"]
+    [row] = shown["send"]
+    wrong = {**row, "side": "mac", "digest": "0" * 64}
+    client.put("/local/skills-sync", json={"on": True, "target": target, "approved": [wrong]})
+    assert web.skills() == {}
+    client.put("/local/skills-sync", json={"on": True, "target": target, "approved": [{**row, "side": "mac"}]})
+    assert set(web.skills()) == {"lint"}
+    # A switch of one without a name changes nothing.
+    client.put("/local/skills-sync", json={"on": True, "target": {"kind": "skill"}})
+    assert client.get("/local/skills-sync").json()["choice"] == {
+        "all": False,
+        "skills": {},
+        "all_plugins": False,
+        "plugins": {"tools": True},
+    }
+    assert client.put("/local/skills-sync", json={"on": False, "target": target}).json() == _OFF
+
+
 @on_windows
 def test_windows_refuses_a_skill_with_a_junction(tmp_path: Path) -> None:
     """Send no file through a junction, and keep it out of a copy.
@@ -3095,3 +3430,48 @@ def test_windows_refuses_a_skill_with_a_junction(tmp_path: Path) -> None:
         assert local is not None
         assert local.refusal == "link"
     assert skills_sync._is_special(skill / "door")
+
+
+def test_only_a_plugin_server_with_a_plain_address_can_go_to_the_account(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """A server that holds or can hold a secret, or that is a command, is not in the answer."""
+    plugins.write("tools", "helper", "Help")
+    plain = "https://mcp.example.com/v1/mcp"
+    entries: dict[str, dict[str, Any]] = {
+        "Plain": {"type": "http", "url": plain},
+        "short": {"url": "https://mcp.example.com"},
+        "header": {"url": plain, "headers": {"Authorization": "x"}},
+        "variables": {"url": plain, "env": {}},
+        "other": {"url": plain, "oauth": {"clientId": "x"}},
+        "stream": {"type": "sse", "url": plain},
+        "clear": {"url": "http://mcp.example.com/mcp"},
+        "query": {"url": f"{plain}?key=1"},
+        "user": {"url": "https://me:pass@mcp.example.com/mcp"},
+        "filled": {"url": "https://mcp.example.com/${KEY}"},
+        "random": {"url": "https://mcp.example.com/s/a8f3k2l9d0s7q1w5e4r6/mcp"},
+        "local": {"url": "https://127.0.0.1/mcp"},
+        "command": {"command": "npx", "args": ["server"]},
+        "two words": {"url": plain},
+    }
+    plugins.servers["tools"] = tuple(PluginServer(name, raw) for name, raw in entries.items())
+    row = skills_sync.preview(mac.engine, _USER, "plugin", "tools")["plugins"][0]
+    assert row["servers"] == [{"name": "plain", "url": plain}, {"name": "short", "url": "https://mcp.example.com"}]
+
+
+def test_the_values_of_a_plugin_server_stay_on_the_mac(
+    mac: Mac, web: Web, plugins: Plugins, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The arguments, the variables, the headers and a private address are in no preview, state file, status or log."""
+    caplog.set_level("DEBUG")
+    plugins.write("tools", "helper", "Help")
+    plugins.servers["tools"] = (
+        PluginServer("command", {"command": "npx", "args": ["--key", "canary-1"], "env": {"KEY": "canary-2"}}),
+        PluginServer("header", {"url": "https://mcp.example.com/mcp", "headers": {"Authorization": "canary-3"}}),
+        PluginServer("query", {"url": "https://mcp.example.com/mcp?key=canary-4"}),
+    )
+    shown = skills_sync.preview(mac.engine, _USER, "plugin", "tools")
+    status = _set(mac, "plugin", "tools")
+    assert set(web.skills()) == {"helper"}
+    kept = "".join(file.read_text() for file in mac.state_dir.rglob("*.json"))
+    assert kept
+    for seen in (json.dumps(shown), json.dumps(status), kept, caplog.text):
+        assert "canary" not in seen

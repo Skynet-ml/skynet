@@ -282,38 +282,16 @@ def test_the_limits_of_a_skill(app: SimpleNamespace) -> None:
     assert (large.status_code, large.json()["code"]) == (413, "agent.skill.too_large")
 
 
-def test_the_limits_of_an_account(app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The count, the total of the skills and the storage quota each stop an upload."""
-    _add(app, "a")
-    monkeypatch.setattr(web_skills, "SKILLS_MAX", 1)
-    assert _upload(app, ("b/SKILL.md", _TEXT)).json()["code"] == "agent.skill.limit"
-    monkeypatch.setattr(web_skills, "SKILLS_MAX", 50)
-    monkeypatch.setattr(web_skills, "ACCOUNT_BYTES_MAX", 100)
-    assert _upload(app, ("b/SKILL.md", _TEXT)).json()["code"] == "agent.skill.account_full"
-    monkeypatch.setattr(web_skills, "ACCOUNT_BYTES_MAX", 10**6)
+def test_only_the_storage_limits_an_account(app: SimpleNamespace) -> None:
+    """An account can hold more than the former 50 skills, until its storage is full."""
+    for number in range(51):
+        _add(app, f"s{number}")
     app.quota = 10
-    assert _upload(app, ("b/SKILL.md", _TEXT)).status_code == 409
+    refused = _upload(app, ("b/SKILL.md", _TEXT))
+    assert (refused.status_code, refused.json()["code"]) == (409, "user.storage.quota_exceeded")
     app.quota = 10**9
     app.user = _BOB
     _add(app, "a")
-
-
-def test_a_full_account_can_still_change_a_skill(app: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A new version takes the place of the old one, so neither the count nor the total refuses it."""
-    path = f"{_PATH}/{_add(app)['id']}"
-    digest = app.client.get(f"{path}/files").json()["digest"]
-    text = _TEXT + b"More.\n"
-    monkeypatch.setattr(web_skills, "SKILLS_MAX", 1)
-    monkeypatch.setattr(web_skills, "ACCOUNT_BYTES_MAX", len(text))
-
-    changed = app.client.put(
-        path,
-        params={"digest": digest},
-        data={"paths": json.dumps(["greet/SKILL.md"])},
-        files=[("files", ("file", text))],
-    )
-    assert changed.status_code == 200
-    assert _upload(app, ("b/SKILL.md", _TEXT)).json()["code"] == "agent.skill.limit"
 
 
 @pytest.mark.parametrize("name", ["greet", "GREET"])

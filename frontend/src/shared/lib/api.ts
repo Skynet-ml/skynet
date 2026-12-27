@@ -1257,6 +1257,14 @@ export type LocalSkillVersion = {
   replaces: string | null;
 };
 
+/** What a sync button switches: all, the plugins only, one own skill (its folder) or one plugin (its id). */
+export type SkillsSyncTarget =
+  | { kind: "all" | "plugins" }
+  | { kind: "skill" | "plugin"; name: string };
+
+/** An MCP server of a plugin with a plain address, so it can go to the account. */
+export type SkillsSyncServer = { name: string; url: string };
+
 /** The skills sync of this Mac (SKY-1407), as the local API reports it. */
 export type LocalSkillsSync = {
   /** The kept copies stay while the sync is off. One that is not `trusted` came from another device and needs an approval of its digest. */
@@ -1279,9 +1287,28 @@ export type LocalSkillsSync = {
       error: "offline" | "failed" | "folder" | null;
       /** Versions that wait for the user: a possible secret on this Mac, or another device's change. */
       waiting: Array<
-        { name: string; digest: string; side: "mac" } | (LocalSkillVersion & { side: "web" })
+        | { name: string; digest: string; side: "mac"; plugin?: string; secret?: boolean }
+        | (LocalSkillVersion & { side: "web" })
       >;
-      skipped: Array<{ name: string; reason: string }>;
+      skipped: Array<{ name: string; reason: string; plugin?: string }>;
+      /** The user's choices: a skill or plugin without an own choice follows `all` or `all_plugins`. */
+      choice: {
+        all: boolean;
+        skills: Record<string, boolean>;
+        all_plugins: boolean;
+        plugins: Record<string, boolean>;
+      };
+      /** The plugins that sync, by id. */
+      plugins: Record<
+        string,
+        {
+          name: string;
+          total: number;
+          synced: number;
+          waiting: number;
+          servers: SkillsSyncServer[];
+        }
+      >;
     }
 );
 
@@ -1290,12 +1317,23 @@ export function getLocalSkillsSync() {
   return request<LocalSkillsSync>("/local/skills-sync");
 }
 
-/** List the skills that the first sync sends to the account; `secret` marks a possible key. */
-export function previewLocalSkillsSync() {
+/**
+ * List what goes to the account when the user switches `target` on; `secret` marks a possible key.
+ * Without a target it lists what is on now and still needs an approval.
+ */
+export function previewLocalSkillsSync(target?: SkillsSyncTarget) {
+  const query = target ? `?${new URLSearchParams(target)}` : "";
   return request<{
     send: Array<{ name: string; digest: string; secret: boolean }>;
     skipped: Array<{ name: string; reason: string }>;
-  }>("/local/skills-sync/preview");
+    plugins: Array<{
+      id: string;
+      name: string;
+      servers: SkillsSyncServer[];
+      send: Array<{ name: string; digest: string; secret: boolean }>;
+      skipped: Array<{ name: string; reason: string }>;
+    }>;
+  }>(`/local/skills-sync/preview${query}`);
 }
 
 /**
@@ -1315,14 +1353,15 @@ export function getLocalSkillVersionFiles(id: string, digest: string) {
   }>(`/local/skills-sync/files/${encodeURIComponent(id)}?digest=${encodeURIComponent(digest)}`);
 }
 
-/** Turn the skills sync on or off, or approve the exact versions that wait. */
+/** Turn the skills sync, or only `target`, on or off; `approved` holds the exact versions the user agreed to. */
 export function updateLocalSkillsSync(
   on: boolean,
   approved: Array<{ name: string; digest: string; side: SkillsSyncSide }> = [],
+  target?: SkillsSyncTarget,
 ) {
   return request<LocalSkillsSync>("/local/skills-sync", {
     method: "PUT",
-    body: JSON.stringify({ on, approved }),
+    body: JSON.stringify({ on, approved, target }),
   });
 }
 

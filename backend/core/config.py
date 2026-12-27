@@ -1066,9 +1066,9 @@ class Settings(BaseSettings):
         alias="CONNECTOR_IMPORT_MAX_ROWS",
         description="Row cap for connectors that import records rather than files (database tables, LLM traces, Notion databases).",
     )
-    # Binary units match formatStorageSize, so the meter shows a round "500 MB".
+    # Binary units match formatStorageSize, so the meter shows a round "10 GB".
     user_storage_quota_bytes: int = Field(
-        default=500 * 1024 * 1024,
+        default=10 * 1024 * 1024 * 1024,
         ge=1,
         description="Per-user unified storage budget in bytes across all of their Skynet data",
     )

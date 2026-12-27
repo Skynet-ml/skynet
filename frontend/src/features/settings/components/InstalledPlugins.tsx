@@ -4,7 +4,7 @@ import * as React from "react";
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from "motion/react";
 import { toast } from "react-toastify";
 
-import { CONNECTORS_CHANGED_EVENT, PluginServers } from "@/features/connectors";
+import { CONNECTORS_CHANGED_EVENT, PluginServers, useMcpConnections } from "@/features/connectors";
 import {
   forgetResource,
   prefetchResource,
@@ -18,6 +18,7 @@ import {
   setInstalledPluginEnabled,
   uninstallPlugin,
   type InstalledPlugin,
+  type LocalSkillsSync,
   type PluginCopy,
   type PluginDirectoryEntry,
   type PluginSkill,
@@ -26,7 +27,15 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { ArrowLeft, ArrowSquareOut, DownloadSimple, Package, Plus, Trash } from "@/shared/ui/icons";
+import {
+  ArrowLeft,
+  ArrowSquareOut,
+  CloudArrowUp,
+  DownloadSimple,
+  Package,
+  Plus,
+  Trash,
+} from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { BrowseSection } from "@/shared/ui/browse";
 import { LogoMarquee } from "@/shared/ui/logo-marquee";
@@ -43,14 +52,22 @@ import { Switch } from "@/shared/ui/primitives/switch";
 import { CliLogos, ProviderLogo } from "@/shared/ui/provider-logo";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { SearchInput } from "@/shared/ui/search-input";
-import { SettingsHeading } from "@/shared/ui/settings-row";
+import { SettingsHeading, SettingsRow } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 import { AddMarketplaceDialog } from "./AddMarketplaceDialog";
-import { IconAction, prefetchSkill, SKILLS, SkillView } from "./InstalledSkills";
+import {
+  IconAction,
+  prefetchSkill,
+  SKILLS,
+  SkillView,
+  SyncButton,
+  type SyncState,
+} from "./InstalledSkills";
 import { directoryGroups, PluginDirectory } from "./PluginDirectory";
 import { PluginLogo } from "./PluginLogo";
+import { SyncStatus, useSkillsSync } from "./SkillsSync";
 
 const PLUGINS = "local:installed-plugins";
 const DIRECTORY = "local:plugin-directory";
@@ -135,8 +152,24 @@ function UninstallAction({
   );
 }
 
+/** The state of one plugin, from its skills and servers. `urls` is null while the account's servers are unknown. */
+function pluginSync(
+  sync: LocalSkillsSync,
+  id: string,
+  urls: ReadonlySet<string> | null,
+): SyncState {
+  if (!sync.on || !(sync.choice.plugins[id] ?? sync.choice.all_plugins)) return "off";
+  const parts = sync.plugins[id];
+  if (!parts) return "on";
+  if (parts.waiting > 0) return "waiting";
+  const missing = urls !== null && parts.servers.some(({ url }) => !urls.has(url));
+  return parts.synced < parts.total || missing ? "part" : "on";
+}
+
 interface PluginActions {
   change?: Change;
+  /** The sync button; a plugin with nothing to sync has none. */
+  sync: React.ReactNode;
   onToggle: (value: boolean, copy?: string) => void;
   onUninstall: (copy?: string) => void;
 }
@@ -145,11 +178,13 @@ interface PluginActions {
 function PluginControls({
   plugin,
   change,
+  sync,
   onToggle,
   onUninstall,
 }: PluginActions & { plugin: InstalledPlugin }) {
   return (
     <>
+      {sync}
       <Switch
         checked={plugin.enabled}
         disabled={!!change || !plugin.copies.some((copy) => copy.can_switch)}
@@ -305,6 +340,7 @@ function PluginView({
   onBack,
   onOpenSkill,
   change,
+  sync,
   onToggle,
   onUninstall,
 }: PluginActions & {
@@ -313,7 +349,7 @@ function PluginView({
   onOpenSkill: (skill: PluginSkill) => void;
 }) {
   const { name, copies, servers, skills } = plugin;
-  const actions = { change, onToggle, onUninstall };
+  const actions = { change, sync, onToggle, onUninstall };
   return (
     <>
       <PluginHeader plugin={plugin} onBack={onBack}>
@@ -372,6 +408,11 @@ function PluginView({
               servers={servers}
               logo={<PluginLogo plugin={plugin} size={20} />}
             />
+            {servers.some(({ type }) => type === "stdio") && (
+              <p className="text-xs text-muted-foreground">
+                {msg("settings.plugins.sync.commands")}
+              </p>
+            )}
           </DetailSection>
         )}
         {skills.length > 0 && (
@@ -462,6 +503,14 @@ export function InstalledPlugins() {
   const { data: directory, loading: directoryLoading } = useCachedResource(
     DIRECTORY,
     getPluginDirectory,
+  );
+  const sync = useSkillsSync();
+  const {
+    connections,
+    loading: serversLoading,
+    error: serversFailed,
+  } = useMcpConnections(
+    Object.values(sync.sync?.plugins ?? {}).some(({ servers }) => servers.length > 0),
   );
   const [query, setQuery] = React.useState("");
   const [directoryQuery, setDirectoryQuery] = React.useState("");
@@ -636,6 +685,22 @@ export function InstalledPlugins() {
     setConfirmingInstall(true);
   };
 
+  const urls =
+    serversLoading || serversFailed
+      ? null
+      : new Set(connections.filter(({ legacy }) => !legacy).map((held) => held.server_url));
+  const syncButton = ({ id, name, enabled, skills, servers }: InstalledPlugin) =>
+    sync.data &&
+    enabled &&
+    (skills.length > 0 || servers.some(({ type }) => type === "http")) && (
+      <SyncButton
+        name={name}
+        state={pluginSync(sync.data, id, urls)}
+        disabled={sync.busy}
+        onToggle={(on) => sync.toggle({ kind: "plugin", name: id }, on)}
+      />
+    );
+
   const current =
     view?.kind === "installed"
       ? (data?.find(({ id }) => id === view.plugin.id) ?? view.plugin)
@@ -657,6 +722,29 @@ export function InstalledPlugins() {
           <SettingsHeading icon={Package} id="installed-plugins-heading">
             {msg("settings.plugins.title")}
           </SettingsHeading>
+        )}
+        {!!data?.length && sync.data && (
+          <SettingsRow
+            inline
+            icon={CloudArrowUp}
+            label={msg("settings.plugins.sync.label")}
+            description={msg("settings.plugins.sync.description")}
+          >
+            <Switch
+              checked={!!sync.sync?.choice.all_plugins}
+              disabled={sync.busy}
+              onCheckedChange={(on) => sync.toggle({ kind: "plugins" }, on)}
+              aria-label={msg("settings.plugins.sync.label")}
+            />
+          </SettingsRow>
+        )}
+        {!!data?.length && sync.sync && Object.keys(sync.sync.plugins).length > 0 && (
+          <SyncStatus
+            sync={sync.sync}
+            busy={sync.busy}
+            onReview={sync.review}
+            onSend={sync.approve}
+          />
         )}
         {!!data?.length && (
           <SearchInput
@@ -705,6 +793,7 @@ export function InstalledPlugins() {
                 plugin={plugin}
                 onOpen={(from) => show({ kind: "installed", plugin }, from)}
                 change={changes.get(plugin.id)}
+                sync={syncButton(plugin)}
                 onToggle={(value, copy) => void toggle(plugin, value, copy)}
                 onUninstall={(copy) => askUninstall(plugin, copy)}
               />
@@ -807,6 +896,7 @@ export function InstalledPlugins() {
                       onBack={() => setOpen(false)}
                       onOpenSkill={setSkill}
                       change={changes.get(current.id)}
+                      sync={syncButton(current)}
                       onToggle={(value, copy) => void toggle(current, value, copy)}
                       onUninstall={(copy) => askUninstall(current, copy)}
                     />
@@ -826,6 +916,7 @@ export function InstalledPlugins() {
         </DialogContent>
       </Dialog>
 
+      {sync.dialog}
       <ConfirmDialog
         open={confirming}
         onOpenChange={setConfirming}

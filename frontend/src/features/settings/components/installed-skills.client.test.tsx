@@ -281,3 +281,58 @@ void test("a switch that fails goes back, and a search with no match says so", a
   await until("the empty list", () => container.querySelector('[role="status"]'));
   assert.ok(!button(`Delete ${name}`));
 });
+
+void test("the sync button of one skill switches only that skill, after the user agrees", async () => {
+  const other = `${name}-other`;
+  const state = (skills: Record<string, boolean>, more: Record<string, unknown> = {}) => ({
+    on: true,
+    syncing: false,
+    synced_at: null,
+    error: null,
+    waiting: [],
+    skipped: [],
+    copies: [],
+    choice: { all: false, skills, all_plugins: false, plugins: {} },
+    plugins: {},
+    ...more,
+  });
+  forgetResource("local:skills-sync");
+  answers["GET /local/skills/installed"] = { skills: [skill(name), skill(other)] };
+  answers["GET /local/skills-sync"] = state({ [other]: true });
+  answers[`GET /local/skills-sync/preview?kind=skill&name=${name}`] = {
+    send: [{ name, digest: "one", secret: false }],
+    skipped: [],
+    plugins: [],
+  };
+  // The other skill stays on, and the new one has no room.
+  answers["PUT /local/skills-sync"] = state(
+    { [other]: true, [name]: true },
+    { skipped: [{ name, reason: "full" }] },
+  );
+  const label = (text: string) => `Sync \u2068${text}\u2069 with the web`;
+  const syncs = (text: string) => `\u2068${text}\u2069 syncs with the web. Click to stop.`;
+  await mount(<InstalledSkills />);
+  await until("the other skill, on", () => button(syncs(other)));
+  await click(label(name));
+  const ask = await until("the question", () => dialog("These skills will be sent"));
+  assert.deepEqual(changes(), []);
+  await click("Turn on", ask);
+  assert.deepEqual(changes(), [
+    {
+      method: "PUT",
+      path: "/local/skills-sync",
+      body: { on: true, approved: [], target: { kind: "skill", name } },
+    },
+  ]);
+  await until("the reason", () =>
+    [...document.querySelectorAll("button")].some((node) =>
+      node.getAttribute("aria-label")?.includes("your account has no room"),
+    ),
+  );
+  await click(syncs(other));
+  assert.deepEqual(changes()[1]?.body, {
+    on: false,
+    approved: [],
+    target: { kind: "skill", name: other },
+  });
+});

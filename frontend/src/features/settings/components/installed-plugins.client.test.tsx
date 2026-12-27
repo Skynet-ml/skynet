@@ -76,14 +76,16 @@ testWindow.__APP_ENV__ = { localMode: true };
 
 type Call = { method: string; path: string; body: unknown };
 const calls: Call[] = [];
-/** The server's answers by method and path. A route that is not here answers 404. */
+/** The server's answers by method and path, or a function of the body. A route that is not here answers 404. */
 let answers: Record<string, unknown> = {};
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(String(input), "https://api.example.test");
   const method = init?.method ?? "GET";
   const path = url.pathname + url.search;
-  calls.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : null });
-  const answer = answers[`${method} ${path}`];
+  const body = init?.body ? JSON.parse(String(init.body)) : null;
+  calls.push({ method, path, body });
+  const found = answers[`${method} ${path}`];
+  const answer = typeof found === "function" ? found(body) : found;
   if (answer instanceof Blob) return new Response(answer);
   return new Response(JSON.stringify(answer ?? { detail: "no" }), {
     status: answer === undefined ? 404 : 200,
@@ -190,7 +192,30 @@ const plugin = (name: string, more: Partial<InstalledPlugin> = {}): InstalledPlu
   ...more,
 });
 
+/** The state of a running sync, with the plugins that are on. */
+const syncState = (
+  plugins: Record<string, { total: number; synced: number; waiting: number; servers: unknown[] }>,
+) => ({
+  on: true,
+  syncing: false,
+  synced_at: null,
+  error: null,
+  waiting: [],
+  skipped: [],
+  copies: [],
+  choice: {
+    all: false,
+    skills: {},
+    all_plugins: false,
+    plugins: Object.fromEntries(Object.keys(plugins).map((id) => [id, true])),
+  },
+  plugins: Object.fromEntries(
+    Object.entries(plugins).map(([id, row]) => [id, { name: id, ...row }]),
+  ),
+});
+
 const forget = () => {
+  forgetResource("local:skills-sync");
   forgetResource("local:installed-plugins");
   forgetResource("local:plugin-directory");
 };
@@ -470,4 +495,98 @@ void test("a plugin shows its own logo, and its CLI's logo when it has none", as
   const none = await mount(<PluginLogo plugin={plugin("plain")} />);
   await until("the CLI logo", () => none.querySelector("svg, img"));
   assert.ok(!none.querySelector('img[src^="blob:"]'));
+});
+
+void test("the sync button of each plugin shows its own state", async () => {
+  const server = { name: "docs", url: "https://docs.example/mcp" };
+  const skills = [{ id: "helper", name: "helper", description: "", sources: [] }];
+  const names = ["whole", "partial", "no-server", "asks", "off"];
+  answers["GET /local/plugins"] = {
+    plugins: [...names.map((name) => plugin(name, { skills })), plugin("empty")],
+  };
+  answers["GET /local/skills-sync"] = syncState({
+    whole: { total: 2, synced: 2, waiting: 0, servers: [] },
+    partial: { total: 2, synced: 1, waiting: 0, servers: [] },
+    "no-server": { total: 1, synced: 1, waiting: 0, servers: [server] },
+    asks: { total: 2, synced: 1, waiting: 1, servers: [] },
+  });
+  answers["GET /mcp/connections"] = { connections: [] };
+  await mount(<InstalledPlugins />);
+  await until("a missing server", () =>
+    button("Only a part of \u2068no-server\u2069 syncs. Click to stop."),
+  );
+  assert.ok(button("\u2068whole\u2069 syncs with the web. Click to stop."));
+  assert.ok(button("Only a part of \u2068partial\u2069 syncs. Click to stop."));
+  assert.ok(button("\u2068asks\u2069 waits for your approval. Click to stop."));
+  assert.ok(button("Sync \u2068off\u2069 with the web"));
+  assert.ok(
+    ![...document.querySelectorAll("button")].some((node) =>
+      node.getAttribute("aria-label")?.includes("\u2068empty\u2069"),
+    ),
+  );
+});
+
+void test("one plugin goes with its servers, and a server that fails does not stop the next one", async () => {
+  const servers = ["one", "two"].map((name) => ({ name, url: `https://${name}.example/path-key` }));
+  const skills = [{ id: "helper", name: "helper", description: "", sources: [] }];
+  const row = { total: 1, synced: 1, waiting: 0, servers: [] };
+  const held: unknown[] = [];
+  answers["GET /local/plugins"] = {
+    plugins: [plugin("notes", { skills }), plugin("other", { skills })],
+  };
+  answers["GET /local/skills-sync"] = syncState({ other: row });
+  answers["GET /local/skills-sync/preview?kind=plugin&name=notes"] = {
+    send: [],
+    skipped: [],
+    plugins: [
+      {
+        id: "notes",
+        name: "notes",
+        servers,
+        send: [
+          { name: "helper", digest: "safe", secret: false },
+          { name: "keyed", digest: "key", secret: true },
+        ],
+        skipped: [],
+      },
+    ],
+  };
+  // An error makes the page read the state again, so that answer changes too.
+  answers["PUT /local/skills-sync"] = () =>
+    (answers["GET /local/skills-sync"] = syncState({ other: row, notes: { ...row, servers } }));
+  answers["GET /mcp/connections"] = () => ({ connections: held });
+  answers["GET /mcp/connections/directory"] = { presets: [] };
+  answers["POST /mcp/connections"] = ({ name, url }: { name: string; url: string }) => {
+    if (name === "one") return undefined;
+    const connection = { id: name, name, server_url: url, tool_approvals: { "*": "prompt" } };
+    held.push(connection);
+    return { connection, authorize_url: null };
+  };
+  await mount(<InstalledPlugins />);
+  await click("Sync \u2068notes\u2069 with the web");
+  const ask = await until("the question", () => dialog("These plugins will be sent"));
+  assert.deepEqual(changes(), []);
+  assert.ok(ask.textContent!.includes("one.example"));
+  assert.ok(!ask.textContent!.includes("path-key"));
+  await click("Turn on", ask);
+  await until("both servers", () => changes().length === 3);
+  const terms = { client: "mac", tool_approvals: { "*": "prompt" }, must_be_new: true };
+  assert.deepEqual(
+    changes().map(({ body }) => body),
+    [
+      {
+        on: true,
+        approved: [{ name: "helper", digest: "safe", side: "mac" }],
+        target: { kind: "plugin", name: "notes" },
+      },
+      ...servers.map((server) => ({ ...server, ...terms })),
+    ],
+  );
+  await until("a part", () => button("Only a part of \u2068notes\u2069 syncs. Click to stop."));
+  await click("\u2068other\u2069 syncs with the web. Click to stop.");
+  assert.deepEqual(changes()[3]?.body, {
+    on: false,
+    approved: [],
+    target: { kind: "plugin", name: "other" },
+  });
 });

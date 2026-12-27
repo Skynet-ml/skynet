@@ -1,9 +1,19 @@
 """Keep the user's own skills on this Mac and the skills of the linked account the same (SKY-1407).
 
 The sync is off until the user turns it on, and it belongs to one link: after
-an unlink, or with another account, it is off again. It covers only the
-folders in the user's skills folder (``~/.claude/skills``). Skills of a
-project, a plugin or a policy, and folders behind a link, never sync.
+an unlink, or with another account, it is off again. It covers the folders in
+the user's skills folder (``~/.claude/skills``) and the skills of the plugins.
+Skills of a project or a policy, and folders behind a link, never sync.
+
+The user can choose all skills or single ones. A skill that they take out loses
+its pair, so nothing is deleted on any side. With all skills on, the plugins
+are on too, until they switch one off.
+
+A plugin's skills go only from this Mac to the account, because its CLI owns
+its folder. Each version waits until the user approves these exact files. The
+state records which hosted skills came from a plugin, so they never come back
+as the user's own skills. A plugin never replaces a skill that it did not send.
+A skill that cannot go does not stop the other skills of its plugin.
 
 Each skill that is the same on both sides is a *pair*: its hosted id and the
 digest of its files. A side whose skill still has that digest did not change,
@@ -42,9 +52,9 @@ import tempfile
 import threading
 import time
 import unicodedata
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Collection, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -66,7 +76,7 @@ from ..service_gateway.agents.web_skills import (
     is_skill_name,
     read_upload,
 )
-from . import hosted_link
+from . import hosted_link, installed_plugins
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +88,7 @@ _STAGE_PREFIX = ".skynet-sync-"
 _NOT_OURS = frozenset({"synced"})
 _ENTRIES_MAX = 5_000
 _FIELDS = frozenset({"key", "account", "synced_at", "error", "waiting", "skipped"})
+# The first two come only from a server that still has its own limit for skills.
 _FULL_CODES = frozenset({"agent.skill.limit", "agent.skill.account_full", "user.storage.quota_exceeded"})
 # The hosted skill changed after this run read the list, so the next run compares again.
 _MOVED_CODES = frozenset({"agent.skill.changed", "agent.skill.not_found", "agent.skill.name_taken"})
@@ -101,6 +112,14 @@ _SECRET_TEXT = re.compile(
     r"(?:\"[^\s\"<>{}$]{8,}\"|'[^\s'<>{}$]{8,}'|(?=[^\s\"'<>{}$()\[\]]{0,200}\d)[^\s\"'<>{}$()\[\]]{8,})"
 )
 
+# A plugin's server goes to the account only with a plain address: a query, a user name, a variable or a long random
+# piece can be a key.
+_SERVER_URL = re.compile(r"https://(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:/[A-Za-z0-9._~/-]*)?")
+_KEY_LIKE = re.compile(r"(?=[a-z_-]*[A-Z0-9])[A-Za-z0-9_-]{20,}")
+_SERVER_URL_MAX = 2048
+# The form of a connection's name in the account.
+_SERVER_NAME = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+
 # A review shows at most this many characters of one file.
 _SHOWN_MAX = 262_144
 # And at most this many characters of all files together, as the user sees them.
@@ -118,6 +137,8 @@ _WRITERS = frozenset({"web", "this_mac", "mac", "api_token"})
 # The two sides and the actions of one step.
 Side = Literal["mac", "web"]
 Action = Literal["none", "pair", "forget", "push", "pull", "delete_mac", "delete_web"]
+# What one switch covers: every skill and plugin, every plugin, one skill or one plugin.
+Kind = Literal["all", "plugins", "skill", "plugin"]
 
 # One sync or restore at a time, so two never write the skills folder together.
 _run_lock = threading.Lock()
@@ -144,7 +165,8 @@ class LocalSkill:
     ``refusal`` says why it does not sync. An entry with a refusal still takes
     its name, so the sync neither writes there nor reads a deletion.
     ``edited`` is the time of the last file change, and ``touched`` counts the
-    folders too, which also change when a file is removed.
+    folders too, which also change when a file is removed. ``plugin`` is the id
+    of the plugin that holds the skill, and ``folder`` is the skill's place there.
     """
 
     name: str
@@ -153,6 +175,8 @@ class LocalSkill:
     touched: float = 0.0
     secret: bool = False
     refusal: str | None = None
+    plugin: str | None = None
+    folder: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -165,6 +189,23 @@ class HostedSkill:
     updated_at: float
     enabled: bool
     writer: Any
+
+
+@dataclass(frozen=True)
+class _Plugin:
+    """What one sync does with the skills of one plugin, by the skill's name key.
+
+    ``send`` go to the account when the user approved them, and ``same`` are there already. ``skipped`` holds the
+    reason of each other one. ``servers`` is the answer of :func:`_plugin_servers`.
+    """
+
+    id: str
+    name: str
+    skills: dict[str, LocalSkill]
+    send: tuple[str, ...]
+    same: tuple[str, ...]
+    skipped: dict[str, str]
+    servers: list[dict[str, str]]
 
 
 @dataclass(frozen=True)
@@ -329,6 +370,51 @@ def _copies_owner(engine: Engine, username: str) -> str | None:
         return None
 
 
+def _chosen(choice: Mapping[str, Any] | None, kind: Kind, name: str | None, *, on: bool) -> dict[str, Any]:
+    """Apply one switch to what the user chose.
+
+    Args:
+        choice: The choice before, or ``None`` when nothing is on.
+        kind: What the switch covers.
+        name: The skill's folder name or the plugin's id, for a switch of one.
+        on: The new position.
+
+    Returns:
+        The new choice: ``all`` and ``all_plugins``, and in ``skills`` and ``plugins`` each one that the user switched
+        on its own. The plugins are in the order in which they chose them.
+    """
+    nothing: dict[str, Any] = {"all": False, "skills": {}, "all_plugins": False, "plugins": {}}
+    old = choice or nothing
+    skills, plugins = dict(old["skills"]), dict(old["plugins"])
+    if kind in {"skill", "plugin"} and not name:
+        return dict(old)
+    if kind == "skill" and name:
+        key = _name_key(name)
+        skills = {other: value for other, value in skills.items() if _name_key(other) != key} | {name: on}
+        return {**old, "skills": skills}
+    if kind == "plugin" and name:
+        if plugins.get(name) is not on:
+            plugins.pop(name, None)
+        return {**old, "plugins": plugins | {name: on}}
+    plugins = {plugin: True for plugin, value in plugins.items() if value and on}
+    if kind == "plugins":
+        return {**old, "all_plugins": on, "plugins": plugins}
+    return {"all": on, "skills": {}, "all_plugins": on, "plugins": plugins}
+
+
+def _covers(choice: Mapping[str, Any], key: str) -> bool:
+    """Tell whether the user chose one of their own skills.
+
+    Args:
+        choice: The answer of :func:`_chosen`.
+        key: The skill's name key.
+
+    Returns:
+        The position of its own switch, or else of the switch for all.
+    """
+    return next((on for name, on in choice["skills"].items() if _name_key(name) == key), choice["all"])
+
+
 def _load(engine: Engine, username: str) -> dict[str, Any] | None:
     """Read the state of a sync that is on for the current link and skills folder.
 
@@ -352,6 +438,16 @@ def _load(engine: Engine, username: str) -> dict[str, Any] | None:
         state.pop("approved", None)
         agreed = state.setdefault("agreed", {"mac": {}, "web": {}})
         if not isinstance(agreed["mac"], dict) or not isinstance(agreed["web"], dict):
+            return None
+        # A sync that an older version turned on covers all skills. Its plugins wait for the user's approval.
+        choice = state.setdefault("choice", _chosen(None, "all", None, on=True))
+        if not isinstance(choice["skills"], dict) or not isinstance(choice["plugins"], dict):
+            return None
+        if not isinstance(choice["all"], bool) or not isinstance(choice["all_plugins"], bool):
+            return None
+        if not isinstance(state.setdefault("from_plugins", {}), dict) or not isinstance(
+            state.setdefault("plugins", {}), dict
+        ):
             return None
         stamp = state["link"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -479,7 +575,7 @@ def _looks_secret(files: Sequence[tuple[str, bytes]]) -> bool:
 
 
 def _local_skill(folder: Path) -> LocalSkill | None:
-    """Read one entry of the skills folder.
+    """Read one entry of the skills folder, or one skill's folder in a plugin.
 
     Args:
         folder: The entry.
@@ -541,6 +637,126 @@ def local_skills() -> dict[str, LocalSkill] | None:
         # A disk that tells upper case from lower case can hold two folders of one name.
         found[key] = LocalSkill(name, refusal="refused") if key in found else skill
     return found
+
+
+def _plugin_servers(plugin: installed_plugins.InstalledPlugin) -> list[dict[str, str]]:
+    """List the MCP servers of a plugin that can run in the account, without a secret.
+
+    Args:
+        plugin: The plugin.
+
+    Returns:
+        The ``name`` and the ``url`` of each server that has only a plain web address. A server with a header, a key,
+        a variable or any other field stays on this Mac, and so does one that is a command.
+    """
+    found: dict[str, dict[str, str]] = {}
+    for server in (server for copy in plugin.copies if copy.enabled for server in copy.servers):
+        name, url = server.name.lower(), server.raw.get("url")
+        if (
+            isinstance(url, str)
+            and server.raw.keys() <= {"type", "url"}
+            and server.raw.get("type", "http") in {"http", "streamable-http"}
+            and len(url) <= _SERVER_URL_MAX
+            and _SERVER_URL.fullmatch(url)
+            and not _KEY_LIKE.search(url)
+            and not _SECRET_TEXT.search(url)
+            and _SERVER_NAME.fullmatch(name)
+        ):
+            found.setdefault(name, {"name": name, "url": url})
+    return list(found.values())
+
+
+def _plugin_skills(choice: Mapping[str, Any]) -> list[tuple[str, str, dict[str, LocalSkill], list[dict[str, str]]]]:
+    """Read the skills of the plugins that the user chose. Nothing here writes to a plugin's folder.
+
+    Args:
+        choice: The answer of :func:`_chosen`.
+
+    Returns:
+        The id, the name, the skills and the web servers of each plugin that is on in a CLI: first the ones that the
+        user switched on, in the user's order.
+    """
+    if not choice["all_plugins"] and True not in choice["plugins"].values():
+        return []
+    found = {
+        plugin.id: plugin
+        for plugin in installed_plugins.installed_plugins()
+        if plugin.enabled and choice["plugins"].get(plugin.id, choice["all_plugins"])
+    }
+    groups = []
+    for plugin_id in [*(name for name in choice["plugins"] if name in found), *found]:
+        plugin = found.pop(plugin_id, None)
+        if plugin is None:
+            continue
+        skills: dict[str, LocalSkill] = {}
+        for file in (file for copy in plugin.copies if copy.enabled for file in copy.skills):
+            folder = Path(file.skill.path.parent)
+            # A command of a plugin is one file in a folder of many, so it has no folder to send.
+            skill = _local_skill(folder) if file.skill.path.name == SKILL_FILE else None
+            if skill is None:
+                skill = LocalSkill(file.name, refusal="refused")
+            key = _name_key(skill.name)
+            if key not in skills or skills[key].refusal is not None:
+                skills[key] = replace(skill, plugin=plugin_id, folder=folder)
+        groups.append((plugin_id, plugin.name, skills, _plugin_servers(plugin)))
+    return groups
+
+
+def _came_from_plugin(record: Mapping[str, Any] | None, hosted: HostedSkill | None) -> bool:
+    """Tell whether a hosted skill is the one that a plugin's sync sent.
+
+    Args:
+        record: The entry of ``from_plugins`` with the skill's name.
+        hosted: The skill of the account.
+
+    Returns:
+        True when both name the same hosted skill.
+    """
+    return record is not None and hosted is not None and record["id"] == hosted.id
+
+
+def _plan_plugins(
+    groups: Sequence[tuple[str, str, dict[str, LocalSkill], list[dict[str, str]]]],
+    own: Collection[str],
+    hosted: Mapping[str, HostedSkill],
+    records: Mapping[str, Mapping[str, Any]],
+) -> list[_Plugin]:
+    """Choose what goes to the account from each plugin.
+
+    Args:
+        groups: The answer of :func:`_plugin_skills`.
+        own: The name keys of the user's own skills, which a plugin never replaces.
+        hosted: The skills of the account.
+        records: The skills that the plugins sent before.
+
+    Returns:
+        The plan of each plugin, in the same order.
+    """
+    plans = []
+    claimed: dict[str, str] = {}
+    for plugin_id, name, skills, servers in groups:
+        new, changed, same, skipped = [], [], [], {}
+        for key, skill in skills.items():
+            theirs, record = hosted.get(key), records.get(key)
+            if skill.refusal is not None:
+                skipped[key] = skill.refusal
+            elif key in own or claimed.get(key, skill.digest) != skill.digest:
+                skipped[key] = "taken"
+            elif theirs is not None and theirs.digest == skill.digest:
+                same.append(key)
+            elif theirs is None and record is not None and not record.get("again"):
+                # The user deleted it in the account. Only a new "on" of the plugin sends it again.
+                skipped[key] = "removed"
+            elif theirs is None:
+                if key not in claimed:
+                    new.append(key)
+            elif _came_from_plugin(record, theirs) and record is not None and record["digest"] == theirs.digest:
+                changed.append(key)
+            else:
+                skipped[key] = "taken"
+        claimed |= {key: skills[key].digest for key in (*new, *changed, *same)}
+        plans.append(_Plugin(plugin_id, name, skills, (*changed, *new), tuple(same), skipped, servers))
+    return plans
 
 
 def _epoch(value: Any) -> float:
@@ -712,6 +928,8 @@ class _Run:
         # By the side that holds the version: "mac" is a consent to send it, "web" to add it to this Mac.
         self.agreed: dict[str, dict[str, str]] = state["agreed"]
         self.sent: dict[str, str] = state["sent"]
+        self.from_plugins: dict[str, dict[str, Any]] = state["from_plugins"]
+        self.plugins: dict[str, dict[str, Any]] = {}
         self.account = account
         self.root = skills_root()
         self.waiting: list[dict[str, Any]] = []
@@ -763,6 +981,22 @@ class _Run:
                 agreed.pop(key, None)
             state["pairs"][key] = {"id": skill_id, "digest": digest, "seen": time.time() + self.account.offset}
 
+    def came_from(self, key: str, skill_id: str, local: LocalSkill) -> None:
+        """Record that the account holds a plugin's skill. This uses up the user's approval.
+
+        Args:
+            key: The skill's name key.
+            skill_id: The hosted id.
+            local: The plugin's skill.
+        """
+        record = {"id": skill_id, "digest": local.digest, "plugin": local.plugin}
+        if self.from_plugins.get(key) == record:
+            return
+        with self.state() as state:
+            state["from_plugins"][key] = record
+            state["agreed"]["mac"].pop(key, None)
+        self.from_plugins[key] = record
+
     def forget(self, key: str) -> None:
         """Drop a pair, the record of what this Mac sent and the user's approvals of the skill.
 
@@ -773,21 +1007,21 @@ class _Run:
             for records in (state["pairs"], state["sent"], *state["agreed"].values()):
                 records.pop(key, None)
 
-    def drop_outdated(self, local: Mapping[str, LocalSkill]) -> None:
+    def drop_outdated(self, held: Collection[tuple[str, LocalSkill]]) -> None:
         """Drop each record of a version that its side no longer holds, so the version asks if it comes back.
 
         Args:
-            local: The skills on the Mac.
+            held: The skills on the Mac with their name keys. Two plugins can hold two skills of one name.
         """
-        on_mac = {key: skill.digest for key, skill in local.items()}
-        on_web = {key: skill.digest for key, skill in self.account.skills.items()}
+        on_mac = {(key, skill.digest) for key, skill in held}
+        on_web = {(key, skill.digest) for key, skill in self.account.skills.items()}
         with self.state() as state:
-            for records, held in (
+            for records, versions in (
                 (state["agreed"]["mac"], on_mac),
                 (state["agreed"]["web"], on_web),
                 (state["sent"], on_web),
             ):
-                for key in [key for key, digest in records.items() if held.get(key) != digest]:
+                for key in [key for key, digest in records.items() if (key, digest) not in versions]:
                     del records[key]
 
     def call(self, method: str, path: str, files: Sequence[tuple[str, bytes]] | None = None) -> Any:
@@ -870,10 +1104,11 @@ class _Run:
             hosted: The version that it replaces, or ``None``.
             pair: The state at the last sync.
         """
-        if local.secret and self.agreed["mac"].get(key) != local.digest:
-            self.waiting.append({"name": local.name, "digest": local.digest, "side": "mac"})
+        if (local.secret or local.plugin) and self.agreed["mac"].get(key) != local.digest:
+            row = {"name": local.name, "digest": local.digest, "side": "mac"}
+            self.waiting.append({**row, "plugin": local.plugin, "secret": local.secret} if local.plugin else row)
             return
-        files = _read(_walk(self.root / local.name)[0])
+        files = _read(_walk(local.folder or self.root / local.name)[0])
         if _checked(local.name, files).digest != local.digest:
             raise _MovedError
         upload = [(f"{local.name}/{path}", data) for path, data in files]
@@ -883,7 +1118,35 @@ class _Run:
             if pair is None or pair["digest"] != hosted.digest:
                 self.keep_hosted(key, hosted, pair)
             answer = self.call("PUT", f"/{hosted.id}?digest={hosted.digest}", upload)
-        self.pair(key, str(answer["id"]), local.digest, sent=True)
+        if local.plugin:
+            self.came_from(key, str(answer["id"]), local)
+        else:
+            self.pair(key, str(answer["id"]), local.digest, sent=True)
+
+    def send_plugin(self, plan: _Plugin) -> None:
+        """Send the skills of one plugin, and count how many are in the account.
+
+        Args:
+            plan: The answer of :func:`_plan_plugins`.
+        """
+        before = len(self.waiting)
+        hosted = self.account.skills
+        for key in plan.same:
+            self.came_from(key, hosted[key].id, plan.skills[key])
+        for key in plan.send:
+            self.step("push", key, plan.skills[key], hosted.get(key), self.from_plugins.get(key))
+        for key, reason in plan.skipped.items():
+            self.skipped.append({"name": plan.skills[key].name, "reason": reason, "plugin": plan.id})
+        self.plugins[plan.id] = {
+            "name": plan.name,
+            "total": len(plan.skills),
+            "synced": sum(
+                key not in plan.skipped and self.from_plugins.get(key, {}).get("digest") == skill.digest
+                for key, skill in plan.skills.items()
+            ),
+            "waiting": len(self.waiting) - before,
+            "servers": plan.servers,
+        }
 
     def pull(self, key: str, local: LocalSkill | None, hosted: HostedSkill, pair: Mapping[str, Any] | None) -> None:
         """Bring a skill of the account to the Mac, or let it wait for the user's approval.
@@ -957,6 +1220,7 @@ class _Run:
             DomainError: When the link or the server fails, so the next skill fails too.
         """
         name = local.name if local else hosted.name if hosted else key
+        plugin = {"plugin": local.plugin} if local and local.plugin else {}
         try:
             if action in {"none", "pair"} and local and hosted:
                 self.pair(key, hosted.id, hosted.digest)
@@ -974,7 +1238,7 @@ class _Run:
             logger.info("Skill sync: a skill changed during the run")
         except (_RefusedError, OSError) as exc:
             logger.warning("Skill sync: a skill was not readable or writable (%s)", type(exc).__name__)
-            self.skipped.append({"name": name, "reason": "unreadable"})
+            self.skipped.append({"name": name, "reason": "unreadable", **plugin})
         except DomainError as exc:
             hosted_code = exc.params.get("hosted_code")
             refusal = exc.code.startswith("agent.skill.") or (
@@ -983,7 +1247,8 @@ class _Run:
             if not refusal:
                 raise
             logger.warning("Skill sync: a skill was refused (%s)", hosted_code or exc.code)
-            self.skipped.append({"name": name, "reason": "full" if hosted_code in _FULL_CODES else "refused"})
+            reason = "full" if hosted_code in _FULL_CODES else "refused"
+            self.skipped.append({"name": name, "reason": reason, **plugin})
 
 
 def _write_files(folder: Path, files: Sequence[tuple[str, bytes]], executable: frozenset[str] = frozenset()) -> None:
@@ -1369,6 +1634,21 @@ def _clear_stages(root: Path, account: str) -> None:
         shutil.rmtree(stage, ignore_errors=True)
 
 
+def _same_key(
+    groups: Sequence[tuple[str, str, dict[str, LocalSkill], list[dict[str, str]]]], key: str
+) -> list[LocalSkill]:
+    """Find the skills of one name in the plugins.
+
+    Args:
+        groups: The answer of :func:`_plugin_skills`.
+        key: The skill's name key.
+
+    Returns:
+        The skill of each plugin that has one.
+    """
+    return [skills[key] for _id, _name, skills, _servers in groups if key in skills]
+
+
 def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | None:
     """Run one pass.
 
@@ -1398,11 +1678,24 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
         run.root.mkdir(parents=True)
     folder = _folder_id(run.root)
     local = local_skills()
-    run.drop_outdated(local or {})
+    choice = state["choice"]
+    groups = _plugin_skills(choice)
+    run.drop_outdated(
+        [*(local or {}).items(), *(item for _id, _name, skills, _servers in groups for item in skills.items())]
+    )
     # A folder that is gone or not readable is not "the user deleted every skill".
     if (local is None and (pairs or os.path.lexists(run.root))) or _folder_id(run.root) != folder:
         raise _RefusedError("folder")
     local = local or {}
+    # A skill that the user took out is not a deletion on any side. The record of what this Mac sent stays true.
+    out = [key for key in pairs if not _covers(choice, key)]
+    if out:
+        pairs = {key: pair for key, pair in pairs.items() if key not in out}
+        with run.state() as current:
+            current["pairs"] = pairs
+            for agreed in current["agreed"].values():
+                for key in out:
+                    agreed.pop(key, None)
     known = state.get("folder")
     lost = not _same_folder(known, folder) or _lost_all(pairs, local)
     if lost:
@@ -1416,6 +1709,15 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
     steps = []
     for key in sorted({*local, *account.skills, *pairs}):
         mine, theirs, pair = local.get(key), account.skills.get(key), pairs.get(key)
+        if not _covers(choice, key):
+            continue
+        if _came_from_plugin(run.from_plugins.get(key), theirs):
+            if mine is not None and mine.refusal != "other":
+                run.skipped.append({"name": mine.name, "reason": "taken"})
+            continue
+        # Another Mac, or this one before the sync was off, sent the same files from the same plugin.
+        if mine is None and pair is None and theirs and theirs.digest in {s.digest for s in _same_key(groups, key)}:
+            continue
         if mine is not None and mine.refusal is not None:
             if mine.refusal != "other" or theirs or pair:
                 run.skipped.append({"name": mine.name, "reason": mine.refusal})
@@ -1438,9 +1740,12 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
                 run.skipped.append({"name": theirs.name, "reason": "off"})
                 continue
         steps.append((action, key, mine, theirs, pair))
+    plans = _plan_plugins(groups, {*local, *pairs}, account.skills, run.from_plugins)
     # Deletions make room in the account for the additions.
     for step in sorted(steps, key=lambda step: not step[0].startswith("delete")):
         run.step(*step)
+    for plan in plans:
+        run.send_plugin(plan)
     return run
 
 
@@ -1473,6 +1778,7 @@ def sync_skills(engine: Engine, username: str, *, min_interval: float = 0.0) -> 
                 "synced_at": datetime.now(UTC).isoformat(),
                 "waiting": run.waiting,
                 "skipped": run.skipped,
+                "plugins": run.plugins,
             }
         except _RefusedError as exc:
             report = {"error": str(exc)}
@@ -1496,31 +1802,99 @@ def sync_skills(engine: Engine, username: str, *, min_interval: float = 0.0) -> 
         _run_lock.release()
 
 
-def preview(engine: Engine, username: str) -> dict[str, Any]:
-    """List what the first sync sends, before the user turns the sync on.
+def preview(engine: Engine, username: str, kind: Kind | None = None, name: str | None = None) -> dict[str, Any]:
+    """List what a switch sends, before the user turns it on.
 
     Args:
         engine: The local database.
         username: The local user.
+        kind: What the switch covers. Without it, the answer covers all while the sync is off, and only the
+            plugins that are on while it is on.
+        name: The skill's folder name or the plugin's id, for a switch of one.
 
     Returns:
-        ``send`` with each skill's ``name``, ``digest`` and ``secret``, and ``skipped`` with a ``reason``.
+        ``send`` with each skill's ``name``, ``digest`` and ``secret``, and ``skipped`` with a ``reason``: both for the
+        user's own skills that this switch adds. ``plugins`` has the same two lists for each plugin, and
+        ``servers``: its web servers that can be in the account; the settings add them there.
     """
     account = _read_account(engine, username)
+    state = _load(engine, username)
+    before = state["choice"] if state else _chosen(None, "all", None, on=False)
+    after = before if state and kind is None else _chosen(before, kind or "all", name, on=True)
     local = local_skills() or {}
+    records = state["from_plugins"] if state else _kept_records(account.account)
+    if kind is not None:
+        records = _send_again(records, kind, name)
+    agreed = state["agreed"]["mac"] if state else {}
     now = time.time()
+    fresh = {key: skill for key, skill in local.items() if _covers(after, key) and not _covers(before, key)}
+    taken = {key for key in fresh if _came_from_plugin(records.get(key), account.skills.get(key))}
+    send = [
+        {"name": _visible(skill.name), "digest": skill.digest, "secret": skill.secret}
+        for key, skill in fresh.items()
+        if skill.refusal is None
+        and key not in taken
+        and decide(skill, account.skills.get(key), None, offset=account.offset, now=now) == "push"
+    ]
+    own = {*local, *(state["pairs"] if state else {})}
+    plans = _plan_plugins(_plugin_skills(after), own, account.skills, records)
     return {
-        "send": [
-            {"name": _visible(skill.name), "digest": skill.digest, "secret": skill.secret}
-            for key, skill in local.items()
-            if skill.refusal is None
-            and decide(skill, account.skills.get(key), None, offset=account.offset, now=now) == "push"
-        ],
+        "send": send,
         "skipped": [
-            {"name": _visible(skill.name), "reason": skill.refusal}
-            for skill in local.values()
-            if skill.refusal not in {None, "other"}
+            {"name": _visible(skill.name), "reason": "taken" if key in taken else skill.refusal}
+            for key, skill in fresh.items()
+            if key in taken or skill.refusal not in {None, "other"}
         ],
+        "plugins": [
+            {
+                "id": plan.id,
+                "name": plan.name,
+                "servers": plan.servers,
+                "send": [
+                    {"name": _visible(skill.name), "digest": skill.digest, "secret": skill.secret}
+                    for skill in (plan.skills[key] for key in plan.send if agreed.get(key) != plan.skills[key].digest)
+                ],
+                "skipped": [
+                    {"name": _visible(plan.skills[key].name), "reason": reason} for key, reason in plan.skipped.items()
+                ],
+            }
+            for plan in plans
+            if kind != "skill" and (kind != "plugin" or plan.id == name)
+        ],
+    }
+
+
+def _kept_records(account: str) -> dict[str, dict[str, Any]]:
+    """Read which hosted skills came from a plugin before the sync was off.
+
+    Args:
+        account: The linked account.
+
+    Returns:
+        The records, or an empty map for another account.
+    """
+    try:
+        state = json.loads((_base() / "state.json").read_text(encoding="utf-8"))
+        records = state["from_plugins"] if state["account"] == account else {}
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return {}
+    return records if isinstance(records, dict) else {}
+
+
+def _send_again(records: Mapping[str, dict[str, Any]], kind: Kind, name: str | None) -> dict[str, dict[str, Any]]:
+    """Let a plugin that the user switches on send again what they deleted in the account.
+
+    Args:
+        records: The entries of ``from_plugins``.
+        kind: What the switch covers.
+        name: The plugin's id, for a switch of one.
+
+    Returns:
+        The records, with a mark on each one of a plugin that the switch covers.
+    """
+    return {
+        key: {**record, "again": True} if kind != "skill" and (kind != "plugin" or record["plugin"] == name) else record
+        for key, record in records.items()
     }
 
 
@@ -1548,24 +1922,82 @@ def turn_on(engine: Engine, username: str, approved: Sequence[Mapping[str, str]]
             return
     if approved:
         raise DomainError("agent.skill.sync_off", status=409)
-    account, link = _linked_account(engine, username)
+    switch(engine, username, "all", None, on=True)
+
+
+def switch(
+    engine: Engine,
+    username: str,
+    kind: Kind,
+    name: str | None,
+    *,
+    on: bool,
+    approved: Sequence[Mapping[str, str]] = (),
+) -> None:
+    """Switch all skills, all plugins, one skill or one plugin. The skills of both sides stay.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+        kind: What the switch covers.
+        name: The skill's folder name or the plugin's id, for a switch of one.
+        on: The new position.
+        approved: The plugin skills in the answer of :func:`preview` that the user agreed to send. A row counts only
+            for the same files. One that seems to hold a secret needs its own approval through :func:`turn_on`.
+
+    Raises:
+        DomainError: When the sync is off and the Mac has no link, or the server cannot be reached.
+    """
+    state = _load(engine, username)
+    if state is None and not on:
+        return
+    link = None if state else _linked_account(engine, username)
+    agreed = {(row["name"], row["digest"]) for row in approved if row["side"] == "mac"}
+    choice = _chosen(state["choice"] if state else None, kind, name, on=on)
+    shown = (
+        skill
+        for _id, _name, skills, _servers in (_plugin_skills(choice) if agreed else [])
+        for skill in skills.values()
+    )
+    consent = {
+        _name_key(skill.name): skill.digest
+        for skill in shown
+        if not skill.secret and (_visible(skill.name), skill.digest) in agreed
+    }
     with _state_lock:
-        _write_json(
-            _base() / "state.json",
-            {
-                "key": uuid4().hex,
+        current: dict[str, Any] | None = _load(engine, username)
+        if current is None:
+            if link is None:
+                # Another window turned the sync off in this moment.
+                return
+            account, stamp = link
+            current = {
                 "account": account.account,
-                "link": link,
+                "link": stamp,
                 "root": str(skills_root()),
                 "pairs": {},
                 "agreed": {"mac": {}, "web": {}},
                 "sent": {},
+                "from_plugins": _kept_records(account.account),
                 "error": None,
                 "synced_at": None,
                 "waiting": [],
                 "skipped": [],
-            },
-        )
+                "plugins": {},
+                "choice": None,
+            }
+        current["choice"] = _chosen(current["choice"], kind, name, on=on)
+        if on:
+            current["from_plugins"] = _send_again(current["from_plugins"], kind, name)
+        if not (current["choice"]["all"] or current["choice"]["all_plugins"]) and not any(
+            (*current["choice"]["skills"].values(), *current["choice"]["plugins"].values())
+        ):
+            turn_off(engine, username)
+            return
+        # A new key stops a run that started with the old choice.
+        current["key"] = uuid4().hex
+        current["agreed"]["mac"].update(consent)
+        _write_json(_base() / "state.json", current)
 
 
 def turn_off(engine: Engine, username: str) -> None:
@@ -1580,7 +2012,10 @@ def turn_off(engine: Engine, username: str) -> None:
     with _state_lock:
         last = _last_link()
         if last is not None and last[0] == _link_stamp(engine, username):
-            _write_json(_base() / "state.json", {"link": last[0], "account": last[1]})
+            # The hosted skills that came from a plugin must not come back as the user's own after a new start.
+            records = _kept_records(last[1])
+            kept = {"from_plugins": records} if records else {}
+            _write_json(_base() / "state.json", {"link": last[0], "account": last[1], **kept})
 
 
 def _held_digest(local: Mapping[str, LocalSkill], name: Any) -> str | None:
@@ -1606,13 +2041,15 @@ def status(engine: Engine, username: str) -> dict[str, Any]:
 
     Returns:
         The switch and the kept copies of the linked account, and while the sync is on the last sync and the skills
-        that wait or cannot sync. While it is off, ``copies_hidden`` says that this Mac holds copies, but that no
+        that wait or cannot sync, the ``choice`` of :func:`_chosen`, and in ``plugins`` how many skills of each plugin
+        the last sync found and brought. While it is off, ``copies_hidden`` says that this Mac holds copies, but that no
         link proves whose they are. A version that needs an approval has its ``source`` and, in ``replaces``, the
         answer of :func:`_held_digest` at this moment. Each name is in the form of :func:`_visible`.
     """
     state = _load(engine, username)
     account = state["account"] if state else _copies_owner(engine, username)
-    fields = {name: state[name] for name in ("synced_at", "error", "waiting", "skipped")} if state else {}
+    shown = ("synced_at", "error", "waiting", "skipped", "choice", "plugins")
+    fields = {name: state[name] for name in shown} if state else {}
     copies = [
         {
             **{name: copy.get(name) for name in ("id", "name", "side", "digest", "kept_at")},

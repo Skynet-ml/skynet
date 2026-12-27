@@ -31,7 +31,7 @@ from pathlib import PurePosixPath
 from typing import IO, Any, cast
 from uuid import uuid4
 
-from sqlalchemy import CursorResult, delete, func, select, text, update
+from sqlalchemy import CursorResult, delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -44,10 +44,8 @@ from .skills import MAX_DESCRIPTION_CHARS, MAX_SKILL_BYTES, SKILL_FILE, Skill, f
 
 logger = logging.getLogger(__name__)
 
-SKILLS_MAX = 50
 SKILL_FILES_MAX = 200
 SKILL_BYTES_MAX = 5 * 1024 * 1024
-ACCOUNT_BYTES_MAX = 20 * 1024 * 1024
 # A Mac that was away for longer keeps its own change of a deleted skill.
 DELETIONS_KEPT = timedelta(days=90)
 NAME_MAX_CHARS = 64
@@ -318,36 +316,6 @@ def _one_line(description: str) -> str:
     return " ".join(description.split())[:MAX_DESCRIPTION_CHARS]
 
 
-def _check_room(session: Session, username: str, skill: UploadedSkill, replaced_id: str | None = None) -> None:
-    """Check the limits of an account, and keep them until the transaction ends.
-
-    Args:
-        session: The open transaction.
-        username: The account.
-        skill: The skill to store.
-        replaced_id: The skill whose place it takes, or ``None`` for a new skill.
-
-    Raises:
-        DomainError: When the account is full.
-    """
-    if session.get_bind().dialect.name == "postgresql":
-        # Two uploads at the same time must not both take the last place.
-        session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"account-skills:{username}"},
-        )
-    others = select(func.count(), func.coalesce(func.sum(AccountSkillModel.byte_size), 0)).where(
-        AccountSkillModel.username == username
-    )
-    if replaced_id is not None:
-        others = others.where(AccountSkillModel.id != replaced_id)
-    count, used = session.execute(others).one()
-    if count >= SKILLS_MAX:
-        raise DomainError("agent.skill.limit", status=409, limit=SKILLS_MAX)
-    if used + skill.byte_size > ACCOUNT_BYTES_MAX:
-        raise DomainError("agent.skill.account_full", status=409, limit=ACCOUNT_BYTES_MAX // (1024 * 1024))
-
-
 def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by: str) -> str:
     """Add a skill to an account.
 
@@ -361,13 +329,12 @@ def store_skill(engine: Any, username: str, skill: UploadedSkill, *, written_by:
         The new skill's id.
 
     Raises:
-        DomainError: When the account is full or has a skill of this name.
+        DomainError: When the account has a skill of this name.
     """
     row_id = str(uuid4())
     now = datetime.now(UTC)
     try:
         with Session(engine) as session, session.begin():
-            _check_room(session, username, skill)
             session.add(
                 AccountSkillModel(
                     id=row_id,
@@ -428,10 +395,9 @@ def replace_skill(
         written_by: ``web`` for the web session, or the token that sent it.
 
     Raises:
-        DomainError: When the account is full, or the skill is gone or changed.
+        DomainError: When the skill is gone or changed.
     """
     with Session(engine) as session, session.begin():
-        _check_room(session, username, skill, skill_id)
         _check_version(session, username, skill_id, digest)
         session.execute(
             update(AccountSkillModel)
