@@ -13,14 +13,16 @@ import UIKit
     ]
 
     @Test func appHoldsOnlyKeysWithAListedPrefix() throws {
+        let shipped = Bundle.main.localizations.filter { $0 != "Base" }
+        #expect(Set(shipped).isSuperset(of: Self.languages))
         let files = ["strings", "stringsdict"].flatMap { type in
-            Self.languages.compactMap { language in
+            shipped.compactMap { language in
                 Bundle.main.url(
                     forResource: "Localizable", withExtension: type, subdirectory: nil, localization: language
                 )
             }
         }
-        #expect(files.count >= Self.languages.count)
+        #expect(files.count >= shipped.count)
         for file in files {
             let texts = try #require(NSDictionary(contentsOf: file) as? [String: Any])
             #expect(!texts.isEmpty)

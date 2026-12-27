@@ -60,6 +60,9 @@ def _value(localization: dict) -> str:
 
     Args:
         localization: Localization object of a String Catalog.
+
+    Returns:
+        The text of its string unit.
     """
     return localization["stringUnit"]["value"]
 
@@ -125,7 +128,13 @@ def test_terms_and_missing_texts_follow_the_fallback_chain() -> None:
     ],
 )
 def test_message_without_an_apple_format_is_rejected(he: str, en: str, reason: str) -> None:
-    """The error names the key, so the author can find the message."""
+    """The error names the key, so the author can find the message.
+
+    Args:
+        he: Hebrew text.
+        en: English text.
+        reason: Part of the expected error.
+    """
     with pytest.raises(ValueError, match=reason) as error:
         _strings(he, en)
 
@@ -183,7 +192,13 @@ def test_tokens_that_match_the_css_have_no_difference() -> None:
     ],
 )
 def test_css_change_is_reported(old: str, new: str, label: str) -> None:
-    """A web change without the same token change is drift."""
+    """A web change without the same token change is drift.
+
+    Args:
+        old: CSS text to replace.
+        new: The changed CSS text.
+        label: Start of the expected report line.
+    """
     assert any(line.startswith(label) for line in design._differences(TOKENS, CSS.replace(old, new)))
 
 
