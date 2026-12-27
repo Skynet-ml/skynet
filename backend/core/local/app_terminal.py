@@ -76,8 +76,9 @@ _PHONE_COLUMNS = range(2, 501)
 _PHONE_ROWS = range(2, 301)
 # ``TerminalSession`` cuts its own output at a larger size. A smaller part never reaches that size.
 _PHONE_FEED_BYTES = 64 * 1024
-# How an escape sequence starts and ends, also with the one-character forms of the C1 controls.
-_ESCAPE_START = re.compile("[\x1b\x90\x98\x9b\x9d-\x9f]")
+# Text, and the sequences without ``?`` or ``!``, such as colors. They set no mode, so a flood of them must cost little.
+_NO_MODE = re.compile("(?:[^\\x1b\\x90\\x98\\x9b\\x9d-\\x9f]|\\x1b\\[[0-9;:]*[@-~])*+")
+# How an escape sequence ends, also with the one-character forms of the C1 controls.
 _CONTROL_END = re.compile("[^\x00-\x3f\x7f]|[\x18\x1a\x1b]")
 _STRING_END = re.compile("[\x07\x18\x1a\x1b\x9c]")
 # Longer parameters set no mode.
@@ -851,12 +852,13 @@ class _Modes:
         at = 0
         while at < len(text) and (to_end or self._inside):
             if not self._inside:
-                match = _ESCAPE_START.search(text, at)
-                if match is None:
-                    return len(text)
-                at = match.end()
+                match = _NO_MODE.match(text, at)
+                at = match.end() if match else at
+                if at == len(text):
+                    return at
                 starts: dict[str, Inside] = {"\x1b": "escape", "\x9b": "control", "\x9d": "title"}
-                self._start(starts.get(match[0], "string"))
+                self._start(starts.get(text[at], "string"))
+                at += 1
             elif self._inside == "escape":
                 self._escape(text[at])
                 at += 1
