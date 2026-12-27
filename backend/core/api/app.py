@@ -34,7 +34,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -102,6 +102,7 @@ from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
+from .auth import refuse_phone_off_list
 from .directory_client import build_directory_client
 from .errors import DomainError
 from .mcp_mount import mount_mcp_on_app
@@ -202,6 +203,7 @@ from .routers.user_preferences import create_user_preferences_router
 from .routers.wizard import create_wizard_router
 from .routers.wizard_preflight import create_wizard_preflight_router
 from .routers.workflows import create_workflows_router
+from .setup_draft_request import create_setup_draft_submit_router
 
 logger = logging.getLogger(__name__)
 
@@ -1207,6 +1209,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        dependencies=[Depends(refuse_phone_off_list)],
         description=(
             f"HTTP API for **{APP_NAME}**. Submit optimization runs for "
             "the code in a repository, poll "
@@ -1770,6 +1773,7 @@ def create_app(
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])
     app.include_router(create_wizard_router(), tags=["Wizard"])
     app.include_router(create_setup_draft_router(job_store=job_store), tags=["Wizard"])
+    app.include_router(create_setup_draft_submit_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_hardening_router(job_store=job_store), tags=["Hardening"])
     app.include_router(create_workflows_router(job_store=job_store), tags=["Workflows"])
     app.include_router(

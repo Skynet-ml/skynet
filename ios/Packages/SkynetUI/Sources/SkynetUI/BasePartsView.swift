@@ -9,6 +9,41 @@ public struct BasePartsView: View {
     @State private var showsSheet = false
     @State private var showsLicenses = false
 
+    private static let markdown = """
+        ## Result of `main.py`
+
+        A **bold** and *italic* text with [a link](https://example.com) and `code()`.
+
+        הטקסט בעברית, עם `main.py` ועם English באמצע.
+
+        - [x] one
+        - [ ] שתיים
+
+        | Name | Score | Notes |
+        | :--- | ---: | --- |
+        | first | 0.5 | A long note that needs more than one line in its cell |
+
+        ```python
+        def run(x):  # הערה
+            return x + 1
+        ```
+
+        $$\\sqrt{x}$$
+        """
+
+    private static let diff = """
+        --- a/main.py
+        +++ b/main.py
+        @@ -1,2 +1,2 @@
+         def run(x):
+        -    return x
+        +    return x + 1
+        """
+
+    private static let scores = ScoreSeries(
+        candidates: [0.5, 0.4, nil, 0.7, 0.65].enumerated().map { .init(id: $0.offset, score: $0.element) }, baseline: 0.45
+    )
+
     public init() {}
 
     public var body: some View {
@@ -36,6 +71,9 @@ public struct BasePartsView: View {
                         action: {}
                     )
                 }
+                MarkdownView(MarkdownDocument(Self.markdown))
+                DiffView(UnifiedDiff(Self.diff))
+                ScoreChartView(Self.scores)
                 SkynetEmptyState(
                     icon: .folderOpen,
                     title: Localized.text("mobile.common.items", 0),
