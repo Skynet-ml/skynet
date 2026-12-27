@@ -99,6 +99,14 @@ final class ComputerChatModel<Transcript: Sendable> {
         }
     }
 
+    /// The text for `connectionFailure`. The relay client connects again after an event that is not
+    /// valid, but a chat that the phone cannot read waits for the person.
+    var connectionTextKey: String? {
+        guard let failure = connectionFailure else { return nil }
+        let isContent = connection == .connected || connection == .connecting
+        return isContent && failure == .badEvent ? "mobile.computer_chat.cannot_read" : failure.textKey
+    }
+
     /// The files of the draft are not all on the computer.
     var waitsForFiles: Bool { panels.context.draftFiles?.isReady == false }
 

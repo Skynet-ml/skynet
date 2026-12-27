@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "Цей запит завеликий, щоб показати його повністю. Схваліть його на комп’ютері.",
   "mobile.computer_chat.approval.tool": "Інструмент",
   "mobile.computer_chat.closed.mode": "Цей чат працює в ширшому режимі, ніж дозволено для телефонів. Щоб писати тут, змініть режим чату на комп’ютері або підвищте ліміт у розділі «Налаштування > Безпека > Керування з телефона».",
+  "mobile.computer_chat.cannot_read": "Телефон не зміг прочитати цей чат. Спробуйте ще раз.",
   "mobile.computer_chat.composer.compact": "Стиснути чат",
   "mobile.computer_chat.composer.files_not_ready": "Зачекайте, доки всі файли будуть на комп’ютері, або вилучіть їх.",
   "mobile.computer_chat.composer.more": "Більше",

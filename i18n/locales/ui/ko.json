@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "이 요청은 너무 커서 전체를 표시할 수 없습니다. 컴퓨터에서 승인하세요.",
   "mobile.computer_chat.approval.tool": "도구",
   "mobile.computer_chat.closed.mode": "이 채팅은 휴대폰에 허용된 것보다 넓은 모드로 실행 중입니다. 여기에 쓰려면 컴퓨터에서 채팅 모드를 바꾸거나 설정 > 보안 > 휴대폰 제어에서 한도를 높이세요.",
+  "mobile.computer_chat.cannot_read": "휴대전화에서 이 채팅을 읽을 수 없습니다. 다시 시도하세요.",
   "mobile.computer_chat.composer.compact": "채팅 압축",
   "mobile.computer_chat.composer.files_not_ready": "모든 파일이 컴퓨터에 도착할 때까지 기다리거나 파일을 제거하세요.",
   "mobile.computer_chat.composer.more": "더 보기",

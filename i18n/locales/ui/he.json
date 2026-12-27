@@ -5963,6 +5963,7 @@
   "mobile.computer_chat.approval.hidden_characters": "יש בפקודה תווים נסתרים. כל אחד מהם מוצג לפי הקוד שלו, למשל ⟨U+202E⟩.",
   "mobile.computer_chat.approval.too_large": "הבקשה גדולה מכדי להציג אותה במלואה. אפשר לאשר אותה במחשב.",
   "mobile.computer_chat.closed.mode": "השיחה פועלת במצב רחב יותר ממה שמותר לטלפונים. כדי לכתוב כאן, משנים במחשב את מצב השיחה, או מעלים את המגבלה בהגדרות > אבטחה > שליטה מהטלפון.",
+  "mobile.computer_chat.cannot_read": "הטלפון לא הצליח לקרוא את הצ'אט הזה. נסו שוב.",
   "mobile.computer_chat.composer.placeholder": "הודעה",
   "mobile.computer_chat.composer.send": "שליחה",
   "mobile.computer_chat.composer.steer": "הכוונה",

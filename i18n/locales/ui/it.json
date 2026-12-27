@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "Questa richiesta è troppo grande per essere mostrata per intero. Approvala sul computer.",
   "mobile.computer_chat.approval.tool": "Strumento",
   "mobile.computer_chat.closed.mode": "Questa chat usa una modalità più ampia di quella consentita ai telefoni. Per scrivere qui, cambia la modalità della chat sul computer oppure alza il limite in Impostazioni > Sicurezza > Controllo dal telefono.",
+  "mobile.computer_chat.cannot_read": "Il telefono non è riuscito a leggere questa chat. Riprova.",
   "mobile.computer_chat.composer.compact": "Compatta la chat",
   "mobile.computer_chat.composer.files_not_ready": "Attendi che ogni file sia sul computer, oppure rimuovilo.",
   "mobile.computer_chat.composer.more": "Altro",

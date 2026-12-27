@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "このリクエストは大きすぎて全体を表示できません。コンピュータで承認してください。",
   "mobile.computer_chat.approval.tool": "ツール",
   "mobile.computer_chat.closed.mode": "このチャットは、スマートフォンに許可された範囲より広いモードで動作しています。ここで入力するには、コンピュータでチャットのモードを変更するか、［設定］>［セキュリティ］>［スマートフォンからの操作］で上限を上げてください。",
+  "mobile.computer_chat.cannot_read": "このチャットを読み込めませんでした。もう一度お試しください。",
   "mobile.computer_chat.composer.compact": "チャットを圧縮",
   "mobile.computer_chat.composer.files_not_ready": "すべてのファイルがコンピュータに届くまで待つか、ファイルを削除してください。",
   "mobile.computer_chat.composer.more": "その他",

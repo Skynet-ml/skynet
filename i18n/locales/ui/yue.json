@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "呢個請求太大，冇辦法完整顯示。請喺電腦批准。",
   "mobile.computer_chat.approval.tool": "工具",
   "mobile.computer_chat.closed.mode": "呢個對話用緊嘅模式，闊過手機可以用嘅範圍。想喺度寫嘢，請喺電腦改對話嘅模式，或者喺「設定 > 安全性 > 手機控制」調高上限。",
+  "mobile.computer_chat.cannot_read": "電話讀唔到呢個對話。請再試一次。",
   "mobile.computer_chat.composer.compact": "壓縮對話",
   "mobile.computer_chat.composer.files_not_ready": "請等所有檔案去到電腦，或者移除佢哋。",
   "mobile.computer_chat.composer.more": "更多",

@@ -484,6 +484,10 @@ struct ComputerChatModelTests {
         await eventually("failed") { model.connectionFailure == .badEvent }
         #expect(model.transcript == ["hello"])
         #expect(model.obstacle == .loading)
+        #expect(model.connectionTextKey == "mobile.computer_chat.cannot_read")
+        link.state.continuation.yield(.waiting(.badEvent))
+        await eventually("relay") { model.connection != .connected }
+        #expect(model.connectionTextKey == RelayFailure.badEvent.textKey)
     }
 
     @Test func aRemovedPhoneShowsNoContentAlsoWhenItComesLate() async throws {

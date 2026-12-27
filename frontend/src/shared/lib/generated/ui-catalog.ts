@@ -3310,6 +3310,7 @@ export type MessageKey =
   | "mobile.computer_chat.approval.subagent"
   | "mobile.computer_chat.approval.too_large"
   | "mobile.computer_chat.approval.tool"
+  | "mobile.computer_chat.cannot_read"
   | "mobile.computer_chat.closed.mode"
   | "mobile.computer_chat.composer.compact"
   | "mobile.computer_chat.composer.files_not_ready"

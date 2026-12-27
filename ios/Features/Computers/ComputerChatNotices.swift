@@ -7,9 +7,9 @@ struct ComputerConnectionNotice<Transcript: Sendable>: View {
     let model: ComputerChatModel<Transcript>
 
     var body: some View {
-        if let failure = model.connectionFailure {
+        if let textKey = model.connectionTextKey {
             HStack {
-                Label(LocalizedStringKey(failure.textKey), systemImage: "wifi.slash")
+                Label(LocalizedStringKey(textKey), systemImage: "wifi.slash")
                 Spacer()
                 if model.connection != .stopped(.removed), model.connection != .stopped(.keyChanged) {
                     Button("mobile.computers.try_again") { Task { await model.retry() } }

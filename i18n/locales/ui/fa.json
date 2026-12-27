@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "این درخواست برای نمایش کامل بیش از حد بزرگ است. آن را در رایانهٔ خود تأیید کنید.",
   "mobile.computer_chat.approval.tool": "ابزار",
   "mobile.computer_chat.closed.mode": "این گفتگو در حالتی بازتر از حد مجاز تلفن‌ها اجرا می‌شود. برای نوشتن در اینجا، حالت گفتگو را در رایانه تغییر دهید یا محدودیت را از تنظیمات > امنیت > کنترل با تلفن بالا ببرید.",
+  "mobile.computer_chat.cannot_read": "تلفن نتوانست این گفتگو را بخواند. دوباره امتحان کنید.",
   "mobile.computer_chat.composer.compact": "فشرده‌سازی گفتگو",
   "mobile.computer_chat.composer.files_not_ready": "صبر کنید تا همهٔ فایل‌ها به رایانه برسند، یا آن‌ها را بردارید.",
   "mobile.computer_chat.composer.more": "بیشتر",

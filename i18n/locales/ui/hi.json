@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "यह अनुरोध पूरा दिखाने के लिए बहुत बड़ा है। इसे अपने कंप्यूटर पर मंज़ूर करें।",
   "mobile.computer_chat.approval.tool": "टूल",
   "mobile.computer_chat.closed.mode": "यह चैट फ़ोन के लिए तय सीमा से ज़्यादा खुले मोड में चल रही है। यहाँ लिखने के लिए अपने कंप्यूटर पर चैट का मोड बदलें, या सेटिंग्स > सुरक्षा > फ़ोन से नियंत्रण में सीमा बढ़ाएँ।",
+  "mobile.computer_chat.cannot_read": "फ़ोन इस चैट को पढ़ नहीं सका। फिर से कोशिश करें।",
   "mobile.computer_chat.composer.compact": "चैट को छोटा करें",
   "mobile.computer_chat.composer.files_not_ready": "हर फ़ाइल के कंप्यूटर पर पहुँचने तक रुकें, या उसे हटा दें।",
   "mobile.computer_chat.composer.more": "और",

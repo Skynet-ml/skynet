@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "此请求太大，无法完整显示。请在电脑上批准。",
   "mobile.computer_chat.approval.tool": "工具",
   "mobile.computer_chat.closed.mode": "此对话的运行模式超出了手机允许的范围。要在这里输入，请在电脑上更改对话的模式，或在“设置 > 安全 > 手机控制”中提高上限。",
+  "mobile.computer_chat.cannot_read": "手机无法读取此聊天。请重试。",
   "mobile.computer_chat.composer.compact": "压缩对话",
   "mobile.computer_chat.composer.files_not_ready": "请等待所有文件传到电脑，或将其移除。",
   "mobile.computer_chat.composer.more": "更多",

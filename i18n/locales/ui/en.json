@@ -5963,6 +5963,7 @@
   "mobile.computer_chat.approval.hidden_characters": "This command has hidden characters. Each one shows as its code, for example ⟨U+202E⟩.",
   "mobile.computer_chat.approval.too_large": "This request is too large to show in full. Approve this on your computer.",
   "mobile.computer_chat.closed.mode": "This chat runs in a wider mode than phones may use. To write here, change the mode of the chat on your computer, or raise the limit in Settings > Security > Phone control.",
+  "mobile.computer_chat.cannot_read": "The phone could not read this chat. Try again.",
   "mobile.computer_chat.composer.placeholder": "Message",
   "mobile.computer_chat.composer.send": "Send",
   "mobile.computer_chat.composer.steer": "Steer",

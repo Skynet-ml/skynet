@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "Cette demande est trop longue pour être affichée en entier. Approuvez-la sur votre ordinateur.",
   "mobile.computer_chat.approval.tool": "Outil",
   "mobile.computer_chat.closed.mode": "Cette discussion utilise un mode plus large que celui autorisé pour les téléphones. Pour écrire ici, changez le mode de la discussion sur votre ordinateur ou relevez la limite dans Paramètres > Sécurité > Contrôle par téléphone.",
+  "mobile.computer_chat.cannot_read": "Le téléphone n’a pas pu lire cette conversation. Réessayez.",
   "mobile.computer_chat.composer.compact": "Compacter la discussion",
   "mobile.computer_chat.composer.files_not_ready": "Attendez que chaque fichier soit sur votre ordinateur, ou retirez-le.",
   "mobile.computer_chat.composer.more": "Plus",

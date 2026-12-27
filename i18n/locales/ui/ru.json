@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "Этот запрос слишком большой, чтобы показать его целиком. Одобрите его на компьютере.",
   "mobile.computer_chat.approval.tool": "Инструмент",
   "mobile.computer_chat.closed.mode": "Этот чат работает в более широком режиме, чем разрешено для телефонов. Чтобы писать здесь, измените режим чата на компьютере или повысьте лимит в разделе «Настройки > Безопасность > Управление с телефона».",
+  "mobile.computer_chat.cannot_read": "Телефон не смог прочитать этот чат. Попробуйте ещё раз.",
   "mobile.computer_chat.composer.compact": "Сжать чат",
   "mobile.computer_chat.composer.files_not_ready": "Подождите, пока все файлы окажутся на компьютере, или удалите их.",
   "mobile.computer_chat.composer.more": "Ещё",

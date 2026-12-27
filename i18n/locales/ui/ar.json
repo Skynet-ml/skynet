@@ -5905,6 +5905,7 @@
   "mobile.computer_chat.approval.too_large": "هذا الطلب أكبر من أن يُعرض كاملًا. وافق عليه على الكمبيوتر.",
   "mobile.computer_chat.approval.tool": "الأداة",
   "mobile.computer_chat.closed.mode": "تعمل هذه المحادثة بوضع أوسع من المسموح به للهواتف. للكتابة هنا، غيّر وضع المحادثة على الكمبيوتر، أو ارفع الحد من الإعدادات > الأمان > التحكم من الهاتف.",
+  "mobile.computer_chat.cannot_read": "تعذّر على الهاتف قراءة هذه المحادثة. حاول مرة أخرى.",
   "mobile.computer_chat.composer.compact": "ضغط المحادثة",
   "mobile.computer_chat.composer.files_not_ready": "انتظر حتى يصل كل ملف إلى الكمبيوتر، أو أزله.",
   "mobile.computer_chat.composer.more": "المزيد",
