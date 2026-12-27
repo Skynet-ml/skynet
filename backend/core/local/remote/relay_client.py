@@ -1,10 +1,7 @@
 """Call the relay and the list of devices of the hosted server over HTTPS (SKY-1706).
 
-This is the one file that knows routes and frames. **Fixed** by SKY-1736: the proof of the key, the list of phones, a new
-phone, a confirmed removal and the turn-off. **Fixed** by SKY-1700: the two paths of the relay, the names of the events,
-``Last-Event-ID`` with ``410``, a batch at least every 45 seconds, and ``phone_link_id`` with a pairing message.
-**Not fixed yet**, so a proposal of this file: the fields of a batch and of each event, how an offer comes to the phones,
-and the route for push signals.
+This is the one file that knows routes and frames. The server side is ``core/api/routers/remote_control.py`` with
+``registry.py`` (SKY-1736) and ``relay.py`` (SKY-1700). Only the route for push signals is not fixed yet (SKY-1738).
 """
 
 from __future__ import annotations
@@ -19,7 +16,6 @@ from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequenc
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
-from uuid import uuid4
 
 import httpx
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -43,9 +39,11 @@ from ...remote_control.protocol import MAX_WIRE_BYTES
 from .. import hosted_link
 from . import computer_key
 from .relay import (
+    QUEUE_FULL,
     SILENCE_SECONDS,
     Frame,
     PairingText,
+    PairingWanted,
     PhoneText,
     Receiver,
     RelayError,
@@ -65,7 +63,9 @@ _MAX_NAME_CHARS = 128
 BEAT_SECONDS = 15.0
 # The direct route needs a list that is not old, and a connection can live for days.
 LIST_SECONDS = 60 * 60.0
-_UNKNOWN_COMPUTER = "remote.computer_not_found"
+# The server does not know this computer on this link, or thinks that phone control is off. A new proof helps.
+_UNPROVED_CODES = frozenset({"remote.computer_not_found", "remote.phone_control_off"})
+_ARRIVED = ("sent", "repeated")
 _PLATFORMS = {"Darwin": "mac", "Windows": "windows"}
 # A frame with its place in the stream, or how the connection ended.
 _Item = tuple[Frame | None, str | None] | RelayError | None
@@ -84,9 +84,8 @@ class Routes:
     phones: str = "/remote-control/computers/{computer_id}/phones"
     commands: str = "/remote-control/computers/{computer_id}/commands"
     events: str = "/remote-control/computers/{computer_id}/events"
-    # Not fixed yet.
+    # Not fixed yet (SKY-1738).
     signals: str = "/remote-control/computers/{computer_id}/signals"
-    pairings: str = "/remote-control/computers/{computer_id}/pairings"
 
 
 class HostedRelay:
@@ -116,8 +115,9 @@ class HostedRelay:
         self._key: ec.EllipticCurvePrivateKey | None = None
         # The server allows 60 challenges an hour, so not each connection proves the key again.
         self._is_proved = False
-        # The server names a pairing in a path with its own id, not with the phone id.
-        self._pairing_ids: dict[str, str] = {}
+        # By phone id: the id of the pairing at the server, which its paths have, and the sign-in of the phone, which
+        # its relay has.
+        self._server_ids: dict[str, tuple[str, str]] = {}
 
     async def _signing_key(self) -> ec.EllipticCurvePrivateKey:
         """Return the key of this computer."""
@@ -195,8 +195,7 @@ class HostedRelay:
                 if answer.is_success:
                     return _json(content)
                 code = _code(content)
-                if code == _UNKNOWN_COMPUTER:
-                    # Another link, or phone control is off there: the next connection proves the key again.
+                if code in _UNPROVED_CODES:
                     self._is_proved = False
                 if is_last or answer.status_code != 401 or code not in _REFRESH_CODES:
                     raise _refusal(answer.status_code, code)
@@ -243,19 +242,19 @@ class HostedRelay:
         rows = await self._call("GET", await self._path(self._routes.phones))
         if not isinstance(rows, list) or len(rows) > _MAX_PHONES:
             raise RelayError("bad_answer")
-        found: dict[str, str] = {}
+        found: dict[str, tuple[str, str]] = {}
         removed: list[str] = []
         for row in rows:
             try:
                 phone_id = read_device_id(row["phone_id"])
-                found[phone_id] = _read_pairing_id(row["id"])
+                found[phone_id] = _read_server_id(row["id"]), _read_server_id(row["phone_link_id"])
                 if not isinstance(row["removed"], bool):
                     raise RelayError("bad_answer")
             except (KeyError, TypeError, ValueError, RemoteControlError):
                 raise RelayError("bad_answer") from None
             if row["removed"]:
                 removed.append(phone_id)
-        self._pairing_ids = found
+        self._server_ids = found
         return RemovedPhones(tuple(removed))
 
     async def frames(self) -> AsyncIterator[Frame]:
@@ -324,7 +323,7 @@ class HostedRelay:
                 if answer.status_code == 410:
                     # The place in the stream is gone. The next try has no id, and starts at the newest command.
                     self._last_event_id = None
-                if code == _UNKNOWN_COMPUTER:
+                if code in _UNPROVED_CODES:
                     self._is_proved = False
                 raise _refusal(answer.status_code, code)
             async for name, data, event_id in read_events(answer.aiter_bytes()):
@@ -352,7 +351,7 @@ class HostedRelay:
         listed = time.monotonic()
         while True:
             try:
-                await self._send_batch({"batch_id": uuid4().hex, "messages": []})
+                await self._send([])
             except RelayError as error:
                 if error.final:
                     raise
@@ -362,48 +361,50 @@ class HostedRelay:
                 await waiting.put((await self._removed(), None))
                 listed = time.monotonic()
 
-    async def _send_batch(self, body: Mapping[str, Any]) -> None:
+    async def _send(self, messages: list[dict[str, str]]) -> list[str]:
         """Send a batch to the relay.
 
         Args:
-            body: Its ``batch_id`` and its messages. The names of the fields are not fixed yet.
-        """
-        await self._call("POST", await self._path(self._routes.events), body)
+            messages: The sign-in of the phone and the text of each message. An empty batch only shows that this
+                computer still runs.
 
-    async def post(self, batch_id: str, kind: Receiver, to: str, texts: Sequence[str]) -> None:
+        Returns:
+            For each message ``sent``, ``repeated`` or the code of its refusal.
+
+        Raises:
+            RelayError: The server refused the batch, or its answer is wrong.
+        """
+        answer = await self._call("POST", await self._path(self._routes.events), {"messages": messages})
+        results = answer.get("results") if isinstance(answer, dict) else None
+        if not isinstance(results, list) or len(results) != len(messages):
+            raise RelayError("bad_answer")
+        return [str(result) for result in results]
+
+    async def post(self, kind: Receiver, to: str, texts: Sequence[str]) -> None:
         """Send texts to one receiver.
 
         Args:
-            batch_id: Names the batch, so that a second try is no second message.
             kind: What ``to`` names.
-            to: The phone or the pairing.
+            to: The phone id, or the sign-in of a phone that pairs.
             texts: The texts.
+
+        Raises:
+            RelayError: ``QUEUE_FULL`` when the phone must read first. Each other refusal of a message is final.
         """
-        await self._send_batch({"batch_id": batch_id, f"{kind}_id": to, "messages": list(texts)})
+        if kind == "phone":
+            if to not in self._server_ids:
+                raise RelayError("remote.not_paired", final=True)
+            to = self._server_ids[to][1]
+        for result in await self._send([{"phone_link_id": to, "message": text} for text in texts]):
+            if result not in _ARRIVED:
+                code = _clean_code(result)
+                raise RelayError(code or "bad_answer", final=code != QUEUE_FULL)
 
     async def turn_off(self) -> None:
         """Turn phone control off at the server. Only a new proof of the key turns it on again."""
         self._is_proved = False
         self._last_event_id = None
         await self._call("POST", await self._path(self._routes.off))
-
-    async def open_pairing(self, pairing_id: str, offer: str) -> None:
-        """Let the phones of the account read an offer.
-
-        Args:
-            pairing_id: Names the pairing.
-            offer: Message 1.
-        """
-        body = {"pairing_id": pairing_id, "offer": offer}
-        await self._call("POST", await self._path(self._routes.pairings), body)
-
-    async def close_pairing(self, pairing_id: str) -> None:
-        """End a pairing.
-
-        Args:
-            pairing_id: The pairing.
-        """
-        await self._call("DELETE", f"{await self._path(self._routes.pairings)}/{quote(pairing_id, safe='')}")
 
     async def add_phone(self, phone: PairedPhone, phone_link_id: str) -> None:
         """Tell the server about a phone that the person allowed.
@@ -420,7 +421,7 @@ class HostedRelay:
         }
         answer = await self._call("POST", await self._path(self._routes.phones), body)
         try:
-            self._pairing_ids[phone.phone_id] = _read_pairing_id(answer["id"])
+            self._server_ids[phone.phone_id] = _read_server_id(answer["id"]), phone_link_id
         except (KeyError, TypeError, ValueError):
             raise RelayError("bad_answer") from None
 
@@ -431,16 +432,16 @@ class HostedRelay:
             phone_ids: The phones.
         """
         for phone_id in phone_ids:
-            pairing_id = self._pairing_ids.get(phone_id)
-            if pairing_id is None:
+            known = self._server_ids.get(phone_id)
+            if known is None:
                 continue
-            path = f"{await self._path(self._routes.phones)}/{quote(pairing_id, safe='')}/removed"
+            path = f"{await self._path(self._routes.phones)}/{quote(known[0], safe='')}/removed"
             try:
                 await self._call("POST", path)
             except RelayError as error:
                 if error.code != "remote.phone_not_found":
                     raise
-            self._pairing_ids.pop(phone_id, None)
+            self._server_ids.pop(phone_id, None)
 
     async def keep_phones(self, phone_ids: Sequence[str]) -> None:
         """Say which phones are paired here, so that the server ends the pairing of each other one.
@@ -448,7 +449,7 @@ class HostedRelay:
         Args:
             phone_ids: All phones.
         """
-        await self.confirm_removed([phone_id for phone_id in self._pairing_ids if phone_id not in phone_ids])
+        await self.confirm_removed([phone_id for phone_id in self._server_ids if phone_id not in phone_ids])
 
     async def signal(self, signal: Mapping[str, Any]) -> None:
         """Ask the server for a push.
@@ -494,8 +495,8 @@ def _json(content: bytes) -> Any:
         return None
 
 
-def _read_pairing_id(value: object) -> str:
-    """Read the id that the server gives to a pairing.
+def _read_server_id(value: object) -> str:
+    """Read the id that the server gives to a pairing or to the sign-in of a phone.
 
     Args:
         value: The value from an answer.
@@ -507,7 +508,7 @@ def _read_pairing_id(value: object) -> str:
         ValueError: It has another form.
     """
     if not isinstance(value, str) or not value or len(value) > _MAX_ID_CHARS or not value.isascii():
-        raise ValueError("A pairing id has another form.")
+        raise ValueError("An id of the server has another form.")
     return value
 
 
@@ -534,8 +535,18 @@ def _code(body: bytes) -> str:
         The code, or an empty text.
     """
     value = _json(body)
-    code = value.get("code") if isinstance(value, dict) else None
-    # Only the form of a code goes to the log.
+    return _clean_code(value.get("code") if isinstance(value, dict) else None)
+
+
+def _clean_code(code: object) -> str:
+    """Let only the form of a code go to the log.
+
+    Args:
+        code: The value from the server.
+
+    Returns:
+        The code, or an empty text.
+    """
     return (
         code if isinstance(code, str) and len(code) <= 64 and code.replace(".", "").replace("_", "").isalnum() else ""
     )
@@ -599,24 +610,26 @@ async def read_events(chunks: AsyncIterator[bytes]) -> AsyncIterator[tuple[str, 
 
 
 def read_frame(name: str, data: str) -> Frame | None:
-    """Read one event of the relay about a phone or a pairing.
+    """Read one event of the relay about a phone.
 
     Args:
         name: The name of the event.
-        data: Its JSON text. The names of its fields are not fixed yet.
+        data: Its JSON text. ``phone_id`` is null for a phone that is not paired.
 
     Returns:
         The frame, or ``None`` for one that this version does not know or that is wrong.
     """
     value = _json(data.encode("utf-8", "replace"))
     try:
+        if name not in ("phone_connected", "message"):
+            return None
+        phone_link_id = _read_server_id(value["phone_link_id"])
+        phone_id = None if value["phone_id"] is None else read_device_id(value["phone_id"])
         if name == "phone_connected":
-            return SessionWanted(read_device_id(value["phone_id"]))
-        if name == "message" and isinstance(value["text"], str) and len(value["text"]) <= MAX_WIRE_BYTES:
-            if "phone_link_id" not in value:
-                return PhoneText(read_device_id(value["phone_id"]), value["text"])
-            ids = _read_pairing_id(value["pairing_id"]), _read_pairing_id(value["phone_link_id"])
-            return PairingText(ids[0], value["text"], ids[1])
+            return PairingWanted(phone_link_id) if phone_id is None else SessionWanted(phone_id)
+        text = value["message"]
+        if isinstance(text, str) and len(text) <= MAX_WIRE_BYTES:
+            return PairingText(phone_link_id, text) if phone_id is None else PhoneText(phone_id, text)
     except (ValueError, KeyError, TypeError, RemoteControlError):
         pass
     return None

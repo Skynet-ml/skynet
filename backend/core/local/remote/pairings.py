@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -32,6 +33,8 @@ logger = logging.getLogger(__name__)
 PairingState = Literal["waiting", "asking", "paired", "refused", "expired", "failed"]
 # Texts that are no request do not count as tries. A relay that sends many of them ends the pairing.
 _MAX_MESSAGES = 30
+# An account has few phones. A relay that names more changes nothing.
+_MAX_PHONES = 10
 # The pairing module counts these as guesses, and refuses each request after the last one.
 _GUESS_CODES = frozenset({"bad_mac", "update_phone", "update_computer"})
 _FINAL_CODES = frozenset({"used", "too_many_tries", "expired", "wrong_account", "wrong_computer", "bad_commitment"})
@@ -45,6 +48,8 @@ class Pairing:
     """One code and its state."""
 
     code: ComputerPairing = field(repr=False)
+    # Message 1, the same for each phone that waits.
+    offer: str = field(repr=False)
     expires_at: int
     ends: float
     id: str = field(default_factory=lambda: uuid4().hex)
@@ -89,7 +94,8 @@ class Pairings:
         self._on_paired = on_paired
         self._now: Pairing | None = None
         self._username = ""
-        self._tasks: set[asyncio.Task[None]] = set()
+        # The sign-ins of the phones that want to pair. One that is gone gets no offer, and that is no error.
+        self._phones: OrderedDict[str, None] = OrderedDict()
 
     def start(self, username: str, computer_key: bytes, account: str) -> dict[str, Any]:
         """Make a new code.
@@ -104,10 +110,12 @@ class Pairings:
         """
         self.end("expired")
         code = ComputerPairing(computer_key, account)
-        now = Pairing(code, int(time.time()) + SECRET_SECONDS, time.monotonic() + SECRET_SECONDS)
+        now = Pairing(code, code.offer(), int(time.time()) + SECRET_SECONDS, time.monotonic() + SECRET_SECONDS)
         self._now = now
         self._username = username
-        self._run(self._open(now))
+        # A phone can wait already, because its person opened the screen first.
+        for phone_link_id in self._phones:
+            self._relay.send("pairing", phone_link_id, [now.offer])
         return {
             "id": now.id,
             "qr_text": code.qr_text,
@@ -115,38 +123,19 @@ class Pairings:
             "expires_at": now.expires_at,
         }
 
-    def _run(self, work: Any) -> None:
-        """Run a call to the relay in its own task.
+    def wanted(self, phone_link_id: str) -> None:
+        """Send the offer to a phone that wants to pair, now or as soon as there is a code.
 
         Args:
-            work: The coroutine.
+            phone_link_id: The sign-in of the phone.
         """
-        task = asyncio.get_running_loop().create_task(work)
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
-
-    async def _open(self, now: Pairing) -> None:
-        """Give the offer to the relay, also when the computer is offline for a moment.
-
-        Args:
-            now: The pairing.
-        """
-        while now is self._now and now.state == "waiting" and not self._late(now):
-            if self._relay.state == "online":
-                try:
-                    await self._relay.transport.open_pairing(now.id, now.code.offer())
-                    return
-                except RelayError as error:
-                    logger.info("The relay did not take an offer (%s)", error.code)
-                    if error.final:
-                        self._finish(now, "failed")
-                        return
-            await asyncio.sleep(1)
-
-    def reopen(self) -> None:
-        """Give the offer again, after the connection to the relay came back."""
-        if self._now is not None and self._now.state == "waiting":
-            self._run(self._open(self._now))
+        self._phones.pop(phone_link_id, None)
+        self._phones[phone_link_id] = None
+        if len(self._phones) > _MAX_PHONES:
+            self._phones.popitem(last=False)
+        now = self._now
+        if now is not None and now.state == "waiting" and not self._late(now):
+            self._relay.send("pairing", phone_link_id, [now.offer])
 
     @staticmethod
     def _late(now: Pairing) -> bool:
@@ -193,7 +182,7 @@ class Pairings:
             self._finish(now, state)
 
     def _finish(self, now: Pairing, state: PairingState) -> None:
-        """Set the last state, and let the relay forget the pairing.
+        """Set the last state. The server forgets the offer after its own 5 minutes.
 
         Args:
             now: The pairing.
@@ -201,42 +190,24 @@ class Pairings:
         """
         now.state = state
         now.digits = None
-        self._run(self._close(now))
 
-    async def _close(self, now: Pairing) -> None:
-        """End a pairing at the relay, after its last message went out.
-
-        Args:
-            now: The pairing.
-        """
-        try:
-            async with asyncio.timeout(10):
-                await self._relay.sent("pairing", now.id)
-                await self._relay.transport.close_pairing(now.id)
-        except (RelayError, TimeoutError):
-            logger.info("The relay did not close a pairing")
-
-    def expects(self, pairing_id: str) -> bool:
-        """Tell whether a message for a pairing can change something.
-
-        Args:
-            pairing_id: The pairing that the relay names.
+    def expects(self) -> bool:
+        """Tell whether a message of a phone can change something.
 
         Returns:
-            False for another pairing, and after the request of a phone.
+            False without an open code, and after the request of a phone.
         """
-        return self._now is not None and self._now.id == pairing_id and self._now.state == "waiting"
+        return self._now is not None and self._now.state == "waiting"
 
-    async def receive(self, pairing_id: str, text: str, phone_link_id: str) -> None:
+    async def receive(self, phone_link_id: str, text: str) -> None:
         """Take a message of the phone.
 
         Args:
-            pairing_id: The pairing that the relay names.
-            text: The message.
             phone_link_id: The sign-in of the phone that the relay names.
+            text: The message.
         """
         now = self._now
-        if now is None or not self.expects(pairing_id):
+        if now is None or not self.expects():
             return
         now.messages += 1
         try:
@@ -279,7 +250,7 @@ class Pairings:
         if now is not self._now or now.state != "asking":
             dialog_proof.drop(self._username, waiting.id)
             return
-        self._relay.send("pairing", now.id, [request.reveal])
+        self._relay.send("pairing", now.phone_link_id, [request.reveal])
 
     def _refused(self, now: Pairing, state: PairingState = "refused") -> None:
         """Send the refusal when no phone was stored.
@@ -291,7 +262,7 @@ class Pairings:
         if now.state == "paired":
             return
         try:
-            self._relay.send("pairing", now.id, [now.code.refuse()])
+            self._relay.send("pairing", now.phone_link_id, [now.code.refuse()])
         except RemoteControlError:
             # The answer was given already, or its time is over. The phone then waits for its own limit.
             logger.info("A pairing ended with no answer to the phone")
@@ -317,7 +288,7 @@ class Pairings:
             self._finish(now, "failed")
             self._on_paired()
             return
-        self._relay.send("pairing", now.id, [result])
+        self._relay.send("pairing", now.phone_link_id, [result])
         now.allowed = None
         self._finish(now, "paired")
         self._on_paired()
