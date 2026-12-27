@@ -46,7 +46,7 @@ struct ChatListModelTests {
         await chatEventually("loaded") { model.state.phase == .ready && !model.state.isLoading }
         #expect(model.state.chats.map(\.activity) == [.idle, .working, .idle])
         server.activity["b"] = "waiting"
-        await chatEventually("sleeps") { clock.sleeps == [15] }
+        await chatEventually("sleeps") { clock.sleeping == [15] }
         clock.wake()
         await chatEventually("new mark") { model.state.chats[1].activity == .waiting }
         model.stop()
@@ -56,13 +56,38 @@ struct ChatListModelTests {
         #expect(server.requests.count == count)
     }
 
+    /// The quiet read of an empty list is no first load. The person keeps seeing "No chats".
+    @Test func aQuietReadKeepsTheEmptyListOnTheScreen() async {
+        model.start()
+        await chatEventually("empty") { model.state.content == .empty && !model.state.isLoading }
+        var seen: [ChatListModel.State.Content] = []
+        model.onChange = { seen.append($0.content) }
+        await chatEventually("sleeps") { clock.sleeping == [15] }
+        clock.wake()
+        await chatEventually("read again") { clock.sleeps == [15, 15] }
+        #expect(!seen.isEmpty && seen.allSatisfy { $0 == .empty })
+        await model.refresh()
+        #expect(seen.allSatisfy { $0 == .empty })
+
+        // A new search has no answer yet, and its own quiet read keeps its answer.
+        model.setSearch("x")
+        #expect(model.state.content == .loading)
+        await chatEventually("waits for the last key") { clock.sleeping == [0.3] }
+        clock.wake()
+        await chatEventually("no match") { model.state.content == .noMatch }
+        seen = []
+        await model.refresh()
+        #expect(!seen.isEmpty && seen.allSatisfy { $0 == .noMatch })
+        model.stop()
+    }
+
     @Test func aSearchGoesToTheServerAndWaitsForTheLastKey() async {
         server.chats = ["a", "b"]
         server.titles = ["b": "C++ & tests"]
         await model.refresh()
         model.setSearch("C")
         model.setSearch("C++ &")
-        await chatEventually("both wait") { clock.sleeps == [0.3, 0.3] }
+        await chatEventually("the last key waits") { clock.sleeping == [0.3] }
         clock.wake()
         await chatEventually("found") { ids == ["b"] }
         #expect(server.requests.last == "GET /agent/conversations?q=C%2B%2B%20%26&previews=false&limit=31&offset=0")
@@ -75,7 +100,7 @@ struct ChatListModelTests {
         server.chats = ["a", "b"]
         await model.refresh()
         model.setSearch(" \(text)")
-        await chatEventually("waits") { !clock.sleeps.isEmpty }
+        await chatEventually("waits") { clock.sleeping == [0.3] }
         clock.wake()
         await chatEventually("load ends") { !model.state.isLoading }
         let query = try #require(URLComponents(string: String(server.requests.last!.dropFirst(4)))?.queryItems)
@@ -90,7 +115,7 @@ struct ChatListModelTests {
         await model.refresh()
         server.isOnline = false
         model.setSearch("Chat b")
-        await chatEventually("waits") { !clock.sleeps.isEmpty }
+        await chatEventually("waits") { clock.sleeping == [0.3] }
         clock.wake()
         await chatEventually("failed") { !model.state.isLoading }
         #expect(ids.isEmpty)
@@ -113,7 +138,7 @@ struct ChatListModelTests {
         model.start()
         await chatEventually("first request") { gate.isReached }
         model.setSearch("Chat b")
-        await chatEventually("waits") { !clock.sleeps.isEmpty }
+        await chatEventually("waits") { clock.sleeping == [0.3] }
         clock.wake()
         await chatEventually("found") { ids == ["b"] }
         gate.open()
@@ -261,7 +286,7 @@ struct ChatListModelTests {
 
         // The quiet read of the head works again. It is not the person, so it allows nothing.
         server.isOnline = true
-        await chatEventually("waits for the quiet read") { !clock.sleeps.isEmpty }
+        await chatEventually("waits for the quiet read") { clock.sleeping == [15] }
         clock.wake()
         await chatEventually("quiet read") { model.state.failure == nil && !model.state.isLoading }
         #expect(model.state.olderFailed)
@@ -454,7 +479,7 @@ struct ChatListModelTests {
     @Test func aPollOfASearchReadsOnePageAndKeepsTheOrder() async {
         await longList(300)
         model.setSearch("Chat")
-        await chatEventually("key wait") { clock.sleeps.last == 0.3 }
+        await chatEventually("key wait") { clock.sleeping == [0.3] }
         clock.wake()
         await chatEventually("found") { !model.state.isLoading }
         while !model.state.hasAllChats {
@@ -476,6 +501,7 @@ struct ChatListModelTests {
         // A change that ends late, and a refresh, must not start the poll again.
         await model.rename(model.state.chats[0], to: "New")
         await model.refresh()
+        await chatSettle()
         #expect(!clock.isSleeping)
         let count = server.requests.count
         clock.wake()

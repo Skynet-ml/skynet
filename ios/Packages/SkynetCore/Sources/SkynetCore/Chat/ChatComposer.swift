@@ -432,7 +432,8 @@ public final class ChatComposer {
                 accept(sent, turnID: chat.newestTurnMessage?.text == message.text ? chat.state.turnID : nil)
                 return
             }
-            guard chat.newestTurnMessage?.id == newest, chat.state.turnID == nil else {
+            guard chat.newestTurnMessage?.id == newest, chat.state.turnID == nil, !lost.contains(where: isStored)
+            else {
                 state.notice = .newerMessages
                 return
             }

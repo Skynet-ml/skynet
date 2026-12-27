@@ -22,7 +22,7 @@ final class SmokeTests: XCTestCase {
 
     @MainActor private func signIn(_ app: XCUIApplication) {
         type("person@example.com", in: app)
-        app.buttons["continue"].tap()
+        app.buttons["submit-email"].tap()
         XCTAssertTrue(app.buttons["submit-code"].waitForExistence(timeout: Self.wait))
         type("123456", in: app)
         app.buttons["submit-code"].tap()
@@ -38,7 +38,7 @@ final class SmokeTests: XCTestCase {
         }
         app.scrollUntilHittable("sign-out").tap()
         app.alerts.buttons["Sign out"].tap()
-        XCTAssertTrue(app.buttons["continue"].waitForExistence(timeout: Self.wait))
+        XCTAssertTrue(app.buttons["submit-email"].waitForExistence(timeout: Self.wait))
     }
 
     /// The answers come from `Features/Chat/ChatFakeServer.swift`.
@@ -78,10 +78,22 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.element(saying: "Your account was deleted.").waitForExistence(timeout: Self.wait))
     }
 
+    @MainActor func testAPhoneRemovedOnTheWebGoesToSignInOnReturn() {
+        // The tabs get the first answer, and the return to the app gets the second one.
+        let app = launch("-fakeWalletErrors", "billing.insufficient_funds:402,desktop.link_revoked:401")
+        signIn(app)
+        app.tabBars.buttons["Account"].tap()
+        XCTAssertTrue(app.element(saying: "Your balance is too low for this.").waitForExistence(timeout: Self.wait))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.element(saying: "This phone is no longer signed in.").waitForExistence(timeout: Self.wait))
+        XCTAssertTrue(app.buttons["submit-email"].exists)
+    }
+
     @MainActor func testAnOldVersionSeesOnlyTheUpdateScreen() {
         let app = launch("-fakeMinimumVersion", "999.0.0")
         XCTAssertTrue(app.staticTexts["Update required"].waitForExistence(timeout: Self.wait))
-        XCTAssertFalse(app.buttons["continue"].exists)
+        XCTAssertFalse(app.buttons["submit-email"].exists)
     }
 
     /// Each money code of the backend and one unknown code. `BalanceTests` in SkynetCore has the same codes.

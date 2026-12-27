@@ -29,12 +29,8 @@ import Testing
         try await eventually { page.chat.page.turnID == nil && !page.chat.page.isWorking }
         #expect(page.input.state.approvals.isEmpty)
         #expect(page.input.state.text == "")
-        let answers = page.chat.turn + page.chat.earlier
-        #expect(
-            answers.contains {
-                guard case .text(_, let part, _) = $0, case .answer = part.kind else { return false }
-                return part.text == ChatFakeServer.answer
-            })
+        #expect(page.composer.chat.state.rows.contains { $0.content == .answer(ChatFakeServer.answer) })
+        #expect(!page.chat.isEmpty)
         page.composer.stop()
     }
 
