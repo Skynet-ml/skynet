@@ -261,12 +261,12 @@ def test_an_old_mac_app_gets_no_chat_events(
     """It fails on a type that it does not know. Every other caller gets them, in the list and in both counts."""
     user = AuthenticatedUser(username=_USER, role="user", groups=(), **caller)
     harness.client.app.dependency_overrides[get_authenticated_user] = lambda: user
-    _seed(harness.engine, ["finished", "approval_needed", "question", "answer_ready"])
+    _seed(harness.engine, ["finished", "approval_needed", "question", "answer_ready", "phone_paired"])
 
     items = harness.client.get(f"/notifications?{query}").json()["items"]
     focused = harness.client.get(f"/notifications?tab=focused&{query}").json()["items"]
 
-    assert len(items) == len(focused) == (4 if shown else 1)
+    assert len(items) == len(focused) == (5 if shown else 1)
     counts = harness.client.get(f"/notifications/unread-count?{query}").json()
     assert counts == {"focused": len(items), "everything": len(items)}
 
