@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from ...remote_control import pairing, protocol
 from ...remote_control.pairing import PairedPhone
 from ...remote_control.tests.test_protocol import phone as phone_side
-from ..remote.relay import Frame, PhoneText, Receiver, RelayError, RemovedPhones, SessionWanted
+from ..remote.relay import QUEUE_FULL, Frame, PhoneText, Receiver, RelayError, RemovedPhones, SessionWanted
 
 base = phone_side.base
 
@@ -33,8 +33,6 @@ class FakeRelay:
         self.confirmed: list[str] = []
         self.kept: list[list[str]] = []
         self.signals: list[dict[str, Any]] = []
-        self.offers: dict[str, str] = {}
-        self.closed_pairings: list[str] = []
         self.added: list[PairedPhone] = []
         self.added_links: list[str] = []
         self.times_off = 0
@@ -42,7 +40,9 @@ class FakeRelay:
         self.is_down = False
         self.frames_in: asyncio.Queue[Frame | None] = asyncio.Queue()
         self.posted: defaultdict[str, asyncio.Queue[str]] = defaultdict(asyncio.Queue)
-        self.batches: set[str] = set()
+        # How often the mailbox of a receiver is still full, and the receivers with no mailbox.
+        self.full: dict[str, int] = {}
+        self.gone: set[str] = set()
 
     async def frames(self) -> AsyncIterator[Frame]:
         """Give the list of removed phones, then each pushed frame. ``None`` cuts the connection."""
@@ -53,23 +53,18 @@ class FakeRelay:
         while (frame := await self.frames_in.get()) is not None:
             yield frame
 
-    async def post(self, batch_id: str, kind: Receiver, to: str, texts: Sequence[str]) -> None:
+    async def post(self, kind: Receiver, to: str, texts: Sequence[str]) -> None:
         """Take a batch one time."""
         if self.is_down:
             raise RelayError("unreachable")
-        assert batch_id not in self.batches
-        self.batches.add(batch_id)
+        if self.full.get(to, 0):
+            self.full[to] -= 1
+            raise RelayError(QUEUE_FULL)
+        if to in self.gone:
+            raise RelayError("remote.offline", final=True)
         for text in texts:
             assert len(text) <= protocol.MAX_WIRE_BYTES
             self.posted[to].put_nowait(text)
-
-    async def open_pairing(self, pairing_id: str, offer: str) -> None:
-        """Keep an offer."""
-        self.offers[pairing_id] = offer
-
-    async def close_pairing(self, pairing_id: str) -> None:
-        """Note the end of a pairing."""
-        self.closed_pairings.append(pairing_id)
 
     async def add_phone(self, phone: PairedPhone, phone_link_id: str) -> None:
         """Keep a new phone, or refuse the sixth one."""

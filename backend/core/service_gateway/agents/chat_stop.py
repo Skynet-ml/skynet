@@ -59,6 +59,8 @@ class TurnEnd:
     owner: str = ""
     steer_key: str | None = None
     cause: TurnCause | None = None
+    # Whether a server task runs the turn, so no client ends it.
+    detached: bool = False
 
     def record(self, cause: TurnCause) -> None:
         """Keep the cause, unless the turn has one.
@@ -84,6 +86,10 @@ class _Turn:
     def stop(self) -> None:
         """End the turn for the user. Safe to call from any thread."""
         self.end.record("stopped")
+        self.cancel()
+
+    def cancel(self) -> None:
+        """End the turn. Safe to call from any thread."""
         # A closed loop has no turn left to stop.
         with contextlib.suppress(RuntimeError):
             self.loop.call_soon_threadsafe(self.scope.cancel)
@@ -91,6 +97,8 @@ class _Turn:
 
 _TURNS: list[_Turn] = []
 _TURNS_LOCK = threading.Lock()
+# Whether the server stops. A message can still be on its way to its turn then.
+_SERVER_STOPS = threading.Event()
 
 
 @contextlib.contextmanager
@@ -114,6 +122,13 @@ def stoppable_turn(conversation_id: str | None, end: TurnEnd) -> Generator[anyio
         # Checked after the turn is listed: a delete during the turn's setup did not find it.
         if conversation_id is not None and chat_deleted(conversation_id):
             end.record("stopped")
+            scope.cancel()
+        # A Stop can also come before the task of a detached turn takes its first step.
+        if end.cause == "stopped":
+            scope.cancel()
+        # As for a delete: the stop of the server did not find a turn that began later.
+        if end.detached and server_stops():
+            end.record("app_closed")
             scope.cancel()
         try:
             yield scope
@@ -165,6 +180,33 @@ def lose_turns() -> None:
     # No lock: the signal handler can interrupt the thread that holds it. The copy is safe against other threads.
     for turn in tuple(_TURNS):
         turn.end.record("app_closed")
+
+
+def server_stops() -> bool:
+    """Tell whether the server stops, so nothing without an end of its own may hold it back.
+
+    Returns:
+        True from :func:`end_detached_turns` until :func:`allow_detached_turns`.
+    """
+    return _SERVER_STOPS.is_set()
+
+
+def allow_detached_turns() -> None:
+    """Let detached turns run, when a server starts."""
+    _SERVER_STOPS.clear()
+
+
+def end_detached_turns() -> None:
+    """Cut the detached turns when the server stops: it waits for the clients that follow them, or for nobody.
+
+    Each one saves its partial reply. Call it just before the server closes: a turn calls its tools through it.
+    """
+    _SERVER_STOPS.set()
+    with _TURNS_LOCK:
+        turns = [turn for turn in _TURNS if turn.end.detached]
+    for turn in turns:
+        turn.end.record("app_closed")
+        turn.cancel()
 
 
 def stop_deleted_chat(conversation_id: str) -> None:
