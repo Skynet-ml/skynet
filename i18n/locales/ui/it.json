@@ -1559,6 +1559,7 @@
   "settings.security.computers.description": "I tuoi telefoni associati possono controllare questi computer. Rimuovi un computer che non usi più.",
   "settings.security.computers.on": "Il controllo dal telefono è attivo",
   "settings.security.computers.off": "Il controllo dal telefono è disattivato",
+  "settings.security.computers.signed_out": "Disconnesso dall’account",
   "settings.security.computers.confirm_body": "Nessun telefono potrà più controllare {name}. Il computer resta connesso all’account. Per usarlo di nuovo, attiva lì il controllo dal telefono, approvalo nel browser e associa di nuovo i tuoi telefoni. Per interrompere subito una connessione diretta, disattiva il controllo dal telefono sul computer.",
   "settings.security.passkeys.add": "Aggiungi passkey",
   "settings.security.passkeys.added": "Passkey aggiunta",

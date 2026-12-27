@@ -1046,6 +1046,8 @@ export interface PhoneControlComputer {
   name: string;
   platform: "mac" | "windows";
   enabled: boolean;
+  /** True when the sign-in of the computer ended. */
+  signed_out: boolean;
   last_seen_at: string;
   phones: PairedPhone[];
 }

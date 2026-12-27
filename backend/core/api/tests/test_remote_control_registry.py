@@ -905,6 +905,64 @@ def test_a_proof_that_waits_for_the_removal_does_not_bring_the_computer_back(har
     assert _devices(client) == []
 
 
+@pytest.mark.parametrize("exchanged", ["before the removal", "after the removal"])
+def test_an_approval_before_the_removal_does_not_bring_the_computer_back(harness: Any, exchanged: str) -> None:
+    """A newer link that the person approved first is refused, and only a later approval works."""
+    client, engine = harness
+    link, key = _computer(client, engine)
+    other, other_key = _computer(client, engine)
+    removal = f"/remote-control/computers/{_removal_id(client, key)}"
+
+    def remove() -> None:
+        """Remove the computer on the web."""
+        assert client.delete(removal, headers=_web()).status_code == 204
+
+    def approve(then: Callable[[], None]) -> Link:
+        """Approve in the browser, and do something else before or after the code exchange."""
+        response, verifier = _authorize(client, scope="identity remote")
+        if exchanged == "after the removal":
+            then()
+        pair = _exchange(client, response.json()["code"], verifier).json()
+        if exchanged == "before the removal":
+            then()
+        # Only the id and the token of the new link matter here.
+        approved = object.__new__(Link)
+        approved.id, approved.token, approved._engine = pair["link_id"], pair["access_token"], engine
+        return approved
+
+    client.headers.update(_web())
+    # The approval revokes the old link, and the computer did not prove its key on the new one yet.
+    link.revoke()
+    early = approve(remove)
+    assert _answer(_register(client, early, key)) == (403, "desktop.scope_missing")
+    # The proof showed whose link it is, so it cannot try another key either.
+    assert _answer(client.post("/remote-control/challenge", headers=early.headers)) == (403, "desktop.scope_missing")
+    assert [row["id"] for row in _devices(client)] == [other_key.id]
+    assert _register(client, other, other_key).status_code == 200
+
+    late = approve(lambda: None)
+    assert _register(client, late, key).status_code == 200
+    # The computer on the later link can prove its key again as before.
+    assert _register(client, late, key).status_code == 200
+
+
+def test_the_web_shows_a_signed_out_computer_as_such(harness: Any) -> None:
+    """A computer whose link ended is not on, but a person can still remove it."""
+    client, engine = harness
+    link, key = _computer(client, engine)
+
+    def web() -> tuple[bool, bool]:
+        """Return the two states of the one computer in the web list."""
+        (row,) = _devices(client)
+        return row["enabled"], row["signed_out"]
+
+    assert web() == (True, False)
+    link.revoke()
+    assert web() == (False, True)
+    assert client.delete(f"/remote-control/computers/{_removal_id(client, key)}", headers=_web()).status_code == 204
+    assert _devices(client) == []
+
+
 def test_a_removed_computer_frees_its_place(harness: Any) -> None:
     """With five computers, a new phone can remove one that it is not paired with, and the sixth then fits."""
     client, engine = harness

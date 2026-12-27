@@ -1559,6 +1559,7 @@
   "settings.security.computers.description": "Eşlenen telefonlarınız bu bilgisayarları kontrol edebilir. Artık kullanmadığınız bir bilgisayarı kaldırın.",
   "settings.security.computers.on": "Telefonla kontrol açık",
   "settings.security.computers.off": "Telefonla kontrol kapalı",
+  "settings.security.computers.signed_out": "Oturum kapalı",
   "settings.security.computers.confirm_body": "Artık hiçbir telefon {name} bilgisayarını kontrol edemez. Bilgisayarın oturumu açık kalır. Yeniden kullanmak için orada telefonla kontrolü açın, tarayıcıda onaylayın ve telefonlarınızı tekrar eşleyin. Doğrudan bağlantıyı şimdi durdurmak için bilgisayarda telefonla kontrolü kapatın.",
   "settings.security.passkeys.add": "Geçiş anahtarı ekle",
   "settings.security.passkeys.added": "Geçiş anahtarı eklendi",

@@ -1559,6 +1559,7 @@
   "settings.security.computers.description": "يمكن لهواتفك المقترنة التحكم في هذه الأجهزة. أزل أي جهاز كمبيوتر لم تعد تستخدمه.",
   "settings.security.computers.on": "التحكم من الهاتف مفعّل",
   "settings.security.computers.off": "التحكم من الهاتف متوقف",
+  "settings.security.computers.signed_out": "مسجّل الخروج",
   "settings.security.computers.confirm_body": "لن يتمكن أي هاتف من التحكم في {name} بعد الآن. يبقى الكمبيوتر مسجّل الدخول. لاستخدامه مجددًا، فعّل التحكم من الهاتف عليه، ووافق عليه في المتصفح، وأعد اقتران هواتفك. لإيقاف الاتصال المباشر الآن، أوقف التحكم من الهاتف على الكمبيوتر نفسه.",
   "settings.security.passkeys.add": "إضافة مفتاح مرور",
   "settings.security.passkeys.added": "تمت إضافة مفتاح المرور",

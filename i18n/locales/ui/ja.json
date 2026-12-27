@@ -1559,6 +1559,7 @@
   "settings.security.computers.description": "ペアリング済みのスマートフォンでこれらのコンピューターを操作できます。使わなくなったコンピューターは削除してください。",
   "settings.security.computers.on": "スマートフォンからの操作はオンです",
   "settings.security.computers.off": "スマートフォンからの操作はオフです",
+  "settings.security.computers.signed_out": "サインアウト中",
   "settings.security.computers.confirm_body": "どのスマートフォンからも {name} を操作できなくなります。コンピューターはサインインしたままです。再び使うには、そのコンピューターでスマートフォンからの操作をオンにし、ブラウザで承認して、スマートフォンをもう一度ペアリングしてください。直接接続を今すぐ止めるには、コンピューター側でスマートフォンからの操作をオフにしてください。",
   "settings.security.passkeys.add": "パスキーを追加",
   "settings.security.passkeys.added": "パスキーを追加しました",

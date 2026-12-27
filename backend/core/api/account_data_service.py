@@ -218,6 +218,7 @@ def _export_remote_control(session: Session, username: str) -> dict[str, Any]:
                 "enabled": row.enabled,
                 "created_at": _iso(row.created_at),
                 "last_seen_at": _iso(row.last_seen_at),
+                "removed_at": _iso(row.removed_at),
             }
             for row in computers
         ],
