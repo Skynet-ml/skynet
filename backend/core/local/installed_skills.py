@@ -10,6 +10,7 @@ No setting turns a skill off in every CLI, so Skynet renames the skill's file: a
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -328,6 +329,7 @@ def set_enabled(entry: InstalledSkill, enabled: bool) -> None:
 
     Raises:
         OSError: A file cannot be renamed. The files that were renamed first get their names back.
+            An old leftover file stays in the trash.
     """
     if entry.enabled == enabled:
         return
@@ -360,7 +362,9 @@ def set_enabled(entry: InstalledSkill, enabled: bool) -> None:
             _save_off_records(records)
         except OSError:
             for old, new in reversed(done):
-                new.rename(old)
+                # One file that stays must not keep the others from their names.
+                with contextlib.suppress(OSError):
+                    new.rename(old)
             raise
 
 

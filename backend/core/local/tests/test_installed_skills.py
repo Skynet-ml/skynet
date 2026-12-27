@@ -128,6 +128,48 @@ def test_a_switch_that_fails_changes_nothing(fake: PluginHome, monkeypatch: pyte
     assert [file.exists() for file in files] == [True, True]
 
 
+def test_one_undo_that_fails_does_not_stop_the_others(fake: PluginHome, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A file that cannot get its name back leaves the undo of the other files alone."""
+    files = [_skill(fake.claude / "skills"), _skill(fake.codex / "skills")]
+    entry = _only()
+    stuck = entry.copies[-1].path
+    rename = Path.rename
+
+    def locked(path: Path, target: Path) -> Path:
+        """Refuse to give one file its name back.
+
+        Args:
+            path: The file.
+            target: Its new name.
+
+        Returns:
+            The new path.
+
+        Raises:
+            OSError: The target is the stuck file.
+        """
+        if target == stuck:
+            raise OSError("locked")
+        return rename(path, target)
+
+    def full(records: object) -> None:
+        """Fail as a full disk does.
+
+        Args:
+            records: Not used.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError("disk")
+
+    monkeypatch.setattr(Path, "rename", locked)
+    monkeypatch.setattr(skills, "_save_off_records", full)
+    with pytest.raises(OSError, match="disk"):
+        skills.set_enabled(entry, False)
+    assert [file for file in files if not file.exists()] == [stuck]
+
+
 def test_an_old_off_file_goes_to_the_trash(fake: PluginHome, tmp_path: Path) -> None:
     """The switch never writes over a file of the user."""
     file = _skill(fake.claude / "skills")
