@@ -261,7 +261,8 @@ class ConversationDetail(BaseModel):
         default=None,
         exclude_if=lambda value: value is None,
         description="The messages from the one with this id on can still change, as a turn or a subagent works or left "
-        "calls that come back later. Only a read with ``limit`` has it, and only until then.",
+        "calls that come back later. Only a read with ``limit`` has it, and only until then. It does not cover the "
+        "state of a background command.",
     )
     turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
     own_key_model: str | None = Field(
@@ -773,6 +774,10 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         can take places between messages that the client has. When a later read has no
         ``open_from`` or a larger one, read again from the newest page down to the first
         message whose ``id`` is the old ``open_from`` or smaller.
+
+        ``open_from`` does not cover a background command, which can run for hours. A page
+        whose message has a call without an end shows its state at the read. Read that page
+        again to see the state now.
 
         Args:
             conversation_id: UUID of the conversation to load.
@@ -1348,6 +1353,8 @@ def _named_tools(msgs: Sequence[AgentMessageModel], *, owner: str | None) -> lis
 
 def _open_from(session: Session, row: AgentConversationModel) -> int | None:
     """Find the oldest message of a chat from which on the stored messages can still change.
+
+    A background command is not part of it: it can run for hours, and its message shows that it runs.
 
     Args:
         session: Active SQLAlchemy session.
