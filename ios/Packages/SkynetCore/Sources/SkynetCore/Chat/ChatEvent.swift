@@ -49,6 +49,8 @@ public enum ChatEvent: Sendable, Equatable {
 public struct ChatFrame: Sendable, Equatable {
     /// The event's number in the turn; nil when the server sent none.
     public var id: Int?
+    /// The event's id as the server wrote it, to go on after it with `ChatClient.follow(turnID:after:)`.
+    public var place: String?
     public var event: ChatEvent
     /// The fields of a known event that this version does not know.
     public var unknownFields: [String: ChatJSON]

@@ -103,9 +103,9 @@ public struct ChatClient: Sendable {
         follow(start: turn, turnID: nil)
     }
 
-    /// Join a turn that runs, from its first event.
-    public func follow(turnID: String) -> AsyncThrowingStream<ChatUpdate, any Error> {
-        follow(start: nil, turnID: turnID)
+    /// Join a turn that runs, from its first event or after the `place` of a frame.
+    public func follow(turnID: String, after place: String? = nil) -> AsyncThrowingStream<ChatUpdate, any Error> {
+        follow(start: nil, turnID: turnID, after: place)
     }
 
     /// Stop the turn that runs under `steerKey`.
@@ -161,11 +161,14 @@ public struct ChatClient: Sendable {
         error is CancellationError || error is ChatFailure ? error : ChatFailure.unreachable
     }
 
-    private func follow(start: ChatTurnRequest?, turnID: String?) -> AsyncThrowingStream<ChatUpdate, any Error> {
+    private func follow(
+        start: ChatTurnRequest?, turnID: String?, after place: String? = nil
+    ) -> AsyncThrowingStream<ChatUpdate, any Error> {
         AsyncThrowingStream { updates in
             let task = Task {
                 do {
-                    var follower = Follower(client: self, start: start, turnID: turnID, updates: updates)
+                    var follower = Follower(
+                        client: self, start: start, turnID: turnID, after: place, updates: updates)
                     try await follower.run()
                     updates.finish()
                 } catch {
@@ -191,13 +194,15 @@ public struct ChatClient: Sendable {
         private var failures = 0
 
         init(
-            client: ChatClient, start: ChatTurnRequest?, turnID: String?,
+            client: ChatClient, start: ChatTurnRequest?, turnID: String?, after place: String?,
             updates: AsyncThrowingStream<ChatUpdate, any Error>.Continuation
         ) {
             self.client = client
             self.start = start
             self.turnID = turnID
             self.updates = updates
+            guard let place, let known = Place(place) else { return }
+            (lastID, log) = (place, known.log)
         }
 
         mutating func run() async throws {
@@ -263,7 +268,8 @@ public struct ChatClient: Sendable {
                 previous = (event.lastEventID, isNew)
                 guard isNew else { continue }
                 if place != nil { lastID = event.lastEventID }
-                guard let frame = ChatFrame(id: place?.number, event: event.name, data: event.data) else { continue }
+                guard var frame = ChatFrame(id: place?.number, event: event.name, data: event.data) else { continue }
+                if place != nil { frame.place = event.lastEventID }
                 failures = 0
                 received = true
                 switch frame.event {
