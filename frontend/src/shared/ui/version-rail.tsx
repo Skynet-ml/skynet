@@ -58,16 +58,17 @@ function VersionRow({
   index,
   selected,
   onSelect,
+  scoreDecimals,
 }: {
   versions: RailVersion[];
   index: number;
   selected: boolean;
   onSelect: () => void;
+  scoreDecimals?: number;
 }) {
   const version = versions[index];
   if (!version) return null;
   const delta = deltaFromPrevious(versions, index);
-  const isLatest = versions.length > 1 && index === versions.length - 1;
   return (
     <DropdownMenuItem
       onSelect={onSelect}
@@ -78,20 +79,19 @@ function VersionRow({
         className={cn("size-3.5 shrink-0 text-primary", !selected && "invisible")}
         aria-hidden="true"
       />
-      <span className={cn("w-8 shrink-0 font-mono", selected && "font-semibold")}>
+      <span className={cn("min-w-8 shrink-0", selected && "font-semibold")}>
         {formatMsg("optimization.blackbox.versions.label", { n: version.number })}
       </span>
       {version.score !== undefined && (
         <span className={version.score == null ? "text-muted-foreground/60" : undefined}>
-          {formatBlackboxScore(version.score)}
+          {formatBlackboxScore(version.score, scoreDecimals)}
         </span>
       )}
       {delta != null && (
-        <span className="text-muted-foreground/80">{formatBlackboxDelta(delta)}</span>
+        <span className="text-muted-foreground/80">{formatBlackboxDelta(delta, scoreDecimals)}</span>
       )}
       <span className="ms-auto flex shrink-0 items-center gap-1.5 text-[0.6875rem] text-muted-foreground">
         {version.isBest && <BestMark />}
-        {isLatest && <span>{msg("optimization.blackbox.versions.latest")}</span>}
         {version.isSeed && <span>{msg("optimization.blackbox.versions.starting_point")}</span>}
       </span>
     </DropdownMenuItem>
@@ -109,12 +109,15 @@ export function VersionRail({
   index,
   onSelect,
   triggerId = "blackbox-version-trigger",
+  scoreDecimals,
 }: {
   versions: RailVersion[];
   index: number;
   onSelect: (index: number) => void;
   /** The list button's id, for a host that moves focus back to it. */
   triggerId?: string;
+  /** How many decimals every score of the run shows (see runScoreDecimals). */
+  scoreDecimals?: number;
 }) {
   const current = versions[index];
   if (!current) return null;
@@ -125,7 +128,7 @@ export function VersionRail({
   const scoreLabel = current.score !== undefined && (
     <span className="text-muted-foreground">
       {"· "}
-      {formatBlackboxScore(current.score)}
+      {formatBlackboxScore(current.score, scoreDecimals)}
     </span>
   );
 
@@ -145,7 +148,7 @@ export function VersionRail({
         >
           <CaretLeft aria-hidden="true" />
         </Button>
-        <DropdownMenu>
+        <DropdownMenu dir="ltr">
           <DropdownMenuTrigger asChild>
             <Button
               id={triggerId}
@@ -176,22 +179,21 @@ export function VersionRail({
           </DropdownMenuTrigger>
           <DropdownMenuContent
             align="start"
-            className={cn("overflow-hidden p-0", scored ? "w-72" : "w-auto min-w-28")}
+            className={cn(
+              "max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))]",
+              scored ? "w-72" : "min-w-36",
+            )}
           >
-            <div
-              className="max-h-[min(18rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto py-1"
-              dir="ltr"
-            >
-              {newestFirst.map((i) => (
-                <VersionRow
-                  key={versions[i]?.number ?? i}
-                  versions={versions}
-                  index={i}
-                  selected={i === index}
-                  onSelect={() => onSelect(i)}
-                />
-              ))}
-            </div>
+            {newestFirst.map((i) => (
+              <VersionRow
+                key={versions[i]?.number ?? i}
+                versions={versions}
+                index={i}
+                selected={i === index}
+                onSelect={() => onSelect(i)}
+                scoreDecimals={scoreDecimals}
+              />
+            ))}
           </DropdownMenuContent>
         </DropdownMenu>
         <Button

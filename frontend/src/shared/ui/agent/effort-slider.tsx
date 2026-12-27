@@ -8,10 +8,11 @@ import {
   sliderStops,
   stepEffort,
 } from "@/shared/lib/effort-slider";
+import type { PriceRange } from "@/shared/lib/model-catalog";
 import { effortLabel } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { ArrowCounterClockwise, CaretRight, Lightning, RocketLaunch } from "@/shared/ui/icons";
+import { ArrowCounterClockwise, CaretRight, Lightning } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // Track height in px; the thumb is a little taller than the track.
@@ -105,6 +106,8 @@ function useReducedMotion(): boolean {
   );
 }
 
+const preventDefault = (e: Event) => e.preventDefault();
+
 /** The screen-reader hint for a slider level; `null` is the model default. */
 export function effortHint(level: string | null): string {
   switch (level) {
@@ -127,10 +130,28 @@ export function effortHint(level: string | null): string {
   }
 }
 
+/** One speed tier toggle; `price` is its live price range as multiples of the standard price. */
+interface SpeedTier {
+  on: boolean;
+  onChange: (on: boolean) => void;
+  price?: PriceRange | null;
+}
+
+// One decimal is enough to tell 1.8x from 2x; a range shows that providers price the tier differently.
+const priceTimes = ([low, high]: PriceRange) => {
+  const fmt = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 1 });
+  return fmt(low) === fmt(high) ? fmt(low) : `${fmt(low)}–${fmt(high)}`;
+};
+
 interface EffortSliderProps {
   efforts: readonly string[];
   value: string | null;
   onChange: (effort: string | null) => void;
+  /**
+   * Called with the level under the pointer when a press on the track ends, also when the level is
+   * the same. A cancelled press calls nothing. Given, the track takes no focus.
+   */
+  onCommit?: (effort: string | null) => void;
   /** The model the levels belong to; absent shows no model line. */
   modelName?: string;
   /** Opens or closes the model list; the model name becomes its button. */
@@ -139,9 +160,9 @@ interface EffortSliderProps {
   modelsOpen?: boolean;
   hintFor: (level: string | null) => string;
   /** The fast mode toggle; absent when the model does not take fast mode. */
-  fast?: { on: boolean; onChange: (on: boolean) => void } | null;
+  fast?: SpeedTier | null;
   /** The Ultrafast tier toggle; absent when the model has no Ultrafast endpoint. */
-  ultrafast?: { on: boolean; onChange: (on: boolean) => void } | null;
+  ultrafast?: SpeedTier | null;
   /**
    * The level reset picks for a model whose default runs without thinking.
    * Given, the track has no default stop and starts at the lowest level.
@@ -162,6 +183,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
       efforts,
       value,
       onChange,
+      onCommit,
       modelName,
       onPickModel,
       modelsOpen = false,
@@ -169,10 +191,13 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
       fast,
       ultrafast,
       defaultLevel,
-      showReset = true,
+      showReset: resetShown = true,
     },
     ref,
   ) {
+    // A model with no effort levels keeps only its name line and speed toggle.
+    const hasLevels = efforts.length > 0;
+    const showReset = resetShown && hasLevels;
     const withDefault = defaultLevel === undefined;
     const stops = sliderStops(efforts, withDefault);
     const index = Math.max(0, stops.indexOf(value));
@@ -195,6 +220,23 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
     const dragging = React.useRef(false);
     const [hovered, setHovered] = React.useState<number | null>(null);
 
+    const speed = ultrafast?.on ? "ultrafast" : fast?.on ? "fast" : "off";
+    // One button holds both tiers: a click turns Fast on or off, and the second click of a double
+    // click picks Ultrafast. A keyboard press (detail 0) steps through the tiers instead.
+    const pickSpeed = (clicks: number) => {
+      const setTier = (tier: "off" | "fast" | "ultrafast") => {
+        if (tier === "ultrafast") ultrafast?.onChange(true);
+        else if (ultrafast?.on) ultrafast.onChange(false);
+        if (tier === "fast") fast?.onChange(true);
+        else if (fast?.on && tier === "off") fast.onChange(false);
+      };
+      if (clicks >= 2 && ultrafast) setTier("ultrafast");
+      else if (clicks === 0 && ultrafast)
+        setTier(speed === "off" && fast ? "fast" : speed === "ultrafast" ? "off" : "ultrafast");
+      else if (clicks === 1) setTier(speed === "off" && fast ? "fast" : speed === "off" ? "ultrafast" : "off");
+      else setTier(speed === "off" ? "fast" : "off");
+    };
+
     const isRtl = (el: Element | null) => !!el && getComputedStyle(el).direction === "rtl";
 
     const stopAt = (clientX: number): number | null => {
@@ -215,6 +257,13 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
       if (next !== level) onChange(next);
     };
 
+    // A touch also sends mouse events after its release. The commit can close the slider, and then
+    // they would press what is under it. The listener has no cleanup: the release comes after the close.
+    const commits = Boolean(onCommit);
+    React.useEffect(() => {
+      if (commits) trackRef.current?.addEventListener("touchend", preventDefault);
+    }, [commits]);
+
     // The thumb's center travels inside the track, half a track height from
     // each end, so the end stops sit inside the pill.
     const inset = TRACK_PX / 2;
@@ -234,53 +283,45 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
     return (
       // Radix menus block Tab; letting it through reaches the fast button.
       <div
-        className="effort-charge flex w-full flex-col gap-0 px-3.5 pb-3.5 pt-3"
+        className="effort-charge flex w-full flex-col gap-0 rounded-[inherit] px-3.5 pb-3.5 pt-3"
         style={{ "--effort-heat": charge.heat } as React.CSSProperties}
         onKeyDown={(e) => {
           if (e.key === "Tab") e.stopPropagation();
         }}
       >
-        <div className="flex items-start gap-2">
-          {fast ? (
-            <TooltipButton side="top" tooltip={msg("agent.model_menu.fast")}>
+        <div className="flex items-start gap-2 rounded-[inherit]">
+          {fast || ultrafast ? (
+            <TooltipButton
+              side="top"
+              tooltip={
+                <span className="flex flex-col">
+                  <span>{msg(ultrafast ? "agent.model_menu.fast_double" : "agent.model_menu.fast")}</span>
+                  {fast?.price ? (
+                    <span>{msg("agent.model_menu.fast_price", { range: priceTimes(fast.price) })}</span>
+                  ) : null}
+                  {ultrafast?.price ? (
+                    <span>{msg("agent.model_menu.ultrafast_price", { range: priceTimes(ultrafast.price) })}</span>
+                  ) : null}
+                </span>
+              }
+            >
               <button
                 type="button"
-                aria-pressed={fast.on}
-                aria-label={msg("agent.model_menu.fast")}
-                onClick={() => fast.onChange(!fast.on)}
+                aria-pressed={speed !== "off"}
+                aria-label={msg(speed === "ultrafast" ? "agent.model_menu.ultrafast" : "agent.model_menu.fast")}
+                onClick={(e) => pickSpeed(e.detail)}
                 className={cn(
-                  "flex size-6 shrink-0 items-center justify-center rounded-full transition-colors",
-                  "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
-                  fast.on
+                  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex h-6 min-w-6 shrink-0 items-center justify-center rounded-full px-0.5 press duration-150 ease-out motion-reduce:transition-none",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  speed !== "off"
                     ? "text-primary hover:bg-primary/10"
                     : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
                 )}
               >
-                <Lightning aria-hidden weight={fast.on ? "fill" : "bold"} className="size-4" />
+                <SpeedBolts ultrafast={speed === "ultrafast"} filled={speed !== "off"} />
               </button>
             </TooltipButton>
-          ) : (
-            !ultrafast && <span aria-hidden className="size-6 shrink-0" />
-          )}
-          {ultrafast && (
-            <TooltipButton side="top" tooltip={msg("agent.model_menu.ultrafast")}>
-              <button
-                type="button"
-                aria-pressed={ultrafast.on}
-                aria-label={msg("agent.model_menu.ultrafast")}
-                onClick={() => ultrafast.onChange(!ultrafast.on)}
-                className={cn(
-                  "flex size-6 shrink-0 items-center justify-center rounded-full transition-colors",
-                  "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
-                  ultrafast.on
-                    ? "text-primary hover:bg-primary/10"
-                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
-                )}
-              >
-                <RocketLaunch aria-hidden weight={ultrafast.on ? "fill" : "bold"} className="size-4" />
-              </button>
-            </TooltipButton>
-          )}
+          ) : null}
           {onPickModel ? (
             <button
               type="button"
@@ -290,10 +331,17 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
               className={cn(
                 "flex min-w-0 flex-1 cursor-pointer flex-col items-center rounded-lg px-2 text-muted-foreground transition-colors duration-150 motion-reduce:transition-none",
                 "hover:bg-accent/60",
-                "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                // A side with no button lets the hover reach the panel edge, like the add-provider row.
+                // The padding keeps the name centered under the panel.
+                !(fast || ultrafast) && cn("-ms-3.5 rounded-s-none", showReset ? "ps-[3.625rem]" : "ps-[1.375rem]"),
+                !showReset && cn("-me-3.5 rounded-e-none", fast || ultrafast ? "pe-[3.375rem]" : "pe-[1.375rem]"),
+                // With no slider below, the button is the whole panel, so the hover fills its height too.
+                !hasLevels && "-mb-3.5 -mt-3 pb-3.5 pt-3",
+                "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                !hasLevels && cn("rounded-[inherit] focus-visible:ring-inset", (fast || ultrafast) && "rounded-s-lg"),
               )}
             >
-              {levelLabel}
+              {hasLevels && levelLabel}
               <span className="flex max-w-full items-center justify-center gap-1 text-base font-normal">
                 <span className="min-w-0 truncate" dir="ltr">
                   {modelName}
@@ -308,7 +356,7 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
               </span>
             </button>
           ) : (
-            <div className="flex min-w-0 flex-1 flex-col items-center">{levelLabel}</div>
+            <div className="flex min-w-0 flex-1 flex-col items-center">{hasLevels && levelLabel}</div>
           )}
           {showReset && (
             <TooltipButton side="top" tooltip={msg("agent.model_menu.effort_reset")}>
@@ -321,11 +369,11 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
                 }}
                 className={cn(
                   "group/reset flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-muted-foreground",
-                  "transition-[background-color,color,transform] duration-150 motion-reduce:transition-none",
-                  "hover:bg-accent hover:text-foreground active:scale-90",
+                  "transition-[background-color,color,scale] duration-150 motion-reduce:transition-none",
+                  "hover:bg-accent hover:text-foreground active:scale-90 motion-reduce:active:scale-100",
                   // At the default there is nothing to reset, so the button stays still.
                   "aria-disabled:cursor-default aria-disabled:opacity-40 aria-disabled:hover:bg-transparent aria-disabled:hover:text-muted-foreground aria-disabled:active:scale-100",
-                  "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+                  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                 )}
               >
                 <ArrowCounterClockwise
@@ -348,13 +396,14 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
         ) : null}
 
         <div
+          hidden={!hasLevels}
           ref={(el) => {
             trackRef.current = el;
             if (typeof ref === "function") ref(el);
             else if (ref) ref.current = el;
           }}
           role="slider"
-          tabIndex={0}
+          tabIndex={onCommit ? -1 : 0}
           aria-label={msg("agent.model_menu.effort_label")}
           aria-valuemin={0}
           aria-valuemax={stops.length - 1}
@@ -383,15 +432,19 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
             else if (e.pointerType === "mouse") setHovered(stopAt(e.clientX));
           }}
           onPointerLeave={() => setHovered(null)}
-          onPointerUp={() => {
+          onPointerUp={(e) => {
+            const pressed = dragging.current;
             dragging.current = false;
+            if (!pressed || !onCommit) return;
+            const at = stopAt(e.clientX);
+            onCommit(at === null ? level : (stops[at] ?? null));
           }}
           onPointerCancel={() => {
             dragging.current = false;
           }}
           className={cn(
             "group relative mt-2 h-5 cursor-pointer touch-none rounded-full",
-            "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           )}
         >
           {/* The glow sits outside the track, which clips the fill to its pill. */}
@@ -552,3 +605,22 @@ export const EffortSlider = React.forwardRef<HTMLDivElement, EffortSliderProps>(
     );
   },
 );
+
+/** One bolt for Fast, two for Ultrafast. */
+export function SpeedBolts({
+  ultrafast,
+  filled,
+  className,
+}: {
+  ultrafast: boolean;
+  filled: boolean;
+  className?: string;
+}) {
+  const weight = filled ? "fill" : "bold";
+  return (
+    <span aria-hidden className={cn("flex items-center", className)}>
+      <Lightning weight={weight} className="size-4" />
+      {ultrafast && <Lightning weight={weight} className="-ms-2 size-4" />}
+    </span>
+  );
+}

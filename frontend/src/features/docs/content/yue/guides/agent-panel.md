@@ -47,7 +47,7 @@ Agent 亦可以做操作。安全操作包括：
 - 提交、取消、複製、重試、繼續或者重新執行一個運行，同埋取消多個運行。
 
 > [!NOTE]
-> Agent 只會經你喺 **設定 → 連接器** 連接嘅網頁搜尋 MCP 伺服器（例如 Exa、Tavily、Parallel 或 Firecrawl）讀網頁。冇呢類伺服器嘅話，Agent 會叫你貼上內容。
+> Agent 只會經你喺 **設定 → 連接器** 連接嘅網頁搜尋 MCP 伺服器（例如 Exa、Tavily 或 Firecrawl）讀網頁。冇呢類伺服器嘅話，Agent 會叫你貼上內容。
 
 ## 信任模式
 

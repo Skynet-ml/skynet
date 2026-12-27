@@ -146,32 +146,37 @@ test("the tab reloads while a check is due or running, waits for the next one, a
 
 test("scoreGain rounds to the shown precision so a tiny change reads as none", () => {
   assert.equal(
-    scoreGain({ incumbent_score: 0.5, candidate_score: 0.512 } as ContinuousCycle),
+    scoreGain({ incumbent_score: 0.5, candidate_score: 0.512 } as ContinuousCycle, 3),
     0.012,
   );
   assert.equal(
-    scoreGain({ incumbent_score: 0.781, candidate_score: 0.744 } as ContinuousCycle),
+    scoreGain({ incumbent_score: 0.781, candidate_score: 0.744 } as ContinuousCycle, 3),
     -0.037,
   );
   assert.equal(
-    scoreGain({ incumbent_score: 0.6666667, candidate_score: 0.6666666 } as ContinuousCycle),
+    scoreGain({ incumbent_score: 0.6666667, candidate_score: 0.6666666 } as ContinuousCycle, 3),
     0,
   );
-  assert.equal(scoreGain({ incumbent_score: 0.7, candidate_score: 0.6996 } as ContinuousCycle), 0);
-  assert.equal(scoreGain({ incumbent_score: null, candidate_score: 0.7 } as ContinuousCycle), null);
+  assert.equal(scoreGain({ incumbent_score: 0.7, candidate_score: 0.6996 } as ContinuousCycle, 3), 0);
+  assert.equal(scoreGain({ incumbent_score: null, candidate_score: 0.7 } as ContinuousCycle, 3), null);
   // The gain is the difference of the shown scores: 0.812 -> 0.812 is no gain, 0.812 -> 0.813 is +0.001.
   assert.equal(
-    scoreGain({ incumbent_score: 0.8116, candidate_score: 0.8124 } as ContinuousCycle),
+    scoreGain({ incumbent_score: 0.8116, candidate_score: 0.8124 } as ContinuousCycle, 3),
     0,
   );
   assert.equal(
-    scoreGain({ incumbent_score: 0.8124, candidate_score: 0.8126 } as ContinuousCycle),
+    scoreGain({ incumbent_score: 0.8124, candidate_score: 0.8126 } as ContinuousCycle, 3),
     0.001,
   );
   // A half-way score: toFixed shows 0.1235 as 0.123, so 0.123 -> 0.125 is +0.002.
   assert.equal(
-    scoreGain({ incumbent_score: 0.1235, candidate_score: 0.125 } as ContinuousCycle),
+    scoreGain({ incumbent_score: 0.1235, candidate_score: 0.125 } as ContinuousCycle, 3),
     0.002,
+  );
+  // One more decimal shows the small gain.
+  assert.equal(
+    scoreGain({ incumbent_score: 0.7, candidate_score: 0.6996 } as ContinuousCycle, 4),
+    -0.0004,
   );
 });
 

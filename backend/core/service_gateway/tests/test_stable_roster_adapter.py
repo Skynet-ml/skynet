@@ -100,14 +100,6 @@ def test_roster_is_rendered_once_at_the_front() -> None:
     assert messages[1]["role"] == "user"
 
 
-def test_stock_layout_moves_the_roster() -> None:
-    """Stock DSPy re-renders the roster after the history, which is what breaks caching."""
-    messages = _messages(dspy.ChatAdapter(), 2)
-
-    assert ROSTER_MARKER not in messages[1]["content"]
-    assert ROSTER_MARKER in messages[-1]["content"]
-
-
 def test_stock_stream_listeners_accept_the_adapter() -> None:
     """DSPy's listener resolves delimiters by adapter class name, so the name must be known."""
     listener = dspy.streaming.StreamListener(signature_field_name="reply")

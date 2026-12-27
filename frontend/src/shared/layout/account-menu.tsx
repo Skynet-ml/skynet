@@ -2,22 +2,26 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { endSession } from "@/shared/lib/end-session";
 import { Desktop, DownloadSimple, Gear, SignOut } from "@/shared/ui/icons";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
+import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import {
   type LinkedAccount,
   unlinkHostedAccount,
@@ -131,7 +135,7 @@ export function AccountMenu({
   const isRtl = dir === "rtl";
   // The collapsed-rail tooltip reads toward the content area: right in LTR, left in RTL.
   const tooltipSide = isRtl ? "left" : "right";
-  const { setOpen: setSettingsOpen } = useSettingsModal();
+  const { setOpen: setSettingsOpen } = useSettingsActions();
   const [open, setOpen] = React.useState(false);
   // Read the link again on each open: the sign-in finishes in the browser.
   const [reads, setReads] = React.useState(0);
@@ -164,7 +168,7 @@ export function AccountMenu({
     <button
       type="button"
       aria-label={msg("app.shell.account.aria")}
-      className="flex items-center justify-center rounded-full transition-transform duration-150 active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+      className="flex items-center justify-center rounded-full press duration-150 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Avatar image={image} label={name} size={28} device={deviceAvatar} />
     </button>
@@ -172,7 +176,7 @@ export function AccountMenu({
     <button
       type="button"
       aria-label={msg("app.shell.account.aria")}
-      className="group flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-start transition-colors duration-200 hover:bg-sidebar-accent/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+      className="group flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-start transition-colors duration-200 hover:bg-sidebar-accent/40 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <Avatar image={image} label={name} size={28} device={deviceAvatar} />
       {/* Physical edge from the UI dir, not logical `text-start`: the name keeps
@@ -216,8 +220,10 @@ export function AccountMenu({
         align={align}
         dir={dir}
         className={cn(COMPACT_POPOVER_PANEL_CLASS, "w-64 max-w-[90vw]")}
+        onKeyDown={moveByMenuKeys}
         collisionPadding={12}
       >
+        <SlidingHighlight />
         {/* Identity header — who you're signed in as. Deliberately non-interactive:
             account and general settings both live in the items below, so a click
             target here would just duplicate the Settings row. Surfaces the email,
@@ -238,7 +244,7 @@ export function AccountMenu({
           </span>
         </div>
 
-        <div role="separator" className="my-1 h-px bg-border/60" />
+        <div role="separator" className={menuSeparatorClass} />
 
         <button
           type="button"
@@ -264,17 +270,13 @@ export function AccountMenu({
             Log out there unlinks the hosted account, so it shows only when linked. */}
         {(!local || linked) && (
           <>
-            <div role="separator" className="my-1 h-px bg-border/60" />
+            <div role="separator" className={menuSeparatorClass} />
 
             <button
               type="button"
               onClick={() => {
                 close();
-                if (!local) {
-                  void signOut({ callbackUrl: "/login" });
-                  return;
-                }
-                unlinkHostedAccount().catch(() =>
+                (local ? unlinkHostedAccount() : endSession("/login")).catch(() =>
                   toast.error(msg("local_identity.sign_out_failed")),
                 );
               }}

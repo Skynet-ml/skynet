@@ -233,6 +233,92 @@ def test_two_pages_that_lock_an_existing_free_row_at_once_get_one_lease(
     assert len({result["holder"] for result in results.values()}) == 1
 
 
+def test_two_first_saves_at_once_keep_one_and_show_it_to_the_other(
+    database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Both saves find no row; the one whose insert fails runs again and answers with the draft that landed."""
+    app = _app(database)
+    _gate_locked_reads(monkeypatch)
+    results: dict[str, dict] = {}
+
+    def save(page: str) -> None:
+        """Save from revision 0.
+
+        Args:
+            page: The page, and its setup text.
+        """
+        results[page] = (
+            TestClient(app)
+            .put(
+                _PATH,
+                json={**_BODY, "values": {"k": page}},
+                params={"base_revision": 0, "conversation_id": _CHAT, "writer": page, "seq": 1},
+            )
+            .json()
+        )
+
+    threads = [threading.Thread(target=save, args=(page,)) for page in ("page-a", "page-b")]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    winner, loser = sorted(results, key=lambda page: not results[page]["changed"])
+    assert results[winner]["changed"] is True
+    assert results[loser] == {**results[winner], "changed": False}
+    assert (results[loser]["revision"], results[loser]["writer"]) == (1, winner)
+    assert results[loser]["draft"]["values"] == {"k": winner}
+
+
+def test_a_renewal_that_waits_for_an_open_save_keeps_the_saved_draft(database: Engine) -> None:
+    """The renewal waits for the save's row lock, then changes the lease and nothing else."""
+    app = _app(database)
+    client = TestClient(app)
+    client.put(_PATH, json=_BODY, params={"base_revision": 0, "conversation_id": _CHAT})
+    body = {"conversation_id": _CHAT, "writer": "page-a"}
+    client.post(_LOCK, json=body)
+    results: list[dict] = []
+    renewal = threading.Thread(target=lambda: results.append(TestClient(app).post(_LOCK, json=body).json()))
+    with Session(database) as session:
+        row = session.get(SetupDraftModel, ("alice", _CHAT), with_for_update=True)
+        assert row is not None
+        row.draft_values = {"k": "saved"}
+        row.revision = 2
+        session.flush()
+        renewal.start()
+        renewal.join(timeout=0.5)
+        assert renewal.is_alive()
+        session.commit()
+    renewal.join(timeout=10)
+
+    assert results[0]["held"] is True
+    with Session(database) as session:
+        stored = session.get(SetupDraftModel, ("alice", _CHAT))
+        assert stored is not None
+        assert (stored.revision, stored.draft_values, stored.lock_client_id) == (2, {"k": "saved"}, "page-a")
+
+
+def test_a_save_answers_with_its_own_revision_when_a_later_write_lands_first(
+    database: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A write that lands between a save's commit and its answer does not enter that answer."""
+    app = _app(database)
+
+    class OvertakenSession(Session):
+        """Session whose commit is followed at once by another client's write."""
+
+        def commit(self) -> None:
+            """Commit, then let the other write land."""
+            super().commit()
+            with database.begin() as other:
+                other.execute(text("UPDATE setup_drafts SET revision = 2, draft_values = '{}'"))
+
+    monkeypatch.setattr(setup_draft, "Session", OvertakenSession)
+    answer = TestClient(app).put(_PATH, json=_BODY, params={"base_revision": 0, "conversation_id": _CHAT}).json()
+
+    assert (answer["revision"], answer["changed"], answer["draft"]["values"]) == (1, True, {"k": "seed"})
+
+
 def test_a_page_take_over_on_a_cached_row_cannot_move_the_agent_lease(database: Engine) -> None:
     """The locked read refreshes a row the session already holds, so it sees the agent's new lease."""
     app = _app(database)

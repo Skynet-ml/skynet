@@ -766,6 +766,63 @@ def test_a_down_shard_fails_a_tree_object_read_that_no_other_shard_answers(
         down.dispose()
 
 
+def test_a_batch_read_asks_the_other_shards_only_for_the_missing_ids(
+    main: Engine, shard: Engine, two_shard_log: StepLogStore
+) -> None:
+    """The run's own shard answers first; the next shard gets only the ids that it did not have, or no query."""
+    on_main, on_shard = _a_run_on(two_shard_log.shards, MAIN), _a_run_on(two_shard_log.shards, "s2")
+    two_shard_log.put_object(on_main, "a" * 64, b"on main")
+    two_shard_log.put_object(on_shard, "b" * 64, b"on s2")
+    two_shard_log.flush()
+    asked: list[tuple[str, set[str]]] = []
+    for name, engine in ((MAIN, main), ("s2", shard)):
+
+        def record(*args: Any, name: str = name) -> None:
+            """Record the object ids of a tree object query.
+
+            Args:
+                *args: The event's values; the third is the SQL and the fourth its bind values.
+                name: The shard that runs the query.
+            """
+            if "FROM tree_objects" in args[2]:
+                asked.append((name, {value for value in args[3] if len(value) == 64}))
+
+        event.listen(engine, "before_cursor_execute", record)
+
+    ids = ["a" * 64, "b" * 64]
+    assert dict(two_shard_log.get_objects(on_main, ids)) == {"a" * 64: b"on main", "b" * 64: b"on s2"}
+    assert asked == [(MAIN, set(ids)), ("s2", {"b" * 64})]
+    asked.clear()
+    assert dict(two_shard_log.get_objects(on_shard, ids)) == {"a" * 64: b"on main", "b" * 64: b"on s2"}
+    assert asked == [("s2", set(ids)), (MAIN, {"a" * 64})]
+    asked.clear()
+    assert dict(two_shard_log.get_objects(on_main, ids[:1])) == {"a" * 64: b"on main"}
+    assert asked == [(MAIN, {"a" * 64})]
+
+
+def test_a_down_shard_fails_a_batch_read_only_when_an_id_is_still_missing(
+    main: Engine, objects: LocalObjectStore, tmp_path: Path
+) -> None:
+    """A group that the other shards answer in full reads; one more missing id raises, so an outage is not a miss."""
+    down = create_engine(f"sqlite:///{tmp_path / 'missing' / 's2.sqlite'}")
+    shards = ShardMap(main, {"s2": down})
+    store = StepLogStore(main, objects, "w1", flush_window_seconds=60.0, shards=shards)
+    try:
+        reader, other = _a_run_on(shards, MAIN), _a_run_on(shards, "s2")
+        stored = {"a" * 64: b"one", "b" * 64: b"two"}
+        for object_id, data in stored.items():
+            store.put_object(reader, object_id, data)
+        store.flush()
+
+        for run_id in (reader, other):
+            assert dict(store.get_objects(run_id, stored)) == stored
+            with pytest.raises(OperationalError):
+                list(store.get_objects(run_id, [*stored, "d" * 64]))
+    finally:
+        store.close()
+        down.dispose()
+
+
 @pytest.mark.parametrize(("down", "up"), [("s2", MAIN), (MAIN, "s2")])
 def test_a_failed_shard_does_not_stop_the_flushes_of_the_other_shard(
     main: Engine, shard: Engine, two_shard_log: StepLogStore, monkeypatch, down: str, up: str

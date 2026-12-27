@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import logging
+import socket
+import traceback
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+import anyio
+import dspy
+import httpx
 import pytest
+from anyio import to_thread
 from pydantic import SecretStr
 
 from core.api import model_catalog
@@ -20,12 +29,13 @@ from core.models import ModelConfig
 from core.service_gateway.language_models import (
     _DEFAULT_REASONING_MAX_TOKENS,
     _OPENAI_REASONING_MAX_TOKENS,
+    OWN_KEY_CALL,
     CustomStreamWrapper,
     MeteredLM,
+    OwnKeyLM,
     _apply_managed_gateway,
     _translate_gateway_reasoning,
     apply_model_reasoning_config,
-    apply_reasoning_effort,
     build_language_model,
     canonical_model_id,
     install_openrouter_served_model_patch,
@@ -346,7 +356,7 @@ def test_build_language_model_sends_the_unpicked_effort(
 def test_build_language_model_keeps_an_explicit_effort(monkeypatch: pytest.MonkeyPatch) -> None:
     """A caller's effort wins over the unpicked default."""
     monkeypatch.setattr(model_catalog, "_cached_response", _haiku_catalog())
-    config = apply_reasoning_effort(_cfg(name="openrouter/anthropic/claude-haiku-5.5"), "high")
+    config = _cfg(name="openrouter/anthropic/claude-haiku-5.5", extra={"reasoning_effort": "high"})
     with patch("core.service_gateway.language_models.MeteredLM") as mock_cls:
         build_language_model(config)
 
@@ -450,17 +460,9 @@ def test_apply_reasoning_config_non_reasoning_model_is_floored_plain() -> None:
     assert out.extra == {}
 
 
-def test_apply_reasoning_effort_none_is_a_no_op() -> None:
-    """No chosen effort returns the config unchanged."""
-    config = ModelConfig(name="openai/gpt-5")
-
-    assert apply_reasoning_effort(config, None) is config
-
-
-def test_apply_reasoning_effort_overrides_reasoning_model_default() -> None:
-    """A chosen effort survives the reasoning defaults and beats the "medium" one."""
-    config = apply_reasoning_effort(ModelConfig(name="openai/gpt-5"), "high")
-    out = apply_model_reasoning_config(config)
+def test_caller_effort_beats_the_reasoning_model_default() -> None:
+    """A caller's reasoning_effort in extra beats the "medium" default."""
+    out = apply_model_reasoning_config(ModelConfig(name="openai/gpt-5", extra={"reasoning_effort": "high"}))
 
     assert out.extra["reasoning_effort"] == "high"
 
@@ -745,3 +747,207 @@ def test_metered_lm_judges_function_calling_on_the_proxied_model(proxied: str, s
     lm = MeteredLM(model=f"litellm_proxy/{proxied}", api_key="k", api_base="http://proxy")
 
     assert lm.supports_function_calling is supported
+
+
+_OWN_KEY = "sk-MARKER-own-key-Zq7Xv"
+
+
+def _own_key_lm(name: str, base_url: str | None = None, **extra: Any) -> Any:
+    """Build the client of a hosted chat call on a saved key, with no retry.
+
+    Args:
+        name: The model id.
+        base_url: The custom endpoint, if any.
+        **extra: More call settings.
+
+    Returns:
+        The client.
+    """
+    config = ModelConfig(
+        name=name,
+        token_source="byok",
+        base_url=base_url,
+        extra={"api_key": _OWN_KEY, OWN_KEY_CALL: True, "num_retries": 0, **extra},
+    )
+    return build_language_model(config, disable_cache=True)
+
+
+async def _call(lm: Any, way: str) -> Any:
+    """Call a model in one of the three ways that a chat turn does.
+
+    Args:
+        lm: The client.
+        way: ``sync``, ``stream`` (a synchronous call whose chunks go to the event loop) or ``async``.
+
+    Returns:
+        The outputs.
+    """
+    messages = [{"role": "user", "content": "hi"}]
+    if way == "async":
+        return await lm.acall(messages=messages)
+    if way == "sync":
+        return await asyncio.to_thread(lm, messages=messages)
+    send, receive = anyio.create_memory_object_stream[Any](100)
+
+    def streamed() -> Any:
+        """Call the model with a stream for its chunks."""
+        with dspy.context(send_stream=send):
+            return lm(messages=messages)
+
+    with send, receive:
+        return await to_thread.run_sync(streamed)
+
+
+@pytest.fixture
+def endpoint(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Answer the network under the HTTP client, so the client's own redirect rule still runs.
+
+    Returns:
+        ``dialed`` (each request), ``answer`` (builds a response) and ``address`` (the DNS answer).
+    """
+    state = SimpleNamespace(dialed=[], answer=None, address="93.184.216.34")
+
+    def dial(request: httpx.Request) -> httpx.Response:
+        """Record the request and answer it."""
+        state.dialed.append(request)
+        return state.answer(request)
+
+    async def dial_async(_self: Any, request: httpx.Request) -> httpx.Response:
+        """Record the request and answer it, on the event loop."""
+        return dial(request)
+
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", lambda _self, request: dial(request))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", dial_async)
+    monkeypatch.setattr(
+        socket, "getaddrinfo", lambda *_args, **_kwargs: [(socket.AF_INET, 1, 6, "", (state.address, 443))]
+    )
+    return state
+
+
+@pytest.mark.parametrize("way", ["sync", "stream", "async"])
+@pytest.mark.parametrize("model", ["openai/local", "openai/gpt-5.5", "openai/o1-pro"])
+async def test_an_own_endpoint_gets_one_checked_address_and_no_redirect(
+    endpoint: SimpleNamespace, way: str, model: str
+) -> None:
+    """The call dials the address that the check gave, and a redirect to a metadata address ends it (SKY-1708)."""
+    endpoint.answer = lambda _request: httpx.Response(
+        307, headers={"location": "http://169.254.169.254/latest/meta-data"}
+    )
+    lm = _own_key_lm(model, "https://models.example.com/v1", reasoning_effort="high")
+    with pytest.raises(Exception, match=r"307|[Rr]edirect"):
+        await _call(lm, way)
+    assert {(r.url.host, r.headers["host"], r.url.path) for r in endpoint.dialed} == {
+        ("93.184.216.34", "models.example.com", "/v1/chat/completions")
+    }
+    assert lm.usage_totals.own_key_failed
+
+
+@pytest.mark.parametrize("address", ["10.0.0.5", "127.0.0.1", "169.254.169.254", "100.64.0.1"])
+@pytest.mark.parametrize("way", ["sync", "stream", "async"])
+async def test_an_own_endpoint_with_a_private_address_gets_no_call(
+    endpoint: SimpleNamespace, way: str, address: str
+) -> None:
+    """DNS is read again for each call, so an address that turned private stops it (SKY-1708)."""
+    endpoint.address = address
+    lm = _own_key_lm("openai/local", "https://models.example.com/v1")
+    with pytest.raises(ValueError, match=r"private|metadata"):
+        await _call(lm, way)
+    assert endpoint.dialed == []
+
+
+async def test_a_model_that_leaves_the_pinned_client_reaches_no_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LiteLLM's Responses route has its own client, so it gets a host that does not exist (SKY-1708)."""
+    sent: list[str] = []
+
+    async def send(_self: httpx.AsyncClient, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+        """Record the host and refuse the call."""
+        sent.append(request.url.host)
+        return httpx.Response(400, json={"error": {"message": "no"}}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    monkeypatch.setattr(
+        "core.service_gateway.language_models._pinned_address", lambda *_args, **_kwargs: "93.184.216.34"
+    )
+    with pytest.raises(dspy.LMError):
+        await _call(_own_key_lm("openai/responses/local", "https://models.example.com/v1"), "async")
+    assert set(sent) == {"own-endpoint.invalid"}
+
+
+def _chain(error: BaseException) -> str:
+    """Return the traceback, and the text of every value that an exception and its causes hold.
+
+    Args:
+        error: The exception.
+
+    Returns:
+        The text.
+    """
+    found = traceback.format_exception(error)
+    current: BaseException | None = error
+    while current is not None:
+        found += [repr(value) for value in (*current.args, *vars(current).values())]
+        found += [
+            f"{value.content!r}{value.request.headers.raw}"
+            for value in vars(current).values()
+            if isinstance(value, httpx.Response)
+        ]
+        current = current.__cause__ or current.__context__
+    return "".join(found)
+
+
+@pytest.mark.parametrize("way", ["sync", "stream", "async"])
+@pytest.mark.parametrize(
+    ("model", "base_url"),
+    [
+        ("openai/gpt-4o", None),
+        ("anthropic/claude-sonnet-4-5", None),
+        ("gemini/gemini-2.5-flash", None),
+        ("openrouter/acme/small", None),
+        ("groq/llama", None),
+        ("openai/local", "https://models.example.com/v1"),
+    ],
+)
+async def test_no_error_or_log_holds_an_own_key(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, way: str, model: str, base_url: str | None
+) -> None:
+    """A provider that quotes the key in its refusal gets it removed from the whole chain (SKY-1708)."""
+    caplog.set_level(logging.DEBUG)
+    keyed: list[bool] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        """Refuse the call and quote its key."""
+        keyed.append(_OWN_KEY in str(request.headers.raw))
+        quoted = {"error": {"message": f"Incorrect API key provided: {_OWN_KEY}.", "code": "invalid_api_key"}}
+        return httpx.Response(401, json=quoted, request=request)
+
+    async def refuse_async(_self: httpx.AsyncClient, request: httpx.Request, **_kwargs: Any) -> httpx.Response:
+        """Refuse the call and quote its key."""
+        return refuse(request)
+
+    monkeypatch.setattr(httpx.Client, "send", lambda _self, request, **_kwargs: refuse(request))
+    monkeypatch.setattr(httpx.AsyncClient, "send", refuse_async)
+    monkeypatch.setattr(
+        "core.service_gateway.language_models._pinned_address", lambda *_args, **_kwargs: "93.184.216.34"
+    )
+    with pytest.raises(dspy.LMAuthError) as raised:
+        await _call(_own_key_lm(model, base_url), way)
+    logging.getLogger(__name__).error("the turn failed", exc_info=raised.value)
+    # The provider got the key, so the checks below see a real refusal.
+    assert keyed
+    assert all(keyed)
+    assert "Incorrect API key" in str(raised.value)
+    assert _OWN_KEY not in _chain(raised.value)
+    assert _OWN_KEY not in caplog.text
+
+
+def test_only_a_marked_call_gets_the_own_key_client() -> None:
+    """A Mac call, a managed call and a call through the budget relay keep the client they have (SKY-1708)."""
+    assert type(_own_key_lm("openai/gpt-4o")) is OwnKeyLM
+    mac = ModelConfig(name="openai/gpt-4o", token_source="byok", extra={"api_key": _OWN_KEY})
+    assert type(build_language_model(mac)) is MeteredLM
+    assert type(build_language_model(ModelConfig(name="openai/gpt-4o"))) is MeteredLM
+    route = {"model": "openai/gpt-4o", "url": "http://relay", "token": "t"}
+    config = ModelConfig(name="openai/gpt-4o", extra={"api_key": _OWN_KEY, OWN_KEY_CALL: True, ROUTE_KEY: route})
+    relayed = build_language_model(config)
+    assert type(relayed) is MeteredLM
+    assert OWN_KEY_CALL not in relayed.kwargs

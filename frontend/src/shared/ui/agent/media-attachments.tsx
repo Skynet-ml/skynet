@@ -22,6 +22,7 @@ import { Dialog as DialogPrimitive } from "radix-ui";
 
 import type { FilePreview } from "./file-preview";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 
 import { FilePage } from "./file-preview-body";
 import { OriginalFile } from "./original-file";
@@ -41,6 +42,11 @@ export interface MediaAttachment {
   url: string;
   /** The upload failed, or the stored file could not be fetched. */
   status?: "failed";
+  /** An image's size in pixels when the server knows it, so its frame has the right shape before it loads. */
+  width?: number;
+  height?: number;
+  /** Why the image cannot show, for the reader. */
+  problem?: string;
   /** For a document original: the id of the file card it belongs to (SKY-782). */
   card?: string;
 }
@@ -162,7 +168,7 @@ function fractionAt(e: React.PointerEvent<Element>): number {
 export const CARD = cn(
   "relative shrink-0 overflow-hidden rounded-xl border border-border bg-muted",
   "transition-colors duration-150 hover:border-input",
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
 );
 
 /** The 120px square of a composer tile, as Claude draws it. */
@@ -176,23 +182,24 @@ export const BADGE =
 function RemoveButton({ name, onRemove }: { name: string; onRemove: () => void }) {
   const Remove = React.useContext(MediaIconsContext).remove;
   return (
+    <TooltipButton tooltip={msg("shared.agent.media_remove", { name })} side="top">
     <button
       type="button"
       onClick={onRemove}
       aria-label={msg("shared.agent.media_remove", { name })}
-      title={msg("shared.agent.media_remove", { name })}
       className={cn(
-        "absolute -end-2 -top-2 z-[2] flex size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground transition-[opacity,color] duration-150 hover:text-foreground",
+        "absolute -end-2 -top-2 z-[2] flex size-5 cursor-pointer items-center justify-center rounded-full border border-border bg-background text-muted-foreground press duration-150 hover:bg-accent hover:text-foreground",
         // A ring in the surface tone keeps a gap round the X, so it reads on any image.
         "ring-2 ring-background",
         // The hit area reaches a little past the 20px circle.
         "before:absolute before:-inset-1 before:content-['']",
-        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         "opacity-0 group-hover/tile:opacity-100 group-focus-within/tile:opacity-100 any-pointer-coarse:opacity-100 [@media(hover:none)]:opacity-100",
       )}
     >
       <Remove className="size-3" aria-hidden />
     </button>
+    </TooltipButton>
   );
 }
 
@@ -210,7 +217,9 @@ export function TileFrame({
   children: React.ReactNode;
 }) {
   return (
-    <div
+    <RemovableRow
+      as="div"
+      axis="x"
       data-media-tile=""
       className="group/tile relative shrink-0"
       onKeyDown={(e) => {
@@ -221,7 +230,7 @@ export function TileFrame({
     >
       {children}
       {onRemove && <RemoveButton name={name} onRemove={onRemove} />}
-    </div>
+    </RemovableRow>
   );
 }
 
@@ -239,7 +248,6 @@ export function TileRow({
   className?: string;
 }) {
   const row = React.useRef<HTMLDivElement | null>(null);
-  const refocus = React.useRef<number | null>(null);
   const [mask, setMask] = React.useState("");
   const measure = React.useCallback(() => {
     const el = row.current;
@@ -260,15 +268,7 @@ export function TileRow({
     if (!el) return;
     const frame = requestAnimationFrame(measure);
     // Tiles come and go without a resize, so the row measures again when its content changes.
-    const observer = new MutationObserver(() => {
-      measure();
-      const at = refocus.current;
-      refocus.current = null;
-      if (at === null) return;
-      const tiles = el.querySelectorAll<HTMLElement>("[data-media-tile]");
-      const next = tiles[Math.min(at, tiles.length - 1)];
-      next?.querySelector<HTMLElement>("button, a, [tabindex]")?.focus();
-    });
+    const observer = new MutationObserver(measure);
     observer.observe(el, { childList: true, subtree: true });
     window.addEventListener("resize", measure);
     return () => {
@@ -281,14 +281,6 @@ export function TileRow({
     <div
       ref={row}
       onScroll={measure}
-      onKeyDownCapture={(e) => {
-        if (e.key !== "Backspace" && e.key !== "Delete") return;
-        const tile = (e.target as Element).closest("[data-media-tile]");
-        if (!tile) return;
-        refocus.current = Array.from(e.currentTarget.querySelectorAll("[data-media-tile]")).indexOf(
-          tile,
-        );
-      }}
       // The padding leaves room for each tile's X; the negative margin keeps the row in place.
       className={cn(
         "-mx-2 -mt-2.5 flex w-[calc(100%+1rem)] items-end gap-2 overflow-x-auto overscroll-x-contain px-2 pt-2.5 pb-0.5",
@@ -425,7 +417,7 @@ function AudioButton({
 }) {
   const icons = React.useContext(MediaIconsContext);
   const box = cn(
-    "flex shrink-0 cursor-pointer items-center justify-center rounded-full transition-[transform,background-color] duration-75 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2",
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex shrink-0 cursor-pointer items-center justify-center rounded-full press duration-75 focus-visible:outline-none focus-visible:ring-2",
     className,
   );
   if (audio.broken) {
@@ -506,7 +498,7 @@ function Waveform({
       aria-valuenow={Math.round(audio.time)}
       aria-valuetext={clock(audio.time)}
       className={cn(
-        "flex cursor-pointer items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+        "flex cursor-pointer items-center rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
       onKeyDown={(e) => {
@@ -534,7 +526,7 @@ function Waveform({
             key={i}
             className={cn(
               "h-[var(--bar)] min-w-0 flex-1 rounded-full transition-colors duration-150",
-              "motion-safe:transition-[background-color,transform] motion-safe:ease-[var(--ease-snappy)]",
+              "motion-safe:transition-[background-color,scale] motion-safe:ease-[var(--ease-snappy)]",
               at <= progress ? tones.played : aim !== null && at <= aim ? tones.aim : tones.rest,
               i === head && "motion-safe:scale-y-[1.25]",
             )}
@@ -570,7 +562,7 @@ function AudioTile({ media }: { media: MediaAttachment }) {
         <AudioButton
           media={media}
           audio={audio}
-          className="size-7 bg-primary-fill text-primary-foreground focus-visible:ring-primary/40"
+          className="size-7 bg-primary-fill text-primary-foreground focus-visible:ring-ring"
           iconClassName="size-3.5"
         />
         <span
@@ -584,87 +576,213 @@ function AudioTile({ media }: { media: MediaAttachment }) {
   );
 }
 
-/** A media file that did not load: a tile in the danger tint, never a broken image icon. */
-export function FailedTile({ media, className }: { media: MediaAttachment; className?: string }) {
+/**
+ * A media file that did not load: a tile in the danger tint, never a broken image icon.
+ * With `label` it is wider and says that text; `quiet` drops the tint, for a stop that is no error.
+ */
+export function FailedTile({
+  media,
+  label,
+  quiet = false,
+  className,
+}: {
+  media: MediaAttachment;
+  label?: string;
+  quiet?: boolean;
+  className?: string;
+}) {
   const Warning = React.useContext(MediaIconsContext).failed;
   return (
     <span
       role="img"
-      aria-label={msg(
-        media.kind === "video"
-          ? "shared.agent.media_failed_video"
-          : media.kind === "audio"
-            ? "shared.agent.media_failed_audio"
-            : "shared.agent.media_failed_image",
-      )}
+      aria-label={
+        label ??
+        msg(
+          media.kind === "video"
+            ? "shared.agent.media_failed_video"
+            : media.kind === "audio"
+              ? "shared.agent.media_failed_audio"
+              : "shared.agent.media_failed_image",
+        )
+      }
       title={media.name}
       className={cn(
         CARD,
         TILE,
-        "flex flex-col items-center justify-center gap-1.5 border-destructive/30 bg-destructive/10 p-2 text-destructive hover:border-destructive/30",
+        "flex flex-col items-center justify-center gap-1.5 p-2",
+        quiet
+          ? "text-muted-foreground hover:border-border"
+          : "border-destructive/30 bg-destructive/10 text-destructive hover:border-destructive/30",
+        label && "inline-flex w-60 max-w-full px-4 align-bottom",
         className,
       )}
     >
       <Warning className="size-5" aria-hidden />
-      <span dir="auto" className="w-full truncate text-center text-xs">
-        {media.name}
+      <span
+        dir="auto"
+        className={cn("w-full text-center text-xs", label ? "line-clamp-3 text-pretty" : "truncate")}
+      >
+        {label ?? media.name}
       </span>
     </span>
   );
 }
 
-/** A sent file whose URL is still on its way: a pulsing tile in the same place and size. */
+/** A sent file whose URL is still on its way: a spinner tile in the same place and size. */
 export function PendingTile({ media }: { media: MediaAttachment }) {
   return (
     <span
       role="progressbar"
       aria-label={msg("shared.agent.media_loading_preview", { name: media.name })}
       title={media.name}
-      className={cn(CARD, TILE, "block animate-pulse motion-reduce:animate-none")}
-    />
+      className={cn(CARD, TILE, "flex items-center justify-center text-muted-foreground")}
+    >
+      <Spinner size="md" />
+    </span>
+  );
+}
+
+/** The most height of an image that shows on its own, not as a tile. */
+const LARGE_PX = 320;
+
+/** The large frame: the image's own shape, never above 320px or the chat's width, so nothing moves when it loads. */
+function largeFrame({ width, height }: { width?: number; height?: number }): React.CSSProperties {
+  const known = width && height ? { width, height } : { width: LARGE_PX, height: LARGE_PX };
+  const ratio = Math.min(4, Math.max(0.4, known.width / known.height));
+  return {
+    width: `min(100%, ${Math.round(Math.min(LARGE_PX, known.height) * ratio)}px)`,
+    aspectRatio: ratio,
+  };
+}
+
+/** The field of dots that stands for an image while an agent makes it. Two soft lights wander over it. */
+function CreatingField({ label }: { label?: string }) {
+  const ref = React.useRef<HTMLSpanElement | null>(null);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver !== "function") return;
+    const observer = new IntersectionObserver(([entry]) => {
+      el.toggleAttribute("data-paused", !entry?.isIntersecting);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <span
+      ref={ref}
+      role={label ? "progressbar" : undefined}
+      aria-label={label}
+      aria-hidden={!label}
+      className="image-creating absolute inset-0"
+    >
+      <span />
+      <span />
+      <span />
+    </span>
   );
 }
 
 /**
- * A composer image: a pulsing skeleton until the preview decodes, then the
- * picture. An image that cannot decode shows the failed tile instead.
+ * Every image of a chat: attached, in a reply, from a tool, or made by an agent. It has one
+ * frame, a skeleton until the image decodes, and one failed state. A click opens the viewer.
+ *
+ * Args:
+ *   media: The image. An empty URL is still on its way.
+ *   size: `tile` is the 120px square of a row; `large` keeps the image's own shape.
+ *   alt: What the image shows. A tile needs none: its button has the file's name.
+ *   creating: An agent makes the image now, so `media` only names it.
+ *   reveal: The image was made while the reader looked on, so it appears from the top down.
+ *   onOpen: Opens the viewer. Without it the image is not a button.
  */
-function DraftImage({ media, onOpen }: { media: MediaAttachment; onOpen: OpenHandler }) {
+export function ChatImage({
+  media,
+  size = "tile",
+  alt = "",
+  creating = false,
+  reveal = false,
+  onOpen,
+}: {
+  media: MediaAttachment;
+  size?: "tile" | "large";
+  alt?: string;
+  creating?: boolean;
+  reveal?: boolean;
+  onOpen?: OpenHandler;
+}) {
   const [state, setState] = React.useState<"loading" | "loaded" | "error">("loading");
-  if (state === "error") return <FailedTile media={media} />;
+  const [natural, setNatural] = React.useState<{ width: number; height: number } | null>(null);
+  const [revealed, setRevealed] = React.useState(false);
+  const large = size === "large";
+  if (state === "error" || (large && media.status === "failed"))
+    return (
+      <FailedTile
+        media={media}
+        label={large ? (media.problem ?? msg("shared.agent.media_failed_image")) : undefined}
+      />
+    );
+  const loading = state === "loading";
+  const loaded = (el: HTMLImageElement) => {
+    if (el.naturalWidth) setNatural({ width: el.naturalWidth, height: el.naturalHeight });
+    setState("loaded");
+  };
+  const waitLabel = creating
+    ? media.name
+    : msg("shared.agent.media_loading_preview", { name: media.name });
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-label={msg("shared.agent.media_open", { name: media.name })}
-      title={media.name}
-      className={cn(CARD, TILE, "flex cursor-zoom-in")}
+    <span
+      className={cn(CARD, large ? "inline-block max-w-full align-bottom" : cn(TILE, "block"))}
+      style={large ? largeFrame(natural ?? media) : undefined}
     >
-      {state === "loading" && (
-        <span
-          role="progressbar"
-          aria-label={msg("shared.agent.media_loading_preview", { name: media.name })}
-          className="absolute inset-0 animate-pulse bg-muted motion-reduce:animate-none"
-        />
+      {creating || (reveal && !revealed) ? (
+        <CreatingField label={loading ? waitLabel : undefined} />
+      ) : (
+        loading && (
+          <span
+            role="progressbar"
+            aria-label={waitLabel}
+            className="absolute inset-0 flex items-center justify-center bg-muted text-muted-foreground"
+          >
+            <Spinner size="md" />
+          </span>
+        )
       )}
       {/* A plain img: object URLs and stored files skip the image optimizer. */}
-      <img
-        src={media.url}
-        alt=""
-        draggable={false}
-        // A cached image can finish before React attaches onLoad (after a
-        // server render), so a mounted image that is already done counts too.
-        ref={(el) => {
-          if (el?.complete) setState(el.naturalWidth ? "loaded" : "error");
-        }}
-        onLoad={() => setState("loaded")}
-        onError={() => setState("error")}
-        className={cn(
-          "size-full object-cover motion-safe:transition-opacity motion-safe:duration-150",
-          state === "loading" && "opacity-0",
-        )}
-      />
-    </button>
+      {media.url && !creating && (
+        <img
+          src={media.url}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          draggable={false}
+          // A cached image can finish before React attaches onLoad (after a
+          // server render), so a mounted image that is already done counts too.
+          ref={(el) => {
+            if (!loading || !el?.complete) return;
+            if (el.naturalWidth) loaded(el);
+            else setState("error");
+          }}
+          onLoad={(e) => loaded(e.currentTarget)}
+          onError={() => setState("error")}
+          onAnimationEnd={() => setRevealed(true)}
+          className={cn(
+            "relative size-full",
+            large ? "object-contain" : "object-cover",
+            reveal
+              ? !loading && !revealed && "image-reveal"
+              : "motion-safe:transition-opacity motion-safe:duration-150",
+            loading && "opacity-0",
+          )}
+        />
+      )}
+      {media.url && !creating && onOpen && (
+        <button
+          type="button"
+          onClick={onOpen}
+          aria-label={msg("shared.agent.media_open", { name: media.name })}
+          title={media.name}
+          className="absolute inset-0 cursor-zoom-in rounded-[inherit] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+        />
+      )}
+    </span>
   );
 }
 
@@ -684,7 +802,7 @@ export function DraftTile({
   const failed = media.status === "failed";
   return (
     <TileFrame name={media.name} onRemove={onRemove}>
-      {media.kind === "image" && <DraftImage media={media} onOpen={onOpen} />}
+      {media.kind === "image" && <ChatImage media={media} onOpen={onOpen} />}
       {media.kind === "video" && (
         <button
           type="button"
@@ -820,6 +938,7 @@ function ZoomImage({
       <img
         src={src}
         alt={alt}
+        referrerPolicy="no-referrer"
         draggable={false}
         // The same cached-image case as the composer tile.
         ref={(el) => {
@@ -1015,7 +1134,7 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
   const Center = ended ? ArrowCounterClockwise : icons.play;
   const centerLabel = ended ? msg("shared.agent.media_replay", { name }) : playLabel;
   const tool =
-    "flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/85 transition-colors hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-white/85 press hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
   const label =
     "w-10 shrink-0 text-center text-xs tabular-nums text-white/80 opacity-0 transition-opacity duration-150 group-hover/bar:opacity-100 group-focus-within/bar:opacity-100";
   const hidden = playing && (idle || holding);
@@ -1081,14 +1200,16 @@ function VideoPlayer({ src, name, onError }: { src: string; name: string; onErro
         </span>
       )}
       {!playing && (
-        <button
-          type="button"
-          onClick={toggle}
-          aria-label={centerLabel}
-          className="absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white transition-[transform,background-color] duration-150 hover:bg-black/70 active:scale-[0.97] motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-90 motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
-        >
-          <Center className={cn("size-7", !ended && "translate-x-px")} aria-hidden />
-        </button>
+        <TooltipButton tooltip={centerLabel} side="top">
+          <button
+            type="button"
+            onClick={toggle}
+            aria-label={centerLabel}
+            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute left-1/2 top-1/2 flex size-16 -translate-x-1/2 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-black/55 text-white press duration-150 ease-out hover:bg-black/70 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:zoom-in-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          >
+            <Center className={cn("size-7", !ended && "translate-x-px")} aria-hidden />
+          </button>
+        </TooltipButton>
       )}
       <div
         className={cn(
@@ -1216,7 +1337,15 @@ function NeighbourSlide({ item }: { item: ViewerItem }) {
   if (item.kind === "file") return <Thumb item={item} className="size-24" />;
   if (item.kind === "audio") return <AudioSlide media={item} />;
   if (item.kind === "image")
-    return <img src={item.url} alt="" draggable={false} className={VIEWER_IMAGE} />;
+    return (
+      <img
+        src={item.url}
+        alt=""
+        referrerPolicy="no-referrer"
+        draggable={false}
+        className={VIEWER_IMAGE}
+      />
+    );
   return (
     <video
       src={`${item.url}#t=0.1`}
@@ -1246,6 +1375,7 @@ function Thumb({ item, className }: { item: ViewerItem; className: string }) {
           src={item.url}
           alt=""
           loading="lazy"
+          referrerPolicy="no-referrer"
           draggable={false}
           className="size-full object-cover"
         />
@@ -1316,7 +1446,7 @@ function MediaSlide({ media, zoom }: { media: MediaAttachment; zoom: ViewerZoom 
             setFailed(false);
             setAttempt((n) => n + 1);
           }}
-          className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 font-medium text-white transition-[transform,background-color] duration-75 hover:bg-white/15 active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
+          className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1.5 font-medium text-white press duration-75 hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60"
         >
           <Retry className="size-4" aria-hidden />
           {msg("shared.agent.media_try_again")}
@@ -1403,10 +1533,10 @@ export function MediaViewer({
   const Download = icons.download;
   const Close = icons.close;
   const tool =
-    "pointer-events-auto flex size-8 cursor-pointer items-center justify-center rounded-full text-white/70 transition-colors duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
+    "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 pointer-events-auto flex size-8 cursor-pointer items-center justify-center rounded-full text-white/70 press duration-150 hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60";
   const arrow = (enabled: boolean) =>
     cn(
-      "absolute top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 transition-[opacity,background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60",
+      "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 absolute top-1/2 z-20 flex size-10 -translate-y-1/2 items-center justify-center rounded-full bg-white/10 press duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/60",
       enabled
         ? "cursor-pointer text-white hover:bg-white/20"
         : "cursor-default text-white/30 opacity-0 focus-visible:opacity-100",
@@ -1562,10 +1692,12 @@ export function MediaViewer({
                     <a
                       href={item.url}
                       download={item.name}
+                      // The browser does not download a file of another site; it must not replace the app.
+                      {...(/^https?:/i.test(item.url) && { target: "_blank", rel: "noreferrer" })}
                       aria-label={msg("shared.agent.media_download_name", { name: item.name })}
                       className={tool}
                     >
-                      <Download className="size-4" aria-hidden />
+                      <Download className="size-4 group-hover/btn:translate-y-0.5" aria-hidden />
                     </a>
                   </TooltipButton>
                 )}
@@ -1589,7 +1721,7 @@ export function MediaViewer({
                       aria-label={msg("shared.agent.media_previous")}
                       className={cn(arrow(index > 0), "start-2 sm:start-5")}
                     >
-                      <Previous className="size-5 rtl:-scale-x-100" aria-hidden />
+                      <Previous className="size-5 rtl:-scale-x-100 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5" aria-hidden />
                     </button>
                   </TooltipButton>
                   <TooltipButton
@@ -1604,7 +1736,7 @@ export function MediaViewer({
                       aria-label={msg("shared.agent.media_next")}
                       className={cn(arrow(index < last), "end-2 sm:end-5")}
                     >
-                      <Next className="size-5 rtl:-scale-x-100" aria-hidden />
+                      <Next className="size-5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5" aria-hidden />
                     </button>
                   </TooltipButton>
                   <div className="pointer-events-none absolute inset-x-0 bottom-0 z-20 flex justify-center bg-linear-to-t from-black/80 to-transparent pt-6 pb-4">
@@ -1663,17 +1795,21 @@ export function MediaTiles({
   // A draft file that failed to upload still plays from its local URL, so it stays in the viewer.
   const visual = React.useMemo(() => media.filter((m) => m.kind !== "audio"), [media]);
   if (!media.length) return null;
-  const tiles = media.map((m) => (
-    <DraftTile
-      key={m.id}
-      media={m}
-      onOpen={(e) => {
-        opener.current = e.currentTarget;
-        setOpen(visual.indexOf(m));
-      }}
-      onRemove={onRemove && (() => onRemove(m.id))}
-    />
-  ));
+  const tiles = (
+    <RowPresence>
+      {media.map((m) => (
+        <DraftTile
+          key={m.id}
+          media={m}
+          onOpen={(e) => {
+            opener.current = e.currentTarget;
+            setOpen(visual.indexOf(m));
+          }}
+          onRemove={onRemove && (() => onRemove(m.id))}
+        />
+      ))}
+    </RowPresence>
+  );
   return (
     <>
       {bare ? tiles : <TileRow className={className}>{tiles}</TileRow>}

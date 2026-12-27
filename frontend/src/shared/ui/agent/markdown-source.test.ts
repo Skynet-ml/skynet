@@ -4,12 +4,14 @@ import assert from "node:assert/strict";
 import {
   DISPLAY_MATH_LANG,
   INLINE_MATH_MARK,
+  codeBlockFileNames,
   codeBlockLabel,
-  endsInOpenFence,
   guessLanguage,
   isInlineImageSrc,
   isMathFence,
+  isPlainLanguage,
   isSvgFence,
+  openFenceStart,
   prepareMath,
   repairStreamingMarkdown,
   svgDataUrl,
@@ -18,6 +20,7 @@ import {
   parseFilePath,
   remoteImageHost,
 } from "./markdown-source.ts";
+import { fileIconId } from "../file-icons.ts";
 
 const inline = (tex: string) => "`` " + INLINE_MATH_MARK + tex + " ``";
 
@@ -79,11 +82,38 @@ test("codeBlockLabel shows a language's display name and keeps unknown fences", 
   assert.equal(codeBlockLabel("brainfuck"), "brainfuck");
 });
 
-test("endsInOpenFence finds a fence that is not closed yet", () => {
-  assert.equal(endsInOpenFence("a\n```py\nx = 1"), true);
-  assert.equal(endsInOpenFence("```py\nx = 1\n```\n"), false);
-  assert.equal(endsInOpenFence("```py\nx\n```\nafter"), false);
-  assert.equal(endsInOpenFence("no code"), false);
+test("codeBlockFileNames finds the Files tab icon from a fence word or its language name", () => {
+  const icon = (language: string) =>
+    codeBlockFileNames(language).map(fileIconId).find((id) => id !== "file") ?? "file";
+  // The fence word itself keeps a more specific icon than its language.
+  assert.equal(codeBlockFileNames("tsx")[0], "code.tsx");
+  assert.equal(icon("ts"), "typescript");
+  assert.equal(icon("typescript"), "typescript");
+  assert.equal(icon("Python"), "python");
+  assert.equal(icon(" rust "), "rust");
+  assert.equal(icon("javascript"), "javascript");
+  assert.equal(icon("markdown"), "markdown");
+  assert.equal(icon("zsh"), "console");
+  assert.equal(icon("go"), "go");
+  assert.equal(icon("brainfuck"), "file");
+});
+
+test("codeBlockLabel names ChatGPT's short aliases, and plain text fences stay plain", () => {
+  assert.equal(codeBlockLabel("py"), "Python");
+  assert.equal(codeBlockLabel("sh"), "Bash");
+  assert.equal(codeBlockLabel("bash"), "Bash");
+  assert.equal(codeBlockLabel("js"), "JavaScript");
+  assert.equal(codeBlockLabel("txt"), "");
+  for (const language of ["text", "txt", "plain", "plaintext", " TXT "])
+    assert.equal(isPlainLanguage(language), true);
+  for (const language of ["", "py", "html"]) assert.equal(isPlainLanguage(language), false);
+});
+
+test("openFenceStart finds a fence that is not closed yet", () => {
+  assert.equal(openFenceStart("a\n```py\nx = 1"), 2);
+  assert.equal(openFenceStart("```py\nx = 1\n```\n"), null);
+  assert.equal(openFenceStart("```py\nx\n```\nafter"), null);
+  assert.equal(openFenceStart("no code"), null);
 });
 
 test("isInlineImageSrc allows only inline raster images", () => {
@@ -121,6 +151,62 @@ test("parseFilePath reads paths with a slash and an extension", () => {
   assert.equal(parseFilePath("src/app"), null);
   assert.equal(parseFilePath("https://a.b/c.ts"), null);
   assert.equal(parseFilePath("npm run build"), null);
+});
+
+test("parseFilePath reads a Windows drive path", () => {
+  for (const [text, path, line] of [
+    [String.raw`C:\Users\me\app\main.py:12`, String.raw`C:\Users\me\app\main.py`, 12],
+    ["C:/Users/me/app/main.py", "C:/Users/me/app/main.py", null],
+    [String.raw`c:\a.py:3:7`, String.raw`c:\a.py`, 3],
+    [String.raw`C:\\Users\\me\\a.py:4-9`, String.raw`C:\\Users\\me\\a.py`, 4],
+    [String.raw`C:\My Files\my app\main.py:3`, String.raw`C:\My Files\my app\main.py`, 3],
+    [String.raw`C:\Users\Some One\a.py`, String.raw`C:\Users\Some One\a.py`, null],
+    [String.raw`C:\My - Files (x86)\a.py`, String.raw`C:\My - Files (x86)\a.py`, null],
+    [String.raw`C:\repo\.github\ci.yml`, String.raw`C:\repo\.github\ci.yml`, null],
+    [String.raw`C:\Users\דנה\תיקייה שלי\קובץ.md:2`, String.raw`C:\Users\דנה\תיקייה שלי\קובץ.md`, 2],
+  ] as const)
+    assert.deepEqual(parseFilePath(text), { path, line }, text);
+});
+
+test("parseFilePath reads no other text with a colon as a drive path", () => {
+  for (const text of [
+    "C:main.py",
+    "a:b.ts",
+    "x://host/a.ts",
+    "ab:/x/a.ts",
+    "file:///C:/Users/me/a.ts",
+    "javascript:/a.ts",
+    "data:/a.ts",
+    "C:/",
+    String.raw`C:\Users\me`,
+    String.raw`C:\src\*.ts`,
+    String.raw`C:\Python\python.exe main.py`,
+    String.raw`C:\bin\tool C:\app\main.py`,
+    // A command with arguments. So a file name with a space is no link here.
+    String.raw`C:\Python\python main.py`,
+    String.raw`C:\Python\python src/main.py`,
+    String.raw`C:\app\run.py --out d.json`,
+    String.raw`C:\app\run.py --out x\d.json`,
+    String.raw`C:\app\run -o x\d.json`,
+    String.raw`C:\a.py --flag=x.json`,
+    String.raw`C:\Program Files\app\run.sh --config a.yml`,
+    String.raw`C:\a.py, b.py`,
+    String.raw`C:\a.py, x\b.py`,
+  ])
+    assert.equal(parseFilePath(text), null, text);
+});
+
+test("prepareMath leaves a Windows link target as written", () => {
+  for (const target of [String.raw`<C:\app\(a)\b.ts>`, String.raw`C:\app\(a)\b.ts`])
+    for (const link of [`[m](${target})`, `[m]: ${target}`])
+      assert.equal(
+        prepareMath(`${link} and \\(x\\)`),
+        `${link} and \`\` ${INLINE_MATH_MARK}x \`\``,
+      );
+  assert.equal(
+    prepareMath(String.raw`[m](C:\a.py)\(x\)`),
+    `${String.raw`[m](C:\a.py)`}\`\` ${INLINE_MATH_MARK}x \`\``,
+  );
 });
 
 test("repairStreamingMarkdown looks only at prose after the last code fence", () => {

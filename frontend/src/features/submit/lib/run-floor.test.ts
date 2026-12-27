@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
+import { python } from "@codemirror/lang-python";
+import type { Tree } from "@lezer/common";
+import { parser } from "@lezer/python";
 
 const srcUrl = new URL("../../../", import.meta.url).href;
 registerHooks({
@@ -55,6 +58,21 @@ for (const { code, expected, python_syntax_error } of parityCases) {
     }
   });
 }
+
+test("the bare parser reads metric code exactly as the editor's parser does", () => {
+  const editorParser = python().language.parser;
+  const nodes = (tree: Tree) => {
+    const found: string[] = [];
+    tree.iterate({ enter: (node) => void found.push(`${node.name} ${node.from}-${node.to}`) });
+    return found.join("\n");
+  };
+  for (const { code } of parityCases) {
+    // Each cut is what the user has typed so far, mostly with syntax errors.
+    for (const input of [code, code.slice(0, code.length / 2), code.slice(0, -1)]) {
+      assert.equal(nodes(parser.parse(input)), nodes(editorParser.parse(input)), input);
+    }
+  }
+});
 
 test("a stored metric model survives only when the code names it or the scanner cannot read the code", () => {
   const stored = { name: "old/judge" };

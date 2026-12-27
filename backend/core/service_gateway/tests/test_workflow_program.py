@@ -11,6 +11,7 @@ from core.exceptions import ServiceError
 from core.models import WorkflowSpec, workflow_tool_users
 from core.registry.resolvers import ResolverError
 from core.service_gateway.optimization import workflow as workflow_module
+from core.service_gateway.optimization.blackbox.tests import conftest as blackbox_fixtures
 from core.service_gateway.optimization.workflow import (
     WORKFLOW_NODE_ATTR_PREFIX,
     WorkflowNodeExecutionError,
@@ -19,6 +20,10 @@ from core.service_gateway.optimization.workflow import (
     capture_node_traces,
     validate_workflow,
 )
+
+# Each validation still runs in its own process, but forks from one server that did the
+# dspy import. ``test_safe_exec.py`` keeps the real spawn.
+warm_validation_process = blackbox_fixtures.warm_validation_process
 
 _SIG = (
     "import dspy\n"

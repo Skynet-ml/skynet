@@ -11,7 +11,7 @@ import {
   withoutHostedOnlyTabs,
 } from "./hosted-features.ts";
 
-const TABS = ["wizard", "account", "security", "privacy", "billing", "usage"] as const;
+const TABS = ["wizard", "skills", "account", "security", "privacy", "billing", "usage"] as const;
 
 test("the web always shows hosted features and every tab", () => {
   for (const linked of [undefined, false, true]) {
@@ -26,10 +26,11 @@ test("an unlinked Mac app hides them, also while the link is unknown", () => {
   assert.deepEqual(withoutHostedOnlyTabs(TABS, true, false), ["wizard", "account", "privacy", "usage"]);
 });
 
-test("a linked Mac app shows billing but never security", () => {
+test("a linked Mac app shows billing and skills but never security", () => {
   assert.equal(hostedFeaturesAvailable(true, true), true);
   assert.deepEqual(withoutHostedOnlyTabs(TABS, true, hostedFeaturesAvailable(true, true)), [
     "wizard",
+    "skills",
     "account",
     "privacy",
     "billing",

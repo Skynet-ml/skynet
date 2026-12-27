@@ -1,8 +1,21 @@
 /*
  * Web push service worker: shows the notifications the backend's Chrome
  * channel sends ({ title, body, url, tag }) and opens the run they are about
- * when one is clicked. It caches nothing and never touches fetches.
+ * when one is clicked. It never touches fetches and caches no page.
  */
+
+// The page stores this entry while Settings > Notifications has the sound off
+// (`storeSoundForWorker` in src/shared/lib/device-prefs.ts): a worker cannot read localStorage.
+const SOUND_OFF_URL = "/prefs/notify-sound-off";
+
+/** Whether the user turned the sound off. With no entry, or a failed read, the sound is on. */
+async function soundOff() {
+  try {
+    return Boolean(await caches.match(SOUND_OFF_URL));
+  } catch {
+    return false;
+  }
+}
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -31,7 +44,12 @@ self.addEventListener("push", (event) => {
     options.tag = data.tag;
     options.renotify = true;
   }
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    (async () => {
+      if (await soundOff()) options.silent = true;
+      await self.registration.showNotification(title, options);
+    })(),
+  );
 });
 
 self.addEventListener("notificationclick", (event) => {

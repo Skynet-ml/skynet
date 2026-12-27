@@ -29,10 +29,13 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
+from ...billing.byok_upstreams import bearer_headers
+from ...billing.mcp_broker import is_metadata_address, is_public_address
 from ...billing.openrouter_quotes import fetch_endpoint_prices, price_text_request, resolve_model_slug
 from ...billing.operation_pricing import ChargePolicy, UnpricedOperationError
 from ...billing.vercel_usage import sandbox_hold_cents
 from ...config import settings
+from ...local.chat_providers import acp_registry
 from ...service_gateway.optimization.blackbox.runner import DEFAULT_MAX_TOKENS
 from ...service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec
 from ...service_gateway.optimization.blackbox.sandbox_runtime import COVERAGE_SLICE_SECONDS
@@ -47,22 +50,12 @@ from ..model_catalog import (
     get_catalog_cached,
     with_zero_retention,
 )
-from ..model_fast_mode import fast_providers, ultrafast_providers
+from ..model_fast_mode import fast_providers, tier_price_ranges, ultrafast_providers
 from ..response_limits import AGENT_MAX_LIST, AGENT_MAX_TEXT, cap_list, truncate_text
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 _DISCOVER_ALLOWED_SCHEMES = frozenset({"http", "https"})
-
-# Cloud metadata service addresses that we never probe, even when the
-# operator has explicitly opted in to private-range discovery — these are
-# the canonical credential-exfil paths in EC2/GCE/Azure/IBM.
-_DISCOVER_BLOCKED_HOSTS = frozenset(
-    {
-        ipaddress.ip_address("169.254.169.254"),
-        ipaddress.ip_address("fd00:ec2::254"),
-    }
-)
 
 
 def _validate_discover_url(raw_url: str) -> tuple[str, str | None, str | None]:
@@ -94,13 +87,14 @@ def _validate_discover_url(raw_url: str) -> tuple[str, str | None, str | None]:
         return raw_url, None, "Hostname could not be resolved"
     addresses = {ipaddress.ip_address(info[4][0]) for info in infos}
     for addr in addresses:
-        if addr in _DISCOVER_BLOCKED_HOSTS:
+        # Never probed, even with private-range discovery on: these are the
+        # canonical credential-exfil paths in EC2/GCE/Azure/IBM.
+        if is_metadata_address(addr):
             return raw_url, None, "Address is on the blocked metadata-service list"
-    if not settings.discover_allow_private:
+    # In the desktop app the private network is the user's own, for example a model server at home.
+    if not (settings.discover_allow_private or settings.local_mode):
         for addr in addresses:
-            if addr.is_loopback:
-                continue
-            if addr.is_link_local or addr.is_private or addr.is_reserved or addr.is_multicast:
+            if not addr.is_loopback and not is_public_address(addr):
                 return raw_url, None, "Refusing to probe link-local/private/reserved address"
     return raw_url, infos[0][4][0], None
 
@@ -113,7 +107,8 @@ def _open_pinned(url: str, headers: dict[str, str], pinned_ip: str, timeout: flo
     second lookup at connect time could swap in a private/metadata IP. The
     hostname still drives the ``Host`` header, SNI, and TLS certificate
     verification, and urllib's default error processing is preserved so a
-    non-2xx response still raises :class:`urllib.error.HTTPError`.
+    non-2xx response still raises :class:`urllib.error.HTTPError`. A redirect
+    raises it too: urllib would send the key on with the redirected request.
 
     Args:
         url: Absolute http/https URL to GET.
@@ -154,7 +149,22 @@ def _open_pinned(url: str, headers: dict[str, str], pinned_ip: str, timeout: flo
             """Open ``req`` via the pinned HTTPS connection."""
             return self.do_open(_PinnedHTTPSConnection, req)
 
-    opener = urllib.request.build_opener(_PinnedHTTPHandler, _PinnedHTTPSHandler)
+    class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+        """urllib handler that follows no redirect."""
+
+        def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+            """Refuse the redirect, so urllib raises its HTTP status as an error.
+
+            Args:
+                req: The redirected request.
+                fp: The response body.
+                code: The HTTP status.
+                msg: The HTTP reason.
+                headers: The response headers.
+                newurl: The address that the server names.
+            """
+
+    opener = urllib.request.build_opener(_PinnedHTTPHandler, _PinnedHTTPSHandler, _NoRedirectHandler)
     request = urllib.request.Request(url, headers=headers, method="GET")
     return opener.open(request, timeout=timeout)
 
@@ -210,10 +220,15 @@ def discover_models_at_endpoint(
             base_url=base,
             error=truncate_text(validation_error or "Hostname could not be resolved", AGENT_MAX_TEXT),
         )
+    # The HTTP client's own error for such a key repeats the key text.
+    if api_key and not (api_key.isascii() and api_key.isprintable()):
+        return DiscoverModelsResponse(
+            models=[], base_url=base, error="The API key has characters that an HTTP header cannot carry"
+        )
     candidates = [f"{base}/v1/models", f"{base}/models"]
     headers = {"Accept": "application/json"}
     if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
+        headers.update(bearer_headers(api_key))
 
     last_error: str | None = None
     for url in candidates:
@@ -463,7 +478,8 @@ def create_models_router(
         """Serve a lab's icon from the LobeHub icon set, one file for both themes.
 
         Args:
-            slug: The frontend provider slug, for example ``stepfun``.
+            slug: The frontend provider slug, for example ``stepfun``, or ``acp:<id>``
+                for an ACP registry agent.
 
         Returns:
             The SVG icon, cached by the browser for a day.
@@ -474,9 +490,15 @@ def create_models_router(
         """
         # The route needs no sign-in, so it fetches only for labs the catalog
         # knows. Any other slug would cost a CDN call and a cache entry.
-        catalog = get_catalog_cached()
-        known = {lab_slug(m.value) for m in catalog.models} | {p.slug for p in catalog.providers}
-        logo = logos.get(slug) if slug in known else None
+        if slug.startswith(acp_registry.PROVIDER_ID_PREFIX):
+            # Only agents in the registry index on this Mac; elsewhere there is none.
+            registry = acp_registry.default_catalog()
+            agent = registry.agent(slug.removeprefix(acp_registry.PROVIDER_ID_PREFIX)) if registry else None
+            logo = logos.agent_icon(agent["id"], agent.get("icon")) if agent else None
+        else:
+            catalog = get_catalog_cached()
+            known = {lab_slug(m.value) for m in catalog.models} | {p.slug for p in catalog.providers}
+            logo = logos.get(slug) if slug in known else None
         if logo is None:
             raise HTTPException(status_code=404, detail="No logo for this provider")
         return Response(
@@ -495,7 +517,7 @@ def create_models_router(
         )
 
     @router.get("/models/fast-mode", summary="Check priority endpoint availability")
-    def model_fast_mode(model: str, current_user: AuthenticatedUserDep) -> dict[str, bool]:
+    def model_fast_mode(model: str, current_user: AuthenticatedUserDep) -> dict[str, Any]:
         """Report whether the selected OpenRouter model offers priority or Ultrafast routing.
 
         Only catalog models reach OpenRouter, so a caller cannot make the
@@ -507,14 +529,18 @@ def create_models_router(
 
         Returns:
             Whether public endpoint metadata lists an available priority tier
-            and an available Ultrafast tier.
+            and an available Ultrafast tier, and each tier's price range as
+            multiples of the standard price.
         """
         known = any(entry.value == model for entry in get_catalog_cached().models) or any(
             entry.value == model for entry in get_byok_catalog_cached().models
         )
+        prices = tier_price_ranges(model) if known else {"fast": None, "ultrafast": None}
         return {
             "supports_fast": known and bool(fast_providers(model)),
             "supports_ultrafast": known and bool(ultrafast_providers(model)),
+            "fast_price_range": prices["fast"],
+            "ultrafast_price_range": prices["ultrafast"],
         }
 
     @router.get(

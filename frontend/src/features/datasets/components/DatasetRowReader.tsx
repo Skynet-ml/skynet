@@ -9,7 +9,7 @@ import { FadeIn } from "@/shared/ui/motion";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { arrowPageStep } from "@/shared/lib/arrow-paging";
-import { isImageDataUri, readerText } from "./dataset-cells";
+import { formatCount, isImageDataUri, readerText } from "./dataset-cells";
 
 /**
  * Full-record reader for one dataset row: every column stacked with its whole
@@ -40,7 +40,10 @@ export function DatasetRowReader({
     readerRef.current?.focus({ preventScroll: true });
   }, [index]);
 
-  const counter = formatMsg("datasets.detail.row_reader.counter", { index: index + 1, total });
+  const counter = formatMsg("datasets.detail.row_reader.counter", {
+    index: formatCount(index + 1),
+    total: formatCount(total),
+  });
 
   return (
     <div

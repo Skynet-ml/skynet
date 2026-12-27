@@ -52,6 +52,11 @@ function statusKey(status: number): MessageKey | undefined {
   return STATUS_KEYS[status];
 }
 
+/** Whether the server refused the value the user sent; a fault of the server or network is not one. */
+export function isRefusedValue(err: unknown): boolean {
+  return err instanceof ApiError && [400, 409, 422].includes(err.status);
+}
+
 /**
  * Pick user-facing copy for a caught error and log the raw error.
  *
@@ -81,4 +86,14 @@ export function userErrorMessage(err: unknown, fallback?: string): string {
     return msg("errors.network");
   }
   return fallback ?? msg("errors.generic");
+}
+
+/**
+ * Pick the copy for a change that showed at once and now goes back. The dialog
+ * or the menu of the change is closed, so a server or network failure names the
+ * action with `failed`; a refusal keeps its own reason.
+ */
+export function failedActionMessage(err: unknown, failed: string): string {
+  const text = userErrorMessage(err, failed);
+  return err instanceof ApiError && err.status < 500 ? text : failed;
 }

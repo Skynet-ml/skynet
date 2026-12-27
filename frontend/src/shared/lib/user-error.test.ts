@@ -19,6 +19,7 @@ const stubs: Record<string, string> = {
   "@/shared/lib/runtime-locale": `export const getActiveLocale = () => "en";`,
   "@/shared/lib/sse": "export const readServerSentEvents = async () => {};",
   "@/shared/lib/oauth-return": "export const forgetOAuthReturn = () => {};",
+  "@/shared/lib/logo-queue": "export const queueLogo = (load) => load();",
 };
 
 registerHooks({
@@ -50,7 +51,7 @@ const api = (await import("@/shared/lib/api")) as unknown as {
   removeDesktopLink: (linkId: string) => Promise<void>;
 };
 const { ApiError } = api;
-const { knownErrorCodeMessage, userErrorMessage } = await import("./user-error.ts");
+const { failedActionMessage, knownErrorCodeMessage, userErrorMessage } = await import("./user-error.ts");
 
 const originalConsoleError = console.error;
 let logged: unknown[] = [];
@@ -172,6 +173,15 @@ test("without a fallback an unknown error shows the generic copy", () => {
   assert.equal(userErrorMessage(new Error("boom")), "msg:errors.generic");
   assert.equal(userErrorMessage("a string"), "msg:errors.generic");
   assert.equal(userErrorMessage(new TypeError("x is undefined")), "msg:errors.generic");
+});
+
+test("a change that goes back names the action, unless the server refused it with a reason", () => {
+  const failed = (status: number, code?: string) =>
+    failedActionMessage(new api.ApiError("raw", { status, code }), "Rename failed");
+  assert.equal(failed(500), "Rename failed");
+  assert.equal(failed(403), "msg:errors.forbidden");
+  assert.equal(failed(402, "billing.insufficient_funds"), "Add funds to continue.");
+  assert.equal(failedActionMessage(new TypeError("Failed to fetch"), "Rename failed"), "Rename failed");
 });
 
 test("the raw error goes to the console", () => {

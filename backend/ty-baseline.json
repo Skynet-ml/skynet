@@ -75,14 +75,6 @@
         "lineCount": 1
       }
     ],
-    "core/api/agent_turns.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 24,
-        "endColumn": 39,
-        "lineCount": 1
-      }
-    ],
     "core/api/app.py": [
       {
         "rule": "missing-attribute",
@@ -915,30 +907,6 @@
     ],
     "core/api/routers/optimizations/usage.py": [
       {
-        "rule": "missing-union-attribute",
-        "startColumn": 15,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 65,
-        "endColumn": 75,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 13,
-        "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 16,
-        "endColumn": 22,
-        "lineCount": 1
-      },
-      {
         "rule": "invalid-argument-type",
         "startColumn": 48,
         "endColumn": 54,
@@ -1630,20 +1598,6 @@
         "rule": "missing-attribute",
         "startColumn": 31,
         "endColumn": 52,
-        "lineCount": 1
-      }
-    ],
-    "core/api/tests/test_agent_turns.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 10,
-        "endColumn": 22,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 18,
-        "endColumn": 36,
         "lineCount": 1
       }
     ],
@@ -6917,22 +6871,6 @@
         "lineCount": 1
       }
     ],
-    "core/api/tests/test_wizard_agent_quota.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 34,
-        "endColumn": 74,
-        "lineCount": 1
-      }
-    ],
-    "core/api/wizard_agent_quota.py": [
-      {
-        "rule": "missing-attribute",
-        "startColumn": 15,
-        "endColumn": 30,
-        "lineCount": 1
-      }
-    ],
     "core/billing/budgets.py": [
       {
         "rule": "deprecated",
@@ -7270,12 +7208,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 20,
         "endColumn": 25,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 63,
-        "endColumn": 67,
         "lineCount": 1
       },
       {
@@ -16993,28 +16925,6 @@
         "lineCount": 1
       }
     ],
-    "core/service_gateway/agents/code.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 12,
-        "endColumn": 42,
-        "lineCount": 1
-      }
-    ],
-    "core/service_gateway/agents/code_interview.py": [
-      {
-        "rule": "missing-argument",
-        "startColumn": 39,
-        "endColumn": 56,
-        "lineCount": 1
-      },
-      {
-        "rule": "not-iterable",
-        "startColumn": 39,
-        "endColumn": 56,
-        "lineCount": 1
-      }
-    ],
     "core/service_gateway/agents/generalist.py": [
       {
         "rule": "redundant-cast",
@@ -17098,14 +17008,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 16,
         "endColumn": 37,
-        "lineCount": 1
-      }
-    ],
-    "core/service_gateway/agents/parse_salvage.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 37,
-        "endColumn": 56,
         "lineCount": 1
       }
     ],
@@ -24769,128 +24671,6 @@
         "lineCount": 1
       }
     ],
-    "core/tests/test_config.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 69,
-        "endColumn": 84,
-        "lineCount": 1
-      }
-    ],
     "core/tests/test_config_local_mode.py": [
       {
         "rule": "invalid-argument-type",
@@ -28661,36 +28441,6 @@
         "lineCount": 1
       }
     ],
-    "load_tests/lib/db.py": [
-      {
-        "rule": "deprecated",
-        "startColumn": 1,
-        "endColumn": 15,
-        "lineCount": 1
-      },
-      {
-        "rule": "possibly-missing-submodule",
-        "startColumn": 25,
-        "endColumn": 44,
-        "lineCount": 1
-      }
-    ],
-    "load_tests/lib/warmup.py": [
-      {
-        "rule": "invalid-explicit-return",
-        "startColumn": 11,
-        "endColumn": 5,
-        "lineCount": 6
-      }
-    ],
-    "load_tests/run_all.py": [
-      {
-        "rule": "not-iterable",
-        "startColumn": 56,
-        "endColumn": 76,
-        "lineCount": 1
-      }
-    ],
     "load_tests/scenarios/reference_shapes.py": [
       {
         "rule": "unsupported-operator",
@@ -28778,20 +28528,6 @@
         "rule": "missing-union-attribute",
         "startColumn": 27,
         "endColumn": 66,
-        "lineCount": 1
-      },
-      {
-        "rule": "missing-union-attribute",
-        "startColumn": 27,
-        "endColumn": 66,
-        "lineCount": 1
-      }
-    ],
-    "tests/locustfile.py": [
-      {
-        "rule": "import-not-found",
-        "startColumn": 5,
-        "endColumn": 11,
         "lineCount": 1
       }
     ],
@@ -28998,40 +28734,6 @@
         "rule": "invalid-argument-type",
         "startColumn": 38,
         "endColumn": 47,
-        "lineCount": 1
-      }
-    ],
-    "tests/unit/test_load_test_slo.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 26,
-        "endColumn": 34,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 26,
-        "endColumn": 34,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 26,
-        "endColumn": 34,
-        "lineCount": 1
-      },
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 26,
-        "endColumn": 34,
-        "lineCount": 1
-      }
-    ],
-    "tests/unit/test_parse_salvage.py": [
-      {
-        "rule": "invalid-argument-type",
-        "startColumn": 8,
-        "endColumn": 35,
         "lineCount": 1
       }
     ],

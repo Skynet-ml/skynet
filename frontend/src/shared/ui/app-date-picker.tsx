@@ -9,6 +9,7 @@ import {
 } from "@/shared/ui/primitives/popover";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 // Weekday label message keys, indexed by JS getDay() (0=Sun..6=Sat). Resolved
 // per-render via msg() so the labels follow the active locale.
@@ -151,6 +152,9 @@ export function AppDatePicker({
   const buttonRefs = React.useRef<Map<string, HTMLButtonElement | null>>(
     new Map(),
   );
+  // An arrow key that changes the month removes the focused day, so the focus
+  // is no longer in the popover when the new day renders.
+  const movedByKey = React.useRef(false);
 
   // Pull the view back to the selected month whenever the value changes
   // externally (e.g. cleared via a filter chip).
@@ -173,11 +177,13 @@ export function AppDatePicker({
   // focus is already inside the popover — otherwise we'd steal focus from
   // whatever opened it.
   React.useEffect(() => {
+    const moved = movedByKey.current;
+    movedByKey.current = false;
     if (!open || !focusedDate) return;
     const el = buttonRefs.current.get(toISODate(focusedDate));
     if (!el || el === document.activeElement) return;
     const popoverEl = el.closest('[data-slot="popover-content"]');
-    if (popoverEl?.contains(document.activeElement)) {
+    if (moved || popoverEl?.contains(document.activeElement)) {
       el.focus();
     }
   }, [open, focusedDate]);
@@ -204,18 +210,19 @@ export function AppDatePicker({
     }
   }, [today, minDate, maxDate, handleSelect]);
 
+  const rtl = getActiveDir() === "rtl";
   const onGridKeyDown = (e: React.KeyboardEvent) => {
-    if (!focusedDate) return;
+    if (!focusedDate || e.altKey || e.ctrlKey || e.metaKey) return;
     let next: Date | null = null;
-    // In RTL, ArrowLeft is visually "next" (forward in time) and ArrowRight
-    // is "previous". Up/Down still mean previous/next week — they're not
+    // ArrowLeft is the day before; in RTL it is visually "next" (forward in
+    // time), and ArrowRight is "previous". Up/Down still mean previous/next week — they're not
     // affected by writing direction.
     if (e.key === "ArrowLeft") {
       next = new Date(focusedDate);
-      next.setDate(next.getDate() + 1);
+      next.setDate(next.getDate() + (rtl ? 1 : -1));
     } else if (e.key === "ArrowRight") {
       next = new Date(focusedDate);
-      next.setDate(next.getDate() - 1);
+      next.setDate(next.getDate() + (rtl ? -1 : 1));
     } else if (e.key === "ArrowUp") {
       next = new Date(focusedDate);
       next.setDate(next.getDate() - 7);
@@ -242,6 +249,7 @@ export function AppDatePicker({
     e.preventDefault();
     if (minDate && next < startOfDay(minDate)) next = startOfDay(minDate);
     if (maxDate && next > startOfDay(maxDate)) next = startOfDay(maxDate);
+    movedByKey.current = true;
     setFocusedDate(next);
     if (
       next.getMonth() !== viewDate.getMonth() ||
@@ -263,7 +271,6 @@ export function AppDatePicker({
     maxDate && addMonths(viewDate, 1) > startOfMonth(maxDate),
   );
 
-  const rtl = getActiveDir() === "rtl";
   const PrevMonthIcon = rtl ? CaretRight : CaretLeft;
   const NextMonthIcon = rtl ? CaretLeft : CaretRight;
 
@@ -274,11 +281,11 @@ export function AppDatePicker({
           type="button"
           aria-label={ariaLabel ?? msg("explore.datepicker.open")}
           data-has-value={displayValue ? "true" : "false"}
-          className={`group inline-flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-[13px] text-foreground transition-colors cursor-pointer hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 data-[state=open]:border-foreground/40 ${className ?? ""}`}
+          className={`group inline-flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2 text-[13px] text-foreground transition-colors cursor-pointer hover:border-foreground/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:border-foreground/40 ${className ?? ""}`}
         >
           <span
             dir={displayValue ? "ltr" : undefined}
-            className={`tabular-nums ${displayValue ? "" : "text-foreground/40"}`}
+            className={`tabular-nums ${displayValue ? "" : "text-muted-foreground"}`}
           >
             {displayValue ?? triggerPlaceholder}
           </span>
@@ -295,30 +302,34 @@ export function AppDatePicker({
       >
         <div dir={getActiveDir()} className="flex flex-col">
           <div className="flex items-center justify-between gap-2 border-b border-border/60 px-3 py-2">
-            <button
-              type="button"
-              onClick={() => setViewDate(addMonths(viewDate, -1))}
-              aria-label={msg("explore.datepicker.previous_month")}
-              disabled={prevMonthDisabled}
-              className="inline-flex size-7 items-center justify-center rounded-md text-foreground/60 transition-colors cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-            >
-              <PrevMonthIcon className="size-4" aria-hidden="true" />
-            </button>
+            <TooltipButton tooltip={msg("explore.datepicker.previous_month")}>
+              <button
+                type="button"
+                onClick={() => setViewDate(addMonths(viewDate, -1))}
+                aria-label={msg("explore.datepicker.previous_month")}
+                disabled={prevMonthDisabled}
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded-md text-foreground/60 press duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <PrevMonthIcon className="size-4" aria-hidden="true" />
+              </button>
+            </TooltipButton>
             <div
               className="text-[13px] font-medium text-foreground"
               aria-live="polite"
             >
               {monthHeader}
             </div>
-            <button
-              type="button"
-              onClick={() => setViewDate(addMonths(viewDate, 1))}
-              aria-label={msg("explore.datepicker.next_month")}
-              disabled={nextMonthDisabled}
-              className="inline-flex size-7 items-center justify-center rounded-md text-foreground/60 transition-colors cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-            >
-              <NextMonthIcon className="size-4" aria-hidden="true" />
-            </button>
+            <TooltipButton tooltip={msg("explore.datepicker.next_month")}>
+              <button
+                type="button"
+                onClick={() => setViewDate(addMonths(viewDate, 1))}
+                aria-label={msg("explore.datepicker.next_month")}
+                disabled={nextMonthDisabled}
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded-md text-foreground/60 press duration-150 ease-out motion-reduce:transition-none cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <NextMonthIcon className="size-4" aria-hidden="true" />
+              </button>
+            </TooltipButton>
           </div>
 
           <div
@@ -332,7 +343,7 @@ export function AppDatePicker({
                 <div
                   key={idx}
                   role="columnheader"
-                  className="inline-flex h-7 items-center justify-center text-[11px] font-medium text-foreground/45"
+                  className="inline-flex h-7 items-center justify-center text-[11px] font-medium text-muted-foreground"
                 >
                   {msg(k)}
                 </div>
@@ -376,7 +387,7 @@ export function AppDatePicker({
                     tabIndex={isFocused ? 0 : -1}
                     onClick={() => handleSelect(cell)}
                     onFocus={() => setFocusedDate(cell)}
-                    className={`relative inline-flex size-9 items-center justify-center rounded-md text-[12.5px] tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 ${
+                    className={`relative inline-flex size-9 items-center justify-center rounded-md text-[12.5px] tabular-nums press focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       oor
                         ? "cursor-not-allowed text-foreground/25"
                         : isSelected
@@ -398,7 +409,7 @@ export function AppDatePicker({
               type="button"
               onClick={goToday}
               disabled={isOutOfRange(today, minDate, maxDate)}
-              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[12px] text-foreground/65 transition-colors cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[12px] text-foreground/65 press cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {msg("explore.datepicker.today")}
             </button>
@@ -406,7 +417,7 @@ export function AppDatePicker({
               type="button"
               onClick={handleClear}
               disabled={!selectedDate}
-              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[12px] text-foreground/65 transition-colors cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+              className="inline-flex items-center justify-center rounded-md px-2 py-1 text-[12px] text-foreground/65 press cursor-pointer hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:text-foreground/25 disabled:hover:bg-transparent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {msg("explore.datepicker.clear")}
             </button>

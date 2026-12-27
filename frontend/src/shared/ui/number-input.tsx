@@ -2,9 +2,17 @@
 
 import * as React from "react";
 import { Minus, Plus } from "@/shared/ui/icons";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
 import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
+
+// Inset: the box clips what its buttons paint outside themselves.
+const STEP_BUTTON_CLASS = cn(
+  "flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 press duration-150 ease-out motion-reduce:transition-none disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer",
+  FOCUS_RING_INSET,
+);
 
 interface NumberInputProps {
   id?: string;
@@ -19,10 +27,14 @@ interface NumberInputProps {
   disabled?: boolean;
   /** ``"sm"`` for dense settings rows: 32px on desktop instead of 36px. */
   size?: "default" | "sm";
+  /** Shown while the field is empty; the step buttons start from it. */
+  placeholder?: number;
   /** Digits after the point. Defaults to two for a fractional step, none otherwise. */
   decimals?: number;
   /** The field's accessible name when no ``<label htmlFor>`` points at it. */
   "aria-label"?: string;
+  "aria-invalid"?: boolean;
+  "aria-describedby"?: string;
 }
 
 export function NumberInput({
@@ -36,10 +48,13 @@ export function NumberInput({
   className,
   disabled,
   size = "default",
+  placeholder,
   decimals = step < 1 ? Math.max(String(step).split(".")[1]?.length ?? 0, 2) : 0,
   "aria-label": ariaLabel,
+  "aria-invalid": ariaInvalid,
+  "aria-describedby": ariaDescribedBy,
 }: NumberInputProps) {
-  const numValue = typeof value === "number" ? value : 0;
+  const numValue = typeof value === "number" ? value : (placeholder ?? 0);
   const round = (n: number) => (decimals ? parseFloat(n.toFixed(decimals)) : n);
   const clamp = (n: number) => {
     if (min != null && n < min) return min;
@@ -93,27 +108,37 @@ export function NumberInput({
     <div
       data-slot="number-input"
       className={cn(
-        "flex items-center rounded-xl border border-input/90 bg-background/75 backdrop-blur-sm overflow-hidden",
+        "flex items-center rounded-xl border bg-background/75 backdrop-blur-sm overflow-hidden transition-[border-color,box-shadow] has-[input:focus-visible]:ring-[3px]",
+        ariaInvalid
+          ? "border-destructive has-[input:focus-visible]:ring-destructive/20"
+          : "border-input/90 has-[input:focus-visible]:border-ring has-[input:focus-visible]:ring-ring/50",
+        // On touch each of the three parts is at least 44px wide; a narrower field cuts off the plus.
+        "[@media(any-pointer:coarse)]:min-w-[134px]",
         size === "sm" ? TOUCH_FIELD_SM : TOUCH_FIELD,
         disabled && "opacity-50 pointer-events-none",
         className,
       )}
     >
-      <button
-        type="button"
-        onClick={decrement}
-        disabled={disabled || (min != null && numValue <= min)}
-        className="flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-        aria-label={msg("shared.number_input.decrease")}
-      >
-        <Minus className="size-3" />
-      </button>
+      <TooltipButton tooltip={msg("shared.number_input.decrease")}>
+        <button
+          type="button"
+          onClick={decrement}
+          disabled={disabled || (min != null && numValue <= min)}
+          className={cn(STEP_BUTTON_CLASS, "rounded-s-[inherit]")}
+          aria-label={msg("shared.number_input.decrease")}
+        >
+          <Minus className="size-3" />
+        </button>
+      </TooltipButton>
       <input
         id={id}
         aria-label={ariaLabel}
+        aria-invalid={ariaInvalid}
+        aria-describedby={ariaDescribedBy}
         type="text"
         inputMode={decimals ? "decimal" : "numeric"}
         value={text}
+        placeholder={placeholder === undefined ? undefined : format(placeholder)}
         onFocus={() => {
           editing.current = true;
         }}
@@ -136,18 +161,20 @@ export function NumberInput({
           }
         }}
         disabled={disabled}
-        className="flex-1 min-w-0 h-full bg-transparent text-center text-base sm:text-sm tabular-nums outline-none"
+        className="flex-1 min-w-0 h-full bg-transparent text-center text-base sm:text-sm tabular-nums outline-none placeholder:text-muted-foreground"
         dir="ltr"
       />
-      <button
-        type="button"
-        onClick={increment}
-        disabled={disabled || (max != null && numValue >= max)}
-        className="flex items-center justify-center h-full aspect-square shrink-0 text-muted-foreground hover:text-foreground hover:bg-accent/60 transition-colors disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
-        aria-label={msg("shared.number_input.increase")}
-      >
-        <Plus className="size-3" />
-      </button>
+      <TooltipButton tooltip={msg("shared.number_input.increase")}>
+        <button
+          type="button"
+          onClick={increment}
+          disabled={disabled || (max != null && numValue >= max)}
+          className={cn(STEP_BUTTON_CLASS, "rounded-e-[inherit]")}
+          aria-label={msg("shared.number_input.increase")}
+        >
+          <Plus className="size-3" />
+        </button>
+      </TooltipButton>
     </div>
   );
 }

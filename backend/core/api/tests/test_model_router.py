@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import socket
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from ...config import DEFAULT_AGENT_MODEL_ID
+from ...storage.models import Base, BillingProviderKeyModel
 from .. import model_catalog
 from .. import model_router as mr
 from ..errors import DomainError
@@ -57,6 +65,7 @@ def test_route_survives_catalog_failure(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(model_catalog, "_cached_response", None)
 
     def _boom() -> ModelCatalogResponse:
+        """Fail as a gateway outage does."""
         raise RuntimeError("gateway down")
 
     monkeypatch.setattr(mr, "get_catalog_cached", _boom)
@@ -69,15 +78,6 @@ def test_route_menu_model_passes_catalog_id_through(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5"))
     assert route_menu_model("openai/gpt-5.5") == "openai/gpt-5.5"
     assert route_agent_model("openai/gpt-5.5").name == "openai/gpt-5.5"
-
-
-def test_route_menu_model_routes_removed_model_to_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A withdrawn model id from a stale pref runs the default instead of raising."""
-    monkeypatch.setattr(mr, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID))
-    monkeypatch.setattr(
-        model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID)
-    )
-    assert route_menu_model("openrouter/x-ai/grok-build") == _DEFAULT_ID
 
 
 def test_route_menu_model_rejects_unknown_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -96,12 +96,12 @@ def _effort_catalog() -> ModelCatalogResponse:
             CatalogModel(
                 value="deepseek/flash", label="flash", provider="test", available=True,
                 reasoning_efforts=["low", "high", "max"], default_reasoning_effort="high",
-                reasoning_default_enabled=True,
+                reasoning_default_enabled=True, supports_thinking=True,
             ),
             CatalogModel(
                 value="deepseek/pro", label="pro", provider="test", available=True,
                 reasoning_efforts=["low", "high", "max"], default_reasoning_effort="high",
-                reasoning_default_enabled=False,
+                reasoning_default_enabled=False, supports_thinking=True,
             ),
         ],
     )  # fmt: skip
@@ -147,15 +147,16 @@ def test_effective_reasoning_effort_runs_a_retired_level_at_max_on_a_hosted_mode
     assert effective_reasoning_effort(None, effort) == "max"
 
 
-def test_a_stored_pick_without_effort_control_runs_the_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A saved pick the menus no longer offer runs the default instead of a 422 on every turn."""
+def test_a_pick_without_effort_control_runs_as_picked_with_no_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model with no effort control runs as picked, and a stale effort level never reaches it."""
     plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="test", available=True)
     catalog = _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID)
-    monkeypatch.setattr(
-        model_catalog, "_cached_response", catalog.model_copy(update={"models": [*catalog.models, plain]})
-    )
+    catalog = catalog.model_copy(update={"models": [*catalog.models, plain]})
+    monkeypatch.setattr(model_catalog, "get_catalog_cached", lambda: catalog)
+    monkeypatch.setattr(model_catalog, "_cached_response", catalog)
     monkeypatch.setattr(mr, "get_catalog_cached", lambda: catalog)
-    assert route_menu_model("openrouter/vendor/plain") == _DEFAULT_ID
+    assert route_menu_model("openrouter/vendor/plain") == "openrouter/vendor/plain"
+    assert effective_reasoning_effort("openrouter/vendor/plain", "high") is None
 
 
 def test_local_byok_reports_a_key_gone_after_the_check(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -184,6 +185,8 @@ def test_local_byok_reports_a_key_gone_after_the_check(monkeypatch: pytest.Monke
     monkeypatch.setattr(
         mr, "ProviderKeyVault", lambda **kwargs: SimpleNamespace(has_verified_connection=has_verified_connection)
     )
+    # No account link, so a plain id runs on the key (SKY-1361).
+    monkeypatch.setattr(mr, "hosted_model_config", lambda *args: None)
 
     with pytest.raises(DomainError) as raised:
         mr.route_local_byok_model("openrouter/acme/thinker", job_store=SimpleNamespace(engine=object()), username="u")
@@ -201,28 +204,24 @@ _TERRA_SUBSCRIPTION_IDS = [
 
 @pytest.mark.parametrize("local_mode", [True, False], ids=["local", "hosted"])
 @pytest.mark.parametrize("name", _TERRA_SUBSCRIPTION_IDS)
-@pytest.mark.parametrize("route", [mr.route_menu_model, mr.route_interview_model], ids=["menu", "interview"])
 def test_subscription_id_is_refused_not_run_on_the_default(
-    monkeypatch: pytest.MonkeyPatch, route: object, name: str, local_mode: bool
+    monkeypatch: pytest.MonkeyPatch, name: str, local_mode: bool
 ) -> None:
     """A subscription id gets a 422, also when the removed-model pattern matches its slug (SKY-1208).
 
     Args:
         monkeypatch: Pytest monkeypatch fixture.
-        route: The router under test.
         name: The subscription model id.
         local_mode: Whether the app runs in local mode.
     """
-    assert model_catalog.is_removed_model(name)
     monkeypatch.setattr(mr.settings, "local_mode", local_mode)
     monkeypatch.setattr(mr, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID))
     monkeypatch.setattr(
         model_catalog, "get_catalog_cached", lambda: _catalog_with("openai/gpt-5.5", default=_DEFAULT_ID)
     )
-    assert callable(route)
 
     with pytest.raises(DomainError) as raised:
-        route(name)
+        mr.route_menu_model(name)
 
     assert raised.value.code == "models.unknown_model"
     assert raised.value.status_code == 422
@@ -251,3 +250,103 @@ def test_local_byok_refuses_a_subscription_id(monkeypatch: pytest.MonkeyPatch, n
 
     assert raised.value.code == "models.unknown_model"
     assert raised.value.status_code == 422
+
+
+@pytest.fixture
+def hosted_vault(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Serve the hosted router over an encrypted vault, with a DNS answer that a test can change.
+
+    Returns:
+        ``store``, ``save`` (a key of ``alice``) and ``address``.
+    """
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(mr.settings, "local_mode", False)
+    vault_key = Fernet.generate_key()
+    monkeypatch.setattr(mr.settings, "byok_vault_key", SecretStr(vault_key.decode()))
+    state = SimpleNamespace(store=SimpleNamespace(engine=engine), address="93.184.216.34")
+
+    def save(provider: str, **fields: Any) -> None:
+        """Store a verified key.
+
+        Args:
+            provider: The provider slug.
+            **fields: Other columns.
+        """
+        secret = Fernet(vault_key).encrypt(b"sk-own")
+        row = {"username": "alice", "provider": provider, "secret_ciphertext": secret, "last4": "-own"}
+        with Session(engine) as session:
+            session.add(BillingProviderKeyModel(**{**row, "status": "verified", "params": {}, **fields}))
+            session.commit()
+
+    def resolve(*_args: Any, **_kwargs: Any) -> list[Any]:
+        """Answer DNS, or fail when the test sets no address."""
+        if not state.address:
+            raise socket.gaierror
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (state.address, 443))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    state.save = save
+    return state
+
+
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        ("openai", "openai/gpt-4o"),
+        ("google", "gemini/gemini-2.5-flash"),
+        ("together", "together_ai/meta/llama"),
+        ("openrouter", "openrouter/acme/large"),
+    ],
+)
+def test_a_hosted_keyed_pick_runs_on_the_callers_key(hosted_vault: SimpleNamespace, provider: str, model: str) -> None:
+    """The slug names the key and the provider's own model prefix stays (SKY-1708)."""
+    hosted_vault.save(provider)
+    config = mr.route_local_byok_model(f"{provider}::{model}", job_store=hosted_vault.store, username="alice")
+    assert config is not None
+    assert (config.name, config.byok_provider, config.base_url) == (model, provider, None)
+    assert mr.metering_token_source(config) == "byok"
+    assert config.extra == {"api_key": "sk-own", mr.OWN_KEY_CALL: True}
+    with pytest.raises(DomainError) as raised:
+        mr.route_local_byok_model(f"{provider}::{model}", job_store=hosted_vault.store, username="bob")
+    assert raised.value.code == "billing.byok_missing_connection"
+
+
+def test_a_hosted_plain_pick_never_reads_a_key(hosted_vault: SimpleNamespace) -> None:
+    """A pick without a slug stays on credit, also when a saved key serves the model (SKY-1708)."""
+    hosted_vault.save("openai")
+    for pick in (None, "", "openai/gpt-4o"):
+        assert mr.route_local_byok_model(pick, job_store=hosted_vault.store, username="alice") is None
+
+
+def test_a_hosted_openrouter_pick_needs_an_openrouter_id(hosted_vault: SimpleNamespace) -> None:
+    """The shape check of the Mac app holds for the hosted app too (SKY-1708)."""
+    hosted_vault.save("openrouter")
+    with pytest.raises(DomainError) as raised:
+        mr.route_local_byok_model("openrouter::openrouter/gpt", job_store=hosted_vault.store, username="alice")
+    assert raised.value.code == "models.unknown_model"
+
+
+@pytest.mark.parametrize(
+    ("address", "code"),
+    [
+        ("93.184.216.34", None),
+        ("10.0.0.7", "billing.byok_invalid_endpoint"),
+        ("169.254.169.254", "billing.byok_invalid_endpoint"),
+        ("", "billing.byok_key_unverifiable"),
+    ],
+)
+def test_a_hosted_endpoint_pick_checks_the_address(
+    hosted_vault: SimpleNamespace, address: str, code: str | None
+) -> None:
+    """A name that resolves to a private address, or to none, is refused (SKY-1708)."""
+    hosted_vault.save("home", api_base="https://models.example.com/v1")
+    hosted_vault.address = address
+    if code is None:
+        config = mr.route_local_byok_model("home::openai/m", job_store=hosted_vault.store, username="alice")
+        assert config is not None
+        assert config.base_url == "https://models.example.com/v1"
+        return
+    with pytest.raises(DomainError) as raised:
+        mr.route_local_byok_model("home::openai/m", job_store=hosted_vault.store, username="alice")
+    assert (raised.value.code, raised.value.params) == (code, {"provider": "home"})

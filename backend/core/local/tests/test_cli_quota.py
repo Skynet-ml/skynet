@@ -131,7 +131,9 @@ def _no_host_codex(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(cli_quota, "find_codex", lambda: None)
 
 
-def _host_codex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, account: dict[str, Any], limits: dict[str, Any]) -> None:
+def _host_codex(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, account: dict[str, Any], limits: dict[str, Any]
+) -> None:
     """Put a fake host ``codex`` in place that answers the account and rate-limit reads.
 
     Args:
@@ -140,7 +142,11 @@ def _host_codex(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, account: dict[s
         account: The ``result`` of request 3.
         limits: The answer to request 2, without its id.
     """
-    lines = [json.dumps({"id": 1, "result": {}}), json.dumps({"id": 2, **limits}), json.dumps({"id": 3, "result": account})]
+    lines = [
+        json.dumps({"id": 1, "result": {}}),
+        json.dumps({"id": 2, **limits}),
+        json.dumps({"id": 3, "result": account}),
+    ]
     binary = tmp_path / "codex"
     # Like the real app server, it keeps running after its answers.
     body = "".join(f"printf '%s\\n' '{line}'\n" for line in lines)
@@ -995,6 +1001,21 @@ def _login_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli: CliProvi
     return settings, home
 
 
+def _wait_until(done: Callable[[], bool]) -> None:
+    """Wait up to 30 s for a background step, such as a read's VM removal, to end.
+
+    A read removes its VM in a background task after it returns, so a busy CI
+    machine can run that task after the read's caller checks it (SKY-1351).
+
+    Args:
+        done: Return ``True`` once the step ended.
+    """
+    deadline = time.monotonic() + 30
+    while not done():
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+
+
 def test_claude_usage_runs_in_a_helper_vm_with_the_token_only_in_its_environment(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1006,7 +1027,7 @@ def test_claude_usage_runs_in_a_helper_vm_with_the_token_only_in_its_environment
     quota = cli_quota.read_claude_quota(settings)
     assert quota["status"] == "ok"
     [vm] = FakeVm.instances
-    assert vm.stopped
+    _wait_until(lambda: vm.stopped)
     assert vm.spec.allowed_hosts == cli_login_folders.VENDORS["claude"].login_hosts
     assert [(mount.host_path, mount.guest_path) for mount in vm.spec.mounts] == [
         (str(home), cli_login_folders.GUEST_HOME)
@@ -1077,9 +1098,25 @@ def test_claude_account_falls_back_to_the_mac_config_only_in_local_mode(
         '{"oauthAccount": {"emailAddress": "user@example.test", "planDisplayName": "Max"}}', encoding="utf-8"
     )
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setattr(cli_quota, "read_login_file", lambda *_: None)
     account = cli_quota.claude_account(Settings().model_copy(update={"local_mode": local_mode}))
     assert account == ({"email": "user@example.test", "plan": "Max"} if found else None)
+
+
+def test_claude_account_reads_the_config_folder_that_the_user_set(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The file in HOME can name another account than the folder that the chats use."""
+    for folder, email in ((tmp_path, "home@example.test"), (tmp_path / "set", "set@example.test")):
+        folder.mkdir(exist_ok=True)
+        (folder / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": email}}), encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "set"))
+    monkeypatch.setattr(cli_quota, "read_login_file", lambda *_: None)
+    account = cli_quota.claude_account(Settings().model_copy(update={"local_mode": True}))
+    assert account is not None
+    assert account["email"] == "set@example.test"
 
 
 def test_claude_account_does_not_name_the_mac_account_for_the_skynet_sign_in(

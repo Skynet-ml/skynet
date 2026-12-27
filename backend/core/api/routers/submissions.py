@@ -13,7 +13,7 @@ Stored black-box repository runs stay readable.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, NoReturn, cast
 from uuid import uuid4
 
@@ -60,6 +60,7 @@ from ...constants import (
     TOKEN_SOURCE_BYOK,
 )
 from ...exceptions import ServiceError
+from ...i18n import request_locale
 from ...i18n_keys import I18nKey
 from ...local.picked_folders import is_picked
 from ...models import (
@@ -82,25 +83,28 @@ from ...models.blackbox import (
     BLACKBOX_TARGET_REPO,
     LOCAL_REPO_PROVIDER,
 )
-from ...models.common import ModelConfig, OptimizationType
+from ...models.common import ModelConfig, OptimizationType, cli_model_name
 from ...models.unified import METRIC_SIGNATURE, RUN_ENTRY
 from ...sandbox.bridge import default_provider
 from ...service_gateway.agents.folder_workspace import close_workspace
 from ...service_gateway.optimization.blackbox.loop_tools import HARNESS_STEP_ENGINES
+from ...service_gateway.optimization.blackbox.sandbox import forget_local_probes
 from ...service_gateway.optimization.blackbox.service import engine_catalog, validate_blackbox_payload
 from ...service_gateway.optimization.blackbox.upstream import AUTO_ENGINES
+from ...storage.artifacts import make_storable
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ...storage.models import AgentConversationModel, JobModel
 from ...storage.preflights import PreflightStore, setup_seed
 from ...storage.usage import json_byte_size
 from ...worker.engine import get_worker
-from ..agent_engine import check_subscription_clis
+from ..agent_engine import check_subscription_clis, pin_default_cli_models
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..dataset_access import require_role
 from ..errors import DomainError
 from ..model_billing import enforce_local_mode_sources, normalize_model_token_sources
 from ..preflight_execution import BALANCE_FIELD, BUDGET_CHECK_KEY, WizardPreflightRequest, run_preflight
 from ..rate_limit import enforce_submission_rate
+from ..run_refusal import failure_reason, run_refused
 from ..sharing_access import ShareRole
 from ..submission_idempotency import resolve_submission_replay_keys
 from ._helpers import (
@@ -243,18 +247,12 @@ def _ensure_api_budget(
     if checked.status == "pending":
         raise DomainError("budget.pending", status=409)
     if checked.status != "succeeded":
-        # The client words each code in its own locale. An uncoded failure keeps
-        # its English text under a generic code, so the list never hides the
-        # cause; the same caller already reads that text from /wizard/preflight
-        # (SKY-646).
         failures = [
-            {"key": check.message_code, "params": check.message_params or {}}
-            if check.message_code
-            else {"key": "workflow.validation_failed", "params": {"error": check.message or check.key}}
+            failure_reason(check.message, check.message_code, check.message_params)
             for check in checked.checks
             if check.status == "failed"
         ]
-        raise DomainError("submission.validation_failed", status=409, failures=failures)
+        raise run_refused(failures, status=409)
     payload.preflight_id = checked.id
     payload.preflight_fingerprint = checked.fingerprint
 
@@ -373,6 +371,7 @@ def _execution_overview(payload) -> dict:
 
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+AcceptLanguageDep = Annotated[str | None, Header(include_in_schema=False)]
 IdempotencyKeyHeader = Annotated[
     str | None,
     Header(
@@ -489,55 +488,15 @@ def _enforce_balance(job_store, username: str, token_source: str) -> int | None:
     return spendable
 
 
-def _enforce_global_daily_spend_ceiling(job_store) -> None:
-    """Refuse a submission once platform-wide 24h spend hits the configured ceiling.
-
-    A cost backstop that sits above the per-user balance gate: it caps the whole
-    platform's trailing-24h run spend, so a spike in traffic (or an abusive
-    fleet of funded accounts) cannot run the shared provider float dry. No-op
-    when the ceiling is unset (``0``) or the store has no SQL engine. Tripping
-    it logs at ERROR, which the alert log handler forwards to operators, so the
-    refusal is never silent. Local mode has no shared provider float, so the
-    check is off there.
-
-    Args:
-        job_store: Job-store instance whose ORM engine backs the billing tables.
-
-    Raises:
-        DomainError: 503 ``submission.capacity_reached`` when the trailing-window
-            spend is at or above the ceiling. The message is deliberately generic
-            so internal budget figures are not leaked to callers.
-    """
-    ceiling = settings.global_daily_spend_ceiling_cents
-    if ceiling <= 0 or settings.local_mode:
-        return
-    engine = getattr(job_store, "engine", None)
-    if engine is None:
-        return
-    service = StripeBillingService(engine=engine)
-    spent = service.cents_spent_since(datetime.now(UTC) - timedelta(hours=24))
-    if spent >= ceiling:
-        # ERROR (not WARNING) so AlertLogHandler pages an operator: every new
-        # submission is refused until spend ages out or the ceiling is raised.
-        logger.error(
-            "Global daily spend ceiling reached: %d cents spent in 24h (ceiling %d); refusing new submissions",
-            spent,
-            ceiling,
-        )
-        raise DomainError("submission.capacity_reached", status=503)
-
-
 def _enforce_submission_admission(job_store, username: str) -> None:
     """Gate a submission on the global kill-switches and the per-user concurrency cap.
 
     Runs before any dataset materialization or payload validation so an
     over-cap or globally-paused submission is rejected cheaply, and after the
     idempotency short-circuit so a retry of an already-accepted run is never
-    blocked. Four controls, in order: a per-user request-rate cap (the
+    blocked. Three controls, in order: a per-user request-rate cap (the
     cross-replica limiter that stops a runaway script), a manual global pause
-    (an operator emergency brake), the automatic platform-wide daily spend
-    ceiling (:func:`_enforce_global_daily_spend_ceiling`), and a per-user cap on
-    concurrently active runs. Each is a no-op when its setting is unset/zero.
+    (an operator emergency brake), and a per-user cap on concurrently active runs. Each is a no-op when its setting is unset/zero.
 
     Args:
         job_store: Job-store instance whose ORM engine backs jobs and billing.
@@ -546,13 +505,11 @@ def _enforce_submission_admission(job_store, username: str) -> None:
     Raises:
         DomainError: 429 ``rate_limit.exceeded`` when the user exceeds the
             per-minute submission rate; 503 ``submission.capacity_reached`` when
-            submissions are paused or the daily spend ceiling is reached; 429
-            ``quota.concurrent_reached`` when the user is at their active-run cap.
+            submissions are paused; 429 ``quota.concurrent_reached`` when the user is at their active-run cap.
     """
     enforce_submission_rate(username)
     if settings.submissions_paused:
         raise DomainError("submission.capacity_reached", status=503)
-    _enforce_global_daily_spend_ceiling(job_store)
     limit = settings.max_concurrent_jobs_per_user
     if limit <= 0:
         return
@@ -957,7 +914,7 @@ def submit_repo_payload(
             (quota or a failed setup check).
     """
     if payload.target.kind != BLACKBOX_TARGET_REPO or payload.target.repo is None:
-        raise DomainError("submission.validation_failed", status=400)
+        raise run_refused([failure_reason("The run has no repository.")], status=400)
     repo = payload.target.repo
     # The request check accepts any existing folder; a run reads only one the user picked (SKY-1007).
     if repo.provider == LOCAL_REPO_PROVIDER and not is_picked(repo.path or "", settings.local_state_dir):
@@ -1022,9 +979,8 @@ def submit_repo_payload(
         if verified is None:
             validate_blackbox_payload(payload)
     except ServiceError as exc:
-        # Log the detail server-side only; don't leak it to the client.
         logger.warning("Repo run validation failed: %s", exc)
-        raise DomainError("submission.validation_failed", status=400) from exc
+        raise run_refused([failure_reason(str(exc), exc.code, exc.params)], status=400) from exc
 
     optimization_id = str(uuid4())
     if payload.seed is None:
@@ -1032,8 +988,15 @@ def submit_repo_payload(
     # Set after the setup evidence check, which fingerprints the request as sent,
     # so the stored run names the provider it runs on (SKY-606).
     payload.sandbox_provider = payload.sandbox_provider or default_provider(settings)
+    pin_default_cli_models(payload)
     optimizer_name = payload.strategy.engine or BLACKBOX_STRATEGY_AUTO
-    reflection_model = payload.reflection_model_settings.normalized_identifier()
+    main_model = payload.reflection_model_settings
+    reflection_model = (
+        main_model.normalized_identifier()
+        if main_model is not None
+        # The user's own CLI answers the optimizer's model calls.
+        else cli_model_name(str(payload.proposer.subscription_cli), payload.proposer.subscription_model)
+    )
 
     payload_dump = _persistable_payload(payload, job_store)
     enforce_job_quota(job_store, payload.username)
@@ -1059,7 +1022,7 @@ def submit_repo_payload(
             # The reflection model is the only model a black-box run
             # bills, so it doubles as the overview's primary model.
             PAYLOAD_OVERVIEW_MODEL_NAME: reflection_model,
-            PAYLOAD_OVERVIEW_MODEL_SETTINGS: strip_api_key(payload.reflection_model_settings.model_dump()),
+            PAYLOAD_OVERVIEW_MODEL_SETTINGS: strip_api_key(main_model.model_dump()) if main_model else {},
             PAYLOAD_OVERVIEW_REFLECTION_MODEL: reflection_model,
             PAYLOAD_OVERVIEW_DATASET_ROWS: len(payload.cases or []),
             PAYLOAD_OVERVIEW_SEED: payload.seed,
@@ -1087,7 +1050,8 @@ def submit_repo_payload(
         optimization_type=cast(OptimizationType, OPTIMIZATION_TYPE_BLACKBOX),
         status=OptimizationStatus.pending,
         created_at=datetime.now(UTC),
-        name=payload.name,
+        # The answer is UTF-8, which has no half character.
+        name=make_storable(payload.name),
         username=payload.username,
         module_name=BLACKBOX_MODULE_NAME,
         optimizer_name=optimizer_name,
@@ -1182,6 +1146,7 @@ def create_submissions_router(*, job_store) -> APIRouter:
     def optimizer_catalog(
         current_user: AuthenticatedUserDep,
         data_mode: DataMode,
+        accept_language: AcceptLanguageDep = None,
     ) -> OptimizerCatalogResponse:
         """Describe the optimizers the wizard may offer for a repository run.
 
@@ -1191,12 +1156,15 @@ def create_submissions_router(*, job_store) -> APIRouter:
         Args:
             current_user: Authenticated caller resolved from the bearer token.
             data_mode: Whether the run has one input or input/output pairs.
+            accept_language: The language of the screen, for the reasons.
 
         Returns:
             The relevant options, with what Auto resolves to.
         """
         del current_user
-        catalog = engine_catalog()
+        # The wizard asks again when the user comes back from Docker, so an answer from before must not count.
+        forget_local_probes()
+        catalog = engine_catalog(request_locale(None, accept_language))
         options = [_optimizer_option(option, catalog) for option in optimizers_for(data_mode)]
         auto_resolves_to = ["auto"] if any(option.id == "auto" for option in options) else []
         return OptimizerCatalogResponse(
@@ -1218,6 +1186,7 @@ def create_submissions_router(*, job_store) -> APIRouter:
     def blackbox_engines(
         current_user: AuthenticatedUserDep,
         target: Literal["repo"] = "repo",
+        accept_language: AcceptLanguageDep = None,
     ) -> BlackboxEngineCatalogResponse:
         """Describe every engine so the wizard can show why one cannot run here.
 
@@ -1227,11 +1196,12 @@ def create_submissions_router(*, job_store) -> APIRouter:
         Args:
             current_user: Authenticated caller resolved from the bearer token.
             target: The target kind the job will use.
+            accept_language: The language of the caller, for the reasons.
 
         Returns:
             The catalog in registry order.
         """
         del current_user, target
-        return engine_catalog()
+        return engine_catalog(request_locale(None, accept_language))
 
     return router

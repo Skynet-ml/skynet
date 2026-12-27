@@ -86,10 +86,13 @@ export interface ReportInput {
 /** Build the text the "Copy logs" button puts on the clipboard, ready to paste into a coding agent. */
 export function buildLogReport(input: ReportInput): string {
   const logs = ["desktop.log"];
-  const stepLog = input.step ? STEP_LOGS[input.step] : undefined;
+  // Only the Postgres of the Windows app writes a log file.
+  const stepLog = input.step === "postgres" && input.platform.startsWith("win32") ? "postgres.log" : input.step ? STEP_LOGS[input.step] : undefined;
   if (stepLog) logs.push(stepLog);
   const sections = logs.map((name) => {
-    const lines = tailLines(path.join(input.logsDir, name));
+    let lines = tailLines(path.join(input.logsDir, name));
+    // A PANIC always writes its statement, which can hold the user's data. A tab starts each further line of an entry.
+    if (name === "postgres.log") lines = lines.filter((line) => !/^\t|\bSTATEMENT: /.test(line));
     const body = lines.length ? lines.join("\n") : "(empty or missing)";
     return `--- ${name} (last ${lines.length} lines) ---\n${body}`;
   });

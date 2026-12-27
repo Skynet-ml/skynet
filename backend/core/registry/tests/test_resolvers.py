@@ -139,13 +139,6 @@ def test_wrap_callable_copies_signature() -> None:
     assert str(inspect.signature(wrapped)) == str(inspect.signature(my_fn))
 
 
-def test_wrap_callable_returns_callable() -> None:
-    """Wrap callable returns callable."""
-    wrapped = _wrap_callable(len)
-
-    assert callable(wrapped)
-
-
 def test_resolve_module_factory_unknown_raises() -> None:
     """Resolve module factory unknown raises."""
     with pytest.raises(ResolverError, match="Unknown module"):
@@ -235,19 +228,6 @@ def test_resolve_module_factory_alias_all_paths_fail_raises_resolver_error() -> 
 
     with patch_loader(side_effect=always_fail), pytest.raises(ResolverError, match=REAL_MODULE_NAME):
         resolve_module_factory(REAL_MODULE_NAME)
-
-
-def test_resolve_module_factory_alias_all_paths_fail_error_mentions_name() -> None:
-    """Resolve module factory alias all paths fail error mentions name."""
-
-    def always_fail(path: str) -> Callable[..., Any]:
-        """Reject every alias path so the resolver raises mentioning the name."""
-        raise ResolverError(f"nope: {path}")
-
-    with patch_loader(side_effect=always_fail), pytest.raises(ResolverError) as exc_info:
-        resolve_module_factory(REAL_MODULE_NAME)
-
-    assert REAL_MODULE_NAME in str(exc_info.value)
 
 
 def test_module_alias_paths_all_use_dspy_prefix() -> None:

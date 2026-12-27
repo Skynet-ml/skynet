@@ -8,6 +8,13 @@ import { StorageUsageBar } from "@/shared/ui/progress-bar";
 import * as React from "react";
 import Link from "next/link";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
+import { useAfterPaint } from "@/shared/lib/use-after-paint";
+import {
+  prefetchResource,
+  useCachedResource,
+  useResourceAccount,
+} from "@/shared/hooks/use-cached-resource";
+import { sessionIdentity } from "@/shared/lib/session-identity";
 import { createPortal } from "react-dom";
 import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
@@ -15,10 +22,12 @@ import { motion, useReducedMotion } from "motion/react";
 import {
   ArrowUpRight,
   BookOpen,
+  CalendarBlank,
   CaretRight,
+  Clock,
   Columns,
+  FastForward,
   GithubLogo,
-  Lock,
   Scroll,
   Key,
   ArrowSquareOut,
@@ -46,10 +55,10 @@ import {
 } from "@/shared/ui/primitives/select";
 import { Button } from "@/shared/ui/primitives/button";
 import { CopyButton } from "@/shared/ui/copy-button";
-import { ExpandToggleButton } from "@/shared/ui/expand-toggle-button";
-import { WalletTab, UsageTab, ByokKeysSection, byokReturnPending } from "@/features/billing";
-import { ConnectorsTab, SavedSecretsSection } from "@/features/connectors";
-import { LocalCliUsagePanel, usageTabExpands } from "@/features/local-usage";
+import { WalletTab, UsageTab, ByokKeysSection } from "@/features/billing";
+import { ConnectorsTab, SavedSecretsSection, prefetchSavedSecrets } from "@/features/connectors";
+import { CliSettingsTab } from "@/features/local-runtime";
+import { LocalCliUsagePanel } from "@/features/local-usage";
 import { AdminDashboard } from "@/features/dashboard";
 import { ExperienceLevelControl } from "@/features/experience";
 import { Input } from "@/shared/ui/primitives/input";
@@ -78,8 +87,10 @@ import {
   useColumnResize,
 } from "@/shared/ui/excel-filter";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
-import { msg } from "@/shared/lib/messages";
+import { setDevicePrefs, useDevicePrefs } from "@/shared/lib/device-prefs";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -89,6 +100,7 @@ import { SOURCE_CODE_URL } from "@/features/legal/legal-config";
 import { LegalDialog, type LegalDialogKind } from "@/features/legal/LegalDialog";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { LanguageSwitcher } from "@/shared/ui/language-switcher";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import {
   deleteStorageQuotaOverride,
   generateApiToken,
@@ -102,21 +114,39 @@ import {
   type StorageQuotaOverride,
 } from "@/shared/lib/api";
 
+import { cancelHeldDeletes } from "@/shared/ui/undo-delete";
 import { useSettingsModal } from "../hooks/use-settings-modal";
-import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { AdminMetricsCard } from "./AdminMetricsCard";
-import { NotificationsTab } from "./NotificationsTab";
+import { NotificationsTab, prefetchNotifications } from "./NotificationsTab";
+import { ChatTab } from "./ChatTab";
 import { CodeTab } from "./CodeTab";
-import { PrivacyTab } from "./PrivacyTab";
+import { PrivacyTab, prefetchModelPrivacy } from "./PrivacyTab";
 import { ColorThemeControl } from "./ColorThemeControl";
+import { CustomThemeNote } from "./CustomThemeNote";
+import { PrefSwitch } from "./PrefRows";
+import { useHiddenColors } from "../lib/color-removal";
+import { prefetchMods } from "../lib/mods-resource";
+import { ModsTab } from "./ModsTab";
+import { prefetchAccountSkills } from "@/shared/lib/account-skills";
+import { InstalledPlugins, prefetchPlugins } from "./InstalledPlugins";
+import { InstalledSkills, prefetchInstalledSkills } from "./InstalledSkills";
+import { SkillsSync } from "./SkillsSync";
+import { SkillsTab } from "./SkillsTab";
 import { OptimizationDefaults } from "./OptimizationDefaults";
-import { SecurityTab } from "./SecurityTab";
+import { SecurityTab, prefetchSecurity } from "./SecurityTab";
 import { SetupBillingSetting } from "./SetupBillingSetting";
-import { SETTINGS_TABS, visibleSettingsTabs, type SettingsTab } from "../lib/tabs";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import {
+  SETTINGS_TABS,
+  settingsSearchEntries,
+  visibleSettingsTabs,
+  type SettingsTab,
+} from "../lib/tabs";
+import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
+import { SearchInput } from "@/shared/ui/search-input";
+import { SETTINGS_SELECT_CLASS, SettingsRow } from "@/shared/ui/settings-row";
 import { Separator } from "@/shared/ui/primitives/separator";
+import { Spinner } from "@/shared/ui/spinner";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { linkedUsername, useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
@@ -126,7 +156,11 @@ function WizardTab() {
     <div className="space-y-1">
       <OptimizationDefaults />
       {/* Local budgets are uncapped and check no balance, so the setting changes nothing there. */}
-      {!isLocalMode() && <SetupBillingSetting />}
+      {!isLocalMode() && (
+        <div className="border-t border-border/40">
+          <SetupBillingSetting />
+        </div>
+      )}
     </div>
   );
 }
@@ -139,6 +173,7 @@ function AccountTab() {
   const username = isLocalMode() ? linkedUsername(account) : (session?.user?.name ?? "");
   const role = (session?.user as Record<string, unknown> | undefined)?.role;
   const isAdmin = role === "admin";
+  const { reduceMotion } = useDevicePrefs();
 
   return (
     <div className="space-y-1">
@@ -157,10 +192,20 @@ function AccountTab() {
       </SettingsRow>
 
       <SettingsRow icon={Translate} label={msg("shared.language.switch_aria")}>
-        <LanguageSwitcher />
+        <LanguageSwitcher
+          className={cn(TOUCH_FIELD_SM, SETTINGS_SELECT_CLASS, "min-h-0 px-3 lg:min-w-[180px]")}
+        />
       </SettingsRow>
 
       <ColorThemeControl />
+      <CustomThemeNote />
+      <PrefSwitch
+        icon={FastForward}
+        label={msg("settings.motion.label")}
+        description={msg("settings.motion.description")}
+        checked={reduceMotion === "on"}
+        onChange={(on) => setDevicePrefs({ reduceMotion: on ? "on" : "system" })}
+      />
 
       <ExperienceLevelControl onRerun={() => setOpen(false)} />
 
@@ -201,12 +246,12 @@ function LegalRows() {
   const [legal, setLegal] = React.useState<LegalDialogKind | null>(null);
   const rows = [
     { kind: "terms", icon: Scroll, label: msg("legal.terms_link") },
-    { kind: "privacy", icon: Lock, label: msg("legal.privacy_link") },
+    { kind: "privacy", icon: ShieldCheck, label: msg("legal.privacy_link") },
   ] as const;
   return (
     <div className="space-y-1">
       {rows.map(({ kind, icon, label }) => (
-        <SettingsRow key={kind} icon={icon} label={label}>
+        <SettingsRow inline key={kind} icon={icon} label={label}>
           <Button variant="plain" size="icon-sm" onClick={() => setLegal(kind)} aria-label={label}>
             <ArrowUpRight
               className="size-3.5 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5"
@@ -237,9 +282,9 @@ function HelpRow({
   onLeave: () => void;
 }) {
   const external = target === "_blank";
-  const Trail = external ? ArrowUpRight : CaretRight;
+  const Trail = external ? ArrowSquareOut : CaretRight;
   return (
-    <SettingsRow icon={icon} label={label}>
+    <SettingsRow inline icon={icon} label={label}>
       <Button variant="plain" size="icon-sm" aria-label={label} asChild>
         <Link href={href} target={target} rel={rel} onClick={external ? undefined : onLeave}>
           <Trail
@@ -551,13 +596,22 @@ function UsageMeter({ used, budget }: { used: number; budget: number }) {
       >
         {formatStorageSize(used)}
       </span>
-      <StorageUsageBar value={pct} over={over} size="sm" className="w-16" />
+      <StorageUsageBar
+        value={pct}
+        over={over}
+        size="sm"
+        className="w-16"
+        aria-label={formatMsg("storage.quota.usage", {
+          used: formatStorageSize(used),
+          total: formatStorageSize(budget),
+        })}
+      />
     </div>
   );
 }
 
-/** Admin tab: the admin dashboard, compact until the modal is expanded, then storage budgets. */
-function AdminTab({ expanded }: { expanded: boolean }) {
+/** Admin tab: the compact admin dashboard, then storage budgets. */
+function AdminTab() {
   const { data: session } = useSession();
   const isRtl = getActiveDir() === "rtl";
   const [overrides, setOverrides] = React.useState<StorageQuotaOverride[]>([]);
@@ -714,10 +768,11 @@ function AdminTab({ expanded }: { expanded: boolean }) {
         <InlineErrorRow message={msg("settings.admin.storage.auth_missing")} />
       )}
 
-      <AdminDashboard active={Boolean(session?.backendAccessToken)} compact={!expanded} />
-      <AdminMetricsCard enabled={Boolean(session?.backendAccessToken)} compact={!expanded} />
+      <AdminDashboard active={Boolean(session?.backendAccessToken)} compact />
+      <AdminMetricsCard enabled={Boolean(session?.backendAccessToken)} compact />
 
       <SettingsRow
+        inline
         icon={HardDrive}
         label={msg("settings.admin.storage.title")}
         description={
@@ -888,7 +943,6 @@ function AdminTab({ expanded }: { expanded: boolean }) {
                         onClick={() => void addPendingUser()}
                         disabled={busy || !pendingUsername.trim() || pendingBudgetMb === ""}
                         className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
-                        autoTooltip={false}
                         aria-label={msg("settings.admin.storage.add_row")}
                       >
                         <Plus className="size-3.5 text-primary" />
@@ -957,16 +1011,20 @@ function AdminTab({ expanded }: { expanded: boolean }) {
                           {item.updated_by || msg("settings.admin.storage.default")}
                         </TableCell>
                         <TableCell className="w-12 text-center">
-                          <button
-                            type="button"
-                            onClick={() => void handleDelete(item.username)}
-                            disabled={busy}
-                            className="close-button mx-auto disabled:opacity-50 disabled:cursor-not-allowed"
-                            aria-label={msg("settings.admin.storage.delete")}
-                          >
-                            <X aria-hidden="true" />
-                            <span className="sr-only">{msg("settings.admin.storage.delete")}</span>
-                          </button>
+                          <TooltipButton tooltip={msg("settings.admin.storage.delete")}>
+                            <button
+                              type="button"
+                              onClick={() => void handleDelete(item.username)}
+                              disabled={busy}
+                              className="close-button mx-auto disabled:opacity-50 disabled:cursor-not-allowed"
+                              aria-label={msg("settings.admin.storage.delete")}
+                            >
+                              <X aria-hidden="true" />
+                              <span className="sr-only">
+                                {msg("settings.admin.storage.delete")}
+                              </span>
+                            </button>
+                          </TooltipButton>
                         </TableCell>
                       </TableRow>
                     ))
@@ -981,12 +1039,28 @@ function AdminTab({ expanded }: { expanded: boolean }) {
   );
 }
 
+// The token's last four characters and dates only; the full token never comes back after it is made.
+const API_TOKEN_KEY = "settings:api-token";
+// With no backend auth the tab reads nothing, under its own key.
+const NO_AUTH_KEY = "settings:api-token:no-auth";
+const readNoToken = () => Promise.resolve(null);
+
+/** Start the API token read before the tab opens, so the tab shows it at once. */
+function prefetchApiToken(): void {
+  void prefetchResource(API_TOKEN_KEY, getApiToken).catch(() => undefined);
+}
+
 function ApiTab() {
   const { data: session } = useSession();
   const { locale } = useLocale();
   const hasAuth = !!session?.backendAccessToken;
-  const [info, setInfo] = React.useState<ApiTokenInfo | null>(null);
-  const [loaded, setLoaded] = React.useState(false);
+  // The kept answer shows at once; the read below joins this hook's read and keeps the error text.
+  const { data: cachedInfo, set: setInfo } = useCachedResource<ApiTokenInfo | null>(
+    hasAuth ? API_TOKEN_KEY : NO_AUTH_KEY,
+    hasAuth ? getApiToken : readNoToken,
+  );
+  const info = cachedInfo ?? null;
+  const [loaded, setLoaded] = React.useState(cachedInfo !== undefined);
   const [busy, setBusy] = React.useState(false);
   const [revealed, setRevealed] = React.useState<string | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
@@ -1002,7 +1076,7 @@ function ApiTab() {
     }
     setLoadError(null);
     try {
-      setInfo(await getApiToken());
+      await prefetchResource(API_TOKEN_KEY, getApiToken);
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -1026,7 +1100,7 @@ function ApiTab() {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [setInfo]);
 
   const handleRevoke = React.useCallback(async () => {
     setBusy(true);
@@ -1040,7 +1114,7 @@ function ApiTab() {
     } finally {
       setBusy(false);
     }
-  }, []);
+  }, [setInfo]);
 
   const formatTimestamp = (iso: string) => new Date(iso).toLocaleString(getActiveIntlLocale());
   const docsUrl = `${getRuntimeEnv().apiUrl}/scalar`;
@@ -1056,7 +1130,7 @@ function ApiTab() {
     <div className="space-y-4">
       {loadError && <InlineErrorRow message={loadError} />}
 
-      <SettingsRow icon={Key} label={msg("settings.api.title")}>
+      <SettingsRow inline icon={Key} label={msg("settings.api.title")}>
         {loaded &&
           !revealed &&
           (info ? (
@@ -1068,7 +1142,7 @@ function ApiTab() {
               className="size-[44px] text-destructive hover:text-destructive sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
               aria-label={msg("settings.api.revoke")}
             >
-              <Trash className="size-3.5 group-hover/btn:-rotate-12" />
+              <Trash className="size-4 group-hover/btn:-rotate-12" />
             </Button>
           ) : (
             <Tooltip>
@@ -1077,11 +1151,12 @@ function ApiTab() {
                   variant="plain"
                   size="icon-sm"
                   disabled={busy}
+                  aria-busy={busy || undefined}
                   onClick={handleGenerate}
                   className="size-[44px] sm:size-8 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
                   aria-label={msg("settings.api.generate")}
                 >
-                  <Key className="size-3.5 group-hover/btn:-rotate-45" />
+                  {busy ? <Spinner /> : <Key className="size-3.5 group-hover/btn:-rotate-45" />}
                 </Button>
               </TooltipTrigger>
               <TooltipContent>{msg("settings.api.generate")}</TooltipContent>
@@ -1115,17 +1190,26 @@ function ApiTab() {
       {loaded && !revealed && info && (
         <div className="space-y-2 rounded-md border border-border/50 px-3 py-3 text-xs">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">{msg("settings.api.active_label")}</span>
+            <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+              <Key className="size-3.5 shrink-0" aria-hidden="true" />
+              {msg("settings.api.active_label")}
+            </span>
             <code dir="ltr" className="font-mono text-foreground">
               {msg("settings.api.token_masked", { last4: info.last4 })}
             </code>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">{msg("settings.api.created")}</span>
+            <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+              <CalendarBlank className="size-3.5 shrink-0" aria-hidden="true" />
+              {msg("settings.api.created")}
+            </span>
             <span dir="ltr">{formatTimestamp(info.created_at)}</span>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">{msg("settings.api.last_used")}</span>
+            <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+              <Clock className="size-3.5 shrink-0" aria-hidden="true" />
+              {msg("settings.api.last_used")}
+            </span>
             <span dir="ltr">
               {info.last_used_at
                 ? formatTimestamp(info.last_used_at)
@@ -1136,6 +1220,7 @@ function ApiTab() {
       )}
 
       <SettingsRow
+        inline
         icon={BookOpen}
         label={msg("settings.api.docs_label")}
         description={msg("settings.api.docs_description")}
@@ -1175,6 +1260,7 @@ function ApiTab() {
       )}
 
       <SettingsRow
+        inline
         icon={BookOpen}
         label={msg("settings.api.guide_label")}
         description={msg("settings.api.guide_description")}
@@ -1208,54 +1294,33 @@ const SETTINGS_GROUPS = [
 ] as const;
 
 // Vertical-rail item, styled to match the main sidebar nav while staying easy
-// to scan when the list is filtered. On mobile the rail becomes a horizontal
+// to scan. On mobile the rail becomes a horizontal
 // strip, so each item drops back to its intrinsic width.
 const SETTINGS_RAIL_ITEM_CLASS =
-  "min-h-[44px] w-full flex-none justify-start gap-2.5 rounded-lg px-3 py-2 font-medium text-sidebar-foreground/60 data-[state=inactive]:hover:bg-sidebar-accent/40 data-[state=inactive]:hover:text-sidebar-foreground data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:font-medium data-[state=active]:text-primary-foreground data-[state=active]:hover:text-primary-foreground max-md:w-auto! md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]";
-
-// Tabs dense enough (ledgers, connection lists, admin tables) to earn a
-// toggle that grows the modal to fill the screen.
-const EXPANDABLE_SETTINGS_TABS: ReadonlySet<SettingsTab> = new Set(["usage", "admin"]);
+  "h-auto min-h-[44px] w-full flex-none justify-start gap-2.5 rounded-lg px-3 py-2 font-medium text-sidebar-foreground/60 data-[state=inactive]:hover:bg-sidebar-accent/40 data-[state=inactive]:hover:text-sidebar-foreground data-[state=active]:bg-transparent data-[state=active]:border-transparent data-[state=active]:font-medium data-[state=active]:text-primary-foreground data-[state=active]:hover:text-primary-foreground max-md:w-auto! md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]";
 
 /**
- * Providers: in the Mac app a CLI tab (the CLI sign-ins) and a BYOK tab (the
- * saved keys). The web has no CLIs, so it shows only the keys.
+ * Draw the tab body one paint after the click, so the window and the selected
+ * row show at once. The body is slow to draw and fades in from nothing.
  */
-function ProvidersTab() {
-  if (!isLocalMode()) return <ByokKeysSection />;
-  // An OpenRouter sign-in return must land on the BYOK tab: only its section finishes the sign-in.
-  const startTab = byokReturnPending(window.location.search, window.location.hash) ? "byok" : "cli";
-  return (
-    <Tabs defaultValue={startTab} className="gap-4">
-      <TabsList>
-        <TabsTrigger value="cli">{msg("settings.providers.tab.cli")}</TabsTrigger>
-        <TabsTrigger value="byok">{msg("settings.providers.tab.byok")}</TabsTrigger>
-      </TabsList>
-      <TabsContent value="cli">
-        <LocalCliUsagePanel />
-      </TabsContent>
-      <TabsContent value="byok">
-        <ByokKeysSection />
-      </TabsContent>
-    </Tabs>
-  );
+function AfterTabPaint({ tab, children }: { tab: SettingsTab; children: React.ReactNode }) {
+  const [mounted, setMounted] = React.useState(false);
+  React.useEffect(() => setMounted(true), []);
+  const shown = useAfterPaint(mounted ? tab : null);
+  return shown === tab ? children : null;
 }
 
 export function SettingsModal() {
   const { open, setOpen, targetTab, clearTarget, guided } = useSettingsModal();
   const { data: session } = useSession();
+  // Another account in the same page starts every tab new, so none shows the former one's data.
+  const account = useResourceAccount(sessionIdentity(session));
   const isAdmin = session?.user?.role === "admin";
-  const isPhone = useIsPhone();
+  // The same goes for a delete that still waits for its Undo time: it was not the new account's.
+  React.useEffect(() => cancelHeldDeletes, [account]);
+  useHiddenColors();
   const prefersReduced = useReducedMotion();
   const [activeTab, setActiveTab] = React.useState<SettingsTab>("account");
-  const [expandedState, setExpanded] = React.useState(false);
-  const expandButton = React.useRef<HTMLButtonElement>(null);
-  const resourceMode = useResourceMode().mode;
-  // The Usage tab follows the Local/Web pick; on this Mac's side it holds only the small CLI panel.
-  const canExpand =
-    !isPhone && EXPANDABLE_SETTINGS_TABS.has(activeTab) && (activeTab !== "usage" || usageTabExpands(resourceMode));
-  const expanded = canExpand && expandedState;
-  const settingsTabsId = React.useId();
   const selectTab = React.useCallback((tab: SettingsTab) => {
     setActiveTab(tab);
     track(TelemetryEvent.SettingsTabChanged, { tab });
@@ -1265,6 +1330,20 @@ export function SettingsModal() {
     () => visibleSettingsTabs(isAdmin, hostedAvailable),
     [isAdmin, hostedAvailable],
   );
+  const [query, setQuery] = React.useState("");
+  const hits = React.useMemo(() => {
+    const words = query.trim();
+    if (!words) return null;
+    return settingsSearchEntries(isAdmin, hostedAvailable)
+      .map((entry) => ({
+        entry,
+        // A tab's description is the same for all of them, so it says nothing about a match.
+        score: fuzzyScoreEntry(words, entry.label, entry.keywords),
+      }))
+      .filter((hit) => hit.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .map((hit) => hit.entry);
+  }, [query, isAdmin, hostedAvailable]);
   React.useEffect(() => {
     if (!tabs.includes(activeTab)) setActiveTab("account");
   }, [activeTab, tabs]);
@@ -1284,11 +1363,27 @@ export function SettingsModal() {
   React.useEffect(() => {
     if (open && !wasOpen.current) {
       track(TelemetryEvent.SettingsOpened);
+      setQuery("");
+      // Read the tabs' data now, so each tab shows it at once when it opens.
+      if (tabs.includes("mods")) prefetchMods();
+      if (tabs.includes("skills")) {
+        if (isLocalMode()) prefetchInstalledSkills();
+        else prefetchAccountSkills();
+      }
+      if (tabs.includes("plugins")) prefetchPlugins();
+      if (tabs.includes("security")) prefetchSecurity();
+      if (tabs.includes("secrets")) prefetchSavedSecrets();
+      // The signed-out tabs read nothing, so they need no read ahead.
+      if (session?.user) {
+        if (tabs.includes("notifications")) prefetchNotifications();
+        if (tabs.includes("privacy")) prefetchModelPrivacy();
+      }
+      if (tabs.includes("api") && session?.backendAccessToken) prefetchApiToken();
       // Every plain open starts on Account; a deep link already picked its tab.
       if (!targetTab) setActiveTab("account");
     }
     wasOpen.current = open;
-  }, [open, targetTab]);
+  }, [open, targetTab, tabs, session]);
   return (
     // The setup frames a setting here from its own card over the page, so
     // while it guides, the modal is left to the setup's dim and its buttons.
@@ -1296,27 +1391,30 @@ export function SettingsModal() {
       <DialogContent
         data-settings-text-buttons
         aria-describedby={undefined}
-        onOpenAutoFocus={guided ? (e) => e.preventDefault() : undefined}
+        onOpenAutoFocus={(e) => {
+          e.preventDefault();
+          if (!guided)
+            document
+              .querySelector<HTMLElement>("[data-settings-rail] [role=tab][data-state=active]")
+              ?.focus();
+        }}
         onInteractOutside={guided ? (e) => e.preventDefault() : undefined}
         onEscapeKeyDown={(e) => {
-          if (guided) {
+          if (guided) e.preventDefault();
+          else if (query) {
+            // The first Escape empties the search, the next one closes the window.
             e.preventDefault();
-            return;
-          }
-          // Escape leaves full screen before it closes settings.
-          if (expanded) {
-            e.preventDefault();
-            setExpanded(false);
-            expandButton.current?.focus();
+            setQuery("");
           }
         }}
         className={cn(
-          "max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 transition-[max-width] duration-200 ease-out motion-reduce:transition-none",
-          expanded ? "sm:max-w-[96vw]" : "sm:max-w-4xl",
+          "max-h-[calc(100dvh-1rem)] w-[calc(100vw-1rem)] gap-0 overflow-hidden p-0 sm:max-w-4xl",
+          // The middle of the header below, which grows to fit the 44px touch button.
+          "[--dialog-close-y:1.467rem] sm:[--dialog-close-y:1.717rem] any-pointer-coarse:[--dialog-close-y:30px]",
           "[&_[data-slot=button]]:min-h-[44px] [&_[data-slot=button]]:min-w-[44px] [&_[data-slot=select-trigger]]:min-h-[44px] sm:[&_[data-slot=button]]:min-h-0 sm:[&_[data-slot=button]]:min-w-0 sm:[&_[data-slot=select-trigger]]:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-h-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=button]]:min-w-[44px] [@media(hover:none)_and_(pointer:coarse)]:[&_[data-slot=select-trigger]]:min-h-[44px]",
         )}
       >
-        <DialogHeader className="border-b border-border/40 px-4 py-3 pe-12 sm:px-5 sm:py-4">
+        <DialogHeader className="border-b border-border/40 px-4 py-3 pe-12 any-pointer-coarse:h-[60px] any-pointer-coarse:justify-center sm:px-5 sm:py-4">
           <div className="min-w-0">
             <DialogTitle>{msg("settings.title")}</DialogTitle>
           </div>
@@ -1326,116 +1424,182 @@ export function SettingsModal() {
           orientation="vertical"
           value={activeTab}
           onValueChange={(v) => selectTab(v as SettingsTab)}
-          id={settingsTabsId}
-          className={cn(
-            "flex h-[calc(100dvh-5.75rem)] min-h-0 flex-col gap-0 transition-[height] duration-200 ease-out motion-reduce:transition-none md:flex-row",
-            expanded ? "sm:h-[calc(94dvh-5.75rem)]" : "max-h-[680px] sm:h-[min(72dvh,680px)]",
-          )}
+          className="flex h-[calc(100dvh-5.75rem)] max-h-[680px] min-h-0 flex-col gap-0 sm:h-[min(72dvh,680px)] md:flex-row"
         >
-          <TabsList
-            aria-label={msg("settings.title")}
-            className="relative flex h-auto w-full shrink-0 items-stretch justify-start gap-1 overflow-x-auto rounded-none border-0 border-b border-border/40 bg-transparent px-3 pb-3 pt-2 shadow-none no-scrollbar max-md:flex-row! md:max-h-full md:w-[220px] md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-e"
+          <div
+            data-settings-rail
+            className="flex shrink-0 flex-col border-b border-border/40 md:w-[220px] md:border-b-0 md:border-e"
           >
-            {/* A group with no tab for this user (System for non-admins) shows no heading. */}
-            {SETTINGS_GROUPS.filter((group) =>
-              tabs.some((tab) => SETTINGS_TABS[tab].group === group.key),
-            ).map((group) => (
-              <div key={group.key} className="contents md:block">
-                <p className="hidden px-3 pb-1 pt-3 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 first:pt-1 md:block">
-                  {msg(group.labelKey)}
-                </p>
-                {tabs
-                  .filter((tab) => SETTINGS_TABS[tab].group === group.key)
-                  .map((tab) => {
-                    const { icon: Icon, labelKey } = SETTINGS_TABS[tab];
-                    return (
-                      <TabsTrigger key={tab} value={tab} className={SETTINGS_RAIL_ITEM_CLASS}>
-                        {tab === activeTab && (
-                          <motion.div
-                            layoutId="settings-rail-active"
-                            className="absolute inset-0 rounded-lg bg-primary-fill"
-                            transition={
-                              prefersReduced
-                                ? { duration: 0 }
-                                : { type: "spring", stiffness: 350, damping: 28 }
-                            }
-                          />
+            <div className="px-3 pt-3">
+              <SearchInput
+                size="sm"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onClear={() => setQuery("")}
+                onKeyDown={(e) => {
+                  const first = hits?.[0];
+                  if (e.key !== "Enter" || e.nativeEvent.isComposing || !first) return;
+                  e.preventDefault();
+                  selectTab(first.tab);
+                }}
+                placeholder={msg("settings.search.placeholder")}
+                aria-label={msg("settings.search.placeholder")}
+              />
+            </div>
+            {hits && (
+              <div className="flex flex-col gap-1 overflow-y-auto edge-fade-y px-3 py-3 max-md:max-h-48 md:min-h-0 md:flex-1">
+                {hits.length === 0 && (
+                  <p role="status" className="px-3 py-2 text-xs text-muted-foreground">
+                    {msg("app.shell.search.no_matches")}
+                  </p>
+                )}
+                {hits.map((hit) => {
+                  const { icon: Icon } = SETTINGS_TABS[hit.tab];
+                  return (
+                    <button
+                      key={hit.id}
+                      type="button"
+                      onClick={() => selectTab(hit.tab)}
+                      aria-current={hit.id === activeTab || undefined}
+                      className="flex w-full shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-start text-sm font-medium text-sidebar-foreground/60 transition-colors duration-150 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 aria-[current=true]:bg-primary-fill aria-[current=true]:text-primary-foreground motion-reduce:transition-none"
+                    >
+                      <Icon aria-hidden="true" className="size-4 shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate">{hit.label}</span>
+                        {hit.id !== hit.tab && (
+                          <span className="block truncate text-[0.6875rem] font-normal text-muted-foreground">
+                            {hit.description}
+                          </span>
                         )}
-                        <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
-                          <Icon
-                            aria-hidden="true"
-                            className="size-4 shrink-0 transition-colors duration-200"
-                          />
-                          <span className="flex-1 truncate text-start">{msg(labelKey)}</span>
-                        </span>
-                      </TabsTrigger>
-                    );
-                  })}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
-            ))}
-          </TabsList>
+            )}
+            <TabsList
+              aria-label={msg("settings.title")}
+              // Hidden, not removed: the open panel takes its name from its tab.
+              className={cn(
+                "relative flex h-auto w-full shrink-0 items-stretch justify-start gap-1 overflow-x-auto rounded-none border-0 bg-transparent px-3 py-3 shadow-none no-scrollbar max-md:edge-fade-x md:edge-fade-y max-md:flex-row! md:min-h-0 md:flex-1 md:overflow-x-visible md:overflow-y-auto",
+                hits && "hidden",
+              )}
+            >
+              {/* A group with no tab for this user (System for non-admins) shows no heading. */}
+              {SETTINGS_GROUPS.filter((group) =>
+                tabs.some((tab) => SETTINGS_TABS[tab].group === group.key),
+              ).map((group) => (
+                <div key={group.key} className="contents md:block">
+                  <p className="hidden px-3 pb-1 pt-3 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground first:pt-1 md:block">
+                    {msg(group.labelKey)}
+                  </p>
+                  {tabs
+                    .filter((tab) => SETTINGS_TABS[tab].group === group.key)
+                    .map((tab) => {
+                      const { icon: Icon, labelKey } = SETTINGS_TABS[tab];
+                      return (
+                        <TabsTrigger key={tab} value={tab} className={SETTINGS_RAIL_ITEM_CLASS}>
+                          {tab === activeTab && (
+                            <motion.div
+                              layoutId="settings-rail-active"
+                              className="absolute inset-0 rounded-lg bg-primary-fill"
+                              transition={prefersReduced ? { duration: 0 } : HIGHLIGHT_TRANSITION}
+                            />
+                          )}
+                          <span className="relative z-10 flex min-w-0 flex-1 items-center gap-2.5">
+                            <Icon
+                              aria-hidden="true"
+                              className="size-4 shrink-0 transition-colors duration-200"
+                            />
+                            {/* A long name takes a second line in the rail. */}
+                            <span className="flex-1 truncate text-start md:whitespace-normal">
+                              {msg(labelKey)}
+                            </span>
+                          </span>
+                        </TabsTrigger>
+                      );
+                    })}
+                </div>
+              ))}
+            </TabsList>
+          </div>
 
           <div className="min-w-0 flex-1 overscroll-contain overflow-y-auto px-4 py-4 md:px-6 md:py-5">
-            <motion.div
-              key={activeTab}
-              initial={prefersReduced ? false : { opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: prefersReduced ? 0 : 0.18, ease: [0.2, 0.8, 0.2, 1] }}
-            >
-              {canExpand && (
-                <div className="mb-2 flex justify-end">
-                  <ExpandToggleButton
-                    ref={expandButton}
-                    expanded={expanded}
-                    controls={settingsTabsId}
-                    onToggle={() => setExpanded(!expanded)}
-                  />
-                </div>
-              )}
-              <TabsContent value="wizard">
-                <WizardTab />
-              </TabsContent>
-              <TabsContent value="account">
-                <AccountTab />
-              </TabsContent>
-              <TabsContent value="notifications">
-                <NotificationsTab />
-              </TabsContent>
-              <TabsContent value="code">
-                <CodeTab />
-              </TabsContent>
-              <TabsContent value="security">
-                <SecurityTab />
-              </TabsContent>
-              <TabsContent value="privacy">
-                <PrivacyTab />
-                <Separator className="my-4" />
-                <LegalRows />
-              </TabsContent>
-              <TabsContent value="billing">
-                <WalletTab />
-              </TabsContent>
-              <TabsContent value="usage">
-                <UsageTab localPanel={<LocalCliUsagePanel />} />
-              </TabsContent>
-              <TabsContent value="providers">
-                <ProvidersTab />
-              </TabsContent>
-              <TabsContent value="connectors">
-                <ConnectorsTab />
-              </TabsContent>
-              <TabsContent value="secrets">
-                <SavedSecretsSection />
-              </TabsContent>
-              <TabsContent value="api">
-                <ApiTab />
-              </TabsContent>
-              {isAdmin && (
-                <TabsContent value="admin">
-                  <AdminTab expanded={expanded} />
+            <AfterTabPaint tab={activeTab}>
+              <motion.div
+                key={`${account}:${activeTab}`}
+                initial={prefersReduced ? false : { opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: prefersReduced ? 0 : 0.18, ease: [0.2, 0.8, 0.2, 1] }}
+              >
+                <TabsContent value="wizard">
+                  <WizardTab />
                 </TabsContent>
-              )}
-            </motion.div>
+                <TabsContent value="chat">
+                  <ChatTab />
+                </TabsContent>
+                <TabsContent value="account">
+                  <AccountTab />
+                </TabsContent>
+                <TabsContent value="notifications">
+                  <NotificationsTab />
+                </TabsContent>
+                <TabsContent value="code">
+                  <CodeTab />
+                </TabsContent>
+                <TabsContent value="security">
+                  <SecurityTab />
+                </TabsContent>
+                <TabsContent value="privacy">
+                  <PrivacyTab />
+                  <Separator className="my-4 bg-border/40" />
+                  <LegalRows />
+                </TabsContent>
+                <TabsContent value="billing">
+                  <WalletTab />
+                </TabsContent>
+                <TabsContent value="usage">
+                  <UsageTab localPanel={<LocalCliUsagePanel />} />
+                </TabsContent>
+                <TabsContent value="clis">
+                  <CliSettingsTab />
+                </TabsContent>
+                <TabsContent value="providers">
+                  <ByokKeysSection />
+                </TabsContent>
+                <TabsContent value="connectors">
+                  <ConnectorsTab />
+                </TabsContent>
+                <TabsContent value="mods">
+                  <ModsTab />
+                </TabsContent>
+                <TabsContent value="skills">
+                  {isLocalMode() ? (
+                    <div className="flex flex-col gap-8">
+                      <SkillsSync />
+                      <InstalledSkills />
+                    </div>
+                  ) : (
+                    <SkillsTab />
+                  )}
+                </TabsContent>
+
+                <TabsContent value="plugins">
+                  <InstalledPlugins />
+                </TabsContent>
+                <TabsContent value="secrets">
+                  <SavedSecretsSection />
+                </TabsContent>
+                <TabsContent value="api">
+                  <ApiTab />
+                </TabsContent>
+                {isAdmin && (
+                  <TabsContent value="admin">
+                    <AdminTab />
+                  </TabsContent>
+                )}
+              </motion.div>
+            </AfterTabPaint>
           </div>
         </Tabs>
       </DialogContent>

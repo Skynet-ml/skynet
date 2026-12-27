@@ -9,7 +9,9 @@ from pathlib import Path
 import pytest
 
 from ...connectors.github_repo import RepoFetchError
-from .. import git_access, workspace
+from ...tests.windows_paths import make_server_link
+from .. import clones, git_access, workspace
+from ..clones import WorkspaceError, clone_folder
 
 
 @pytest.fixture(autouse=True)
@@ -255,7 +257,7 @@ def test_outside_local_mode_nothing_clones(tmp_path: Path, monkeypatch: pytest.M
     """Without the Mac's git access, the clone stops before git runs."""
     monkeypatch.setattr(git_access, "method_for", lambda provider: None)
 
-    with pytest.raises(RepoFetchError, match="Mac app"):
+    with pytest.raises(RepoFetchError, match="desktop app"):
         workspace.ensure_clone(str(tmp_path), "acme/app")
 
 
@@ -367,3 +369,22 @@ def test_an_lfs_clone_without_git_lfs_leaves_no_folder(
     with pytest.raises(RepoFetchError, match="Git LFS"):
         workspace.ensure_clone(str(tmp_path / "state"), "acme/app")
     assert not workspace.clone_folder(str(tmp_path / "state"), "acme/app").exists()
+
+
+@pytest.mark.windows
+@pytest.mark.parametrize("name", ["", ".."])
+def test_a_clone_folder_behind_a_link_to_a_server_is_refused_before_a_look(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Refuse the place, because a look would send the user's login to the server.
+
+    Args:
+        tmp_path: Temp folder.
+        monkeypatch: Pytest monkeypatch.
+        name: The part that is the link: the clone's folder or the one above it.
+    """
+    link = Path(os.path.normpath(clone_folder(str(tmp_path), "acme/app") / name))
+    link.parent.mkdir(parents=True)
+    make_server_link(monkeypatch, link, workspace, clones)
+    with pytest.raises(WorkspaceError, match="leads to another place"):
+        workspace.ensure_clone(str(tmp_path), "acme/app")

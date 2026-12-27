@@ -79,6 +79,7 @@ FAKE_APPTAINER = textwrap.dedent(
         for guest, host in binds.items():
             command = [host + arg[len(guest) :] if arg.startswith(guest) else arg for arg in command]
         env = {
+            "PYTHONPATH": str(state / "site"),
             "PATH": os.path.dirname(sys.executable) + os.pathsep + os.environ["PATH"],
             "HOME": os.environ.get("HOME", "/tmp"),
         }
@@ -90,6 +91,16 @@ FAKE_APPTAINER = textwrap.dedent(
     else:
         sys.stderr.write(f"fake apptainer: unknown call {args}\\n")
         sys.exit(2)
+    """
+)
+
+# ``serve_forever`` looks for a shutdown once in each poll, 0.5 seconds by default, so each stop
+# waited that long. Python imports this file at its start; the command server itself runs unchanged.
+FAST_SHUTDOWN_POLL = textwrap.dedent(
+    """
+    import socketserver
+
+    socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
     """
 )
 
@@ -106,7 +117,8 @@ def fake_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         The fake's state directory.
     """
     state = tmp_path / "fake-state"
-    state.mkdir()
+    (state / "site").mkdir(parents=True)
+    (state / "site" / "sitecustomize.py").write_text(FAST_SHUTDOWN_POLL)
     fake_bin = tmp_path / "bin" / "apptainer"
     fake_bin.parent.mkdir()
     fake_bin.write_text(f"#!{sys.executable}\n{FAKE_APPTAINER}")

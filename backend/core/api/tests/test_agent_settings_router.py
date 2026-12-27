@@ -194,6 +194,7 @@ def test_tools_refuse_hidden_tabs_in_an_unlinked_mac_app(monkeypatch: pytest.Mon
         "security",
     )
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "billing"}), "billing")
+    _assert_hosted_only(client.post("/agent/open-page", json={"tab": "skills"}), "skills")
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "security"}), "security")
     assert calls == []
     assert client.post("/agent/open-page", json={"tab": "providers"}).json() == {
@@ -208,6 +209,7 @@ def test_tools_refuse_only_security_in_a_linked_mac_app(monkeypatch: pytest.Monk
     assert client.post("/agent/open-page", json={"tab": "billing"}).json() == {
         "navigate": {"kind": "settings", "tab": "billing"}
     }
+    assert client.post("/agent/open-page", json={"tab": "skills"}).status_code == 200
     _assert_hosted_only(client.post("/agent/open-page", json={"tab": "security"}), "security")
     _assert_hosted_only(
         client.post("/agent/protected-settings", json={"action": "security.remove_passkey", "target": "cred-1"}),
@@ -400,7 +402,15 @@ def test_settings_tools_are_on_the_generalist_roster() -> None:
     assert "change_setting" in _DESTRUCTIVE_TOOLS
     # request_secret (SKY-641) also asks in every trust mode: its card is where the user types the value.
     # use_folder asks in every trust mode too: it opens a folder of the user's to the Mac shell.
-    assert {"change_protected_setting", "request_secret", "use_folder"} == _ALWAYS_CONFIRM_TOOLS
+    # open_draft_pull_request (SKY-1403) sends the chat's edits to GitHub, so the user approves each one.
+    # allow_network_host (SKY-1408) opens the sandbox's network to one more host.
+    assert {
+        "change_protected_setting",
+        "request_secret",
+        "use_folder",
+        "open_draft_pull_request",
+        "allow_network_host",
+    } == _ALWAYS_CONFIRM_TOOLS
 
 
 def test_router_tags_every_route_for_the_agent() -> None:

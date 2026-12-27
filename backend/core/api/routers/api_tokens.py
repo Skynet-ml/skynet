@@ -3,9 +3,9 @@
 Backs the Settings → API panel. Each user owns exactly one active token;
 generating a new one rotates (replaces) the previous. The plaintext token is
 returned only once — at creation — and only its SHA-256 hash is persisted, so
-a leaked database never yields a usable credential. Authentication for these
-routes accepts either the session JWT (web app) or an existing PAT, via the
-shared :func:`get_authenticated_user` dependency.
+a leaked database never yields a usable credential. The read route accepts the
+session JWT (web app) or an existing PAT. Generate and revoke refuse a PAT, via
+the shared :func:`require_session_user` dependency.
 """
 
 from __future__ import annotations
@@ -24,11 +24,14 @@ from ..auth import (
     generate_api_token,
     get_authenticated_user,
     hash_api_token,
+    require_session_user,
     token_last4,
 )
 from ..errors import DomainError
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+# Every signed-in write route uses this one, so an API token cannot renew or revoke itself.
+SessionUserDep = Annotated[AuthenticatedUser, Depends(require_session_user)]
 
 
 # Metadata about the caller's active token. Never includes the secret itself.
@@ -85,7 +88,7 @@ def create_api_tokens_router(*, job_store) -> APIRouter:
         status_code=201,
         summary="Generate (or rotate) the caller's API token",
     )
-    def create_api_token(user: AuthenticatedUserDep) -> ApiTokenCreated:
+    def create_api_token(user: SessionUserDep) -> ApiTokenCreated:
         """Generate a fresh token for the caller, replacing any existing one.
 
         The previous token (if any) is deleted in the same transaction, so at
@@ -131,7 +134,7 @@ def create_api_tokens_router(*, job_store) -> APIRouter:
         status_code=204,
         summary="Revoke the caller's API token",
     )
-    def delete_api_token(user: AuthenticatedUserDep) -> None:
+    def delete_api_token(user: SessionUserDep) -> None:
         """Revoke the caller's active token, if any.
 
         Idempotent: revoking when no token exists still succeeds with 204.

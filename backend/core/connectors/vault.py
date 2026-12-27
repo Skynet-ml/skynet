@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 
 from cryptography.fernet import Fernet, InvalidToken
 from sqlalchemy import Engine
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from ..api.errors import DomainError
 from ..config import settings
@@ -160,6 +160,35 @@ class ConnectorVault:
         with Session(self._engine) as session:
             row = self._row(session, username, provider)
             return _view(row) if row is not None else None
+
+    def views(self, username: str) -> dict[str, ConnectorView]:
+        """Return the masked views of all accounts the user linked, with one read.
+
+        The read leaves out the ciphertext columns, because no view uses them.
+
+        Args:
+            username: Owner of the connectors.
+
+        Returns:
+            The views by provider slug. It can hold a provider that Skynet no
+            longer supports.
+        """
+        with Session(self._engine) as session:
+            rows = (
+                session.query(UserConnectorModel)
+                .options(
+                    load_only(
+                        UserConnectorModel.provider,
+                        UserConnectorModel.auth_method,
+                        UserConnectorModel.account_label,
+                        UserConnectorModel.scopes,
+                        UserConnectorModel.status,
+                        UserConnectorModel.created_at,
+                    )
+                )
+                .filter(UserConnectorModel.username == username)
+            )
+            return {row.provider: _view(row) for row in rows}
 
     def save(
         self,

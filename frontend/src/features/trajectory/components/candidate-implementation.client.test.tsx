@@ -306,6 +306,7 @@ function Drawer({
   return (
     <TooltipProvider>
       <TrajectoryDrawer
+        scoreDecimals={2}
         open={open}
         onOpenChange={() => {}}
         selection={selection}

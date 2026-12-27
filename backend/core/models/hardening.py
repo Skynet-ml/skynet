@@ -16,7 +16,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from ..constants import HARDENING_DEFAULT_ROUND_CAP_USD, HARDENING_DEFAULT_ROUNDS
 from ..storage.models import JSON_STORE, Base
-from .blackbox import BlackboxScorer, BlackboxTarget
+from .blackbox import BlackboxMetricModel, BlackboxScorer, BlackboxTarget
 
 HardeningStatus = Literal[
     "preflight",
@@ -164,6 +164,8 @@ class HardeningJob(BaseModel):
     # (SKY-369). JSON for the same schema reason as ``target``; the secret is
     # dropped because GET returns the job. Without it the job fails.
     scorer: dict[str, Any] | None = None
+    # The user's CLI that answers the metric's calls in a local job; JSON as ``target``.
+    metric_model: dict[str, Any] | None = None
     # SKY-682: K, the parallel attacker sessions of each round. While a round
     # runs, ``live_sessions`` holds its sessions so the page can poll them.
     parallel_sessions: int = Field(default=HARDENING_DEFAULT_SESSIONS, ge=1)
@@ -185,12 +187,14 @@ class CreateHardeningJobRequest(BaseModel):
     draft_id: str = Field(min_length=1, max_length=255)
     rounds: int = Field(default=HARDENING_DEFAULT_ROUNDS, ge=1, le=20)
     round_cap_usd: float = Field(default=HARDENING_DEFAULT_ROUND_CAP_USD, gt=0, le=100)
-    attacker_model: str = Field(min_length=1, max_length=255)
-    judge_model: str = Field(min_length=1, max_length=255)
+    # Without a model, the CLI of ``metric_model`` answers.
+    attacker_model: str | None = Field(default=None, min_length=1, max_length=255)
+    judge_model: str | None = Field(default=None, min_length=1, max_length=255)
     view: HardeningView = "black_box"
     target: BlackboxTarget | None = None
     binding_id: str | None = Field(default=None, min_length=1, max_length=64)
     scorer: BlackboxScorer | None = None
+    metric_model: BlackboxMetricModel | None = None
     parallel_sessions: int = Field(default=HARDENING_DEFAULT_SESSIONS, ge=1, le=HARDENING_MAX_SESSIONS)
 
     @model_validator(mode="after")

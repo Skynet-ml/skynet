@@ -41,7 +41,7 @@ void it("RunPlaceCard.client.test.tsx passes", () => {
     );
     assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
     // Node 22 prints TAP (`#`) to a pipe; Node 24 prints its spec format (`ℹ`).
-    assert.match(result.stdout, /[#ℹ] pass 1\n[#ℹ] fail 0/);
+    assert.match(result.stdout, /[#ℹ] pass 2\n[#ℹ] fail 0/);
   } finally {
     rmSync(stubDir, { recursive: true, force: true });
   }

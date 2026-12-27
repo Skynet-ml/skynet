@@ -17,18 +17,20 @@ from __future__ import annotations
 import logging
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from threading import Lock
 from typing import Annotated, Any, Literal
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, Response
 from fastapi.responses import RedirectResponse
 from pydantic import AliasChoices, BaseModel, Field
 
 from ...billing import ProviderKeyVault, StripeBillingService, openrouter_oauth
 from ...billing.byok_vault import ProviderKeyView, ResolvedConnection
-from ...billing.pricing import BYOK_FEE_FRACTION, usage_markup
+from ...billing.pricing import BYOK_FEE_FRACTION, sandbox_markup, usage_markup
 from ...billing.service import (
     CUSTOM_CENTS_MAX,
     CUSTOM_CENTS_MIN,
@@ -38,7 +40,7 @@ from ...billing.service import (
 )
 from ...brand import APP_NAME
 from ...config import settings
-from ...local import hosted_link
+from ...local import byok_sync, hosted_link
 from ...provider_registry import BYOK_TO_LITELLM_PROVIDER
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -49,7 +51,6 @@ from ..model_catalog import (
     get_byok_catalog_cached,
     narrow_models_to_served,
     probe_byok_provider_models,
-    with_effort_controls,
 )
 from ..model_router import custom_endpoint_model_value, keyed_custom_pick, serves_custom_endpoint
 from .models import discover_models_at_endpoint
@@ -66,6 +67,10 @@ USAGE_DEFAULT_WINDOW_DAYS = 30
 # The agent's wallet tool sends only the newest ledger rows: the full list
 # fills the agent's context, and the chat card shows a short list (SKY-798).
 AGENT_WALLET_USAGE_ROWS = 3
+
+# A key read in the Mac app pulls the linked account's keys at most this
+# often, so a page that loads keys and models does not call hosted each time.
+BYOK_PULL_INTERVAL_SECONDS = 30.0
 
 
 def _parse_instant(value: str | None, default: datetime) -> datetime:
@@ -91,11 +96,30 @@ def _parse_instant(value: str | None, default: datetime) -> datetime:
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 
 
+def _usage_zone(name: str | None) -> ZoneInfo | Any:
+    """Resolve the Usage tab's IANA time zone, falling back to UTC.
+
+    Like :func:`_parse_instant`, a bad value degrades to the default instead of a 422.
+
+    Args:
+        name: The zone name from the query string, or ``None``.
+
+    Returns:
+        The zone, or UTC.
+    """
+    try:
+        return ZoneInfo(name) if name else UTC
+    except (ZoneInfoNotFoundError, ValueError):
+        return UTC
+
+
 # Live ``/models`` listings are refetched per account at most this often; a key
 # save/verify/remove clears the entry immediately so the picker never lags a
 # mutation. The signature guards against a stale hit after an out-of-band change.
 _BYOK_USER_CATALOG_TTL_SECONDS = 300
 _byok_user_catalog_cache: dict[str, tuple[tuple, float, ModelCatalogResponse]] = {}
+# The same for the list with the models of custom endpoints, which only a chat asks for.
+_byok_chat_catalog_cache: dict[str, tuple[tuple, float, ModelCatalogResponse]] = {}
 _byok_user_catalog_lock = Lock()
 
 
@@ -106,10 +130,11 @@ def _invalidate_byok_user_catalog(username: str | None = None) -> None:
         username: Account whose entry is dropped; ``None`` clears every entry.
     """
     with _byok_user_catalog_lock:
-        if username is None:
-            _byok_user_catalog_cache.clear()
-        else:
-            _byok_user_catalog_cache.pop(username, None)
+        for cache in (_byok_user_catalog_cache, _byok_chat_catalog_cache):
+            if username is None:
+                cache.clear()
+            else:
+                cache.pop(username, None)
 
 
 def _live_model_index(view: ProviderKeyView, resolved: ResolvedConnection | None) -> dict[str, dict] | None:
@@ -192,7 +217,9 @@ def _custom_endpoint_reasoning(models: list[CatalogModel]) -> list[CatalogModel]
     ]
 
 
-def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatalogResponse:
+def byok_catalog_for_user(
+    vault: ProviderKeyVault, username: str, *, endpoint_models: bool = False
+) -> ModelCatalogResponse:
     """List only the models the account's verified BYOK keys can actually run.
 
     Each verified connection contributes exactly the models routable through
@@ -201,14 +228,15 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     the user's key. Providers without a verified key contribute nothing, so an
     OpenRouter-served model can never appear under a direct-provider key (or
     vice versa). When a provider exposes no listing (Anthropic, Gemini, Cohere)
-    or the probe fails, the static registry list stands in. Only models with
-    an effort control are listed, except a custom endpoint's models in the
-    Mac app, which runs them on the saved key. There, a custom endpoint that
-    gives no listing adds no models, and the next read asks it again.
+    or the probe fails, the static registry list stands in. In the Mac app, a
+    custom endpoint's models run on the saved key. There, a custom endpoint
+    that gives no listing adds no models, and the next read asks it again.
 
     Args:
         vault: Encrypted provider-connection vault.
         username: Account whose verified connections are surfaced.
+        endpoint_models: Also list the models of custom endpoints on the hosted
+            server, as the Mac app does. A hosted chat runs them; a hosted run cannot.
 
     Returns:
         Account-scoped catalog; empty when the account has no verified key.
@@ -218,8 +246,10 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     verified = vault.run_keys(username, verified_only=True)
     signature = tuple((view.id, view.provider, view.api_base, view.added_at) for view in verified)
     now = time.monotonic()
+    cache = _byok_chat_catalog_cache if endpoint_models else _byok_user_catalog_cache
+    endpoint_models = endpoint_models or settings.local_mode
     with _byok_user_catalog_lock:
-        hit = _byok_user_catalog_cache.get(username)
+        hit = cache.get(username)
         if hit is not None and hit[0] == signature and now - hit[1] < _BYOK_USER_CATALOG_TTL_SECONDS:
             return hit[2]
     if not verified:
@@ -251,14 +281,17 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
     for (view, _resolved), listing in zip(jobs, listings, strict=True):
         prefix = BYOK_TO_LITELLM_PROVIDER.get(view.provider, view.provider)
         static = static_by_prefix.get(prefix, [])
-        if settings.local_mode and view.api_base and listing is None:
-            # The Mac app would offer the registry's models as the endpoint's own.
+        if endpoint_models and view.api_base and listing is None:
+            # The caller would offer the registry's models as the endpoint's own.
             listing_missing = True
             continue
         if view.api_base and listing is not None:
+            # Only a chat runs an endpoint's own models; no hosted run
+            # path can use them, so they stay out of the run picker.
+            if not (endpoint_models and serves_custom_endpoint(view)):
+                continue
             provider_models = _custom_endpoint_models(view, listing)
-            if serves_custom_endpoint(view):
-                custom_models.extend(provider_models)
+            custom_models.extend(provider_models)
         elif listing is not None:
             provider_models = narrow_models_to_served(prefix, static, listing, byok_provider=view.provider)
         else:
@@ -275,7 +308,7 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
                     has_env_key=True,
                 )
             )
-            if listing is not None and serves_custom_endpoint(view):
+            if listing is not None:
                 custom_providers.append(providers[-1])
         elif prefix in static_providers:
             providers.append(static_providers[prefix].model_copy(update={"has_env_key": True}))
@@ -283,10 +316,9 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
             providers.append(CatalogProvider(slug=prefix, label=view.label or view.provider, has_env_key=True))
         models.extend(provider_models)
 
-    response = with_effort_controls(ModelCatalogResponse(providers=providers, models=models))
-    if settings.local_mode and custom_models:
-        # The Mac app runs a custom endpoint's models on its saved key. An
-        # endpoint lists no effort ladder, so the effort rule must not drop them.
+    response = ModelCatalogResponse(providers=providers, models=models)
+    if endpoint_models and custom_models:
+        # A chat runs a custom endpoint's models on its saved key.
         # Each row's id names its key, so two keys that list one model give two
         # rows, and each row runs on its own key.
         own_rows = {(model.byok_provider, model.value) for model in custom_models}
@@ -307,7 +339,7 @@ def _byok_catalog_for_user(vault: ProviderKeyVault, username: str) -> ModelCatal
         )
     if not listing_missing:
         with _byok_user_catalog_lock:
-            _byok_user_catalog_cache[username] = (signature, now, response)
+            cache[username] = (signature, now, response)
     return response
 
 
@@ -325,10 +357,12 @@ class UsageEntryResponse(BaseModel):
 class PricingTermsResponse(BaseModel):
     """The platform's live pricing terms, so client estimates never hardcode them."""
 
-    usage_markup: float = Field(description="Multiplier on provider cost for platform-paid tokens and sandbox compute.")
+    usage_markup: float = Field(description="Multiplier on provider cost for platform-paid model tokens.")
+    sandbox_markup: float = Field(description="Multiplier on vendor cost for sandbox usage.")
     byok_fee_fraction: float = Field(
         description="Skynet model fee for BYOK calls, as a fraction of provider cost; currently zero."
     )
+    # Installed Mac apps still read both purchase fee fields for their Buy label, so keep them.
     purchase_fee_rate: float = Field(description="Top-up service fee, as a fraction of the top-up amount.")
     purchase_fee_fixed_cents: int = Field(description="Flat top-up service fee, in cents.")
 
@@ -337,10 +371,11 @@ def _pricing_terms() -> PricingTermsResponse:
     """Snapshot the current pricing terms from the billing modules.
 
     Returns:
-        The current markup, BYOK fee fraction (zero), and top-up fee.
+        The current markups, BYOK fee fraction (zero), and top-up fee.
     """
     return PricingTermsResponse(
         usage_markup=usage_markup(),
+        sandbox_markup=sandbox_markup(),
         byok_fee_fraction=BYOK_FEE_FRACTION,
         purchase_fee_rate=PURCHASE_FEE_RATE,
         purchase_fee_fixed_cents=PURCHASE_FEE_FIXED_CENTS,
@@ -363,6 +398,21 @@ class UsageDayResponse(BaseModel):
     runs: int = Field(default=0, description="Billed runs (debited ledger rows) that day.")
     input_tokens: int = Field(default=0, description="Measured input tokens behind that day's billed runs.")
     output_tokens: int = Field(default=0, description="Measured output tokens behind that day's billed runs.")
+    cache_read_tokens: int = Field(default=0, description="Cache-read tokens, a part of the input tokens.")
+    cache_write_tokens: int = Field(default=0, description="Cache-write tokens, a part of the input tokens.")
+    reasoning_tokens: int = Field(default=0, description="Reasoning tokens, a part of the output tokens.")
+    input_cost_micro_usd: int = Field(default=0, description="Billed cost of uncached input tokens, in micro-USD.")
+    cache_read_cost_micro_usd: int = Field(default=0, description="Billed cost of cache-read tokens, in micro-USD.")
+    cache_write_cost_micro_usd: int = Field(default=0, description="Billed cost of cache-write tokens, in micro-USD.")
+    output_cost_micro_usd: int = Field(
+        default=0, description="Billed cost of output tokens, reasoning included, in micro-USD."
+    )
+    cache_savings_micro_usd: int = Field(
+        default=0, description="Cost the cache-read tokens saved against the plain input price, in micro-USD."
+    )
+    hour_start: str | None = Field(
+        default=None, description="Start of the hour bucket (ISO-8601, UTC, milliseconds); null for a day bucket."
+    )
 
 
 class UsageModelResponse(BaseModel):
@@ -373,6 +423,18 @@ class UsageModelResponse(BaseModel):
     runs: int = Field(description="Billed runs attributed to this model.")
     input_tokens: int = Field(default=0, description="Measured input tokens behind this model's billed runs.")
     output_tokens: int = Field(default=0, description="Measured output tokens behind this model's billed runs.")
+    cache_read_tokens: int = Field(default=0, description="Cache-read tokens, a part of the input tokens.")
+    cache_write_tokens: int = Field(default=0, description="Cache-write tokens, a part of the input tokens.")
+    reasoning_tokens: int = Field(default=0, description="Reasoning tokens, a part of the output tokens.")
+    input_cost_micro_usd: int = Field(default=0, description="Billed cost of uncached input tokens, in micro-USD.")
+    cache_read_cost_micro_usd: int = Field(default=0, description="Billed cost of cache-read tokens, in micro-USD.")
+    cache_write_cost_micro_usd: int = Field(default=0, description="Billed cost of cache-write tokens, in micro-USD.")
+    output_cost_micro_usd: int = Field(
+        default=0, description="Billed cost of output tokens, reasoning included, in micro-USD."
+    )
+    cache_savings_micro_usd: int = Field(
+        default=0, description="Cost the cache-read tokens saved against the plain input price, in micro-USD."
+    )
 
 
 class UsageResponse(BaseModel):
@@ -388,6 +450,12 @@ class UsageResponse(BaseModel):
     )
     entries: list[UsageEntryResponse] = Field(
         default_factory=list, description="Most-recent-first raw ledger rows in the window."
+    )
+    resolution: Literal["hour", "day"] = Field(
+        default="day", description="'hour' for a window of one day or less, which also fills by_hour."
+    )
+    by_hour: list[UsageDayResponse] = Field(
+        default_factory=list, description="Per-hour spend series from the window start, ascending; hour windows only."
     )
 
 
@@ -536,6 +604,7 @@ class ProviderKeyResponse(BaseModel):
     sort_order: int = Field(
         default=0, description="Place of the key in the account's key order; runs use the first enabled key."
     )
+    shown_length: int = Field(default=0, description="How long the masked key looks: rounded down and capped.")
 
     @classmethod
     def from_view(cls, view: ProviderKeyView) -> ProviderKeyResponse:
@@ -557,6 +626,7 @@ class ProviderKeyResponse(BaseModel):
             added_at=view.added_at,
             disabled=view.disabled,
             sort_order=view.sort_order,
+            shown_length=view.shown_length,
         )
 
 
@@ -642,7 +712,7 @@ def _mac_agent_wallet(engine: Any, username: str) -> dict[str, Any]:
     """
     not_linked = {
         "linked": False,
-        "message": f"No {APP_NAME} account is linked to this Mac; sign in to see the balance.",
+        "message": f"No {APP_NAME} account is linked to this computer; sign in to see the balance.",
     }
     if hosted_link.link_status(engine, username) is None:
         return not_linked
@@ -682,6 +752,28 @@ def create_billing_router(*, job_store) -> APIRouter:
     # reads /billing/wallet/agent, which returns only the newest ledger rows,
     # so the web wallet page keeps the full list on /billing/wallet (SKY-798).
     local = settings.local_mode
+
+    def sync_keys(username: str, min_interval: float = 0.0) -> None:
+        """Sync the Mac app's keys with the linked account (SKY-1363).
+
+        A no-op on hosted and on a Mac that is not linked.
+
+        Args:
+            username: The local user.
+            min_interval: See :func:`byok_sync.sync_keys`.
+        """
+        if local and byok_sync.sync_keys(job_store.engine, username, min_interval=min_interval):
+            _invalidate_byok_user_catalog(username)
+
+    def push_keys(tasks: BackgroundTasks, username: str) -> None:
+        """Sync the Mac app's keys after the answer, so a key write does not wait for hosted.
+
+        Args:
+            tasks: The request's background tasks.
+            username: The local user.
+        """
+        if local:
+            tasks.add_task(sync_keys, username)
 
     def wallet_response(username: str, usage_rows: int | None = None) -> WalletResponse:
         """Build the caller's wallet: one balance and the newest ledger rows.
@@ -774,6 +866,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         user: AuthenticatedUserDep,
         start: str | None = None,
         end: str | None = None,
+        tz: str | None = None,
     ) -> UsageResponse:
         """Return the caller's usage rollup over an optional date window.
 
@@ -786,39 +879,22 @@ def create_billing_router(*, job_store) -> APIRouter:
             user: Authenticated caller whose ledger is summarized.
             start: ISO-8601 window start, or null for ``end`` minus the default window.
             end: ISO-8601 window end, or null for now.
+            tz: IANA time zone for the per-day series; null or unknown means UTC.
 
         Returns:
-            The totals, per-day and per-model series, and recent ledger rows.
+            The totals, per-day, per-hour and per-model series, and recent ledger rows.
         """
         now = datetime.now(UTC)
         end_dt = _parse_instant(end, now)
         start_dt = _parse_instant(start, end_dt - timedelta(days=USAGE_DEFAULT_WINDOW_DAYS))
-        snapshot = service.get_usage(user.username, start_dt, end_dt)
+        snapshot = service.get_usage(user.username, start_dt, end_dt, _usage_zone(tz))
         return UsageResponse(
             start=snapshot.start,
             end=snapshot.end,
             billed_cents=snapshot.billed_cents,
             runs=snapshot.runs,
-            by_day=[
-                UsageDayResponse(
-                    date=day.date,
-                    billed_cents=day.billed_cents,
-                    runs=day.runs,
-                    input_tokens=day.input_tokens,
-                    output_tokens=day.output_tokens,
-                )
-                for day in snapshot.by_day
-            ],
-            by_model=[
-                UsageModelResponse(
-                    model=row.model,
-                    cents=row.cents,
-                    runs=row.runs,
-                    input_tokens=row.input_tokens,
-                    output_tokens=row.output_tokens,
-                )
-                for row in snapshot.by_model
-            ],
+            by_day=[UsageDayResponse(**asdict(day)) for day in snapshot.by_day],
+            by_model=[UsageModelResponse(**asdict(row)) for row in snapshot.by_model],
             entries=[
                 UsageEntryResponse(
                     id=row.id,
@@ -830,6 +906,8 @@ def create_billing_router(*, job_store) -> APIRouter:
                 )
                 for row in snapshot.entries
             ],
+            resolution="hour" if snapshot.resolution == "hour" else "day",
+            by_hour=[UsageDayResponse(**asdict(row)) for row in snapshot.by_hour],
         )
 
     @router.get(
@@ -969,7 +1047,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         summary="Start an in-page Stripe Checkout form for a top-up pack or custom amount",
     )
     def create_embedded_checkout(body: CheckoutRequest, user: AuthenticatedUserDep) -> EmbeddedCheckoutResponse:
-        """Create a one-time embedded Checkout session that the Mac app shows in its own page.
+        """Create a one-time embedded Checkout session that the desktop app shows in its own page.
 
         The same webhook as the hosted checkout credits the wallet.
 
@@ -1051,7 +1129,8 @@ def create_billing_router(*, job_store) -> APIRouter:
         """Return the caller's stored BYOK keys as masked, secret-free views.
 
         A pure DB read — no decryption, no provider call — so it serves even when
-        the vault key is unconfigured.
+        the vault key is unconfigured. A linked desktop app first pulls the
+        account's keys.
 
         Args:
             user: Authenticated caller whose keys are listed.
@@ -1059,6 +1138,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Returns:
             The masked keys in key order.
         """
+        sync_keys(user.username, BYOK_PULL_INTERVAL_SECONDS)
         return _keys_response(user.username)
 
     def _keys_response(username: str) -> ProviderKeysResponse:
@@ -1080,23 +1160,30 @@ def create_billing_router(*, job_store) -> APIRouter:
         response_model=ModelCatalogResponse,
         summary="List models available through the caller's verified BYOK connections",
     )
-    def list_byok_models(user: AuthenticatedUserDep) -> ModelCatalogResponse:
+    def list_byok_models(
+        user: AuthenticatedUserDep,
+        chat: bool = Query(default=False, description="Also list the custom endpoint models that only a chat can run."),
+    ) -> ModelCatalogResponse:
         """Return static BYOK models plus models fetched from custom endpoints.
 
         Args:
             user: Authenticated owner of the stored connections.
+            chat: Whether the chat's model menu asks.
 
         Returns:
             The account-scoped BYOK model catalog.
         """
-        return _byok_catalog_for_user(vault, user.username)
+        sync_keys(user.username, BYOK_PULL_INTERVAL_SECONDS)
+        return byok_catalog_for_user(vault, user.username, endpoint_models=chat)
 
     @router.put(
         "/billing/byok/keys",
         response_model=ProviderKeyResponse,
         summary="Save (or rotate) a BYOK provider key; encrypt at rest and verify on entry",
     )
-    def save_provider_key(body: SaveProviderKeyRequest, user: AuthenticatedUserDep) -> ProviderKeyResponse:
+    def save_provider_key(
+        body: SaveProviderKeyRequest, user: AuthenticatedUserDep, tasks: BackgroundTasks
+    ) -> ProviderKeyResponse:
         """Encrypt and store a provider secret, verifying it on entry.
 
         The secret is encrypted before it touches the database and never echoed
@@ -1106,6 +1193,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             body: The provider slug and its plaintext secret.
             user: Authenticated owner of the key.
+            tasks: Background tasks; a linked desktop app syncs the key after the answer.
 
         Returns:
             The masked, verified view of the stored key.
@@ -1119,6 +1207,7 @@ def create_billing_router(*, job_store) -> APIRouter:
             params=body.params,
         )
         _invalidate_byok_user_catalog(user.username)
+        push_keys(tasks, user.username)
         return ProviderKeyResponse.from_view(view)
 
     @router.post(
@@ -1127,7 +1216,9 @@ def create_billing_router(*, job_store) -> APIRouter:
         status_code=201,
         summary="Add one more BYOK key; encrypt at rest and verify on entry",
     )
-    def add_provider_key(body: AddProviderKeyRequest, user: AuthenticatedUserDep) -> ProviderKeyResponse:
+    def add_provider_key(
+        body: AddProviderKeyRequest, user: AuthenticatedUserDep, tasks: BackgroundTasks
+    ) -> ProviderKeyResponse:
         """Encrypt, verify and store a new key after the caller's other keys.
 
         Unlike the PUT route, this never replaces a saved key, so the caller
@@ -1136,6 +1227,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             body: The provider slug, its plaintext secret and options.
             user: Authenticated owner of the key.
+            tasks: Background tasks; a linked desktop app syncs the key after the answer.
 
         Returns:
             The masked, verified view of the new key.
@@ -1150,6 +1242,7 @@ def create_billing_router(*, job_store) -> APIRouter:
             disabled=body.disabled,
         )
         _invalidate_byok_user_catalog(user.username)
+        push_keys(tasks, user.username)
         return ProviderKeyResponse.from_view(view)
 
     @router.post(
@@ -1177,7 +1270,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         summary="Change one BYOK key: label, on or off, or a new secret",
     )
     def update_provider_key(
-        key_id: str, body: UpdateProviderKeyRequest, user: AuthenticatedUserDep
+        key_id: str, body: UpdateProviderKeyRequest, user: AuthenticatedUserDep, tasks: BackgroundTasks
     ) -> ProviderKeyResponse:
         """Change one stored key by id.
 
@@ -1185,6 +1278,7 @@ def create_billing_router(*, job_store) -> APIRouter:
             key_id: Id of the key to change.
             body: The fields to change.
             user: Authenticated owner of the key.
+            tasks: Background tasks; a linked desktop app syncs the key after the answer.
 
         Returns:
             The masked view of the changed key.
@@ -1205,6 +1299,7 @@ def create_billing_router(*, job_store) -> APIRouter:
             keep_api_base="api_base" not in sent,
         )
         _invalidate_byok_user_catalog(user.username)
+        push_keys(tasks, user.username)
         return ProviderKeyResponse.from_view(view)
 
     @router.post(
@@ -1311,7 +1406,9 @@ def create_billing_router(*, job_store) -> APIRouter:
         status_code=204,
         summary="Finish 'Continue with OpenRouter' and save the minted key",
     )
-    def finish_openrouter_oauth(body: OpenRouterOAuthFinishRequest, user: AuthenticatedUserDep) -> Response:
+    def finish_openrouter_oauth(
+        body: OpenRouterOAuthFinishRequest, user: AuthenticatedUserDep, tasks: BackgroundTasks
+    ) -> Response:
         """Trade the code for a key when the caller started this sign-in.
 
         OpenRouter mints the key once, and the code cannot be traded again. So
@@ -1321,6 +1418,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             body: The state and code from the callback.
             user: Authenticated caller.
+            tasks: Background tasks; a linked desktop app syncs the key after the answer.
 
         Returns:
             An empty 204 answer.
@@ -1336,6 +1434,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         key = openrouter_oauth.exchange_code(body.code, payload["v"])
         vault.save_key(user.username, openrouter_oauth.PROVIDER, key, keep_unverified=True)
         _invalidate_byok_user_catalog(user.username)
+        push_keys(tasks, user.username)
         return Response(status_code=204)
 
     @router.delete(
@@ -1343,7 +1442,7 @@ def create_billing_router(*, job_store) -> APIRouter:
         response_model=ProviderKeysResponse,
         summary="Forget a stored BYOK provider key",
     )
-    def remove_provider_key(key_id: str, user: AuthenticatedUserDep) -> ProviderKeysResponse:
+    def remove_provider_key(key_id: str, user: AuthenticatedUserDep, tasks: BackgroundTasks) -> ProviderKeysResponse:
         """Forget one stored key and return the remaining keys.
 
         The path segment is a key id; a provider slug still works for old
@@ -1354,12 +1453,14 @@ def create_billing_router(*, job_store) -> APIRouter:
         Args:
             key_id: Key id, or provider slug whose first active key is removed.
             user: Authenticated owner of the key.
+            tasks: Background tasks; a linked desktop app syncs the delete after the answer.
 
         Returns:
             The caller's remaining masked keys.
         """
         vault.remove_key(user.username, key_id)
         _invalidate_byok_user_catalog(user.username)
+        push_keys(tasks, user.username)
         return _keys_response(user.username)
 
     return router

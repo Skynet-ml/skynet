@@ -70,7 +70,7 @@ _MINUTE_MS = 60_000
 _MINUTES_PER_HOUR = Decimal(60)
 # Sub-cent precision for the provider charge; the cent conversion rounds up again.
 _USD_QUANTUM = Decimal("0.0000000001")
-# huggingface_hub 1.33.0 hardcodes SANDBOX_MAX_LIFETIME = "24h" as the job timeout.
+# huggingface_hub 2.8.0 hardcodes SANDBOX_MAX_LIFETIME = "24h" as the job timeout.
 LIFETIME_CEILING_MS = 24 * 60 * _MINUTE_MS
 # HF does not say whether the job timeout counts the Starting time, which HF
 # bills, so the hold funds this much more than the timeout. A design choice,
@@ -292,7 +292,7 @@ class HfSandboxUsageReservation:
         self.stopped_at = self._clock()
         # The charge runs from created_at, a deliberate upper bound. HF bills
         # the Starting and Running phases, but JobStage has no Starting stage,
-        # and huggingface_hub 1.33.0 documents scheduling_secs only as the time
+        # and huggingface_hub 2.8.0 documents scheduling_secs only as the time
         # "before starting to run". So no source shows that scheduling_secs
         # leaves out Starting, and subtracting it could undercharge. The
         # durations and started_at stay in the evidence for audits.

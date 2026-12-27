@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session
 from ...billing.budgets import BudgetError, BudgetService
 from ...config import settings
 from ...models.blackbox import BlackboxScorer
+from ...models.common import cli_model_name
 from ...models.hardening import (
     ACTIVE_STATUSES,
     CreateHardeningJobRequest,
@@ -39,7 +41,9 @@ from ...service_gateway.optimization.blackbox.hardening import (
     retry,
     stop,
 )
+from ...storage.artifacts import make_storable
 from ...worker.hardening_runner import finish_hardening_budget
+from ..agent_engine import check_subscription_clis
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..model_catalog import require_known_model
@@ -87,16 +91,21 @@ def _require_model(model: str, *, role: str | None = None) -> None:
     require_known_model(model, role=role)
 
 
-def _store(row: HardeningJobModel, job: HardeningJob) -> None:
+def _store(row: HardeningJobModel, job: HardeningJob) -> HardeningJob:
     """Write a job into its row.
 
     Args:
         row: The row, changed in place.
         job: The job.
+
+    Returns:
+        The job as stored.
     """
-    row.job = job.model_dump(mode="json")
+    # A note or a scorer can hold a NUL or half a character, which PostgreSQL refuses.
+    row.job = make_storable(job.model_dump(mode="json"))
     row.status = job.status
     row.updated_at = datetime.now(UTC)
+    return HardeningJob.model_validate(row.job)
 
 
 def _stored_scorer(scorer: BlackboxScorer | None) -> dict[str, Any] | None:
@@ -165,7 +174,7 @@ def create_hardening_router(*, job_store) -> APIRouter:
                 raise DomainError("hardening.fix_checks_failed", status=409) from exc
             except HardeningStateError as exc:
                 raise DomainError("hardening.wrong_state", status=409) from exc
-            _store(row, job)
+            job = _store(row, job)
             # A clean stop or a rejected fix ends the job here, not in the
             # worker, so its budget hold closes here (SKY-369).
             if (
@@ -203,11 +212,20 @@ def create_hardening_router(*, job_store) -> APIRouter:
             The new job.
 
         Raises:
-            DomainError: 422 for an unknown model, 404 when the caller owns no
+            AppError: 422 when the metric's CLI cannot run here.
+            DomainError: 422 for an unknown or missing model, 404 when the caller owns no
                 such budget, 409 when the draft already has an unfinished job.
         """
-        _require_model(body.attacker_model)
-        _require_model(body.judge_model, role="judge")
+        picked = body.metric_model
+        check_subscription_clis(SimpleNamespace(metric_model=picked))
+        cli_name = cli_model_name(picked.cli, picked.model) if picked else None
+        attacker, judge = body.attacker_model or cli_name, body.judge_model or cli_name
+        if attacker is None or judge is None:
+            raise DomainError("models.unknown_model", status=422)
+        if attacker != cli_name:
+            _require_model(attacker)
+        if judge != cli_name:
+            _require_model(judge, role="judge")
         if body.binding_id is not None:
             # The same owner check a run submit makes on its execution budget.
             try:
@@ -227,8 +245,8 @@ def create_hardening_router(*, job_store) -> APIRouter:
             if active is not None:
                 raise DomainError("hardening.job_active", status=409)
             job = new_job(
-                attacker_model=body.attacker_model,
-                judge_model=body.judge_model,
+                attacker_model=attacker,
+                judge_model=judge,
                 place="local" if settings.local_mode else "cloud",
                 rounds=body.rounds,
                 round_cap_usd=body.round_cap_usd,
@@ -239,11 +257,12 @@ def create_hardening_router(*, job_store) -> APIRouter:
                     "target": None if body.target is None else body.target.model_dump(mode="json"),
                     "binding_id": body.binding_id,
                     "scorer": _stored_scorer(body.scorer),
+                    "metric_model": picked.model_dump(mode="json") if picked else None,
                     "artifact": HardeningArtifact(),
                 }
             )
             row = HardeningJobModel(id=job.id, username=user.username, draft_id=body.draft_id)
-            _store(row, job)
+            job = _store(row, job)
             row.created_at = row.updated_at
             session.add(row)
             try:
@@ -297,7 +316,10 @@ def create_hardening_router(*, job_store) -> APIRouter:
         with Session(job_store.engine) as session:
             row = session.scalars(
                 select(HardeningJobModel)
-                .where(HardeningJobModel.username == user.username, HardeningJobModel.draft_id == draft_id)
+                .where(
+                    HardeningJobModel.username == user.username,
+                    HardeningJobModel.draft_id == draft_id,
+                )
                 .order_by(HardeningJobModel.created_at.desc(), HardeningJobModel.id.desc())
                 .limit(1)
             ).first()

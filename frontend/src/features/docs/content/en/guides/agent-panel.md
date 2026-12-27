@@ -47,7 +47,7 @@ Destructive actions include:
 - Submit, cancel, clone, retry, resume or restart a run, and cancel many runs.
 
 > [!NOTE]
-> The agent reads the web only through a web search MCP server that you connect in **Settings → Connectors**, for example Exa, Tavily, Parallel or Firecrawl. Without one, the agent asks you to paste the content.
+> The agent reads the web only through a web search MCP server that you connect in **Settings → Connectors**, for example Exa, Tavily or Firecrawl. Without one, the agent asks you to paste the content.
 
 ## Permission modes
 

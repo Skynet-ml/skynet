@@ -12,12 +12,12 @@
 
 import * as React from "react";
 
-import { listDatasets } from "@/shared/lib/api";
+import { listDatasetEntries } from "@/shared/lib/api";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { Warning } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Button } from "@/shared/ui/primitives/button";
 
 import { bindArtifactDataset, bridgeApi } from "../lib/api";
@@ -122,7 +122,7 @@ function viewErrorText(error: ViewError): string {
  *   onBound: Called after the user binds a dataset, so the view reads it.
  */
 async function askForDataset(artifactId: string, onBound: () => void): Promise<void> {
-  const library = await listDatasets().catch(() => null);
+  const library = await listDatasetEntries().catch(() => null);
   // Only the dataset's owner may write to it, so only owned datasets are choices.
   const own = (library?.datasets ?? []).filter((dataset) => dataset.role === "owner");
   const question: ArtifactQuestion = {
@@ -545,12 +545,7 @@ function LiveView({
 
   let body: React.ReactNode;
   if (data.load === "loading") {
-    body = (
-      <p role="status" className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
-        <Spinner className="size-4" />
-        {msg("artifacts.loading")}
-      </p>
-    );
+    body = <LoadingState srLabel={msg("artifacts.loading")} />;
   } else if (data.load === "unavailable") {
     body = <KitMessage>{msg("artifacts.kit.unavailable")}</KitMessage>;
   } else if (data.load === "no_dataset") {

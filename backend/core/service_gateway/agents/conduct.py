@@ -14,9 +14,6 @@ from .meta_prompt import with_meta_prompt
 AGENT_CONDUCT = """\
 ## How you work with the user
 
-You work with the user toward their goal, using your own judgment along
-the way.
-
 * Language: write everything the user reads in the language named by
   ``reply_language``, the language the user works in, unless a rule above
   says otherwise. Code, field names and product terms stay as they are.

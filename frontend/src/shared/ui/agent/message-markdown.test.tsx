@@ -4,6 +4,8 @@
  * JITI_JSX=1 JITI_ALIAS="{\"@/\":\"$PWD/src/\"}" npx jiti <this file>
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -11,11 +13,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { setServerMessages } from "@/shared/lib/runtime-messages";
+import { Wrench } from "@/shared/ui/icons";
 
 // The classic JSX transform the test loader applies reads a global React.
 (globalThis as { React?: typeof React }).React = React;
 const { MessageMarkdown } = await import("./message-markdown");
 const { SkillsContext } = await import("./skill-names");
+const { LiveToolText, ToolNamesContext } = await import("./tool-names");
 const { UiActionsContext } = await import("./ui-block-view");
 const REVIEW_SKILL = [{ name: "review", description: "Review the diff." }];
 
@@ -25,7 +29,16 @@ setClientLocale("en");
 const render = (content: string, tone?: "user-message", streaming?: boolean) =>
   renderToStaticMarkup(<MessageMarkdown content={content} tone={tone} streaming={streaming} />);
 
+/** Render `content` as an agent's reply bubble, which opts in to visualizations. */
+const renderReply = (content: string, tone?: "user-message", streaming?: boolean) =>
+  renderToStaticMarkup(
+    <MessageMarkdown content={content} tone={tone} streaming={streaming} visualizations />,
+  );
+
 const count = (html: string, part: string) => html.split(part).length - 1;
+
+/** The rendered message without its stylesheet, whose selectors name every feature. */
+const body = (html: string) => html.replace(/<style[\s\S]*?<\/style>/g, "");
 
 /** Render `content` as an agent answer in a chat that provides ui actions. */
 const renderInChat = (
@@ -54,8 +67,8 @@ void describe("MessageMarkdown", () => {
   void it("gives a code block a language title, a wrap toggle and a copy button", () => {
     const html = render("```html\n<p>x</p>\n```\n\n```\nplain\n```");
     assert.ok(html.includes(">HTML</span>"), html);
-    // As in Codex and Claude, a fence with no tag has no title.
-    assert.ok(!html.includes(">Code</span>"), html);
+    // As in ChatGPT, a fence with no tag is titled "Code".
+    assert.ok(html.includes(">Code</span>"), html);
     assert.ok(html.includes('aria-label="Enable word wrap"'), html);
     assert.ok(html.includes('aria-pressed="false"'), html);
     assert.ok(html.includes('aria-label="Copy code"'), html);
@@ -150,7 +163,8 @@ void describe("MessageMarkdown", () => {
 
   void it("keeps a streaming svg fence as code until it closes", () => {
     const html = render("```svg\n<svg>", undefined, true);
-    assert.ok(!html.includes("<img"), html);
+    // The header's file icon is an image too; only the drawn svg counts.
+    assert.ok(!html.includes('<img src="data:image/svg+xml;charset=utf-8'), html);
     assert.ok(html.includes("&lt;svg&gt;"), html);
   });
 
@@ -160,11 +174,60 @@ void describe("MessageMarkdown", () => {
     assert.ok(html.includes('aria-label="Show source"'), html);
   });
 
-  void it("gives an untagged fence no title, even when its language is guessed", () => {
+  void it("titles an untagged fence Code, even when its language is guessed", () => {
     const json = render('```\n{"a": 1}\n```');
     assert.ok(!json.includes(">JSON</span>"), json);
-    assert.ok(json.includes('truncate text-foreground/70"></span>'), json);
+    assert.ok(json.includes('truncate text-foreground/70">Code</span>'), json);
     assert.ok(!render("```\ndef f(x):\n    return x\n```").includes(">Python</span>"));
+  });
+
+  void it("shows a spinner first in the header of a fence that is still streaming", () => {
+    const html = body(render("```py\nx = 1", undefined, true));
+    const spinner = html.indexOf("animate-spin");
+    assert.ok(spinner > 0, html);
+    assert.ok(spinner < html.indexOf('aria-label="Enable word wrap"'), html);
+    assert.ok(!body(render("```py\nx = 1\n```", undefined, true)).includes("animate-spin"));
+  });
+
+  void it("keeps a plain text fence unwrapped, with no wrap toggle", () => {
+    const html = render("```txt\n+--+\n|  |\n+--+\n```");
+    assert.ok(!html.includes("word wrap"), html);
+    assert.ok(html.includes("whitespace-pre"), html);
+  });
+
+  void it("shows a streaming visualize fence as a note, not as code", () => {
+    const html = renderReply('```visualize\n<div id="c"></div><script>', undefined, true);
+    assert.ok(html.includes("Creating visualization"), html);
+    assert.ok(!html.includes("&lt;div"), html);
+    assert.ok(!html.includes("Copy code"), html);
+  });
+
+  void it("loads a closed visualize fence in a frame, not as code", () => {
+    const html = renderReply('```visualize\n<div id="c"></div>\n```');
+    assert.ok(html.includes("Loading visualization"), html);
+    assert.ok(!html.includes("&lt;div"), html);
+  });
+
+  void it("shows a visualize fence as code where nothing opts in, as in tool output", () => {
+    for (const streaming of [false, true]) {
+      const page = body(render('```visualize\n<div id="c"></div>\n```', undefined, streaming));
+      assert.ok(page.includes("&lt;div"), page);
+      assert.ok(!page.includes("<iframe"), page);
+      assert.ok(!page.includes("isualization"), page);
+    }
+  });
+
+  void it("shows a visualize fence it cannot draw as code", () => {
+    const page = body(renderReply("```visualize\n<html><body>x</body></html>\n```"));
+    assert.ok(page.includes("&lt;html&gt;"), page);
+    assert.ok(page.includes('aria-label="Copy code"'), page);
+    assert.ok(!page.includes("visualization"), page);
+  });
+
+  void it("never draws a visualization in a user message", () => {
+    const html = body(renderReply('```visualize\n<div id="c"></div>\n```', "user-message"));
+    assert.ok(html.includes("&lt;div"), html);
+    assert.ok(!html.includes("isualization"), html);
   });
 
   void it("renders a user message's code fence as a plain block", () => {
@@ -191,6 +254,70 @@ void describe("MessageMarkdown", () => {
     assert.ok(html.includes("<code") && html.includes("$review</code>"), html);
   });
 
+  void it("shows a sent model tag as a token with its effort, like a sent skill", () => {
+    const html = renderToStaticMarkup(
+      <MessageMarkdown
+        content={"ask @Opus 5.5\u00a0High and @GPT-6, not `@GPT-6` or @GPT-6x"}
+        tone="user-message"
+        modelTags={[
+          {
+            value: "claude-code/opus",
+            label: "Opus 5.5 · Claude Code",
+            effort: "high",
+            at: [[4, 18]],
+          },
+          { value: "codex-cli/gpt", label: "GPT-6 · Codex", at: [[23, 29]] },
+        ]}
+      />,
+    );
+    assert.equal(count(html, 'data-model-tag=""'), 2, html);
+    // The hover card finds the token by its model and effort.
+    assert.equal(count(html, 'data-skill-name="model:claude-code/opus:high"'), 1, html);
+    assert.equal(count(html, 'data-skill-name="model:codex-cli/gpt:"'), 1, html);
+    assert.ok(html.includes('<span class="text-[length:0px]">@</span>Opus 5.5<span'), html);
+    assert.ok(html.includes("\u00a0High</span>"), html);
+    assert.ok(html.includes("@GPT-6</code>") && html.includes("@GPT-6x"), html);
+  });
+
+  void it("leaves a typed model name as text when the message stores no tag", () => {
+    assert.equal(count(render("ask @GPT-6", "user-message"), "data-model-tag"), 0);
+  });
+
+  // The backend test reads the same cases: a name shows as a token exactly when its skill loads.
+  void it("shows a token for each skill that the backend loads, and no other", () => {
+    const { names, cases } = JSON.parse(
+      readFileSync(
+        join(
+          import.meta.dirname,
+          "../../../../../backend/core/service_gateway/tests/skill_mention_cases.json",
+        ),
+        "utf8",
+      ),
+    ) as { names: string[]; cases: Array<{ message: string; found: string[] }> };
+    const skills = names.map((name) => ({ name, description: "" }));
+    for (const { message, found } of cases) {
+      const html = renderToStaticMarkup(
+        <SkillsContext.Provider value={skills}>
+          <MessageMarkdown content={message} tone="user-message" />
+        </SkillsContext.Provider>,
+      );
+      const shown = [...html.matchAll(/data-skill-name="([^"]*)"/g)].map((m) => m[1]);
+      assert.deepEqual([...new Set(shown)], found, message);
+    }
+  });
+
+  // The composer shows no token for these, so the shared cases do not hold them.
+  void it("shows a token for a skill behind an HTML entity or a table pipe", () => {
+    for (const content of ["&#36;review", "| a | b |\n| - | - |\n| `x|$review` |"]) {
+      const html = renderToStaticMarkup(
+        <SkillsContext.Provider value={REVIEW_SKILL}>
+          <MessageMarkdown content={content} tone="user-message" />
+        </SkillsContext.Provider>,
+      );
+      assert.equal(count(html, 'data-skill-name="review"'), 1, html);
+    }
+  });
+
   void it("leaves skill mentions as text in an agent reply", () => {
     const html = renderToStaticMarkup(
       <SkillsContext.Provider value={REVIEW_SKILL}>
@@ -198,6 +325,79 @@ void describe("MessageMarkdown", () => {
       </SkillsContext.Provider>,
     );
     assert.equal(count(html, "data-skill-token"), 0, html);
+  });
+
+  void describe("tool names", () => {
+    const lookup = (name: string, marked: boolean) =>
+      name === "read_file" || name === "exec_command" || (marked && name === "subagent")
+        ? { title: `<${name.replace("_", " ")}>`, icon: Wrench }
+        : null;
+    const tools = (content: string, props: Partial<React.ComponentProps<typeof MessageMarkdown>> = {}) => {
+      const html = renderToStaticMarkup(
+        <ToolNamesContext.Provider value={lookup}>
+          <MessageMarkdown content={content} toolNames {...props} />
+        </ToolNamesContext.Provider>,
+      );
+      return [...html.matchAll(/data-tool-name="(\w+)"/g)].map((m) => m[1]);
+    };
+
+    void it("draws a named tool, plain or as code", () => {
+      assert.deepEqual(tools("I call read_file, then `exec_command`."), ["read_file", "exec_command"]);
+      assert.deepEqual(tools("**read_file** (exec_command)\n\n- `subagent`"), ["read_file", "exec_command", "subagent"]);
+      assert.deepEqual(tools("Then I use read_file."), ["read_file"]);
+      // Hebrew prefixes: a letter with a hyphen, and one written onto the name.
+      const bet = String.fromCharCode(0x5d1);
+      assert.deepEqual(tools(`${bet}-read_file, ${bet}exec_command.`), ["read_file", "exec_command"]);
+    });
+
+    void it("keeps the original name for a copy and shows the title", () => {
+      const html = renderToStaticMarkup(
+        <ToolNamesContext.Provider value={lookup}>
+          <MessageMarkdown content="Use read_file" toolNames />
+        </ToolNamesContext.Provider>,
+      );
+      assert.ok(/select-none">&lt;read file&gt;<\/bdi><span[^>]*text-\[length:0px\][^>]*>read_file</.test(html), html);
+    });
+
+    void it("leaves words, code, paths, links and longer names as text", () => {
+      for (const text of [
+        "a subagent helps",
+        "```py\nread_file\n```",
+        "`read_file(path)`",
+        "read_file(path)",
+        "src/read_file and read_file/x and read_file.py and ./read_file",
+        "https://example.com/read_file",
+        "[read_file](https://example.com)",
+        "my_read_file read_files pre-read_file read_file-old --read_file $read_file",
+        "foo.read_file read_file=1",
+      ])
+        assert.deepEqual(tools(text), [], text);
+    });
+
+    void it("waits for the end of a word that still streams", () => {
+      assert.deepEqual(tools("I call read_file", { streaming: true }), []);
+      assert.deepEqual(tools("I call read_file ", { streaming: true }).length <= 1, true);
+      assert.deepEqual(tools("I call read_file now", { streaming: true }), ["read_file"]);
+      assert.deepEqual(tools("I call read_file"), ["read_file"]);
+    });
+
+    void it("changes nothing in a user message or where nothing opts in", () => {
+      assert.deepEqual(tools("read_file `read_file`", { tone: "user-message" }), []);
+      assert.deepEqual(tools("read_file `read_file`", { toolNames: false }), []);
+    });
+
+    void it("draws names in the live thinking line without its ticks", () => {
+      const live = (text: string) =>
+        renderToStaticMarkup(
+          <ToolNamesContext.Provider value={lookup}>
+            <LiveToolText text={text} />
+          </ToolNamesContext.Provider>,
+        );
+      const html = live("Run `subagent` with read_file on `a.py`, then `exec");
+      assert.deepEqual([...html.matchAll(/data-tool-name="(\w+)"/g)].map((m) => m[1]), ["subagent", "read_file"]);
+      assert.ok(html.endsWith(" on a.py, then exec"), html);
+      assert.equal(count(live("a subagent and read_file"), "data-tool-name"), 0);
+    });
   });
 
   void it("strikes through only a double tilde, as Claude and Codex do", () => {
@@ -266,7 +466,7 @@ void describe("MessageMarkdown", () => {
 
   void it("shows hostile markup in a ui fence as text", () => {
     const html = renderInChat(
-      '```ui\n<script>alert(1)</script><button send="x" onclick="alert(1)">Go</button>\n```',
+      '```ui\n<script>alert(1)</script><form><input label=a /><button send="x" onclick="alert(1)">Go</button></form>\n```',
     );
     assert.ok(!html.includes("<script"), html);
     assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"), html);
@@ -275,7 +475,7 @@ void describe("MessageMarkdown", () => {
   });
 
   void it("turns a ui block's send buttons off while a reply streams", () => {
-    const block = "```ui\n<button>Next</button>\n```";
+    const block = "```ui\n<form><input label=a /><button>Next</button></form>\n```";
     const button = (html: string) => html.slice(html.lastIndexOf("<button"));
     assert.ok(!button(renderInChat(block)).includes('disabled=""'), renderInChat(block));
     const busy = button(renderInChat(block, { busy: true }));
@@ -286,7 +486,7 @@ void describe("MessageMarkdown", () => {
     const html = renderInChat(
       "```ui\n<text>See <list><item>one</item></list><table><tr><td>a</td></tr></table></text>" +
         "<td>stray cell</td><tr><th>stray row</th></tr><item>stray item</item>" +
-        '<badge><row>in badge</row></badge>\n```',
+        "<badge><row>in badge</row></badge>\n```",
     );
     const block = html.slice(html.indexOf("</style>") + 1);
     assert.ok(!/<p[ >]/.test(block), html);
@@ -294,7 +494,8 @@ void describe("MessageMarkdown", () => {
     assert.equal((block.match(/<th/g) ?? []).length, 0, html);
     assert.equal((block.match(/<tr/g) ?? []).length, 1, html);
     assert.equal((block.match(/<li/g) ?? []).length, 1, html);
-    for (const text of ["stray cell", "stray row", "stray item", "in badge"]) assert.ok(block.includes(text), text);
+    for (const text of ["stray cell", "stray row", "stray item", "in badge"])
+      assert.ok(block.includes(text), text);
     const badge = block.slice(block.indexOf('data-slot="badge"'));
     assert.ok(badge.indexOf("in badge") < badge.indexOf("<"), badge);
   });
@@ -315,14 +516,14 @@ void describe("MessageMarkdown", () => {
       block,
     );
     assert.ok(block.includes('dir="auto" class="text-lg font-semibold tabular-nums">0.82'), block);
-    assert.ok(block.includes('<th dir="auto">') && block.includes('<td dir="auto">'), block);
+    assert.ok(block.includes('<th dir="auto" scope="row">') && block.includes('<td dir="auto">'), block);
     assert.ok(block.includes('<ul dir="auto"'), block);
   });
 
   void it("lets ui labels, badges and buttons find their direction and wrap a long label", () => {
     const html = renderInChat(
       '```ui\n<stat label="Score" value="0.82" delta="+0.05"/><progress label="Done" value="3"/>' +
-        "<badge>best</badge><button>Compare them</button><button copy>0.82</button>\n```",
+        "<badge>best</badge><form><input label=a /><button>Compare them</button></form><button copy>0.82</button>\n```",
     );
     const block = html.slice(html.indexOf("</style>"));
     assert.ok(block.includes('<div dir="auto" class="text-xs text-muted-foreground">Score'), block);
@@ -356,10 +557,10 @@ void describe("MessageMarkdown", () => {
   });
 
   void it("keeps a ui button off after the reply ends when the source never closed it", () => {
-    const closed = renderInChat("```ui\n<button>Delete the draft</button>\n```");
+    const closed = renderInChat("```ui\n<button copy>Delete the draft</button>\n```");
     const button = (html: string) => html.slice(html.lastIndexOf("<button"));
     assert.ok(!button(closed).includes('disabled=""'), closed);
-    for (const cut of ["```ui\n<button>Delete the", "```ui\n<button copy>rm -rf /tmp/a"]) {
+    for (const cut of ["```ui\n<form><input label=a /><button>Delete the", "```ui\n<button copy>rm -rf /tmp/a"]) {
       const html = renderInChat(cut);
       assert.ok(button(html).includes('disabled=""'), html);
     }

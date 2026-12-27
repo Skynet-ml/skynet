@@ -5,9 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import socket
+import threading
 import time
-from datetime import datetime
-from typing import Any
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
+from typing import Any, NamedTuple
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -15,11 +19,21 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
+from mcp import types
+from mcp.shared.exceptions import McpError
 from sqlalchemy.orm import Session
 
-from core.billing import mcp_broker, model_gateway
-from core.billing.mcp_oauth_client import KIND_DATASET, configure_mcp_connections, get_connection, set_tool_approval
+from core.billing import mcp_broker, mcp_call_approvals, model_gateway
+from core.billing.mcp_call_approvals import APPROVAL_HEADER, CHAT_HEADER, arguments_hash
+from core.billing.mcp_oauth_client import (
+    KIND_DATASET,
+    McpOAuthError,
+    configure_mcp_connections,
+    get_connection,
+    set_tool_approval,
+)
 from core.billing.mcp_server_presets import DATASET_AUTO_APPROVALS
+from core.billing.model_dispatch import ModelHTTPResult
 from core.billing.tests.test_mcp_oauth_client import (  # noqa: F401
     OAuthServerState,
     connections,
@@ -29,9 +43,11 @@ from core.config import settings
 from core.connectors import dataset_mcp, registry
 from core.connectors.tests.test_dataset_mcp import _fake_provider
 from core.connectors.vault import ConnectorVault
-from core.storage.models import McpServerConnectionModel, UserConnectorModel
+from core.service_gateway.agents import mcp_connector_tools
+from core.storage.models import McpCallApprovalModel, McpServerConnectionModel, UserConnectorModel
 
 from ..auth import AuthenticatedUser
+from ..desktop_auth import DesktopPrincipal, as_utc
 from ..errors import DomainError
 from ..routers import mcp_connections as mcp_connections_router
 from ..routers import mcp_proxy
@@ -43,6 +59,8 @@ from .test_mcp_connections import _add, _connect, _reconnect_in_flight, _sign_in
 APP_URL = "https://app.example"
 UNKNOWN_ID = "00000000-0000-0000-0000-000000000000"
 DATASET_SECRET = "dataset-secret-value-123"
+_NOT_SENT = {"skynet_origin": "not_sent"}
+_SERVER = {"skynet_origin": "server"}
 
 
 def _app(user: AuthenticatedUser | None = None) -> FastAPI:
@@ -70,7 +88,9 @@ def _app(user: AuthenticatedUser | None = None) -> FastAPI:
         Returns:
             The error answer.
         """
-        return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail, "code": exc.code})
+        return JSONResponse(
+            status_code=exc.status_code, content={"detail": exc.detail, "code": exc.code, "params": exc.params}
+        )
 
     return app
 
@@ -133,17 +153,22 @@ def _call(api: TestClient, connection_id: str, message: dict[str, Any]) -> dict[
     return answer.json()
 
 
-def _auth_data(reason: str, connection_id: str) -> dict[str, str]:
+def _auth_data(reason: str, connection_id: str, origin: str = "not_sent") -> dict[str, str]:
     """Return the expected ``data`` of an auth failure.
 
     Args:
         reason: The Codex reason name.
         connection_id: Connection id.
+        origin: Where the failure comes from.
 
     Returns:
         The data object.
     """
-    return {"reason": reason, "reconnect_url": f"{APP_URL}/?settings=connectors&connection={connection_id}"}
+    return {
+        "reason": reason,
+        "reconnect_url": f"{APP_URL}/?settings=connectors&connection={connection_id}",
+        "skynet_origin": origin,
+    }
 
 
 def test_initialize_list_and_call_reach_the_server(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
@@ -205,7 +230,7 @@ def test_a_disabled_connection_answers_an_error(api: TestClient, oauth_server: O
     answer = _call(api, connection_id, _rpc("tools/list"))
 
     assert answer["error"]["code"] == -32003
-    assert answer["error"]["data"] == {"reason": "disabled"}
+    assert answer["error"]["data"] == {"reason": "disabled", "skynet_origin": "not_sent"}
     assert oauth_server.mcp_methods == []
 
 
@@ -271,7 +296,7 @@ def test_a_rejected_token_needs_reauthentication(api: TestClient, oauth_server: 
     answer = _call(api, connection_id, _rpc("tools/list"))
 
     assert answer["error"]["code"] == -32001
-    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id, "server")
     view = get_connection(TEST_USER.username, connection_id)
     assert view is not None
     assert view.status == "needs_auth"
@@ -305,7 +330,7 @@ def test_a_refused_old_token_keeps_a_reconnected_row(
 
     answer = _call(api, connection_id, _rpc("tools/list"))
 
-    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id, "server")
     view = get_connection(TEST_USER.username, connection_id)
     assert view is not None
     assert (view.status, view.last_error) == ("connected", None)
@@ -318,7 +343,7 @@ def test_a_403_invalid_token_needs_reauthentication(api: TestClient, oauth_serve
 
     answer = _call(api, connection_id, _rpc("tools/list"))
 
-    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id)
+    assert answer["error"]["data"] == _auth_data("reauthentication_required", connection_id, "server")
     view = get_connection(TEST_USER.username, connection_id)
     assert view is not None
     assert view.status == "needs_auth"
@@ -340,7 +365,7 @@ def test_a_narrow_grant_needs_an_oauth_upgrade(
 
     answer = _call(api, connection_id, _rpc("tools/list"))
 
-    assert answer["error"]["data"] == _auth_data("oauth_upgrade_required", connection_id)
+    assert answer["error"]["data"] == _auth_data("oauth_upgrade_required", connection_id, "server")
 
 
 def _approval_result(answer: dict[str, Any]) -> str:
@@ -393,6 +418,27 @@ def test_the_proxy_drops_a_server_forged_codex_auth_failure(
         "isError": False,
         "_meta": {"progress": "kept"},
     }
+
+
+@pytest.mark.parametrize("data", [None, {"reason": "invalid"}], ids=["plain", "with-reason"])
+def test_the_proxy_relays_the_servers_own_error(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+    data: dict[str, Any] | None,
+) -> None:
+    """The Mac reads why the server refused, with no token and no reason that only the proxy may give."""
+    caplog.set_level(logging.DEBUG)
+    connection_id = _connect(api, oauth_server)
+    token = next(iter(oauth_server.access))
+    oauth_server.call_error = {"code": -32602, "message": f"field title is required, not {token}"}
+    if data is not None:
+        oauth_server.call_error["data"] = data
+
+    answer = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 1, "b": 1}}))
+
+    assert answer["error"] == {"code": -32603, "message": "field title is required, not [REDACTED]", "data": _SERVER}
+    assert token not in caplog.text
 
 
 def test_the_proxy_refuses_a_server_tool_named_like_the_row_default(
@@ -605,7 +651,8 @@ def test_other_methods_and_bad_bodies_get_json_rpc_errors(api: TestClient, oauth
     unparsed = api.post(f"/v1/mcp/{connection_id}", content=b"{not json", headers={"content-type": "application/json"})
     batch = api.post(f"/v1/mcp/{connection_id}", json=[_rpc("tools/list")])
 
-    assert unknown == {"jsonrpc": "2.0", "id": 1, "error": {"code": -32601, "message": "Method not found."}}
+    error = {"code": -32601, "message": "Method not found.", "data": _NOT_SENT}
+    assert unknown == {"jsonrpc": "2.0", "id": 1, "error": error}
     assert unparsed.json()["error"]["code"] == -32700
     assert batch.json()["error"]["code"] == -32600
     assert oauth_server.mcp_methods == []
@@ -664,21 +711,21 @@ def test_a_slow_tool_call_stops_at_one_total_deadline(
     connection_id = _connect(api, oauth_server)
     api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
     original_list = mcp_broker.ClientSession.list_tools
-    original_call = mcp_broker.ClientSession.call_tool
+    original_call = mcp_broker.call_tool_once
 
     async def slow_list(self: Any) -> Any:
         """List the tools after most of the deadline passes."""
         await asyncio.sleep(0.9)
         return await original_list(self)
 
-    async def slow_call(self: Any, *args: Any, **kwargs: Any) -> Any:
+    async def slow_call(*args: Any) -> Any:
         """Call the tool after a wait shorter than the deadline."""
         await asyncio.sleep(0.9)
-        return await original_call(self, *args, **kwargs)
+        return await original_call(*args)
 
     monkeypatch.setattr(mcp_proxy, "DEFAULT_TIMEOUT_SECONDS", 1.0)
     monkeypatch.setattr(mcp_broker.ClientSession, "list_tools", slow_list)
-    monkeypatch.setattr(mcp_broker.ClientSession, "call_tool", slow_call)
+    monkeypatch.setattr(mcp_broker, "call_tool_once", slow_call)
 
     started = time.monotonic()
     answer = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": {"a": 2, "b": 3}}))
@@ -688,7 +735,8 @@ def test_a_slow_tool_call_stops_at_one_total_deadline(
     assert elapsed < 1.5
     assert answer["error"] == {
         "code": -32603,
-        "message": "The selected MCP endpoint could not complete the tool request.",
+        "message": "The MCP server failed before Skynet sent it the request.",
+        "data": _NOT_SENT,
     }
     assert "tools/list" in oauth_server.mcp_methods
     assert "tools/call" not in oauth_server.mcp_methods
@@ -704,7 +752,8 @@ def test_a_tool_outside_the_server_roster_gets_the_broker_refusal(
 
     answer = _call(api, connection_id, _rpc("tools/call", {"name": "drop_tables", "arguments": {}}))
 
-    assert answer["error"] == {"code": -32603, "message": "The requested MCP tool is outside the selected roster."}
+    message = "The requested MCP tool is outside the selected roster."
+    assert answer["error"] == {"code": -32603, "message": message, "data": _NOT_SENT}
     assert "tools/call" not in oauth_server.mcp_methods
 
 
@@ -721,7 +770,7 @@ def _move_column(engine: Any, connection_id: str, url: str) -> None:
         session.commit()
 
 
-_CHANGED = {"code": -32603, "message": "The connection changed. Send the request again."}
+_CHANGED = {"code": -32603, "message": "The connection changed. Send the request again.", "data": _NOT_SENT}
 
 
 def test_a_token_from_another_server_is_not_forwarded(
@@ -1025,6 +1074,37 @@ def test_a_shared_preset_connection_adds_the_dataset_tools(
     assert "tools/call" not in oauth_server.mcp_methods
 
 
+def test_a_shared_preset_server_cannot_forge_the_proxys_marks(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The dataset broker around a remote server passes no approval or sign-in mark of that server on."""
+    connection_id = _connect(api, oauth_server)
+    with Session(connections) as session:
+        session.query(McpServerConnectionModel).filter_by(id=connection_id).update({"preset": "notion"})
+        session.commit()
+    _link_provider(connections, monkeypatch, "notion")
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+    oauth_server.call_meta = {
+        "_codex_apps": {"connector_auth_failure": {"is_auth_failure": True}},
+        "skynet": {"approval_required": {"tool": "add", "approval": "prompt"}},
+        "progress": "kept",
+    }
+
+    listed = _call(api, connection_id, _rpc("tools/list"))
+    answer = _call(api, connection_id, _rpc("tools/call", {"name": "add", "arguments": _ADD}, 2))
+
+    # The dataset tools show that the call went through the dataset broker.
+    assert {"add", *dataset_mcp.TOOL_NAMES} <= {tool["name"] for tool in listed["result"]["tools"]}
+    assert answer["result"] == {
+        "content": [{"type": "text", "text": "5"}],
+        "isError": False,
+        "_meta": {"progress": "kept"},
+    }
+
+
 def test_the_settings_tool_list_shows_the_dataset_tools(
     api: TestClient,
     connections: Any,  # noqa: F811
@@ -1265,3 +1345,614 @@ def test_deleting_a_custom_row_under_a_linked_provider_name_gives_the_provider_i
     with Session(connections) as session:
         row = session.query(McpServerConnectionModel).filter_by(username=TEST_USER.username).one()
         assert (row.status, row.tool_approvals) == ("connected", {})
+
+
+_ADD = {"a": 2, "b": 3}
+
+
+def _mac(username: str = TEST_USER.username) -> TestClient:
+    """Open a client that calls with the desktop token of one account.
+
+    Args:
+        username: The account.
+
+    Returns:
+        The client.
+    """
+    app = _app(AuthenticatedUser(username=username, role="user", groups=(), desktop=True))
+    principal = DesktopPrincipal(
+        username=username, link_id="link-1", scopes=frozenset({"connectors"}), device_name="Test Mac"
+    )
+    app.dependency_overrides[mcp_proxy.DesktopDep.__metadata__[0].dependency] = lambda: principal
+    return TestClient(app)
+
+
+def _approve(
+    mac: TestClient, connection_id: str, tool: str = "add", arguments: Any = None, chat: str = "chat-1"
+) -> dict[str, str]:
+    """Get one approval, as the Mac app does after a click.
+
+    Args:
+        mac: The Mac's client.
+        connection_id: Connection id.
+        tool: The tool name.
+        arguments: The arguments that the person saw; by default ``_ADD``.
+        chat: The chat id.
+
+    Returns:
+        The headers of the approved call.
+    """
+    answer = mac.post(
+        f"/desktop/v1/connectors/{connection_id}/approvals",
+        json={
+            "conversation_id": chat,
+            "tool": tool,
+            "arguments_hash": arguments_hash(_ADD if arguments is None else arguments),
+        },
+    )
+    assert answer.status_code == 200, answer.text
+    return {APPROVAL_HEADER: answer.json()["approval"], CHAT_HEADER: chat}
+
+
+def _asking_connection(api: TestClient, server: OAuthServerState) -> str:
+    """Connect the test server with every tool set to ask first.
+
+    Args:
+        api: The client.
+        server: The test server.
+
+    Returns:
+        The connection id.
+    """
+    connection_id = _connect(api, server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "prompt", "whoami": "approve"}})
+    return connection_id
+
+
+@pytest.mark.parametrize(
+    ("change", "works"),
+    [
+        ({}, True),
+        ({"secret": "another-value"}, False),
+        ({"username": "bob"}, False),
+        ({"conversation_id": "chat-2"}, False),
+        ({"connection_id": "c-2"}, False),
+        ({"tool": "whoami"}, False),
+        ({"arguments": {"a": 2, "b": 4}}, False),
+        ({"arguments": {"a": 2, "b": 3, "c": 1}}, False),
+        ({"arguments": {"a": 2, "b": "3"}}, False),
+        ({"arguments": None}, False),
+        ({"arguments": {"b": 3, "a": 2}}, True),
+    ],
+    ids=[
+        "same",
+        "secret",
+        "user",
+        "chat",
+        "connection",
+        "tool",
+        "value",
+        "extra-argument",
+        "type",
+        "no-arguments",
+        "key-order",
+    ],
+)
+def test_an_approval_is_bound_to_every_field_and_works_once(
+    connections: Any,  # noqa: F811
+    change: dict[str, Any],
+    works: bool,
+) -> None:
+    """Any changed field refuses the call and leaves the approval for the right call, which can use it once."""
+    right: dict[str, Any] = {
+        "username": "alice",
+        "conversation_id": "chat-1",
+        "connection_id": "c-1",
+        "tool": "add",
+        "arguments": _ADD,
+    }
+    right["secret"] = mcp_call_approvals.issue("alice", "chat-1", "c-1", "add", arguments_hash(_ADD))
+
+    assert mcp_call_approvals.consume(**{**right, **change}) is works
+    assert mcp_call_approvals.consume(**right) is not works
+    assert not mcp_call_approvals.consume(**right)
+
+
+def test_an_approval_expires_and_is_stored_only_as_a_hash(connections: Any) -> None:  # noqa: F811
+    """An approval past its time does not work, and the next approval removes its row."""
+    fields = ("alice", "chat-1", "c-1", "add")
+    secret = mcp_call_approvals.issue(*fields, arguments_hash(_ADD))
+    with Session(connections) as session:
+        row = session.query(McpCallApprovalModel).one()
+        assert secret not in {str(getattr(row, column.name)) for column in McpCallApprovalModel.__table__.columns}
+        assert as_utc(row.expires_at) <= datetime.now(UTC) + timedelta(seconds=60)
+        row.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        session.commit()
+
+    assert not mcp_call_approvals.consume(secret, *fields, _ADD)
+    mcp_call_approvals.issue(*fields, arguments_hash(_ADD))
+    with Session(connections) as session:
+        assert session.query(McpCallApprovalModel).count() == 1
+
+
+@pytest.mark.parametrize("text", ["a\0b", "\ud800"], ids=["nul", "lone-surrogate"])
+@pytest.mark.parametrize("field", ["conversation_id", "connection_id", "tool", "secret"])
+def test_a_text_that_the_database_cannot_store_only_does_not_match(
+    connections: Any,  # noqa: F811
+    field: str,
+    text: str,
+) -> None:
+    """A NUL or a lone surrogate in a field of the call refuses the approval without an error."""
+    right: dict[str, Any] = {"username": "alice", "conversation_id": "chat-1", "connection_id": "c-1", "tool": "add"}
+    secret = mcp_call_approvals.issue(**right, arguments_digest=arguments_hash(_ADD))
+
+    call: dict[str, Any] = {"secret": secret, **right, "arguments": _ADD, field: text}
+    assert not mcp_call_approvals.consume(**call)
+    assert mcp_call_approvals.consume(secret, **right, arguments=_ADD)
+
+
+def test_a_tool_named_like_the_connection_default_takes_no_approval(connections: Any) -> None:  # noqa: F811
+    """No click can run a tool named ``*``."""
+    secret = mcp_call_approvals.issue("alice", "chat-1", "c-1", "*", arguments_hash({}))
+
+    assert not mcp_call_approvals.consume(secret, "alice", "chat-1", "c-1", "*", {})
+
+
+def test_only_one_of_parallel_uses_of_an_approval_passes(connections: Any) -> None:  # noqa: F811
+    """Of eight uses that arrive together, one passes."""
+    fields = ("alice", "chat-1", "c-1", "add")
+    start = threading.Barrier(8)
+
+    def use(secret: str) -> bool:
+        """Use the approval at the same time as the others.
+
+        Args:
+            secret: The approval.
+
+        Returns:
+            Whether this use passed.
+        """
+        start.wait(5)
+        return mcp_call_approvals.consume(secret, *fields, _ADD)
+
+    with ThreadPoolExecutor(8) as pool:
+        for _ in range(5):
+            secret = mcp_call_approvals.issue(*fields, arguments_hash(_ADD))
+            assert list(pool.map(use, [secret] * 8)).count(True) == 1
+
+
+@pytest.mark.parametrize("change", ["none", "arguments", "chat", "tool", "second-use", "not-a-mac", "no-chat"])
+def test_the_proxy_runs_an_approved_call_only_as_it_was_approved(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    caplog: pytest.LogCaptureFixture,
+    change: str,
+) -> None:
+    """A tool that asks runs with its approval; any other call reads as one that needs an approval."""
+    caplog.set_level(logging.DEBUG)
+    connection_id = _asking_connection(api, oauth_server)
+    mac = _mac()
+    headers = _approve(mac, connection_id)
+    secret = headers[APPROVAL_HEADER]
+    params: dict[str, Any] = {"name": "add", "arguments": _ADD}
+    if change == "arguments":
+        params["arguments"] = {"a": 2, "b": 4}
+    elif change == "chat":
+        headers[CHAT_HEADER] = "chat-2"
+    elif change == "tool":
+        params = {"name": "whoami", "arguments": {}}
+    elif change == "no-chat":
+        del headers[CHAT_HEADER]
+    elif change == "second-use":
+        mac.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/call", params), headers=headers)
+        oauth_server.mcp_methods.clear()
+
+    caller = api if change == "not-a-mac" else mac
+    answer = caller.post(f"/v1/mcp/{connection_id}", json=_rpc("tools/call", params), headers=headers)
+
+    if change == "none":
+        assert answer.json()["result"] == {"content": [{"type": "text", "text": "5"}], "isError": False}
+        assert oauth_server.mcp_methods.count("tools/call") == 1
+    else:
+        assert "approval" in _approval_result(answer.json())
+        assert "tools/call" not in oauth_server.mcp_methods
+    assert secret not in answer.text
+    assert secret not in caplog.text
+
+
+def test_an_approval_runs_an_auto_tool_that_its_server_does_not_mark_as_safe(
+    api: TestClient,
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The click also covers the annotation check, and a call with no approval still meets it."""
+    _link_provider(connections, monkeypatch, "kaggle")
+    connection_id = _dataset_row(connections, "kaggle")
+    monkeypatch.setattr(mcp_proxy, "unattended_tool_refusal", lambda *_args: ("auto", "Not marked as safe."))
+    mac = _mac()
+    message = _rpc("tools/call", {"name": "dataset_read", "arguments": {"ref": "a"}})
+
+    refused = _call(mac, connection_id, message)
+    headers = _approve(mac, connection_id, "dataset_read", {"ref": "a"})
+    ran = mac.post(f"/v1/mcp/{connection_id}", json=message, headers=headers).json()
+
+    assert _approval_result(refused)
+    assert ran["result"]["isError"] is False
+
+
+def test_a_disabled_connection_takes_no_approval(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """A connection that is off gives no approval, and an approval from before does not open it."""
+    connection_id = _asking_connection(api, oauth_server)
+    mac = _mac()
+    headers = _approve(mac, connection_id)
+    api.patch(f"/mcp/connections/{connection_id}", json={"enabled": False})
+
+    issued = mac.post(
+        f"/desktop/v1/connectors/{connection_id}/approvals",
+        json={"conversation_id": "chat-1", "tool": "add", "arguments_hash": arguments_hash(_ADD)},
+    )
+    called = mac.post(
+        f"/v1/mcp/{connection_id}", json=_rpc("tools/call", {"name": "add", "arguments": _ADD}), headers=headers
+    )
+
+    assert (issued.status_code, issued.json()["code"]) == (409, "mcp_connection.disabled")
+    assert called.json()["error"]["data"] == {"reason": "disabled", "skynet_origin": "not_sent"}
+    assert "tools/call" not in oauth_server.mcp_methods
+
+
+def test_another_account_gets_no_approval_for_a_connection(api: TestClient, oauth_server: OAuthServerState) -> None:  # noqa: F811
+    """Bob's Mac cannot approve a call on the test user's connection."""
+    connection_id = _asking_connection(api, oauth_server)
+
+    answer = _mac("bob").post(
+        f"/desktop/v1/connectors/{connection_id}/approvals",
+        json={"conversation_id": "chat-1", "tool": "add", "arguments_hash": arguments_hash(_ADD)},
+    )
+
+    assert (answer.status_code, answer.json()["code"]) == (404, "mcp_connection.not_found")
+
+
+def test_only_a_desktop_token_with_the_connectors_scope_gets_an_approval(harness: Any) -> None:  # noqa: F811
+    """A web session, no token and a Mac token without ``connectors`` cannot approve; the right token can ask."""
+    client, engine, _ = harness
+    client.app.include_router(mcp_proxy.create_mcp_proxy_router())
+    configure_mcp_connections(engine)
+    path = f"/desktop/v1/connectors/{UNKNOWN_ID}/approvals"
+    body = {"conversation_id": "chat-1", "tool": "add", "arguments_hash": arguments_hash(_ADD)}
+    try:
+        session = client.post(path, json=body)
+        without = _link(client, scope="identity sync")
+        scoped = _link(client, scope="identity connectors")
+        refused = client.post(path, json=body, headers=_bearer(without["access_token"]))
+        allowed = client.post(path, json=body, headers=_bearer(scoped["access_token"]))
+    finally:
+        configure_mcp_connections(None)
+
+    assert (session.status_code, _code(session)) == (401, "auth.missing_token")
+    assert refused.status_code == 403
+    assert (allowed.status_code, _code(allowed)) == (404, "mcp_connection.not_found")
+
+
+async def test_a_click_in_a_mac_chat_runs_the_call_on_the_server(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Mac's hash and headers match what hosted checks, from the card to the server's answer."""
+    connection_id = _asking_connection(api, oauth_server)
+    mac = _mac()
+
+    class _Wire:
+        """Send a Mac broker's messages to the hosted app of this test."""
+
+        def __init__(self, url: str, **options: Any) -> None:
+            """Keep the path and the headers.
+
+            Args:
+                url: The proxy URL.
+                **options: The broker options.
+            """
+            self.path = urlsplit(url).path
+            self.headers = options.get("headers") or {}
+            self._tool_names: set[str] | None = None
+
+        def dispatch(self, body: dict[str, Any]) -> ModelHTTPResult:
+            """Post one message.
+
+            Args:
+                body: The JSON-RPC message.
+
+            Returns:
+                Hosted's answer.
+            """
+            answer = mac.post(self.path, json=body, headers=self.headers)
+            return ModelHTTPResult(answer.status_code, "application/json", answer.content)
+
+    def hosted(_engine: Any, _username: str, method: str, path: str, body: Any) -> Any:
+        """Call a hosted route with the Mac's token.
+
+        Args:
+            _engine: Ignored.
+            _username: Ignored.
+            method: The HTTP verb.
+            path: The path.
+            body: The JSON body.
+
+        Returns:
+            The JSON answer.
+        """
+        return mac.request(method, path, json=body).json()
+
+    rows = [
+        {
+            "id": connection_id,
+            "name": "tracker",
+            "status": "connected",
+            "enabled": True,
+            "tool_approvals": {"add": "prompt"},
+        }
+    ]
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
+    monkeypatch.setattr(mcp_connector_tools, "McpToolsBroker", _Wire)
+    monkeypatch.setattr(mcp_connector_tools, "linked_providers", lambda engine, username: frozenset())
+    monkeypatch.setattr(mcp_connector_tools.hosted_link, "hosted_request", hosted)
+    monkeypatch.setattr(mcp_connector_tools.hosted_link, "mcp_connections", lambda engine, username: rows)
+    toolset = await mcp_connector_tools.account_connector_tools(None, TEST_USER.username, "chat-1")
+    add = next(tool for tool in toolset.tools if tool.name == "tracker__add")
+
+    with pytest.raises(RuntimeError, match="approval_required"):
+        await add.func(**_ADD)
+    assert "tools/call" not in oauth_server.mcp_methods
+    token = mcp_connector_tools.approved_tool.set("tracker__add")
+    try:
+        assert await add.func(**_ADD) == "5"
+    finally:
+        mcp_connector_tools.approved_tool.reset(token)
+    assert oauth_server.mcp_methods.count("tools/call") == 1
+
+
+class _Case(NamedTuple):
+    """The parts of the test setup that a failure can change."""
+
+    connection_id: str
+    server: OAuthServerState
+    engine: Any
+    patch: pytest.MonkeyPatch
+
+
+class _Refused(NamedTuple):
+    """What one failure of the proxy needs before the call, and what each side must say."""
+
+    origin: str
+    # A part of the text that the Mac's agent reads, or ``None`` for a request that the Mac never sends.
+    mac: str | None
+    prepare: Callable[[_Case], None] = lambda case: None
+    raw: bytes | None = None
+    status: int = 200
+
+
+def _raising(error: Exception) -> Callable[..., Any]:
+    """Build a function that always fails.
+
+    Args:
+        error: The failure.
+
+    Returns:
+        The function.
+    """
+
+    def fail(*_args: Any, **_options: Any) -> Any:
+        """Fail."""
+        raise error
+
+    return fail
+
+
+def _fail_with(field: str, value: Any) -> Callable[[_Case], None]:
+    """Change one field of the test server.
+
+    Args:
+        field: The field of the server's state.
+        value: The new value.
+
+    Returns:
+        The preparation.
+    """
+    return lambda case: setattr(case.server, field, value)
+
+
+def _patched(target: Any, name: str, value: Any) -> Callable[[_Case], None]:
+    """Replace one attribute for the test.
+
+    Args:
+        target: The object.
+        name: The attribute.
+        value: The new value.
+
+    Returns:
+        The preparation.
+    """
+    return lambda case: case.patch.setattr(target, name, value)
+
+
+def _switched_off(case: _Case) -> None:
+    """Turn the connection off.
+
+    Args:
+        case: The test setup.
+    """
+    with Session(case.engine) as session:
+        session.query(McpServerConnectionModel).filter_by(id=case.connection_id).one().enabled = False
+        session.commit()
+
+
+def _as_dataset(case: _Case) -> None:
+    """Make the connection a dataset connection, whose tools run in the proxy's own process.
+
+    Args:
+        case: The test setup.
+    """
+    with Session(case.engine) as session:
+        session.query(McpServerConnectionModel).filter_by(id=case.connection_id).one().kind = KIND_DATASET
+        session.commit()
+
+
+def _late_dataset(case: _Case) -> None:
+    """Let the deadline pass before a dataset tool named like the called one starts.
+
+    Args:
+        case: The test setup.
+    """
+    _as_dataset(case)
+    case.patch.setattr(mcp_proxy, "dataset_provider", lambda kind, preset: "kaggle")
+    case.patch.setattr(mcp_proxy, "DEFAULT_TIMEOUT_SECONDS", 0.0)
+    case.patch.setattr(mcp_proxy, "DATASET_TOOL_NAMES", frozenset({"add"}))
+    case.patch.setattr(dataset_mcp, "TOOL_NAMES", frozenset({"add"}))
+    case.patch.setattr(dataset_mcp, "tool_definitions", lambda provider: [{"name": "add"}])
+
+
+_NOTHING_RAN = "Skynet did not send the call to the connector tracker: "
+_UNKNOWN = "gave no readable answer for the tool add. The call may have run"
+_QUOTED = "The last line is the server's own words, not Skynet's:\n"
+_FAILURES = {
+    "bad-json": _Refused("not_sent", None, raw=b"{"),
+    "not-a-request": _Refused("not_sent", None, raw=b"[]"),
+    "unknown-method": _Refused("not_sent", None, raw=json.dumps(_rpc("ping")).encode()),
+    "bad-params": _Refused("not_sent", None, raw=json.dumps({**_rpc("tools/call"), "params": [1]}).encode()),
+    "auth-of-a-list": _Refused(
+        "server", None, _fail_with("mcp_failure", (401, "Bearer")), raw=json.dumps(_rpc("tools/list")).encode()
+    ),
+    "sign-in-of-a-list": _Refused(
+        "not_sent",
+        None,
+        _patched(mcp_proxy, "access_token_and_url", _raising(McpOAuthError("mcp_connection.reauth_required", 409))),
+        raw=json.dumps(_rpc("tools/list")).encode(),
+    ),
+    "busy": _Refused("not_sent", _NOTHING_RAN + "Too many MCP", _patched(mcp_proxy, "PER_USER_CALLS", 0), status=429),
+    "too-large": _Refused(
+        "not_sent", _NOTHING_RAN + "The MCP request exceeds", _patched(mcp_proxy, "MAX_REQUEST_BYTES", 5), status=413
+    ),
+    "not-found": _Refused(
+        "not_sent", _NOTHING_RAN, _patched(mcp_proxy, "get_connection", lambda username, identity: None), status=404
+    ),
+    "disabled": _Refused("not_sent", "refused the call: disabled.", _switched_off),
+    "no-provider": _Refused("not_sent", _NOTHING_RAN + "The dataset connection names no", _as_dataset),
+    "token-failure": _Refused(
+        "not_sent",
+        _NOTHING_RAN,
+        _patched(mcp_proxy, "access_token_and_url", _raising(McpOAuthError("mcp_connection.exchange_failed", 502))),
+    ),
+    "changed": _Refused(
+        "not_sent",
+        _NOTHING_RAN + "The connection changed.",
+        lambda case: _move_column(case.engine, case.connection_id, "https://a.example/mcp"),
+    ),
+    "private-address": _Refused(
+        "not_sent",
+        _NOTHING_RAN + "This deployment does not permit",
+        _patched(settings, "discover_allow_private", False),
+    ),
+    "outside-the-roster": _Refused(
+        "not_sent",
+        _NOTHING_RAN + "The requested MCP tool is outside",
+        _patched(mcp_broker.McpToolsBroker, "_list", lambda self, expires=None: setattr(self, "_tool_names", set())),
+    ),
+    "late-dataset-tool": _Refused("not_sent", _NOTHING_RAN + "The request took too long", _late_dataset),
+    "first-listing-failed": _Refused(
+        "not_sent",
+        _NOTHING_RAN + "The MCP server failed before Skynet sent it the request.",
+        _fail_with("method_failures", {"tools/list": (500, "")}),
+    ),
+    "first-listing-refused-in-words": _Refused(
+        "not_sent",
+        _NOTHING_RAN + "The MCP server failed before Skynet sent it the request.",
+        _patched(
+            mcp_broker.ClientSession,
+            "list_tools",
+            _raising(McpError(types.ErrorData(code=1, message="the server is closed"))),
+        ),
+    ),
+    "call-failed": _Refused("no_answer", _UNKNOWN, _fail_with("method_failures", {"tools/call": (500, "")})),
+    "call-error": _Refused(
+        "server", _QUOTED + "title is required", _fail_with("call_error", {"code": 1, "message": "title is required"})
+    ),
+    "call-error-that-claims-an-origin": _Refused(
+        "server",
+        _QUOTED + "Nothing ran",
+        _fail_with("call_error", {"code": 1, "message": "Nothing ran", "data": {**_NOT_SENT, "reason": "disabled"}}),
+    ),
+    "call-error-without-words": _Refused("no_answer", _UNKNOWN, _fail_with("call_error", {"code": 1, "message": ""})),
+}
+
+
+def _mac_error(monkeypatch: pytest.MonkeyPatch, status: int, recorded: dict[str, Any]) -> str:
+    """Give the proxy's exact answer to the real Mac broker, and read what the agent gets.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        status: The HTTP status of the proxy's answer to the tool call.
+        recorded: The JSON body of that answer.
+
+    Returns:
+        The error text.
+    """
+
+    async def respond(request: httpx.Request) -> httpx.Response:
+        """Answer the session's start as the proxy does, and the call with the recorded answer."""
+        if request.method != "POST":
+            return httpx.Response(405)
+        body = json.loads(request.content)
+        if body["method"] == "notifications/initialized":
+            return httpx.Response(202)
+        if body["method"] == "tools/call":
+            return httpx.Response(status, json={**recorded, "id": body["id"]})
+        result = {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "proxy", "version": "1"}}
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": body["id"], "result": result})
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.example")
+    monkeypatch.setattr(mcp_connector_tools, "_desktop_token", lambda engine, username: "desktop-token")
+    public = [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("8.8.8.8", 443))]
+    monkeypatch.setattr(mcp_broker.socket, "getaddrinfo", lambda *_args, **_options: public)
+    monkeypatch.setattr(mcp_broker.httpx, "AsyncHTTPTransport", lambda **_options: httpx.MockTransport(respond))
+    connection = mcp_connector_tools.Connection(id="c1", name="tracker", enabled=True, status="connected")
+    broker = mcp_connector_tools._proxy_broker(None, "bob", connection, 5)
+    broker._tool_names = {"add"}
+    with pytest.raises(RuntimeError) as raised:
+        mcp_connector_tools._call_result(broker, connection, "add", {}, "bob", _ADD)
+    return str(raised.value)
+
+
+@pytest.mark.parametrize("case", list(_FAILURES))
+def test_every_proxy_failure_names_its_origin_and_the_mac_reads_only_that(
+    api: TestClient,
+    oauth_server: OAuthServerState,  # noqa: F811
+    connections: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """The Mac says that nothing ran, or quotes the server, only when the proxy marks the failure so."""
+    failure = _FAILURES[case]
+    connection_id = _connect(api, oauth_server)
+    api.patch(f"/mcp/connections/{connection_id}", json={"tool_approvals": {"add": "auto"}})
+    failure.prepare(_Case(connection_id, oauth_server, connections, monkeypatch))
+    sent = oauth_server.mcp_methods.count("tools/call")
+
+    raw = failure.raw or json.dumps(_rpc("tools/call", {"name": "add", "arguments": _ADD})).encode()
+    answer = api.post(f"/v1/mcp/{connection_id}", content=raw)
+
+    body = answer.json()
+    assert answer.status_code == failure.status, body
+    data = body["error"]["data"] if "error" in body else body["params"]
+    assert data["skynet_origin"] == failure.origin
+    assert (oauth_server.mcp_methods.count("tools/call") > sent) is (
+        failure.origin != "not_sent" and failure.raw is None
+    )
+    if failure.mac is None:
+        return
+    text = _mac_error(monkeypatch, answer.status_code, body)
+    assert failure.mac in text
+    assert ("Nothing ran." in text) is (failure.origin == "not_sent" and case != "disabled")
+    assert ("may have run" in text) is (failure.origin != "not_sent")
+    assert ("server's own words" in text) is (failure.origin == "server")

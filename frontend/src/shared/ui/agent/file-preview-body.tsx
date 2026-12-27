@@ -1,16 +1,15 @@
 "use client";
 
 import * as React from "react";
-import dynamic from "next/dynamic";
 
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { SlidingRow } from "@/shared/ui/sliding-row";
 
 import { fenceCode, type FilePreview, type PreviewTable } from "./file-preview";
-
-const MessageMarkdown = dynamic(() => import("./message-markdown").then((m) => m.MessageMarkdown), {
-  ssr: false,
-});
+import { MessageMarkdown } from "./lazy-message-markdown";
 
 /** A sheet or CSV file as a table; the first row is the header. */
 function PreviewTableView({ rows }: { rows: string[][] }) {
@@ -57,7 +56,7 @@ export function FilePreviewBody({ preview }: { preview: FilePreview }) {
         preview.tables.map((table, i) => (
           <section key={i} className="flex flex-col gap-1.5">
             {table.name && (
-              <h3 className="text-xs font-medium text-muted-foreground">{table.name}</h3>
+              <h3 className="text-xs! font-medium! text-muted-foreground">{table.name}</h3>
             )}
             <PreviewTableView rows={table.rows} />
           </section>
@@ -141,25 +140,34 @@ function SheetPage({ tables, note }: { tables: PreviewTable[]; note: string }) {
       {(tables.length > 1 || note) && (
         <div className="flex shrink-0 items-center gap-1 border-t border-neutral-200 bg-neutral-50 px-2 py-1">
           {tables.length > 1 && (
-            <div role="tablist" className="flex min-w-0 gap-1 overflow-x-auto">
+            <SlidingRow
+              activeKey={active}
+              pillClassName="rounded bg-white shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
+              role="tablist"
+              className="flex min-w-0 gap-1 overflow-x-auto"
+            >
               {tables.map((t, i) => (
                 <button
                   key={i}
+                  tabIndex={i === active ? 0 : -1}
+                  onKeyDown={moveByArrowKeys}
                   type="button"
                   role="tab"
                   aria-selected={i === active}
+                  data-active={i === active}
                   onClick={() => setActive(i)}
                   className={cn(
-                    "shrink-0 cursor-pointer rounded px-2.5 py-1 text-xs transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
+                    "shrink-0 cursor-pointer rounded px-2.5 py-1 text-xs press duration-150",
+                    FOCUS_RING_INSET,
                     i === active
-                      ? "bg-white font-medium text-neutral-900 shadow-[0_1px_2px_rgb(0_0_0/0.12)]"
+                      ? "font-medium text-neutral-900"
                       : "text-neutral-500 hover:bg-neutral-200/60 hover:text-neutral-800",
                   )}
                 >
                   {t.name || columnName(i)}
                 </button>
               ))}
-            </div>
+            </SlidingRow>
           )}
           {note && <p className="ms-auto truncate px-1 text-[11px] text-neutral-500">{note}</p>}
         </div>

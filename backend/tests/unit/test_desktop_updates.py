@@ -78,7 +78,7 @@ def _manifest(version: str = "1.2.0", **extra: Any) -> bytes:
     """
     body = {
         "version": version,
-        "key": f"darwin/arm64/Skynet-{version}-arm64.zip",
+        "key": f"darwin/arm64/Skynet-{version}-mac-arm64.zip",
         "notes": "Faster startup.",
         "pub_date": "2026-12-18T10:00:00Z",
         "sha512": "abc",
@@ -133,7 +133,7 @@ def test_older_app_gets_the_newer_build() -> None:
     response = _get(FakeS3({"darwin/arm64/latest.json": _manifest("1.2.0")}), "1.1.9")
     assert response.status_code == 200
     assert response.json() == {
-        "url": f"https://s3.example/{BUCKET}/darwin/arm64/Skynet-1.2.0-arm64.zip?expires=900",
+        "url": f"https://s3.example/{BUCKET}/darwin/arm64/Skynet-1.2.0-mac-arm64.zip?expires=900",
         "name": "1.2.0",
         "notes": "Faster startup.",
         "pub_date": "2026-12-18T10:00:00Z",
@@ -202,3 +202,15 @@ def test_manifest_is_cached() -> None:
     for _ in range(3):
         assert client.get(FEED.format(arch="arm64"), params={"version": "1.0.0"}).status_code == 200
     assert s3.reads == 1
+
+
+@pytest.mark.usefixtures("bucket")
+@pytest.mark.parametrize(
+    "path", ["win32/x64/squirrel/update", "win32/arm64/squirrel/update", "darwin/win32/squirrel/update"]
+)
+def test_windows_gets_no_mac_update(path: str) -> None:
+    """The feed is for Macs only: Windows gets an error, never a Mac build or "no update"."""
+    s3 = FakeS3({"darwin/arm64/latest.json": _manifest(), "darwin/x64/latest.json": _manifest()})
+    response = _client(s3).get(f"/api/desktop/{path}", params={"version": "0.1.0"})
+    assert response.status_code in {404, 422}
+    assert s3.reads == 0

@@ -1,8 +1,9 @@
 "use client";
 
 import * as React from "react";
-import { ArrowsOut, BookOpenText, Code, Eye, TextAlignLeft } from "@/shared/ui/icons";
-import ReactMarkdown, {
+import { IconSwap } from "@/shared/ui/icon-swap";
+import { ArrowsOut, BookOpenText, Code, Eye, Play, TextAlignLeft } from "@/shared/ui/icons";
+import {
   defaultUrlTransform,
   type Components,
   type ExtraProps,
@@ -10,6 +11,7 @@ import ReactMarkdown, {
   type UrlTransform,
 } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import type { Data, Processor } from "unified";
 
 import {
   codePalette,
@@ -17,29 +19,40 @@ import {
   useCodeAppearance,
   type CodePalette,
 } from "@/shared/lib/code-appearance";
+import { setCodeWrap, useCodeWrap } from "@/shared/lib/code-wrap";
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
+import { isDriveHref, parseFileHref } from "@/shared/lib/file-links";
+import { openInApp } from "@/shared/lib/in-app-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { CopyButton, CopyGlyph } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { LoadingState } from "@/shared/ui/loading-state";
+import { Spinner } from "@/shared/ui/spinner";
+import { FileLinkMenu } from "./file-actions";
 import type { CodeToken } from "./markdown-highlight";
 import {
   DISPLAY_MATH_LANG,
   INLINE_MATH_MARK,
+  codeBlockFileNames,
   codeBlockLabel,
-  endsInOpenFence,
   guessLanguage,
   HEX_COLOR,
   isHexColor,
   isInlineImageSrc,
   isMathFence,
+  isPlainLanguage,
   isSvgFence,
+  openFenceStart,
   parseFilePath,
   prepareMath,
   remoteImageHost,
   repairStreamingMarkdown,
   svgDataUrl,
 } from "./markdown-source";
+import { markdownBlocks, type MarkdownBlock, type PlacedImage } from "./markdown-blocks";
+import { fileIcon, fileIconId } from "@/shared/ui/file-icons";
 import {
   FileLinkCode,
   FileLinkContext,
@@ -50,12 +63,33 @@ import {
   type ImageGallery,
 } from "./markdown-media";
 import { MARKDOWN_CSS } from "./message-markdown-styles";
+import { ModelTagToken } from "./model-tag-token";
+import {
+  TAG_LAST,
+  TAG_START,
+  hasTagMark,
+  markTags,
+  modelTagCards,
+  withoutTagMarks,
+  type ModelToken,
+} from "./model-tags";
 import { useSkillHover } from "./skill-hover-card";
-import { UiActionsContext, UiBlock } from "./ui-block-view";
+import type { ModelTag } from "./types";
+import { UiActionsContext, UiBlock, type UiBlockHost } from "./ui-block-view";
+import { findSkillMentions } from "./skill-mentions";
 import { SkillsContext } from "./skill-names";
+import {
+  splitToolNames,
+  ToolNamesContext,
+  ToolNameToken,
+  type ToolNameLookup,
+} from "./tool-names";
+import { cachedHighlight, cacheHighlight, peekHighlight } from "./highlight-cache";
+import { isVisualizationFragment, VISUALIZE_LANG } from "./visualization-frame";
 
 const MarkdownMath = React.lazy(() => import("./markdown-math"));
 const MarkdownMermaid = React.lazy(() => import("./markdown-mermaid"));
+const MarkdownVisualization = React.lazy(() => import("./markdown-visualization"));
 
 interface MarkdownContextValue {
   /** The exact text the parser read, so a table can copy its own source. */
@@ -65,6 +99,10 @@ interface MarkdownContextValue {
   openFenceEnd: number | null;
   /** A ```ui fence draws as components: an agent answer inside a chat that provides UiActionsContext. */
   uiBlocks: boolean;
+  /** A ```visualize fence runs in a frame: only in an agent's reply bubble. */
+  visualizations: boolean;
+  /** What a ui block borrows from this message: markdown and math drawing, and its link rule. */
+  uiHost: UiBlockHost;
 }
 
 const MarkdownContext = React.createContext<MarkdownContextValue>({
@@ -72,6 +110,8 @@ const MarkdownContext = React.createContext<MarkdownContextValue>({
   userTone: false,
   openFenceEnd: null,
   uiBlocks: false,
+  visualizations: false,
+  uiHost: {},
 });
 
 function extractCodeText(node: React.ReactNode): string {
@@ -85,43 +125,33 @@ function extractCodeText(node: React.ReactNode): string {
   return "";
 }
 
-// One wrap setting for every code block, kept across reloads, as in Codex.
-const WRAP_KEY = "skynet:code-wrap";
-const wrapListeners = new Set<() => void>();
-let wrapCache: boolean | null = null;
-
-function readWrap(): boolean {
-  if (wrapCache === null) {
-    try {
-      wrapCache = localStorage.getItem(WRAP_KEY) === "1";
-    } catch {
-      wrapCache = false;
-    }
-  }
-  return wrapCache;
-}
-
-function setWrap(next: boolean) {
-  wrapCache = next;
-  try {
-    localStorage.setItem(WRAP_KEY, next ? "1" : "0");
-  } catch {
-    // Storage is blocked: the setting lasts for this tab only.
-  }
-  wrapListeners.forEach((l) => l());
-}
-
-function subscribeWrap(listener: () => void) {
-  wrapListeners.add(listener);
-  return () => {
-    wrapListeners.delete(listener);
-  };
-}
-
 const HIGHLIGHT_THROTTLE_MS = 120;
 
+/**
+ * Whether the element is in or near the viewport, as ChatGPT checks before it
+ * highlights a code block. It stays true once the element came near.
+ */
+function useNearViewport(ref: React.RefObject<HTMLElement | null>) {
+  const [near, setNear] = React.useState(false);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el || near) return;
+    // With no observer (old browsers, test DOMs), highlight at once as before.
+    if (typeof IntersectionObserver === "undefined") return setNear(true);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) setNear(true);
+      },
+      { rootMargin: "600px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [ref, near]);
+  return near;
+}
+
 /** Highlighted tokens for the newest code they still match, at most once per throttle window. */
-function useHighlight(language: string, code: string) {
+function useHighlight(language: string, code: string, near: boolean, open: boolean) {
   const [result, setResult] = React.useState<{ code: string; tokens: CodeToken[] } | null>(null);
   const lastRun = React.useRef(0);
   const seq = React.useRef(0);
@@ -133,31 +163,43 @@ function useHighlight(language: string, code: string) {
     },
     [],
   );
+  const cached = language && near ? peekHighlight(language, code) : null;
   React.useEffect(() => {
-    if (!language) return;
+    if (!language || !near) return;
+    const hit = cachedHighlight(language, code);
+    // The render reads the cache, but the cache can drop this entry later, so
+    // the state keeps its own copy.
+    if (hit) {
+      setResult({ code, tokens: hit });
+      return;
+    }
     const wait = Math.max(0, lastRun.current + HIGHLIGHT_THROTTLE_MS - Date.now());
     const id = window.setTimeout(() => {
       lastRun.current = Date.now();
       const run = ++seq.current;
       void import("./markdown-highlight")
-        .then((m) => m.highlightTokens(language, code))
+        .then((m) => m.highlightTokens(language, code, m.CHAT_HIGHLIGHT_SPECS))
         .then((tokens) => {
           // A slow parse must not overwrite a newer one that finished first.
-          if (!mounted.current || !tokens || run < applied.current) return;
+          if (!tokens) return;
+          // A streaming fence changes on every chunk, so only its final text is kept.
+          if (!open) cacheHighlight(language, code, tokens);
+          if (!mounted.current || run < applied.current) return;
           applied.current = run;
           setResult({ code, tokens });
         })
         .catch(() => {});
     }, wait);
     return () => window.clearTimeout(id);
-  }, [language, code]);
+  }, [language, code, near, open]);
+  if (cached) return { code, tokens: cached };
   return result && code.startsWith(result.code) ? result : null;
 }
 
 const themeVars = (c: CodePalette) =>
   `--md-code-bg:${c.bg};--code-text:${c.text};--code-keyword:${c.keyword};--code-accent:${c.keyword};` +
   `--code-string:${c.string};--code-comment:${c.comment};--code-number:${c.number};--code-function:${c.fn};` +
-  `--code-type:${c.type};--code-punct:${c.punct};--code-operator:${c.punct};`;
+  `--code-type:${c.type};--code-attr:${c.type};--code-punct:${c.punct};--code-operator:${c.punct};`;
 
 /** The user's Settings > Code colours for chat code blocks; none for the Skynet themes. */
 function CodeThemeStyle() {
@@ -171,6 +213,36 @@ function CodeThemeStyle() {
 
 const WRAP_CLASS = { on: "whitespace-pre-wrap wrap-anywhere", off: "whitespace-pre" };
 
+// As in the Claude desktop app, only a one-line shell fence gets a Run button: a script or a
+// multi-line paste would need the user to read each line first.
+const SHELL_LANGS = new Set(["bash", "sh", "zsh", "shell"]);
+
+/** The one-line command a Run button types, or null for a fence that gets no button. */
+function runnableLine(language: string, code: string): string | null {
+  if (!SHELL_LANGS.has(language.toLowerCase())) return null;
+  const line = code.trim().replace(/^\$\s+/, "");
+  return line && !line.includes("\n") ? line : null;
+}
+
+/** The file name whose icon the code block's header shows; an unknown language shows the plain file icon. */
+function codeIconName(language: string): string {
+  if (!language) return "code";
+  return codeBlockFileNames(language).find((name) => fileIconId(name) !== "file") ?? "code";
+}
+
+/** The language's file icon as a one-colour shape, in the header label's grey. */
+function CodeLanguageIcon({ name }: { name: string }) {
+  const mask = `url(${JSON.stringify(fileIcon(name).src)}) center / contain no-repeat`;
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="code-language-icon"
+      className="size-4 shrink-0 bg-current text-foreground/70"
+      style={{ mask, WebkitMask: mask }}
+    />
+  );
+}
+
 function CodeBlock({
   language,
   guessed,
@@ -179,27 +251,59 @@ function CodeBlock({
   preview,
 }: {
   language: string;
-  /** A language guessed for an untagged fence: it colors the code, but as in Codex and Claude the header names none. */
+  /** A language guessed for an untagged fence: it colors the code, but as in ChatGPT the header says "Code". */
   guessed?: string;
   code: string;
   open: boolean;
   /** A rendered view of the code (an image or a formula); the header toggles it with the source. */
   preview?: React.ReactNode;
 }) {
-  const wrap = React.useSyncExternalStore(subscribeWrap, readWrap, () => false);
-  const highlighted = useHighlight(language || guessed || "", code);
+  const wrap = useCodeWrap();
+  const root = React.useRef<HTMLDivElement>(null);
+  const near = useNearViewport(root);
+  const highlighted = useHighlight(language || guessed || "", code, near, open);
+  const tokens = highlighted?.tokens;
+  // One element for all the colored text, so that new text does not draw it again.
+  const colored = React.useMemo(
+    () => (
+      <>
+        {tokens?.map((t, i) =>
+          t.style ? (
+            <span key={i} style={t.style}>
+              {t.text}
+            </span>
+          ) : (
+            t.text
+          ),
+        )}
+      </>
+    ),
+    [tokens],
+  );
   const [showSource, setShowSource] = React.useState(false);
   const previewing = preview != null && !showSource;
+  // As in ChatGPT, plain text such as ASCII art never wraps, so its columns stay aligned.
+  const plain = isPlainLanguage(language);
   const wrapLabel = msg(wrap ? "shared.agent.wrap_off" : "shared.agent.wrap_on");
   const viewLabel = msg(showSource ? "shared.agent.show_preview" : "shared.agent.show_source");
+  const runCommand = React.useContext(UiActionsContext)?.runCommand;
+  const runLine = runCommand && !open ? runnableLine(language, code) : null;
   return (
-    <div className="md-code">
+    <div ref={root} className="md-code app-own-colors">
       <CodeThemeStyle />
       <div className="sticky top-0 z-10 flex min-h-12 items-center gap-2 bg-[var(--md-code-bg,var(--surface-2))] ps-4 pe-1.5 text-sm font-medium">
+        <CodeLanguageIcon name={codeIconName(language || guessed || "")} />
         <span className="min-w-0 flex-1 truncate text-foreground/70">
-          {language ? codeBlockLabel(language) || msg("shared.agent.plain_text") : null}
+          {language
+            ? codeBlockLabel(language) || msg("shared.agent.plain_text")
+            : msg("shared.agent.code_label")}
         </span>
         <div className="flex shrink-0 items-center gap-0.5">
+          {open && (
+            <span className="flex size-6 items-center justify-center text-foreground/60">
+              <Spinner size="xs" />
+            </span>
+          )}
           {preview != null && (
             <Button
               variant="ghost"
@@ -207,22 +311,35 @@ function CodeBlock({
               aria-label={viewLabel}
               onClick={() => setShowSource(!showSource)}
             >
-              {showSource ? (
-                <Eye className="size-3.5" aria-hidden="true" />
-              ) : (
-                <Code className="size-3.5" aria-hidden="true" />
-              )}
+              <IconSwap id={showSource ? "eye" : "code"}>
+                {showSource ? (
+                  <Eye className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <Code className="size-3.5" aria-hidden="true" />
+                )}
+              </IconSwap>
             </Button>
           )}
-          {!previewing && (
+          {!previewing && !plain && (
             <Button
               variant="ghost"
               size="icon-xs"
               aria-pressed={wrap}
               aria-label={wrapLabel}
-              onClick={() => setWrap(!wrap)}
+              onClick={() => setCodeWrap(!wrap)}
             >
               <TextAlignLeft className="size-3.5" aria-hidden="true" />
+            </Button>
+          )}
+          {runLine && (
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={msg("shared.agent.run_in_terminal")}
+              title={msg("shared.agent.run_in_terminal")}
+              onClick={() => runCommand?.(runLine)}
+            >
+              <Play className="size-3.5" aria-hidden="true" />
             </Button>
           )}
           {/* As in Codex, a fence that is still streaming has no copy yet. */}
@@ -243,21 +360,13 @@ function CodeBlock({
           dir="ltr"
           className={cn(
             "overflow-auto px-4 pb-3 text-left md:px-5",
-            wrap ? WRAP_CLASS.on : WRAP_CLASS.off,
+            wrap && !plain ? WRAP_CLASS.on : WRAP_CLASS.off,
           )}
         >
           <code>
             {highlighted ? (
               <>
-                {highlighted.tokens.map((t, i) =>
-                  t.style ? (
-                    <span key={i} style={t.style}>
-                      {t.text}
-                    </span>
-                  ) : (
-                    t.text
-                  ),
-                )}
+                {colored}
                 {code.slice(highlighted.code.length)}
               </>
             ) : (
@@ -350,7 +459,6 @@ function TableCopyButton({
     <Button
       variant="ghost"
       size="icon-xs"
-      autoTooltip={false}
       aria-label={msg("shared.agent.copy_table")}
       onClick={async () => {
         const table = tableRef.current;
@@ -396,9 +504,9 @@ function TableBlock({
       el.removeEventListener("scroll", measure);
     };
   }, []);
-  const markdown = start !== undefined && end !== undefined ? source.slice(start, end) : "";
+  const markdown = start !== undefined && end !== undefined ? withoutTagMarks(source.slice(start, end)) : "";
   return (
-    <div className="group/table relative">
+    <div className="group/table relative any-pointer-coarse:flex any-pointer-coarse:flex-col">
       <div
         ref={ref}
         className="md-table-scroll"
@@ -412,7 +520,8 @@ function TableBlock({
           {children}
         </table>
       </div>
-      <div className="absolute -top-7 end-0 flex items-center gap-0.5 opacity-0 transition-opacity group-hover/table:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
+      {/* Touch shows the buttons all the time at 44px, so there they get a row of their own above the table. */}
+      <div className="absolute -top-7 end-0 any-pointer-coarse:static any-pointer-coarse:order-first any-pointer-coarse:self-end flex items-center gap-0.5 opacity-0 transition-opacity group-hover/table:opacity-100 focus-within:opacity-100 any-pointer-coarse:opacity-100">
         {markdown && <TableCopyButton markdown={markdown} tableRef={tableRef} />}
         {/* As in Codex, only a table too wide for the message gets a bigger view. */}
         {edges && (
@@ -464,14 +573,46 @@ function remarkBreakTags() {
   return (tree: MdNode) => walk(tree);
 }
 
+type MdExtension = Exclude<NonNullable<Data["fromMarkdownExtensions"]>[number], unknown[]>;
+type ExitHandle = NonNullable<NonNullable<MdExtension["exit"]>[string]>;
+
+/**
+ * Keep a `C:\` link target as written. Markdown drops a backslash before
+ * punctuation, so `C:\repo\.github` would name another file.
+ */
+function remarkDrivePaths(this: Processor) {
+  const data = this.data();
+  const read: ExitHandle = function (token) {
+    const url = this.resume();
+    const written = this.sliceSerialize(token);
+    const node = this.stack[this.stack.length - 1] as { url?: string };
+    node.url = /^[a-z]:\\/i.test(written) ? written : url;
+  };
+  (data.fromMarkdownExtensions ??= []).push({
+    exit: { resourceDestinationString: read, definitionDestinationString: read },
+  });
+}
+
 // As in Claude and Codex, only `~~x~~` strikes text through; a single `~` stays text.
 const REMARK_PLUGINS: Options["remarkPlugins"] = [
   [remarkGfm, { singleTilde: false }],
   remarkBreakTags,
+  remarkDrivePaths,
+];
+
+/** Read four spaces at the start of a line as spaces, as the composer does. */
+function remarkNoIndentedCode(this: Processor) {
+  const data = this.data();
+  (data.micromarkExtensions ??= []).push({ disable: { null: ["codeIndented"] } });
+}
+const TAGGED_REMARK_PLUGINS: Options["remarkPlugins"] = [
+  ...REMARK_PLUGINS!,
+  remarkNoIndentedCode,
 ];
 
 type HastNode = {
   type: string;
+  position?: { start: { offset?: number } };
   tagName?: string;
   value?: string;
   properties?: Record<string, unknown>;
@@ -551,10 +692,10 @@ function rehypeHexSwatches() {
  * Number each image the reader can see, in order, into `images`, so the viewer can step through them.
  *
  * Args:
- *   images: The list to fill.
+ *   images: The list to add them to.
  *   allowLink: The surface's link check; a remote image it rejects stays out of the viewer too.
  */
-function rehypeGallery(images: ImageGallery["images"], allowLink?: (href: string) => boolean) {
+function rehypeGallery(images: PlacedImage[], allowLink?: (href: string) => boolean) {
   const walk = (node: HastNode) => {
     if (node.type === "element" && node.tagName === "img") {
       const src = node.properties?.src;
@@ -566,15 +707,13 @@ function rehypeGallery(images: ImageGallery["images"], allowLink?: (href: string
         images.push({
           src,
           alt: typeof node.properties.alt === "string" ? node.properties.alt : "",
+          at: node.position?.start.offset ?? 0,
         });
       }
     }
     node.children?.forEach(walk);
   };
-  return () => (tree: HastNode) => {
-    images.length = 0;
-    walk(tree);
-  };
+  return () => (tree: HastNode) => walk(tree);
 }
 
 /** True for a hast paragraph that holds only images, more than one, with nothing but spaces between. */
@@ -589,40 +728,127 @@ function isImageRun(node: HastNode | undefined): boolean {
   );
 }
 
-// The backend's skill mention pattern (skills.py `_MENTION_RE`), as the composer uses it.
-const SKILL_MENTION = /(?<![\w$])\$([A-Za-z0-9_][A-Za-z0-9_:.-]*)/g;
+/** Replace each text node outside code and links with what `split` returns for it. */
+function splitTextNodes(node: HastNode, split: (text: HastNode) => HastNode[]) {
+  if (node.type === "element" && ["code", "pre", "a"].includes(node.tagName ?? "")) return;
+  node.children = node.children?.flatMap((child) => {
+    // A "raw" node is HTML, which the reader sees as text.
+    if (child.type === "text" || child.type === "raw") return split(child);
+    splitTextNodes(child, split);
+    return [child];
+  });
+}
 
 /** Wrap each `$name` of an installed skill in a `data-skill` span, outside code and links. */
-function rehypeSkillTokens(names: ReadonlySet<string>) {
+function rehypeSkillTokens(names: readonly string[]) {
   const split = (text: HastNode): HastNode[] => {
     const value = text.value ?? "";
     const out: HastNode[] = [];
     let last = 0;
-    for (const m of value.matchAll(SKILL_MENTION)) {
-      const name = m[1] ?? "";
-      if (!names.has(name)) continue;
-      if (m.index > last) out.push({ type: "text", value: value.slice(last, m.index) });
+    for (const { name, index } of findSkillMentions(value, names)) {
+      if (index > last) out.push({ type: "text", value: value.slice(last, index) });
       out.push({
         type: "element",
         tagName: "span",
         properties: { dataSkill: name },
-        children: [{ type: "text", value: m[0] }],
+        children: [{ type: "text", value: `$${name}` }],
       });
-      last = m.index + m[0].length;
+      last = index + 1 + name.length;
     }
     if (out.length === 0) return [text];
     if (last < value.length) out.push({ type: "text", value: value.slice(last) });
     return out;
   };
-  const walk = (node: HastNode) => {
-    if (node.type === "element" && ["code", "pre", "a"].includes(node.tagName ?? "")) return;
-    node.children = node.children?.flatMap((child) => {
-      if (child.type === "text") return split(child);
-      walk(child);
-      return [child];
-    });
+  return () => (tree: HastNode) => splitTextNodes(tree, split);
+}
+
+/**
+ * Wrap each tag that `markTags` marked in a `data-model-tag` span, outside code, and take the
+ * marks out of the rest.
+ */
+function rehypeModelTokens(places: readonly ModelToken[]) {
+  const marked = new RegExp(`@${TAG_START}([^${TAG_LAST}]*${TAG_LAST}.)?`, "gsu");
+  return () => (tree: HastNode) => {
+    let index = 0;
+    const clean = (value: unknown): unknown =>
+      typeof value === "string"
+        ? withoutTagMarks(value)
+        : Array.isArray(value)
+          ? value.map(clean)
+          : value;
+    const walk = (node: HastNode, plain: boolean): HastNode[] => {
+      // HTML in a message is a "raw" node, which shows as text.
+      if (node.type !== "text" && node.type !== "raw") {
+        const inside = plain || ["code", "pre"].includes(node.tagName ?? "");
+        for (const [name, value] of Object.entries(node.properties ?? {}))
+          node.properties![name] = clean(value);
+        node.children = node.children?.flatMap((child) => walk(child, inside));
+        return [node];
+      }
+      const value = node.value ?? "";
+      if (!hasTagMark(value)) return [node];
+      const out: HastNode[] = [];
+      let last = 0;
+      const push = (end: number) => {
+        if (end > last) out.push({ type: "text", value: withoutTagMarks(value.slice(last, end)) });
+      };
+      for (const m of value.matchAll(marked)) {
+        const place = places[index++];
+        if (plain || !place || !m[1]) continue;
+        push(m.index);
+        const shown = withoutTagMarks(m[0]);
+        const cut = place.tag.effort ? shown.indexOf("\u00a0") : shown.length;
+        out.push({
+          type: "element",
+          tagName: "span",
+          properties: {
+            dataModelTag: JSON.stringify({
+              tag: place.tag,
+              name: shown.slice(1, cut),
+              effort: shown.slice(cut),
+            }),
+          },
+          children: [{ type: "text", value: shown }],
+        });
+        last = m.index + m[0].length;
+      }
+      push(value.length);
+      return out;
+    };
+    walk(tree, false);
   };
-  return () => (tree: HastNode) => walk(tree);
+}
+
+/** Wrap each tool name in a `data-tool` span: in plain text, and as a whole inline code. */
+function rehypeToolNames(lookup: ToolNameLookup, streaming: boolean) {
+  const tool = (name: string): HastNode => ({
+    type: "element",
+    tagName: "span",
+    properties: { dataTool: name },
+    children: [{ type: "text", value: name }],
+  });
+  return () => (tree: HastNode) => {
+    // While the reply streams, its last text can still grow into a longer name.
+    let tail: HastNode | undefined = streaming ? tree : undefined;
+    while (tail?.children?.length) tail = tail.children.at(-1);
+    const walk = (node: HastNode) => {
+      if (node.type === "element" && ["pre", "a"].includes(node.tagName ?? "")) return;
+      node.children = node.children?.flatMap((child) => {
+        if (child.type === "text")
+          return splitToolNames(child.value ?? "", lookup, child === tail).map((piece) =>
+            piece.tool ? tool(piece.text) : { type: "text", value: piece.text },
+          );
+        if (child.tagName === "code") {
+          const text = child.children?.[0];
+          const name = child.children?.length === 1 && text !== tail ? text?.value : undefined;
+          return name && lookup(name, true) ? [tool(name)] : [child];
+        }
+        walk(child);
+        return [child];
+      });
+    };
+    walk(tree);
+  };
 }
 
 /** A sent skill mention: the book icon in place of the `$`, then the name, on the bubble's fill. */
@@ -639,6 +865,62 @@ function SkillToken({ name }: { name: string }) {
       {name}
     </span>
   );
+}
+
+/** A Markdown link; one whose target is a project file opens that file where the chat can. */
+function MarkdownLink({ children, href, ...rest }: React.ComponentProps<"a">) {
+  const links = React.useContext(FileLinkContext);
+  const file = links && href ? parseFileHref(href) : null;
+  // The browser reads a drive letter as a scheme, so a drive path never becomes an address.
+  const drive = href !== undefined && isDriveHref(href);
+  if (links && file && links.canOpen(file.path))
+    return (
+      <FileLinkMenu target={() => links.target(file.path)}>
+        <a
+          {...rest}
+          {...(drive
+            ? {
+                role: "link",
+                tabIndex: 0,
+                className: cn(rest.className, "cursor-pointer"),
+                onKeyDown: (e: React.KeyboardEvent<HTMLAnchorElement>) => {
+                  if (e.key === "Enter" && e.target === e.currentTarget) e.currentTarget.click();
+                },
+              }
+            : { href, target: "_blank", rel: "noreferrer noopener" })}
+          title={links.local ? msg("shared.agent.open_file_local_hint") : rest.title}
+          onClick={(e) => {
+            // File code inside the link opened the file already.
+            if (e.defaultPrevented) return;
+            // On the web a modifier click stays the browser's own.
+            if (!drive && !links.local && (e.metaKey || e.ctrlKey || e.shiftKey)) return;
+            e.preventDefault();
+            links.open(file.path, file.line, links.local && (e.metaKey || e.ctrlKey));
+          }}
+        >
+          {children}
+        </a>
+      </FileLinkMenu>
+    );
+  if (drive) return <>{children}</>;
+  return (
+    <a
+      {...rest}
+      href={href}
+      onClick={(e) => openInApp(e, href)}
+      // A footnote's `#` link moves within this message; every other link opens a new tab.
+      {...(href?.startsWith("#") ? {} : { target: "_blank", rel: "noreferrer noopener" })}
+    >
+      {children}
+    </a>
+  );
+}
+
+/** Settings > Chat: a double-click on inline code selects the whole snippet, not one word. */
+function selectSnippet(e: React.MouseEvent) {
+  const code = (e.target as Element).closest?.("code");
+  if (!code || code.closest("pre, .md-file-link") || !readDevicePrefs().selectInlineCode) return;
+  window.getSelection()?.selectAllChildren(code);
 }
 
 /** Inline code that names a file: a link when the chat can open it, else plain code. */
@@ -661,11 +943,42 @@ function FileCode({
   );
 }
 
-const urlTransform: UrlTransform = (url, key, node) =>
-  key === "src" && node.tagName === "img" && isInlineImageSrc(url) ? url : defaultUrlTransform(url);
+/** A file name with a line, such as `setup.py:12`. Only digits follow its colon, and a scheme has no file ending. */
+const FILE_LINE_HREF = /^[^/?#:]*[^/?#:]\.[a-z]\w*:\d+(?:[-:]\d+)?(?:#.*)?$/i;
+
+const urlTransform: UrlTransform = (url, key, node) => {
+  if (key === "src" && node.tagName === "img" && isInlineImageSrc(url)) return url;
+  // `setup.py:` reads as an unknown scheme, which the default blocks; `./` makes it a path.
+  if (key === "href" && FILE_LINE_HREF.test(url)) return `./${url}`;
+  // `C:` reads as a scheme too. MarkdownLink opens this path as a file and never as an address.
+  if (key === "href" && node.tagName === "a" && isDriveHref(url) && parseFileHref(url)) return url;
+  return defaultUrlTransform(url);
+};
+
+function VisualizationNote({ text }: { text: string }) {
+  return <LoadingState srLabel={text} className="md-visualization h-60 py-0" />;
+}
+
+/**
+ * Load the visualization frame only near the viewport, as code blocks
+ * highlight. A fragment that loops forever still freezes a browser that runs
+ * the frame on the app's thread, but only once the user scrolls to it, not
+ * every time the chat opens.
+ */
+function LiveVisualization({ code }: { code: string }) {
+  const root = React.useRef<HTMLDivElement>(null);
+  const near = useNearViewport(root);
+  const loading = <VisualizationNote text={msg("shared.agent.visualization_loading")} />;
+  if (!near) return <div ref={root}>{loading}</div>;
+  return (
+    <React.Suspense fallback={loading}>
+      <MarkdownVisualization code={code} />
+    </React.Suspense>
+  );
+}
 
 function PreBlock({ end, children }: { end?: number; children?: React.ReactNode }) {
-  const { userTone, openFenceEnd, uiBlocks } = React.useContext(MarkdownContext);
+  const { userTone, openFenceEnd, uiBlocks, visualizations, uiHost } = React.useContext(MarkdownContext);
   const [svgFailed, setSvgFailed] = React.useState(false);
   const [mathFailed, setMathFailed] = React.useState(false);
   const onMathError = React.useCallback(() => setMathFailed(true), []);
@@ -689,8 +1002,19 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
   }
   if (language === DISPLAY_MATH_LANG) return <MathFormula tex={code} display />;
   const open = openFenceEnd !== null && end !== undefined && end >= openFenceEnd;
+  // As in ChatGPT, a half-streamed visualization shows a note, not its code, and draws once its fence closes.
+  if (
+    visualizations &&
+    language.toLowerCase() === VISUALIZE_LANG &&
+    (open || isVisualizationFragment(code))
+  )
+    return open ? (
+      <VisualizationNote text={msg("shared.agent.visualization_creating")} />
+    ) : (
+      <LiveVisualization code={code} />
+    );
   // Unlike an image, a ui block grows in place as it streams: the parser holds back a half-typed tag.
-  if (uiBlocks && language === "ui") return <UiBlock source={code} open={open} />;
+  if (uiBlocks && language === "ui") return <UiBlock source={code} open={open} host={uiHost} />;
   // A half-streamed image or formula would flicker, so it shows as code until its fence closes.
   const preview = open ? undefined : isSvgFence(language, code) && !svgFailed ? (
     // An <img> never runs the SVG's scripts or loads its links, unlike inline markup.
@@ -706,7 +1030,7 @@ function PreBlock({ end, children }: { end?: number; children?: React.ReactNode 
     <MathFormula tex={code} display onError={onMathError} />
   ) : language.toLowerCase() === "mermaid" && !mermaidFailed ? (
     // A diagram Mermaid cannot parse shows its source, as in Codex.
-    <React.Suspense fallback={<div className="h-24" aria-busy="true" />}>
+    <React.Suspense fallback={<LoadingState className="h-24 py-0" />}>
       <MarkdownMermaid code={code} onError={onMermaidError} />
     </React.Suspense>
   ) : undefined;
@@ -762,6 +1086,10 @@ const COMPONENTS: Components = {
   span: ({ node: _node, ...props }) => {
     const skill = (props as Record<string, unknown>)["data-skill"];
     if (typeof skill === "string") return <SkillToken name={skill} />;
+    const tool = (props as Record<string, unknown>)["data-tool"];
+    if (typeof tool === "string") return <ToolNameToken name={tool} />;
+    const model = (props as Record<string, unknown>)["data-model-tag"];
+    if (typeof model === "string") return <ModelTagToken {...JSON.parse(model)} />;
     const hex = (props as Record<string, unknown>)["data-hex"];
     if (typeof hex === "string")
       return (
@@ -772,16 +1100,7 @@ const COMPONENTS: Components = {
       );
     return <span {...props} />;
   },
-  a: ({ node: _node, children, href, ...rest }) => (
-    <a
-      {...rest}
-      href={href}
-      // A footnote's `#` link moves within this message; every other link opens a new tab.
-      {...(href?.startsWith("#") ? {} : { target: "_blank", rel: "noreferrer noopener" })}
-    >
-      {children}
-    </a>
-  ),
+  a: ({ node: _node, ...props }) => <MarkdownLink {...props} />,
   code: ({ node: _node, children, ...rest }) => {
     const text = typeof children === "string" ? children : "";
     if (text.startsWith(INLINE_MATH_MARK))
@@ -821,12 +1140,25 @@ export interface MessageMarkdownProps {
   allowLink?: (href: string) => boolean;
   /** The user's own message: plain code fences, no paragraph margins. */
   tone?: "user-message";
+  /** The models that the user's own message tags; the content holds each one as text. */
+  modelTags?: readonly ModelTag[];
   /** The reply is still streaming, so its half-typed tail gets repaired. */
   streaming?: boolean;
   /** Headings sit this many levels deeper for assistive tech, as under a card's own heading. */
   headingLevelOffset?: number;
   /** Draw ```ui fences as components, for the agent's answers. Only a chat that provides UiActionsContext opts in. */
   uiBlocks?: boolean;
+  /**
+   * Run ```visualize fences in a sandboxed frame. Only the agent's reply bubble
+   * opts in: tool output, files and pasted text may hold fences that nobody
+   * meant as a chart, so they show as code.
+   */
+  visualizations?: boolean;
+  /**
+   * Draw the chat's tool names with their icon and readable name. Only the
+   * agent's own words opt in, not files, tool output or pasted text.
+   */
+  toolNames?: boolean;
 }
 
 /** The default renderers, with each heading's aria-level moved `offset` levels deeper (at most 6). */
@@ -851,45 +1183,104 @@ function headingComponents(offset: number): Components {
 
 const LinkRenderer = COMPONENTS.a as React.ComponentType<React.ComponentProps<"a">>;
 
+const NO_TAGS: readonly ModelTag[] = [];
+const NO_PLACES: ModelToken[] = [];
+
+/** One block of a message. A block that did not change does not draw again. */
+const DrawnBlock = React.memo(function DrawnBlock({
+  block: { nodes, source, openFenceEnd },
+  shared,
+}: {
+  block: MarkdownBlock;
+  shared: Omit<MarkdownContextValue, "source" | "openFenceEnd">;
+}) {
+  const ctx = React.useMemo<MarkdownContextValue>(
+    () => ({ ...shared, source, openFenceEnd }),
+    [shared, source, openFenceEnd],
+  );
+  return <MarkdownContext.Provider value={ctx}>{nodes}</MarkdownContext.Provider>;
+});
+
+// A code span ends at a run of as many backticks as it starts with.
+const CODE_SPAN = /(?<!`)(`+)(?!`)(.*?[^`])\1(?!`)/gs;
+
+/** One line of text as typed, with its backtick code as code. Nothing else is Markdown. */
+export function InlineMarkdown({ content }: { content: string }) {
+  const parts: React.ReactNode[] = [];
+  let end = 0;
+  for (const span of content.matchAll(CODE_SPAN)) {
+    parts.push(
+      content.slice(end, span.index),
+      <code
+        key={span.index}
+        dir="ltr"
+        className="rounded bg-muted px-1 py-px font-mono text-[0.92em]"
+      >
+        {span[2]}
+      </code>,
+    );
+    end = span.index + span[0].length;
+  }
+  return (
+    <>
+      {parts}
+      {content.slice(end)}
+    </>
+  );
+}
+
 export function MessageMarkdown({
   content,
   className,
   allowLink,
   tone,
+  modelTags = NO_TAGS,
   streaming,
   headingLevelOffset = 0,
   uiBlocks = false,
+  visualizations = false,
+  toolNames = false,
 }: MessageMarkdownProps) {
   const userTone = tone === "user-message";
-  const source = React.useMemo(() => {
-    if (userTone) return content;
-    return prepareMath(streaming ? repairStreamingMarkdown(content) : content);
-  }, [content, streaming, userTone]);
-  const openFenceEnd =
-    streaming && !userTone && endsInOpenFence(source) ? source.trimEnd().length : null;
+  const { source, places } = React.useMemo(() => {
+    if (userTone) return markTags(content, modelTags);
+    return {
+      source: prepareMath(streaming ? repairStreamingMarkdown(content) : content),
+      places: NO_PLACES,
+    };
+  }, [content, streaming, userTone, modelTags]);
   const uiChat = React.useContext(UiActionsContext) !== null;
-  const ctx = React.useMemo<MarkdownContextValue>(
-    () => ({ source, userTone, openFenceEnd, uiBlocks: uiBlocks && uiChat && !userTone }),
-    [source, userTone, openFenceEnd, uiBlocks, uiChat],
+  const uiHost = React.useMemo<UiBlockHost>(
+    () => ({
+      // A markdown element draws plain markdown: no ui fences inside, and the same link rule.
+      renderMarkdown: (text) => <MessageMarkdown content={text} allowLink={allowLink} />,
+      renderMath: (tex) => <MathFormula tex={tex} display />,
+      allowLink,
+    }),
+    [allowLink],
+  );
+  const shared = React.useMemo(
+    () => ({
+      userTone,
+      uiBlocks: uiBlocks && uiChat && !userTone,
+      visualizations: visualizations && !userTone,
+      uiHost,
+    }),
+    [userTone, uiBlocks, uiChat, visualizations, uiHost],
   );
   const skills = React.useContext(SkillsContext);
-  const skillHover = useSkillHover(skills);
+  const chatTools = React.useContext(ToolNamesContext);
+  const toolLookup = toolNames && !userTone ? chatTools : null;
+  const hoverCards = React.useMemo(
+    () => (places.length ? [...skills, ...modelTagCards(places.map(({ tag }) => tag))] : skills),
+    [skills, places],
+  );
+  const skillHover = useSkillHover(hoverCards);
   const [viewerIndex, setViewerIndex] = React.useState<number | null>(null);
-  const galleryImages = React.useMemo<ImageGallery["images"]>(() => [], []);
+  const galleryImages = React.useMemo<PlacedImage[]>(() => [], []);
   const gallery = React.useMemo<ImageGallery>(
     () => ({ images: galleryImages, open: setViewerIndex }),
     [galleryImages],
-  );
-  const rehypePlugins = React.useMemo(
-    () => [
-      ...REHYPE_PLUGINS,
-      rehypeHexSwatches,
-      rehypeGallery(galleryImages, allowLink),
-      ...(userTone && skills.length > 0
-        ? [rehypeSkillTokens(new Set(skills.map((s) => s.name)))]
-        : []),
-    ],
-    [userTone, skills, galleryImages, allowLink],
   );
   const { font, size } = useCodeAppearance();
   const codeFont = safeFontFamily(font);
@@ -928,33 +1319,66 @@ export function MessageMarkdown({
         }
       : base;
   }, [allowLink, headingLevelOffset]);
+  const drawBlocks = React.useMemo(
+    () =>
+      markdownBlocks(
+        (live) => ({
+          remarkPlugins: places.length > 0 ? TAGGED_REMARK_PLUGINS : REMARK_PLUGINS,
+          rehypePlugins: [
+            ...REHYPE_PLUGINS,
+            rehypeHexSwatches,
+            rehypeGallery(galleryImages, allowLink),
+            // Before the skills, so that no other step cuts a marked tag in two.
+            ...(places.length > 0 ? [rehypeModelTokens(places)] : []),
+            ...(userTone && skills.length > 0 ? [rehypeSkillTokens(skills.map((s) => s.name))] : []),
+            ...(toolLookup ? [rehypeToolNames(toolLookup, live)] : []),
+          ],
+          components,
+          urlTransform,
+          remarkRehypeOptions: footnoteIds,
+        }),
+        galleryImages,
+      ),
+    [userTone, skills, places, galleryImages, allowLink, toolLookup, components, footnoteIds],
+  );
+  // The parse is the slow part of a message, so it runs again only for new text or
+  // options, and not each time something around the chat draws.
+  const blocks = React.useMemo(() => {
+    const live = Boolean(streaming);
+    return drawBlocks(source, live, live && !userTone ? openFenceStart(source) : null);
+  }, [drawBlocks, source, streaming, userTone]);
+  // As in react-markdown, a new paragraph does not change the key of a table or the footnotes after it.
+  const keys = React.useMemo(() => {
+    const counts = new Map<string, number>();
+    return blocks.map(({ name }) => {
+      const count = counts.get(name) ?? 0;
+      counts.set(name, count + 1);
+      return `${name}-${count}`;
+    });
+  }, [blocks]);
   return (
-    <MarkdownContext.Provider value={ctx}>
-      <ImageGalleryContext.Provider value={gallery}>
-        {/* React hoists this into the head once, however many messages render. */}
-        <style href="skynet-message-markdown" precedence="default">
-          {MARKDOWN_CSS}
-        </style>
-        <div
-          dir="auto"
-          className={cn("md-root", userTone ? "md-user" : "md-fade", className)}
-          style={codeStyle}
-          onPointerOver={skillHover.onPointerOver}
-          onPointerOut={skillHover.onPointerOut}
-        >
-          <ReactMarkdown
-            remarkPlugins={REMARK_PLUGINS}
-            rehypePlugins={rehypePlugins}
-            components={components}
-            urlTransform={urlTransform}
-            remarkRehypeOptions={footnoteIds}
-          >
-            {source}
-          </ReactMarkdown>
-          {skillHover.card}
-        </div>
-        <ImageViewer images={galleryImages} index={viewerIndex} onIndex={setViewerIndex} />
-      </ImageGalleryContext.Provider>
-    </MarkdownContext.Provider>
+    <ImageGalleryContext.Provider value={gallery}>
+      {/* React hoists this into the head once, however many messages render. */}
+      <style href="skynet-message-markdown" precedence="default">
+        {MARKDOWN_CSS}
+      </style>
+      <div
+        dir="auto"
+        className={cn("md-root", userTone ? "md-user" : "md-fade", className)}
+        style={codeStyle}
+        onPointerOver={skillHover.onPointerOver}
+        onPointerOut={skillHover.onPointerOut}
+        onDoubleClick={selectSnippet}
+      >
+        {blocks.map((block, i) => (
+          <React.Fragment key={keys[i]}>
+            {i > 0 && "\n"}
+            <DrawnBlock block={block} shared={shared} />
+          </React.Fragment>
+        ))}
+        {skillHover.card}
+      </div>
+      <ImageViewer images={galleryImages} index={viewerIndex} onIndex={setViewerIndex} />
+    </ImageGalleryContext.Provider>
   );
 }

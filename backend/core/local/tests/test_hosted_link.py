@@ -710,6 +710,23 @@ def test_tokens_never_reach_the_logs(engine: Engine, hosted: FakeHosted, caplog:
         assert token not in caplog.text
 
 
+def test_the_logs_name_no_platform(engine: Engine, hosted: FakeHosted, caplog: pytest.LogCaptureFixture) -> None:
+    """The same code runs on Windows, so the log says "desktop app".
+
+    Args:
+        engine: Local database.
+        hosted: The fake hosted server.
+        caplog: Pytest fixture that captures log records.
+    """
+    caplog.set_level(logging.INFO)
+    _link(engine, hosted)
+    hosted_link.unlink(engine, _USER)
+
+    assert "Linked the desktop app" in caplog.text
+    assert "Unlinked the desktop app" in caplog.text
+    assert "Mac app" not in caplog.text
+
+
 def _state_from(url: str) -> str:
     """Return the ``state`` query value of an authorize URL.
 

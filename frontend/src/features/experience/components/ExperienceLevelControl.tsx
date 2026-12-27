@@ -1,10 +1,9 @@
 "use client";
 
-import type { Icon } from "@phosphor-icons/react";
-
 import {
   ArrowCounterClockwise,
   Compass,
+  type FillableIcon,
   FadersHorizontal,
   GraduationCap,
   SlidersHorizontal,
@@ -20,7 +19,7 @@ import { useExperienceOptional } from "../providers/experience-provider";
 import { LEVEL_KEYS } from "./level-keys";
 import { TOUCH_TAP } from "./touch";
 
-const LEVEL_ICONS: Record<ExperienceLevel, Icon> = {
+const LEVEL_ICONS: Record<ExperienceLevel, FillableIcon> = {
   guided: Compass,
   standard: FadersHorizontal,
   expert: GraduationCap,
@@ -38,7 +37,6 @@ function ExperienceLevelSwitch() {
       value={level}
       onChange={(next) => void setLevel(next)}
       label={msg("experience.level.title")}
-      segmentClassName="transition-[color,transform] duration-150 ease-out active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100"
       options={EXPERIENCE_LEVELS.map((value) => {
         const LevelIcon = LEVEL_ICONS[value];
         return {
@@ -50,10 +48,7 @@ function ExperienceLevelSwitch() {
             <LevelIcon
               aria-hidden="true"
               weight={value === level ? "fill" : "bold"}
-              className={cn(
-                "size-3.5 shrink-0 transition-colors duration-200",
-                value === level ? "text-primary" : "text-current",
-              )}
+              className="size-3.5 shrink-0"
             />
           ),
         };
@@ -86,6 +81,7 @@ export function ExperienceLevelControl({ onRerun }: { onRerun?: () => void }) {
       </div>
 
       <SettingsRow
+        inline
         icon={ArrowCounterClockwise}
         label={msg("experience.rerun.label")}
         description={msg("experience.rerun.description")}

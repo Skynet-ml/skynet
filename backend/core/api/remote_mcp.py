@@ -297,7 +297,7 @@ def list_runs(
         raise ToolError(f"Unknown status. Use one of: {', '.join(sorted(VALID_STATUSES))}.")
     resolved = clamp_limit(limit)
     total = job_store.count_jobs(status=status, username=user.username)
-    rows = job_store.list_jobs(status=status, username=user.username, limit=resolved, offset=offset)
+    rows = job_store.list_jobs(status=status, username=user.username, limit=resolved, offset=offset, with_repo=False)
     return {
         "total": total,
         "limit": resolved,
@@ -434,7 +434,12 @@ def build_remote_mcp(
         """List the names of the account's saved secrets. Values are never returned."""
         user = _user(SCOPE_READ)
         views = SavedSecretStore(job_store.engine).list(user.username)
-        return {"secrets": [{"name": view.name, "updated_at": view.updated_at.isoformat()} for view in views]}
+        # A run cannot read a network secret, so its name would only mislead.
+        return {
+            "secrets": [
+                {"name": view.name, "updated_at": view.updated_at.isoformat()} for view in views if not view.header
+            ]
+        }
 
     @mcp.tool(name="request_secret", annotations=read_only)
     def request_secret_tool(

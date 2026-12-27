@@ -29,7 +29,6 @@ import { readPref, useUserPrefs } from "@/features/settings";
 import {
   getJob,
   getOptimizationPayload,
-  getOptimizerCatalog,
   getLatestHardeningJob,
   checkAscentToml,
   hostedRunsAvailable,
@@ -57,7 +56,7 @@ import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error
 import { getActiveMessages } from "@/shared/lib/runtime-messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import type { BlackboxRunRequest, ModelConfig } from "@/shared/types/api";
-import { resolveOptimizer, type OptimizerCatalogResponse } from "@/shared/types/unified-run";
+import { resolveOptimizer } from "@/shared/types/unified-run";
 import type { ColumnRole } from "@/shared/ui/column-role-row";
 import { SUBMIT_SPLASH_HOLD_MS } from "@/shared/ui/submit-splash-overlay";
 
@@ -73,13 +72,20 @@ import {
   runBalance,
 } from "../lib/budget-limit";
 import { cloneToSlices, withoutRemovedProposerFields } from "../lib/clone-payload";
+import {
+  cliReflects,
+  metricOnCli,
+  runMetricModel,
+  runOptimizer,
+  withoutCliFields,
+  withoutCliHarness,
+} from "../lib/run-cli";
 import { shortfallToast } from "../components/v2/shortfall-toast";
 import { unlinkedRepoHost } from "../components/v2/RepoTargetCard";
 import {
   aggregateTokenSource,
   callHoldKey,
   metricModelUnpriced,
-  storedMetricModel,
   runFloor as computeRunFloor,
   runModels,
   startingLimitCents,
@@ -110,7 +116,7 @@ import {
   claimWizardView,
   readSessionValue,
 } from "../lib/session-state";
-import { scorerCallsModel } from "../lib/scorer-dependencies";
+import { scorerCallsModel, withScorerImports } from "../lib/scorer-dependencies";
 import { withAgentDraftPrefs, type LockView } from "../lib/setup-draft-sync";
 import { computeStepIssue, runBlockedReason as blockedReason } from "../lib/step-issue";
 import { canEnterStep, canMoveForward } from "../lib/wizard-steps";
@@ -150,12 +156,10 @@ import {
 } from "../lib/wizard-v2";
 import { useAgentPulse, useChatDraft } from "./use-chat-draft";
 import { useExecutionBudget } from "./use-execution-budget";
+import { useOptimizerCatalog } from "./use-optimizer-catalog";
+import { useRepoSetupFiles } from "./use-repo-setup-files";
 import { loadStagedRows, tableRows } from "./use-inputs-data";
-import {
-  useModelCallHolds,
-  useModelCatalog,
-  useSandboxProviders,
-} from "./use-submit-wizard-data";
+import { useModelCallHolds, useModelCatalog, useSandboxProviders } from "./use-submit-wizard-data";
 
 // A repository run's ascent.toml; the coding agent writes it into the draft (SKY-184).
 const ASCENT_TOML = "ascent.toml";
@@ -285,8 +289,6 @@ export interface WizardV2Shell extends WizardV2Context {
   /** The user's choice; it stays Web when the link drops, so a Web run never starts on the Mac. */
   runOn: ApiSource;
   setRunOn: (source: ApiSource) => void;
-  /** Where the run starts: the web only when the Mac is linked and the user chose it. */
-  runSource: ApiSource;
   /** Why this setup cannot run on the web; null when it can, or when it runs on the Mac. */
   hostedBlock: MessageKey | null;
   /** Load the hosted optimizer catalog again after a failed load. */
@@ -568,7 +570,12 @@ export function useLocalRunLimit({
       limitChosenRef.current,
     );
     if (!next) {
-      const follow = followDefaultLimit(writtenLimitRef.current, slicedLimit, startingLimit, slicedUncapped);
+      const follow = followDefaultLimit(
+        writtenLimitRef.current,
+        slicedLimit,
+        startingLimit,
+        slicedUncapped,
+      );
       writtenLimitRef.current = follow.written;
       if (follow.limit != null) setMaxCostCents(follow.limit);
       return;
@@ -660,9 +667,7 @@ export function WizardV2Provider({
   const levelLoaded = useExperienceOptional()?.loaded ?? true;
   const searchParams = useSearchParams();
   const cloneFrom = cloneId !== undefined ? cloneId : searchParams.get("clone");
-  const [state, dispatch] = useReducer(reducer, undefined, () =>
-    initialWizardV2State(level),
-  );
+  const [state, dispatch] = useReducer(reducer, undefined, () => initialWizardV2State(level));
   // The user or the agent changed the setup; automatic changes do not count.
   const editedRef = useRef(false);
   // In the first render, before the screens read the view keys: another
@@ -680,7 +685,6 @@ export function WizardV2Provider({
   const pricing = usePricingTerms();
   const budget = useExecutionBudget();
   const budgetSession = budget.session;
-  const ensureBudget = useCallback(() => budgetSession.ensure(), [budgetSession]);
 
   const patchTask = useCallback(
     (patch: Partial<TaskSlice>) => dispatch({ type: "patch", slice: "task", patch }),
@@ -723,18 +727,22 @@ export function WizardV2Provider({
   const sandboxProviders: SandboxProviders = useMemo(
     () =>
       serverSandboxes.catalog
-        ? { status: "ready", catalog: sandboxCatalogForRepo(serverSandboxes.catalog, state.task.repo) }
+        ? {
+            status: "ready",
+            catalog: sandboxCatalogForRepo(serverSandboxes.catalog, state.task.repo),
+          }
         : serverSandboxes,
     [serverSandboxes, state.task.repo],
   );
   // Names and ids only. A repository run sends the saved secrets its
   // ascent.toml names, so a secret saved once serves every run (SKY-641).
+  // A network secret serves only web chats, and the server refuses it for a run.
   const [savedSecrets, setSavedSecrets] = useState<SavedSecret[]>([]);
   useEffect(() => {
     let live = true;
     const read = () => {
       listSavedSecrets()
-        .then((res) => live && setSavedSecrets(res.secrets))
+        .then((res) => live && setSavedSecrets(res.secrets.filter((secret) => !secret.header)))
         .catch(() => {});
     };
     read();
@@ -744,38 +752,19 @@ export function WizardV2Provider({
       window.removeEventListener(SAVED_SECRETS_CHANGED_EVENT, read);
     };
   }, []);
-  const [catalogEntry, setCatalogEntry] = useState<{
-    source: ApiSource;
-    catalog: OptimizerCatalogResponse;
-  } | null>(null);
-  const optimizerCatalog = catalogEntry?.source === runSource ? catalogEntry.catalog : null;
-  const [optimizerCatalogLoading, setOptimizerCatalogLoading] = useState(false);
-  const [catalogFailedOn, setCatalogFailedOn] = useState<ApiSource | null>(null);
-  const [catalogLoads, setCatalogLoads] = useState(0);
-  const retryHostedCatalog = useCallback(() => setCatalogLoads((count) => count + 1), []);
-  useEffect(() => {
-    if (!mode) return;
-    const controller = new AbortController();
-    setOptimizerCatalogLoading(true);
-    setCatalogFailedOn(null);
-    getOptimizerCatalog(mode, controller.signal, runSource)
-      .then((catalog) => {
-        if (!controller.signal.aborted) setCatalogEntry({ source: runSource, catalog });
-      })
-      // The Web choice states this failure and offers a retry.
-      .catch(() => {
-        if (!controller.signal.aborted) setCatalogFailedOn(runSource);
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setOptimizerCatalogLoading(false);
-      });
-    return () => controller.abort();
-  }, [mode, runSource, catalogLoads]);
+  const {
+    optimizerCatalog,
+    optimizerCatalogLoading,
+    catalogFailedOn,
+    reloadCatalog: retryHostedCatalog,
+  } = useOptimizerCatalog(mode, runSource);
 
   // A contract whose [metric] entry is a command needs no metric.py, and one
   // whose [proposer] entry names a command offers it in the agent picker. The
   // server's parser names both; the wizard parses no TOML (SKY-770, SKY-771).
-  const repoContract = useWizardStateOptional()?.repoBase?.get(ASCENT_TOML);
+  // The editors report the repository's text on /chat; /submit has no editors, so the wizard reads it.
+  const repoSetup = useRepoSetupFiles(state.task.repo);
+  const repoContract = useWizardStateOptional()?.repoBase?.get(ASCENT_TOML) ?? repoSetup?.contract;
   const contract = state.task.repo
     ? contractText(state.workspace.files[ASCENT_TOML], repoContract)
     : "";
@@ -800,27 +789,69 @@ export function WizardV2Provider({
     contract.trim() && checkedContract?.text === contract ? checkedContract.proposer : null;
   // The check of the current text has not answered yet: a launch waits for it.
   const contractPending = Boolean(contract.trim()) && checkedContract?.text !== contract;
+  // A repository that already has a metric.py starts with it: the run request
+  // must carry the metric's text. It fills an empty metric once for each
+  // repository, so a metric that the user or the agent wrote, or cleared, stays.
+  const loadedMetricRef = useRef<{ key: string; text: string } | null>(null);
+  const currentMetric = state.workspace.metricCode;
+  useEffect(() => {
+    if (!repoSetup || contractPending || loadedMetricRef.current?.key === repoSetup.key) return;
+    const untouched = !currentMetric.trim() || currentMetric === loadedMetricRef.current?.text;
+    const text = metricCommand ? "" : withScorerImports(repoSetup.metric ?? "");
+    // A failed read is not a missing file: the read that follows it still fills the metric.
+    const failed = repoSetup.metric === undefined && !metricCommand;
+    loadedMetricRef.current = { key: failed ? "" : repoSetup.key, text };
+    if (untouched && text !== currentMetric) patchWorkspace({ metricCode: text });
+  }, [repoSetup, contractPending, metricCommand, currentMetric, patchWorkspace]);
   // The app's last finished check that Skynet can reach the hosted
   // repository; the task step and Run hold until it verifies the current one.
   const [repoCheck, setRepoCheck] = useState<RepoCheck | null>(null);
   const repoTarget = repoCheckTarget(state.task.repo);
+  const runProposer = useMemo(() => {
+    // A draft saved before a proposer field left the server can still hold it.
+    const proposer = withoutRemovedProposerFields(state.optimizer.proposer);
+    // The user's CLIs are on this Mac, so a hosted run uses none; the setup keeps the pick.
+    return runSource === "hosted" ? withoutCliFields(proposer) : withoutCliHarness(proposer);
+  }, [state.optimizer.proposer, runSource]);
+
+  // The setup as this run sends it, so its checks match its request.
+  const runState = useMemo(
+    () => ({ ...state, optimizer: { ...state.optimizer, proposer: runProposer } }),
+    [state, runProposer],
+  );
+  const metricCallsModel = scorerCallsModel(state.workspace.metricCode);
+  const submittedModels = runModels(
+    runOptimizer(runState.optimizer),
+    metricCallsModel && !metricOnCli(state.workspace, runState.optimizer),
+    state.workspace.metricCode,
+    runMetricModel(state.workspace, runProposer),
+  );
+  // A This Mac run bills the user's own plan, so Skynet checks no balance (SKY-1144).
+  const localRun = runSource === "local" && isLocalMode();
+  const noApiModels =
+    localRun && cliReflects(runProposer, state.optimizer.choice) && submittedModels.length === 0;
+  const ensureBudget = useCallback(
+    () => budgetSession.ensure(noApiModels),
+    [budgetSession, noApiModels],
+  );
+
   const stepIssue = useCallback(
     (step: WizardStepId) =>
-      computeStepIssue(state, step, optimizerCatalog, { metricCommand, repoCheck }),
-    [state, optimizerCatalog, metricCommand, repoCheck],
+      computeStepIssue(runState, step, optimizerCatalog, { metricCommand, repoCheck }),
+    [runState, optimizerCatalog, metricCommand, repoCheck],
   );
 
   // The Optimizer step is blocked only once it has a setup to judge; before
   // that, Guided's flow must not flash the step in and out.
   const optimizerBlocked =
-    Boolean(mode) && computeStepIssue(state, "optimizer", optimizerCatalog) !== null;
+    Boolean(mode) && computeStepIssue(runState, "optimizer", optimizerCatalog) !== null;
   const baseSteps = useMemo(() => wizardSteps(state, optimizerBlocked), [state, optimizerBlocked]);
   // A cleared limit fails the hardening Start and the run with `budget.invalid`,
   // so Guided keeps its Optimizer step, where the limit is set, until it is fixed (SKY-450).
   const [limitSeen, setLimitSeen] = useState(false);
   if (!limitSeen && budget.maxCostCents != null) setLimitSeen(true);
   const limitCleared = isLimitCleared(
-    { uncapped: budget.budgetUncapped, limit: budget.maxCostCents },
+    { uncapped: budget.budgetUncapped || noApiModels, limit: budget.maxCostCents },
     limitSeen,
     baseSteps,
     state.furthestStep,
@@ -885,12 +916,24 @@ export function WizardV2Provider({
         error: connectors.error,
       };
       const host = unlinkedRepoHost(issue, state.task.repo, accounts, isLocalMode());
-      if (host) toast.error(msg("submit.v2.repo.issue.connect_host", { host: REPO_HOST_NAMES[host] }));
+      if (host)
+        toast.error(msg("submit.v2.repo.issue.connect_host", { host: REPO_HOST_NAMES[host] }));
       else if (issue) toast.error(v2Text(issue, guided));
       return;
     }
     goTo(next);
-  }, [steps, state.step, stepIssue, canEnter, goTo, guided, state.task.repo, connectors.byProvider, connectors.loading, connectors.error]);
+  }, [
+    steps,
+    state.step,
+    stepIssue,
+    canEnter,
+    goTo,
+    guided,
+    state.task.repo,
+    connectors.byProvider,
+    connectors.loading,
+    connectors.error,
+  ]);
   const goPrev = useCallback(() => {
     const prev = steps[steps.indexOf(state.step) - 1];
     if (prev) goTo(prev);
@@ -901,21 +944,15 @@ export function WizardV2Provider({
   // While the wizard's agent works, missing code reads as being written.
   const agentWriting = useWizardStateOptional()?.agentBusy ?? false;
   const stepsBlockedReason = useMemo(
-    () => blockedReason(state, optimizerCatalog, { agentWriting, metricCommand, repoCheck }),
-    [state, optimizerCatalog, agentWriting, metricCommand, repoCheck],
+    () => blockedReason(runState, optimizerCatalog, { agentWriting, metricCommand, repoCheck }),
+    [runState, optimizerCatalog, agentWriting, metricCommand, repoCheck],
   );
 
-  const metricCallsModel = scorerCallsModel(state.workspace.metricCode);
-  const submittedModels = runModels(
-    state.optimizer,
-    metricCallsModel,
-    state.workspace.metricCode,
-    storedMetricModel(state.workspace.metricModel, state.workspace.metricCode),
-  );
-  const { holds: callHolds, boxHoldCents, settled: costSettled } = useModelCallHolds(
-    submittedModels,
-    runSource,
-  );
+  const {
+    holds: callHolds,
+    boxHoldCents,
+    settled: costSettled,
+  } = useModelCallHolds(submittedModels, runSource);
   const tokenSource = aggregateTokenSource(submittedModels);
   // The floor waits for the server's box hold, since the boxes are most of it.
   const runFloor =
@@ -952,8 +989,6 @@ export function WizardV2Provider({
   // The balance that funds the run: the hosted account's for a Web run, the Mac's own otherwise.
   const { totalCents, available: balanceKnown, shown: shownBalance } = useBalance();
 
-  // A This Mac run bills the user's own plan, so Skynet checks no balance (SKY-1144).
-  const localRun = runSource === "local" && isLocalMode();
   const balanceCents = runBalance(
     runOn,
     { available: balanceKnown, totalCents },
@@ -962,7 +997,7 @@ export function WizardV2Provider({
   );
   // The balance must cover the spending limit, or Run holds and says both amounts.
   const overBalance = limitAboveBalance({
-    uncapped: budgetUncapped,
+    uncapped: budgetUncapped || noApiModels,
     limit: maxCostCents,
     balance: balanceCents,
   });
@@ -1030,8 +1065,6 @@ export function WizardV2Provider({
   const username = session?.user?.name ?? "";
   // Submit sends this exact request, and the Web check judges it.
   const repoRequest = useMemo(() => {
-    // A draft saved before a proposer field left the server can still hold it.
-    const proposer = withoutRemovedProposerFields(state.optimizer.proposer);
     // The pick stays in the setup, but the request names the provider the
     // picker shows on the run's server: a pick that server does not offer
     // (a Mac/Web switch, a draft from the other server) sends what it shows
@@ -1041,11 +1074,11 @@ export function WizardV2Provider({
       sandboxProviders,
     );
     return repoRunRequest(
-      { ...state, optimizer: { ...state.optimizer, proposer, sandboxProvider } },
+      { ...state, optimizer: { ...state.optimizer, proposer: runProposer, sandboxProvider } },
       {
         username,
         tokenSource,
-        maxCostCents: budgetUncapped ? null : maxCostCents,
+        maxCostCents: budgetUncapped || noApiModels ? null : maxCostCents,
         // The ids belong to this app's server; a web run from the Mac cannot resolve them.
         savedSecrets: runSource === "local" ? savedSecrets : [],
         metricCommand,
@@ -1053,26 +1086,28 @@ export function WizardV2Provider({
     );
   }, [
     state,
+    runProposer,
     username,
     tokenSource,
     budgetUncapped,
+    noApiModels,
     maxCostCents,
     sandboxProviders,
     runSource,
     savedSecrets,
     metricCommand,
   ]);
-  const exposedCatalog = optimizerCatalog && optimizerCatalog.data_mode === mode ? optimizerCatalog : null;
+  const exposedCatalog =
+    optimizerCatalog && optimizerCatalog.data_mode === mode ? optimizerCatalog : null;
   const hostedBlock =
     runOn === "hosted"
       ? isLocalRepo(state.task.repo)
         ? "submit.v2.run_on.blocked.local_folder"
         : hostedRunBlock({
-          request: repoRequest,
-          linked: hostedChoice,
-          catalog:
-            catalogFailedOn === "hosted" ? "failed" : exposedCatalog ? "ready" : "loading",
-        })
+            request: repoRequest,
+            linked: hostedChoice,
+            catalog: catalogFailedOn === "hosted" ? "failed" : exposedCatalog ? "ready" : "loading",
+          })
       : null;
 
   const mountedRef = useRef(true);
@@ -1137,7 +1172,7 @@ export function WizardV2Provider({
 
   const firstBlockedStep = (): WizardStepId | null => {
     for (const step of WIZARD_V2_STEPS) {
-      if (computeStepIssue(state, step, optimizerCatalog, { metricCommand })) return step;
+      if (computeStepIssue(runState, step, optimizerCatalog, { metricCommand })) return step;
     }
     return null;
   };
@@ -1244,7 +1279,7 @@ export function WizardV2Provider({
     const blocked = firstBlockedStep();
     if (blocked && blocked !== "metric") {
       dispatch({ type: "go", step: blocked });
-      toast.error(v2Text(computeStepIssue(state, blocked, optimizerCatalog) ?? "", guided));
+      toast.error(v2Text(computeStepIssue(runState, blocked, optimizerCatalog) ?? "", guided));
       return;
     }
     return submitRepo();
@@ -1443,7 +1478,8 @@ export function WizardV2Provider({
           break;
         case "repository": {
           // The user picked a folder; the agent cannot swap it for a repository.
-          if (typeof shared.repository !== "string" || !shared.repository || isLocalRepo(repo)) break;
+          if (typeof shared.repository !== "string" || !shared.repository || isLocalRepo(repo))
+            break;
           repo = withRepository(repo, shared.repository);
           patchTask({ repo });
           break;
@@ -1539,7 +1575,9 @@ export function WizardV2Provider({
               shared.input_fields,
               typeof shared.expected_field === "string" ? shared.expected_field : null,
             );
-            patchInputs(inputsFromRows(loaded.rows, loaded.columns, "dataset.json", stagedId, roles));
+            patchInputs(
+              inputsFromRows(loaded.rows, loaded.columns, "dataset.json", stagedId, roles),
+            );
           });
           break;
         }
@@ -1627,15 +1665,7 @@ export function WizardV2Provider({
       handDataFlagRef.current = false;
       if (s.dataset_ready) wizardCtx.clearField("dataset_ready");
     }
-  }, [
-    wizardCtx,
-    state,
-    runFloor,
-    balanceCents,
-    cloning,
-    githubConnected,
-    repoCheck,
-  ]);
+  }, [wizardCtx, state, runFloor, balanceCents, cloning, githubConnected, repoCheck]);
 
   const agentWritesDraft = lock === "agent" || (wizardCtx?.agentWritingFields?.length ?? 0) > 0;
   const draftStatus = useMemo<SetupDraftStatus>(
@@ -1649,7 +1679,17 @@ export function WizardV2Provider({
       reload: reloadDraft,
       takeOver,
     }),
-    [lock, agentWritesDraft, conflict, conversationId, synced, saveFailed, stored, reloadDraft, takeOver],
+    [
+      lock,
+      agentWritesDraft,
+      conflict,
+      conversationId,
+      synced,
+      saveFailed,
+      stored,
+      reloadDraft,
+      takeOver,
+    ],
   );
 
   // The setup's own effects (default models, a saved limit) use the plain
@@ -1710,9 +1750,10 @@ export function WizardV2Provider({
     costSettled,
     tokenSource,
     maxCostCents,
-    budgetUncapped,
+    budgetUncapped: budgetUncapped || noApiModels,
     balanceCents,
     localRun,
+    noApiModels,
     guided,
     submitPhase,
     hostedChoice,

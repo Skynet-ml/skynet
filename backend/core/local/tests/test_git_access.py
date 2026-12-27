@@ -995,7 +995,7 @@ def test_a_failed_file_download_gives_the_login_advice(mac_repo: tuple[str, str]
     git_access.tree_entries("ssh", "acme/app", commit)
     (tmp_path / "source").rename(tmp_path / "gone")
     for read in (git_access.file_at, git_access.read_text_file):
-        with pytest.raises(RepoFetchError, match="This Mac's git used the SSH key"):
+        with pytest.raises(RepoFetchError, match="This computer's git used the SSH key"):
             read("ssh", "acme/app", commit, "README.md", 100)
 
 

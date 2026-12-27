@@ -1,14 +1,15 @@
 "use client";
 
+import { endSession } from "@/shared/lib/end-session";
 import { Kbd } from "@/shared/ui/kbd";
 import * as React from "react";
 import { useRouter } from "next/navigation";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import {
   ChatsCircle,
   MagnifyingGlass,
-  Robot,
+  AgentRobot,
   SignOut,
   Sparkle,
 } from "@/shared/ui/icons";
@@ -19,7 +20,12 @@ import {
   queueAgentPrompt,
   useGeneralistPanelStateOptional,
 } from "@/features/agent-panel";
-import { SETTINGS_TABS, useSettingsModal, visibleSettingsTabs } from "@/features/settings";
+import {
+  SETTINGS_TABS,
+  settingsSearchEntries,
+  useSettingsModal,
+} from "@/features/settings";
+import { useIsMac } from "@/shared/hooks/use-is-mac";
 import { searchablePages, splitKeywords } from "@/shared/lib/app-pages";
 import { isGeneralistAgentEnabled } from "@/shared/lib/generalist-flag";
 import { fuzzyScoreEntry } from "@/shared/lib/fuzzy-score";
@@ -29,9 +35,12 @@ import { dirForLocale } from "@/shared/lib/locale";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { unlinkHostedAccount, useLinkedAccount } from "@/shared/hooks/use-linked-account";
+import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { cn } from "@/shared/lib/utils";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { Spinner } from "@/shared/ui/spinner";
+import { SlidingRow } from "@/shared/ui/sliding-row";
 import {
   Dialog,
   DialogContent,
@@ -39,6 +48,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/shared/ui/primitives/dialog";
+import { SEARCH_BAR_CLASS } from "@/shared/ui/search-input";
 
 type SearchGroup = "chats" | "pages" | "actions" | "settings" | "ask";
 type SearchScope = "all" | "chats" | "pages" | "actions" | "settings";
@@ -80,12 +90,14 @@ export function mergeChatRows(local: ChatRow[], server: ChatRow[]): ChatRow[] {
 
 /** Render the global navigation/search trigger and its command palette. */
 export function GlobalSearch() {
+  const modKey = useIsMac() ? msg("app.shell.search.command_key") : "Ctrl";
   const router = useRouter();
   const { locale } = useLocale();
   const dir = dirForLocale(locale);
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === "admin";
-  const { open: settingsOpen, openTo } = useSettingsModal();
+  const { open: settingsOpen, setOpen: setSettingsOpen, openTo, guided } = useSettingsModal();
+  const hostedAvailable = useHostedFeaturesAvailable();
   const agentPanel = useGeneralistPanelStateOptional();
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -122,7 +134,7 @@ export function GlobalSearch() {
               group: "actions" as const,
               label: msg("auto.features.agent.panel.components.minimizedpill.literal.1"),
               keywords: splitKeywords(msg("app.shell.search.kw.open_agent")),
-              icon: Robot,
+              icon: AgentRobot,
               run: () => router.push("/chat"),
             },
           ]
@@ -136,24 +148,23 @@ export function GlobalSearch() {
               label: msg("app.shell.logout"),
               keywords: splitKeywords(msg("app.shell.search.kw.sign_out")),
               icon: SignOut,
-              run: () =>
-                isLocalMode()
-                  ? void unlinkHostedAccount().catch(() =>
-                      toast.error(msg("local_identity.sign_out_failed")),
-                    )
-                  : void signOut({ callbackUrl: "/login" }),
+              run: () => {
+                (isLocalMode() ? unlinkHostedAccount() : endSession("/login")).catch(() =>
+                  toast.error(msg("local_identity.sign_out_failed")),
+                );
+              },
             },
           ]
         : []),
     ];
-    const settings: SearchItem[] = visibleSettingsTabs(isAdmin).map((tab) => ({
-      id: `settings-${tab}`,
+    const settings: SearchItem[] = settingsSearchEntries(isAdmin, hostedAvailable).map((entry) => ({
+      id: `settings-${entry.id}`,
       group: "settings",
-      label: msg(SETTINGS_TABS[tab].labelKey),
-      description: msg("app.shell.search.settings_description"),
-      keywords: splitKeywords(msg(SETTINGS_TABS[tab].keywordsKey)),
-      icon: SETTINGS_TABS[tab].icon,
-      run: () => openTo(tab),
+      label: entry.label,
+      description: entry.description,
+      keywords: entry.keywords,
+      icon: SETTINGS_TABS[entry.tab].icon,
+      run: () => openTo(entry.tab),
     }));
     // Pinned chats first, then the last updated, as the chat list shows them.
     const time = (iso: string) => new Date(iso).getTime() || 0;
@@ -170,7 +181,7 @@ export function GlobalSearch() {
         run: () => router.push(`/chat?chat=${encodeURIComponent(chat.id)}`),
       }));
     return [...chatItems, ...pages, ...actions, ...settings];
-  }, [agentPanel, isAdmin, openTo, router, locale, linkState, web, chats, serverChats]);
+  }, [agentPanel, isAdmin, hostedAvailable, openTo, router, locale, linkState, web, chats, serverChats]);
 
   const filteredItems = React.useMemo(() => {
     const trimmed = query.trim();
@@ -233,6 +244,12 @@ export function GlobalSearch() {
     if (activeId) document.getElementById(activeId)?.scrollIntoView({ block: "nearest" });
   }, [activeId]);
 
+  // Only a new text or tab goes back to the top; a late chat answer keeps the reader's place.
+  // This runs after the effect above, which can still scroll to the old row.
+  React.useEffect(() => {
+    document.getElementById("global-search-results")?.scrollTo(0, 0);
+  }, [query, scope]);
+
   React.useEffect(() => {
     if (!open) {
       setQuery("");
@@ -286,17 +303,20 @@ export function GlobalSearch() {
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
-        if (settingsOpen) return;
+        // The first-login setup frames a setting, and the search would cover it.
+        if (settingsOpen && guided) return;
         event.preventDefault();
         setOpen(true);
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [settingsOpen]);
+  }, [settingsOpen, guided]);
 
   const selectItem = (item: SearchItem) => {
     setOpen(false);
+    // Settings can be open under the search, and it would cover the page.
+    if (item.group !== "settings") setSettingsOpen(false);
     item.run();
   };
 
@@ -357,7 +377,10 @@ export function GlobalSearch() {
         type="button"
         onClick={() => setOpen(true)}
         dir={dir}
-        className="group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 rounded-xl border border-border/70 bg-background/80 px-2.5 text-muted-foreground shadow-none transition-[background-color,border-color,color,box-shadow] duration-150 hover:border-border hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 lg:h-8 lg:w-64 lg:justify-between"
+        className={cn(
+          SEARCH_BAR_CLASS,
+          "group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 px-2.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-8 lg:w-96 lg:justify-between",
+        )}
         aria-label={msg("app.shell.search.button_aria")}
         aria-keyshortcuts="Control+K Meta+K"
         aria-haspopup="dialog"
@@ -377,7 +400,7 @@ export function GlobalSearch() {
           </span>
         </span>
         <span dir="ltr" className="hidden shrink-0 items-center gap-1 lg:flex" aria-hidden="true">
-          <Kbd>{msg("app.shell.search.command_key")}</Kbd>
+          <Kbd>{modKey}</Kbd>
           <Kbd>{msg("app.shell.search.k_key")}</Kbd>
         </span>
       </button>
@@ -411,7 +434,7 @@ export function GlobalSearch() {
               autoComplete="off"
               spellCheck={false}
               dir={dir}
-              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground/80"
+              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground"
             />
             {chatsLoading && <Spinner size="xs" className="shrink-0 text-muted-foreground" />}
           </div>
@@ -420,16 +443,21 @@ export function GlobalSearch() {
             id="global-search-results"
             role="listbox"
             aria-label={msg("app.shell.search.results")}
-            className="h-[min(22rem,55vh)] overflow-y-auto border-t border-border/60 px-1.5 pb-1.5"
+            className="relative isolate h-[min(22rem,55vh)] overflow-y-auto edge-fade-y [--edge-fade-start:0px] border-t border-border/60 px-1.5 pb-1.5 [&>.bui-menu-highlight]:rounded-lg"
           >
+            {filteredItems.length > 0 && <SlidingHighlight />}
             {filteredItems.length > 0 ? (
               [...new Set(filteredItems.map((item) => item.group))].map((group) => {
                 const groupItems = filteredItems.filter((item) => item.group === group);
                 if (groupItems.length === 0) return null;
                 return (
-                  <section key={group}>
+                  <section
+                    key={group}
+                    // The muted color is 4.3:1 on the dark lit row.
+                    className="[&_button>.text-xs]:text-muted-foreground [&_[aria-selected=true]>.text-xs]:text-foreground/70"
+                  >
                     {group !== "ask" && (
-                      <p className="px-2 pb-1 pt-2.5 text-xs text-muted-foreground/80">
+                      <p className="px-2 pb-1 pt-2.5 text-xs text-muted-foreground">
                         {groupLabels[group]}
                       </p>
                     )}
@@ -449,7 +477,7 @@ export function GlobalSearch() {
                           className={cn(
                             "flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-start text-[0.8125rem] outline-none",
                             group === "ask" && "mt-1.5",
-                            selected ? "bg-accent text-foreground" : "text-foreground/85",
+                            selected ? "text-foreground" : "text-foreground/85",
                           )}
                         >
                           <Icon
@@ -462,7 +490,12 @@ export function GlobalSearch() {
                           {item.description && (
                             <span
                               dir="auto"
-                              className="min-w-0 flex-1 basis-0 truncate text-start text-xs text-muted-foreground/70"
+                              // The physical side of the interface: `text-start` follows dir="auto",
+                              // so a name in the other direction would sit at the far edge.
+                              className={cn(
+                                "min-w-0 flex-1 basis-0 truncate text-xs text-muted-foreground/70",
+                                dir === "rtl" ? "text-right" : "text-left",
+                              )}
                             >
                               {item.description}
                             </span>
@@ -481,7 +514,9 @@ export function GlobalSearch() {
           </div>
 
           <div className="flex min-w-0 shrink-0 select-none items-center gap-2 overflow-x-auto border-t border-border/60 px-2 py-1">
-            <div
+            <SlidingRow
+              activeKey={scope}
+              pillClassName="rounded-md bg-accent"
               role="radiogroup"
               aria-label={msg("app.shell.search.scope_aria")}
               className="flex min-w-0 flex-1 items-center gap-0.5"
@@ -492,6 +527,7 @@ export function GlobalSearch() {
                   type="button"
                   role="radio"
                   aria-checked={scope === value}
+                  data-active={scope === value}
                   // The input keeps the focus, so typing and the arrow keys go on.
                   tabIndex={-1}
                   onMouseDown={(event) => event.preventDefault()}
@@ -499,14 +535,14 @@ export function GlobalSearch() {
                   className={cn(
                     "h-6 min-w-0 flex-1 cursor-pointer truncate rounded-md px-2 text-xs transition-colors duration-100",
                     scope === value
-                      ? "bg-accent font-medium text-foreground"
+                      ? "font-medium text-foreground"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
                   {scopeLabels[value]}
                 </button>
               ))}
-            </div>
+            </SlidingRow>
           </div>
         </DialogContent>
       </Dialog>

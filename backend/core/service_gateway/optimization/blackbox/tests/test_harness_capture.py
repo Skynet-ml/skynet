@@ -1398,15 +1398,16 @@ def test_a_name_that_is_not_utf8_is_left_out(step_log, tmp_path, monkeypatch) ->
         same = (os.fstat(fd).st_dev, os.fstat(fd).st_ino) == (workspace.stat().st_dev, workspace.stat().st_ino)
         yield [*found, SimpleNamespace(name=bad)] if same else found
 
-    monkeypatch.setattr(os, "scandir", with_bad_name)
-    monkeypatch.setattr(
-        os, "readlink", lambda path, *, dir_fd=None: "t" if path == bad else real_readlink(path, dir_fd=dir_fd)
-    )
     link_info = list((workspace / "main.py").lstat())[:10]
     link_info[0] = stat.S_IFLNK | 0o777
-    _lstat_lies(monkeypatch, bad, os.stat_result(link_info))
-
-    snapshot = _snapshot(TreeStore(step_log), workspace, session_dir)
+    # pytest deletes ``tmp_path`` with ``os.scandir``, so the patches must end first.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", with_bad_name)
+        patch.setattr(
+            os, "readlink", lambda path, *, dir_fd=None: "t" if path == bad else real_readlink(path, dir_fd=dir_fd)
+        )
+        _lstat_lies(patch, bad, os.stat_result(link_info))
+        snapshot = _snapshot(TreeStore(step_log), workspace, session_dir)
 
     assert set(_tree_files(TreeStore(step_log), snapshot.tree_id)) == {"main.py"}
     assert (snapshot.skipped, snapshot.skipped_count) == ([bad], 1)

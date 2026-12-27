@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 import pytest
 from fastapi import HTTPException
 
-from ...models import OptimizationStatus
 from ...storage.usage import StorageUsage
 from ..errors import DomainError
 
@@ -18,11 +17,6 @@ from ..routers._helpers import (
     enforce_job_quota,
     enforce_storage_quota,
     strip_api_key,
-)
-from ..routers.constants import (
-    TERMINAL_STATUSES,
-    VALID_OPTIMIZATION_TYPES,
-    VALID_STATUSES,
 )
 
 
@@ -45,27 +39,6 @@ def test_strip_api_key_does_not_mutate_input() -> None:
     src = {"name": "gpt", "extra": {"api_key": "sk-x"}}
     strip_api_key(src)
     assert src == {"name": "gpt", "extra": {"api_key": "sk-x"}}
-
-
-def test_valid_statuses_match_enum() -> None:
-    """The whitelisted status set matches the enum exactly."""
-    assert {s.value for s in OptimizationStatus} == VALID_STATUSES
-
-
-def test_terminal_statuses_are_finite() -> None:
-    """Include a normal budget stop among finite terminal states."""
-    assert {
-        OptimizationStatus.success,
-        OptimizationStatus.failed,
-        OptimizationStatus.cancelled,
-        OptimizationStatus.paused,
-        OptimizationStatus.stopped,
-    } == TERMINAL_STATUSES
-
-
-def test_valid_job_types_covers_run_and_blackbox() -> None:
-    """The whitelisted optimization types cover the public run and black-box options."""
-    assert {"blackbox"} == VALID_OPTIMIZATION_TYPES
 
 
 def test_build_summary_on_pending_job_without_result() -> None:

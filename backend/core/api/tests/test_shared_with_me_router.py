@@ -232,12 +232,10 @@ def test_dataset_hide() -> None:
 
 
 def test_unknown_kind_is_rejected() -> None:
-    """Only the shareable kinds are accepted; run folders and tagging sessions are gone."""
+    """Only the shareable kinds are accepted."""
     store = _MemStore()
     bob = _client(store, "bob")
     assert bob.post("/shared-with-me/agents/x/hide").status_code == 422
-    assert bob.post("/shared-with-me/folders/x/hide").status_code == 422
-    assert bob.post("/shared-with-me/tagging-sessions/x/hide").status_code == 422
 
 
 def test_shared_dataset_costs_only_the_owner() -> None:

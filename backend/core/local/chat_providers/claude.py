@@ -19,28 +19,37 @@ import codecs
 import contextlib
 import difflib
 import json
+import logging
 import os
 import re
 import secrets
 import shutil
-import signal
 import sys
 import tempfile
 import time
 import uuid
-from collections import OrderedDict, deque
-from collections.abc import AsyncIterator
-from dataclasses import dataclass, field
+from collections import deque
+from collections.abc import AsyncIterator, Callable, Mapping
+from dataclasses import dataclass, field, replace
 from pathlib import Path
+from textwrap import shorten
 from typing import Any, Literal
 
+from core.async_tasks import log_failure
+from core.config import settings
+from core.local import claude_policy, cli_settings, tool_images
+from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import (
+    USER_AWAY,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
     Attachment,
+    BackgroundEnded,
     ChatMode,
     ContextCompacted,
+    ContextCompacting,
+    ContextItem,
     FileChange,
     InputOption,
     InputQuestion,
@@ -52,21 +61,56 @@ from core.local.chat_providers.base import (
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
     SessionTitled,
+    SignedOutModels,
     SubagentOutcome,
     TextDelta,
     ToolFinished,
     ToolKind,
     ToolOutputDelta,
+    ToolsListed,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
 )
-from core.local.claude_code import claude_env, find_claude
-from core.local.cli_catalog import CLI_LABELS, CLI_MODELS
+from core.local.chat_providers.context_split import row_items, shown_path
+from core.local.chat_providers.elicitation import CANCEL, elicitation_input
+from core.local.chat_providers.kept_clis import (
+    LOST_CHAT_REWOUND,
+    LOST_CLI_CLOSED,
+    LOST_SETTINGS_CHANGED,
+    LOST_SIGNED_OUT,
+    LOST_TIME_LIMIT,
+    LOST_TOO_MANY,
+    LOST_TURN_ENDED,
+    KeptCli,
+    kill_cli,
+    open_calls,
+    stop_cli,
+)
+from core.local.claude_chrome import mac_signed_in
+from core.local.claude_code import claude_env, cli_argv, find_claude
+from core.local.cli_catalog import (
+    CLAUDE_EFFORTS,
+    CLAUDE_INITIALIZE,
+    CLAUDE_LIST_ARGS,
+    CLI_LABELS,
+    CLI_MODELS,
+    ClaudeModel,
+    cli_fast,
+    parse_claude_catalog,
+    parse_claude_models,
+)
+from core.local.cli_commands import CliCommand, clean
+from core.local.cli_login_folders import claude_login_token
+from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
+
+logger = logging.getLogger(__name__)
 
 PROVIDER_ID = "claude-code"
 
@@ -78,16 +122,50 @@ PERMISSION_MODES: dict[ChatMode, str] = {
     ChatMode.FULL_ACCESS: "bypassPermissions",
 }
 
+# Claude Code's code mode: the tool that runs a script, and how the ids of the script's own calls start.
+_SCRIPT_TOOL = "REPL"
+_NESTED_IDS = ("repl_", "toolu_cc_")
+_NO_RESULT = "Claude Code did not report a result for this call."
+
 # T3 CLAUDE_T3_MCP_TOOL_TIMEOUT_MS: an approval can wait far past Claude's 60 s default.
 _MCP_TOOL_TIMEOUT_MS = 65 * 60 * 1000
 # A tool result line can be megabytes; asyncio's 64 KiB default would break the stream.
 _LINE_LIMIT = 64 * 1024 * 1024
 _STDERR_TAIL_LINES = 20
 _TERM_GRACE_SECONDS = 2.0
+_AUTH_STATUS_SECONDS = 5.0
+# Shorter than the registry's limit for the whole list, so a slow CLI still gives the catalog file's models.
+_MODEL_LIST_SECONDS = 14.0
+_MODEL_LIST_CACHE_SECONDS = 30 * 60.0
+# A read that got no answer is tried again soon.
+_MODEL_LIST_RETRY_SECONDS = 2 * 60.0
+# Reasons why Claude skipped a compaction. The turn goes on, so they are not errors.
+_SKIPPED_COMPACTIONS = frozenset({"aborted", "too_few_groups"})
 # T3 ClaudeAdapter.stopSubagent waits this long for the task's native outcome.
 _SUBAGENT_STOP_SECONDS = 2.0
 # T3 claudeTaskOutcome: a ``task_notification`` status as the subagent's outcome.
-_TASK_OUTCOMES: dict[str, SubagentOutcome] = {"completed": "completed", "stopped": "cancelled", "failed": "failed"}
+_TASK_OUTCOMES: dict[str, SubagentOutcome] = {
+    "completed": "completed",
+    "stopped": "cancelled",
+    "killed": "cancelled",
+    "failed": "failed",
+}
+# How the CLI's summary of a background shell command starts, and the exit code that it names.
+_SHELL_SUMMARY = "Background command "
+_SUMMARY_EXIT_CODE = re.compile(r"exit code (-?\d+)")
+# The newest text that an end keeps, as Skynet's own commands keep it.
+_END_OUTPUT_CHARS = 2_000
+# The most text that a background subagent's report keeps: the limit of Skynet's own tool results.
+_REPORT_CHARS = 40_000
+# The same reasons in the notice about a lost reply, for each reason that can end a CLI that owes one.
+_LOST_REPLY = {
+    LOST_CLI_CLOSED: "Claude Code closed.",
+    LOST_TIME_LIMIT: "Claude Code reached its time limit.",
+    LOST_TOO_MANY: "Too many chats kept Claude Code open.",
+    LOST_SIGNED_OUT: "The account was signed out.",
+    LOST_SETTINGS_CHANGED: "The settings changed.",
+    LOST_CHAT_REWOUND: "The chat went back.",
+}
 # The CLI sends prompt_suggestion after the result; a CLI that never sends one must not hold the turn.
 _SUGGESTION_WAIT_SECONDS = 10.0
 # Claude Desktop names a new session with the CLI's ``generate_session_title``: it sends the first
@@ -100,10 +178,7 @@ _SPARE_TTL_SECONDS = 600.0
 _SPARE_MISS_LIMIT = 3
 _SPARE_MISS_WINDOW_SECONDS = 600.0
 _SPARE_CLAIM_SECONDS = 10.0
-# Claude Desktop keeps a chat's CLI up between turns: an idle one closes after 15 min, and only
-# the most recent few stay up. A kept CLI must take the new MCP server within 10 s.
-_LIVE_IDLE_SECONDS = 15 * 60.0
-_LIVE_LIMIT = 4
+# A kept CLI must take the new MCP server within 10 s.
 _LIVE_REUSE_SECONDS = 10.0
 # A kept CLI never reaches stdin EOF, so the turn waits this long for the prompt_suggestion
 # that the CLI sends about 1 s after its result, not the full suggestion wait.
@@ -114,6 +189,37 @@ _LIVE_MCP_PATH = Path("mcp.json")
 _TAIL_POLL_SECONDS = 0.25
 _TAIL_FIND_ATTEMPTS = 40
 _TAIL_MAX_BYTES = 256 * 1024
+# How long a finished turn waits for the ``get_context_usage`` answer (SKY-1334).
+_CONTEXT_USAGE_WAIT_SECONDS = 3.0
+# The CLI binaries that let :data:`_CONTEXT_TIMEOUTS_TO_SILENCE` ``get_context_usage`` waits in a row run out.
+# A CLI version that does not answer never will, and each cold start is a new session object, so the
+# provider remembers it by binary (SKY-1334). One slow answer on a busy machine does not silence it.
+_CONTEXT_TIMEOUTS_TO_SILENCE = 2
+# How long a silenced binary stays silent. Only a kept CLI can answer late, so a binary whose chats
+# all cold start would stay silent until a restart; after this time one request is tried again.
+_CONTEXT_SILENCE_SECONDS = 10 * 60.0
+# The silenced binaries, with the ``time.monotonic()`` of their silence.
+_silent_context_binaries: dict[str, float] = {}
+# The waits in a row that ran out, by binary.
+_context_timeouts: dict[str, int] = {}
+# The timed-out request ids, with their binary: a late answer to one shows the CLI does answer.
+_late_context_requests: dict[str, str] = {}
+# Claude Code's context categories that match Skynet's row ids, by the category's id and, for
+# an older CLI without ids, by its name. Any other category keeps its own snake_case name.
+_CONTEXT_ROW_IDS = {
+    "system_prompt": "system_prompt",
+    "system_tools": "builtin_tools",
+    "mcp_tools": "connector_tools",
+    "mcp_instructions": "connector_instructions",
+    "mcp_server_instructions": "connector_instructions",
+    "custom_agents": "custom_agents",
+    "skills": "skills",
+    "memory_files": "memory_files",
+    "messages": "messages",
+}
+# The room left in the window, not a part of the context.
+_CONTEXT_FREE_SPACE = "free_space"
+_CONTEXT_BUFFERS = frozenset({"autocompact_buffer", "compact_buffer"})
 # T3 sends PDFs as document blocks only up to the API's request size.
 _PDF_MAX_BYTES = 20 * 1024 * 1024
 _IMAGE_TYPES = frozenset({"image/gif", "image/jpeg", "image/png", "image/webp"})
@@ -131,11 +237,15 @@ _OVERAGE_INCLUDED = "seven_day_overage_included"
 _INTERRUPT_MARKERS = ("[Request interrupted by user]", "[Request interrupted by user for tool use]")
 _CANCELLED = "User cancelled tool execution."
 # The levels ``claude --effort`` takes; it runs one that a model lacks at the nearest level.
-_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+_EFFORTS = CLAUDE_EFFORTS
+# These models have no xhigh level (T3 ``model-manifest.json``).
+_NO_XHIGH = frozenset({"anthropic/claude-opus-4.5", "anthropic/claude-opus-4.6", "anthropic/claude-sonnet-4.6"})
 _PLAN_CAPTURED = (
     "The client captured your proposed plan. Stop here and wait for the user's feedback or implementation "
     "request in a later turn."
 )
+# How Claude Code words a prompt that a hook of the user did not let through.
+_HOOK_BLOCK = re.compile(r"operation (blocked|stopped) by hook", re.IGNORECASE)
 # CSI, OSC and lone escapes from the CLI's prompt renderer (T3 strips them with stripVTControlCharacters).
 _VT_CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-_]")
 
@@ -203,6 +313,25 @@ def tool_kind(tool_name: str) -> ToolKind:
     return _ITEM_KINDS.get(_normalized_tool_name(tool_name), "other")
 
 
+def _row_title(tool_name: str, tool_input: Any) -> str:
+    """Return the short detail of a tool row, which already shows the tool's own label.
+
+    Args:
+        tool_name: The tool's name.
+        tool_input: The tool's input.
+
+    Returns:
+        The call's description, command, path, pattern or address; or ``""`` when the input has none.
+    """
+    if not isinstance(tool_input, dict) or tool_name == "TodoWrite":
+        return ""
+    for key in ("description", "command", "file_path", "notebook_path", "path", "pattern", "query", "url", "skill"):
+        value = tool_input.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()[:400]
+    return ""
+
+
 def summarize_tool(tool_name: str, tool_input: Any) -> str:
     """Return a one-line label for a tool call (T3 ``summarizeClaudeToolRequest``).
 
@@ -252,7 +381,12 @@ def _session_permission_updates(tool_name: str, suggestions: Any) -> list[dict[s
 
 
 def permission_result(
-    decision: ApprovalDecision, tool_name: str, tool_input: Any, tool_use_id: str | None, suggestions: Any
+    decision: ApprovalDecision,
+    tool_name: str,
+    tool_input: Any,
+    tool_use_id: str | None,
+    suggestions: Any,
+    declined: str = "User declined tool execution.",
 ) -> dict[str, Any]:
     """Map an approval decision to the CLI's permission result (T3 ``permissionResultFromDecision``).
 
@@ -262,6 +396,7 @@ def permission_result(
         tool_input: The tool's input, sent back unchanged on allow.
         tool_use_id: The request's ``tool_use_id``.
         suggestions: The request's ``permission_suggestions``.
+        declined: What the model reads after a decline.
 
     Returns:
         The ``response`` body of the ``control_response``.
@@ -279,19 +414,18 @@ def permission_result(
     cancel = decision is ApprovalDecision.CANCEL
     return {
         "behavior": "deny",
-        "message": _CANCELLED if cancel else "User declined tool execution.",
+        "message": _CANCELLED if cancel else declined,
         **tool_use,
         "decisionClassification": "user_reject",
         **({"interrupt": True} if cancel else {}),
     }
 
 
-def _is_bypass_removal_check(tool_name: str, permission_mode: str, request: dict[str, Any], reason: str) -> bool:
+def _is_bypass_removal_check(tool_name: str, request: dict[str, Any], reason: str) -> bool:
     """Tell whether a Full access Bash ask is Claude's own removal safety check (T3 canUseTool).
 
     Args:
         tool_name: The CLI's tool name.
-        permission_mode: The session's permission mode.
         request: The ``can_use_tool`` request.
         reason: The cleaned ``decision_reason``.
 
@@ -300,7 +434,6 @@ def _is_bypass_removal_check(tool_name: str, permission_mode: str, request: dict
     """
     return (
         tool_name == "Bash"
-        and permission_mode == "bypassPermissions"
         and not request.get("matched_ask_rule")
         and bool(
             re.match(r"^Dangerous rm(?:dir)?\b", reason, re.IGNORECASE)
@@ -314,6 +447,105 @@ def _is_bypass_removal_check(tool_name: str, permission_mode: str, request: dict
     )
 
 
+def _full_access_reply(request: dict[str, Any]) -> dict[str, Any] | None:
+    """Answer a permission request of a Full access chat without the user.
+
+    The model can leave the CLI's bypass mode by itself (``EnterPlanMode``). The CLI then asks for
+    each call, also for those of its subagents, but the chat is still in Full access.
+
+    Args:
+        request: The ``can_use_tool`` request.
+
+    Returns:
+        The reply for the CLI, or ``None`` when a turn or the user must answer.
+    """
+    tool_name = str(request.get("tool_name") or "")
+    if tool_name in ("AskUserQuestion", "ExitPlanMode"):
+        return None
+    tool_use_id = request.get("tool_use_id")
+    tool_use = {} if tool_use_id is None else {"toolUseID": tool_use_id}
+    reason = _strip_vt(request.get("decision_reason"))
+    if _is_bypass_removal_check(tool_name, request, reason):
+        return {
+            "behavior": "deny",
+            "message": (
+                "Claude Code's removal safety check denied this command; the user did not reject it. "
+                "The command did not run. Do not bypass the check by splitting the removal, putting it "
+                "in a script, or using another tool or shell. If the warning below supplies a safe "
+                "rewrite, use it and let the same check evaluate it. Otherwise continue the rest of the "
+                "task without the removal and tell the user what you needed to delete and why. "
+                f"Warning: {reason}"
+            ),
+            **tool_use,
+        }
+    # The CLI raises these asks in its bypass mode too, so they still reach the user.
+    if (
+        request.get("matched_ask_rule")
+        or request.get("requires_user_interaction")
+        or request.get("decision_reason_type") == "safetyCheck"
+    ):
+        return None
+    raw_input = request.get("input")
+    return {"behavior": "allow", "updatedInput": raw_input if isinstance(raw_input, dict) else {}, **tool_use}
+
+
+def _automatic_answer(request_id: str, request: dict[str, Any]) -> dict[str, Any] | None:
+    """Answer a control request that no turn and no user can answer.
+
+    Args:
+        request_id: The request's id.
+        request: The control request body.
+
+    Returns:
+        The control response for the CLI, or ``None`` for a ``can_use_tool`` request.
+    """
+    subtype = request.get("subtype")
+    if subtype == "can_use_tool":
+        return None
+    if subtype == "elicitation":
+        # Not ``decline``, which tells the MCP server that the user said no.
+        response = {"subtype": "success", "request_id": request_id, "response": CANCEL}
+    else:
+        error = f"Unsupported control request subtype: {subtype}"
+        response = {"subtype": "error", "request_id": request_id, "error": error}
+    return {"type": "control_response", "response": response}
+
+
+def _between_turns_answer(line: bytes, full_access: bool) -> dict[str, Any] | None:
+    """Answer a request that a kept CLI writes between turns, as a background subagent does.
+
+    The user is not asked: a turn that waits for them would hold the chat until the background work ends.
+
+    Args:
+        line: One line of the CLI's stdout.
+        full_access: Whether the chat is in Full access.
+
+    Returns:
+        The control response for the CLI, or ``None`` when the line is no request to the host.
+    """
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return None
+    if not isinstance(record, dict) or record.get("type") != "control_request":
+        return None
+    raw_request = record.get("request")
+    request: dict[str, Any] = raw_request if isinstance(raw_request, dict) else {}
+    request_id = str(record.get("request_id") or "")
+    answer = _automatic_answer(request_id, request)
+    if answer is not None:
+        return answer
+    reply = _full_access_reply(request) if full_access else None
+    if reply is None:
+        tool_use_id = request.get("tool_use_id")
+        tool_use = {} if tool_use_id is None else {"toolUseID": tool_use_id}
+        reply = {"behavior": "deny", "message": USER_AWAY, **tool_use}
+    return {
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": request_id, "response": reply},
+    }
+
+
 def _tool_result_text(content: Any) -> str:
     """Flatten a ``tool_result`` block's content to text.
 
@@ -321,15 +553,38 @@ def _tool_result_text(content: Any) -> str:
         content: A string or a list of content blocks.
 
     Returns:
-        The text parts, joined by newlines.
+        The text parts and the names of the tools that a tool search found, joined by newlines.
     """
     if isinstance(content, str):
         return content
     if isinstance(content, list):
+        keys = {"text": "text", "tool_reference": "tool_name"}
         return "\n".join(
-            str(block.get("text", "")) for block in content if isinstance(block, dict) and block.get("type") == "text"
+            str(block.get(keys[block["type"]], ""))
+            for block in content
+            if isinstance(block, dict) and block.get("type") in keys
         )
     return "" if content is None else json.dumps(content, default=str)
+
+
+def _server_result_text(content: Any) -> str:
+    """Read the result of a tool that Claude's own servers ran.
+
+    Args:
+        content: The ``content`` of a ``*_tool_result`` block in an assistant message.
+
+    Returns:
+        The text, or a web search's links in the form of the ``WebSearch`` tool.
+    """
+    if isinstance(content, dict):
+        text = content.get("text") or content.get("stdout") or content.get("error_code")
+        return text if isinstance(text, str) else json.dumps(content, default=str)
+    links = [
+        {"title": block.get("title"), "url": block.get("url")}
+        for block in (content if isinstance(content, list) else [])
+        if isinstance(block, dict) and block.get("type") == "web_search_result"
+    ]
+    return f"Links: {json.dumps(links)}" if links else _tool_result_text(content)
 
 
 def user_input_questions(tool_input: Any) -> tuple[InputQuestion, ...]:
@@ -388,9 +643,11 @@ def todo_plan(tool_input: Any) -> PlanUpdated | None:
         if not isinstance(todo, dict) or not isinstance(todo.get("content"), str) or not todo["content"].strip():
             continue
         status = todo.get("status")
+        active_form = todo.get("activeForm")
         steps.append(
             PlanStep(
                 step=todo["content"].strip(),
+                active_form=active_form.strip() if isinstance(active_form, str) else "",
                 status="completed"
                 if status == "completed"
                 else "in_progress"
@@ -463,14 +720,122 @@ def _int(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _token_usage(usage: dict[str, Any]) -> tuple[int, int, int]:
+def _optional_int(value: Any) -> int | None:
+    """Read a count that may be missing.
+
+    Args:
+        value: A CLI field.
+
+    Returns:
+        The integer, or ``None`` when the field is not an integer.
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _context_rows(categories: Any) -> tuple[tuple[tuple[str, int], ...], int | None]:
+    """Map the categories of a ``get_context_usage`` answer to context rows.
+
+    Args:
+        categories: The answer's ``categories``: ``{id?, name, tokens, isDeferred?}`` items.
+
+    Returns:
+        The ``(id, tokens)`` rows in the CLI's order, one row for each id,
+        and the autocompact buffer's tokens, or ``None`` when absent.
+    """
+    rows: dict[str, int] = {}
+    buffer_tokens = None
+    for category in categories if isinstance(categories, list) else []:
+        if not isinstance(category, dict) or category.get("isDeferred"):
+            continue
+        name, tokens = category.get("name"), _optional_int(category.get("tokens"))
+        if not isinstance(name, str) or tokens is None:
+            continue
+        label = category_id if isinstance(category_id := category.get("id"), str) else name
+        key = re.sub(r"[^a-z0-9]+", "_", label.lower()).strip("_")
+        if key == _CONTEXT_FREE_SPACE:
+            continue
+        if key in _CONTEXT_BUFFERS:
+            buffer_tokens = tokens
+            continue
+        row_id = _CONTEXT_ROW_IDS.get(key, key)
+        if row_id:
+            rows[row_id] = rows.get(row_id, 0) + tokens
+    return tuple(rows.items()), buffer_tokens
+
+
+def _context_items(answer: dict[str, Any], cwd: Path) -> dict[str, list[ContextItem]]:
+    """Read the parts of each context row from a ``get_context_usage`` answer.
+
+    Args:
+        answer: The CLI's answer; an older CLI leaves some lists out.
+        cwd: The chat's folder.
+
+    Returns:
+        The items by row id. A tool that the CLI holds back until it is needed is no item.
+    """
+
+    def listed(value: Any, name_key: str) -> list[tuple[dict[str, Any], str, int]]:
+        """Read the well-formed entries of one of the answer's lists.
+
+        Args:
+            value: The list.
+            name_key: The field with the entry's name.
+
+        Returns:
+            Each entry with its name and tokens.
+        """
+        return [
+            (entry, name, tokens)
+            for entry in (value if isinstance(value, list) else [])
+            if isinstance(entry, dict)
+            and entry.get("isLoaded") is not False
+            and isinstance(name := entry.get(name_key), str)
+            and name
+            and (tokens := _optional_int(entry.get("tokens"))) is not None
+        ]
+
+    skills = answer.get("skills")
+    frontmatter = skills.get("skillFrontmatter") if isinstance(skills, dict) else None
+    builtin = {
+        name: ContextItem(name, tokens)
+        for key in ("deferredBuiltinTools", "systemTools")
+        for _, name, tokens in listed(answer.get(key), "name")
+    }
+    raw = answer.get("messageBreakdown")
+    breakdown = {key: _optional_int(value) or 0 for key, value in raw.items()} if isinstance(raw, dict) else {}
+    return {
+        "builtin_tools": list(builtin.values()),
+        "connector_tools": [
+            ContextItem(mcp_name(name)[1] or name, tokens, str(entry.get("serverName") or mcp_name(name)[0]))
+            for entry, name, tokens in listed(answer.get("mcpTools"), "name")
+        ],
+        "connector_instructions": [
+            ContextItem(name, tokens) for _, name, tokens in listed(answer.get("mcpInstructions"), "serverName")
+        ],
+        "custom_agents": [ContextItem(name, tokens) for _, name, tokens in listed(answer.get("agents"), "agentType")],
+        "skills": [ContextItem(name, tokens) for _, name, tokens in listed(frontmatter, "name")],
+        "memory_files": [
+            ContextItem(shown_path(path, cwd), tokens) for _, path, tokens in listed(answer.get("memoryFiles"), "path")
+        ],
+        "messages": [
+            ContextItem("user", breakdown.get("userMessageTokens", 0)),
+            # A tool call is text that the model wrote.
+            ContextItem("assistant", breakdown.get("assistantMessageTokens", 0) + breakdown.get("toolCallTokens", 0)),
+            ContextItem("tool_results", breakdown.get("toolResultTokens", 0)),
+            ContextItem("attachments", breakdown.get("attachmentTokens", 0)),
+        ],
+    }
+
+
+def _token_usage(usage: dict[str, Any]) -> tuple[int, int, int, int]:
     """Read one API call's token counts (T3 ``claudeUsageSnapshot``).
 
     Args:
         usage: A message's ``usage``.
 
     Returns:
-        Input tokens (with cache reads and writes), cached input tokens and output tokens.
+        Input tokens (with cache reads and writes), cached input tokens, output tokens
+        and cache writes.
     """
     iterations = usage.get("iterations")
     if isinstance(iterations, list):
@@ -478,8 +843,9 @@ def _token_usage(usage: dict[str, Any]) -> tuple[int, int, int]:
         if messages:
             usage = messages[-1]
     cached = _int(usage.get("cache_read_input_tokens"))
-    total_input = _int(usage.get("input_tokens")) + _int(usage.get("cache_creation_input_tokens")) + cached
-    return total_input, cached, _int(usage.get("output_tokens"))
+    writes = _int(usage.get("cache_creation_input_tokens"))
+    total_input = _int(usage.get("input_tokens")) + writes + cached
+    return total_input, cached, _int(usage.get("output_tokens")), writes
 
 
 def _unified_diff(path: str, hunks: Any, created: bool, content: Any) -> str:
@@ -587,6 +953,8 @@ def prompt_content(prompt: str, attachments: tuple[Attachment, ...]) -> list[dic
     return [*blocks, {"type": "text", "text": text}]
 
 
+# Where an organization's managed settings live on a Mac.
+_MANAGED_SETTINGS_DIR = claude_policy.MANAGED_FOLDER
 # Claude Code keeps a project folder name up to this length as it is.
 _PROJECT_NAME_MAX = 200
 
@@ -782,8 +1150,10 @@ def _task_output_root(env: dict[str, str]) -> Path:
         env: The CLI's environment.
 
     Returns:
-        ``<tmp>/claude-<uid>``.
+        ``<tmp>/claude-<uid>``; ``<tmp>/claude`` on Windows, which has no user number.
     """
+    if IS_WINDOWS:
+        return Path(env.get("CLAUDE_CODE_TMPDIR") or env.get("TEMP") or tempfile.gettempdir()) / "claude"
     base = env.get("CLAUDE_CODE_TMPDIR") or (
         "/tmp" if sys.platform == "darwin" else env.get("TMPDIR") or env.get("TMP") or env.get("TEMP") or "/tmp"
     )
@@ -832,6 +1202,20 @@ class _Tail:
         return self.decoder.decode(data)
 
 
+def _code_mode(config: SessionConfig) -> bool:
+    """Tell whether Skynet turns Claude Code's code mode on for a chat.
+
+    Args:
+        config: The turn's settings.
+
+    Returns:
+        Whether the switch is on and the chat is not in Auto mode.
+    """
+    # In auto mode Claude's classifier reviews a script's code once and none of its calls, so a path that the
+    # script computes gets no review. The other modes ask for each call.
+    return config.code_mode and config.mode is not ChatMode.AUTO
+
+
 def claude_settings(config: SessionConfig) -> dict[str, Any]:
     """Build the ``--settings`` flag settings (T3 ``claudeFlagSettings``).
 
@@ -839,11 +1223,24 @@ def claude_settings(config: SessionConfig) -> dict[str, Any]:
         config: The session config.
 
     Returns:
-        The fast mode and thinking-summary settings.
+        The fast mode, thinking-summary, plan mode, code mode and auto-compact settings.
     """
+    code_mode = _code_mode(config)
+    compact = cli_settings.value_for("claude-code", "autoCompactTokens")
+    env = {
+        **({"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"} if code_mode else {}),
+        # The variable outranks the setting, so one from the user's own settings file would win without it.
+        **({"CLAUDE_CODE_AUTO_COMPACT_WINDOW": str(int(compact))} if compact else {}),
+    }
     return {
-        **({"fastMode": True} if config.options.fast_mode else {}),
+        # Off is explicit, because the user's own settings can turn fast mode on.
+        "fastMode": config.options.fast_mode,
         "showThinkingSummaries": True,
+        # Plan mode lets the classifier of Auto mode approve a command by default, and the user must approve each
+        # one. In code mode, the model can also enter plan mode by itself.
+        **({"useAutoModeDuringPlan": False} if code_mode or config.interaction_mode == "plan" else {}),
+        **({"autoCompactWindow": int(compact)} if compact else {}),
+        **({"env": env} if env else {}),
     }
 
 
@@ -863,6 +1260,9 @@ def mcp_config(config: SessionConfig) -> dict[str, Any]:
                 "url": config.mcp.url,
                 "headers": config.mcp.headers(),
                 "timeout": _MCP_TOOL_TIMEOUT_MS,
+                # The first turn waits for the server. The server itself marks the
+                # tools that Claude's tool search loads on demand.
+                "alwaysLoad": True,
             }
         }
     }
@@ -891,6 +1291,9 @@ def claude_argv(
     plan = config.interaction_mode == "plan"
     permission_mode = "plan" if plan else PERMISSION_MODES[config.mode]
     settings = claude_settings(config)
+    folders = [
+        folder for folder in cli_settings.value_for("claude-code", "extraFolders") or [] if Path(folder).is_dir()
+    ]
     return [
         binary,
         "-p",
@@ -914,6 +1317,9 @@ def claude_argv(
         "--allowedTools",
         f"mcp__{config.mcp.name}__*",
         *(["--mcp-config", str(mcp_config_path)] if mcp_config_path else ["--await-claim"]),
+        *(argument for folder in folders for argument in ("--add-dir", folder)),
+        # A flag must come after these: the last one can take any number of values.
+        *cli_settings.launch_flags("claude-code"),
         "--permission-mode",
         permission_mode,
         *(["--allow-dangerously-skip-permissions"] if permission_mode == "bypassPermissions" else []),
@@ -949,14 +1355,12 @@ class _Spare:
     home: tempfile.TemporaryDirectory[str]
     loop: asyncio.AbstractEventLoop
     born: float
+    account: str = ""
 
 
 _spare: _Spare | None = None
 _spare_misses: deque[float] = deque()
 _spare_lock = asyncio.Lock()
-# A Claude Code sign-out bumps this. A turn or prewarm that began before it keeps no CLI, since
-# that CLI may still hold the old login.
-_generation = 0
 
 
 def _spare_key(binary: str, config: SessionConfig, env: dict[str, str]) -> tuple[Any, ...]:
@@ -992,6 +1396,18 @@ def _spare_live(spare: _Spare) -> bool:
     )
 
 
+def _remove_home(home: tempfile.TemporaryDirectory[str]) -> None:
+    """Remove a stopped CLI's folder; a failure must not keep the next CLI up.
+
+    Args:
+        home: The folder.
+    """
+    try:
+        home.cleanup()
+    except OSError:
+        logger.exception("The folder of a stopped Claude Code was not removed")
+
+
 async def _drop_spare(spare: _Spare) -> None:
     """Kill a spare's process group and remove its folder.
 
@@ -999,11 +1415,11 @@ async def _drop_spare(spare: _Spare) -> None:
         spare: The spare.
     """
     if spare.proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(spare.proc.pid, signal.SIGKILL)
         if spare.loop is asyncio.get_running_loop():
-            await spare.proc.wait()
-    spare.home.cleanup()
+            await kill_cli(spare.proc)
+        else:
+            await asyncio.to_thread(kill_tree, spare.proc)
+    _remove_home(spare.home)
 
 
 def _expire_spare(spare: _Spare) -> None:
@@ -1015,10 +1431,16 @@ def _expire_spare(spare: _Spare) -> None:
     global _spare
     if _spare is spare:
         _spare = None
+        if IS_WINDOWS:
+            # ``taskkill`` takes a moment, and Windows removes no folder that a live process works in.
+            task = asyncio.get_running_loop().create_task(_drop_spare(spare))
+            kept_clis.closing.add(task)
+            task.add_done_callback(kept_clis.closing.discard)
+            task.add_done_callback(log_failure)
+            return
         # The loop's child watcher reaps the killed process.
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(spare.proc.pid, signal.SIGKILL)
-        spare.home.cleanup()
+        kill_tree(spare.proc)
+        _remove_home(spare.home)
 
 
 async def prewarm(config: SessionConfig) -> bool:
@@ -1034,14 +1456,15 @@ async def prewarm(config: SessionConfig) -> bool:
         Whether a spare that fits the config is parked.
     """
     global _spare
-    generation = _generation if config.login_generation is None else config.login_generation
+    account = kept_clis.account_folder(PROVIDER_ID, config.env)
+    generation = login_generation(account) if config.login_generation is None else config.login_generation
     binary = await asyncio.to_thread(find_claude)
     if binary is None:
         return False
     env = claude_env() | config.env
     key = _spare_key(binary, config, env)
     async with _spare_lock:
-        if generation != _generation:
+        if generation != login_generation(account):
             return False
         old = _spare
         if old is not None and old.key == key and _spare_live(old):
@@ -1058,21 +1481,23 @@ async def prewarm(config: SessionConfig) -> bool:
         home = tempfile.TemporaryDirectory(prefix="skynet-claude-spare-")
         try:
             proc = await asyncio.create_subprocess_exec(
-                *key[0],
+                *cli_argv(binary),
+                *key[0][1:],
                 cwd=home.name,
                 env=env | {"CLAUDE_CODE_AWAIT_FIRST_MESSAGE": "1", "CLAUDE_CODE_SPARE_DEFER_ALL_MCP": "1"},
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                start_new_session=True,
+                **new_group_kwargs(),
                 limit=_LINE_LIMIT,
             )
         except OSError:
             home.cleanup()
             _spare_misses.append(now)
             return False
+        kept_clis.record_cli(proc)
         loop = asyncio.get_running_loop()
-        _spare = _Spare(key, proc, home, loop, now)
+        _spare = _Spare(key, proc, home, loop, now, account)
         loop.call_later(_SPARE_TTL_SECONDS, _expire_spare, _spare)
         return True
 
@@ -1098,6 +1523,54 @@ async def _take_spare(key: tuple[Any, ...]) -> _Spare | None:
     return None
 
 
+def _note_context_answer(binary: str | None, request_id: object) -> None:
+    """Clear a binary's timeouts when the CLI answers ``get_context_usage``, also too late (SKY-1334).
+
+    Args:
+        binary: The binary of the session that read the answer.
+        request_id: The answer's request id.
+    """
+    late = _late_context_requests.pop(request_id, None) if isinstance(request_id, str) else None
+    for name in {binary, late} - {None}:
+        _context_timeouts.pop(name, None)
+        _silent_context_binaries.pop(name, None)
+
+
+def _note_context_timeout(binary: str | None, request_id: str) -> None:
+    """Count a ``get_context_usage`` wait that ran out, and silence the binary after enough in a row.
+
+    Args:
+        binary: The CLI binary the session runs.
+        request_id: The request that got no answer in time.
+    """
+    if binary is None:
+        return
+    _late_context_requests[request_id] = binary
+    _context_timeouts[binary] = _context_timeouts.get(binary, 0) + 1
+    if _context_timeouts[binary] >= _CONTEXT_TIMEOUTS_TO_SILENCE:
+        _silent_context_binaries[binary] = time.monotonic()
+
+
+def _context_silenced(binary: str | None) -> bool:
+    """Tell whether a binary is still silenced; a silence that is over lets one request try again.
+
+    Args:
+        binary: The CLI binary the session runs.
+
+    Returns:
+        Whether the session must not send ``get_context_usage``.
+    """
+    since = _silent_context_binaries.get(binary) if binary is not None else None
+    if binary is None or since is None:
+        return False
+    if time.monotonic() - since < _CONTEXT_SILENCE_SECONDS:
+        return True
+    del _silent_context_binaries[binary]
+    # One more timeout silences the binary again, so a CLI that never answers costs one wait per period.
+    _context_timeouts[binary] = _CONTEXT_TIMEOUTS_TO_SILENCE - 1
+    return False
+
+
 def _is_idle_output(line: bytes) -> bool:
     """Tell whether a stdout line is one that an idle kept CLI writes between turns.
 
@@ -1105,33 +1578,410 @@ def _is_idle_output(line: bytes) -> bool:
         line: One line of the CLI's stdout.
 
     Returns:
-        Whether the line is a ``control_response`` or a ``prompt_suggestion`` message.
+        Whether the line is a ``control_response``, a ``prompt_suggestion`` or
+        a ``session_state_changed`` message whose state is ``idle``.
     """
     try:
         record = json.loads(line)
     except ValueError:
         return False
-    return isinstance(record, dict) and record.get("type") in ("control_response", "prompt_suggestion")
+    if not isinstance(record, dict):
+        return False
+    # The Agent SDK types (0.3.286) say that system messages such as task notifications, session state
+    # changes and prompt suggestions can follow a result. Only the idle state change and the suggestion
+    # are proven harmless: a task notification or a ``running`` state can start a turn by itself, and any
+    # other line is not known to follow a result, so it counts as a stray turn and the next turn starts cold.
+    if record.get("type") == "system":
+        return record.get("subtype") == "session_state_changed" and record.get("state") == "idle"
+    return record.get("type") in ("control_response", "prompt_suggestion")
 
 
-@dataclass
-class _Live:
-    """A chat's ``claude`` that stays up after its turn, waiting on stdin for the next message."""
+_TASK_SUBTYPES = frozenset(
+    ("task_started", "task_progress", "task_updated", "task_notification", "background_tasks_changed")
+)
 
-    key: tuple[Any, ...]
-    proc: asyncio.subprocess.Process
-    tmpdir: tempfile.TemporaryDirectory[str] | None
+
+def _is_task_output(line: bytes) -> bool:
+    """Tell whether a stdout line comes from background tasks and not from a new turn.
+
+    Args:
+        line: One line of the CLI's stdout.
+
+    Returns:
+        Whether the line is idle output, a task ``system`` message or a line of a subagent. A request
+        to the host is none of them, whatever it names, because the CLI waits for its answer.
+    """
+    if _is_idle_output(line):
+        return True
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(record, dict):
+        return False
+    if record.get("type") == "control_request":
+        return False
+    if record.get("type") == "system" and record.get("subtype") in _TASK_SUBTYPES:
+        return True
+    # A subagent's own messages name the Agent call that started it; the main thread's do not.
+    return bool(record.get("parent_tool_use_id"))
+
+
+_TURN_TYPES = frozenset(("assistant", "user", "stream_event", "result"))
+
+
+def _begins_turn(line: bytes) -> bool:
+    """Tell whether a stdout line shows that a kept CLI works on a turn of its own.
+
+    Args:
+        line: One line of the CLI's stdout.
+
+    Returns:
+        Whether the line is a main-thread message, a result, or a ``system`` message that starts a turn.
+        Late status lines, hook messages and lines that are not JSON are not. A request to the host is not
+        either: a background subagent asks between turns too, and must not hold back the user's prompt.
+    """
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return False
+    if not isinstance(record, dict) or _is_task_output(line):
+        return False
+    if record.get("type") == "system":
+        subtype = record.get("subtype")
+        return subtype == "init" or (subtype == "session_state_changed" and record.get("state") == "running")
+    return record.get("type") in _TURN_TYPES
+
+
+def _note_text(record: dict[str, Any], texts: dict[str, str]) -> None:
+    """Keep the newest text of each subagent; the last one is its report.
+
+    Args:
+        record: One stream-json message.
+        texts: The newest text by the call that started the subagent; changed in place.
+    """
+    call_id = record.get("parent_tool_use_id")
+    if record.get("type") != "assistant" or not isinstance(call_id, str):
+        return
+    message = record.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    text = _tool_result_text(content) if isinstance(content, list) else ""
+    if text.strip():
+        texts[call_id] = text[:_REPORT_CHARS]
+
+
+def _still_waits(record: dict[str, Any]) -> bool:
+    """Tell whether a ``task_notification`` is only a pause of a subagent that waits for its own agents.
+
+    The CLI sends it with the status ``completed`` and notifies again when the subagent ends.
+
+    Args:
+        record: The notification.
+
+    Returns:
+        Whether the subagent still runs.
+    """
+    return record.get("waiting_on_agents") is True or record.get("summary_ends_in_waiting_note") is True
+
+
+def _task_ended(record: dict[str, Any], paused: set[str]) -> dict[str, Any] | None:
+    """Tell whether a task's ``system`` message says that the task ended.
+
+    A stopped subagent that waits for its own agents gets no ``task_notification``, only a ``task_updated``
+    with the status ``killed``. Any other task gets both, and its notification holds the output.
+
+    Args:
+        record: The message.
+        paused: The tasks that wait for their own agents; changed in place.
+
+    Returns:
+        The message with the task's final ``status``, or ``None`` when the task did not end.
+    """
+    task_id, subtype = record.get("task_id"), record.get("subtype")
+    if not isinstance(task_id, str):
+        return None
+    if subtype == "task_started":
+        paused.discard(task_id)
+    elif subtype == "task_notification":
+        if not _still_waits(record):
+            return record
+        paused.add(task_id)
+    elif subtype == "task_updated" and task_id in paused:
+        patch = record.get("patch")
+        if "killed" in (record.get("status"), patch.get("status") if isinstance(patch, dict) else None):
+            # No end clears ``paused``: the next turn reads this message again from the kept CLI's buffer.
+            return {**record, "status": "killed"}
+    return None
+
+
+def _note_task(line: bytes, tasks: set[str], paused: set[str], texts: dict[str, str]) -> dict[str, Any] | None:
+    """Keep the open task ids and the subagents' newest texts current from one stdout line.
+
+    Args:
+        line: One line of the CLI's stdout.
+        tasks: The open task ids; changed in place.
+        paused: The tasks that wait for their own agents; changed in place.
+        texts: The newest text of each subagent; changed in place.
+
+    Returns:
+        The parsed message when the line says that an open task ended, else ``None``.
+    """
+    with contextlib.suppress(ValueError):
+        record = json.loads(line)
+        if not isinstance(record, dict):
+            return None
+        _note_text(record, texts)
+        task_id = record.get("task_id")
+        if record.get("type") != "system" or not isinstance(task_id, str):
+            return None
+        if record.get("subtype") == "task_started":
+            tasks.add(task_id)
+        ended = _task_ended(record, paused)
+        if ended is not None and task_id in tasks:
+            tasks.discard(task_id)
+            return ended
+    return None
+
+
+def _read_end(path: Path) -> str:
+    """Read the end of a task's output file.
+
+    Args:
+        path: The file.
+
+    Returns:
+        At most ``_END_OUTPUT_CHARS`` characters, or ``""`` when the file cannot be read.
+    """
+    try:
+        with path.open("rb") as handle:
+            # A character takes at most four bytes.
+            handle.seek(max(0, os.fstat(handle.fileno()).st_size - 4 * _END_OUTPUT_CHARS))
+            return handle.read().decode("utf-8", errors="replace")[-_END_OUTPUT_CHARS:]
+    except OSError:
+        return ""
+
+
+def _subagent_report(record: dict[str, Any], text: str) -> str:
+    """Read what a completed background subagent reported.
+
+    CLI 2.1.353 describes these fields: ``handback_report`` replaces the summary, and the
+    summary is the report only under ``summary_is_report``.
+
+    Args:
+        record: The subagent's ``task_notification``.
+        text: The newest text that the subagent wrote.
+
+    Returns:
+        The report, or ``""`` when the CLI held it back or gave none.
+    """
+    handback = record.get("handback_report")
+    if isinstance(handback, dict) and isinstance(handback.get("text"), str):
+        report = handback["text"]
+    elif record.get("handback") == "withheld":
+        report = ""
+    elif record.get("summary_is_report") is True and isinstance(record.get("summary"), str):
+        report = record["summary"]
+    else:
+        report = text
+    return report.strip()[:_REPORT_CHARS]
+
+
+def _task_end(record: dict[str, Any], call_id: str, root: Path | None, text: str = "") -> BackgroundEnded:
+    """Read the end of a background task from its ``task_notification``.
+
+    Args:
+        record: The notification.
+        call_id: The call that started the task.
+        root: The CLI's task output root; a file outside it is not read.
+        text: The newest text that the call's subagent wrote.
+
+    Returns:
+        The end. A shell command gives its exit code and last output, a subagent its summary and its report.
+    """
+    # T3's ``claudeTaskOutcome``: any other status is a failure.
+    outcome = _TASK_OUTCOMES.get(str(record.get("status")), "failed")
+    raw = record.get("summary")
+    summary = raw if isinstance(raw, str) else ""
+    if record.get("summary_is_report") is True or not summary.startswith(_SHELL_SUMMARY):
+        return BackgroundEnded(
+            call_id=call_id,
+            outcome=outcome,
+            output=summary[-_END_OUTPUT_CHARS:],
+            report=_subagent_report(record, text) if outcome == "completed" else "",
+        )
+    code = _SUMMARY_EXIT_CODE.search(summary)
+    output = ""
+    file = record.get("output_file")
+    if root is not None and isinstance(file, str) and file:
+        path = Path(file).resolve()
+        if path.is_relative_to(root.resolve()):
+            output = _read_end(path)
+    return BackgroundEnded(
+        call_id=call_id, outcome=outcome, exit_code=int(code[1]) if code is not None else None, output=output
+    )
+
+
+def _lost_work(calls: Mapping[str, str], tasks: set[str], owes: bool, reason: str) -> list[BackgroundEnded | Notice]:
+    """Word what stops with a CLI that no turn takes.
+
+    Args:
+        calls: The call that started each task, by task id.
+        tasks: The open task ids.
+        owes: Whether the CLI still owed a reply about a task that ended.
+        reason: Why the CLI ends.
+
+    Returns:
+        The ends of the open calls, and a notice about the reply.
+    """
+    lost: list[BackgroundEnded | Notice] = [*open_calls(calls, tasks, reason)]
+    if owes:
+        # The CLI does not show whether it already used the task's result, so the text does not say that it did not.
+        message = f"{_LOST_REPLY[reason]} Claude Code may not have replied to a background task that ended."
+        lost.append(Notice(level="warning", message=message))
+    return lost
+
+
+@dataclass(kw_only=True, eq=False)
+class _Live(KeptCli):
+    """A chat's ``claude`` that stays up after its turn, waiting on stdin for the next message.
+
+    The table above :class:`KeptCli` gives the states. ``ClaudeCodeSession._park`` sets the first one, and
+    :func:`_watch_live` moves the CLI on.
+    """
+
     stderr_task: asyncio.Task[None] | None
     reader: asyncio.Future[bytes] | None
     stderr_tail: deque[str]
-    loop: asyncio.AbstractEventLoop
-    timer: asyncio.TimerHandle | None = None
+    # The subagents that wait for their own agents.
+    paused_tasks: set[str] = field(default_factory=set)
+    # The newest text of each subagent, by the call that started it.
+    texts: dict[str, str] = field(default_factory=dict)
+    # The end that each requested stop waits for, by task id.
+    stops: dict[str, asyncio.Future[SubagentOutcome]] = field(default_factory=dict)
+    # Where the CLI writes the output of its tasks.
+    tail_root: Path | None = None
+    # The ends of background tasks and the first line of the turn that the CLI started by itself,
+    # kept for the next turn that takes the CLI.
+    buffer: deque[bytes] = field(default_factory=deque)
+    # Whether permission requests between turns get the answer of Full access, and not a decline.
+    full_access: bool = False
+    # Whether the CLI started in code mode; the switch can change while it runs.
+    code_mode: bool = False
+    # The last total spend that the CLI reported, or None when no turn read one after a resume.
+    spent: float | None = None
+
+    def lost(self, reason: str) -> list[BackgroundEnded | Notice]:
+        """Word what stops with this CLI, with the notice about a reply that was due.
+
+        Args:
+            reason: Why the CLI ends.
+
+        Returns:
+            The ends of the open calls, and the notice. An app close gives no notice.
+        """
+        return _lost_work(self.task_calls, self.open_tasks, self.owes and reason in _LOST_REPLY, reason)
+
+    async def shut(self) -> None:
+        """Stop the CLI as a turn's close does."""
+        session = ClaudeCodeSession()
+        session._adopt(self)
+        await session._stop_process()
+
+    async def stop_task(self, task_id: str) -> SubagentOutcome | None:
+        """Stop one background task; :func:`_watch_live` reads its end.
+
+        Args:
+            task_id: The task.
+
+        Returns:
+            How the task ended, or ``None`` when no end comes within two seconds.
+        """
+        if self.proc.stdin is None:
+            return None
+        request = {
+            "type": "control_request",
+            "request_id": f"stop-{uuid.uuid4()}",
+            "request": {"subtype": "stop_task", "task_id": task_id},
+        }
+        end = self.stops.setdefault(task_id, asyncio.get_running_loop().create_future())
+        try:
+            self.proc.stdin.write(json.dumps(request).encode() + b"\n")
+            await self.proc.stdin.drain()
+            return await asyncio.wait_for(asyncio.shield(end), _SUBAGENT_STOP_SECONDS)
+        except (OSError, TimeoutError):
+            return None
 
 
-# The kept CLIs by session id, oldest use first.
-_live: OrderedDict[str, _Live] = OrderedDict()
-# Background closes of kept CLIs; the loop holds tasks only weakly.
-_live_ends: set[asyncio.Task[None]] = set()
+def _live(session_id: str) -> _Live | None:
+    """Return the kept ``claude`` of a session.
+
+    Args:
+        session_id: The CLI's session id.
+
+    Returns:
+        The kept CLI, or ``None``.
+    """
+    entry = kept_clis.kept.get(session_id)
+    return entry if isinstance(entry, _Live) else None
+
+
+async def _watch_live(session_id: str, entry: _Live) -> None:
+    """Read a kept CLI's stdout until it starts a turn by itself, then call its ``on_wake``.
+
+    The read future is shielded, so a turn that takes the CLI goes on with the same read.
+
+    Args:
+        session_id: The CLI's session id.
+        entry: The kept CLI.
+    """
+    stdout = entry.proc.stdout
+    if stdout is None:
+        return
+    while True:
+        if entry.unread:
+            line = entry.unread.popleft()
+        else:
+            if entry.reader is None:
+                entry.reader = asyncio.ensure_future(stdout.readline())
+            try:
+                line = await asyncio.shield(entry.reader)
+            except ValueError:
+                line = b" "
+            entry.reader = None
+        if not line:
+            entry.watcher = None
+            kept_clis.lose(session_id, entry, LOST_CLI_CLOSED)
+            return
+        if _is_task_output(line):
+            if (ended := _note_task(line, entry.open_tasks, entry.paused_tasks, entry.texts)) is not None:
+                entry.buffer.append(line)
+                entry.reply_until = time.monotonic() + kept_clis.REPLY_SECONDS
+                # The next turn may come hours later, so the chat learns of the end now.
+                call_id = entry.task_calls.get(ended["task_id"])
+                if call_id is not None:
+                    end = _task_end(ended, call_id, entry.tail_root, entry.texts.get(call_id, ""))
+                    stop = entry.stops.pop(ended["task_id"], None)
+                    if stop is not None and not stop.done():
+                        stop.set_result(_TASK_OUTCOMES.get(str(ended.get("status")), "failed"))
+                    if entry.on_background_end is not None:
+                        entry.on_background_end([end])
+            kept_clis.set_limit(session_id, entry)
+            continue
+        answer = _between_turns_answer(line, entry.full_access)
+        if answer is not None and entry.proc.stdin is not None:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                entry.proc.stdin.write(json.dumps(answer).encode() + b"\n")
+                await entry.proc.stdin.drain()
+            continue
+        if not _begins_turn(line):
+            continue
+        entry.buffer.append(line)
+        entry.woke = True
+        entry.watcher = None
+        kept_clis.set_limit(session_id, entry)
+        if entry.on_wake is not None:
+            entry.wake = entry.on_wake()
+        return
 
 
 def _live_key(binary: str, config: SessionConfig, env: dict[str, str]) -> tuple[Any, ...]:
@@ -1155,60 +2005,6 @@ def _live_key(binary: str, config: SessionConfig, env: dict[str, str]) -> tuple[
     )
 
 
-def _kill_live(entry: _Live) -> None:
-    """Kill a kept CLI's process group at once and remove its folder.
-
-    Args:
-        entry: The kept CLI.
-    """
-    if entry.timer is not None:
-        entry.timer.cancel()
-    if entry.proc.returncode is None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(entry.proc.pid, signal.SIGKILL)
-    if entry.tmpdir is not None:
-        entry.tmpdir.cleanup()
-
-
-async def _end_live(entry: _Live) -> None:
-    """Stop a kept CLI as a turn's close does; a CLI of another loop is killed at once.
-
-    Args:
-        entry: The kept CLI.
-    """
-    if entry.loop is not asyncio.get_running_loop():
-        _kill_live(entry)
-        return
-    if entry.timer is not None:
-        entry.timer.cancel()
-    session = ClaudeCodeSession()
-    session._adopt(entry)
-    await session._stop_process()
-
-
-def _end_live_soon(entry: _Live) -> None:
-    """Stop a kept CLI in the background, so the caller does not wait for its exit.
-
-    Args:
-        entry: The kept CLI.
-    """
-    task = entry.loop.create_task(_end_live(entry))
-    _live_ends.add(task)
-    task.add_done_callback(_live_ends.discard)
-
-
-def _expire_live(session_id: str, entry: _Live) -> None:
-    """Close a kept CLI after its idle time, if no turn took or replaced it.
-
-    Args:
-        session_id: The CLI's session id.
-        entry: The kept CLI.
-    """
-    if _live.get(session_id) is entry:
-        del _live[session_id]
-        _end_live_soon(entry)
-
-
 async def _take_live(session_id: str, key: tuple[Any, ...] | None) -> _Live | None:
     """Take the kept CLI of a session when it fits a turn; one that does not fit is stopped.
 
@@ -1221,59 +2017,62 @@ async def _take_live(session_id: str, key: tuple[Any, ...] | None) -> _Live | No
     Returns:
         The kept CLI, or ``None`` for a cold start.
     """
-    entry = _live.pop(session_id, None)
+    entry = _live(session_id)
     if entry is None:
         return None
+    del kept_clis.kept[session_id]
     if (
         key is not None
         and entry.key == key
         and entry.proc.returncode is None
         and entry.loop is asyncio.get_running_loop()
     ):
-        if entry.timer is not None:
-            entry.timer.cancel()
+        kept_clis.release(entry)
         return entry
-    await _end_live(entry)
+    await kept_clis.end(entry)
     return None
 
 
-def _kill_all_live() -> None:
-    """Kill every kept CLI and the spare at interpreter exit, so no ``claude`` outlives the backend."""
-    while _live:
-        _kill_live(_live.popitem()[1])
+def _kill_spare() -> None:
+    """Kill the spare at interpreter exit, so no ``claude`` outlives the backend."""
     if _spare is not None:
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(_spare.proc.pid, signal.SIGKILL)
+        kill_tree(_spare.proc)
 
 
-atexit.register(_kill_all_live)
+atexit.register(_kill_spare)
 
 
-def login_generation() -> int:
-    """Return the Claude Code sign-out count.
+def login_generation(account: str = "") -> int:
+    """Return the Claude Code sign-out count of one account; an update of the CLI counts for each account.
 
     A caller reads it before the login token and passes it as ``SessionConfig.login_generation``,
     so a sign-out between the two reads keeps no CLI with the old token.
 
+    Args:
+        account: The added account's folder, or ``""`` for the first account.
+
     Returns:
         The count.
     """
-    return _generation
+    return kept_clis.login_count(PROVIDER_ID, account)
 
 
-async def stop_kept_clis() -> None:
-    """Stop the spare and every kept ``claude``, so none keeps a login that the user signed out of.
+async def _stop_spare(account: str | None) -> None:
+    """Stop the spare, so it keeps no login that the user signed out of, and no old binary.
 
-    A turn that runs now stops its CLI at its end, and a prewarm that runs now parks no spare.
+    Args:
+        account: The account's folder, or ``None`` for each account.
     """
-    global _spare, _generation
-    _generation += 1
+    global _spare
+    spare = None
     async with _spare_lock:
-        spare, _spare = _spare, None
+        if _spare is not None and account in (None, _spare.account):
+            spare, _spare = _spare, None
     if spare is not None:
         await _drop_spare(spare)
-    while _live:
-        _kill_live(_live.popitem()[1])
+
+
+kept_clis.spare_stops[PROVIDER_ID] = _stop_spare
 
 
 class ClaudeCodeSession:
@@ -1287,31 +2086,59 @@ class ClaudeCodeSession:
         self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
         self._stderr_task: asyncio.Task[None] | None = None
         self._reader: asyncio.Future[bytes] | None = None
-        # Lines a spare's claim read before its answer; the turn reads them first.
+        # Lines read ahead of the turn, as before a claim's answer, or not handled by it; they come before stdout.
         self._early: deque[bytes] = deque()
         self._stderr_tail: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
         self._pending: dict[str, dict[str, Any]] = {}
         self._inputs: dict[str, dict[str, Any]] = {}
         self._started_tools: set[str] = set()
         self._tool_names: dict[str, str] = {}
+        # Rows that only a permission request opened, with their script if it is certain. The CLI may never
+        # report such a call's end, so the answer, the script's end or the turn's end closes the row.
+        self._asked: dict[str, str | None] = {}
+        self._code_mode = False
+        self._ended: set[str] = set()
+        self._ends: list[ToolFinished] = []
+        self._scripts: set[str] = set()
         self._tails: dict[str, _Tail] = {}
         self._subagents: dict[str, str] = {}
         self._task_outcomes: dict[str, SubagentOutcome] = {}
         self._stop_waiters: dict[str, asyncio.Future[SubagentOutcome]] = {}
         self._tail_root = Path("/tmp")
         self._steers: set[str] = set()
+        self._prompt_uuid: str | None = None
+        self._prompt_queued = False
+        # The session also got a turn that the CLI began by itself, so it holds more prompts than this turn sent.
+        self._joined = False
+        # The turn's last own message is the CLI's typed "authentication_failed" error.
+        self._auth_failed = False
         self._held: TurnCompleted | None = None
         self._announced_limits: set[str] = set()
         self._usage_request: str | None = None
         self._title_message = ""
         self._title_request: str | None = None
         self._title_deadline = 0.0
+        # The ``get_context_usage`` request that waits for its answer after the result (SKY-1334).
+        self._context_request: str | None = None
+        self._cwd = Path()
+        self._context_deadline = 0.0
+        # The CLI binary this turn runs; :data:`_silent_context_binaries` is keyed by it.
+        self._binary: str | None = None
+        # A kept CLI wrote turn output while the context answer was awaited, so it must not be kept.
+        self._stray = False
         # T3 ``ClaudeScopedLimitNames.overageIncluded``: the model the 7-day overage-included window counts.
         self._overage_included: str | None = None
         self._usage: UsageUpdated | None = None
         self._last_usage: dict[str, Any] = {}
+        # Why a hook of the user blocked the prompt.
+        self._hook_block = ""
+        # The CLI reports the total spend of its process. A turn costs what it adds to the total before it,
+        # which is ``None`` for a resumed session: its first total also counts the session's earlier spend.
+        self._spent: float | None = 0.0
+        self._spent_before: float | None = 0.0
         self._context_window: int | None = None
-        self._permission_mode = PERMISSION_MODES[ChatMode.SUPERVISED]
+        self._full_access = False
+        self._planning = False
         self._session_id: str | None = None
         self._interrupted = False
         # A steer waits for the turn's own prompt, so the CLI reads the user's messages in order.
@@ -1323,10 +2150,54 @@ class ClaudeCodeSession:
         self._keep = False
         # Tasks with a task_started and no task_notification; such a task can start a turn after this one.
         self._open_tasks: set[str] = set()
-        self._generation = _generation
+        self._paused_tasks: set[str] = set()
+        self._task_calls: dict[str, str] = {}
+        # The newest text of each subagent, by the call that started it.
+        self._texts: dict[str, str] = {}
+        # Starts a turn when the kept CLI begins one by itself, as after background tasks end.
+        self._on_wake: Callable[[], asyncio.Task[None] | None] | None = None
+        self._on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = None
+        self._away = False
+        # A background task ended and the CLI began no turn since, so it can still begin one about that end.
+        self._reply_due = False
+        # The calls whose tool result came. A task that ends before its call's result ran in the foreground.
+        self._finished_tools: set[str] = set()
+        self._account = ""
+        self._generation = 0
 
     async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
         """Start ``claude``, send the prompt and stream the turn's events.
+
+        Each way out of the turn passes here, so a CLI that does not stay up ends its open calls in the turn.
+
+        Args:
+            config: The session config.
+            prompt: The user message.
+
+        Yields:
+            Provider events, ending with exactly one ``TurnCompleted``.
+        """
+        async for event in self._run_turn(config, prompt):
+            if isinstance(event, TurnCompleted) and not self._keep:
+                for lost in self._lose_tasks(LOST_CLI_CLOSED if event.stop_reason == "end_turn" else LOST_TURN_ENDED):
+                    yield lost
+            yield event
+
+    def _lose_tasks(self, reason: str) -> list[BackgroundEnded]:
+        """End the calls whose tasks stop with this turn's CLI, once.
+
+        Args:
+            reason: Why the CLI ends.
+
+        Returns:
+            One ``BackgroundEnded`` for each open call.
+        """
+        lost = open_calls(self._task_calls, self._open_tasks, reason)
+        self._open_tasks.clear()
+        return lost
+
+    async def _run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Run the turn for :meth:`run_turn`, which ends the calls that this leaves open.
 
         Args:
             config: The session config.
@@ -1336,24 +2207,100 @@ class ClaudeCodeSession:
             Provider events, ending with exactly one ``TurnCompleted``.
         """
         self._session_id = config.resume_id
-        self._generation = _generation if config.login_generation is None else config.login_generation
+        self._account = kept_clis.account_folder(PROVIDER_ID, config.env)
+        self._generation = (
+            login_generation(self._account) if config.login_generation is None else config.login_generation
+        )
         self._title_message = title_input(config.title_message)
-        self._permission_mode = "plan" if config.interaction_mode == "plan" else PERMISSION_MODES[config.mode]
-        binary = await asyncio.to_thread(find_claude)
+        self._full_access = config.mode is ChatMode.FULL_ACCESS
+        self._planning = config.interaction_mode == "plan"
+        self._on_wake, self._on_background_end = config.on_wake, config.on_background_end
+        self._away = config.wake
+        binary = str(config.launcher) if config.launcher else await asyncio.to_thread(find_claude)
         if binary is None:
             yield TurnCompleted(resume_id=self._session_id, stop_reason="error", error="Claude Code is not installed.")
             return
+        self._binary = binary
+        self._cwd = config.cwd
         env = claude_env() | config.env
         self._tail_root = _task_output_root(env)
         resume_id, resume_at = config.resume_id, None
         key = _live_key(binary, config, env)
-        self._keep_key = key if config.keep_alive else None
+        self._keep_key = key if config.keep_alive and config.launcher is None else None
         reused = False
-        if resume_id:
-            # A fork or rollback rewrites the session, so it needs a new CLI.
-            live = await _take_live(resume_id, None if config.fork or config.rollback_turns else key)
+        if config.wake:
+            # The kept CLI began this turn by itself; it streams here with no user message.
+            woken = _live(resume_id or "")
+            # The background work belongs to the folder and settings of the CLI that started it, so the wake
+            # keeps that CLI's own key: a later turn with other settings starts a new CLI.
+            key = woken.key if woken is not None else key
+            self._keep_key = key if config.keep_alive else None
+            taken = woken if woken is not None and woken.woke else None
+            gone = open_calls(taken.task_calls, taken.open_tasks, LOST_CLI_CLOSED) if taken is not None else []
+            live = await _take_live(resume_id, key) if taken is not None and resume_id else None
+            if live is None or not await self._reuse(live, config):
+                for event in gone:
+                    yield event
+                yield TurnCompleted(
+                    resume_id=resume_id, stop_reason="error", error="The background work ended.", resume_failed=True
+                )
+                return
+            reused = True
+        elif resume_id:
+            # The table above ``KeptCli`` gives the decisions. A rollback rewrites the session, so it needs a new CLI.
+            fits = None if config.rollback_turns else key
+            kept = _live(resume_id)
+            # The CLI's own turn is in the session even when this turn cannot take that CLI.
+            self._joined = kept is not None and kept.woke
+            if config.fork:
+                # A fork writes a new session. The kept CLI is the source chat's, with its work and its reply.
+                kept = None
+            # A CLI that owes a reply of its own gives it first, whatever this turn's settings are.
+            owned = kept.key if fits is not None and kept is not None and kept.owes else fits
+            lost: list[BackgroundEnded | Notice] = []
+            if kept is not None:
+                reason = LOST_CLI_CLOSED if fits == kept.key else LOST_SETTINGS_CHANGED if fits else LOST_CHAT_REWOUND
+                lost = _lost_work(kept.task_calls, kept.open_tasks, kept.owes, reason)
+            live = await _take_live(resume_id, owned) if kept is not None else None
             reused = live is not None and await self._reuse(live, config)
+            if live is not None and reused and owned != key:
+                await self._await_own_turn(min(live.reply_until, time.monotonic() + kept_clis.BEGIN_SECONDS))
+            if reused and any(map(_begins_turn, self._early)):
+                self._joined = True
+                said = False
+                async for event in self._stream_turn():
+                    if not isinstance(event, TurnCompleted):
+                        said = said or (isinstance(event, TextDelta) and event.parent_call_id is None)
+                        yield event
+                    elif event.stop_reason == "interrupted":
+                        yield event
+                        return
+                if said:
+                    yield TextDelta(text="\n\n")
+                self._turn_done, self._last_usage = False, {}
+            if reused and (owned != key or self._proc is None or self._proc.returncode is not None):
+                for line in list(self._early):
+                    # A task can end during the wait, so its real end counts.
+                    if (ended := _note_task(line, self._open_tasks, self._paused_tasks, self._texts)) is not None:
+                        self._reply_due = True
+                        for event in self._settle_task(ended):
+                            yield event
+                reason = LOST_SETTINGS_CHANGED if owned != key else LOST_CLI_CLOSED
+                lost = _lost_work(self._task_calls, self._open_tasks, self._reply_due, reason)
+                await self._stop_process()
+                reused = False
+            if not reused:
+                for event in lost:
+                    yield event
         if resume_id and not reused:
+            if config.leave_session:
+                yield TurnCompleted(
+                    resume_id=None,
+                    stop_reason="error",
+                    error="The turn needs a new session.",
+                    resume_failed=True,
+                )
+                return
             transcript = await asyncio.to_thread(_transcript_path, env, resume_id, config.cwd)
             if transcript is not None and config.fork and transcript.parent.name != project_folder_name(config.cwd):
                 transcript = await asyncio.to_thread(_fork_transcript, env, transcript, config.cwd)
@@ -1368,7 +2315,10 @@ class ClaudeCodeSession:
                     resume_failed=True,
                 )
                 return
-        spare = None if resume_id else await _take_spare(_spare_key(binary, config, env))
+        if not reused:
+            self._code_mode = _code_mode(config)
+        # The spare is a CLI outside the launcher, and it belongs to the user's next chat.
+        spare = None if resume_id or config.launcher else await _take_spare(_spare_key(binary, config, env))
         claimed = spare is not None and await self._claim(spare, config)
         if not claimed and not reused:
             try:
@@ -1383,7 +2333,16 @@ class ClaudeCodeSession:
                 {
                     "type": "control_request",
                     "request_id": self._new_request_id(),
-                    "request": {"subtype": "initialize"},
+                    "request": {
+                        "subtype": "initialize",
+                        # CLI 2.1.353 drops a claim's appendSystemPrompt; only initialize applies it.
+                        # On Windows, ``_start`` leaves the prompt out of the arguments.
+                        **(
+                            {"appendSystemPrompt": config.system_prompt}
+                            if (claimed or IS_WINDOWS) and config.system_prompt
+                            else {}
+                        ),
+                    },
                 }
             )
         if claimed:
@@ -1402,19 +2361,59 @@ class ClaudeCodeSession:
                 "request": {"subtype": "get_usage", "skip_behaviors": True},
             }
         )
-        content = await asyncio.to_thread(prompt_content, prompt, config.attachments)
         if self._interrupted:
             # A Stop during the setup sends no prompt, so no tool runs after it.
             yield TurnCompleted(resume_id=self._session_id or resume_id, stop_reason="interrupted")
             return
-        await self._send(self._user_message(content))
+        if not config.wake:
+            content = await asyncio.to_thread(prompt_content, prompt, config.attachments)
+            message = self._user_message(content)
+            self._prompt_uuid = message["uuid"]
+            self._prompt_queued = False
+            self._auth_failed = False
+            await self._send(message)
         self._prompted = True
-        if self._title_message:
+        if self._title_message and not config.wake:
             # The CLI answers control requests while the turn runs, so the title lands in about a second.
             await self._ask_title()
         final: TurnCompleted | None = None
+        async for event in self._stream_turn():
+            if isinstance(event, TurnCompleted):
+                final = event
+            else:
+                yield event
+        assert final is not None
+        if final.stop_reason == "end_turn":
+            await self._ask_context_usage()
+            for event in await self._read_after_result(prompt, bool(config.attachments)):
+                yield event
+        self._keep = (
+            self._keep_key is not None
+            # A hook that blocked the message ran no turn, so the CLI and its background tasks are as before.
+            and (final.stop_reason == "end_turn" or bool(self._hook_block and final.error == self._hook_block))
+            and not self._interrupted
+            and not self._steers
+            and not self._pending
+            and not self._inputs
+            # Claude Code keeps the CLI up while background tasks run, and their end starts a new turn.
+            and (not self._open_tasks or self._on_wake is not None)
+            and not self._stray
+            and self._can_park()
+        )
+        yield final
+
+    async def _stream_turn(self) -> AsyncIterator[ProviderEvent]:
+        """Stream the CLI's output until a turn ends.
+
+        Yields:
+            Provider events, ending with exactly one ``TurnCompleted``.
+        """
+        final: TurnCompleted | None = None
         while final is None:
-            line = await self._read_line(_TAIL_POLL_SECONDS if self._tails else None)
+            while self._ends:
+                yield self._ends.pop(0)
+            # A denied call sends no line, so an open one keeps the loop awake for its end.
+            line = await self._read_line(_TAIL_POLL_SECONDS if self._tails or self._asked else None)
             for event in self._poll_tails():
                 yield event
             if line is None:
@@ -1437,18 +2436,9 @@ class ClaudeCodeSession:
         for event in self._poll_tails(final=True):
             yield event
         self._tails.clear()
-        if final.stop_reason == "end_turn":
-            for event in await self._read_after_result(prompt, bool(config.attachments)):
-                yield event
-        self._keep = (
-            self._keep_key is not None
-            and final.stop_reason == "end_turn"
-            and not self._interrupted
-            and not self._steers
-            and not self._pending
-            and not self._inputs
-            and not self._open_tasks
-        )
+        self._end_asked(list(self._asked), _NO_RESULT, is_error=final.stop_reason != "end_turn")
+        while self._ends:
+            yield self._ends.pop(0)
         yield final
 
     async def respond(self, request_id: str, decision: ApprovalDecision) -> None:
@@ -1461,25 +2451,42 @@ class ClaudeCodeSession:
         pending = self._pending.pop(request_id, None)
         if pending is None:
             return
+        if pending["once"] and decision is ApprovalDecision.ACCEPT_FOR_SESSION:
+            decision = ApprovalDecision.ACCEPT
         result = permission_result(
-            decision, pending["tool_name"], pending["input"], pending["tool_use_id"], pending["suggestions"]
+            decision,
+            pending["tool_name"],
+            pending["input"],
+            pending["tool_use_id"],
+            pending["suggestions"],
+            **({"declined": USER_AWAY} if self._away else {}),
         )
         await self._reply(request_id, result)
+        if result["behavior"] == "deny":
+            self._end_asked([str(pending["tool_use_id"] or "")], result["message"], is_error=True)
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
-        """Answer an ``AskUserQuestion`` request (T3 ``claudeSdkUserInputAnswers``).
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
+        """Answer an ``AskUserQuestion`` request (T3 ``claudeSdkUserInputAnswers``) or an MCP server's form.
 
         Args:
             request_id: The ``UserInputRequested.request_id``.
             answers: Question id (its text) to the picked labels or the typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         pending = self._inputs.pop(request_id, None)
         if pending is None:
-            return
+            return False
+        if "form" in pending:
+            return await self._reply(request_id, pending["form"].respond(answers))
         tool_use = {} if pending["tool_use_id"] is None else {"toolUseID": pending["tool_use_id"]}
-        await self._reply(
+        if self._away and not answers:
+            # An empty answer reads as if the user saw the questions.
+            return await self._reply(request_id, {"behavior": "deny", "message": USER_AWAY, **tool_use})
+        return await self._reply(
             request_id,
             {
                 "behavior": "allow",
@@ -1519,6 +2526,9 @@ class ClaudeCodeSession:
             return
         for request_id, pending in list(self._inputs.items()):
             self._inputs.pop(request_id, None)
+            if "form" in pending:
+                await self._reply(request_id, CANCEL)
+                continue
             tool_use = {} if pending["tool_use_id"] is None else {"toolUseID": pending["tool_use_id"]}
             await self._reply(request_id, {"behavior": "deny", "message": _CANCELLED, **tool_use})
         await self._send(
@@ -1526,16 +2536,18 @@ class ClaudeCodeSession:
         )
 
     async def stop_subagent(self, call_id: str) -> SubagentOutcome | None:
-        """Stop one subagent with the SDK's ``stop_task`` control request (T3 ``stopSubagent``).
+        """Stop one subagent or background command with the SDK's ``stop_task`` request (T3 ``stopSubagent``).
 
         Args:
-            call_id: The ``tool_use_id`` of the call that started the subagent.
+            call_id: The ``tool_use_id`` of the call that started the work.
 
         Returns:
             The outcome of the task's ``task_notification``, or ``None`` when the task is
             unknown, the CLI is gone, or no outcome comes within two seconds.
         """
-        task_id = self._subagents.get(call_id)
+        task_id = self._subagents.get(call_id) or next(
+            (task for task, call in self._task_calls.items() if call == call_id), None
+        )
         if task_id is None:
             return None
         if task_id in self._task_outcomes:
@@ -1567,6 +2579,10 @@ class ClaudeCodeSession:
             return
         self._closed = True
         if not (self._keep and not self._interrupted and self._park()):
+            # The turn's last event said that the CLI stays, so its stream cannot tell this end.
+            lost = self._lose_tasks(LOST_CLI_CLOSED) if self._keep else []
+            if lost and self._on_background_end is not None:
+                self._on_background_end([*lost])
             await self._stop_process()
 
     async def _claim(self, spare: _Spare, config: SessionConfig) -> bool:
@@ -1581,13 +2597,9 @@ class ClaudeCodeSession:
         """
         self._proc, self._tmpdir = spare.proc, spare.home
         self._stderr_task = asyncio.create_task(self._drain_stderr())
-        # The spare started with no system prompt. The claim applies the per-session prompt
-        # options; an initialize after it does not set the system prompt again.
-        request = {
-            "subtype": "claim_session",
-            "cwd": str(config.cwd),
-            **({"appendSystemPrompt": config.system_prompt} if config.system_prompt else {}),
-        }
+        # The spare started with no system prompt. CLI 2.1.353 drops a claim's appendSystemPrompt,
+        # so only the initialize after the claim sends it.
+        request = {"subtype": "claim_session", "cwd": str(config.cwd)}
         if await self._await_answer(request, _SPARE_CLAIM_SECONDS):
             return True
         _spare_misses.append(time.monotonic())
@@ -1597,10 +2609,9 @@ class ClaudeCodeSession:
     async def _reuse(self, entry: _Live, config: SessionConfig) -> bool:
         """Take a kept CLI for this turn and give it the turn's MCP server; a failure stops it.
 
-        The answer to ``mcp_set_servers`` also shows that the CLI still reads its stdin. Any
-        line before the answer other than a ``control_response`` or a ``prompt_suggestion``
-        (a ``system`` line included) can start a turn that the CLI began by itself after the
-        last one ended. Its output would end this turn early, so the CLI is stopped.
+        The answer to ``mcp_set_servers`` also shows that the CLI still reads its stdin. The lines
+        before the answer stay in ``_early``. When one of them begins a turn of the CLI's own
+        (:func:`_begins_turn`), the caller streams that turn before it sends a prompt.
 
         Args:
             entry: The kept CLI that ``_take_live`` gave.
@@ -1611,10 +2622,26 @@ class ClaudeCodeSession:
         """
         self._adopt(entry)
         request = {"subtype": "mcp_set_servers", "servers": mcp_config(config)["mcpServers"]}
-        if await self._await_answer(request, _LIVE_REUSE_SECONDS) and all(map(_is_idle_output, self._early)):
+        if await self._await_answer(request, _LIVE_REUSE_SECONDS):
             return True
         await self._stop_process()
         return False
+
+    async def _await_own_turn(self, deadline: float) -> None:
+        """Wait until the reused CLI begins a turn by itself; the lines stay in ``_early``.
+
+        Args:
+            deadline: The end of the wait, on the monotonic clock.
+        """
+        lines: list[bytes] = []
+        while not self._interrupted and not any(map(_begins_turn, lines[-1:])):
+            left = deadline - time.monotonic()
+            # A line that is already read costs no wait, also after the deadline.
+            line = await self._read_line(left) if self._early or left > 0 else None
+            if not line:
+                break
+            lines.append(line)
+        self._early.extendleft(reversed(lines))
 
     def _adopt(self, entry: _Live) -> None:
         """Make a kept CLI this session's process.
@@ -1624,6 +2651,30 @@ class ClaudeCodeSession:
         """
         self._proc, self._tmpdir, self._stderr_task = entry.proc, entry.tmpdir, entry.stderr_task
         self._reader, self._stderr_tail = entry.reader, entry.stderr_tail
+        self._early.extend(entry.buffer)
+        self._early.extend(entry.unread)
+        self._reply_due = self._reply_due or time.monotonic() < entry.reply_until
+        self._open_tasks |= entry.open_tasks
+        self._paused_tasks |= entry.paused_tasks
+        self._task_calls |= entry.task_calls
+        self._texts |= entry.texts
+        self._spent = self._spent_before = entry.spent
+        self._code_mode = entry.code_mode
+
+    def _can_park(self) -> bool:
+        """Tell whether the CLI is up, and no sign-out or update came since the turn began.
+
+        Returns:
+            Whether :meth:`_park` can keep it.
+        """
+        proc = self._proc
+        return (
+            self._generation == login_generation(self._account)
+            and proc is not None
+            and proc.returncode is None
+            and proc.stdin is not None
+            and not proc.stdin.is_closing()
+        )
 
     def _park(self) -> bool:
         """Keep the CLI up for the chat's next turn, and close the oldest kept CLI over the cap.
@@ -1632,23 +2683,42 @@ class ClaudeCodeSession:
             Whether the CLI is kept; when not, the caller stops it.
         """
         proc, key, session_id = self._proc, self._keep_key, self._session_id
-        if key is None or not session_id or proc is None or proc.returncode is not None:
+        if key is None or not session_id or proc is None or not self._can_park():
             return False
-        if self._generation != _generation:
-            return False
-        if proc.stdin is None or proc.stdin.is_closing():
+        watched = self._on_wake is not None and bool(self._open_tasks or self._reply_due or self._early)
+        if not watched and kept_clis.full_of_work(session_id):
+            # The cap would end this idle CLI next. The caller waits for its stop, so the chat's next
+            # turn cannot resume the session while this CLI still runs.
             return False
         loop = asyncio.get_running_loop()
-        entry = _Live(key, proc, self._tmpdir, self._stderr_task, self._reader, self._stderr_tail, loop)
-        entry.timer = loop.call_later(_LIVE_IDLE_SECONDS, _expire_live, session_id, entry)
+        entry = _Live(
+            provider_id=PROVIDER_ID,
+            account=self._account,
+            key=key,
+            proc=proc,
+            tmpdir=self._tmpdir,
+            stderr_task=self._stderr_task,
+            reader=self._reader,
+            stderr_tail=self._stderr_tail,
+            loop=loop,
+            spent=self._spent,
+            code_mode=self._code_mode,
+            unread=deque(self._early),
+        )
         self._proc = self._tmpdir = self._stderr_task = self._reader = None
         self._stderr_tail = deque(maxlen=_STDERR_TAIL_LINES)
-        old = _live.pop(session_id, None)
-        _live[session_id] = entry
-        if old is not None:
-            _end_live_soon(old)
-        while len(_live) > _LIVE_LIMIT:
-            _end_live_soon(_live.popitem(last=False)[1])
+        if watched:
+            entry.on_wake, entry.open_tasks = self._on_wake, set(self._open_tasks)
+            entry.paused_tasks = set(self._paused_tasks)
+            entry.task_calls = dict(self._task_calls)
+            entry.texts = {call: text for call, text in self._texts.items() if call in self._task_calls.values()}
+            entry.full_access, entry.on_background_end = self._full_access, self._on_background_end
+            entry.tail_root = self._tail_root
+            if self._reply_due or self._early:
+                entry.reply_until = time.monotonic() + kept_clis.REPLY_SECONDS
+            entry.watcher = loop.create_task(_watch_live(session_id, entry))
+            entry.watcher.add_done_callback(log_failure)
+        kept_clis.park(session_id, entry)
         return True
 
     async def _await_answer(self, request: dict[str, Any], wait_seconds: float) -> bool:
@@ -1687,18 +2757,81 @@ class ClaudeCodeSession:
             early.append(line)
         return False
 
+    async def _ask_context_usage(self) -> None:
+        """Ask the CLI for its context report once the turn ends; :meth:`_read_after_result` reads the answer.
+
+        The question goes out after the result, not during the stream, so it
+        never delays a reply. The answer comes with the title and suggestion
+        lines, so no line of a later turn is read here. A CLI binary that let
+        two waits in a row run out is not asked again, until it answers late
+        or :data:`_CONTEXT_SILENCE_SECONDS` pass.
+        """
+        proc = self._proc
+        if _context_silenced(self._binary) or proc is None or proc.stdin is None or proc.stdin.is_closing():
+            return
+        request_id = self._new_request_id()
+        try:
+            await self._send(
+                {"type": "control_request", "request_id": request_id, "request": {"subtype": "get_context_usage"}}
+            )
+        except (OSError, RuntimeError):
+            return
+        self._context_request = request_id
+        self._context_deadline = time.monotonic() + _CONTEXT_USAGE_WAIT_SECONDS
+
+    def _context_response(self, record: dict[str, Any]) -> list[ProviderEvent]:
+        """Read the CLI's answer to ``get_context_usage`` and merge it into the last usage.
+
+        Args:
+            record: A ``control_response`` message; only the context answer is read.
+
+        Returns:
+            The last usage with the report's total, window, threshold, buffer
+            and rows, or nothing when the answer has no total.
+        """
+        body = record.get("response")
+        if isinstance(body, dict) and body.get("request_id") in _late_context_requests:
+            _note_context_answer(self._binary, body.get("request_id"))
+            return []
+        if (
+            self._context_request is None
+            or not isinstance(body, dict)
+            or body.get("request_id") != self._context_request
+        ):
+            return []
+        self._context_request = None
+        _note_context_answer(self._binary, None)
+        answer = body.get("response")
+        if body.get("subtype") != "success" or not isinstance(answer, dict):
+            return []
+        total = _optional_int(answer.get("totalTokens"))
+        if total is None:
+            return []
+        rows, buffer_tokens = _context_rows(answer.get("categories"))
+        window = _optional_int(answer.get("maxTokens")) or _optional_int(answer.get("rawMaxTokens"))
+        last = self._usage
+        self._usage = UsageUpdated(
+            used_tokens=total,
+            context_window=window or self._context_window,
+            input_tokens=last.input_tokens if last else None,
+            cached_input_tokens=last.cached_input_tokens if last else None,
+            output_tokens=last.output_tokens if last else None,
+            reasoning_tokens=last.reasoning_tokens if last else None,
+            cost_usd=last.cost_usd if last else None,
+            cache_write_tokens=last.cache_write_tokens if last else 0,
+            auto_compact_threshold=_optional_int(answer.get("autoCompactThreshold")),
+            buffer_tokens=buffer_tokens,
+            rows=rows,
+            row_items=row_items(rows, _context_items(answer, self._cwd)),
+            count_method="cli" if rows else None,
+        )
+        return [self._usage]
+
     async def _stop_process(self) -> None:
         """Stop the CLI's process group, and remove its folder, so a cold start can follow."""
         proc = self._proc
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), _TERM_GRACE_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        if proc is not None:
+            await stop_cli(proc, _TERM_GRACE_SECONDS)
         for task in (self._stderr_task, self._reader):
             if task is not None:
                 task.cancel()
@@ -1710,6 +2843,11 @@ class ClaudeCodeSession:
         self._proc = self._stderr_task = self._reader = None
         self._early.clear()
         self._stderr_tail.clear()
+        self._open_tasks.clear()
+        self._paused_tasks.clear()
+        self._task_calls.clear()
+        self._texts.clear()
+        self._reply_due = False
 
     async def _start(
         self, binary: str, config: SessionConfig, env: dict[str, str], resume_id: str | None, resume_at: str | None
@@ -1723,22 +2861,30 @@ class ClaudeCodeSession:
             resume_id: The session to resume, if any.
             resume_at: The message to resume at after a rollback, if any.
         """
+        self._spent = self._spent_before = None if resume_id else 0.0
         # A file keeps the bearer token off argv, where any local user could read it in ps.
-        self._tmpdir = tempfile.TemporaryDirectory(prefix="skynet-claude-")
+        self._tmpdir = tempfile.TemporaryDirectory(
+            prefix="skynet-claude-", dir=config.launcher.parent if config.launcher else None
+        )
         path = Path(self._tmpdir.name) / "mcp.json"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "w") as handle:
             json.dump(mcp_config(config), handle)
+        if IS_WINDOWS:
+            # A Windows command line ends at 32,767 characters, so ``initialize`` sends the prompt over stdin.
+            config = replace(config, system_prompt="")
         self._proc = await asyncio.create_subprocess_exec(
-            *claude_argv(binary, config, path, resume_id, resume_at),
+            *cli_argv(binary),
+            *claude_argv(binary, config, path, resume_id, resume_at)[1:],
             cwd=str(config.cwd),
             env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
             limit=_LINE_LIMIT,
         )
+        kept_clis.record_cli(self._proc)
         self._stderr_task = asyncio.create_task(self._drain_stderr())
 
     async def _drain_stderr(self) -> None:
@@ -1796,18 +2942,20 @@ class ClaudeCodeSession:
         )
 
     async def _read_after_result(self, prompt: str, attachments: bool) -> list[ProviderEvent]:
-        """Read the session title and the ``prompt_suggestion`` the CLI sends after its result.
+        """Read the session title, the context report and the ``prompt_suggestion`` after the result.
 
-        The CLI can exit at stdin close before it answers ``generate_session_title``, so stdin
-        stays open until the title comes or its wait ends. A CLI that stays up for the next turn
-        keeps stdin open and never reaches EOF, so the turn waits only briefly for its suggestion.
+        The CLI can exit at stdin close before it answers ``generate_session_title`` or
+        ``get_context_usage``, so stdin stays open until both answers come or their waits end.
+        A CLI that stays up for the next turn keeps stdin open and never reaches EOF, so the
+        turn waits only briefly for its suggestion.
 
         Args:
             prompt: The turn's prompt.
             attachments: Whether the turn had attachments.
 
         Returns:
-            The session title, if one came, then the suggestions worth offering.
+            The session title and the context report, if they came, then the
+            suggestions worth offering.
         """
         proc = self._proc
         if proc is None or proc.stdin is None:
@@ -1815,12 +2963,13 @@ class ClaudeCodeSession:
         events: list[ProviderEvent] = []
         suggestions: list[str] = []
         keep = self._keep_key is not None
+        self._stray = False
         started = time.monotonic()
         # Zero while the title wait runs; then the end of the suggestion wait.
         deadline = 0.0
         suggested = False
         while True:
-            if not deadline and self._title_request is None:
+            if not deadline and self._title_request is None and self._context_request is None:
                 if keep:
                     deadline = started + _LIVE_SUGGESTION_SECONDS
                 else:
@@ -1829,16 +2978,49 @@ class ClaudeCodeSession:
                     deadline = time.monotonic() + _SUGGESTION_WAIT_SECONDS
             if deadline and keep and suggested:
                 break
-            remaining = (deadline or self._title_deadline) - time.monotonic()
+            waits = [
+                end
+                for request, end in (
+                    (self._title_request, self._title_deadline),
+                    (self._context_request, self._context_deadline),
+                )
+                if request is not None
+            ]
+            remaining = (deadline or min(waits)) - time.monotonic()
             if remaining <= 0:
                 if deadline:
                     break
-                self._title_request = None
+                now = time.monotonic()
+                if self._title_request is not None and self._title_deadline <= now:
+                    self._title_request = None
+                if self._context_request is not None and self._context_deadline <= now:
+                    _note_context_timeout(self._binary, self._context_request)
+                    self._context_request = None
                 continue
             line = await self._read_line(remaining)
             if line is None:
                 continue
             if not line:
+                break
+            if keep and self._on_wake is not None and not _is_idle_output(line) and _is_task_output(line):
+                ended = _note_task(line, self._open_tasks, self._paused_tasks, self._texts)
+                if ended is not None:
+                    self._reply_due = True
+                    events += self._settle_task(ended)
+                continue
+            answer = _between_turns_answer(line, self._full_access) if keep else None
+            if answer is not None:
+                await self._send(answer)
+                continue
+            if keep and self._on_wake is not None and not _is_idle_output(line):
+                if not _begins_turn(line):
+                    continue
+                # The CLI began a turn by itself, as after background tasks end; a wake turn streams it.
+                self._early.appendleft(line)
+                break
+            if keep and not _is_idle_output(line):
+                # A turn the CLI started by itself; reading on would hide it from the next turn's check.
+                self._stray = True
                 break
             with contextlib.suppress(ValueError):
                 record = json.loads(line)
@@ -1848,7 +3030,7 @@ class ClaudeCodeSession:
                     if text is not None and text not in suggestions:
                         suggestions.append(text)
                 elif isinstance(record, dict) and record.get("type") == "control_response":
-                    events += self._title_response(record)
+                    events += self._title_response(record) + self._context_response(record)
         if suggestions:
             events.append(PromptSuggestions(suggestions=tuple(suggestions)))
         return events
@@ -1912,29 +3094,36 @@ class ClaudeCodeSession:
             **({"priority": priority} if priority else {}),
         }
 
-    async def _send(self, message: dict[str, Any]) -> None:
+    async def _send(self, message: dict[str, Any]) -> bool:
         """Write one stream-json line to the CLI.
 
         Args:
             message: The message.
+
+        Returns:
+            Whether the CLI still ran to read it.
         """
         proc = self._proc
         if proc is None or proc.stdin is None or proc.returncode is not None or proc.stdin.is_closing():
-            return
+            return False
         try:
             proc.stdin.write(json.dumps(message).encode() + b"\n")
             await proc.stdin.drain()
         except (BrokenPipeError, ConnectionResetError):
-            pass
+            return False
+        return True
 
-    async def _reply(self, request_id: str, response: dict[str, Any]) -> None:
+    async def _reply(self, request_id: str, response: dict[str, Any]) -> bool:
         """Answer a control request from the CLI.
 
         Args:
             request_id: The CLI's request id.
             response: The success body.
+
+        Returns:
+            Whether the CLI still ran to read it.
         """
-        await self._send(
+        return await self._send(
             {
                 "type": "control_response",
                 "response": {"subtype": "success", "request_id": request_id, "response": response},
@@ -1959,6 +3148,36 @@ class ClaudeCodeSession:
                 events.append(ToolOutputDelta(call_id=tail.call_id, text=text))
         return events
 
+    def _end_asked(self, call_ids: list[str], output: str, is_error: bool) -> None:
+        """Queue the end of rows that only a permission request opened; other rows end with the CLI's result.
+
+        Args:
+            call_ids: The calls to end.
+            output: The text to show as the result.
+            is_error: Whether the calls failed.
+        """
+        for call_id in call_ids:
+            if call_id in self._asked:
+                del self._asked[call_id]
+                self._ended.add(call_id)
+                self._finished_tools.add(call_id)
+                self._ends.append(ToolFinished(call_id=call_id, output=output, is_error=is_error))
+
+    def _script_of(self, call_id: str, request: dict[str, Any]) -> str | None:
+        """Find the script that makes a call, only when no other script can be the one.
+
+        Args:
+            call_id: The call's id.
+            request: The ``can_use_tool`` request.
+
+        Returns:
+            The script's call id, or ``None`` when it is not certain.
+        """
+        # A subagent runs scripts too, and its script can have no row here.
+        if not self._code_mode or not call_id.startswith(_NESTED_IDS) or request.get("agent_id") or self._open_tasks:
+            return None
+        return next(iter(self._scripts)) if len(self._scripts) == 1 else None
+
     def _tool_started(
         self, call_id: str, name: str, tool_input: Any, parent_call_id: str | None = None
     ) -> list[ProviderEvent]:
@@ -1977,12 +3196,14 @@ class ClaudeCodeSession:
             return []
         self._started_tools.add(call_id)
         self._tool_names[call_id] = name
+        if name == _SCRIPT_TOOL:
+            self._scripts.add(call_id)
         server, tool = mcp_name(name)
         return [
             ToolStarted(
                 call_id=call_id,
                 name=name,
-                title=summarize_tool(name, tool_input),
+                title=_row_title(name, tool_input),
                 input=tool_input if isinstance(tool_input, dict) else {"input": tool_input},
                 kind=tool_kind(name),
                 parent_call_id=parent_call_id,
@@ -2008,6 +3229,10 @@ class ClaudeCodeSession:
             # T3 shows a subagent's text from its whole messages, not from its partial stream.
             return self._stream_event(record) if parent is None else []
         if kind == "assistant":
+            _note_text(record, self._texts)
+            if parent is not None and parent not in self._started_tools:
+                # A background agent of an earlier turn: this turn has no row to put its work under.
+                return []
             return self._assistant(record, parent)
         if kind == "user":
             return self._user(record)
@@ -2021,11 +3246,16 @@ class ClaudeCodeSession:
             return await self._control_request(record)
         if kind == "control_response":
             self._usage_response(record)
+            body = record.get("response")
+            if isinstance(body, dict):
+                # A late context answer can come in the next turn's stream.
+                _note_context_answer(None, body.get("request_id"))
             return self._title_response(record)
         if kind == "control_cancel_request":
-            self._pending.pop(str(record.get("request_id")), None)
-            self._inputs.pop(str(record.get("request_id")), None)
-            return []
+            request_id = str(record.get("request_id"))
+            approval = self._pending.pop(request_id, None)
+            question = self._inputs.pop(request_id, None)
+            return [] if approval is None and question is None else [RequestWithdrawn(request_id)]
         if kind == "result":
             return self._result(record)
         return []
@@ -2040,6 +3270,8 @@ class ClaudeCodeSession:
         Returns:
             The events.
         """
+        if parent is None:
+            self._auth_failed = record.get("error") == "authentication_failed"
         content = (record.get("message") or {}).get("content") or []
         events: list[ProviderEvent] = []
         for block in content if isinstance(content, list) else []:
@@ -2047,10 +3279,25 @@ class ClaudeCodeSession:
                 continue
             if block.get("type") in ("tool_use", "server_tool_use", "mcp_tool_use"):
                 name = str(block.get("name") or "")
+                if not str(block.get("id") or "").startswith(_NESTED_IDS):
+                    # The CLI reports this call itself, so its result ends the row.
+                    self._asked.pop(str(block.get("id") or ""), None)
                 events += self._tool_started(str(block.get("id") or ""), name, block.get("input"), parent)
                 plan = todo_plan(block.get("input")) if name == "TodoWrite" and parent is None else None
                 if plan is not None:
                     events.append(plan)
+            elif str(block.get("type")).endswith("_tool_result") and block.get("tool_use_id") in self._started_tools:
+                # Claude's servers ran this tool, so no user message brings its result.
+                result = block.get("content")
+                failed = isinstance(result, dict) and str(result.get("type")).endswith("_error")
+                self._finished_tools.add(block["tool_use_id"])
+                events.append(
+                    ToolFinished(
+                        call_id=block["tool_use_id"],
+                        output=_server_result_text(result),
+                        is_error=failed or block.get("is_error") is True,
+                    )
+                )
             elif parent is not None and block.get("type") == "text" and block.get("text"):
                 events.append(TextDelta(text=str(block["text"]), parent_call_id=parent))
         return events
@@ -2077,6 +3324,10 @@ class ClaudeCodeSession:
         events: list[ProviderEvent] = []
         for block in blocks:
             call_id = str(block.get("tool_use_id") or "")
+            if call_id in self._ended:
+                continue
+            self._asked.pop(call_id, None)
+            self._finished_tools.add(call_id)
             tail = self._tails.pop(call_id, None)
             if tail is not None:
                 text = tail.read(self._tail_root) + tail.decoder.decode(b"", final=True)
@@ -2084,12 +3335,27 @@ class ClaudeCodeSession:
                     events.append(ToolOutputDelta(call_id=call_id, text=text))
             name = self._tool_names.get(call_id, "")
             command = _command_output(detail) if tool_kind(name) == "command" else None
+            background = isinstance(detail, dict) and detail.get("status") == "async_launched"
+            if call_id in self._scripts and not background:
+                self._scripts.discard(call_id)
+                # A nested call with no certain script ends with the last open script.
+                nested = [
+                    asked
+                    for asked, script in self._asked.items()
+                    if script == call_id or (script is None and not self._scripts and asked.startswith(_NESTED_IDS))
+                ]
+                self._end_asked(nested, _NO_RESULT, is_error=bool(block.get("is_error")))
+                events += self._ends
+                self._ends.clear()
+            output = command if command is not None else _tool_result_text(block.get("content"))
             events.append(
                 ToolFinished(
                     call_id=call_id,
-                    output=command if command is not None else _tool_result_text(block.get("content")),
+                    output=output,
                     is_error=bool(block.get("is_error")),
                     changes=file_changes(name, detail),
+                    background=background,
+                    images=tool_images.part_images(block.get("content")),
                 )
             )
         return events
@@ -2104,6 +3370,11 @@ class ClaudeCodeSession:
             The events.
         """
         subtype = record.get("subtype")
+        if subtype == "init":
+            self._reply_due = False
+            tools = record.get("tools")
+            names = tuple(name for name in tools if isinstance(name, str)) if isinstance(tools, list) else ()
+            return [ToolsListed(names)] if names else []
         if subtype == "compact_boundary":
             metadata = record.get("compact_metadata") or {}
             trigger: Literal["auto", "manual"] = "manual" if metadata.get("trigger") == "manual" else "auto"
@@ -2112,9 +3383,15 @@ class ClaudeCodeSession:
             if post > 0:
                 events.append(UsageUpdated(used_tokens=post, context_window=self._context_window))
             return events
+        if subtype == "status" and record.get("status") == "compacting":
+            return [ContextCompacting()]
         if subtype == "status" and record.get("compact_result") == "failed" and not self._interrupted:
-            message = _strip_vt(record.get("compact_error")) or "Context compaction failed"
-            return [Notice(level="error", message=message)]
+            reason = _strip_vt(record.get("compact_error"))
+            if reason in _SKIPPED_COMPACTIONS:
+                return [ContextCompacting(active=False)]
+            # Claude names some failures only with a code, such as ``media_unstrippable``.
+            message = reason if reason and " " in reason else "Context compaction failed"
+            return [ContextCompacting(active=False), Notice(level="error", message=message)]
         if subtype == "api_retry":
             error = record.get("error")
             message = (
@@ -2136,7 +3413,17 @@ class ClaudeCodeSession:
             content = _strip_vt(record.get("content"))
             if not content or (content.startswith("Stop says: ") and record.get("prevent_continuation") is not True):
                 return []
+            if _HOOK_BLOCK.search(content) or record.get("prevent_continuation") is True:
+                # The CLI repeats the whole prompt after the reason.
+                content = content.partition("\n\nOriginal prompt: ")[0].strip()
+                if not self._last_usage:
+                    # The result that follows says "success" with nothing in it, so the reason becomes the turn's end.
+                    self._hook_block = shorten(content, 300, placeholder="...")
+                    return []
             return [Notice(level="warning", message=content)]
+        if subtype == "notification" and record.get("key") == "fast-mode-overage-rejected":
+            content = _strip_vt(record.get("text"))
+            return [Notice(level="warning", message=content)] if content else []
         if subtype == "model_refusal_fallback":
             content = _strip_vt(record.get("content"))
             return [Notice(level="warning", message=content)] if content else []
@@ -2144,11 +3431,17 @@ class ClaudeCodeSession:
         if subtype == "task_started":
             if isinstance(task_id, str):
                 self._open_tasks.add(task_id)
+                if isinstance(record.get("tool_use_id"), str):
+                    self._task_calls[task_id] = record["tool_use_id"]
             self._track_subagent(record)
             self._tail_task(record)
-        elif subtype == "task_notification":
+        ended = _task_ended(record, self._paused_tasks)
+        if ended is not None:
             self._open_tasks.discard(task_id)
-            self._settle_task(record)
+            call_id = self._task_calls.get(str(task_id))
+            if call_id not in self._started_tools or call_id in self._finished_tools:
+                self._reply_due = True
+            return self._settle_task(ended)
         return []
 
     def _track_subagent(self, record: dict[str, Any]) -> None:
@@ -2163,21 +3456,27 @@ class ClaudeCodeSession:
         if record.get("task_type") != "local_bash" and isinstance(call_id, str) and isinstance(task_id, str):
             self._subagents[call_id] = task_id
 
-    def _settle_task(self, record: dict[str, Any]) -> None:
+    def _settle_task(self, record: dict[str, Any]) -> list[ProviderEvent]:
         """Record a task's outcome and give it to a waiting ``stop_subagent``.
 
         Args:
-            record: A ``task_notification`` message.
+            record: The message that ended the task, from :func:`_task_ended`.
+
+        Returns:
+            A ``BackgroundEnded`` when the call that started the task is known.
         """
         task_id, status = record.get("task_id"), record.get("status")
         if not isinstance(task_id, str) or not isinstance(status, str):
-            return
+            return []
         # T3's ``claudeTaskOutcome``: any other status is a failure.
-        outcome = _TASK_OUTCOMES.get(status, "failed")
-        self._task_outcomes[task_id] = outcome
+        self._task_outcomes[task_id] = outcome = _TASK_OUTCOMES.get(status, "failed")
         waiter = self._stop_waiters.get(task_id)
         if waiter is not None and not waiter.done():
             waiter.set_result(outcome)
+        call_id = self._task_calls.pop(task_id, None)
+        if call_id is None:
+            return []
+        return [_task_end(record, call_id, self._tail_root, self._texts.pop(call_id, ""))]
 
     def _tail_task(self, record: dict[str, Any]) -> None:
         """Start tailing a foreground Bash task's output file (T3 ``ClaudeTaskOutputTail``).
@@ -2206,7 +3505,7 @@ class ClaudeCodeSession:
             record: A ``rate_limit_event`` message.
 
         Returns:
-            A ``Notice`` the first time a limit blocks, else nothing.
+            A ``Notice`` and a ``UsageLimitReached`` the first time a limit blocks, else nothing.
         """
         info = record.get("rate_limit_info")
         if not isinstance(info, dict):
@@ -2250,7 +3549,7 @@ class ClaudeCodeSession:
             info: The event's ``rate_limit_info``.
 
         Returns:
-            A ``Notice`` the first time, else nothing.
+            A ``Notice`` and a ``UsageLimitReached`` the first time, else nothing.
         """
         if info.get("status") != "rejected":
             return []
@@ -2265,18 +3564,35 @@ class ClaudeCodeSession:
             return []
         self._announced_limits.add(key)
         message = _usage_limit_notice(info, time.time(), self._overage_included)
-        return [Notice(level="error", message=message, kind="rate_limit")]
+        resets_at = info.get("resetsAt")
+        return [
+            Notice(level="error", message=message, kind="rate_limit"),
+            UsageLimitReached(float(resets_at) if isinstance(resets_at, int | float) else None),
+        ]
 
     def _command_lifecycle(self, record: dict[str, Any]) -> list[ProviderEvent]:
-        """Track the CLI's handling of a queued steer.
+        """Track the CLI's handling of the queued prompt and of queued steers.
 
         Args:
             record: A ``command_lifecycle`` message.
 
         Returns:
-            The held turn end when the CLI dropped the last open steer, else nothing.
+            The held turn end when the CLI dropped the last open steer, an error end when it
+            dropped the prompt, else nothing.
         """
         command = record.get("command_uuid")
+        if command is not None and command == self._prompt_uuid:
+            waited = self._prompt_queued
+            self._prompt_queued = record.get("state") == "queued"
+            if waited and record.get("state") in ("cancelled", "discarded", "refused"):
+                return [
+                    TurnCompleted(
+                        resume_id=self._session_id,
+                        stop_reason="interrupted" if self._interrupted else "error",
+                        error=None if self._interrupted else "Claude Code did not run the message.",
+                    )
+                ]
+            return []
         if not isinstance(command, str) or command not in self._steers:
             return []
         if record.get("state") in ("started", "cancelled", "discarded", "refused"):
@@ -2328,7 +3644,7 @@ class ClaudeCodeSession:
         Returns:
             The snapshot.
         """
-        total_input, cached, output = _token_usage(usage)
+        total_input, cached, output, writes = _token_usage(usage)
         self._usage = UsageUpdated(
             used_tokens=total_input + output,
             context_window=self._context_window,
@@ -2336,6 +3652,7 @@ class ClaudeCodeSession:
             cached_input_tokens=cached,
             output_tokens=output,
             cost_usd=cost_usd,
+            cache_write_tokens=writes,
         )
         return self._usage
 
@@ -2350,28 +3667,28 @@ class ClaudeCodeSession:
         """
         request_id = str(record.get("request_id") or "")
         request = record.get("request") or {}
-        subtype = request.get("subtype")
-        if subtype == "elicitation":
-            # The SDK declines MCP elicitations when the host has no handler.
-            await self._reply(request_id, {"action": "decline"})
-            return []
-        if subtype != "can_use_tool":
-            await self._send(
-                {
-                    "type": "control_response",
-                    "response": {
-                        "subtype": "error",
-                        "request_id": request_id,
-                        "error": f"Unsupported control request subtype: {subtype}",
-                    },
-                }
-            )
+        form = elicitation_input(request) if request.get("subtype") == "elicitation" else None
+        if form is not None:
+            self._inputs[request_id] = {"form": form}
+            return [UserInputRequested(request_id=request_id, questions=form.questions)]
+        answer = _automatic_answer(request_id, request)
+        if answer is not None:
+            await self._send(answer)
             return []
         tool_name = str(request.get("tool_name") or "")
         raw_input = request.get("input")
         tool_input: dict[str, Any] = raw_input if isinstance(raw_input, dict) else {}
         tool_use_id = request.get("tool_use_id")
-        events = [] if tool_name == "Agent" else self._tool_started(str(tool_use_id or ""), tool_name, tool_input)
+        automatic = _full_access_reply(request) if self._full_access else None
+        if automatic is not None:
+            # The agent's own line adds the row; the request does not say which agent asks.
+            await self._reply(request_id, automatic)
+            return []
+        call_id = str(tool_use_id or "")
+        script = self._script_of(call_id, request)
+        events = [] if tool_name == "Agent" else self._tool_started(call_id, tool_name, tool_input, script)
+        if events and self._code_mode:
+            self._asked[call_id] = script
         reason = _strip_vt(request.get("decision_reason"))
         tool_use = {} if tool_use_id is None else {"toolUseID": tool_use_id}
         if tool_name == "AskUserQuestion":
@@ -2384,23 +3701,6 @@ class ClaudeCodeSession:
                 events.append(ProposedPlan(markdown=plan.strip()))
             await self._reply(request_id, {"behavior": "deny", "message": _PLAN_CAPTURED, **tool_use})
             return events
-        if _is_bypass_removal_check(tool_name, self._permission_mode, request, reason):
-            await self._reply(
-                request_id,
-                {
-                    "behavior": "deny",
-                    "message": (
-                        "Claude Code's removal safety check denied this command; the user did not reject it. "
-                        "The command did not run. Do not bypass the check by splitting the removal, putting it "
-                        "in a script, or using another tool or shell. If the warning below supplies a safe "
-                        "rewrite, use it and let the same check evaluate it. Otherwise continue the rest of the "
-                        "task without the removal and tell the user what you needed to delete and why. "
-                        f"Warning: {reason}"
-                    ),
-                    **tool_use,
-                },
-            )
-            return events
         command = tool_input.get("command")
         command = command if isinstance(command, str) and command.strip() else None
         prompt = (
@@ -2410,11 +3710,29 @@ class ClaudeCodeSession:
             or request.get("decision_reason")
             or summarize_tool(tool_name, tool_input)
         )
+        suggestions = request.get("permission_suggestions")
+        once = False
+        if (self._code_mode or self._planning) and isinstance(suggestions, list):
+            # "Allow for this chat" must not put a code mode session in auto mode, see ``_code_mode``. In a plan
+            # turn, no other mode may take the place of plan mode.
+            kept = [
+                item
+                for item in suggestions
+                if not (
+                    isinstance(item, dict)
+                    and item.get("type") == "setMode"
+                    and (self._planning or item.get("mode") == "auto")
+                )
+            ]
+            # An empty list means that the CLI suggests nothing, and then the answer allows the whole tool.
+            once = bool(suggestions) and not kept
+            suggestions = kept
         self._pending[request_id] = {
             "tool_name": tool_name,
             "input": tool_input,
             "tool_use_id": tool_use_id,
-            "suggestions": request.get("permission_suggestions"),
+            "suggestions": suggestions,
+            "once": once,
         }
         suppress = request.get("suppress_always_allow_rule") or request.get("suppressAlwaysAllowRule")
         server, tool = mcp_name(tool_name)
@@ -2427,7 +3745,7 @@ class ClaudeCodeSession:
                 detail=command or ("" if reason == prompt else reason),
                 input=tool_input,
                 reason="" if reason == prompt else reason,
-                session_scope=suppress is not True,
+                session_scope=suppress is not True and not once,
                 mcp_server=server,
                 mcp_tool=tool,
             )
@@ -2437,19 +3755,35 @@ class ClaudeCodeSession:
     def _result(self, record: dict[str, Any]) -> list[ProviderEvent]:
         """Translate a ``result`` message; a result before an open steer is held.
 
+        A result that comes while the prompt still waits in the CLI's queue belongs to another
+        turn. A resumed CLI first reports the background agents that its last process left
+        unfinished, in a turn of its own.
+
         Args:
             record: The ``result`` message.
 
         Returns:
-            The final usage and the turn's end, or only the usage while a steer is open.
+            The final usage and the turn's end, only the usage while a steer is open, or nothing
+            while the prompt is queued.
         """
+        total = record.get("total_cost_usd")
+        cost_usd = None
+        if isinstance(total, int | float):
+            self._spent = float(total)
+            if self._spent_before is not None:
+                # A total below the last one started again from zero.
+                cost_usd = self._spent - (self._spent_before if self._spent >= self._spent_before else 0.0)
+        if self._prompt_queued and not self._interrupted:
+            self._spent_before = self._spent
+            self._joined = True
+            self._auth_failed = False
+            self._last_usage = {}
+            return []
         events: list[ProviderEvent] = []
         model_usage = record.get("modelUsage")
         if isinstance(model_usage, dict):
             windows = [_int(item.get("contextWindow")) for item in model_usage.values() if isinstance(item, dict)]
             self._context_window = max(windows, default=0) or self._context_window
-        cost = record.get("total_cost_usd")
-        cost_usd = float(cost) if isinstance(cost, int | float) else None
         if self._last_usage:
             events.append(self._usage_event(self._last_usage, cost_usd))
         elif isinstance(record.get("usage"), dict):
@@ -2464,7 +3798,8 @@ class ClaudeCodeSession:
                 TurnCompleted(
                     resume_id=self._session_id,
                     stop_reason="error",
-                    error=str(text or record.get("subtype") or "error"),
+                    error=str(text or self._hook_block or record.get("subtype") or "error"),
+                    signed_out=self._auth_failed,
                 ),
             ]
         echoed = record.get("user_message_uuids")
@@ -2472,12 +3807,271 @@ class ClaudeCodeSession:
         if isinstance(record.get("user_message_uuid"), str):
             echoed.append(record["user_message_uuid"])
         self._steers.difference_update(echoed)
-        done = TurnCompleted(resume_id=self._session_id)
+        done = TurnCompleted(resume_id=self._session_id, joined=self._joined)
+        if self._hook_block and not self._last_usage:
+            done = replace(done, stop_reason="error", error=self._hook_block)
         if self._steers and echoed:
             # The CLI answers the queued steer in a second result; hold this one until then.
             self._held = done
             return events
         return [*events, done]
+
+
+async def _signed_out(folder: Mapping[str, str]) -> bool:
+    """Ask ``claude auth status`` whether nobody is signed in to the account that a chat uses.
+
+    Args:
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        Whether the CLI said so; a failure or no answer in time is not such an answer.
+    """
+    # The first account runs on the account signed in to Skynet, which the CLI's own status does not show.
+    if not folder and await asyncio.to_thread(claude_login_token, settings):
+        return False
+    binary = await asyncio.to_thread(find_claude)
+    if binary is None:
+        return False
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cli_argv(binary),
+            "auth",
+            "status",
+            "--json",
+            env={**claude_env(), **folder},
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+            **new_group_kwargs(),
+        )
+    except OSError:
+        return False
+    try:
+        stdout, _ = await asyncio.wait_for(proc.communicate(), _AUTH_STATUS_SECONDS)
+        status = json.loads(stdout)
+    except (TimeoutError, ValueError):
+        return False
+    finally:
+        await kill_cli(proc)
+    return isinstance(status, dict) and status.get("loggedIn") is False
+
+
+async def _ask_models(binary: str, token: str | None, folder: Mapping[str, str]) -> list[ClaudeModel]:
+    """Ask Claude Code which models it offers, with no prompt and so no model call.
+
+    Args:
+        binary: The ``claude`` binary.
+        token: The token of the account signed in to Skynet, which a chat of the first account uses first.
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        The models in the CLI's order; empty for a failure or no answer in time.
+    """
+    env = {**claude_env(), **folder}
+    # With this switch, the CLI can keep an old model catalog.
+    env.pop("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", None)
+    if token:
+        env["CLAUDE_CODE_OAUTH_TOKEN"] = token
+    with tempfile.TemporaryDirectory(prefix="skynet-claude-models-", ignore_cleanup_errors=True) as cwd:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cli_argv(binary),
+                *CLAUDE_LIST_ARGS,
+                cwd=cwd,
+                env=env,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                **new_group_kwargs(),
+                limit=_LINE_LIMIT,
+            )
+        except OSError:
+            return []
+        assert proc.stdin is not None
+        assert proc.stdout is not None
+        try:
+            async with asyncio.timeout(_MODEL_LIST_SECONDS):
+                proc.stdin.write(f"{CLAUDE_INITIALIZE}\n".encode())
+                await proc.stdin.drain()
+                async for line in proc.stdout:
+                    if b'"control_response"' in line:
+                        return parse_claude_models(line.decode(errors="replace"))
+        except (TimeoutError, OSError, ValueError):
+            return []
+        finally:
+            await kill_cli(proc)
+    return []
+
+
+# Each account's last answer: what it is for, when it ends, and the models.
+_listed: dict[tuple[tuple[str, str], ...], tuple[tuple[Any, ...], float, list[ClaudeModel]]] = {}
+_list_lock = asyncio.Lock()
+
+
+async def _cli_models(folder: Mapping[str, str]) -> list[ClaudeModel]:
+    """Return the models that Claude Code names, from the cache or from one read.
+
+    An update replaces the binary, so the next list comes from the new version at once.
+
+    Args:
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        The models; empty when the CLI is missing or gave no answer.
+    """
+    account = tuple(sorted(folder.items()))
+    binary = await asyncio.to_thread(find_claude)
+    if binary is None:
+        return []
+    async with _list_lock:
+        generation = login_generation()
+        # Only the first account runs on the account signed in to Skynet, and only with no sign-in of the Mac's own.
+        token = None if folder else await asyncio.to_thread(claude_login_token, settings)
+        if token and await asyncio.to_thread(mac_signed_in):
+            token = None
+        try:
+            real = await asyncio.to_thread(Path(binary).resolve, True)
+            changed = (await asyncio.to_thread(real.stat)).st_mtime_ns
+        except OSError:
+            return []
+        key = (real, changed, generation, bool(token))
+        last = _listed.get(account)
+        if last is not None and last[0] == key and time.monotonic() < last[1]:
+            return last[2]
+        models = await _ask_models(binary, token, folder)
+        logger.info("Claude Code listed %d models", len(models))
+        keep = _MODEL_LIST_CACHE_SECONDS if models else _MODEL_LIST_RETRY_SECONDS
+        _listed[account] = (key, time.monotonic() + keep, models)
+        return models
+
+
+def _catalog_models(folder: Mapping[str, str]) -> tuple[list[ClaudeModel], frozenset[str]]:
+    """Read the newest model catalog that Claude Code saved on this host.
+
+    Its picker shows the older models of this file behind a "more" row, and the CLI's answer leaves them out.
+
+    Args:
+        folder: The folder variable of an added account; empty for the first account.
+
+    Returns:
+        The models, and the ids that the catalog turns off; both empty with no readable file.
+    """
+    saved = _config_dir({**claude_env(), **folder}) / "cache" / "model-catalog"
+    try:
+        newest = max(saved.glob("*-cc.json"), key=lambda path: path.stat().st_mtime)
+        return parse_claude_catalog(newest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], frozenset()
+
+
+def _known_models() -> list[ClaudeModel]:
+    """Return Skynet's own table of Claude models.
+
+    Returns:
+        The models, in the table's order.
+    """
+    return [
+        ClaudeModel(
+            CLI_MODELS["claude"][slug],
+            label,
+            tuple(level for level in _EFFORTS if level != "xhigh" or slug not in _NO_XHIGH),
+            cli_fast("claude", slug),
+        )
+        for slug, label in CLI_LABELS["claude"].items()
+    ]
+
+
+def _auto_mode_disabled(folder: Mapping[str, str]) -> bool:
+    """Tell whether a Claude Code settings file of an account turns its auto mode off (T3 ``ClaudeModeAvailability``).
+
+    Args:
+        folder: The folder variable of the added account; empty for the first account.
+
+    Returns:
+        Whether the organization's settings or the account's settings hold ``disableAutoMode``.
+    """
+    config_dir = _config_dir({**claude_env(), **folder})
+    files = [
+        *claude_policy.policy_files(_MANAGED_SETTINGS_DIR, config_dir),
+        config_dir / "settings.json",
+    ]
+    for path in files:
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(document, dict):
+            continue
+        permissions = document.get("permissions")
+        nested = permissions.get("disableAutoMode") if isinstance(permissions, dict) else None
+        if "disable" in (document.get("disableAutoMode"), nested):
+            return True
+    return False
+
+
+def _is_internal(name: str) -> bool:
+    """Tell whether Claude Code lists a command that only a session of its own servers can run.
+
+    Args:
+        name: The command.
+
+    Returns:
+        Whether the menu must leave it out.
+    """
+    return name.startswith("__") or name == "workflow-launch-exec"
+
+
+async def _list_commands(folder: Path, env: Mapping[str, str]) -> list[CliCommand]:
+    """Ask Claude Code for its commands in a folder, with no prompt and so no model call.
+
+    The answer leaves out what only the terminal can run. It also has no MCP prompts, because the user's MCP
+    servers do not start for a list.
+
+    Args:
+        folder: The folder.
+        env: The account's folder variable.
+
+    Returns:
+        The commands.
+
+    Raises:
+        OSError: When Claude Code does not start or gives no list.
+    """
+    binary = find_claude()
+    if binary is None:
+        raise OSError("claude is not installed")
+    proc = await asyncio.create_subprocess_exec(
+        *cli_argv(binary),
+        *CLAUDE_LIST_ARGS,
+        cwd=folder,
+        env={**claude_env(), **env},
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+        **new_group_kwargs(),
+        limit=_LINE_LIMIT,
+    )
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    try:
+        request = {"type": "control_request", "request_id": "commands", "request": {"subtype": "initialize"}}
+        proc.stdin.write(f"{json.dumps(request)}\n".encode())
+        await proc.stdin.drain()
+        async for line in proc.stdout:
+            if b'"control_response"' not in line:
+                continue
+            response = json.loads(line).get("response") or {}
+            commands = (response.get("response") or {}).get("commands")
+            if not isinstance(commands, list):
+                break
+            return clean(
+                {**command, "hint": command.get("argumentHint")}
+                for command in commands
+                if isinstance(command, dict) and not _is_internal(str(command.get("name")))
+            )
+        raise OSError("claude gave no command list")
+    finally:
+        await kill_cli(proc)
 
 
 class ClaudeCodeProviderFactory:
@@ -2486,20 +4080,41 @@ class ClaudeCodeProviderFactory:
     provider_id = PROVIDER_ID
     label = "Claude Code"
     binary = "claude"
-    capabilities = frozenset(
+    _capabilities = frozenset(
         {
             "attachments",
+            "auto_review",
+            "background_work",
             "effort",
             "fast_mode",
             "fork",
             "interrupt",
+            "own_skills",
             "plan_mode",
             "rollback",
             "steer",
             "stop_subagent",
+            "todo_list",
+            "tool_search",
             "user_input",
         }
     )
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        """The features for the first account."""
+        return self.account_capabilities({})
+
+    def account_capabilities(self, folder: Mapping[str, str]) -> frozenset[str]:
+        """Return the features, without the auto review when a settings file of the account turns it off.
+
+        Args:
+            folder: The folder variable of the added account; empty for the first account.
+
+        Returns:
+            The features.
+        """
+        return self._capabilities - {"auto_review"} if _auto_mode_disabled(folder) else self._capabilities
 
     def available(self) -> bool:
         """Return whether ``claude`` is on this host.
@@ -2510,15 +4125,49 @@ class ClaudeCodeProviderFactory:
         return find_claude() is not None
 
     async def list_models(self) -> list[ProviderModel]:
-        """List the bundled model catalog, as T3's ``BUNDLED_CLAUDE_MODEL_CATALOG`` does.
+        """List the models for the first account.
 
         Returns:
             One row per ``claude-code/<id>`` model, in the CLI's picker order.
         """
-        return [
-            ProviderModel(id=CLI_MODELS["claude"][slug], label=label, efforts=_EFFORTS)
-            for slug, label in CLI_LABELS["claude"].items()
+        return await self.list_account_models({})
+
+    async def list_account_models(self, folder: Mapping[str, str]) -> list[ProviderModel]:
+        """List the models that the installed Claude Code offers, so a CLI update brings its new models.
+
+        The CLI's own answer is first, then its saved catalog. Skynet's table adds only the older models that
+        ``--model`` still takes, and it is the whole list when the CLI gives nothing.
+
+        Args:
+            folder: The folder variable of the added account whose sign-in counts; empty for the first account.
+
+        Returns:
+            One row per ``claude-code/<id>`` model, in the CLI's picker order.
+        """
+        signed_out, live, (saved, off) = await asyncio.gather(
+            _signed_out(folder), _cli_models(folder), asyncio.to_thread(_catalog_models, folder)
+        )
+        rows: dict[str, ClaudeModel] = {}
+        for model in [*live, *saved, *(known for known in _known_models() if known.id not in off)]:
+            row = rows.setdefault(model.id, model)
+            # The CLI's answer can leave out a fact that its catalog has.
+            rows[model.id] = row._replace(efforts=row.efforts or model.efforts, fast=row.fast or model.fast)
+        models = [
+            ProviderModel(id=row.id, label=row.label, efforts=row.efforts, fast=row.fast) for row in rows.values()
         ]
+        return SignedOutModels(models) if signed_out else models
+
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
+
+        Args:
+            env: The account's folder variable.
+
+        Returns:
+            The commands.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-claude-", ignore_cleanup_errors=True) as empty:
+            return await _list_commands(Path(empty), env)
 
     def create(self) -> ClaudeCodeSession:
         """Return a new session.

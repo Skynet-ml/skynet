@@ -82,12 +82,10 @@ export function layoutTrajectory(
   // (Best-of-N) grows a row of them side by side rather than one tree.
   const roots: TrajectoryNode[] = [];
   for (const node of byId.values()) {
-    if (node.parent_id === null) {
-      roots.push(node);
-      continue;
-    }
-    const parent = byId.get(node.parent_id);
-    if (parent !== undefined) parent.children.push(node);
+    const parent = node.parent_id === null ? undefined : byId.get(node.parent_id);
+    // A version whose parent has no score, so no node, starts its own tree.
+    if (parent === undefined) roots.push(node);
+    else parent.children.push(node);
   }
   roots.sort((a, b) => Number(a.candidate_id) - Number(b.candidate_id));
   if (roots.length === 0) {

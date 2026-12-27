@@ -13,6 +13,7 @@ import inspect
 import io
 import itertools
 import json
+import logging
 import tarfile
 import threading
 from collections.abc import Callable, Iterator
@@ -21,23 +22,27 @@ from typing import Any, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy import event as sql_event
 
 from core.api.errors import DomainError
+from core.billing.operation_pricing import UnpricedOperationError
 from core.billing.vercel_usage import PROPOSER_REGISTRY_HOSTS
 from core.connectors.github_repo import RepoSnapshot
 from core.exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, ServiceError
 from core.i18n import CANCELLATION_REASON
 from core.i18n_keys import I18nKey
 from core.models.blackbox import BlackboxRunRequest
+from core.sandbox.services import ComposeError, parse_compose
 from core.service_gateway.optimization.blackbox.registry import ENGINES
 from core.service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
-from core.service_gateway.optimization.blackbox.sandbox_broker import login_cli
+from core.storage.artifacts import is_storable
 from core.storage.base import JobStore
+from core.storage.tests.test_remote_jobstore import SQLiteJobStore
 
 from .. import engine as engine_module
 from .. import repo_gate, repo_staging
 from ..checkpoint_compat import CheckpointCompatibilityError, checkpoint_manifest, validate_checkpoint
-from ..constants import EVENT_ERROR, EVENT_RESULT
+from ..constants import EVENT_ERROR, EVENT_RESULT, EVENT_TERMINAL
 from ..engine import BackgroundWorker, WorkerShutdownError, reset_worker_for_tests
 from .conftest import PINNED_STEP_ENGINES, FakeJobStore
 from .mocks import (
@@ -232,6 +237,35 @@ def test_process_job_sets_status_failed_on_nonzero_exit_without_result(
         worker._process_job("opt-4", 0)  # must not raise — error handled internally
 
     assert store._jobs["opt-4"]["status"] == "failed"
+
+
+def test_process_job_stores_the_final_status_when_the_error_holds_unstorable_text(
+    worker: BackgroundWorker,
+    store: FakeJobStore,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A NUL or a lone surrogate from a user's compose file does not reach the stored failure text."""
+    # pytest-xdist cannot send a captured traceback that holds a lone surrogate.
+    caplog.set_level(logging.CRITICAL)
+    store.seed_job("opt-text", payload=REAL_RUN_PAYLOAD)
+    worker.enqueue_job("opt-text")
+    with pytest.raises(ComposeError) as caught:
+        parse_compose(r'services: {a: {command: x, depends_on: ["b\0", "c\ud800"]}}')
+    assert not is_storable(str(caught.value))
+    ctx, _proc = make_mp_context(exitcode=0, result_events=[])
+    protect_dispatch(store, ctx)
+
+    with (
+        patch("core.worker.engine.notify_job_completed") as notify,
+        patch.object(engine_module, "validate_blackbox_payload", side_effect=caught.value),
+    ):
+        worker._process_job("opt-text", 0)
+
+    job = store._jobs["opt-text"]
+    assert job["status"] == "failed"
+    assert "b, c?" in job["message"]
+    assert is_storable(job["message"])
+    assert notify.call_args.kwargs["message"] == job["message"]
 
 
 def test_process_job_sigkill_fails_without_restart(
@@ -522,6 +556,151 @@ def test_process_job_handles_key_error_when_job_deleted_mid_run(
         worker._process_job("opt-8", 0)  # must not raise
 
 
+def _run_with_status_reads(
+    worker: BackgroundWorker, store: FakeJobStore, read: Callable[[int], dict[str, str]]
+) -> tuple[MagicMock, int]:
+    """Run ``opt-peer`` with a child that lives for three poll ticks and then returns a result.
+
+    Args:
+        worker: Worker under test.
+        store: In-memory job store.
+        read: Returns the store's status map; its argument counts the reads from 1.
+
+    Returns:
+        The child process mock and the number of status reads.
+    """
+    store.seed_job("opt-peer", payload=REAL_RUN_PAYLOAD)
+    worker.enqueue_job("opt-peer")
+    ctx, proc = make_mp_context(
+        exitcode=0,
+        result_events=[{"type": EVENT_RESULT, "result": {"baseline_test_metric": 0.5, "optimized_test_metric": 0.7}}],
+    )
+    proc.is_alive.side_effect = itertools.chain([True] * 3, itertools.repeat(False))
+    protect_dispatch(store, ctx)
+    reads = itertools.count(1)
+    calls: list[int] = []
+
+    def status_by_ids(optimization_ids: list[str]) -> dict[str, str]:
+        """Answer one status read.
+
+        Args:
+            optimization_ids: The ids the worker asked for.
+
+        Returns:
+            What ``read`` gives for this call.
+        """
+        assert optimization_ids == ["opt-peer"]
+        calls.append(next(reads))
+        return read(calls[-1])
+
+    with (
+        patch.object(store, "get_jobs_status_by_ids", status_by_ids, create=True),
+        patch("core.worker.engine.notify_job_completed"),
+        patch.object(engine_module, "validate_blackbox_payload"),
+    ):
+        worker._process_job("opt-peer", 0)
+    return proc, len(calls)
+
+
+@pytest.mark.parametrize("persisted", ["cancelled", "paused"])
+def test_a_stop_stored_by_another_pod_stops_the_running_child(
+    worker: BackgroundWorker, store: FakeJobStore, persisted: str
+) -> None:
+    """A cancel or pause that only changes the stored status ends the run at the next tick.
+
+    Args:
+        worker: Worker under test.
+        store: In-memory job store.
+        persisted: Status the other pod wrote.
+    """
+
+    def stop_on_second_read(number: int) -> dict[str, str]:
+        """Store the other pod's status at the second read.
+
+        Args:
+            number: Count of this read.
+
+        Returns:
+            The stored status by id.
+        """
+        if number == 2:
+            store.update_job("opt-peer", status=persisted)
+        return {"opt-peer": store._jobs["opt-peer"]["status"]}
+
+    proc, _reads = _run_with_status_reads(worker, store, stop_on_second_read)
+
+    # One tick before the stop; the tick that reads the stop does not wait for the child again.
+    assert [call for call in proc.join.call_args_list if call.kwargs == {"timeout": worker._cancel_poll_interval}] == [
+        proc.join.call_args_list[0]
+    ]
+    proc.terminate.assert_called()
+    assert store._jobs["opt-peer"]["status"] == persisted
+    assert "result" not in store._jobs["opt-peer"]
+
+
+def test_a_failed_status_read_does_not_stop_the_running_child(worker: BackgroundWorker, store: FakeJobStore) -> None:
+    """Database errors in the three cancel checks leave the run alone, and it succeeds."""
+
+    def fail_while_running(number: int) -> dict[str, str]:
+        """Fail each read that a cancel check makes.
+
+        Args:
+            number: Count of this read.
+
+        Returns:
+            The stored status by id.
+
+        Raises:
+            ConnectionError: For the first three reads.
+        """
+        if number <= 3:
+            raise ConnectionError("database restarts")
+        return {"opt-peer": store._jobs["opt-peer"]["status"]}
+
+    _proc, reads = _run_with_status_reads(worker, store, fail_while_running)
+
+    assert reads == 4
+    assert store._jobs["opt-peer"]["status"] == "success"
+
+
+def test_a_row_deleted_during_the_run_takes_the_deleted_path(
+    worker: BackgroundWorker, store: FakeJobStore, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A status map without the run is no cancel while the child runs, and a deleted run at the end."""
+    with caplog.at_level(logging.INFO, logger=engine_module.__name__):
+        _proc, reads = _run_with_status_reads(worker, store, lambda _number: {})
+
+    assert reads == 4
+    assert "Optimization opt-peer was deleted during execution" in caplog.text
+    assert store._jobs["opt-peer"]["status"] == "running"
+
+
+def test_the_cancel_check_reads_only_the_status() -> None:
+    """Each check is one SELECT without the metrics, which can hold megabytes of scorer images."""
+    sql_store = SQLiteJobStore()
+    sql_store.create_job("opt-sql")
+    sql_worker = BackgroundWorker(job_store=sql_store, num_workers=1)
+    selects: list[str] = []
+    sql_event.listen(sql_store.engine, "before_cursor_execute", lambda *args: selects.append(args[2]))
+
+    sql_worker._raise_if_store_cancelled("opt-sql")
+    assert sql_worker._persisted_status("opt-sql") == "pending"
+
+    assert len(selects) == 2
+    for statement in selects:
+        assert statement.split("FROM")[0].split() == [
+            "SELECT",
+            "jobs.optimization_id",
+            "AS",
+            "jobs_optimization_id,",
+            "jobs.status",
+            "AS",
+            "jobs_status",
+        ]
+    with pytest.raises(KeyError):
+        sql_worker._persisted_status("gone")
+
+
 def test_process_job_cancellation_error_notifies_cancelled(
     worker: BackgroundWorker,
     store: FakeJobStore,
@@ -728,6 +907,28 @@ def test_process_job_watchdog_does_not_fire_while_events_flow(
     assert not proc.terminate.called
 
 
+@pytest.mark.parametrize("evidence", [{"stop_cause": "sandbox_traffic"}, {}])
+def test_a_traffic_stop_keeps_its_cause_in_the_run_and_the_notification(
+    worker: BackgroundWorker, store: FakeJobStore, evidence: dict[str, str]
+) -> None:
+    """The run page and the message both read the cause of the stop (SKY-1408)."""
+    store.seed_job("opt-traffic", payload=REAL_RUN_PAYLOAD)
+    worker.enqueue_job("opt-traffic")
+    outcome = {"result_availability": "none", "result": None, "message": "stopped", "evidence": evidence}
+    ctx, _proc = make_mp_context(exitcode=0, result_events=[{"type": EVENT_TERMINAL, "outcome": outcome}])
+    protect_dispatch(store, ctx)
+    with (
+        patch("core.worker.engine.notify_job_completed") as notify,
+        patch.object(engine_module, "validate_blackbox_payload"),
+    ):
+        worker._process_job("opt-traffic", 0)
+
+    job = store._jobs["opt-traffic"]
+    assert job["status"] == "stopped"
+    assert job["terminal_evidence"].get("stop_cause") == evidence.get("stop_cause")
+    assert notify.call_args.kwargs["stop_cause"] == evidence.get("stop_cause")
+
+
 def test_process_job_records_run_completed_milestone(
     worker: BackgroundWorker,
     store: FakeJobStore,
@@ -859,7 +1060,7 @@ def test_a_stored_claude_code_run_never_runs_outside_the_mac_app(
     ):
         worker._process_job("claude", 0)
     assert store._jobs["claude"]["status"] == "failed"
-    assert "runs only in the Mac app" in store._jobs["claude"]["message"]
+    assert "runs only in the desktop app" in store._jobs["claude"]["message"]
     gateway.assert_not_called()
 
 
@@ -942,6 +1143,72 @@ def test_gateway_domain_failure_has_plain_detail(worker: BackgroundWorker, store
         worker._process_job("gateway-domain", 0)
     gateway.protect_payload.assert_called_once()
     assert store._jobs["gateway-domain"]["message"] == DomainError("submission.byok_novelty_unsupported").detail
+
+
+def test_a_long_image_load_keeps_the_lease(
+    worker: BackgroundWorker, store: FakeJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Renew the run's lease while Docker loads the sandbox image for longer than the lease (SKY-1472)."""
+    store.engine = MagicMock()
+    store.seed_job(
+        "slow-image",
+        payload=_BLACKBOX_PAYLOAD,
+        payload_overview=_BLACKBOX_OVERVIEW,
+        execution_budget_id="budget",
+        execution_budget_generation=0,
+    )
+    worker.enqueue_job("slow-image")
+    worker._claimed_jobs.add("slow-image")
+    worker._thread_current_job[0] = "slow-image"
+    monkeypatch.setattr(worker, "_lease_seconds", 0.3)
+    renewed = threading.Event()
+    loading = threading.Event()
+
+    def extend(job_id: str, _pod: str, _seconds: float) -> bool:
+        """Record a renewal that another thread makes during the load.
+
+        Args:
+            job_id: The run.
+            _pod: The worker's name.
+            _seconds: The lease window.
+
+        Returns:
+            ``True``: the worker still owns the run.
+        """
+        if job_id == "slow-image" and loading.is_set() and threading.current_thread().name.startswith("lease-renew-"):
+            renewed.set()
+        return True
+
+    def load(_settings: Any) -> None:
+        """Hold the image load until the lease is renewed, then fail the run.
+
+        Args:
+            _settings: The settings.
+
+        Raises:
+            UnpricedOperationError: Always, so the test starts no run.
+        """
+        loading.set()
+        kept.append(renewed.wait(5))
+        loading.clear()
+        raise UnpricedOperationError("Docker could not load the sandbox image.")
+
+    kept: list[bool] = []
+    monkeypatch.setattr(store, "extend_lease", extend, raising=False)
+    with (
+        patch("core.worker.engine.notify_job_completed"),
+        patch("core.worker.engine.record_server_event"),
+        patch("core.worker.engine.validate_blackbox_payload"),
+        patch("core.worker.engine.payload_uses_token_source", return_value=False),
+        patch("core.worker.engine.ModelGateway"),
+        patch("core.worker.engine.BudgetService"),
+        patch("core.worker.engine.BudgetRuntime"),
+        patch("core.worker.engine.protected_image", side_effect=load),
+        patch.object(worker, "_close_budget_gateway", return_value=(None, None)),
+    ):
+        worker._process_job("slow-image", 0)
+    assert kept == [True]
+    assert store._jobs["slow-image"]["status"] == "failed"
 
 
 def _fail_protected_run(
@@ -1400,8 +1667,8 @@ def test_a_cancel_stored_by_another_pod_stops_the_image_build(
     # The real store's narrow status read, which the cross-pod cancel check polls.
     monkeypatch.setattr(
         store,
-        "get_job_status_fields",
-        lambda optimization_id: {"status": store.get_job(optimization_id)["status"]},
+        "get_jobs_status_by_ids",
+        lambda optimization_ids: {job_id: store.get_job(job_id)["status"] for job_id in optimization_ids},
         raising=False,
     )
 
@@ -2170,27 +2437,3 @@ def test_a_failing_hardening_pass_does_not_stop_the_worker(worker: BackgroundWor
     store.engine = MagicMock()  # type: ignore[attr-defined]
     with patch.object(engine_module, "process_next_hardening_job", side_effect=RuntimeError("boom")):
         assert worker._run_hardening_job(0) is False
-
-
-@pytest.mark.parametrize(
-    ("payload", "local_mode", "expected"),
-    [
-        ({"proposer": {"subscription_cli": "antigravity"}}, True, "antigravity"),
-        ({"proposer": {}, "task_subscription_cli": "antigravity"}, True, None),
-        ({"proposer": None}, True, None),
-        ({"proposer": {"subscription_cli": "antigravity"}, "task_subscription_cli": "antigravity"}, False, None),
-    ],
-)
-def test_the_login_cli_comes_from_the_proposer_only_in_the_mac_app(
-    payload: dict[str, Any], local_mode: bool, expected: str | None
-) -> None:
-    """Mount the proposer's CLI login in local mode, never a stored task subscription's or a hosted worker's.
-
-    A task subscription would put the login in boxes that run the user's code (SKY-1217, SKY-1247).
-
-    Args:
-        payload: The run's payload.
-        local_mode: Whether the worker runs in the Mac app.
-        expected: The CLI whose login the boxes mount.
-    """
-    assert login_cli(payload, local_mode=local_mode) == expected

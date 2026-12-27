@@ -15,6 +15,7 @@ here with a clear reason:
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import pickle
 import time
@@ -32,6 +33,7 @@ from sqlalchemy.pool import StaticPool
 
 import core.api.observability as observability_mod
 import core.storage.remote as remote_mod
+from core.api.routers.optimizations._local import stream_dashboard_snapshots
 from core.billing.budgets import BudgetService
 from core.constants import (
     PROGRESS_BASELINE,
@@ -58,6 +60,7 @@ from core.storage.models import (
     WalletLedgerModel,
 )
 from core.storage.remote import RemoteDBJobStore
+from core.worker import checkpoint_compat
 from core.worker.checkpoint_compat import CheckpointCompatibilityError, checkpoint_manifest
 
 
@@ -605,6 +608,34 @@ def test_a_started_build_keeps_its_codebuild_id_until_the_result_is_saved(store:
         session.close()
 
 
+@pytest.mark.parametrize("image", ["img", None])
+def test_a_late_result_makes_no_row_after_the_account_deletion(store: SQLiteJobStore, image: str | None) -> None:
+    """The deletion removed the started row, and a new one would name an image of nobody (SKY-1406).
+
+    Args:
+        store: Disposable job store.
+        image: The image, or None for a failed build.
+    """
+    row_id = store.start_image_build("alice", "sha256:in", builder="codebuild", codebuild_id="images:1")
+    session = store._get_session()
+    try:
+        session.query(ImageBuildModel).delete()
+        session.commit()
+    finally:
+        session.close()
+
+    saved_id = store.save_image_build(
+        "alice", "sha256:in", builder="codebuild", image=image, size_bytes=None, log="late", row_id=row_id
+    )
+
+    assert saved_id == row_id
+    session = store._get_session()
+    try:
+        assert session.query(ImageBuildModel).all() == []
+    finally:
+        session.close()
+
+
 def test_a_failed_build_keeps_its_codebuild_id(store: SQLiteJobStore) -> None:
     """A failure can come from a wait that ended before CodeBuild did, so its row keeps the id (SKY-896).
 
@@ -951,6 +982,8 @@ def test_record_progress_for_generation_selects_its_jobs_in_key_order(store: SQL
 
     assert len(selects) == 1
     assert selects[0].rstrip().endswith("ORDER BY jobs.optimization_id")
+    assert "jobs.payload" not in selects[0]
+    assert "jobs.result" not in selects[0]
 
 
 def test_get_progress_events_chronological_order(store: SQLiteJobStore) -> None:
@@ -1065,8 +1098,8 @@ def test_progress_silently_ignored_for_deleted_job(store: SQLiteJobStore) -> Non
     """
     store.create_job("p-del")
     store.delete_job("p-del")
-    # Logging / progress for a deleted job must not raise
     store.record_progress("p-del", "after delete", {})
+    assert store.get_progress_events("p-del") == []
 
 
 def test_append_log_makes_entry_retrievable(store: SQLiteJobStore) -> None:
@@ -1291,7 +1324,7 @@ def test_list_jobs_username_filter(store: SQLiteJobStore) -> None:
     store.create_job("lj-bob")
     store.set_payload_overview("lj-bob", {"username": "bob"})
     result = store.list_jobs(username="alice")
-    assert all(j["optimization_id"] == "lj-alice" for j in result)
+    assert [j["optimization_id"] for j in result] == ["lj-alice"]
 
 
 def test_list_jobs_optimization_type_filter(store: SQLiteJobStore) -> None:
@@ -1380,6 +1413,24 @@ def test_list_jobs_rows_carry_the_repository_target_without_the_payload(store: S
     assert rows["plain"]["repo"] is None
 
 
+def test_list_rows_leave_out_the_parts_the_caller_skips(store: SQLiteJobStore) -> None:
+    """A skipped ``result`` reads as ``None``, and a skipped ``repo`` or count has no key.
+
+    Args:
+        store: Disposable job store.
+    """
+    store.create_job("skip", username="alice")
+    store.update_job("skip", payload={"target": {"kind": "repo", "repo": {}}}, result={"best_score": 1})
+
+    [full] = store.list_jobs()
+    [bare] = store.list_jobs(with_counts=False, with_result=False, with_repo=False)
+
+    assert full["result"] == {"best_score": 1.0}
+    assert full["repo"] == {"provider": None, "repository": None, "path": None}
+    skipped = {"repo", "progress_count", "log_count", "summary_text"}
+    assert bare == {key: value for key, value in full.items() if key not in skipped} | {"result": None}
+
+
 def test_list_jobs_includes_progress_and_log_counts(store: SQLiteJobStore) -> None:
     """List jobs includes progress and log counts.
 
@@ -1393,6 +1444,58 @@ def test_list_jobs_includes_progress_and_log_counts(store: SQLiteJobStore) -> No
     job = next(j for j in jobs if j["optimization_id"] == "lj-counts")
     assert job["log_count"] == 1
     assert job["progress_count"] == 1
+
+
+def test_dashboard_stream_sends_the_active_runs_from_one_read(store: SQLiteJobStore) -> None:
+    """One statement for each tick gives the runs, the order and the cap of one list for each status.
+
+    Args:
+        store: Disposable job store.
+    """
+    statuses = ("pending", "validating", "running")
+    with Session(store.engine) as session:
+        for index in range(12):
+            session.add(
+                JobModel(
+                    optimization_id=f"run-{index}",
+                    status=(*statuses, "success")[index % 4],
+                    username="bob" if index == 9 else "alice",
+                    created_at=datetime(2026, 1, 1, minute=index * 7 % 12, tzinfo=UTC),
+                    payload_overview={"name": f"Run {index}"},
+                    latest_metrics={"score": index},
+                )
+            )
+        session.commit()
+    store.append_log("run-2", level="INFO", logger_name="t", message="m")
+    store.record_progress("run-2", "step", {})
+    keys = ("optimization_id", "status", "payload_overview", "latest_metrics", "progress_count", "log_count")
+
+    for username in (None, "alice", "nobody"):
+        for limit in (100, 2):
+            listed = [
+                row for status in statuses for row in store.list_jobs(status=status, username=username, limit=limit)
+            ]
+            expected = [{key: row[key] for key in keys} for row in listed]
+            assert store.list_jobs_by_status(statuses, username=username, limit_per_status=limit) == expected
+
+    async def first_event() -> dict[str, Any]:
+        """Read one tick of the stream.
+
+        Returns:
+            The first event.
+        """
+        return await anext(stream_dashboard_snapshots(store, owner_filter="alice"))
+
+    statements: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql))
+    data = asyncio.run(first_event())["data"]
+
+    assert len(statements) == 1
+    assert "jobs.payload," not in statements[0]
+    assert "jobs.result" not in statements[0]
+    assert data["active_count"] == len(data["active_jobs"]) == 8
+    [counted] = [job for job in data["active_jobs"] if job["log_count"]]
+    assert (counted["optimization_id"], counted["name"], counted["progress_count"]) == ("run-2", "Run 2", 1)
 
 
 def test_list_jobs_prunes_result_to_summary_scalars(store: SQLiteJobStore) -> None:
@@ -1566,6 +1669,73 @@ def test_recover_orphaned_jobs_skips_a_judge_session(store: SQLiteJobStore, monk
     job = store.get_job("judge")
     assert job["status"] == "running"
     assert job["attempts"] == 0
+
+
+def check_orphan_sweep_payload_shapes(store: RemoteDBJobStore) -> None:
+    """Sweep one unfunded orphan for each payload shape, and check which ones the sweep ends.
+
+    Only an object that has a ``judge`` member, also a ``null`` one, is a judge
+    session. The sweep decides this in SQL and does not load the payload.
+
+    Args:
+        store: Disposable job store with no other job.
+    """
+    stored = {
+        "sql-null": None,
+        "json-null": "null",
+        "list": '["judge"]',
+        "nested-list": '[{"judge": 1}]',
+        "string": '"judge"',
+        "number": "5",
+        "boolean": "true",
+        "empty": "{}",
+        "run": '{"rows": [1]}',
+        "nested-judge": '{"target": {"judge": {}}}',
+        "judge-null": '{"judge": null}',
+        "judge-false": '{"judge": false}',
+        "judge-empty": '{"judge": {}}',
+        "judge-object": '{"judge": {"version": 1}, "rows": [1]}',
+    }
+    for identifier, payload in stored.items():
+        store.create_job(identifier)
+        store.update_job(identifier, status="running")
+        with store.engine.begin() as connection:
+            connection.execute(
+                text("UPDATE jobs SET payload = :payload WHERE optimization_id = :identifier"),
+                {"payload": payload, "identifier": identifier},
+            )
+    judges = {"judge-null", "judge-false", "judge-empty", "judge-object"}
+    sent: list[str] = []
+
+    def record(_connection: Any, _cursor: Any, statement: str, *_rest: Any) -> None:
+        """Keep the SQL of each statement.
+
+        Args:
+            _connection: Unused connection.
+            _cursor: Unused cursor.
+            statement: SQL that the engine sends.
+            *_rest: Unused event arguments.
+        """
+        sent.append(statement)
+
+    event.listen(store.engine, "before_cursor_execute", record)
+    try:
+        assert store.recover_orphaned_jobs() == len(stored) - len(judges)
+    finally:
+        event.remove(store.engine, "before_cursor_execute", record)
+
+    assert {identifier for identifier in stored if store.get_job(identifier)["status"] == "running"} == judges
+    [candidates] = [sql for sql in sent if "lease_expires_at IS NULL" in sql]
+    assert "payload" not in candidates.partition("FROM jobs")[0]
+
+
+def test_recover_orphaned_jobs_finds_judge_sessions_without_the_payload(store: SQLiteJobStore) -> None:
+    """The sweep on SQLite skips only the judge sessions and loads no payload.
+
+    Args:
+        store: Disposable job store.
+    """
+    check_orphan_sweep_payload_shapes(store)
 
 
 @pytest.mark.parametrize("status", ["running", "validating"])
@@ -2085,6 +2255,11 @@ def test_recover_orphaned_jobs_keeps_budget_stopped_run_for_notification(
     )
     assert store.recover_orphaned_jobs() == 0
     assert store.get_job("spent")["status"] == "stopped"
+    # The schedules tell this end from that of a live run that used its whole budget.
+    with Session(store.engine) as session:
+        evidence = session.get_one(JobModel, "spent").terminal_evidence
+    assert evidence is not None
+    assert evidence["ended_while_interrupted"] is True
     assert store.take_ended_orphans() == [("spent", store.get_job("spent")["execution_generation"])]
 
 
@@ -3405,3 +3580,215 @@ def test_pin_sandbox_image_keeps_the_first_image(store: SQLiteJobStore) -> None:
     assert store.get_job("pin1")["sandbox_image"] == "img@sha256:first"
     assert store.requeue_for_rerun("pin1")
     assert store.get_job("pin1")["sandbox_image"] is None
+
+
+def test_a_resume_with_no_budget_does_not_show_the_traffic_of_the_stop_before() -> None:
+    """The run stops for its budget now, so the cause of the earlier traffic stop goes (SKY-1408)."""
+    job = JobModel(terminal_evidence={"stop_cause": "sandbox_traffic", "execution_budget": {"id": "b"}})
+    remote_mod._mark_resume_budget_stop(job)
+    assert job.terminal_evidence == {
+        "execution_budget": {"id": "b"},
+        "candidate_origin": None,
+        "final_evaluation_completed": False,
+        "final_evaluation_reason": "budget_reached",
+        "ended_while_interrupted": True,
+    }
+
+
+def _clone_run(store: SQLiteJobStore, source: str, clone: str, *, checkpoint: bool = True, **columns: Any) -> None:
+    """Copy a recoverable run under a new id with some columns changed.
+
+    Args:
+        store: Disposable job store.
+        source: Run to copy.
+        clone: Id of the copy.
+        checkpoint: Whether to copy the saved state too.
+        **columns: Job columns that differ from the source.
+    """
+    with Session(store.engine) as session:
+        job = session.get_one(JobModel, source)
+        values = {
+            "payload": job.payload,
+            "code_version": job.code_version,
+            "execution_budget_id": job.execution_budget_id,
+            "result": {"large": "unused"},
+        }
+        saved = session.get_one(GepaCheckpointModel, (source, -1))
+        session.add(JobModel(optimization_id=clone, **{**values, **columns}))
+        session.flush()
+        if checkpoint:
+            session.add(GepaCheckpointModel(optimization_id=clone, data=saved.data, manifest=saved.manifest))
+        session.commit()
+
+
+def test_resumable_check_rejects_on_small_columns_before_it_loads_the_payload(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One narrow query rejects most runs; only the survivors load the payload and the state blobs.
+
+    Args:
+        store: Disposable job store.
+        monkeypatch: Pytest fixture used to bind the sandbox profile.
+    """
+    store.create_job("good")
+    _fund_checkpoint(store, "good", monkeypatch)
+    _clone_run(store, "good", "old-code", code_version="old")
+    _clone_run(store, "good", "no-code", code_version=None)
+    _clone_run(store, "good", "no-budget", execution_budget_id=None)
+    _clone_run(store, "good", "no-checkpoint", checkpoint=False)
+    _clone_run(store, "good", "other-task", payload={"target": _REPO_TARGET})
+    _clone_run(store, "good", "no-payload", payload=None)
+    # An empty string is a stored value, so only the integrity check may decide on it.
+    _clone_run(store, "good", "empty-budget", execution_budget_id="")
+    _clone_run(store, "good", "pinned", code_version="old", sandbox_image=_RECOVERY_IMAGE)
+    with Session(store.engine) as session:
+        saved = session.get_one(GepaCheckpointModel, ("good", -1))
+        in_image = checkpoint_manifest(
+            saved.data, session.get_one(JobModel, "good").payload or {}, "old", sandbox_image=_RECOVERY_IMAGE
+        )
+        session.get_one(GepaCheckpointModel, ("pinned", -1)).manifest = in_image
+        session.commit()
+    rejected = ["old-code", "no-code", "no-budget", "no-checkpoint", "missing"]
+    survivors = ["good", "other-task", "no-payload", "empty-budget", "pinned"]
+    sent: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_rest: sent.append(sql))
+
+    assert store.resumable_state_ids([]) == set()
+    assert sent == []
+    assert store.resumable_state_ids(rejected) == set()
+    assert len(sent) == 1
+    assert "jobs.payload AS jobs_payload" not in sent[0]
+    sent.clear()
+    assert store.resumable_state_ids(rejected + survivors) == {"good", "empty-budget", "pinned"}
+    # SQLite cannot hash the payload, so each survivor loads its own.
+    assert len(sent) == 1 + len(survivors)
+    assert not any("jobs.result" in sql for sql in sent)
+    for identifier in rejected + survivors:
+        assert store.has_compatible_gepa_checkpoint(identifier) is (identifier in {"good", "empty-budget", "pinned"})
+
+
+def test_resumable_check_needs_every_checkpoint_to_validate(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One damaged state blob makes the run not resumable, although another one is intact.
+
+    Args:
+        store: Disposable job store.
+        monkeypatch: Pytest fixture used to bind the sandbox profile.
+    """
+    store.create_job("run")
+    _fund_checkpoint(store, "run", monkeypatch)
+    with Session(store.engine) as session:
+        manifest = session.get_one(GepaCheckpointModel, ("run", -1)).manifest
+    assert store.resumable_state_ids(["run"]) == {"run"}
+
+    store.save_gepa_checkpoint("run", b"damaged", 1, pair_index=0, manifest=manifest)
+
+    assert store.resumable_state_ids(["run"]) == set()
+    assert store.has_compatible_gepa_checkpoint("run") is False
+
+
+def test_resumable_check_hashes_the_worker_source_once_for_many_runs(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check reads every backend module to identify this worker, so one call does it one time.
+
+    Args:
+        store: Disposable job store.
+        monkeypatch: Pytest fixture used to bind the sandbox profile.
+    """
+    store.create_job("run")
+    _fund_checkpoint(store, "run", monkeypatch)
+    _clone_run(store, "run", "second")
+    calls = 0
+    real = checkpoint_compat.source_digest
+
+    def counted() -> str:
+        """Count one hash of the backend source.
+
+        Returns:
+            The real digest.
+        """
+        nonlocal calls
+        calls += 1
+        return real()
+
+    monkeypatch.setattr(checkpoint_compat, "source_digest", counted)
+    assert store.resumable_state_ids(["run", "second"]) == {"run", "second"}
+    assert calls == 1
+
+    # Nothing keeps the identity between calls, so a changed source is seen at once.
+    monkeypatch.setattr(checkpoint_compat, "source_digest", lambda: "changed")
+    assert store.resumable_state_ids(["run", "second"]) == set()
+
+
+def test_resumable_check_survives_a_delete_after_the_first_query(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run that disappears before its payload load is not resumable.
+
+    Args:
+        store: Disposable job store.
+        monkeypatch: Pytest fixture used to bind the sandbox profile.
+    """
+    store.create_job("run")
+    _fund_checkpoint(store, "run", monkeypatch)
+
+    def delete_before_the_payload_load(_c: Any, cursor: Any, sql: str, *_rest: Any) -> None:
+        """Delete the run on the same connection just before its payload is read.
+
+        Args:
+            cursor: The open cursor.
+            sql: The statement about to run.
+        """
+        if "jobs.payload AS jobs_payload" in sql:
+            cursor.execute("DELETE FROM jobs WHERE optimization_id = 'run'")
+
+    event.listen(store.engine, "before_cursor_execute", delete_before_the_payload_load)
+    assert store.resumable_state_ids(["run"]) == set()
+
+
+def test_delete_jobs_counts_a_repeated_id_once(store: SQLiteJobStore) -> None:
+    """A repeated id removes one row and counts once.
+
+    Args:
+        store: Disposable job store.
+    """
+    store.create_job("b-dup")
+    store.create_job("b-kept")
+    assert store.delete_jobs(["b-dup", "b-dup"]) == 1
+    assert not store.job_exists("b-dup")
+    assert store.job_exists("b-kept")
+
+
+@pytest.mark.parametrize(
+    ("filters", "expected"),
+    [
+        ({"optimization_type": "gepa"}, {"alice-pending", "alice-running", "bob-pending"}),
+        ({"status": "pending", "username": "alice"}, {"alice-pending", "alice-other-type"}),
+        ({"status": "running", "username": "bob"}, set()),
+        ({"status": "pending", "username": "alice", "optimization_type": "gepa"}, {"alice-pending"}),
+    ],
+)
+def test_list_and_count_jobs_apply_every_filter(
+    store: SQLiteJobStore, filters: dict[str, Any], expected: set[str]
+) -> None:
+    """The list and the count return only the jobs that match all the given filters.
+
+    Args:
+        store: Disposable job store.
+        filters: Filters for both calls.
+        expected: Ids of the matching jobs.
+    """
+    for optimization_id, status, username, optimization_type in (
+        ("alice-pending", "pending", "alice", "gepa"),
+        ("alice-other-type", "pending", "alice", "bootstrap"),
+        ("alice-running", "running", "alice", "gepa"),
+        ("bob-pending", "pending", "bob", "gepa"),
+    ):
+        store.create_job(optimization_id)
+        store.update_job(optimization_id, status=status)
+        store.set_payload_overview(optimization_id, {"username": username, "optimization_type": optimization_type})
+
+    assert {job["optimization_id"] for job in store.list_jobs(**filters)} == expected
+    assert store.count_jobs(**filters) == len(expected)

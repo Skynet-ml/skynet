@@ -384,6 +384,19 @@ grep -Fq 'migrate:' "$TEST_EVENT_LOG" ||
   fail "migration did not run after the successful lane marker race"
 unset TEST_LANE_OK_RACE TEST_LANE_PS_ENTERED
 
+: >"$TEST_AWS_LOG"
+: >"$TEST_EVENT_LOG"
+CURRENT_LOG="$tmp/head-mismatch.log"
+: >"$CURRENT_LOG"
+if "$tmp/build/build-push.sh" staging 0123456789abcdef0123456789abcdef01234567 \
+  >"$CURRENT_LOG" 2>&1; then
+  fail "build-push ran from a checkout that is not at the given SHA"
+fi
+grep -Fq 'check out 0123456789abcdef0123456789abcdef01234567 first' "$CURRENT_LOG" ||
+  fail "HEAD mismatch did not explain the failure"
+[[ ! -s "$TEST_AWS_LOG" && ! -s "$TEST_EVENT_LOG" ]] ||
+  fail "HEAD mismatch called AWS or built an image"
+
 export TEST_EXISTING_BACKEND=true
 : >"$TEST_AWS_LOG"
 : >"$TEST_EVENT_LOG"

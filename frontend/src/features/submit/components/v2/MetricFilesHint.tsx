@@ -4,7 +4,7 @@ import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
 
 /**
- * Where the setup agent's run.py and metric.py are. Only a chat's pane has
+ * Where the setup agent's ascent.toml and metric.py are. Only a chat's pane has
  * the Files tab, so with no `onOpenFiles` (the /submit page) the hint names
  * no tab and shows no button.
  */

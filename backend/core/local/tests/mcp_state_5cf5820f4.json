@@ -1,0 +1,262 @@
+{
+  "servers": {
+    "removed-http": {
+      "type": "http",
+      "url": "https://removed-http.test/mcp",
+      "headers": {
+        "X-Key": "fake-removed-http"
+      }
+    },
+    "removed-command": {
+      "command": "npx",
+      "args": [
+        "removed-command"
+      ],
+      "env": {
+        "NOTES_KEY": "fake-removed-command"
+      }
+    },
+    "off-http": {
+      "type": "http",
+      "url": "https://off-http.test/mcp",
+      "headers": {
+        "X-Key": "fake-off-http"
+      }
+    },
+    "off-command": {
+      "command": "npx",
+      "args": [
+        "off-command"
+      ],
+      "env": {
+        "NOTES_KEY": "fake-off-command"
+      }
+    },
+    "on-http": {
+      "type": "http",
+      "url": "https://on-http.test/mcp",
+      "headers": {
+        "X-Key": "fake-on-http"
+      }
+    },
+    "on-command": {
+      "command": "npx",
+      "args": [
+        "on-command"
+      ],
+      "env": {
+        "NOTES_KEY": "fake-on-command"
+      }
+    },
+    "changed-http": {
+      "type": "http",
+      "url": "https://changed-http.test/mcp",
+      "headers": {
+        "X-Key": "fake-changed-http"
+      }
+    },
+    "changed-command": {
+      "command": "npx",
+      "args": [
+        "changed-command"
+      ],
+      "env": {
+        "NOTES_KEY": "fake-changed-command"
+      }
+    },
+    "edited-http": {
+      "type": "http",
+      "url": "https://edited-http.test/mcp",
+      "headers": {
+        "X-Key": "fake-edited-http"
+      }
+    },
+    "edited-command": {
+      "command": "npx",
+      "args": [
+        "edited-command"
+      ],
+      "env": {
+        "NOTES_KEY": "fake-edited-command"
+      }
+    },
+    "second-account": {
+      "type": "http",
+      "url": "https://on-http.test/mcp",
+      "headers": {
+        "X-Key": "fake-second-account"
+      }
+    }
+  },
+  "state": {
+    "mcp_servers.json": {
+      "servers": [
+        {
+          "name": "off-http",
+          "type": "http",
+          "args": [],
+          "env": [],
+          "url": "https://off-http.test/mcp",
+          "headers": {},
+          "startup_timeout_sec": 10.0,
+          "tool_timeout_sec": 60.0,
+          "disabled_tools": [],
+          "enabled": false,
+          "tool_approvals": {},
+          "source": "Claude Code",
+          "secret_names": [
+            "X-Key"
+          ]
+        },
+        {
+          "name": "off-command",
+          "type": "stdio",
+          "command": "npx",
+          "args": [
+            "off-command"
+          ],
+          "env": [],
+          "headers": {},
+          "startup_timeout_sec": 10.0,
+          "tool_timeout_sec": 60.0,
+          "disabled_tools": [],
+          "enabled": false,
+          "tool_approvals": {},
+          "source": "Claude Code",
+          "secret_names": [
+            "NOTES_KEY"
+          ]
+        },
+        {
+          "name": "on-http",
+          "type": "http",
+          "args": [],
+          "env": [],
+          "url": "https://on-http.test/mcp",
+          "headers": {},
+          "startup_timeout_sec": 10.0,
+          "tool_timeout_sec": 60.0,
+          "disabled_tools": [],
+          "enabled": true,
+          "tool_approvals": {},
+          "source": "Claude Code",
+          "secret_names": [
+            "X-Key"
+          ]
+        },
+        {
+          "name": "on-command",
+          "type": "stdio",
+          "command": "npx",
+          "args": [
+            "on-command"
+          ],
+          "env": [],
+          "headers": {},
+          "startup_timeout_sec": 10.0,
+          "tool_timeout_sec": 60.0,
+          "disabled_tools": [],
+          "enabled": true,
+          "tool_approvals": {},
+          "source": "Claude Code",
+          "secret_names": [
+            "NOTES_KEY"
+          ]
+        },
+        {
+          "name": "changed-http",
+          "type": "http",
+          "args": [],
+          "env": [],
+          "url": "https://changed-http.test/mcp",
+          "headers": {},
+          "startup_timeout_sec": 10.0,
+          "tool_timeout_sec": 60.0,
+          "disabled_tools": [],
+          "enabled": true,
+          "tool_approvals": {},
+          "source": "Claude Code",
+          "secret_names": [
+            "X-Key"
+          ]
+        },
+        {
+          "name": "changed-command",
+          "type": "stdio",
+          "command": "npx",
+          "args": [
+            "changed-command"
+          ],
+          "env": [],
+          "headers": {},
+          "startup_timeout_sec": 10.0,
+          "tool_timeout_sec": 60.0,
+          "disabled_tools": [],
+          "enabled": true,
+          "tool_approvals": {},
+          "source": "Claude Code",
+          "secret_names": [
+            "NOTES_KEY"
+          ]
+        },
+        {
+          "name": "edited-http",
+          "type": "http",
+          "args": [],
+          "env": [],
+          "url": "https://mine.test/mcp",
+          "headers": {},
+          "startup_timeout_sec": 10.0,
+          "tool_timeout_sec": 60.0,
+          "disabled_tools": [],
+          "enabled": true,
+          "tool_approvals": {},
+          "source": "Claude Code",
+          "secret_names": [
+            "X-Key"
+          ]
+        },
+        {
+          "name": "edited-command",
+          "type": "stdio",
+          "command": "npx",
+          "args": [
+            "mine"
+          ],
+          "env": [],
+          "headers": {},
+          "startup_timeout_sec": 10.0,
+          "tool_timeout_sec": 60.0,
+          "disabled_tools": [],
+          "enabled": false,
+          "tool_approvals": {},
+          "source": "Claude Code",
+          "secret_names": [
+            "NOTES_KEY"
+          ]
+        }
+      ]
+    },
+    "mcp_imported.json": [
+      "04f4cb461c0f370ddbd8cdfa94e4062cac88cb6056c18018fbf571b802171351",
+      "5099a61fd1acbc93cb28396400b908ca29a2052c99443c8bd7f2f4adba3f6c09",
+      "7b39565af4acac2b1789bedbfb9f113df47ca15b0fbc4c040b0f06e03b93a8d7",
+      "8290ff06844c87b8430190fc9fa05957be3c215afdfe6dd4216c92af1b633e69",
+      "af069044ed743ed8139f8c419c49739801fc37d6557041f6c8ec6f57749bd455",
+      "b361fce643a2eb25dd28a373d6a21a26fbf91459ad627dd25b9d949fcad12dd2",
+      "c446c26e43a1222b738b4ecdaec3fce5cac94dc4dfcb4d4da3305ca2d5173fbe",
+      "c649ca908e107bf9bec3ad87029c5fcf58090c0443dbbf00720a3228c3901e80",
+      "d25064e8e2e9cb835799714b422b323d3190b23cab2765df8300fd45fe9d69f8",
+      "e359a847102aea0065b4632371aab8fb723429b62b7afeefb6a82b80865bbcee"
+    ]
+  },
+  "keychain": {
+    "MCP_IMPORT_00B9DD3D7480504D210F067FF3904169": "{\"NOTES_KEY\": \"fake-edited-command\"}",
+    "MCP_IMPORT_2A3BC459EF327EC621CA0057D7024220": "{\"X-Key\": \"fake-off-http\"}",
+    "MCP_IMPORT_78026A6E2BE8BB5B57A62E50FD48B943": "{\"X-Key\": \"fake-changed-http\"}",
+    "MCP_IMPORT_99F66E2D8EB53E2E0A5F9186A39C21CB": "{\"NOTES_KEY\": \"fake-changed-command\"}",
+    "MCP_IMPORT_AB3922E6B3DE060A3324448980A1D878": "{\"NOTES_KEY\": \"fake-on-command\"}",
+    "MCP_IMPORT_E7CF21FD492B4577030EB93E7C322298": "{\"X-Key\": \"fake-on-http\"}",
+    "MCP_IMPORT_E7D93A436A52B6D792DFDF75AF6A5983": "{\"NOTES_KEY\": \"fake-off-command\"}"
+  }
+}

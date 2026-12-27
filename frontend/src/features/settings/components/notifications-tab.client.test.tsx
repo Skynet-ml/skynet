@@ -52,6 +52,12 @@ Object.assign(globalThis, {
   HTMLStyleElement: dom.window.HTMLStyleElement,
   DocumentFragment: dom.window.DocumentFragment,
   ShadowRoot: dom.window.ShadowRoot,
+  // The Settings dialog traps focus with these.
+  NodeFilter: dom.window.NodeFilter,
+  HTMLInputElement: dom.window.HTMLInputElement,
+  HTMLButtonElement: dom.window.HTMLButtonElement,
+  KeyboardEvent: dom.window.KeyboardEvent,
+  FocusEvent: dom.window.FocusEvent,
 });
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
@@ -69,16 +75,32 @@ function deferred() {
   });
   return { promise, resolve };
 }
+const env = (dom.window as unknown as { __APP_ENV__: { localMode: boolean } }).__APP_ENV__;
+const SLACK_ON = {
+  configured: true, connected: true, healthy: true, status: "connected",
+  team_name: "Fixture team", target: "dm", channel_id: null, channel_name: null,
+};
+let slack: object = { configured: false };
+let nextSession: object | null = null;
 const gets: Array<ReturnType<typeof deferred>> = [];
 const saves: Array<ReturnType<typeof deferred>> = [];
+const patches: Array<Partial<NotificationPreferences>> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-  const path = new URL(String(input)).pathname;
+  const path = new URL(String(input), "https://example.test").pathname;
   if (path.endsWith("/account/notification-preferences")) {
     const answer = deferred();
     (init?.method === "PATCH" ? saves : gets).push(answer);
+    if (init?.method === "PATCH") patches.push(JSON.parse(String(init.body)));
     return answer.promise;
   }
-  if (path.endsWith("/notifications/slack")) return new Response(JSON.stringify({ configured: false }));
+  const json = (body: unknown) =>
+    new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
+  if (path.endsWith("/notifications/slack")) {
+    if (init?.method === "DELETE") slack = { configured: true, connected: false };
+    return json(slack);
+  }
+  if (path === "/api/auth/csrf") return json({ csrfToken: "fixture" });
+  if (path === "/api/auth/session") return json(nextSession);
   throw new Error(`unexpected request ${path}`);
 }) as typeof fetch;
 // CSS has no behavior in this DOM test; the real component and controls still mount.
@@ -87,9 +109,12 @@ registerHooks({ load(url, context, nextLoad) {
   return nextLoad(url, context);
 } });
 const { createRoot } = await import("react-dom/client");
-const { SessionProvider } = await import("next-auth/react");
+const { SessionProvider, useSession } = await import("next-auth/react");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
+const { LocaleProvider, ThemeProvider } = await import("@/shared/providers");
 const { NotificationsTab } = await import("./NotificationsTab");
+const { SettingsModal } = await import("./SettingsModal");
+const { SettingsModalProvider } = await import("../hooks/use-settings-modal");
 const { EVENT_TYPES } = await import("@/features/notifications/lib/catalog");
 const { HOSTED_LINK_CHANGED_EVENT } = await import("@/shared/lib/api");
 function prefs(hold: number): NotificationPreferences {
@@ -148,5 +173,221 @@ void test("focus keeps the grid; late saves cannot replace a newly linked accoun
   } finally {
     await React.act(async () => root.unmount());
     container.remove();
+  }
+});
+
+void test("fast picks of the held channels build on each other, and a save starts no read", async () => {
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  // The open menu renders outside the container.
+  const items = () => [...document.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]')];
+  const held = () => items().map((item) => item.getAttribute("aria-checked") === "true");
+  const answer = (index: number, body: unknown, status?: number) =>
+    React.act(async () => saves[index]!.resolve(body, status));
+  try {
+    await React.act(async () => root.render(
+      <SessionProvider session={{ user: { email: "held@example.test" }, expires: "2099-01-01" }} refetchOnWindowFocus={false}>
+        <TooltipProvider><NotificationsTab /></TooltipProvider>
+      </SessionProvider>,
+    ));
+    await React.act(async () => gets.at(-1)!.resolve(prefs(10)));
+    const [reads, first] = [gets.length, saves.length];
+    const trigger = container.querySelector<HTMLElement>('button[aria-haspopup="menu"]')!;
+    await React.act(async () => {
+      trigger.dispatchEvent(
+        new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    const start = held();
+    // Both picks come before React renders the first one.
+    await React.act(async () => {
+      items()[0]!.click();
+      items()[1]!.click();
+    });
+    const both = [!start[0], !start[1], start[2]];
+    assert.deepEqual(held(), both);
+    assert.equal(saves.length, first + 1, "the second save waits for the first");
+    const picked = (patch: Partial<NotificationPreferences>) =>
+      ["email", "chrome"].map((name) => patch.held_channels!.includes(name as "email"));
+    assert.deepEqual(picked(patches.at(-1)!), [!start[0], start[1]]);
+    await answer(first, { ...prefs(10), ...patches.at(-1) });
+    assert.deepEqual(held(), both, "the first answer does not undo the second pick");
+    assert.deepEqual(picked(patches.at(-1)!), [!start[0], !start[1]]);
+    await answer(first + 1, { ...prefs(10), ...patches.at(-1) });
+    assert.deepEqual(held(), both);
+
+    // A failed save goes back to the last saved picks.
+    await React.act(async () => items()[0]!.click());
+    assert.notDeepEqual(held(), both);
+    await answer(first + 2, { detail: "failed" }, 500);
+    assert.deepEqual(held(), both);
+    assert.equal(gets.length, reads, "no save reads again");
+  } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+const tick = (ms = 0) =>
+  React.act(async () => {
+    await new Promise((done) => setTimeout(done, ms));
+  });
+const signedIn = (email: string) => ({ user: { email }, expires: "2099-01-01" });
+
+/** Open Settings on the Notifications tab, with a way to change the account in place. */
+async function mountSettings(email: string) {
+  env.localMode = false;
+  window.history.replaceState(null, "", "/?settings=notifications");
+  let update: ReturnType<typeof useSession>["update"];
+  function Session() {
+    update = useSession().update;
+    return null;
+  }
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  await React.act(async () => root.render(
+    <SessionProvider session={signedIn(email)} refetchOnWindowFocus={false}>
+      <TooltipProvider>
+        <LocaleProvider initialLocale="en">
+          <ThemeProvider>
+            <SettingsModalProvider><Session /><SettingsModal /></SettingsModalProvider>
+          </ThemeProvider>
+        </LocaleProvider>
+      </TooltipProvider>
+    </SessionProvider>,
+  ));
+  // Settings draws the tab body one paint after it opens.
+  for (let i = 0; i < 100 && !document.querySelector("#notification-hold-minutes"); i++) await tick(10);
+  return {
+    // As another browser tab that signs in: the session changes and the page stays.
+    signInAs: async (next: string) => {
+      nextSession = signedIn(next);
+      await React.act(async () => void (await update({})));
+      await tick();
+    },
+    hold: () => document.querySelector<HTMLInputElement>("#notification-hold-minutes"),
+    toggle: () => document.querySelector<HTMLButtonElement>('[data-setup="notification-grid"] button[role="switch"]')!,
+    unmount: async () => {
+      await React.act(async () => root.unmount());
+      container.remove();
+      env.localMode = true;
+    },
+  };
+}
+
+void test("another account shows and saves nothing of the former one", async () => {
+  slack = SLACK_ON;
+  const view = await mountSettings("a@example.test");
+  try {
+    await React.act(async () => gets.at(-1)!.resolve(prefs(10)));
+    await tick();
+    assert.equal(view.hold()?.value, "10");
+    assert.match(document.body.textContent!, /Fixture team/);
+    const sent = patches.length;
+    // One save runs, one waits behind it, and a typed hold waits for its timer.
+    await React.act(async () => view.toggle().click());
+    await React.act(async () => view.toggle().click());
+    assert.equal(patches.length, sent + 1);
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(view.hold(), "45");
+      view.hold()!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    assert.equal(view.hold()?.value, "45");
+
+    const reads = gets.length;
+    await view.signInAs("b@example.test");
+    assert.equal(gets.length, reads + 1, "the new account's settings are read");
+    assert.equal(view.hold()?.value, "", "the grid waits for the new account's settings");
+    assert.doesNotMatch(document.body.textContent!, /Fixture team/);
+    await tick(1000);
+    await React.act(async () => saves.at(-1)!.resolve(prefs(10)));
+    await tick();
+    assert.equal(patches.length, sent + 1, "no waiting save goes out as the new account");
+    assert.equal(gets.length, reads + 1, "the former account's save starts no read");
+    await React.act(async () => gets.at(-1)!.resolve(prefs(77)));
+    await tick();
+    assert.equal(view.hold()?.value, "77");
+
+    await view.signInAs("a@example.test");
+    assert.equal(view.hold()?.value, "", "the settings of b do not show for a");
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("a disconnected Slack stays disconnected after the next save", async () => {
+  slack = SLACK_ON;
+  const view = await mountSettings("slack@example.test");
+  const press = (label: RegExp) =>
+    React.act(async () =>
+      [...document.querySelectorAll<HTMLElement>("[role=dialog] button")]
+        .find((el) => label.test(el.getAttribute("aria-label") ?? el.textContent ?? ""))!
+        .click(),
+    );
+  try {
+    await React.act(async () => gets.at(-1)!.resolve(prefs(10)));
+    await tick();
+    assert.match(document.body.textContent!, /Fixture team/);
+    await press(/^disconnect slack$/i);
+    await tick();
+    await press(/^disconnect$/i);
+    await tick(20);
+    assert.doesNotMatch(document.body.textContent!, /Fixture team/);
+    await React.act(async () => view.toggle().click());
+    await React.act(async () => saves.at(-1)!.resolve(prefs(10)));
+    await tick();
+    assert.doesNotMatch(document.body.textContent!, /Fixture team/);
+  } finally {
+    await view.unmount();
+  }
+});
+
+void test("the settings search lists matches, opens the first with Enter, and Escape empties it first", async () => {
+  const view = await mountSettings("search@example.test");
+  try {
+    await React.act(async () => gets.at(-1)!.resolve(prefs(10)));
+    const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Search settings"]');
+    const tab = (name: string) =>
+      [...document.querySelectorAll<HTMLElement>("[data-settings-rail] [role=tab]")].find(
+        (item) => item.textContent === name,
+      )!;
+    const list = () => document.querySelector<HTMLElement>("[data-settings-rail] [role=tablist]")!;
+    const type = (text: string) =>
+      React.act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(field(), text);
+        field()!.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+    const press = (key: string) =>
+      React.act(async () => {
+        field()!.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      });
+    assert.equal(list().classList.contains("hidden"), false);
+
+    await type("zzzzqqqq");
+    assert.equal(document.querySelector("[data-settings-rail] [role=status]")?.textContent, "No matches");
+    await press("Enter");
+    assert.equal(tab("Notifications").getAttribute("aria-selected"), "true", "no match opens nothing");
+
+    await type("privacy");
+    assert.ok(list().classList.contains("hidden"), "the matches take the place of the tabs");
+    await press("Enter");
+    assert.equal(tab("Privacy & data").getAttribute("aria-selected"), "true");
+    const open = () => document.querySelector<HTMLElement>('[role=tabpanel][data-state="active"]');
+    for (let i = 0; i < 100 && !open(); i++) await tick(10);
+    assert.ok(
+      document.getElementById(open()!.getAttribute("aria-labelledby")!),
+      "the open panel keeps its name while the search shows",
+    );
+
+    await press("Escape");
+    assert.equal(field()?.value, "", "the first Escape empties the search");
+    assert.equal(list().classList.contains("hidden"), false);
+    await press("Escape");
+    await tick();
+    assert.equal(field(), null, "the next Escape closes Settings");
+  } finally {
+    await view.unmount();
   }
 });

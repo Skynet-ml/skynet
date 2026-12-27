@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 
-const { subagentChildren } = await import("./subagent-calls.ts");
+const { stableSubagentLister, subagentChildren } = await import("./subagent-calls.ts");
 
 const call = (id: string, parentId?: string): AgentToolCall => ({
   id,
@@ -30,4 +30,15 @@ test("a call whose parent is in another turn, or is itself, stays top level", ()
     { role: "assistant", content: "", toolCalls: [call("x", "task"), call("y", "y")] },
   ];
   assert.equal(subagentChildren(messages).size, 0);
+});
+
+test("the stable lister keeps its list until a subagent call or one of its calls changes", () => {
+  const task = call("task");
+  const child = call("a", "task");
+  const list = stableSubagentLister();
+  const first = list([{ role: "assistant", content: "", toolCalls: [task, child] }]);
+  assert.equal(list([{ role: "assistant", content: "more text", toolCalls: [task, child] }]), first);
+  const changed = list([{ role: "assistant", content: "", toolCalls: [task, { ...child, status: "running" }] }]);
+  assert.notEqual(changed, first);
+  assert.equal(changed[0]?.call, task);
 });

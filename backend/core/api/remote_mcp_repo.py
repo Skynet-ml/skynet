@@ -45,7 +45,7 @@ from ..billing.operation_pricing import json_fingerprint
 from ..billing.service import StripeBillingService
 from ..config import settings
 from ..connectors import github, repo_hosts
-from ..connectors.github_repo import RepoFetchError
+from ..connectors.github_repo import LoadedToken, NoToken, RepoFetchError, public_only_text
 from ..connectors.transport import label
 from ..connectors.vault import ConnectorVault
 from ..exceptions import ServiceError
@@ -76,6 +76,7 @@ from ..service_gateway.optimization.blackbox.repo_constraints import (
     parse_constraints,
 )
 from ..service_gateway.optimization.blackbox.service import engine_catalog, validate_job
+from ..storage.artifacts import make_storable
 from ..storage.models import McpRunDraftModel
 from .agent_engine import check_subscription_clis
 from .auth import AuthenticatedUser
@@ -292,8 +293,8 @@ def _feedback(
     }
 
 
-def _github_token(job_store: Any, username: str, provider: str = github.PROVIDER) -> str | None:
-    """Return the account's token for a repository host, or ``None`` when the host is not connected.
+def _github_token(job_store: Any, username: str, provider: str = github.PROVIDER) -> LoadedToken:
+    """Return the account's token for a repository host, or why there is none.
 
     Args:
         job_store: Store whose engine holds the connector vault.
@@ -301,12 +302,12 @@ def _github_token(job_store: Any, username: str, provider: str = github.PROVIDER
         provider: The repository host.
 
     Returns:
-        The access token, or ``None`` for an anonymous read of a public repository.
+        The access token, or the reason for an anonymous read of a public repository.
     """
     try:
-        return connector_secret(ConnectorVault(job_store.engine), username, provider).access_token
-    except DomainError:
-        return None
+        return LoadedToken(connector_secret(ConnectorVault(job_store.engine), username, provider).access_token)
+    except DomainError as error:
+        return LoadedToken(None, error)
 
 
 def repository_issues(
@@ -337,11 +338,14 @@ def repository_issues(
             return [f"Cannot read {repo['repository']}{where} on {host}: {error}"], notes, [], None
     else:
         if provider == github.PROVIDER:
-            token = _github_token(job_store, username)
+            loaded = _github_token(job_store, username)
         else:
-            token = _github_token(job_store, username, provider)
-        if token is None and not settings.local_mode:
+            loaded = _github_token(job_store, username, provider)
+        token, no_token = loaded.token, loaded.no_token
+        if no_token is NoToken.ABSENT and not settings.local_mode:
             notes.append(f"{host} is not connected to this account, so only a public repository can be read.")
+        elif no_token is not None and not settings.local_mode:
+            notes.append(public_only_text(host, no_token))
         try:
             if provider == github.PROVIDER:
                 tree = github.tree_entries(token, repo["repository"], ref)
@@ -351,8 +355,13 @@ def repository_issues(
             issue = f"Cannot read {repo['repository']}{where} on {host} ({error.code})."
             if settings.local_mode:
                 issue += f" {repo_hosts.mac_advice(provider)}"
-            elif token is None:
-                issue += f" For a private repository, connect {host} in Skynet first."
+            elif no_token is not None:
+                advice = {
+                    NoToken.ABSENT: f"connect {host} in Skynet first",
+                    NoToken.EXPIRED: f"reconnect {host} in Skynet first",
+                    NoToken.UNAVAILABLE: "try again later",
+                }[no_token]
+                issue += f" For a private repository, {advice}."
             return [issue], notes, [], None
     paths = {entry["path"] for entry in tree["entries"]}
     has_contract = True if CONSTRAINTS_FILE in paths else (None if tree["truncated"] else False)
@@ -762,7 +771,7 @@ def model_issues(models: dict[str, Any], http_client: Callable[[], httpx.Client]
     if sources - {"managed", "byok"}:
         return ["CLI subscription models are no longer supported. Use token_source 'managed' or 'byok'."], []
     if settings.local_mode and "managed" in sources:
-        return ["The Mac app cannot use managed models. Use token_source 'byok'."], []
+        return ["The desktop app cannot use managed models. Use token_source 'byok'."], []
     if "managed" not in sources:
         return [], ["Skynet cannot check a model on your own key before the run starts."]
     issues: list[str] = []
@@ -783,7 +792,7 @@ def engine_issues(spec: dict[str, Any]) -> list[str]:
         The issues.
     """
     engine = spec["engine"]["engine"]
-    catalog = {entry.id: entry for entry in engine_catalog().engines}
+    catalog = {entry.id: entry for entry in engine_catalog("en").engines}
     entry = catalog.get(engine)
     if entry is None:
         return [f"Unknown engine '{engine}'. Use one of: {', '.join(sorted(catalog))}."]
@@ -801,7 +810,7 @@ def engine_choices() -> list[dict[str, Any]]:
     """List the repository engines with their availability, for the agent to offer."""
     return [
         {"id": entry.id, "label": entry.label, "description": entry.description, "available": entry.available}
-        for entry in engine_catalog().engines
+        for entry in engine_catalog("en").engines
     ]
 
 
@@ -1318,9 +1327,9 @@ def judge_draft(
     # The Mac app's judge fetches with the Mac's own git access, never a Skynet token (SKY-1249).
     if git_access.method_for(provider) is None:
         if provider == github.PROVIDER:
-            token = _github_token(job_store, user.username)
+            token = _github_token(job_store, user.username).token
         else:
-            token = _github_token(job_store, user.username, provider)
+            token = _github_token(job_store, user.username, provider).token
     if job is None or is_opening(job):
         request, key, budget_key = _ready_request(
             spec,
@@ -1409,11 +1418,14 @@ def _track(key: tuple[Any, ...]) -> tuple[Future[dict[str, Any]], bool]:
     return outcome, True
 
 
-def drain_judge_scores() -> int:
+def drain_judge_scores(waited: float = 0.0) -> int:
     """Wait up to ``_DRAIN_SECONDS`` for the background judge scores to end.
 
     The app shutdown calls this, so a deploy does not kill a score before it
     stores its outcome.
+
+    Args:
+        waited: Seconds of the bound that the shutdown already used.
 
     Returns:
         How many scores still run at the bound.
@@ -1423,7 +1435,7 @@ def drain_judge_scores() -> int:
     if not running:
         return 0
     logger.info("Shutdown waits for %d judge score(s)", len(running))
-    left = len(wait(running, timeout=_DRAIN_SECONDS).not_done)
+    left = len(wait(running, timeout=max(0.0, _DRAIN_SECONDS - waited)).not_done)
     if left:
         logger.warning("Shutdown stopped waiting with %d judge score(s) still running", left)
     return left
@@ -1487,7 +1499,8 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
             if part is None:
                 spec.pop(step, None)
             else:
-                spec[step] = part
+                # The part can hold a NUL, which PostgreSQL refuses.
+                spec[step] = make_storable(part)
             row.spec = spec
             row.updated_at = _now()
             session.commit()
@@ -1512,7 +1525,7 @@ def register_repo_tools(mcp: FastMCP, http_client: Callable[[], httpx.Client], *
         """
         user = _user(SCOPE_WRITE)
         cutoff = _now() - _DRAFT_MAX_AGE
-        spec = {"objective": objective.strip(), "name": name, "description": description}
+        spec = make_storable({"objective": objective.strip(), "name": name, "description": description})
         with Session(job_store.engine) as session:
             session.execute(
                 delete(McpRunDraftModel).where(

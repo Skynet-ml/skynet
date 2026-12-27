@@ -39,6 +39,7 @@ import contextlib
 import logging
 import math
 import os
+import posixpath
 import time
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
@@ -136,6 +137,10 @@ PROTECTED_HOLD_WAIT = PROTECTED_RATE_LIMIT_ATTEMPTS * CAPACITY_WAIT_MAX
 # 408 or 499, or a proxy 502 or 503, can come after E2B opened the box.
 REFUSAL_STATUSES = frozenset({400, 401, 403, 404, 422})
 TIMEOUT_EXIT_CODE = 124
+# Skynet's own model proxy runs as root and keeps its files in this folder. A
+# file that the box user owns there would let it change what root runs. Keep it
+# equal to ROOT_MAILBOX_PREFIX in core/billing/model_mailbox.py.
+_ROOT_MODEL_PREFIX = "/tmp/.app-root-model-"
 CAPACITY_STATUSES = frozenset({429, 502, 503})
 
 E2B_CAPABILITIES = EnvironmentCapabilities(
@@ -1035,7 +1040,8 @@ class E2BEnvironment(SandboxEnvironment):
         for path, text in files.items():
             await self._pace_read()
             try:
-                await box.files.write(path, text)
+                owner = "root" if posixpath.normpath(path).startswith(_ROOT_MODEL_PREFIX) else None
+                await box.files.write(path, text, user=owner)
             except Exception as error:
                 self._raise_budget_stop(error)
                 raise

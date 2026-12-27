@@ -1,9 +1,10 @@
-"""Keep the user's provider choices for the Mac app's composer: which CLIs show, and their labels.
+"""Keep the user's provider choices for the Mac app's composer: added and removed agents, and labels.
 
 Ported in part from T3 Code (MIT, T3 Tools Inc.): T3 keeps one ``providerInstances`` entry per
 provider with ``enabled`` and ``displayName``, shows a built-in CLI only where its binary is
 found, and lists an ACP registry agent only after the user adds it through Add provider. Skynet
-keeps one entry per provider (no second instance of the same CLI) in
+keeps one entry per provider (no second instance of the same CLI), and only a removed registry
+agent is hidden: a CLI has no off switch. The entries are in
 ``<local_state_dir>/chat-providers/providers.json``. The file holds no secrets.
 """
 
@@ -17,6 +18,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from core.platform_compat import IS_WINDOWS
+
 CHOICES_FILE = "providers.json"
 LABEL_MAX_LENGTH = 64
 
@@ -26,7 +29,32 @@ _write_lock = threading.Lock()
 # T3 offers a terminal sign-in only for Claude Code and Codex (resolveOnboardingProviderLoginCommand).
 LOGIN_COMMANDS = {"claude-code": "claude auth login", "codex-cli": "codex login"}
 
-# Where to get each built-in CLI; Skynet never installs one, so Add provider links here instead.
+# Each vendor's own macOS install command; Add provider runs it in a terminal when the user presses Enter.
+INSTALL_COMMANDS = {
+    "claude-code": "curl -fsSL https://claude.ai/install.sh | bash",
+    "codex-cli": "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
+    "antigravity": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
+    "copilot": "curl -fsSL https://gh.io/copilot-install | bash",
+    "opencode": "curl -fsSL https://opencode.ai/v2/install | bash",
+    "kiro": "curl -fsSL https://cli.kiro.dev/install | bash",
+    "pi": "curl -fsSL https://pi.dev/install.sh | sh",
+    "muse": "curl -fsSL https://dev.meta.ai/install.sh | bash",
+    "fx": "curl -fsSL https://fx.sh/setup.sh | bash",
+}
+if IS_WINDOWS:
+    # The PowerShell or package manager command of each vendor. fx has no Windows version.
+    INSTALL_COMMANDS = {
+        "claude-code": "irm https://claude.ai/install.ps1 | iex",
+        "codex-cli": "irm https://chatgpt.com/codex/install.ps1 | iex",
+        "antigravity": "irm https://antigravity.google/cli/install.ps1 | iex",
+        "copilot": "winget install GitHub.Copilot",
+        "opencode": "npm install -g @opencode/cli",
+        "kiro": "irm https://cli.kiro.dev/install.ps1 | iex",
+        "pi": "irm https://pi.dev/install.ps1 | iex",
+        "muse": "irm https://dev.meta.ai/install.ps1 | iex",
+    }
+
+# Each built-in CLI's docs, linked from Add provider.
 INSTALL_URLS = {
     "claude-code": "https://docs.anthropic.com/en/docs/claude-code/setup",
     "codex-cli": "https://github.com/openai/codex",
@@ -40,12 +68,43 @@ INSTALL_URLS = {
 }
 
 
+# The registry agents that sell their own plan or model use (checked 2026-12-25). The setup
+# screens offer only these: a harness on the user's other plans or API keys adds nothing there.
+OWN_PLAN_AGENT_IDS = frozenset(
+    {
+        "amp-acp",
+        "auggie",
+        "bob",
+        "cline",
+        "codebuddy-code",
+        "cortex-code",
+        "devin",
+        "factory-droid",
+        "gitlab-duo",
+        "glm-acp-agent",
+        "grok-build",
+        "junie",
+        "kilo",
+        "kimchi",
+        "kimi-code",
+        "minimax-code",
+        "mistral-vibe",
+        "nova",
+        "poolside",
+        "qoder",
+        "qwen-code",
+        "stakpak",
+    }
+)
+_NO_PLAN_CLIS = frozenset({"pi", "fx"})
+
+
 @dataclass(frozen=True)
 class ProviderChoice:
     """One provider's saved choice.
 
     Attributes:
-        enabled: Whether the composer shows the provider.
+        enabled: Whether the composer shows the provider: false only once the user removed it.
         label: The user's name for it, or ``None`` for the provider's own name.
         removed: Whether the user removed a registry agent. The mark keeps an installed agent
             out of the composer, which would list it again without a choice.
@@ -92,7 +151,7 @@ def load(path: Path | None) -> dict[str, ProviderChoice]:
             continue
         label = entry.get("label")
         found[str(provider_id)] = ProviderChoice(
-            enabled=entry.get("enabled") is not False,
+            enabled=entry.get("removed") is not True,
             label=label if isinstance(label, str) and label.strip() else None,
             removed=entry.get("removed") is True,
         )
@@ -174,7 +233,7 @@ def remove_choice(path: Path, provider_id: str) -> dict[str, ProviderChoice]:
 def shows(choice: ProviderChoice | None, *, registry_agent: bool, installed: bool) -> bool:
     """Tell whether the composer lists a provider, by T3's rule.
 
-    A built-in CLI shows by default (its rows still need its binary); the user can turn it off.
+    A built-in CLI always shows (its rows still need its binary).
     A registry agent shows once the user adds it, or when Skynet already installed it on an
     earlier turn, so a saved pick keeps working.
 
@@ -187,8 +246,22 @@ def shows(choice: ProviderChoice | None, *, registry_agent: bool, installed: boo
         Whether the provider shows.
     """
     if choice is not None:
-        return choice.enabled
+        return not choice.removed
     return not registry_agent or installed
+
+
+def own_plan(provider_id: str) -> bool:
+    """Tell whether a provider sells its own plan or model use.
+
+    Args:
+        provider_id: The provider id, such as ``muse`` or ``acp:factory-droid``.
+
+    Returns:
+        Whether it does; a CLI that only uses the user's other plans or API keys does not.
+    """
+    if provider_id.startswith("acp:"):
+        return provider_id.removeprefix("acp:") in OWN_PLAN_AGENT_IDS
+    return provider_id not in _NO_PLAN_CLIS
 
 
 def matches(agent: dict[str, Any], query: str) -> bool:

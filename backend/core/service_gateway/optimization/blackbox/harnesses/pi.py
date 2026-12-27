@@ -23,11 +23,17 @@ from .base import (
 )
 
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
-PI_VERSION = "0.87.1"
+PI_VERSION = "1.10.0"
+# Pi 1.10.0 publishes no npm-shrinkwrap.json, and its non-Pi dependencies use
+# ranges. The launch-time fallback install resolves only versions published
+# before this time, so every launch gets the same tree. Pi 1.10.0 was published
+# 2026-12-11T22:25Z. Change this with PI_VERSION: an older time makes the
+# fallback install fail.
+PI_RESOLVE_BEFORE = "2026-12-12T00:00:00Z"
 PI_THINKING_LEVEL = "low"
 # Skynet's effort names that the CLIs spell differently; others pass through.
 _PI_THINKING_LEVELS = {"none": "off"}
-# Every Skynet level has a Pi 0.87.1 thinking level (``VALID_THINKING_LEVELS``:
+# Every Skynet level has a Pi 1.10.0 thinking level (``VALID_THINKING_LEVELS``:
 # off, minimal, low, medium, high, xhigh, max), and the ``thinkingLevelMap``
 # entry below keeps Pi from clamping ``xhigh`` or ``max``. Prime Agent 0.9.7
 # bundles the same list and clamp, so it declares these levels too.
@@ -78,14 +84,17 @@ def _pi_install() -> str:
     """Return the command that pins pi to :data:`PI_VERSION` and logs the version that will run.
 
     The image's own pi is kept when it already is the pinned version, so the
-    install is free on the common path.
+    install is free on the common path. The fallback install resolves only
+    versions published before :data:`PI_RESOLVE_BEFORE`, so it does not change
+    from one launch to the next.
 
     Returns:
         The shell command.
     """
     return (
         f'{_PI_PATH}; [ "$(pi --version 2>/dev/null)" = "{PI_VERSION}" ] '
-        f"|| npm install -g --prefix {_PI_PREFIX} {PI_PACKAGE}@{PI_VERSION} >/dev/null && pi --version"
+        f"|| npm install -g --prefix {_PI_PREFIX} --before={PI_RESOLVE_BEFORE} {PI_PACKAGE}@{PI_VERSION} >/dev/null "
+        "&& pi --version"
     )
 
 

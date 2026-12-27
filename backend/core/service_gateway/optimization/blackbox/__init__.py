@@ -14,6 +14,6 @@ Vercel Sandbox) and :mod:`repo_scorer` (scores repository versions in the
 trusted parent's boxes).
 
 Deliberately slim: :mod:`core.service_gateway.safe_exec` imports
-:mod:`scorer` from here, and :mod:`service` imports ``safe_exec`` back, so
+:mod:`runner` from here, and :mod:`service` imports ``safe_exec`` back, so
 nothing heavier than the docstring may live in this package init.
 """

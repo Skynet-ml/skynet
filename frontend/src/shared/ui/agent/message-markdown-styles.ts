@@ -21,6 +21,9 @@ export const MARKDOWN_CSS = `
     --md-s: 0.25em;
     --md-border: var(--border);
     --md-border-light: var(--border-subtle);
+    /* ChatGPT's monospace stack; Settings > Code can set its own font. */
+    --md-mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono",
+      monospace;
     overflow-wrap: anywhere;
     line-height: 1.625;
   }
@@ -147,6 +150,16 @@ export const MARKDOWN_CSS = `
     text-decoration-color: currentColor;
   }
 
+  /* The keyboard focus mark. An outline follows a link that wraps over two lines. */
+  .md-root a:focus-visible,
+  .md-image-note:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
+  .md-root a:focus-visible {
+    border-radius: 2px;
+  }
+
   /* GFM footnotes: a small reference number, and the notes under a rule at the end. */
   .md-root sup a {
     text-decoration: none;
@@ -161,27 +174,46 @@ export const MARKDOWN_CSS = `
   }
 
   .md-root :not(pre) > code {
-    font-family: var(--md-code-font, var(--font-mono));
+    font-family: var(--md-code-font, var(--md-mono));
     font-size: 0.92em;
     padding: 1px 6px;
     border-radius: 6px;
-    background: color-mix(in oklab, var(--muted), currentColor 6%);
+    background: color-mix(in oklab, var(--accent) 60%, currentColor 6%);
+    overflow-wrap: anywhere;
     box-decoration-break: clone;
     -webkit-box-decoration-break: clone;
     unicode-bidi: isolate;
   }
 
+  /* ChatGPT's code surface and syntax palette. Settings > Code colours set
+     the same variables in an unlayered rule, which wins over this layer. */
   .md-root .md-code {
+    --md-code-bg: light-dark(#ececec, color-mix(in srgb, var(--background), white 12%));
+    --code-keyword: light-dark(#ab4f7a, #f8a6c8);
+    --code-string: light-dark(#3a843f, #83d197);
+    --code-number: light-dark(#ac4f23, #f1a275);
+    --code-function: light-dark(#1f4e94, #63a8f8);
+    --code-type: light-dark(#643cae, #b897f4);
+    --code-attr: light-dark(#b8802b, #f9dc78);
+    --code-comment: light-dark(#4f4f4f, #b9b9b9);
+    /* The code's max height is 16:9 of the block's width. */
+    container-type: inline-size;
     margin-block: calc(var(--md-s) * 5);
     border: 1px solid var(--md-border-light);
-    border-radius: 1.25rem;
+    /* The user bubble's corners, without its tail. */
+    border-radius: 0.75rem;
     overflow: clip;
     background: var(--md-code-bg, var(--surface-2));
   }
   .md-root .md-code pre {
-    font-family: var(--md-code-font, var(--font-mono));
+    font-family: var(--md-code-font, var(--md-mono));
     font-size: var(--md-code-size, 0.875rem);
     line-height: max(1.5em, 1.25rem);
+    max-height: 56.25cqw;
+    overflow-y: auto;
+  }
+  .md-root .md-visualization {
+    margin-block: calc(var(--md-s) * 5);
   }
 
   .md-root .md-table-scroll {
@@ -258,7 +290,6 @@ export const MARKDOWN_CSS = `
 
   .md-root img {
     max-width: 100%;
-    border-radius: 0.5rem;
   }
   /* As in Codex: a paragraph of images only wraps as a grid; each image opens the viewer. */
   .md-root .md-image-grid {
@@ -268,17 +299,7 @@ export const MARKDOWN_CSS = `
     gap: 12px;
     margin-block: calc(var(--md-s) * 2);
   }
-  .md-root .md-image-grid img {
-    max-height: 16rem;
-  }
-  .md-root .md-image-button {
-    display: inline-block;
-    max-width: 100%;
-    cursor: zoom-in;
-    border-radius: 0.5rem;
-  }
-  /* A remote image before its click, or an image that did not load. */
-  /* Not under .md-root: the image viewer shows these notes in a portal. */
+  /* A remote image before its click. */
   .md-image-note {
     display: inline-flex;
     max-width: 100%;
@@ -295,11 +316,21 @@ export const MARKDOWN_CSS = `
     background: color-mix(in oklab, currentColor 6%, transparent);
   }
   /* As in Claude: a file path in inline code is underlined, with a background on hover. */
-  .md-root .md-file-link button {
+  .md-root .md-file-link [role="button"] {
     text-decoration: underline 1px;
     text-decoration-color: var(--muted-foreground);
     text-underline-offset: 2px;
     cursor: pointer;
+  }
+  /* A long path wraps after a slash; a file name stays whole. */
+  .md-root code.md-file-link {
+    overflow-wrap: break-word;
+  }
+  /* Inline padding adds touch area and takes no space. More would cover the next line. */
+  @media (any-pointer: coarse) {
+    .md-root .md-file-link [role="button"] {
+      padding-block: 4px;
+    }
   }
   .md-root code.md-file-link:hover {
     background: color-mix(in oklab, var(--primary) 14%, transparent);
@@ -319,6 +350,9 @@ export const MARKDOWN_CSS = `
   .md-user a:hover {
     color: inherit;
     text-decoration-color: currentColor;
+  }
+  .md-user a:focus-visible {
+    outline-color: currentColor;
   }
 }
 

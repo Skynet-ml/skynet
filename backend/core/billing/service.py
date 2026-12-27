@@ -20,9 +20,10 @@ import logging
 import math
 import os
 import re
+import secrets
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta, tzinfo
 from typing import Any
 
 import stripe
@@ -49,7 +50,7 @@ from ..storage.models import (
 from ..telemetry import record_server_event
 from .budget_amounts import wallet_reserved_cents
 from .openrouter_float import check_float
-from .pricing import ModelUsage, cents_for_usage
+from .pricing import CENT_USD_VALUE, ModelUsage, UsageCostParts, cents_for_usage, usage_cost_parts_usd
 
 logger = logging.getLogger("app.billing.service")
 
@@ -68,19 +69,19 @@ PACK_CENTS: dict[str, int] = {"starter": 500, "plus": 2000, "pro": 5000}
 CUSTOM_CENTS_MIN = 500
 CUSTOM_CENTS_MAX = 100_000
 
-# Platform fee on a top-up, charged on top of the par amount: 12.5% of the
-# top-up amount plus a flat 35 cents. It is a platform fee on every purchase,
+# Platform fee on a top-up, charged on top of the par amount: 5.4% of the
+# top-up amount plus a flat 30 cents. It is a platform fee on every purchase,
 # not a card surcharge: it never varies by payment method and is never called a
 # card or processing fee, because card-network rules cap surcharges (Visa 3%,
-# Mastercard 4%) and ban them on debit. The wallet shows it before checkout so
-# the first price a buyer sees is all-in (California SB 478). Sized to
-# absorb Stripe processing (up to 4.4% + 30c for a non-US card) and OpenRouter's
-# 5.5% fee when the platform buys the matching OpenRouter credits, leaving roughly 2%. The buyer pays base + fee;
-# the account is granted only the base amount, which is
-# already the base value in cents. Mirrored by the frontend's
-# purchaseFeeUsd. A $20 (2000-cent) top-up owes 250 + 35 = $2.85.
-PURCHASE_FEE_RATE = 0.125
-PURCHASE_FEE_FIXED_CENTS = 35
+# Mastercard 4%) and ban them on debit. Stripe checkout shows it as its own line
+# before the buyer pays. Sized to break even on the most expensive normal
+# payment: Stripe takes 4.4% + 30c of the whole charge for a non-US card, plus
+# 0.4% for the invoice that Checkout creates. OpenRouter's 5.5% credit fee is
+# not in it, because the usage markup covers that. The buyer pays base + fee;
+# the account is granted only the base amount, which is already the base value
+# in cents. A $20 (2000-cent) top-up owes 108 + 30 = $1.38.
+PURCHASE_FEE_RATE = 0.054
+PURCHASE_FEE_FIXED_CENTS = 30
 
 
 def purchase_fee_cents(cents: int) -> int:
@@ -120,6 +121,13 @@ def grant_cents() -> int:
 # treats such a row as having no real Stripe customer yet and provisions one.
 LOCAL_CUSTOMER_PREFIX = "local:"
 
+# Ledger owner and kinds of a refund or dispute that arrived before its top-up
+# (SKY-1455). The owner is not an account. The rows move no money and stay in the
+# append-only ledger; they apply once, because a payment gets only one top-up.
+_EARLY_CLAWBACK_OWNER = "payment-without-topup"
+_EARLY_REFUND = "early_refund"
+_EARLY_DISPUTE = "early_dispute"
+
 # Width of the ``billing_customers.stripe_customer_id`` column.
 _CUSTOMER_ID_MAX_LENGTH = 64
 
@@ -142,6 +150,39 @@ def local_customer_id(username: str) -> str:
     """
     digest = hashlib.sha256(username.encode("utf-8")).hexdigest()
     return f"{LOCAL_CUSTOMER_PREFIX}{digest[: _CUSTOMER_ID_MAX_LENGTH - len(LOCAL_CUSTOMER_PREFIX)]}"
+
+
+def anonymized_username(username: str) -> str:
+    """Derive the stable, PII-free tombstone prefix for a deleted identity.
+
+    The token is a truncated SHA-256 of the username, so every deletion of the
+    same person shares this prefix while carrying no recoverable email.
+
+    Args:
+        username: The account's lowercased-email identity.
+
+    Returns:
+        A ``deleted-user-<hash>`` token with no personal data.
+    """
+    digest = hashlib.sha256(username.encode("utf-8")).hexdigest()[:16]
+    return f"deleted-user-{digest}"
+
+
+def deletion_tombstone(username: str) -> str:
+    """Build the tombstone for one deletion of ``username``.
+
+    One email can be deleted, signed up again and deleted again. The wallet
+    keeps its tombstone as its primary key, so each deletion needs its own
+    name (SKY-602). The random part makes it unique; the hash part still
+    links every deletion of one email.
+
+    Args:
+        username: The account's lowercased-email identity.
+
+    Returns:
+        A ``deleted-user-<hash>-<random>`` token with no personal data.
+    """
+    return f"{anonymized_username(username)}-{secrets.token_hex(4)}"
 
 
 def _is_customerless(customer_id: str) -> bool:
@@ -288,6 +329,23 @@ _BYOK_UNCAPPED_CEILING = 10**9
 # (and the per-run breakdown derived from it) is bounded, to cap payload size.
 USAGE_ENTRY_LIMIT = 200
 
+# The Usage tab shows hour buckets for a window of one day or less, the rule
+# the local Usage tab uses for its past-day period.
+USAGE_HOURLY_MAX_SPAN = timedelta(hours=24)
+_HOUR = timedelta(hours=1)
+
+# The ledger split columns that get_usage sums, in UsageDayRow/UsageModelRow field order.
+_SPLIT_FIELDS = (
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+    "input_cost_micro_usd",
+    "cache_read_cost_micro_usd",
+    "cache_write_cost_micro_usd",
+    "output_cost_micro_usd",
+    "cache_savings_micro_usd",
+)
+
 # Stripe-backed billing surfaces stay intentionally bounded. The UI only needs
 # a concise payment-method list and a recent, date-filtered purchase history.
 PAYMENT_METHOD_LIMIT = 20
@@ -338,13 +396,28 @@ class WalletSnapshot:
 
 @dataclass(frozen=True)
 class UsageDayRow:
-    """One calendar day's billed run spend, in cents, with its run count and tokens."""
+    """One calendar day's billed run spend, in cents, with its run count and tokens.
+
+    An hour bucket also sets ``hour_start``. The split fields sum the token types
+    and the cost by type of the day's run rows; rows written before the split
+    contribute zero.
+    """
 
     date: str
     billed_cents: int
     runs: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    input_cost_micro_usd: int = 0
+    cache_read_cost_micro_usd: int = 0
+    cache_write_cost_micro_usd: int = 0
+    output_cost_micro_usd: int = 0
+    cache_savings_micro_usd: int = 0
+    # Keyword-only, so the positional sums in get_usage never reach it.
+    hour_start: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -361,6 +434,14 @@ class UsageModelRow:
     runs: int
     input_tokens: int = 0
     output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    input_cost_micro_usd: int = 0
+    cache_read_cost_micro_usd: int = 0
+    cache_write_cost_micro_usd: int = 0
+    output_cost_micro_usd: int = 0
+    cache_savings_micro_usd: int = 0
 
 
 @dataclass(frozen=True)
@@ -373,7 +454,9 @@ class UsageSnapshot:
     absolute value of negative run rows). Top-ups and grants are excluded from
     the spend rollups but still surface in ``entries``. ``runs`` counts owned
     jobs created in the window. The per-day and per-model ``runs`` fields retain
-    their billed-call counts for the activity breakdowns.
+    their billed-call counts for the activity breakdowns. ``resolution`` is
+    ``"hour"`` for a window of one day or less: ``by_hour`` then holds one row
+    per hour from ``start``, and ``by_day`` stays daily for older clients.
     """
 
     start: str
@@ -383,6 +466,8 @@ class UsageSnapshot:
     by_day: list[UsageDayRow] = field(default_factory=list)
     by_model: list[UsageModelRow] = field(default_factory=list)
     entries: list[LedgerRow] = field(default_factory=list)
+    resolution: str = "day"
+    by_hour: list[UsageDayRow] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -519,6 +604,67 @@ def run_cost_cents(
     ]
     byok = [usage for usage in usage_rows if token_sources_by_model.get(usage.model, token_source) == TOKEN_SOURCE_BYOK]
     return cents_for_usage(managed) + platform_fee_cents_for_usage(byok)
+
+
+def _micro_usd(usd: float) -> int:
+    """Convert USD to whole micro-USD.
+
+    Args:
+        usd: An amount in US dollars.
+
+    Returns:
+        The amount in micro-USD, rounded to the nearest integer.
+    """
+    return round(usd * 1_000_000)
+
+
+def _ledger_split(managed: list[ModelUsage], parts: list[UsageCostParts], charged_cents: int) -> dict[str, int]:
+    """Compute a run row's token types and cost by type for the Usage tab.
+
+    The parts are priced at provider cost, then scaled so that all of them,
+    the unsplit part included, sum to the charged cents: the markup, the
+    rounding up to whole cents and a clamp to the balance then show in every
+    part alike. The savings take the same scale. The unsplit part has no
+    column: the Usage tab shows the rest of the charge as "other".
+
+    Args:
+        managed: The run's managed model usage; BYOK usage is not tracked.
+        parts: The provider cost parts of each ``managed`` row.
+        charged_cents: The cents the row charges.
+
+    Returns:
+        The ledger column values, keyed by column name.
+    """
+    raw = sum(
+        part.input_usd + part.cache_read_usd + part.cache_write_usd + part.output_usd + part.other_usd for part in parts
+    )
+    scale = charged_cents * CENT_USD_VALUE / raw if raw > 0 else 0.0
+    return {
+        "cache_read_tokens": sum(usage.cache_read_tokens + usage.reported_cache_read_tokens for usage in managed),
+        "cache_write_tokens": sum(usage.cache_write_tokens + usage.reported_cache_write_tokens for usage in managed),
+        "reasoning_tokens": sum(usage.reasoning_tokens + usage.reported_reasoning_tokens for usage in managed),
+        "input_cost_micro_usd": _micro_usd(sum(part.input_usd for part in parts) * scale),
+        "cache_read_cost_micro_usd": _micro_usd(sum(part.cache_read_usd for part in parts) * scale),
+        "cache_write_cost_micro_usd": _micro_usd(sum(part.cache_write_usd for part in parts) * scale),
+        "output_cost_micro_usd": _micro_usd(sum(part.output_usd for part in parts) * scale),
+        "cache_savings_micro_usd": _micro_usd(sum(part.cache_savings_usd for part in parts) * scale),
+    }
+
+
+def _js_iso(instant: datetime) -> str:
+    """Format an instant as JavaScript's ``Date.toISOString`` does.
+
+    The web Usage tab keys its hour slots by that string, so the backend's
+    hour keys must match it to the character.
+
+    Args:
+        instant: An aware datetime.
+
+    Returns:
+        ``YYYY-MM-DDTHH:MM:SS.mmmZ`` in UTC.
+    """
+    utc = instant.astimezone(UTC)
+    return f"{utc.strftime('%Y-%m-%dT%H:%M:%S')}.{utc.microsecond // 1000:03d}Z"
 
 
 def cost_ceiling_budget(spendable: int, token_source: str) -> int:
@@ -694,6 +840,24 @@ class StripeBillingService:
             return int(customer.grant_remaining)
         return int(customer.grant_remaining)
 
+    @staticmethod
+    def _read_customer(session: Session, username: str) -> BillingCustomerModel | None:
+        """Read the billing row, under ``FOR UPDATE`` when the read will seed its grant.
+
+        Args:
+            session: Open session; the caller commits a seeded grant.
+            username: Account to read.
+
+        Returns:
+            The billing row, or ``None`` when the account has none yet.
+        """
+        customer = session.get(BillingCustomerModel, username)
+        if customer is not None and customer.grant_remaining is None:
+            # A concurrent run can seed and spend the grant; an unlocked seed
+            # would then write the full grant over what the run left.
+            customer = session.get(BillingCustomerModel, username, with_for_update=True, populate_existing=True)
+        return customer
+
     def _stripe(self) -> Any:
         """Return the ``stripe`` module configured with the secret key.
 
@@ -754,6 +918,10 @@ class StripeBillingService:
 
         Returns:
             The Stripe customer id (``cus_…``).
+
+        Raises:
+            DomainError: 401 ``auth.account_not_found`` when the account was
+                deleted during the Stripe call; no wallet is made then.
         """
         with Session(self._engine) as session:
             row = session.get(BillingCustomerModel, username)
@@ -763,7 +931,8 @@ class StripeBillingService:
         customer = stripe_mod.Customer.create(email=username, metadata={"username": username})
         now = datetime.now(UTC)
         with Session(self._engine) as session:
-            existing = session.get(BillingCustomerModel, username)
+            # The lock waits for an open deletion, which renames the wallet.
+            existing = session.get(BillingCustomerModel, username, with_for_update=True)
             if existing is not None:
                 # A local debit may have created a placeholder row before the
                 # account reached Stripe; upgrade it in place to the real id so the
@@ -774,6 +943,10 @@ class StripeBillingService:
                     session.commit()
                     return customer.id
                 return existing.stripe_customer_id
+            # A new wallet of a deleted account would keep its email and take the payment as
+            # spendable credit. The lock holds a deletion back until this wallet is there to close.
+            if session.get(UserModel, username, with_for_update={"read": True, "key_share": True}) is None:
+                raise DomainError("auth.account_not_found", status=401)
             session.add(
                 BillingCustomerModel(
                     username=username,
@@ -1083,8 +1256,9 @@ class StripeBillingService:
             The hosted Customer Portal URL.
 
         Raises:
-            DomainError: 502 when Stripe cannot create the portal session; 503
-                when Stripe is not configured.
+            DomainError: 401 when the account was deleted meanwhile; 502 when
+                Stripe cannot create the portal session; 503 when Stripe is not
+                configured.
         """
         stripe_mod = self._stripe()
         customer_id = self.get_or_create_customer(username)
@@ -1183,6 +1357,10 @@ class StripeBillingService:
 
         Returns:
             The hosted Stripe Checkout URL, or the embedded session's client secret.
+
+        Raises:
+            DomainError: 401 when the account was deleted meanwhile; 503 when
+                Stripe is not configured.
         """
         stripe_mod = self._stripe()
         metadata = {"username": username, "pack_id": pack_id, "cents": str(cents)}
@@ -1218,10 +1396,14 @@ class StripeBillingService:
                 },
             }
         )
+        # The platform fee covers card fees only: Klarna, Affirm and similar methods cost about 6%
+        # and lose money. "card" keeps Apple Pay, Google Pay and Link. An exclusion list
+        # (excluded_payment_method_types) needs Stripe API 2025-09-30.clover; this SDK pins an older one.
         checkout = stripe_mod.checkout.Session.create(
             **page,
             **buyer,
             mode="payment",
+            payment_method_types=["card"],
             line_items=[line_item, fee_item],
             billing_address_collection="required",
             invoice_creation={"enabled": True},
@@ -1250,7 +1432,7 @@ class StripeBillingService:
         """
         now = datetime.now(UTC)
         with Session(self._engine) as session:
-            customer = session.get(BillingCustomerModel, username)
+            customer = self._read_customer(session, username)
             grant_remaining = self._resolve_grant(customer, now)
             # Capture the seed mutation before the ledger query autoflushes
             # it — once flushed, ``is_modified`` reads clean and the commit below
@@ -1282,7 +1464,7 @@ class StripeBillingService:
                 usage=usage,
             )
 
-    def get_usage(self, username: str, start: datetime, end: datetime) -> UsageSnapshot:
+    def get_usage(self, username: str, start: datetime, end: datetime, tz: tzinfo = UTC) -> UsageSnapshot:
         """Aggregate the account's wallet ledger over a date window for the dashboard.
 
         A pure DB read — no Stripe call. Counts owned optimizations created in
@@ -1292,12 +1474,15 @@ class StripeBillingService:
         and grants are excluded from those rollups. The most recent :data:`USAGE_ENTRY_LIMIT` raw ledger rows in the
         window ride along as ``entries`` for the activity list and the per-run
         breakdown, while the rollups span every row in range regardless of that
-        cap.
+        cap. A window of at most :data:`USAGE_HOURLY_MAX_SPAN` also gets one
+        bucket per hour from ``start``. Each bucket and model sums the token
+        types and the cost by type; a row without the split adds zero.
 
         Args:
             username: Account to summarize.
             start: Inclusive lower bound on ``created_at``.
             end: Inclusive upper bound on ``created_at``.
+            tz: The time zone whose calendar days the per-day series uses.
 
         Returns:
             A :class:`UsageSnapshot` of totals, per-day and per-model series, and
@@ -1329,6 +1514,7 @@ class StripeBillingService:
                     WalletLedgerModel.description,
                     WalletLedgerModel.input_tokens,
                     WalletLedgerModel.output_tokens,
+                    *(getattr(WalletLedgerModel, name) for name in _SPLIT_FIELDS),
                 )
                 .filter(
                     WalletLedgerModel.username == username,
@@ -1338,8 +1524,11 @@ class StripeBillingService:
                 .order_by(WalletLedgerModel.created_at.desc())
                 .all()
             )
+        hourly = end - start <= USAGE_HOURLY_MAX_SPAN
+        last_hour = max(0, -(-(end - start) // _HOUR) - 1)
         billed = 0
         per_day: dict[str, list[int]] = {}
+        per_hour: dict[int, list[int]] = {}
         per_model: dict[str | None, list[int]] = {}
         # Only debits count as spend; a positive ``run`` row (a legacy
         # correction) is ignored by the rollups but still rides in ``entries``.
@@ -1348,35 +1537,36 @@ class StripeBillingService:
                 continue
             spent = -row.delta_cents
             billed += spent
-            day = row.created_at.date().isoformat()
-            day_vals = per_day.setdefault(day, [0, 0, 0, 0])
-            day_vals[0] += spent
-            day_vals[1] += 1
-            day_vals[2] += row.input_tokens or 0
-            day_vals[3] += row.output_tokens or 0
-            model = per_model.setdefault(row.model, [0, 0, 0, 0])
-            model[0] += spent
-            model[1] += 1
-            model[2] += row.input_tokens or 0
-            model[3] += row.output_tokens or 0
-        by_day = [
+            # spent, calls, input, output, then the split fields in order.
+            values = [
+                spent,
+                1,
+                row.input_tokens or 0,
+                row.output_tokens or 0,
+                *(getattr(row, name) or 0 for name in _SPLIT_FIELDS),
+            ]
+            created = row.created_at if row.created_at.tzinfo else row.created_at.replace(tzinfo=UTC)
+            buckets = [
+                per_day.setdefault(created.astimezone(tz).date().isoformat(), [0] * len(values)),
+                per_model.setdefault(row.model, [0] * len(values)),
+            ]
+            if hourly:
+                hour = min(last_hour, max(0, (created - start) // _HOUR))
+                buckets.append(per_hour.setdefault(hour, [0] * len(values)))
+            for bucket in buckets:
+                for index, value in enumerate(values):
+                    bucket[index] += value
+        by_day = [UsageDayRow(date, *vals) for date, vals in sorted(per_day.items())]
+        by_hour = [
             UsageDayRow(
-                date=date,
-                billed_cents=vals[0],
-                runs=vals[1],
-                input_tokens=vals[2],
-                output_tokens=vals[3],
+                (start + index * _HOUR).astimezone(tz).date().isoformat(),
+                *vals,
+                hour_start=_js_iso(start + index * _HOUR),
             )
-            for date, vals in sorted(per_day.items())
+            for index, vals in sorted(per_hour.items())
         ]
         by_model = [
-            UsageModelRow(
-                model=model,
-                cents=vals[0],
-                runs=vals[1],
-                input_tokens=vals[2],
-                output_tokens=vals[3],
-            )
+            UsageModelRow(model, *vals)
             for model, vals in sorted(per_model.items(), key=lambda kv: kv[1][0], reverse=True)
         ]
         entries = [
@@ -1398,6 +1588,8 @@ class StripeBillingService:
             by_day=by_day,
             by_model=by_model,
             entries=entries,
+            resolution="hour" if hourly else "day",
+            by_hour=by_hour,
         )
 
     def spendable_cents(self, username: str) -> int:
@@ -1416,7 +1608,7 @@ class StripeBillingService:
         """
         now = datetime.now(UTC)
         with Session(self._engine) as session:
-            customer = session.get(BillingCustomerModel, username)
+            customer = self._read_customer(session, username)
             grant_remaining = self._resolve_grant(customer, now)
             paid = int(customer.balance_cents) if customer is not None else 0
             reserved = account_committed_cents(session, username)
@@ -1443,33 +1635,6 @@ class StripeBillingService:
                 func.coalesce(func.sum(BillingCustomerModel.grant_remaining), 0),
             ).one()
         return max(int(paid) + int(granted), 0)
-
-    def cents_spent_since(self, since: datetime) -> int:
-        """Return platform-wide cents spent on runs since a timestamp.
-
-        Sums the magnitude of the negative ``run`` ledger deltas (run charges)
-        posted at or after ``since``; top-ups, refund/dispute clawbacks and debt
-        repayments are money movements, not token spend, and are excluded. Backs the global daily spend kill-switch,
-        which refuses new submissions once a trailing-window total is reached.
-
-        Args:
-            since: Lower bound (inclusive) on ``created_at``; pass a timezone-aware
-                UTC datetime such as ``now - 24h``.
-
-        Returns:
-            Total cents spent in the window, never negative.
-        """
-        with Session(self._engine) as session:
-            spent = (
-                session.query(func.coalesce(func.sum(-WalletLedgerModel.delta_cents), 0))
-                .filter(
-                    WalletLedgerModel.kind == "run",
-                    WalletLedgerModel.delta_cents < 0,
-                    WalletLedgerModel.created_at >= since,
-                )
-                .scalar()
-            )
-        return max(int(spent or 0), 0)
 
     def debit_run(
         self,
@@ -1534,9 +1699,17 @@ class StripeBillingService:
             return 0
         # The ledger row records the measured tokens behind the charge — the
         # per-model Usage tab reads these back, so the invoice-side cents
-        # figure and the token figure come from the same measurement.
-        input_tokens = sum(usage.input_tokens for usage in usage_rows)
-        output_tokens = sum(usage.output_tokens for usage in usage_rows)
+        # figure and the token figure come from the same measurement. The app
+        # does not track BYOK model usage, so only managed rows count.
+        managed = [
+            usage
+            for usage in usage_rows
+            if (token_sources_by_model or {}).get(usage.model, token_source) != TOKEN_SOURCE_BYOK
+        ]
+        input_tokens = sum(usage.input_tokens for usage in managed)
+        output_tokens = sum(usage.output_tokens for usage in managed)
+        # Priced before the customer lock: a price lookup can make a network request.
+        parts = [usage_cost_parts_usd(usage) for usage in managed]
         now = datetime.now(UTC)
         with Session(self._engine) as session:
             customer = session.get(BillingCustomerModel, username, with_for_update=True)
@@ -1570,6 +1743,7 @@ class StripeBillingService:
                 max(0, grant + paid - account_committed_cents(session, username, exclude_job_id=optimization_id)),
             )
             uncollected = cost - charged
+            split = _ledger_split(managed, parts, charged)
             from_grant = min(grant, charged)
             customer.grant_remaining = grant - from_grant
             customer.balance_cents = paid - (charged - from_grant)
@@ -1587,6 +1761,7 @@ class StripeBillingService:
                     uncollected_cents=uncollected or None,
                     optimization_id=optimization_id,
                     from_grant_cents=from_grant,
+                    **split,
                 )
             )
             session.commit()
@@ -1907,7 +2082,13 @@ class StripeBillingService:
         """Credit a completed one-time pack purchase to the buyer's balance.
 
         An account carrying refund/chargeback debt repays it from the purchase
-        first; only the remainder becomes spendable.
+        first; only the remainder becomes spendable. A refund or dispute that
+        arrived before this event is applied to the new top-up.
+
+        A purchase of a deleted account goes on its closed wallet and is
+        forfeited there with a ``closure`` row, as the deletion does with a
+        balance. A later refund reverses that row (:meth:`_write_clawback`).
+        The operator gets an alert to refund it; the code never refunds.
 
         Args:
             session: Open session (caller commits).
@@ -1917,7 +2098,8 @@ class StripeBillingService:
         Returns:
             ``(username, cents, pack_id)`` for a credited purchase, or ``None``
             when the session was not a paid one-time payment worth crediting,
-            or when its PaymentIntent already has a top-up row.
+            when its PaymentIntent already has a top-up row, or when the
+            account is deleted.
         """
         if obj.get("mode") != "payment" or obj.get("payment_status") != "paid":
             return None
@@ -1929,6 +2111,11 @@ class StripeBillingService:
         payment_intent = str(obj.get("payment_intent") or "") or None
         if not username or cents <= 0:
             return None
+        # Locked before the purchase check, so two events of one purchase
+        # serialize here and the second sees the first's top-up row.
+        if payment_intent is not None:
+            self._lock_payment(session, payment_intent)
+        customer = session.get(BillingCustomerModel, username, with_for_update=True)
         # The completion and the async success are two event ids for one
         # purchase, so the event-id ledger alone cannot stop a second credit.
         if (
@@ -1939,14 +2126,21 @@ class StripeBillingService:
             is not None
         ):
             return None
-        customer = session.get(BillingCustomerModel, username)
+        stripe_customer = _stripe_id(obj.get("customer"))
+        deleted, closed_wallet = self._deleted_buyer(
+            session, username, customer, stripe_customer, int(obj.get("created") or 0)
+        )
+        if deleted:
+            customer = closed_wallet
+            username = deletion_tombstone(username) if customer is None else customer.username
         if customer is None:
             customer = BillingCustomerModel(
                 username=username,
                 # A session without a customer must not store "": the column is
                 # unique, so a second customerless buyer would fail the webhook.
-                stripe_customer_id=_stripe_id(obj.get("customer")) or local_customer_id(username),
+                stripe_customer_id=stripe_customer or local_customer_id(username),
                 balance_cents=0,
+                grant_remaining=0 if deleted else None,
             )
             session.add(customer)
         repaid = min(int(customer.debt_cents or 0), cents)
@@ -1975,7 +2169,179 @@ class StripeBillingService:
                     stripe_event_id=event_id,
                 )
             )
+        if deleted and customer.balance_cents:
+            session.add(
+                WalletLedgerModel(
+                    username=username,
+                    delta_cents=-int(customer.balance_cents),
+                    kind="closure",
+                    description="Paid after account deletion",
+                    stripe_event_id=event_id,
+                )
+            )
+            customer.balance_cents = 0
+        # The clawback reads the wallet again under its lock, which would drop unsaved changes.
+        session.flush()
+        if payment_intent is not None:
+            self._apply_early_clawbacks(session, payment_intent)
+        if deleted:
+            self._report_payment_of_deleted_account(session, username, cents, payment_intent, event_id)
+            return None
         return username, cents, pack_id
+
+    @staticmethod
+    def _lock_payment(session: Session, payment_intent: str) -> None:
+        """Run the webhook transactions of one PaymentIntent one after the other.
+
+        A refund that overlaps its top-up finds no row to lock, so a row lock
+        cannot order the two events. Callers take this lock before any wallet.
+
+        Args:
+            session: Open session; the lock holds until the caller commits.
+            payment_intent: The Stripe PaymentIntent id.
+        """
+        if session.get_bind().dialect.name == "postgresql":
+            session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(payment_intent, 0))))
+
+    @staticmethod
+    def _deleted_buyer(
+        session: Session,
+        username: str,
+        wallet: BillingCustomerModel | None,
+        stripe_customer: str | None,
+        opened_at: int,
+    ) -> tuple[bool, BillingCustomerModel | None]:
+        """Find out if a deleted account opened a checkout, and lock its closed wallet.
+
+        The email alone does not tell: the same email can have a new account.
+        The customer id of a hosted checkout names the wallet. An embedded
+        checkout has no customer, so its open time is compared with the sign-up
+        of the current account.
+
+        The caller locks the open wallet before this locks the ``users`` row, as
+        account deletion does. A deletion that is not committed yet makes this
+        wait for its result. The closed wallet comes last. No later deletion locks
+        it: deletions of one account run one after the other, and each locks only
+        the open wallet.
+
+        Args:
+            session: Open session (caller commits).
+            username: Lowercased buyer from the checkout metadata.
+            wallet: The buyer's open wallet, already locked, or ``None``.
+            stripe_customer: Customer id on the Checkout Session, if any.
+            opened_at: Unix time when the Checkout Session was created.
+
+        Returns:
+            Whether a deleted account opened the checkout, and its closed
+            wallet. The wallet is ``None`` when the account had none.
+        """
+        if wallet is not None and wallet.stripe_customer_id == stripe_customer:
+            return False, None
+        closed = session.scalars(
+            select(BillingCustomerModel)
+            .where(BillingCustomerModel.username.startswith(anonymized_username(username)))
+            .order_by(BillingCustomerModel.created_at.desc())
+        ).all()
+        owner = next((row for row in closed if row.stripe_customer_id == stripe_customer), None)
+        if owner is None:
+            account = session.get(UserModel, username, with_for_update={"read": True, "key_share": True})
+            if account is not None:
+                signed_up = account.created_at
+                signed_up = signed_up if signed_up.tzinfo else signed_up.replace(tzinfo=UTC)
+                # Stripe gives whole seconds, so compare whole seconds.
+                if not 0 < opened_at < int(signed_up.timestamp()):
+                    return False, None
+            owner = closed[0] if closed else None
+        if owner is not None:
+            session.refresh(owner, with_for_update=True)
+        return True, owner
+
+    def _apply_early_clawbacks(self, session: Session, payment_intent: str) -> None:
+        """Apply the refunds and disputes that arrived before their top-up.
+
+        Args:
+            session: Open session with the top-up flushed (caller commits).
+            payment_intent: The PaymentIntent that the top-up belongs to.
+        """
+        early = session.scalars(
+            select(WalletLedgerModel)
+            .where(
+                WalletLedgerModel.stripe_payment_intent_id == payment_intent,
+                WalletLedgerModel.username == _EARLY_CLAWBACK_OWNER,
+            )
+            .order_by(WalletLedgerModel.id)
+        ).all()
+        for row in early:
+            event_id, cents = str(row.stripe_event_id), int(row.uncollected_cents or 0)
+            if row.kind == _EARLY_REFUND:
+                self._on_charge_refunded(
+                    session, event_id, {"payment_intent": payment_intent, "amount_refunded": cents}
+                )
+            else:
+                self._on_dispute_created(session, event_id, {"payment_intent": payment_intent, "amount": cents})
+            session.flush()
+
+    def _keep_early_clawback(self, session: Session, event_id: str, payment_intent: str, cents: int, kind: str) -> None:
+        """Keep a refund or dispute whose PaymentIntent has no top-up yet.
+
+        Stripe does not deliver events in order, and it does not send this one
+        again. Without the row, a late top-up would credit money that already
+        went back. A charge that never was a top-up leaves the row unused.
+
+        Args:
+            session: Open session (caller commits).
+            event_id: Stripe event id of the refund or dispute.
+            payment_intent: The Stripe PaymentIntent id.
+            cents: Refunded (cumulative) or disputed cents.
+            kind: Ledger kind of the kept row.
+        """
+        logger.warning(
+            "%s of %d cents for payment_intent %s without a top-up (event %s); kept for a late top-up",
+            kind,
+            cents,
+            payment_intent,
+            event_id,
+        )
+        session.add(
+            WalletLedgerModel(
+                username=_EARLY_CLAWBACK_OWNER,
+                delta_cents=0,
+                kind=kind,
+                description="Waits for its top-up",
+                stripe_event_id=event_id,
+                stripe_payment_intent_id=payment_intent,
+                uncollected_cents=cents,
+            )
+        )
+
+    def _report_payment_of_deleted_account(
+        self, session: Session, wallet: str, cents: int, payment_intent: str | None, event_id: str
+    ) -> None:
+        """Tell the operator to refund a payment of a deleted account, unless it already went back.
+
+        Args:
+            session: Open session with the purchase flushed.
+            wallet: Name of the closed wallet; it holds no personal data.
+            cents: Cents that the purchase would have granted.
+            payment_intent: The Stripe PaymentIntent id, if any.
+            event_id: Stripe event id of the purchase.
+        """
+        returned = self._pi_clawback_context(session, payment_intent)[2] if payment_intent else 0
+        if returned >= cents:
+            return
+        logger.warning(
+            "payment for deleted account %s: cents=%d returned=%d payment_intent=%s event=%s; refund it by hand",
+            wallet,
+            cents,
+            returned,
+            payment_intent,
+            event_id,
+        )
+        send_alert(
+            "Billing: a deleted account paid for a top-up; refund it in Stripe",
+            body=f"wallet={wallet} cents={cents} returned={returned} payment_intent={payment_intent} event={event_id}",
+            level="WARNING",
+        )
 
     def _pi_clawback_context(self, session: Session, payment_intent: str) -> tuple[str | None, int, int]:
         """Sum a PaymentIntent's ledger into (account, cents granted, cents already reversed).
@@ -2019,14 +2385,37 @@ class StripeBillingService:
                 clawed += -int(row.delta_cents) + int(row.uncollected_cents or 0)
         return username, granted, clawed
 
+    def _locked_clawback_context(self, session: Session, payment_intent: str) -> tuple[str | None, int, int]:
+        """Lock the wallet of a PaymentIntent, then sum its ledger under that lock.
+
+        Without the lock, two overlapping refund or dispute events both miss the
+        other's clawback and take the same cents twice.
+
+        Args:
+            session: Open session; the lock holds until the caller commits.
+            payment_intent: The Stripe PaymentIntent id to sum over.
+
+        Returns:
+            The same tuple as :meth:`_pi_clawback_context`.
+        """
+        context = self._pi_clawback_context(session, payment_intent)
+        locked: str | None = None
+        # An account deletion can rename the wallet while this waits for the
+        # lock, so lock again until the owner stays the same.
+        while context[0] not in (None, locked):
+            locked = context[0]
+            session.get(BillingCustomerModel, locked, with_for_update=True)
+            context = self._pi_clawback_context(session, payment_intent)
+        return context
+
     def _on_charge_refunded(self, session: Session, event_id: str, obj: Any) -> None:
         """Claw back the balance for a refunded charge, netting out earlier partial refunds.
 
         Fires on every ``charge.refunded`` event. ``amount_refunded`` is the
         charge's cumulative refunded cents, so the cents to
         remove now are that cumulative figure — capped at what the top-up granted —
-        minus what earlier refunds already reversed. A charge Skynet never credited
-        (no matching top-up) is logged and skipped.
+        minus what earlier refunds already reversed. A refund without a matching
+        top-up is kept for a late top-up (:meth:`_keep_early_clawback`).
 
         Args:
             session: Open session (caller commits).
@@ -2037,13 +2426,10 @@ class StripeBillingService:
         refunded = int(obj.get("amount_refunded") or 0)
         if not payment_intent or refunded <= 0:
             return
-        username, granted, clawed = self._pi_clawback_context(session, payment_intent)
+        self._lock_payment(session, payment_intent)
+        username, granted, clawed = self._locked_clawback_context(session, payment_intent)
         if username is None:
-            logger.warning(
-                "refund for unrecognized payment_intent %s (event %s); nothing to claw back",
-                payment_intent,
-                event_id,
-            )
+            self._keep_early_clawback(session, event_id, payment_intent, refunded, _EARLY_REFUND)
             return
         delta = max(0, min(refunded, granted) - clawed)
         if delta <= 0:
@@ -2064,8 +2450,8 @@ class StripeBillingService:
         Fires on ``charge.dispute.created``. ``amount`` is the disputed cents; the
         funds have left Skynet's Stripe balance, so the
         matching cents are removed, capped at the top-up's still-unreversed cents
-        so a dispute after a partial refund never double-counts. A dispute on a charge
-        Skynet never credited is logged and skipped.
+        so a dispute after a partial refund never double-counts. A dispute without
+        a matching top-up is kept for a late top-up (:meth:`_keep_early_clawback`).
 
         Args:
             session: Open session (caller commits).
@@ -2076,13 +2462,10 @@ class StripeBillingService:
         disputed = int(obj.get("amount") or 0)
         if not payment_intent or disputed <= 0:
             return
-        username, granted, clawed = self._pi_clawback_context(session, payment_intent)
+        self._lock_payment(session, payment_intent)
+        username, granted, clawed = self._locked_clawback_context(session, payment_intent)
         if username is None:
-            logger.warning(
-                "dispute for unrecognized payment_intent %s (event %s); nothing to claw back",
-                payment_intent,
-                event_id,
-            )
+            self._keep_early_clawback(session, event_id, payment_intent, disputed, _EARLY_DISPUTE)
             return
         delta = max(0, min(disputed, granted - clawed))
         if delta <= 0:

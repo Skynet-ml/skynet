@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
+import { isWindows, type Platform } from "./platform";
+import { inheritedName, windowsPath } from "./platform/shell-env";
 import { SECRET_ENV_KEYS } from "./secrets";
 
 /**
@@ -44,11 +46,6 @@ export const ALLOWED_ENV_KEYS = [
 
 /** Every variable with one of these prefixes is inherited too (locale and XDG directories). */
 export const ALLOWED_ENV_PREFIXES = ["LC_", "XDG_"] as const;
-
-/** Whether a child may inherit this variable from the app's environment. */
-function isAllowedEnvKey(key: string): boolean {
-  return (ALLOWED_ENV_KEYS as readonly string[]).includes(key) || ALLOWED_ENV_PREFIXES.some((prefix) => key.startsWith(prefix));
-}
 
 const LOGIN_SHELL_TIMEOUT_MS = 10_000;
 
@@ -130,14 +127,18 @@ const defaultExec: ExecFileLike = (file, args, options) =>
 /**
  * Read PATH from the user's login shell. Apps opened from Finder inherit a
  * minimal launchd PATH that misses Homebrew, nvm and ~/.local/bin, which is
- * where docker, codex and claude usually live.
+ * where docker, codex and claude usually live. Windows gives an app the full PATH.
  */
 export async function loginShellPath(
-  opts: { shell?: string; home?: string; exec?: ExecFileLike; timeoutMs?: number } = {},
+  opts: { shell?: string; home?: string; exec?: ExecFileLike; timeoutMs?: number; platform?: Platform } = {},
 ): Promise<{ path: string; fromShell: boolean }> {
+  if (isWindows(opts.platform)) return { path: windowsPath(process.env, opts.home), fromShell: false };
   const shell = opts.shell || process.env.SHELL || "/bin/zsh";
   const home = opts.home || os.homedir();
   const exec = opts.exec ?? defaultExec;
+  // nvm refuses to load when npm_config_prefix is set, and `npm run dev` sets
+  // it. The shell then finds another, maybe too old, node.
+  const base = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.toLowerCase().startsWith("npm_")));
   // Interactive first: zsh reads .zshrc only in interactive shells, and nvm's
   // installer puts its PATH lines there. A .zshrc that execs tmux or another
   // shell prints no env, so a plain login shell is the next try.
@@ -145,7 +146,7 @@ export async function loginShellPath(
     try {
       const { stdout } = await exec(shell, [flags, "env -0"], {
         timeout: opts.timeoutMs ?? LOGIN_SHELL_TIMEOUT_MS,
-        env: { ...process.env, HOME: home, SHELL: shell, TERM: "dumb" },
+        env: { ...base, HOME: home, SHELL: shell, TERM: "dumb" },
       });
       const parsed = parseEnvNul(stdout).PATH;
       if (parsed && parsed.trim()) return { path: parsed, fromShell: true };
@@ -163,15 +164,18 @@ export async function loginShellPath(
  * (it turns every spawned Electron binary into plain Node) is dropped, while an
  * explicit override still sets it for the bundled web server. A secret
  * override throws: the stack reads its secrets from the file that
- * APP_SECRETS_FILE names (SKY-1182).
+ * APP_SECRETS_FILE names (SKY-1182). On Windows the child also inherits
+ * WINDOWS_ENV_KEYS, and names match in any case.
  */
 export function buildChildEnv(
   base: NodeJS.ProcessEnv,
   overrides: Record<string, string | undefined> = {},
+  platform?: Platform,
 ): Record<string, string> {
   const env: Record<string, string> = {};
   for (const [key, value] of Object.entries(base)) {
-    if (value !== undefined && isAllowedEnvKey(key)) env[key] = value;
+    const name = inheritedName(key, ALLOWED_ENV_KEYS, ALLOWED_ENV_PREFIXES, platform);
+    if (value !== undefined && name) env[name] = value;
   }
   for (const [key, value] of Object.entries(overrides)) {
     if ((SECRET_ENV_KEYS as readonly string[]).includes(key)) throw new Error(`${key} goes in the secrets file, not in the environment`);

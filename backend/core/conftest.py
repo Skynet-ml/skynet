@@ -6,6 +6,7 @@ Regenerate measured durations with
 
 from __future__ import annotations
 
+import importlib
 import json
 import math
 import os
@@ -18,8 +19,7 @@ from typing import Any
 
 import pytest
 
-from core.api import interview_model
-from core.billing import mcp_oauth_client, openrouter_prices
+import fast_test_setup
 from core.config import app_env
 from core.local import cli_token_pricing
 
@@ -115,6 +115,18 @@ def pytest_configure(config: pytest.Config) -> None:
         _file_durations.clear()
 
 
+def pytest_pycollect_makemodule(module_path: Path) -> None:
+    """Load ``core.storage`` before a telemetry test, because ``core.telemetry`` cannot be the first import.
+
+    ``core.telemetry`` needs ``core.storage``, which needs ``core.billing``, which needs ``core.telemetry``.
+
+    Args:
+        module_path: The test file that pytest will import.
+    """
+    if module_path.is_relative_to(Path(__file__).with_name("telemetry")):
+        importlib.import_module("core.storage")
+
+
 def pytest_collection_finish(session: pytest.Session) -> None:
     """Write collected nodeids from the controller.
 
@@ -172,8 +184,10 @@ def _offline_openrouter_prices(monkeypatch: pytest.MonkeyPatch) -> None:
     Args:
         monkeypatch: Pytest's patch fixture, which restores the flag afterwards.
     """
-    openrouter_prices.reset()
-    monkeypatch.setattr(openrouter_prices, "fetch_enabled", False)
+    openrouter_prices = fast_test_setup.guarded_module("core.billing.openrouter_prices")
+    if openrouter_prices is not None:
+        openrouter_prices.reset()
+        monkeypatch.setattr(openrouter_prices, "fetch_enabled", False)
     cli_token_pricing.reset()
     monkeypatch.setattr(cli_token_pricing, "fetch_enabled", False)
 
@@ -185,7 +199,32 @@ def _offline_interview_model(monkeypatch: pytest.MonkeyPatch) -> None:
     Args:
         monkeypatch: Pytest's patch fixture.
     """
-    monkeypatch.setattr(interview_model, "_kick_refresh", lambda: None)
+    interview_model = fast_test_setup.guarded_module("core.api.interview_model")
+    if interview_model is not None:
+        monkeypatch.setattr(interview_model, "_kick_refresh", lambda: None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_cli_plugins(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Keep the plugins of this computer's CLIs out of the shared MCP manager.
+
+    The manager binds the real home folder and copies each plugin's servers into
+    its list and their values into the real Keychain. It also outlives a test.
+
+    Args:
+        monkeypatch: Pytest's patch fixture.
+
+    Yields:
+        Control to the test.
+    """
+    local_mcp = fast_test_setup.guarded_module("core.local.local_mcp")
+    if local_mcp is not None:
+        monkeypatch.setattr(local_mcp, "_manager", None)
+        monkeypatch.setattr(local_mcp.LocalMcpManager, "_sync_plugins", lambda _self, confirmed=None: None)
+    yield
+    # The lookup runs after the test, so it also finds a module that the test itself loaded.
+    if loaded := sys.modules.get("core.local.local_mcp"):
+        loaded._manager = None  # ty: ignore[invalid-assignment]
 
 
 @pytest.fixture(autouse=True)
@@ -199,7 +238,29 @@ def _unbind_mcp_connections() -> Iterator[None]:
         Control to the test.
     """
     yield
-    mcp_oauth_client.configure_mcp_connections(None)
+    # The lookup runs after the test, so it also finds a module that the test itself loaded.
+    if mcp_oauth_client := sys.modules.get("core.billing.mcp_oauth_client"):
+        mcp_oauth_client.configure_mcp_connections(None)
+
+
+@pytest.fixture(autouse=True)
+def _unbind_turn_registries() -> Iterator[None]:
+    """Unbind the process-wide approval, steer and stop registries after each test.
+
+    The generalist router binds them to its store's engine, often a mock. A later
+    test in the same process would then read mock rows: an approval loses its
+    comment, and a subagent fails before a stop reaches it (SKY-1390).
+
+    Yields:
+        Control to the test.
+    """
+    yield
+    if generalist := sys.modules.get("core.service_gateway.agents.generalist"):
+        generalist.get_approval_registry().bind_engine(None)
+    if steering := sys.modules.get("core.service_gateway.agents.steering"):
+        steering.get_steer_store().bind_engine(None)
+    if subagents := sys.modules.get("core.service_gateway.agents.subagents"):
+        subagents.get_subagent_stops().bind_engine(None)
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:

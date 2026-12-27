@@ -243,32 +243,42 @@ test("a finished docs answer builds the shared suggestion payload with its searc
 });
 
 const LOCALES = FULL_TRANSLATION_LOCALES;
+const SLUGS = ["", "quickstart", "concepts/engines"];
 const localeRules = { isLocale, fromAcceptLanguage: localeFromAcceptLanguage, fallback: DEFAULT_LOCALE };
 
 test("docsPathLocale reads the locale from a docs URL", () => {
-  assert.equal(docsPathLocale("/docs", LOCALES), "en");
-  assert.equal(docsPathLocale("/docs/quickstart", LOCALES), "en");
-  assert.equal(docsPathLocale("/docs/he", LOCALES), "he");
-  assert.equal(docsPathLocale("/docs/he/quickstart", LOCALES), "he");
-  assert.equal(docsPathLocale("/docs/en", LOCALES), "en");
-  assert.equal(docsPathLocale("/docs/xx", LOCALES), "en");
+  assert.equal(docsPathLocale("/docs", LOCALES, SLUGS), "en");
+  assert.equal(docsPathLocale("/docs/quickstart", LOCALES, SLUGS), "en");
+  assert.equal(docsPathLocale("/docs/he", LOCALES, SLUGS), "he");
+  assert.equal(docsPathLocale("/docs/he/quickstart", LOCALES, SLUGS), "he");
+  assert.equal(docsPathLocale("/docs/en", LOCALES, SLUGS), "en");
+  assert.equal(docsPathLocale("/docs/concepts/engines", LOCALES, SLUGS), "en");
+  assert.equal(docsPathLocale("/docs/he/no-such-page", LOCALES, SLUGS), "he");
 });
 
 test("docsPathLocale ignores paths outside /docs", () => {
   for (const path of ["/", "/datasets", "/docs-md/quickstart", "/docs-search", "/login"]) {
-    assert.equal(docsPathLocale(path, LOCALES), null, path);
+    assert.equal(docsPathLocale(path, LOCALES, SLUGS), null, path);
+  }
+});
+
+test("an unknown docs page shows in the reader's language", () => {
+  for (const path of ["/docs/xx", "/docs/no-such-page", "/docs/concepts/none"]) {
+    const docsLocale = docsPathLocale(path, LOCALES, SLUGS);
+    assert.equal(docsLocale, null, path);
+    assert.equal(pickRequestLocale({ docsLocale, cookieLocale: "he", acceptLanguage: null }, localeRules), "he");
   }
 });
 
 test("pickRequestLocale puts the docs URL locale ahead of the cookie and Accept-Language", () => {
   const cookieAndBrowser = { cookieLocale: "fr", acceptLanguage: "fr-FR,fr;q=0.9" };
-  assert.equal(pickRequestLocale({ docsLocale: docsPathLocale("/docs", LOCALES), ...cookieAndBrowser }, localeRules), "en");
-  assert.equal(pickRequestLocale({ docsLocale: docsPathLocale("/docs/he", LOCALES), ...cookieAndBrowser }, localeRules), "he");
-  assert.equal(pickRequestLocale({ docsLocale: docsPathLocale("/docs/en", LOCALES), ...cookieAndBrowser }, localeRules), "en");
+  assert.equal(pickRequestLocale({ docsLocale: docsPathLocale("/docs", LOCALES, SLUGS), ...cookieAndBrowser }, localeRules), "en");
+  assert.equal(pickRequestLocale({ docsLocale: docsPathLocale("/docs/he", LOCALES, SLUGS), ...cookieAndBrowser }, localeRules), "he");
+  assert.equal(pickRequestLocale({ docsLocale: docsPathLocale("/docs/en", LOCALES, SLUGS), ...cookieAndBrowser }, localeRules), "en");
 });
 
 test("pickRequestLocale keeps the cookie, Accept-Language and default outside /docs", () => {
-  const docsLocale = docsPathLocale("/datasets", LOCALES);
+  const docsLocale = docsPathLocale("/datasets", LOCALES, SLUGS);
   assert.equal(pickRequestLocale({ docsLocale, cookieLocale: "fr", acceptLanguage: "en-US" }, localeRules), "fr");
   assert.equal(pickRequestLocale({ docsLocale, cookieLocale: undefined, acceptLanguage: "en-US" }, localeRules), "en");
   assert.equal(pickRequestLocale({ docsLocale, cookieLocale: "xx", acceptLanguage: "de-DE" }, localeRules), "de");

@@ -3,6 +3,7 @@ import { Users } from "@/shared/ui/icons";
 import { AnimatedNumber } from "@/shared/ui/motion";
 import type { DashboardStats } from "../lib/get-dashboard-stats";
 import { msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { ACCENT_DOT, ACCENT_TEXT, type StatAccent } from "../constants";
 
 type DashboardHeaderProps = {
@@ -15,24 +16,39 @@ type StatCellProps = {
   accent?: StatAccent;
   pulse?: boolean;
   icon?: ReactNode;
+  className?: string;
 };
 
-function StatCell({ label, value, accent = "default", pulse = false, icon }: StatCellProps) {
+function StatCell({
+  label,
+  value,
+  accent = "default",
+  pulse = false,
+  icon,
+  className,
+}: StatCellProps) {
   return (
-    <div className="group/stat flex min-w-0 flex-1 flex-col gap-3 px-4 py-4 sm:gap-3.5 sm:px-5 sm:py-5">
-      <div className="flex min-w-0 items-center gap-2">
+    <div
+      className={cn(
+        "group/stat flex min-w-0 flex-1 flex-col gap-3 px-4 py-4 sm:gap-3.5 sm:px-5 sm:py-5",
+        className,
+      )}
+    >
+      {/* The label wraps in place of the cut that its own class makes. */}
+      <div className="flex min-w-0 items-start gap-2 text-[0.625rem] [&>p]:min-w-0 [&>p]:overflow-visible [&>p]:break-words [&>p]:whitespace-normal">
         {icon ?? (
           <span
-            className={`size-1.5 shrink-0 rounded-full ${ACCENT_DOT[accent]} ${pulse ? "animate-pulse" : ""}`}
+            className={`mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 rounded-full ${ACCENT_DOT[accent]} ${pulse ? "animate-pulse" : ""}`}
             aria-hidden
           />
         )}
-        <p className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70">
+        <p className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
           {label}
         </p>
       </div>
+      {/* At the cell's end: the numbers of a row share one line when a label wraps. */}
       <p
-        className={`text-2xl sm:text-[2rem] font-bold leading-none tracking-tight tabular-nums ${ACCENT_TEXT[accent]}`}
+        className={`mt-auto text-2xl sm:text-[2rem] font-bold leading-none tracking-tight tabular-nums ${ACCENT_TEXT[accent]}`}
       >
         <AnimatedNumber value={value} />
       </p>
@@ -78,7 +94,7 @@ export function DashboardHeader({ stats: next }: DashboardHeaderProps) {
     cells.push({
       label: msg("optimization.budget_reached.title"),
       value: stats.stopped,
-      accent: "warning",
+      accent: "paused",
     });
   }
   if (stats.shared > 0) {
@@ -91,22 +107,32 @@ export function DashboardHeader({ stats: next }: DashboardHeaderProps) {
 
   // Sized by the strip's own width, not the viewport: iPad portrait with the
   // sidebar open and Split View leave too little room for five labelled
-  // cells in one row, so they wrap to three columns there.
+  // cells in one row, so they wrap to three columns there. The two extra cells
+  // need more room, and each then gets the width of its own label first.
+  const wide = cells.length > 5;
   return (
     <div
       className={`@container transition-opacity duration-200 ${next ? "" : "opacity-50"}`}
       aria-busy={!next}
     >
-      <div className="grid grid-cols-2 items-stretch @min-[26rem]:grid-cols-3 @min-[40rem]:flex">
+      <div
+        className={cn(
+          "grid grid-cols-2 items-stretch @min-[26rem]:grid-cols-3",
+          wide ? "@min-[54rem]:flex" : "@min-[40rem]:flex",
+        )}
+      >
         {cells.map((cell, i) => (
           <Fragment key={cell.label}>
             {i > 0 && (
               <div
                 aria-hidden
-                className="my-4 hidden w-px shrink-0 bg-border/50 @min-[40rem]:block"
+                className={cn(
+                  "my-4 hidden w-px shrink-0 bg-border/50",
+                  wide ? "@min-[54rem]:block" : "@min-[40rem]:block",
+                )}
               />
             )}
-            <StatCell {...cell} />
+            <StatCell {...cell} className={wide ? "@min-[54rem]:flex-auto" : undefined} />
           </Fragment>
         ))}
       </div>

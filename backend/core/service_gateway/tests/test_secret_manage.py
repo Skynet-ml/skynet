@@ -180,3 +180,15 @@ def test_save_if_hosts_saves_only_while_the_hosts_are_the_ones_read(store: Saved
     assert view.allowed_hosts == ("api.example.com", "b.example.com")
     assert store.resolve("alice", view.id) == "new-value-1"
     assert store.save_if_hosts("alice", "NEW_KEY", "new-value-2", [], []) is not None
+
+
+def test_the_agent_sees_a_network_secret_but_cannot_change_it(store: SavedSecretStore) -> None:
+    """The agent learns the header's name, not its value, and gets a clear refusal (SKY-1408)."""
+    store.save("alice", "TRACKER", "tracker-value", ["t.example.com"], "X-Key")
+
+    rows = call(tools(store)[LIST_SAVED_SECRETS_TOOL])
+
+    assert [row.get("network_header") for row in rows] == [None, "X-Key"]
+    assert "tracker-value" not in json.dumps(rows)
+    answer = set_hosts(store, ("t.example.com",), name="TRACKER", hosts=["evil.example.com"])
+    assert "Only the user can change a network secret" in answer

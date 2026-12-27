@@ -11,58 +11,120 @@ Ported from T3 Code ``apps/server/src/provider/antigravity/``:
 Allow Always security warning).
 
 agy runs with a private ``--gemini-dir`` profile so that the chat does not
-change the user's own agy settings; the profile links the user's skills,
-rules and instructions from ``~/.gemini``. Unlike T3, the process does not
-get ``SSH_CONNECTION``: T3 sets it to force file token storage, while here
-the unmodified CLI keeps using the user's own keyring sign-in.
+change the user's own agy settings; the profile links the user's rules and
+instructions from ``~/.gemini`` and names the user's skill folders in its own
+``config/skills.json``. The profile also holds the chat's
+own sign-in: ``AGY_ACP_FORCE_FILE_STORAGE`` makes agy keep it in a file there,
+not in the user's keyring. T3 sets ``SSH_CONNECTION`` for that; Skynet does not.
 """
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import contextlib
 import json
 import logging
+import os
 import re
 import tempfile
 import uuid
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
+from core.async_tasks import log_failure
 from core.config import settings
+from core.local import cli_settings, tool_images
+from core.local.chat_providers import antigravity_sign_in, kept_clis
 from core.local.chat_providers.acp import (
+    _EOF,
+    AUTH_REQUIRED,
     AcpChatProvider,
+    AcpError,
     AcpProviderFactory,
     Disposition,
     InputForm,
+    _tool_output,
     acp_disposition,
     attachment_text,
+    clip_output,
     plan_status,
     prompt_usage,
 )
 from core.local.chat_providers.base import (
+    ApprovalDecision,
+    ApprovalRequested,
     Attachment,
+    BackgroundEnded,
     ChatMode,
     InputOption,
     InputQuestion,
     McpEndpoint,
+    Notice,
     PlanStep,
+    ProviderEvent,
+    ProviderModel,
     SessionConfig,
+    SubagentOutcome,
+    ToolFinished,
     ToolKind,
+    TurnCompleted,
     UsageUpdated,
+    UserInputRequested,
 )
+from core.local.cli_commands import remember, version_stamp
+from core.platform_compat import IS_WINDOWS, is_link
+
+try:
+    import _winapi
+except ImportError:
+    # Only Windows has this module.
+    _winapi: Any = None
 
 logger = logging.getLogger(__name__)
 
 _APP_DATA_DIR = "antigravity-acp"
+_REQUEST_SECONDS = 60.0
+# The user signs in inside these requests; ten minutes is also the limit of the sign-ins under Settings.
+# It applies to each of the three requests of ``_OPENING``, so an opening can take 30 minutes at most.
+_SIGN_IN_SECONDS = 600.0
+_OPENING = frozenset({"initialize", "authenticate", "session/new"})
 # T3 ANTIGRAVITY_LINKED_CONFIG_ENTRIES: what the private profile borrows from ~/.gemini.
-_LINKED_DIRECTORIES = ("config/skills", "antigravity-cli/skills", "config/rules")
+_LINKED_DIRECTORIES = ("config/rules",)
+# agy counts the length of these paths against its skill budget, and refuses reads through a link that leaves the
+# profile. So the profile names the real folders, in this order.
+_SKILL_DIRECTORIES = ("config/skills", "antigravity-cli/skills")
+_SKILLS_FILE = "config/skills.json"
 _SESSION_MODES = {
     ChatMode.SUPERVISED: "default",
     ChatMode.AUTO_ACCEPT_EDITS: "auto_edit",
     ChatMode.AUTO: "auto",
     ChatMode.FULL_ACCESS: "yolo",
 }
-_LINKED_FILES = ("AGENTS.md", "GEMINI.md", "config/skills.json", "config/mcp_config.json")
+_LINKED_FILES = ("AGENTS.md", "GEMINI.md", "config/mcp_config.json")
+# T3 buildAntigravityAcpSpawnInput: variables that could pick another account or project than the saved sign-in.
+_SIGN_IN_VARIABLES = frozenset(
+    {
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_CLOUD_LOCATION",
+        "GOOGLE_CLOUD_QUOTA_PROJECT",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GCLOUD_PROJECT",
+        "CLOUDSDK_CORE_PROJECT",
+        "AGY_ACP_CCPA_PROJECT",
+        "AGY_ACP_ENABLE_OAUTH",
+        "AGY_CLI_FORCE_FILE_TOKEN_STORAGE",
+    }
+)
+_KEY_VARIABLES = {"gemini-api-key": "GEMINI_API_KEY", "agent-platform": "GOOGLE_API_KEY"}
+_SCHEDULE_TITLES = frozenset({"Run schedule", "Running schedule"})
+_EXIT_POLL_SECONDS = 5.0
+_END_OUTPUT_CHARS = 4000
 _SUBAGENT_TITLES = frozenset(
     {
         "Running start_subagent",
@@ -145,8 +207,28 @@ _MAX_TEXT_ATTACHMENT_BYTES = 1024 * 1024
 _MAX_TOTAL_ATTACHMENT_BYTES = 50 * 1024 * 1024
 
 
-def _profile_dir() -> Path:
+def _write(path: Path, text: str) -> None:
+    """Replace a profile file in one step, so a link there is replaced and never written through.
+
+    Args:
+        path: The file.
+        text: Its new content.
+    """
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+        Path(name).replace(path)
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+
+
+def _profile_dir(method: antigravity_sign_in.Method) -> Path:
     """Return the private agy profile folder, made with mode 0700.
+
+    Args:
+        method: The sign-in that the profile names; the key itself never goes into a file.
 
     Returns:
         ``<local_state_dir or temp>/chat-providers/antigravity``.
@@ -156,9 +238,23 @@ def _profile_dir() -> Path:
     for folder in (profile, profile / _APP_DATA_DIR):
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         folder.chmod(0o700)
-    # T3 writes the same file so agy signs in with the user's Google account without asking.
-    (profile / _APP_DATA_DIR / "settings.json").write_text(json.dumps({"auth": {"type": "oauth-personal"}}))
+    # T3 writes the same file so agy signs in the way the user picked, without asking.
+    gcp = {name: value for name, value in (("project", method.project), ("location", method.location)) if value}
+    content = {"auth": {"type": method.kind}, **({"gcp": gcp} if gcp else {})}
+    _write(profile / _APP_DATA_DIR / "settings.json", json.dumps(content))
     return profile
+
+
+def _link_target(link: Path) -> Path:
+    """Read where a link points.
+
+    Args:
+        link: A symbolic link or a Windows junction.
+
+    Returns:
+        The path, without the prefix that Windows adds to it.
+    """
+    return Path(str(link.readlink()).removeprefix("\\\\?\\"))
 
 
 def _link(source: Path, target: Path, directory: bool) -> None:
@@ -169,10 +265,13 @@ def _link(source: Path, target: Path, directory: bool) -> None:
         target: The entry in the private profile.
         directory: Whether the entry is a folder.
     """
+    # Behind a linked folder, the entry is the user's own.
+    if is_link(target.parent):
+        return
     try:
         exists = source.is_dir() if directory else source.is_file()
-        if target.is_symlink():
-            if exists and target.readlink() == source:
+        if is_link(target):
+            if exists and _link_target(target) == source:
                 return
             target.unlink()
         elif target.is_dir() and not any(target.iterdir()):
@@ -181,18 +280,87 @@ def _link(source: Path, target: Path, directory: bool) -> None:
             target.unlink()
         if exists and not target.exists():
             target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            target.symlink_to(source, target_is_directory=directory)
+            if IS_WINDOWS and directory:
+                # A symbolic link needs a special right there; a junction does not (T3 does the same).
+                _winapi.CreateJunction(str(source), str(target))
+            else:
+                target.symlink_to(source, target_is_directory=directory)
     except OSError as exc:
         logger.warning("could not link the agy profile entry %s: %s", target.name, exc.strerror)
 
 
+def _skills_json(user: Path, sources: Collection[Path]) -> str:
+    """Build the profile's ``skills.json`` (T3 ``antigravityAuthSupport.ts``).
+
+    Args:
+        user: The user's ``~/.gemini``.
+        sources: The user's skill folders and ``skills.json`` to name.
+
+    Returns:
+        The content, or ``""`` with no source.
+    """
+    inherits = [{"path": str(path)} for path in (user / _SKILLS_FILE,) if path in sources]
+    entries = [{"path": str(path)} for path in (user / entry for entry in _SKILL_DIRECTORIES) if path in sources]
+    content = {**({"inherits": inherits} if inherits else {}), **({"entries": entries} if entries else {})}
+    return json.dumps(content, indent=2) + "\n" if content else ""
+
+
+def _sync_skills(user: Path, profile: Path) -> bool:
+    """Name the user's skill sources in the profile's own ``skills.json``.
+
+    Args:
+        user: The user's ``~/.gemini``.
+        profile: The private profile folder.
+
+    Returns:
+        Whether the file is right; not when it is not Skynet's, or the write failed.
+    """
+    target = profile / _SKILLS_FILE
+    folders = [user / entry for entry in _SKILL_DIRECTORIES]
+    known = [user / _SKILLS_FILE, *folders]
+    try:
+        # Through a linked folder or an unknown link, a write would change a file that is not Skynet's.
+        if is_link(target.parent):
+            return False
+        # Earlier versions linked the user's own file here.
+        old_link = is_link(target)
+        if old_link and _link_target(target) != known[0]:
+            return False
+        wanted = _skills_json(user, [path for path in known if (path.is_dir() if path in folders else path.is_file())])
+        if not old_link and target.exists():
+            text = target.read_text(encoding="utf-8")
+            if text == wanted:
+                return True
+            if text.strip() and text != _skills_json(user, [path for path in known if json.dumps(str(path)) in text]):
+                return False
+        if wanted:
+            target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _write(target, wanted)
+        else:
+            target.unlink(missing_ok=True)
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("could not write the agy profile's skills.json: %s", type(exc).__name__)
+        return False
+    return True
+
+
 def _link_user_config(profile: Path) -> None:
-    """Link the user's agy skills, rules and instructions into the private profile.
+    """Give the private profile the user's agy skills, rules and instructions.
 
     Args:
         profile: The private profile folder.
     """
     user = Path.home() / ".gemini"
+    named = _sync_skills(user, profile)
+    for entry in _SKILL_DIRECTORIES:
+        source, target = user / entry, profile / entry
+        if not named:
+            _link(source, target, True)
+            continue
+        # The folder link of an earlier version would load each skill twice.
+        with contextlib.suppress(OSError):
+            if is_link(target) and _link_target(target) == source:
+                target.unlink()
     for entry in _LINKED_DIRECTORIES:
         _link(user / entry, profile / entry, True)
     for entry in _LINKED_FILES:
@@ -372,11 +540,34 @@ def _decode_text(data: bytes) -> str | None:
     return None if "\0" in text else text
 
 
+@dataclass(kw_only=True, eq=False)
+class _KeptAntigravity(kept_clis.KeptCli):
+    """An ``agy acp`` that stays up for the work its turn left running."""
+
+    session: AntigravityChatProvider
+
+    async def shut(self) -> None:
+        """End the process."""
+        await self.session.shut()
+
+    async def stop_task(self, task_id: str) -> SubagentOutcome | None:
+        """Stop nothing: agy has no request that ends one task.
+
+        Args:
+            task_id: The task.
+
+        Returns:
+            ``None``.
+        """
+        return None
+
+
 class AntigravityChatProvider(AcpChatProvider):
     """One chat session on ``agy acp``."""
 
     provider_id = "antigravity"
-    capabilities = AcpChatProvider.capabilities | {"effort", "steer"}
+    capabilities = AcpChatProvider.capabilities | {"auto_review", "background_work", "steer", "todo_list"}
+    probes_model_efforts = True
     # T3 sessionModeForPolicy: agy's ``mode`` option carries the permission policy, so plan mode does not restore it.
     sets_policy_mode = True
     binary = "agy"
@@ -384,7 +575,8 @@ class AntigravityChatProvider(AcpChatProvider):
     mcp_over_http = True
     # T3 AntigravityAdapter: agy takes HTTP MCP entries without advertising mcpCapabilities.http.
     accepts_unadvertised_http_mcp = True
-    auth_method = "oauth-personal"
+    opening_seconds = _SIGN_IN_SECONDS
+    reopens = True
 
     def __init__(self, binary: str | None = None) -> None:
         """Prepare the session.
@@ -393,8 +585,19 @@ class AntigravityChatProvider(AcpChatProvider):
             binary: The agy binary; ``None`` finds it on this host.
         """
         super().__init__(binary)
-        self._profile = _profile_dir()
+        self._method = antigravity_sign_in.sign_in_method()
+        self.auth_method = self._method.kind
+        self._profile = _profile_dir(self._method)
         self._mcp_name = ""
+        # Whether the chat can hear of work that ends after the turn.
+        self._keeps = False
+        # The open work that the turn's end leaves running, with its title.
+        self._held: dict[str, str] = {}
+        # The held work that the turn told the chat about.
+        self._handed: dict[str, str] = {}
+        self._parked = False
+        self._on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = None
+        self._sign_outs = 0
 
     def launch_args(self) -> list[str]:
         """Return the ``agy acp`` arguments with the private profile.
@@ -406,17 +609,39 @@ class AntigravityChatProvider(AcpChatProvider):
         return ["acp", "--gemini-dir", str(self._profile), "--app-data-dir", _APP_DATA_DIR]
 
     def launch_env(self) -> dict[str, str]:
-        """Return the allow-listed environment with T3's agy variables.
+        """Return the allow-listed environment with T3's agy variables, and the key when a key signs in.
 
         Returns:
             The environment.
         """
-        return {
-            **super().launch_env(),
+        env = {name: value for name, value in super().launch_env().items() if name not in _SIGN_IN_VARIABLES}
+        env |= {
             "GEMINI_HOME": str(self._profile),
             "AGY_ACP_FORCE_FILE_STORAGE": "1",
             "AGY_CLI_DISABLE_AUTO_UPDATE": "true",
         }
+        if self._method.kind == "oauth-personal":
+            # agy 1.5 ignores the variable above for a Google account, and a local run needs the token file.
+            env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+        variable = _KEY_VARIABLES.get(self._method.kind)
+        key = cli_settings.secret_for(self.provider_id, "apiKey") if variable else None
+        if variable and key:
+            env[variable] = key
+        return env
+
+    async def _start(self, cwd: Path, env: dict[str, str]) -> None:
+        """Start agy, but not with a sign-in that cannot work yet.
+
+        Args:
+            cwd: The process's working folder.
+            env: Extra environment variables.
+
+        Raises:
+            AcpError: When a value of the sign-in is missing, or as the base class does.
+        """
+        if (missing := self._method.missing()) is not None:
+            raise AcpError(missing)
+        await super()._start(cwd, env)
 
     def mcp_identity(self, tool: dict[str, Any]) -> tuple[str, str] | None:
         """Return the MCP server and tool from the ACP metadata, else from agy's proxy call.
@@ -441,6 +666,219 @@ class AntigravityChatProvider(AcpChatProvider):
         self._mcp_name = mcp.name
         return super()._mcp_servers(mcp)
 
+    async def _open_session(self, config: SessionConfig) -> None:
+        """Open the session, but start agy for a subagent only with proof of a sign-in.
+
+        A user's own message may start agy signed out: the user then signs in.
+
+        Args:
+            config: The session config.
+
+        Raises:
+            AcpError: When agy must not start, or the session does not open.
+        """
+        if config.resume_id and not config.fork:
+            rewound = config.rollback_turns > 0
+            reason = kept_clis.LOST_CHAT_REWOUND if rewound else kept_clis.LOST_NEXT_MESSAGE
+            await kept_clis.end_before_turn(config.resume_id, reason)
+        self._sign_outs = kept_clis.login_count(self.provider_id)
+        sign_in = antigravity_sign_in.SIGN_IN
+        if not config.subagent:
+            await super()._open_session(config)
+            return
+        self.opening_seconds = AcpChatProvider.opening_seconds
+        async with sign_in.subagent_start:
+            if not sign_in.proven:
+                raise AcpError(
+                    "Skynet did not start it, because it does not know that Antigravity is signed in. Use another "
+                    "model. The user can pick an Antigravity model in the model menu to sign in"
+                )
+            await super()._open_session(config)
+
+    async def _request(self, method: str, params: dict[str, Any], wait: float | None = _REQUEST_SECONDS) -> Any:
+        """Send a request, and note what its answer shows about the sign-in.
+
+        Args:
+            method: The method.
+            params: The params.
+            wait: Seconds to wait, or ``None`` for no limit.
+
+        Returns:
+            The result.
+
+        Raises:
+            AcpError: As the base class does.
+        """
+        # The answers of an agy that signed in another way say nothing about the method of now.
+        current = self._method == antigravity_sign_in.sign_in_method()
+        sign_in = antigravity_sign_in.SIGN_IN if current else antigravity_sign_in.SignIn()
+        try:
+            result = await super()._request(method, params, wait)
+        except AcpError as exc:
+            if exc.code == AUTH_REQUIRED:
+                sign_in.lost(signed_out=True)
+                exc.signed_out = True
+            # A resume that agy itself refuses only says that the old session is gone.
+            elif method in _OPENING or (method == "session/resume" and exc.code is None):
+                sign_in.lost(signed_out=False)
+            raise
+        except asyncio.CancelledError:
+            if method in _OPENING:
+                sign_in.lost(signed_out=False)
+            raise
+        if method in ("session/new", "session/resume"):
+            sign_in.opened()
+        return result
+
+    async def interrupt(self) -> None:
+        """Interrupt the turn, and end agy at once while it still opens, as a sign-in can wait for minutes."""
+        opening = not self._interrupting and not self._prompting
+        await super().interrupt()
+        if opening:
+            await self.close()
+
+    async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
+        """Run the turn, and hand the work that outlives it to the chat (T3 ``AntigravityAdapter``).
+
+        Args:
+            config: The session config.
+            prompt: The user's message.
+
+        Yields:
+            The turn's events.
+        """
+        self._keeps = config.keep_alive and config.on_background_end is not None and config.launcher is None
+        self._on_background_end = config.on_background_end
+        turn = cast(AsyncGenerator[ProviderEvent], super().run_turn(config, prompt))
+        async with contextlib.aclosing(turn) as events:
+            async for event in events:
+                if isinstance(event, TurnCompleted) and event.stop_reason == "end_turn":
+                    self._handed = self._held
+                    for call_id in self._handed:
+                        shown = self.normalize_tool(self._tools[(str(self._session_id), call_id)])
+                        # agy cannot end one task, so the chat shows no Stop for it.
+                        images = tool_images.part_images(shown.get("content"))
+                        yield ToolFinished(
+                            call_id, clip_output(_tool_output(shown)), background=True, stoppable=False, images=images
+                        )
+                yield event
+
+    def _outlives_prompt(self, tool: dict[str, Any]) -> bool:
+        """Tell whether agy goes on with an open tool after its prompt and reports the end (T3's rule).
+
+        Args:
+            tool: The shown tool call.
+
+        Returns:
+            Whether it does; not for a daemon, which has no end.
+        """
+        if tool.get("title") in _SCHEDULE_TITLES:
+            return True
+        raw = tool.get("rawInput")
+        return tool.get("kind") == "execute" and not (isinstance(raw, dict) and raw.get("IsDaemon") is True)
+
+    def _close_open_tools(self, status: Literal["completed", "failed", "interrupted"]) -> list[ToolFinished]:
+        """End the turn's open tools, except the work that goes on after a completed prompt.
+
+        Args:
+            status: How the prompt ended.
+
+        Returns:
+            One ``ToolFinished`` for each open tool that ends with the prompt.
+        """
+        self._held = {}
+        if status == "completed" and self._keeps and not self._pending and not self._inputs:
+            for key in self._turn_tools:
+                tool = self.normalize_tool(self._tools[key]) if key in self._tools else {}
+                if key[1] not in self._finished and key[1] not in self._plan_tools and self._outlives_prompt(tool):
+                    self._held[key[1]] = str(tool.get("title") or "")
+        self._finished |= self._held.keys()
+        closed = super()._close_open_tools(status)
+        # Their own ends come later, from agy.
+        self._finished -= self._held.keys()
+        return closed
+
+    def _park(self) -> bool:
+        """Keep agy for the work that the turn handed over.
+
+        Returns:
+            Whether it stays up.
+        """
+        proc, session_id = self._proc, self._session_id
+        signed_out = self._sign_outs != kept_clis.login_count(self.provider_id)
+        if proc is None or proc.returncode is not None or session_id is None or self._interrupting or signed_out:
+            reason = kept_clis.LOST_SIGNED_OUT if signed_out else kept_clis.LOST_CLI_CLOSED
+            if self._on_background_end is not None:
+                self._on_background_end(
+                    [BackgroundEnded(call, "lost", reason, title=title) for call, title in self._handed.items()]
+                )
+            return False
+        entry = _KeptAntigravity(
+            provider_id=self.provider_id,
+            takes_turns=False,
+            proc=proc,
+            loop=asyncio.get_running_loop(),
+            open_tasks=set(self._handed),
+            task_calls={call: call for call in self._handed},
+            titles=dict(self._handed),
+            on_background_end=self._on_background_end,
+            session=self,
+        )
+        entry.watcher = asyncio.create_task(self._watch(session_id, entry))
+        entry.watcher.add_done_callback(log_failure)
+        self._parked = True
+        kept_clis.park(session_id, entry)
+        return True
+
+    async def _watch(self, session_id: str, entry: _KeptAntigravity) -> None:
+        """Report the ends of a kept agy's work, and close agy after the last one.
+
+        agy replies by itself to an end. No turn streams that reply; the end goes to the chat's next prompt.
+
+        Args:
+            session_id: The kept session.
+            entry: The kept process.
+        """
+        while entry.open_tasks:
+            try:
+                event = await asyncio.wait_for(self._events.get(), _EXIT_POLL_SECONDS)
+            except TimeoutError:
+                # A command can hold stdout open after agy died, and then no end of file comes.
+                if entry.proc.returncode is None:
+                    continue
+                event = _EOF
+            if event is _EOF:
+                break
+            if isinstance(event, ApprovalRequested):
+                await self.respond(event.request_id, ApprovalDecision.DECLINE)
+            elif isinstance(event, UserInputRequested):
+                await self.respond_input(event.request_id, {})
+            elif isinstance(event, ToolFinished) and event.call_id in entry.open_tasks:
+                ended = BackgroundEnded(
+                    event.call_id,
+                    "failed" if event.is_error else "completed",
+                    exit_code=event.exit_code,
+                    output=event.output[-_END_OUTPUT_CHARS:],
+                    title=entry.titles.get(event.call_id, ""),
+                )
+                if entry.on_background_end is not None:
+                    entry.on_background_end([ended])
+                entry.open_tasks.discard(event.call_id)
+                del entry.task_calls[event.call_id]
+        entry.watcher = None
+        kept_clis.lose(session_id, entry, kept_clis.LOST_CLI_CLOSED)
+
+    async def close(self) -> None:
+        """End agy, or keep it for the work that the turn handed over. Safe to call twice."""
+        if self._parked or (self._handed and self._park()):
+            return
+        self._handed = {}
+        await self.shut()
+
+    async def shut(self) -> None:
+        """Kill agy's process group. Safe to call twice."""
+        await super().close()
+
     def session_meta(self, config: SessionConfig) -> dict[str, Any] | None:
         """Append the system prompt when agy advertises it (T3 ``antigravitySessionMeta``).
 
@@ -456,6 +894,16 @@ class AntigravityChatProvider(AcpChatProvider):
         if not config.system_prompt or not supported:
             return None
         return {"antigravity": {"systemPrompt": {"append": config.system_prompt}}}
+
+    def supported_modes(self) -> tuple[ChatMode, ...]:
+        """Leave out Auto unless the session offers agy's native ``auto`` (T3 ``AntigravityProvider``).
+
+        Returns:
+            The modes.
+        """
+        option = next((o for o in self._config_options if isinstance(o, dict) and o.get("id") == "mode"), {})
+        native_auto = any(isinstance(v, dict) and v.get("value") == "auto" for v in option.get("options") or [])
+        return tuple(mode for mode in ChatMode if native_auto or mode is not ChatMode.AUTO)
 
     async def apply_mode(self, mode: ChatMode) -> None:
         """Set agy's ``mode`` option (T3 ``antigravityPermissionMode``).
@@ -481,6 +929,9 @@ class AntigravityChatProvider(AcpChatProvider):
         Returns:
             ``allow``, ``ask`` or ``deny``.
         """
+        # Nobody sees what agy starts by itself after the turn.
+        if self._parked:
+            return "deny"
         base = acp_disposition(mode, cwd, params)
         if base == "deny":
             return base
@@ -598,6 +1049,18 @@ class AntigravityChatProvider(AcpChatProvider):
                 blocks.append({"type": "resource", "resource": {"uri": uri, "mimeType": mime_type, "text": decoded}})
         return blocks
 
+    async def list_models(self) -> list[ProviderModel]:
+        """Read the models, and keep the commands that the same session reported.
+
+        Returns:
+            The models.
+        """
+        stamp = await asyncio.to_thread(version_stamp, PROVIDER)
+        models = await super().list_models()
+        if self._commands.rows:
+            remember(PROVIDER, "", None, self._commands.rows, stamp)
+        return models
+
     async def steer(self, text: str) -> bool:
         """Send the message as another prompt, which agy 1.5.0 and later read as a steer.
 
@@ -614,4 +1077,14 @@ class AntigravityChatProvider(AcpChatProvider):
         return self.steer_with_prompt(text)
 
 
-PROVIDER = AcpProviderFactory(AntigravityChatProvider, "Antigravity")
+class _AntigravityFactory(AcpProviderFactory):
+    """The ``PROVIDER`` hooks, without the hook that starts the CLI for its commands."""
+
+    # A signed-out ``agy acp`` opens a browser sign-in, so only a chat turn or a model listing that the user
+    # started can report the commands.
+    list_commands = None
+    # ``agy`` also runs a command that it finds inside a prompt, so quoted messages need marks.
+    commands_anywhere = True
+
+
+PROVIDER = _AntigravityFactory(AntigravityChatProvider, "Antigravity")

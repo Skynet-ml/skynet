@@ -67,7 +67,7 @@ export function ProposedPlanCard({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <Badge variant="secondary">{msg("agent.plan.badge")}</Badge>
-          <h3 dir="auto" className="truncate text-sm font-medium text-foreground">
+          <h3 dir="auto" className="truncate text-sm! font-medium! text-foreground">
             {title}
           </h3>
         </div>
@@ -84,13 +84,13 @@ export function ProposedPlanCard({
                 void copy(contents).then((ok) => ok && toast.success(msg("agent.plan.copied")))
               }
             >
-              <Copy className="size-4" aria-hidden="true" />
+              <Copy className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               {msg("agent.plan.copy")}
             </DropdownMenuItem>
             <DropdownMenuItem
               onSelect={() => downloadPlan(proposedPlanFilename(planMarkdown), contents)}
             >
-              <DownloadSimple className="size-4" aria-hidden="true" />
+              <DownloadSimple className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               {msg("agent.plan.download")}
             </DropdownMenuItem>
           </DropdownMenuContent>
@@ -101,7 +101,7 @@ export function ProposedPlanCard({
           {body && (
             <div className="text-sm leading-relaxed text-foreground">
               <React.Suspense fallback={<span className="whitespace-pre-wrap">{body}</span>}>
-                <MessageMarkdown content={body} headingLevelOffset={3} />
+                <MessageMarkdown content={body} headingLevelOffset={3} toolNames />
               </React.Suspense>
             </div>
           )}

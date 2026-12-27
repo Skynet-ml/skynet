@@ -76,6 +76,7 @@ from core.provider_registry import BYOK_PROVIDER_SLUGS
 from core.sandbox.errors import SandboxRejectedError
 from core.sandbox.providers import vercel
 from core.sandbox.providers.vercel import VercelEnvironment
+from core.service_gateway.agents.mcp_connector_tools import approved_tool
 from core.service_gateway.optimization.blackbox import preflight as blackbox_preflight
 from core.service_gateway.optimization.blackbox import runner
 from core.service_gateway.optimization.blackbox.remote_sandbox import RemoteSandboxRuntime
@@ -1128,7 +1129,7 @@ class _FakeConnectorBroker:
         *,
         token_source: Callable[[], str],
         authorize_tool: Callable[[str, str, dict[str, Any]], bool],
-        **_kwargs: Any,
+        **options: Any,
     ) -> None:
         """Keep the URL, the token source and the gate the gateway gave it.
 
@@ -1136,11 +1137,12 @@ class _FakeConnectorBroker:
             url: The MCP endpoint the gateway chose.
             token_source: Where the broker gets its bearer token.
             authorize_tool: The gateway's approval gate.
-            **_kwargs: Other broker options, not used here.
+            **options: Other broker options.
         """
         self.url = url
         self.token_source = token_source
         self.authorize_tool = authorize_tool
+        self.options = options
         self.headers: dict[str, str] | None = None
         self.error: Exception | None = None
         # The listed tools' MCP annotations; a tool that is not here has none.
@@ -1481,6 +1483,46 @@ def test_mac_run_calls_the_hosted_proxy_with_the_desktop_token(
     broker = connector_brokers["https://api.hosted.test/v1/mcp/c-1"]
     assert broker.token_source() == "desktop-token"
     assert len(connector_brokers) == 1
+
+
+def test_a_mac_run_never_gets_or_sends_a_call_approval(
+    gateway: ModelGateway, monkeypatch: pytest.MonkeyPatch, connector_brokers: dict[str, _FakeConnectorBroker]
+) -> None:
+    """A run asks nobody, so its broker sends no approval header, also when a chat's approved call started the run."""
+
+    def no_approval(*args: Any, **_kwargs: Any) -> None:
+        """Fail the test: a run must not ask hosted for an approval.
+
+        Args:
+            *args: The request.
+            **_kwargs: Ignored.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError(f"The run sent {args}.")
+
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.hosted.test")
+    monkeypatch.setattr(
+        gateway_module.hosted_link,
+        "mcp_connections",
+        lambda engine, username: [
+            {"id": "c-1", "name": "linear", "status": "connected", "enabled": True, "tool_approvals": {"*": "prompt"}}
+        ],
+    )
+    monkeypatch.setattr(gateway_module.hosted_link, "access_token", lambda engine, username: "desktop-token")
+    monkeypatch.setattr(gateway_module.hosted_link, "hosted_request", no_approval)
+    token = approved_tool.set("linear__create_issue")
+    try:
+        gateway.protect_payload({CONNECTORS_KEY: ["linear"]}, managed_key="upstream-secret")
+        broker = connector_brokers["https://api.hosted.test/v1/mcp/c-1"]
+        with pytest.raises(mcp_broker.McpToolBlockedError, match="no person can approve it here"):
+            broker.authorize_tool("call-1", "create_issue", {"title": "Bug"})
+    finally:
+        approved_tool.reset(token)
+
+    assert not broker.options.get("headers")
 
 
 def test_a_tool_that_needs_an_approval_is_blocked_with_a_run_log_line(

@@ -12,9 +12,13 @@ import { ShellNavControls } from "@/shared/layout/shell-nav-controls";
 import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
+import { revealFocused } from "@/shared/lib/reveal-focused";
 import { JobsStreamProvider } from "@/shared/hooks/use-jobs-stream";
 import { PageContainer } from "@/shared/layout/page-container";
 import { MobileShell } from "@/shared/layout/mobile-shell";
+import { SessionGate } from "@/shared/layout/session-gate";
+import { isLocalMode } from "@/shared/lib/runtime-env";
+import { whenOnline } from "@/shared/lib/when-online";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { BalanceChip } from "@/features/billing";
 import { NotificationBell } from "@/features/notifications";
@@ -29,16 +33,23 @@ import { IntakeHost } from "@/features/experience";
 
 // The rail's surface holds its place (the width .app-main already reserves)
 // while the chunk loads, so the md+ rail doesn't pop in beside the page.
-const Sidebar = dynamic(() => import("@/features/sidebar").then((m) => m.Sidebar), {
-  ssr: false,
-  loading: () => (
-    <div
-      aria-hidden="true"
-      className="hidden h-full border-e border-sidebar-border/60 bg-sidebar md:block"
-      style={{ width: "var(--app-sidebar-width, min(291px, 40vw, 92vw))" }}
-    />
-  ),
-});
+const Sidebar = dynamic(
+  async () => {
+    // Offline this load fails, and the error page then replaces the offline page.
+    await whenOnline();
+    return (await import("@/features/sidebar")).Sidebar;
+  },
+  {
+    ssr: false,
+    loading: () => (
+      <div
+        aria-hidden="true"
+        className="hidden h-full border-e border-sidebar-border/60 bg-sidebar md:block"
+        style={{ width: "var(--app-sidebar-width, min(291px, 40vw, 92vw))" }}
+      />
+    ),
+  },
+);
 
 const HEADER_HEIGHT_PX = 53;
 const SIDEBAR_ID = "app-sidebar";
@@ -50,6 +61,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const dir = dirForLocale(locale);
   const isPhone = useIsPhone();
   const { status } = useSession();
+  const [hadSession, setHadSession] = React.useState(status === "authenticated");
+  if (status === "authenticated" && !hadSession) setHadSession(true);
+  // A page that lost its session is not a signed-out visit, and the Mac app has
+  // no signed-out pages: neither may show the public view below.
+  const publicVisit = status === "unauthenticated" && !hadSession && !isLocalMode();
+
+  React.useEffect(() => {
+    document.addEventListener("focusin", revealFocused);
+    return () => document.removeEventListener("focusin", revealFocused);
+  }, []);
 
   if (pathname === "/download") {
     return (
@@ -75,7 +96,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // all assume a bearer and would just 401. The session is server-resolved
   // (layout passes it into SessionProvider), so status never flashes through
   // "loading" and the branch is stable from first render.
-  if (pathname.startsWith("/optimizations/") && status === "unauthenticated") {
+  if (pathname.startsWith("/optimizations/") && publicVisit) {
     return (
       <main className="min-h-dvh" dir={dir}>
         {children}
@@ -84,7 +105,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   }
 
   // The signed-out landing page at "/" ships its own header and footer (SKY-922).
-  if (pathname === "/" && status === "unauthenticated") {
+  if (pathname === "/" && publicVisit) {
     return (
       <main className="min-h-dvh" dir={dir}>
         {children}
@@ -118,6 +139,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   if (pathname === "/docs" || pathname.startsWith("/docs/")) {
     return <div className="min-h-dvh">{children}</div>;
   }
+
+  // Every page below needs a signed-in user.
+  if (status !== "authenticated") return <SessionGate />;
 
   // Phones get the view-first shell (bottom tabs, no sidebar); see mobile-shell.tsx.
   if (isPhone) return <MobileShell>{children}</MobileShell>;
@@ -189,7 +213,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
         initial={{ opacity: 0, y: -10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.5, ease: [0.16, 1, 0.3, 1] }}
-        className="app-shell-header fixed inset-x-0 top-0 z-30 flex h-[var(--header-height)] items-center justify-between border-b border-border/40 bg-background/60 px-2 py-0 backdrop-blur-2xl backdrop-saturate-[1.8] sm:px-4"
+        className="app-shell-header fixed inset-x-0 top-0 z-30 grid h-[var(--header-height)] grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)] items-center border-b border-border/40 bg-background/60 px-2 py-0 backdrop-blur-2xl backdrop-saturate-[1.8] sm:px-4"
         dir="ltr"
         style={{
           borderImage:
@@ -204,11 +228,14 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
           )}
         </div>
 
-        <div className="flex flex-1 justify-center px-2">
+        {/* The side columns share the free width equally, so the search stays at
+            the header's true center. A side column never shrinks below its
+            controls, so a long label moves the search instead of covering it. */}
+        <div className="flex justify-center px-2">
           <GlobalSearch />
         </div>
 
-        <div className="flex items-center gap-1.5" dir={dir}>
+        <div className="flex items-center justify-self-end gap-1.5" dir={dir}>
           {isRtl && (
             <ShellNavControls dir={dir} sidebarId={SIDEBAR_ID} />
           )}
@@ -243,7 +270,7 @@ function ShellChrome({ children }: { children: React.ReactNode }) {
           aria-hidden={!sidebarOpen}
         />
 
-        <main className="app-main flex-1 overflow-auto min-w-0 page-gradient">
+        <main className="app-main page-step-back flex-1 overflow-auto min-w-0 page-gradient">
           {/* The full-screen chat fills the whole area. */}
           {pathname === "/chat" ? children : <PageContainer>{children}</PageContainer>}
         </main>

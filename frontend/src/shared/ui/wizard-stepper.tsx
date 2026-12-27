@@ -1,9 +1,24 @@
 "use client";
 
-import { useId } from "react";
+import { useId, type CSSProperties } from "react";
 import { motion } from "motion/react";
-import { Check, type Icon } from "@/shared/ui/icons";
+import { Check, type FillableIcon } from "@/shared/ui/icons";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
+
+/**
+ * Place the phone's one step name under its circle. The box is centered on the
+ * circle and reaches the nearer edge of the stepper, so a name wider than the
+ * box grows inward and never leaves the screen.
+ */
+export function stepNameBox(step: number, count: number): CSSProperties {
+  const fromStart = (step + 0.5) / count;
+  const nearStart = fromStart <= 0.5;
+  return {
+    width: `${200 * (nearStart ? fromStart : 1 - fromStart)}%`,
+    marginInlineStart: nearStart ? 0 : "auto",
+  };
+}
 
 /**
  * Step indicator at the top of a multi-step wizard. A step with an icon shows
@@ -19,7 +34,7 @@ export function WizardStepper({
   locked = false,
   tutorial,
 }: {
-  steps: ReadonlyArray<{ id: string; label: string; icon?: Icon }>;
+  steps: ReadonlyArray<{ id: string; label: string; icon?: FillableIcon }>;
   step: number;
   maxReachableStep: number;
   validateStep: (index: number) => boolean;
@@ -46,7 +61,7 @@ export function WizardStepper({
               {!isLast ? (
                 <div
                   aria-hidden="true"
-                  className="absolute top-[22px] h-px overflow-hidden rounded-full bg-muted/40"
+                  className="absolute top-[22px] h-px overflow-hidden rounded-full bg-border"
                   style={{
                     insetInlineStart: "calc(50% + 22px)",
                     insetInlineEnd: "calc(-50% + 22px)",
@@ -57,7 +72,7 @@ export function WizardStepper({
                     style={{ background: "var(--gradient-progress)" }}
                     initial={{ width: 0 }}
                     animate={{ width: segmentDone ? "100%" : "0%" }}
-                    transition={{ duration: 0.45, ease: [0.2, 0.8, 0.2, 1] }}
+                    transition={{ duration: 0.25, ease: [0.2, 0.8, 0.2, 1] }}
                   />
                 </div>
               ) : null}
@@ -68,9 +83,10 @@ export function WizardStepper({
                 aria-label={s.label}
                 aria-current={active ? "step" : undefined}
                 className={cn(
-                  "relative z-10 flex items-center justify-center rounded-full transition-all duration-300",
+                  "relative z-10 flex items-center justify-center rounded-full press duration-200",
                   locked ? "cursor-default" : "cursor-pointer",
                   "size-[44px] text-sm font-semibold",
+                  FOCUS_RING_OFFSET,
                   active
                     ? "bg-primary-fill text-primary-foreground scale-110"
                     : completed
@@ -109,7 +125,8 @@ export function WizardStepper({
         })}
       </div>
       <p
-        className="mt-2 text-center text-xs font-medium text-foreground sm:hidden"
+        className="mt-2 min-w-max text-center text-xs font-medium text-foreground sm:hidden"
+        style={stepNameBox(step, steps.length)}
         aria-live="polite"
       >
         {steps[step]?.label}

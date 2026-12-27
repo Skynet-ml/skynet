@@ -69,17 +69,24 @@ export interface FailureRow {
   stage: string;
   error: string;
   count: number;
+  /** Whole percent, the value the table exports. */
   share: number;
+  /** The same percent unrounded, for the screen. */
+  exactShare: number;
 }
 
 /** Failure reasons with each one's share of the listed failures, 0-100. */
 export function failureRows(reasons: AdminFailureReason[]): FailureRow[] {
   const total = reasons.reduce((sum, reason) => sum + reason.count, 0);
-  return reasons.map((reason) => ({
-    id: `${reason.stage}:${reason.error_class ?? ""}`,
-    stage: reason.stage,
-    error: reason.error_class ?? "",
-    count: reason.count,
-    share: total === 0 ? 0 : Math.round((reason.count / total) * 100),
-  }));
+  return reasons.map((reason) => {
+    const exactShare = total === 0 ? 0 : (reason.count / total) * 100;
+    return {
+      id: `${reason.stage}:${reason.error_class ?? ""}`,
+      stage: reason.stage,
+      error: reason.error_class ?? "",
+      count: reason.count,
+      share: Math.round(exactShare),
+      exactShare,
+    };
+  });
 }

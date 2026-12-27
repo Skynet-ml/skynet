@@ -1,4 +1,6 @@
 import type { AgentMessage, ProviderNotice } from "@/shared/ui/agent/types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { isTodoTool } from "../../../shared/lib/todo-tools.ts";
 
 /**
  * Each CLI info notice goes before the first top-level call that started after
@@ -11,9 +13,10 @@ export function noticesBeforeCalls(messages: readonly AgentMessage[]): Map<strin
   for (const m of messages) {
     const calls = m.toolCalls ?? [];
     const ids = new Set(calls.map((c) => c.id));
-    // The bubble hides nested calls and an error call that a later run of its tool replaced,
-    // so a notice anchored to one of them would show nowhere.
+    // The bubble hides to-do list calls, nested calls and an error call that a later run of its
+    // tool replaced, so a notice anchored to one of them would show nowhere.
     const topLevel = calls.filter((c, i) => {
+      if (isTodoTool(c.tool)) return false;
       const parent = c.payload?.parentId;
       if (typeof parent === "string" && parent !== c.id && ids.has(parent)) return false;
       return !(

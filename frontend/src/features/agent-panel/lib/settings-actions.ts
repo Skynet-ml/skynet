@@ -3,8 +3,13 @@
  * settings tab or an in-app route, and an `appearance` change from
  * `change_setting` comes back as a theme and language patch that only this
  * browser can apply. The caller checks the tab, theme and locale against the
- * app's own lists.
+ * app's own lists. A `set_app_theme` result carries the account's custom
+ * colors, which pass the same checks as the cached copy before they apply.
  */
+
+import type { CustomTheme } from "@/shared/lib/custom-theme";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { parseCustomTheme } from "../../../shared/lib/custom-theme.ts";
 
 export type AgentNavigation =
   | { kind: "settings"; tab: string }
@@ -64,4 +69,16 @@ export function parseAppearancePatch(result: unknown): AppearancePatch {
   if (typeof patch.theme === "string") out.theme = patch.theme;
   if (typeof patch.locale === "string") out.locale = patch.locale;
   return out;
+}
+
+/**
+ * Read the custom colors a `set_app_theme` result asks the browser to apply:
+ * a checked theme, null for "Remove colors", or undefined when the result
+ * carries no usable theme (a refusal, or a value that fails the checks).
+ */
+export function parseCustomThemePatch(result: unknown): CustomTheme | null | undefined {
+  const patch = asRecord(result)?.client_patch;
+  if (!isRecord(patch) || !("custom_theme" in patch)) return undefined;
+  if (patch.custom_theme === null) return null;
+  return parseCustomTheme(patch.custom_theme) ?? undefined;
 }

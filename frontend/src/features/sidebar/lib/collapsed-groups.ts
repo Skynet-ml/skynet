@@ -62,6 +62,24 @@ export function toggleCollapsedGroup(
 ): ReadonlySet<string> {
   const next = new Set(current);
   if (!next.delete(key)) next.add(key);
+  return writeCollapsedGroups(storageKey, next);
+}
+
+/**
+ * Store a new set of closed groups, for Collapse all, Expand all and Collapse others.
+ *
+ * Args:
+ *   storageKey: The list's storage key.
+ *   keys: The group keys to keep closed.
+ *
+ * Returns:
+ *   The closed group keys.
+ */
+export function writeCollapsedGroups(
+  storageKey: string,
+  keys: Iterable<string>,
+): ReadonlySet<string> {
+  const next = new Set(keys);
   try {
     window.localStorage.setItem(storageKey, JSON.stringify([...next]));
   } catch {

@@ -6,6 +6,8 @@ import { Dialog as SheetPrimitive } from "radix-ui";
 
 import { cn } from "@/shared/lib/utils";
 import { msg } from "@/shared/lib/messages";
+import { modalScrimClass } from "./modal-scrim";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./tooltip";
 
 function Sheet({ ...props }: React.ComponentProps<typeof SheetPrimitive.Root>) {
   return <SheetPrimitive.Root data-slot="sheet" {...props} />;
@@ -27,7 +29,8 @@ function SheetOverlay({
     <SheetPrimitive.Overlay
       data-slot="sheet-overlay"
       className={cn(
-        "fixed inset-0 bg-black/50 data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:animate-in data-[state=open]:fade-in-0",
+        modalScrimClass,
+        "data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:duration-(--duration-sheet-out) data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:duration-(--duration-sheet-in)",
         className,
       )}
       style={{ zIndex: 50 }}
@@ -56,7 +59,7 @@ function SheetContent({
       <SheetPrimitive.Content
         data-slot="sheet-content"
         className={cn(
-          "flex flex-col gap-4 bg-background shadow-[var(--shadow-float)] transition ease-in-out data-[state=closed]:animate-out data-[state=closed]:duration-300 data-[state=open]:animate-in data-[state=open]:duration-500",
+          "flex flex-col gap-4 bg-background shadow-[var(--shadow-float)] data-[state=closed]:animate-out data-[state=closed]:duration-(--duration-sheet-out) data-[state=closed]:ease-in data-[state=open]:animate-in data-[state=open]:duration-(--duration-sheet-in) data-[state=open]:ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:animate-none",
           side === "right" &&
             "w-3/4 border-l data-[state=closed]:slide-out-to-right data-[state=open]:slide-in-from-right sm:max-w-[min(24rem,92vw)]",
           side === "left" &&
@@ -80,13 +83,29 @@ function SheetContent({
       >
         {children}
         {showCloseButton && (
-          <SheetPrimitive.Close
-            data-slot="sheet-close"
-            className="close-button absolute top-4 end-4 [@media(any-pointer:coarse)]:top-2 [@media(any-pointer:coarse)]:end-2"
-          >
-            <X />
-            <span className="sr-only">{msg("shared.dialog.close")}</span>
-          </SheetPrimitive.Close>
+          <TooltipProvider>
+            <Tooltip>
+              {/* The X stands on the middle of the title line: the p-4 header plus half a line of
+                the h2, which is smaller on a phone. */}
+              {/* The tooltip repeats the label, so screen readers must not read it twice. It opens
+                only on hover: the dialog can focus this button on open, and a focus tooltip
+                would then catch the first Escape. */}
+              <TooltipTrigger
+                asChild
+                aria-describedby={undefined}
+                onFocus={(event) => event.preventDefault()}
+              >
+                <SheetPrimitive.Close
+                  data-slot="sheet-close"
+                  className="close-button absolute top-[2.17rem] end-4 -translate-y-1/2 max-sm:top-8 [@media(any-pointer:coarse)]:end-2"
+                >
+                  <X />
+                  <span className="sr-only">{msg("shared.dialog.close")}</span>
+                </SheetPrimitive.Close>
+              </TooltipTrigger>
+              <TooltipContent>{msg("shared.dialog.close")}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
         )}
       </SheetPrimitive.Content>
     </SheetPortal>

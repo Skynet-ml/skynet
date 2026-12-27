@@ -9,21 +9,25 @@
  * CLI shows all of them at once.
  */
 
-import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { useReducedMotion } from "motion/react";
+import { useRef, useState, type PointerEvent } from "react";
+// The bare package, not shared/ui/skeleton: the root layout already loads the bone styles and
+// theme, and the stylesheet import would break the node tests that load this file.
+import Skeleton from "react-loading-skeleton";
 
 import { msg, type MessageKey } from "@/shared/lib/messages";
+import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import {
-  ChartBar,
-  ChartLineUp,
-  Coins,
-  Database,
-  DownloadSimple,
-  UploadSimple,
-  type Icon,
-} from "@/shared/ui/icons";
+import { modelLogoSlug } from "@/shared/lib/model-provider";
+import { EmptyState } from "@/shared/ui/empty-state";
+import { ChartBar, ChartLineUp, type Icon } from "@/shared/ui/icons";
+import { AnimatedNumber } from "@/shared/ui/motion";
+import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { Segmented } from "@/shared/ui/segmented";
+import {
+  SETTINGS_ICON_CLASS,
+  SETTINGS_TITLE_CLASS,
+  SettingsHeading,
+} from "@/shared/ui/settings-row";
 import {
   ink,
   linePath,
@@ -44,38 +48,6 @@ import {
 import { tokenTypes, type ProviderUsage, type TokenReport } from "../lib/token-usage";
 
 type Metric = "cost" | "tokens";
-
-/** Exponential ease-out: fast at first, then a long, soft settle. */
-const easeOut = (t: number) => (t >= 1 ? 1 : 1 - 2 ** (-10 * t));
-
-/**
- * A figure that rolls from its old value to a new one when the period changes. An interrupted
- * roll starts again from the figure on screen, so a fast switch never jumps.
- */
-function Rolling({ value, format }: { value: number; format: (value: number) => string }) {
-  const reduce = useReducedMotion();
-  const [shown, setShown] = useState(value);
-  const from = useRef(value);
-  useEffect(() => {
-    // A test DOM has no animation frames; it shows the final figure.
-    if (reduce || from.current === value || typeof requestAnimationFrame !== "function") {
-      from.current = value;
-      return;
-    }
-    const start = performance.now();
-    const origin = from.current;
-    let frame = requestAnimationFrame(function step(now) {
-      // Stop on time, not on equality: the eased sum can miss the value by a rounding error.
-      const t = (now - start) / 700;
-      const current = t >= 1 ? value : origin + (value - origin) * easeOut(t);
-      from.current = current;
-      setShown(current);
-      if (t < 1) frame = requestAnimationFrame(step);
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [value, reduce]);
-  return <>{format(reduce || typeof requestAnimationFrame !== "function" ? value : shown)}</>;
-}
 
 /** A metric value as text. */
 function formatValue(value: number, metric: Metric, locale: string): string {
@@ -180,7 +152,7 @@ function Timeline({
               className="usage-swap absolute end-0 -translate-y-1/2"
               style={{ top: top(valueToY(tick, scale.max)) }}
             >
-              {tick === 0 ? "0" : formatValue(tick, metric, locale)}
+              <bdi>{tick === 0 ? "0" : formatValue(tick, metric, locale)}</bdi>
             </span>
           ))}
         </div>
@@ -260,6 +232,7 @@ function Timeline({
                   />
                 )}
                 <div
+                  dir={getActiveDir()}
                   className="pointer-events-none absolute z-10 min-w-40 rounded-xl border border-border/50 bg-popover px-2.5 py-2 text-xs shadow-lg"
                   style={{
                     top: Math.max(0, hover.y - 24),
@@ -298,22 +271,24 @@ function Timeline({
             aria-hidden="true"
             className="relative h-4 text-[11px] uppercase text-muted-foreground"
           >
-            {labels.map((index) => (
-              <span
-                key={`${period}:${index}`}
-                className={cn(
-                  "usage-swap absolute whitespace-nowrap",
-                  index === 0 ? "left-0" : index === count - 1 ? "right-0" : "-translate-x-1/2",
-                )}
-                style={
-                  index === 0 || index === count - 1
-                    ? undefined
-                    : { left: `${(centerX(index) / VIEW_WIDTH) * 100}%` }
-                }
-              >
-                {periodLabel(series[index]!.key, report, locale)}
-              </span>
-            ))}
+            {labels.map((index) => {
+              // The box runs from the nearer plot edge to the same distance past the point, so the
+              // label centers on the point. The box is never narrower than its label, so a label
+              // that does not fit stops at the edge.
+              const center = (centerX(index) / VIEW_WIDTH) * 100;
+              return (
+                <span
+                  key={`${period}:${index}`}
+                  className={cn(
+                    "usage-swap absolute min-w-max whitespace-nowrap text-center",
+                    center <= 50 ? "left-0" : "right-0",
+                  )}
+                  style={{ width: `${2 * Math.min(center, 100 - center)}%` }}
+                >
+                  {periodLabel(series[index]!.key, report, locale)}
+                </span>
+              );
+            })}
           </div>
         </div>
       </div>
@@ -349,13 +324,11 @@ interface Segment {
 /** One bar split into parts, with a legend; it shows nothing when the whole is zero. */
 function ShareBar({
   title,
-  aside,
   segments,
   metric,
   locale,
 }: {
   title: string;
-  aside?: string;
   segments: Segment[];
   metric: Metric;
   locale: string;
@@ -365,10 +338,9 @@ function ShareBar({
   if (total <= 0) return null;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      <div className="flex items-baseline justify-between gap-3">
-        <h5 className="text-sm font-medium">{title}</h5>
-        {aside && <span className="text-xs text-muted-foreground tabular-nums">{aside}</span>}
-      </div>
+      <p role="heading" aria-level={3} className={SETTINGS_TITLE_CLASS}>
+        {title}
+      </p>
       <div className="flex h-2 gap-0.5">
         {shown.map((segment) => (
           <span
@@ -389,7 +361,7 @@ function ShareBar({
             />
             <span className="text-muted-foreground">{msg(segment.key)}</span>
             <span className="tabular-nums">
-              <Rolling
+              <AnimatedNumber
                 value={segment.value}
                 format={(value) => formatValue(value, metric, locale)}
               />
@@ -417,25 +389,25 @@ function ModelTable({
   const byCost = usage.cost > 0;
   const total = byCost ? usage.cost : usage.tokens;
   return (
-    <table className="w-full text-sm">
+    <table className="no-copy-underline w-full text-sm">
       <caption className="mb-2 text-start text-sm font-medium">
         {msg("localUsage.breakdown.models")}
       </caption>
       <thead className="text-xs text-muted-foreground">
         <tr className="border-b border-border/60">
-          <th scope="col" className="w-8 py-1.5 text-start font-normal">
+          <th scope="col" className="w-8 py-1.5 pe-3 text-start font-normal">
             #
           </th>
           <th scope="col" className="py-1.5 text-start font-normal">
             {msg("localUsage.col.model")}
           </th>
-          <th scope="col" className="py-1.5 text-end font-normal">
+          <th scope="col" className="py-1.5 ps-4 text-end font-normal">
             {msg("localUsage.cost")}
           </th>
-          <th scope="col" className="hidden py-1.5 ps-4 text-start font-normal @sm:table-cell">
+          <th scope="col" className="hidden py-1.5 ps-4 text-start font-normal @lg:table-cell">
             {msg("localUsage.col.share")}
           </th>
-          <th scope="col" className="py-1.5 text-end font-normal">
+          <th scope="col" className="py-1.5 ps-4 text-end font-normal">
             {msg("localUsage.tokens")}
           </th>
         </tr>
@@ -447,22 +419,27 @@ function ModelTable({
           return (
             <tr
               key={row.model}
-              className="usage-swap border-b border-border/40 transition-colors duration-150 last:border-0 hover:bg-muted/40"
+              className="usage-swap border-b border-border/40 transition-colors duration-150 last:border-0 hover:bg-muted/40 [&>td:last-child]:ps-4 [&>td:last-child]:whitespace-nowrap"
             >
-              <td className="py-2 align-middle text-muted-foreground tabular-nums">{index + 1}</td>
-              <td className="py-2">
-                <span className="block truncate" dir="ltr">
-                  {row.model}
+              <td className="py-2 pe-3 align-middle text-muted-foreground tabular-nums">
+                {index + 1}
+              </td>
+              <td className="py-2 @max-xl:w-full @max-xl:max-w-0">
+                <span className="flex min-w-0 items-center gap-2">
+                  <ProviderLogo slug={modelLogoSlug(row.model)} size={16} />
+                  <span className="truncate" dir="ltr">
+                    {row.model}
+                  </span>
                 </span>
               </td>
-              <td className="py-2 text-end align-middle tabular-nums">
+              <td className="py-2 ps-4 text-end align-middle whitespace-nowrap tabular-nums">
                 {row.unpriced ? (
                   <span className="text-muted-foreground">{msg("localUsage.unpriced")}</span>
                 ) : (
-                  <Rolling value={row.cost} format={(value) => formatUsd(value, locale)} />
+                  <AnimatedNumber value={row.cost} format={(value) => formatUsd(value, locale)} />
                 )}
               </td>
-              <td className="hidden py-2 ps-4 align-middle @sm:table-cell">
+              <td className="hidden py-2 ps-4 align-middle @lg:table-cell">
                 {share !== null && (
                   <span className="flex items-center gap-2">
                     <span className="h-1.5 w-16 overflow-hidden rounded-full bg-muted">
@@ -472,13 +449,19 @@ function ModelTable({
                       />
                     </span>
                     <span className="text-xs text-muted-foreground tabular-nums">
-                      <Rolling value={share} format={(value) => formatPercent(value, locale)} />
+                      <AnimatedNumber
+                        value={share}
+                        format={(value) => formatPercent(value, locale)}
+                      />
                     </span>
                   </span>
                 )}
               </td>
               <td className="py-2 text-end align-middle tabular-nums">
-                <Rolling value={row.tokens} format={(value) => formatTokens(value, locale)} />
+                <AnimatedNumber
+                  value={row.tokens}
+                  format={(value) => formatTokens(value, locale)}
+                />
               </td>
             </tr>
           );
@@ -489,8 +472,92 @@ function ModelTable({
 }
 
 /**
+ * The first-read placeholder of `TokenUsageBlocks`: the same blocks, gaps, columns and line
+ * heights, so the page does not jump when the figures arrive. Three models stand for the list.
+ */
+export function TokenUsageSkeleton({ label }: { label: string }) {
+  return (
+    <div role="status" className="@container">
+      <span className="sr-only">{label}</span>
+      <div aria-hidden="true" className="flex flex-col gap-10">
+        <div className="grid gap-x-2 gap-y-3 @md:grid-cols-2">
+          {[0, 1].map((figure) => (
+            <div
+              key={figure}
+              className="flex items-center justify-between gap-4 border-b border-border/40 pb-3 @md:first:pe-6"
+            >
+              <div className="h-5">
+                <Skeleton width={96} height={14} />
+              </div>
+              <Skeleton width={56} height={14} />
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-col gap-3">
+          {/* The height of the Cost and Tokens switch: a touch target below lg. */}
+          <div className="flex h-12 items-center justify-between gap-4 lg:h-7">
+            <Skeleton width={112} height={14} />
+            <Skeleton width={144} height={28} />
+          </div>
+          {/* The plot (h-52), its gap and the line of dates under it (h-4). */}
+          <div className="h-[14.375rem]">
+            <Skeleton height="100%" />
+          </div>
+        </div>
+        <div className="flex flex-col gap-2">
+          <div className="h-5">
+            <Skeleton width={112} height={14} />
+          </div>
+          <div className="h-2">
+            <Skeleton height={8} borderRadius={999} />
+          </div>
+          <div className="flex h-4 justify-center">
+            <Skeleton width={240} height={12} />
+          </div>
+        </div>
+        <div>
+          <div className="mb-2 h-5">
+            <Skeleton width={64} height={14} />
+          </div>
+          <div className="h-[29px] border-b border-border/60 py-1.5">
+            <Skeleton height={12} />
+          </div>
+          {[0, 1, 2].map((row) => (
+            <div key={row} className="h-[37px] border-b border-border/40 py-2 last:border-0">
+              <Skeleton height={16} />
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-col gap-3">
+          <div className="h-5">
+            <Skeleton width={64} height={14} />
+          </div>
+          <div className="grid grid-cols-2 gap-x-2 gap-y-3 @2xl:grid-cols-4">
+            {[0, 1, 2, 3].map((tile) => (
+              <div key={tile} className="flex min-w-0 flex-col gap-1.5 odd:pe-4 @2xl:not-last:pe-4">
+                <div className="h-4">
+                  <Skeleton width="50%" height={12} />
+                </div>
+                <div className="flex flex-col gap-3">
+                  <div className="h-7">
+                    <Skeleton width="70%" height={24} />
+                  </div>
+                  <div className="h-4">
+                    <Skeleton height={4} borderRadius={999} />
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
  * The cost and token parts of one CLI's section: the two totals, the timeline, the split by
- * type for the timeline's metric, the split by speed, the models and the cache totals. With no record in the period it says so;
+ * type for the timeline's metric, the models and the cache totals. With no record in the period it says so;
  * the CLI may still have limits above.
  */
 export function TokenUsageBlocks({
@@ -509,7 +576,15 @@ export function TokenUsageBlocks({
   loading: boolean;
 }) {
   const [metric, setMetric] = useState<Metric>("cost");
-  if (!usage) return <p className="text-sm text-muted-foreground">{msg("localUsage.empty")}</p>;
+  if (!usage)
+    return (
+      <EmptyState
+        icon={ChartBar}
+        iconWrap="tile"
+        title={msg("localUsage.empty")}
+        description={msg("localUsage.emptyBody", { cli: name })}
+      />
+    );
   const usd = (value: number) => formatUsd(value, locale);
   const tokens = (value: number) => formatTokens(value, locale);
   // The same icons as the chart's Cost and Tokens switch.
@@ -531,40 +606,34 @@ export function TokenUsageBlocks({
     key: MessageKey;
     value: number;
     format: (value: number) => string;
-    icon: Icon;
     share: number;
   }> = [
     {
       key: "localUsage.totals.cached",
       value: usage.cached,
       format: tokens,
-      icon: Database,
       share: tokenTotal ? usage.cached / tokenTotal : 0,
     },
     {
       key: "localUsage.totals.uncached",
       value: usage.uncached,
       format: tokens,
-      icon: DownloadSimple,
       share: tokenTotal ? usage.uncached / tokenTotal : 0,
     },
     {
       key: "localUsage.totals.output",
       value: usage.output,
       format: tokens,
-      icon: UploadSimple,
       share: tokenTotal ? usage.output / tokenTotal : 0,
     },
     {
       key: "localUsage.totals.savings",
       value: usage.cacheSavings,
       format: usd,
-      icon: Coins,
       share: fullPrice ? usage.cacheSavings / fullPrice : 0,
     },
   ];
   const types = tokenTypes(usage);
-  const speed = usage.costBySpeed;
   return (
     // The old period dims while the new one loads; then its figures roll to the new values.
     // The panel is narrower than the window, so the @sm/@md/@2xl columns follow this box.
@@ -576,18 +645,18 @@ export function TokenUsageBlocks({
       aria-busy={loading}
     >
       <div className="flex flex-col gap-2">
-        <dl className="grid gap-x-8 gap-y-3 @md:grid-cols-2">
+        <dl className="grid gap-x-2 gap-y-3 @md:grid-cols-2">
           {figures.map(({ key, value, format, icon: FigureIcon }) => (
             <div
               key={key}
-              className="flex items-center justify-between gap-4 border-b border-border/60 pb-3"
+              className="flex items-center justify-between gap-4 border-b border-border/40 pb-3 @md:first:pe-6"
             >
-              <dt className="flex items-center gap-3 text-3xl font-semibold tracking-tight text-muted-foreground">
-                <FigureIcon aria-hidden="true" className="size-[1em] shrink-0 text-primary" />
+              <dt className={cn("flex min-w-0 items-center gap-3", SETTINGS_TITLE_CLASS)}>
+                <FigureIcon aria-hidden="true" className={SETTINGS_ICON_CLASS} />
                 {msg(key)}
               </dt>
-              <dd className="text-3xl font-semibold tracking-tight tabular-nums">
-                <Rolling value={value} format={format} />
+              <dd className="text-sm font-medium tabular-nums text-foreground">
+                <AnimatedNumber value={value} format={format} />
               </dd>
             </div>
           ))}
@@ -609,7 +678,7 @@ export function TokenUsageBlocks({
         metric={metric}
         setMetric={setMetric}
       />
-      <div className="grid gap-x-8 gap-y-6 @2xl:grid-cols-2">
+      <div>
         {/* The timeline's switch also picks this split; the key remounts it so it swaps in. */}
         {metric === "cost" ? (
           <ShareBar
@@ -657,43 +726,40 @@ export function TokenUsageBlocks({
             ]}
           />
         )}
-        {speed.fast + speed.ultrafast > 0 && (
-          <ShareBar
-            title={msg("localUsage.share.costBySpeed")}
-            aside={msg("localUsage.premium", { usd: formatUsd(speed.premium, locale) })}
-            metric="cost"
-            locale={locale}
-            segments={[
-              { key: "localUsage.speed.standard", value: speed.standard, color: ink(34) },
-              { key: "localUsage.speed.fast", value: speed.fast, color: ink(66) },
-              { key: "localUsage.speed.ultrafast", value: speed.ultrafast, color: ink(100) },
-            ]}
-          />
-        )}
       </div>
       <ModelTable usage={usage} color={color} locale={locale} />
       <section className="flex flex-col gap-3">
-        <h4 className="text-sm font-medium">{msg("localUsage.totals")}</h4>
-        <dl className="grid grid-cols-2 gap-3 @2xl:grid-cols-4">
-          {totals.map(({ key, value, format, icon: TotalIcon, share }, index) => (
+        <SettingsHeading>{msg("localUsage.totals")}</SettingsHeading>
+        <dl className="grid grid-cols-2 gap-x-2 gap-y-3 @2xl:grid-cols-4">
+          {totals.map(({ key, value, format, share }, index) => (
+            // The label leads the tile; the figure carries the weight; the meter and its
+            // percent close it, so the bar's share is readable, not only seen.
             <div
               key={key}
-              className="usage-swap flex flex-col gap-3 rounded-xl border border-border/60 p-3 transition-colors duration-150 hover:border-border"
+              className="usage-swap flex min-w-0 flex-col gap-1.5 odd:pe-4 @2xl:not-last:pe-4"
               style={{ animationDelay: `${index * 40}ms` }}
             >
-              <TotalIcon aria-hidden="true" className="size-4 text-primary" />
-              <div className="flex flex-col gap-0.5">
-                <dt className="text-xs text-muted-foreground">{msg(key)}</dt>
-                <dd className="text-xl font-semibold tracking-tight tabular-nums">
-                  <Rolling value={value} format={format} />
-                </dd>
-              </div>
-              <span aria-hidden="true" className="h-1 overflow-hidden rounded-full bg-muted">
-                <span
-                  className="block h-full rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
-                  style={{ width: `${Math.min(1, share) * 100}%`, background: color }}
-                />
-              </span>
+              <dt className="truncate text-xs font-medium text-muted-foreground">{msg(key)}</dt>
+              {/* A dl group holds only dt and dd, so the meter sits inside the dd. */}
+              <dd className="flex flex-col gap-3">
+                <span className="text-xl font-semibold tracking-tight tabular-nums">
+                  <AnimatedNumber value={value} format={format} />
+                </span>
+                <span className="flex items-center gap-2">
+                  <span
+                    aria-hidden="true"
+                    className="h-1 flex-1 overflow-hidden rounded-full bg-muted"
+                  >
+                    <span
+                      className="block h-full rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+                      style={{ width: `${Math.min(1, share) * 100}%`, background: color }}
+                    />
+                  </span>
+                  <span className="text-[11px] tabular-nums text-muted-foreground">
+                    {formatPercent(Math.min(1, share), locale)}
+                  </span>
+                </span>
+              </dd>
             </div>
           ))}
         </dl>

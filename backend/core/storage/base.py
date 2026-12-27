@@ -7,6 +7,7 @@ Declares the typed dictionary records returned by stores, the
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Protocol, TypedDict, runtime_checkable
 
@@ -17,7 +18,7 @@ class JobRecord(TypedDict, total=False):
     Matches the shape produced by the PostgreSQL backend's ``_job_to_dict``.
     ``progress_count`` and ``log_count`` are only populated by ``list_jobs``.
     ``repo`` (the run's ``target.repo`` provider, repository and path) is only
-    set on list rows, which omit ``payload``.
+    set on list rows, which omit ``payload``, unless the caller skips it.
     """
 
     optimization_id: str
@@ -116,7 +117,7 @@ class JobStore(Protocol):
         """
         ...
 
-    def get_job_status_fields(self, optimization_id: str) -> JobRecord:
+    def get_job_status_fields(self, optimization_id: str, *, with_counts: bool = False) -> JobRecord:
         """Retrieve only the live-polling fields for a job.
 
         A narrow projection (``status`` / ``message`` / ``latest_metrics``) for
@@ -126,10 +127,12 @@ class JobStore(Protocol):
 
         Args:
             optimization_id: ID of the job to read.
+            with_counts: Also read ``log_count`` and ``progress_count``, in
+                the same round trip.
 
         Returns:
             A partial ``JobRecord`` carrying ``status``, ``message`` and
-            ``latest_metrics``.
+            ``latest_metrics``, plus the counts when ``with_counts``.
 
         Raises:
             KeyError: When no job is filed under ``optimization_id``.
@@ -290,6 +293,7 @@ class JobStore(Protocol):
         offset: int = 0,
         level: str | None = None,
         after_id: int | None = None,
+        exclude_ids: Sequence[int] = (),
     ) -> list[LogEntryRecord]:
         """Retrieve log entries for a job with optional level filter and pagination.
 
@@ -299,6 +303,7 @@ class JobStore(Protocol):
             offset: Number of entries to skip from the start.
             level: When set, restricts results to the given level.
             after_id: When set, only entries written after the entry with this id, in write order.
+            exclude_ids: Ids of entries to leave out.
 
         Returns:
             Matching log entries in chronological order.
@@ -334,6 +339,9 @@ class JobStore(Protocol):
         optimization_type: str | None = None,
         limit: int = 50,
         offset: int = 0,
+        with_counts: bool = True,
+        with_result: bool = True,
+        with_repo: bool = True,
     ) -> list[JobRecord]:
         """List jobs with optional filtering and pagination, newest first.
 
@@ -343,6 +351,9 @@ class JobStore(Protocol):
             optimization_type: Restrict to a particular run type when set.
             limit: Maximum number of rows to return.
             offset: Number of rows to skip from the start.
+            with_counts: When ``False``, the rows may come without their counts.
+            with_result: When ``False``, the rows may come without ``result``.
+            with_repo: When ``False``, the rows may come without ``repo``.
 
         Returns:
             Matching ``JobRecord`` rows in newest-first order. Implementations

@@ -10,6 +10,8 @@ import pytest
 from pydantic import ValidationError
 
 from ...models.blackbox import DRAFT_FILE_BYTES, BlackboxRepoSource
+from ...tests.windows_paths import act_as_junction, make_junction, on_windows, short_name
+from .. import repo_drafts
 from ..repo_drafts import DraftFileError, apply_to_archive, clean_drafts, write_to_checkout
 
 
@@ -159,6 +161,17 @@ def test_drafts_write_into_a_checkout(tmp_path: Path) -> None:
     assert (tmp_path / "docs/new.md").read_text() == "new\n"
 
 
+def test_a_draft_in_another_letter_case_keeps_the_name_of_the_file(tmp_path: Path) -> None:
+    """A draft of ``Foo.py`` changes ``foo.py`` and does not rename it on a disk that ignores letter case."""
+    (tmp_path / "foo.py").write_text("old\n")
+    (tmp_path / "other.py").write_text("other\n")
+    if not (tmp_path / "FOO.PY").exists():
+        pytest.skip("the file system is case-sensitive")
+    write_to_checkout(tmp_path, {"Foo.py": "new\n"})
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["foo.py", "other.py"]
+    assert (tmp_path / "foo.py").read_text() == "new\n"
+
+
 def test_a_checkout_draft_never_follows_a_link(tmp_path: Path) -> None:
     """A draft through a linked folder or over a linked file is refused and writes nothing."""
     outside = tmp_path / "outside"
@@ -289,3 +302,153 @@ def test_a_deleted_file_can_become_a_folder_and_an_emptied_folder_a_file_in_a_ch
     assert (tmp_path / "pkg").read_text() == "p\n"
     with pytest.raises(DraftFileError, match="a link or a folder"):
         write_to_checkout(tmp_path, {"lib": "l\n"}, deleted=["lib/a.py"])
+
+
+@on_windows
+def test_windows_writes_no_draft_through_a_trick_path(tmp_path: Path) -> None:
+    """Refuse a junction, a stream, a device and a backslash, and still write a Hebrew name.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    outside, checkout = tmp_path / "outside", tmp_path / "checkout"
+    outside.mkdir()
+    checkout.mkdir()
+    make_junction(checkout / "door", outside)
+    for name in ("door/x.py", "a.txt:stream", "NUL", "..\\outside\\x.py", "x.py."):
+        with pytest.raises(DraftFileError):
+            write_to_checkout(checkout, {name: "1"})
+    assert [path.name for path in checkout.iterdir()] == ["door"]
+    assert list(outside.iterdir()) == []
+    name = "\u05e9\u05dc\u05d5\u05dd.txt"
+    assert write_to_checkout(checkout, {name: "1"}) == [name]
+
+
+def test_no_draft_or_delete_goes_through_a_simulated_junction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a write and a delete below a junction, which ``is_symlink`` does not see.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+    door = tmp_path / "door"
+    door.mkdir()
+    (door / "x.py").write_text("1")
+    act_as_junction(monkeypatch, door)
+    assert not door.is_symlink()
+    with pytest.raises(DraftFileError, match="under a link"):
+        write_to_checkout(tmp_path, {"door/x.py": "2"})
+    with pytest.raises(DraftFileError, match="a link"):
+        write_to_checkout(tmp_path, {}, deleted=["door/x.py"])
+    assert (door / "x.py").read_text() == "1"
+
+
+@on_windows
+def test_windows_deletes_no_file_through_a_junction(tmp_path: Path) -> None:
+    """Refuse a delete below a real junction.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    outside, checkout = tmp_path / "outside", tmp_path / "checkout"
+    outside.mkdir()
+    checkout.mkdir()
+    (outside / "x.py").write_text("1")
+    make_junction(checkout / "door", outside)
+    with pytest.raises(DraftFileError, match="a link"):
+        write_to_checkout(checkout, {}, deleted=["door/x.py"])
+    assert (outside / "x.py").read_text() == "1"
+
+
+def test_a_refused_path_stops_every_write_and_delete(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check each path before the first change, so a refused draft changes nothing.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+
+    def check(_checkout: Path, path: str) -> None:
+        """Refuse one path, as Windows does for a short name.
+
+        Args:
+            _checkout: Ignored.
+            path: The path.
+
+        Raises:
+            OSError: For the short name.
+        """
+        if path.startswith("GIT~1"):
+            raise OSError("The path leads to another place")
+
+    monkeypatch.setattr(repo_drafts, "check_names", check)
+    (tmp_path / "old.py").write_text("old")
+    with pytest.raises(DraftFileError, match="GIT~1/config"):
+        write_to_checkout(tmp_path, {"a.py": "1", "GIT~1/config": "x"}, deleted=["old.py"])
+    assert [path.name for path in tmp_path.iterdir()] == ["old.py"]
+
+
+@on_windows
+def test_windows_changes_no_git_file_through_a_short_name(tmp_path: Path) -> None:
+    """Refuse a write and a delete below the short name of ``.git``, and keep a real name of that form.
+
+    Args:
+        tmp_path: The scratch folder.
+    """
+    (tmp_path / "plain").mkdir()
+    assert write_to_checkout(tmp_path / "plain", {"git~1/config": "x"}) == ["git~1/config"]
+    config = tmp_path / ".git" / "config"
+    config.parent.mkdir()
+    config.write_text("safe")
+    short = short_name(config.parent)
+    with pytest.raises(DraftFileError):
+        write_to_checkout(tmp_path, {"a.py": "1", f"{short}/config": "x"})
+    with pytest.raises(DraftFileError):
+        write_to_checkout(tmp_path, {}, deleted=[f"{short}/config"])
+    assert config.read_text() == "safe"
+    assert not (tmp_path / "a.py").exists()
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_read_only_path_in_another_letter_case_is_refused_on_windows(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    """Compare as the disk does: on Windows ``Vendor`` is ``vendor``.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+        windows: Whether the Windows rule applies.
+    """
+    monkeypatch.setattr(repo_drafts, "IS_WINDOWS", windows)
+    assert repo_drafts._is_readonly("Vendor/LIB/x.py", ("vendor/lib",)) is windows
+    assert repo_drafts._is_readonly("vendor/lib/x.py", ("Vendor/Lib",)) is windows
+    assert not repo_drafts._is_readonly("vendor/library", ("vendor/lib",))
+    if windows:
+        with pytest.raises(DraftFileError, match="read-only"):
+            write_to_checkout(tmp_path, {"Vendor/lib/x.py": "1"}, ("vendor/lib",))
+        assert list(tmp_path.iterdir()) == []
+
+
+def test_a_write_that_the_disk_refuses_is_a_draft_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Name the path, and do not let the raw disk error out.
+
+    Args:
+        tmp_path: The scratch folder.
+        monkeypatch: Pytest's patcher.
+    """
+
+    def refuse(*_args: object) -> int:
+        """Refuse the new file.
+
+        Args:
+            *_args: Ignored.
+
+        Raises:
+            PermissionError: Always.
+        """
+        raise PermissionError("Access is denied")
+
+    monkeypatch.setattr(repo_drafts, "create_file", refuse)
+    with pytest.raises(DraftFileError, match=r"a\.py cannot be written"):
+        write_to_checkout(tmp_path, {"a.py": "1"})

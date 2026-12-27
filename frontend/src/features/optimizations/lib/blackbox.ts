@@ -20,7 +20,8 @@ export function extractBlackboxScorePoints(
   let best = minimize ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
   for (const candidate of candidates) {
     const parsed = Number(candidate.candidate_id);
-    const trial = Number.isFinite(parsed) ? parsed : points.length;
+    // Candidate ids count from 0; the tree and the climb show them from 1.
+    const trial = (Number.isFinite(parsed) ? parsed : points.length) + 1;
     best = minimize ? Math.min(best, candidate.score) : Math.max(best, candidate.score);
     points.push({ trial, score: candidate.score, best });
   }

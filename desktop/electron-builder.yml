@@ -3,6 +3,8 @@
 appId: com.skynetml.desktop
 productName: Skynet
 copyright: Copyright © Skynet maintainers
+# One name for the files of all platforms (README.md, Releases). Do not set another name for one platform.
+artifactName: ${productName}-${version}-${os}-${arch}.${ext}
 directories:
   output: dist
   buildResources: build
@@ -47,7 +49,17 @@ mac:
   # notarytool keychain profile. The release job of .github/workflows/desktop.yml
   # turns it on when the Apple secrets exist.
   notarize: false
-  artifactName: ${productName}-${version}-${arch}.${ext}
 dmg:
   sign: false
-  artifactName: ${productName}-${arch}.${ext}
+# The Windows app (SKY-1477): x64 only, not signed, and with no automatic update yet.
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+  icon: build/icon.ico
+nsis:
+  # One click, for the current user only: Windows asks for no admin.
+  oneClick: true
+  perMachine: false
+  # The uninstaller keeps the user's data in %APPDATA%\Skynet and %LOCALAPPDATA%\Skynet.
+  deleteAppDataOnUninstall: false

@@ -52,6 +52,7 @@ function ChatSetupIde({ chat, account }: { chat: React.ReactNode; account: strin
       texts={state.workspace.files}
       repo={repo}
       busy={busy}
+      loading={draft.syncing}
       readOnly={draftReadOnly(draft)}
       onWrite={setWorkspaceFile}
       deleted={deleted}
@@ -119,6 +120,7 @@ function ChatSetupHost({ chat }: { chat: React.ReactNode }) {
         texts={NO_TEXTS}
         repo={null}
         busy={false}
+        loading
         onWrite={noWrite}
       />
     );

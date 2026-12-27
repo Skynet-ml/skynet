@@ -43,6 +43,7 @@ from ..billing.protected_credentials import (
     resolve_repo_secrets,
 )
 from ..billing.runtime import PaidResult, UsagePendingError
+from ..billing.signals import BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS, proposer_hosts
 from ..brand import APP_NAME
 from ..config import settings
@@ -57,6 +58,8 @@ from ..connectors.github_publish import (
     push_version,
 )
 from ..connectors.github_repo import (
+    LoadedToken,
+    NoToken,
     RepoContentError,
     RepoFetchError,
     RepoRateLimitError,
@@ -64,6 +67,8 @@ from ..connectors.github_repo import (
     clone_snapshot,
     fetch_snapshot,
     github_token,
+    public_only_text,
+    rate_limit_message,
     resolve_commit,
 )
 from ..connectors.repo_drafts import DraftFileError, apply_to_archive
@@ -71,13 +76,17 @@ from ..connectors.saved_secrets import SavedSecretStore
 from ..connectors.transport import label as host_label
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..local import git_access
+from ..local.cli_model_route import CliModelRoute
+from ..local.cli_turn_runner import run_turn
 from ..models.blackbox import (
     BLACKBOX_HARNESS_CUSTOM,
+    SUBSCRIPTION_MAX_PARALLEL_SESSIONS,
     BlackboxProposer,
 )
 from ..models.common import ModelConfig
 from ..models.hardening import HardeningJob, HardeningJobModel
-from ..sandbox.errors import SandboxInfraError, SandboxTransientError, sandbox_api_error
+from ..platform_compat import new_group_kwargs
+from ..sandbox.errors import SandboxInfraError, SandboxTransientError, program_refused
 from ..sandbox.image_build import (
     CODEBUILD_PLATFORM,
     BuildLimits,
@@ -155,6 +164,7 @@ from ..service_gateway.optimization.blackbox.rule_judge import (
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec, UserImage
 from ..service_gateway.optimization.blackbox.sandbox_scorer import RUNNER_SOURCE, ScorerGateway, scorer_gateway
 from ..service_gateway.optimization.blackbox.service import CASE_SPLIT_KEY
+from ..service_gateway.optimization.unified.metric_model import cli_metric_model, scan_metric_llm
 from .local_folder import ensure_runs_here, is_local, snapshot_folder
 from .repo_gate import RepoGateError, check_draft_base, check_hidden, metric_import_warnings, sandbox_place
 from .scoped_relay import McpRelay
@@ -265,7 +275,8 @@ class StagedRepository:
         """Close the parent's scoring boxes; the gateway still stops any that fail to close."""
         scorers, self.scorers[:] = list(self.scorers), []
         for scorer in scorers:
-            with contextlib.suppress(Exception):
+            # The work is over, so a box stop here must not replace its result or skip the closes that follow.
+            with contextlib.suppress(Exception, BudgetReached):
                 scorer.close()
 
     def cleanup(self) -> None:
@@ -338,8 +349,8 @@ def hidden_path_labels(constraints: RepoConstraints | None) -> dict[str, str]:
     return {path: label for path, label in labels.items() if path in hidden}
 
 
-def _owner_token(engine: Any, username: str, provider: str) -> str | None:
-    """Return the owner's token for a repository host, or ``None`` without a usable connection.
+def _owner_token(engine: Any, username: str, provider: str) -> LoadedToken:
+    """Return the owner's token for a repository host, or why there is no usable connection.
 
     A public repository needs no connection (SKY-568), so a missing or expired
     one falls back to an anonymous read instead of stopping the run.
@@ -350,14 +361,14 @@ def _owner_token(engine: Any, username: str, provider: str) -> str | None:
         provider: The repository host.
 
     Returns:
-        The token, or ``None``.
+        The token, or the reason.
     """
     try:
         if provider == repo_hosts.DEFAULT_PROVIDER:
-            return github_token(engine, username)
-        return repo_hosts.host_token(engine, username, provider)
-    except RepoFetchError:
-        return None
+            return LoadedToken(github_token(engine, username))
+        return LoadedToken(repo_hosts.host_token(engine, username, provider))
+    except RepoFetchError as error:
+        return LoadedToken(None, error)
 
 
 def _mac_push(
@@ -393,25 +404,26 @@ def _mac_push(
         raise git_access.access_error(RepoFetchError(str(error)), mac_git) from error
 
 
-def _anonymous_fetch_error(error: RepoFetchError, provider: str) -> RepoFetchError:
+def _anonymous_fetch_error(error: RepoFetchError, provider: str, no_token: NoToken) -> RepoFetchError:
     """Explain that an anonymous read reaches public repositories only.
 
     Args:
         error: Why the anonymous lookup or clone failed.
         provider: The repository host.
+        no_token: Why the read was anonymous.
 
     Returns:
-        The error with the advice to connect the host, or on the Mac to give
-        its own git access to the host.
+        The error with the advice that fits the reason, or on the Mac to give
+        its own git access to the host. A rate limit stays one, because it
+        says nothing about whether the repository is public.
     """
     host = host_label(provider)
+    if isinstance(error, RepoRateLimitError):
+        return RepoRateLimitError(rate_limit_message(host, no_token))
     if settings.local_mode:
         # The Mac has no hosted token to fall back to, so only its own git access can reach a private repository.
         return RepoFetchError(f"{error} {repo_hosts.mac_advice(provider)}")
-    return RepoFetchError(
-        f"{error} Without a {host} connection, only a public repository can be read."
-        f" Connect {host} to optimize a private repository."
-    )
+    return RepoFetchError(f"{error} {public_only_text(host, no_token)}")
 
 
 def stage_repository(
@@ -491,7 +503,8 @@ def stage_repository(
         if mac_git is not None:
             commit = repo.get("commit") or git_access.resolve_commit(mac_git, repo["repository"], repo.get("branch"))
         else:
-            token = _owner_token(engine, username, provider)
+            loaded = _owner_token(engine, username, provider)
+            token = loaded.token
             try:
                 if provider == repo_hosts.DEFAULT_PROVIDER:
                     commit = repo.get("commit") or resolve_commit(token, repo["repository"], repo.get("branch"))
@@ -500,10 +513,9 @@ def stage_repository(
                         provider, token, repo["repository"], repo.get("branch")
                     )
             except RepoFetchError as error:
-                # A spent rate limit says nothing about whether the repository is public.
-                if token is not None or isinstance(error, RepoRateLimitError):
+                if loaded.no_token is None:
                     raise
-                raise _anonymous_fetch_error(error, provider) from error
+                raise _anonymous_fetch_error(error, provider, loaded.no_token) from error
         if moved := check_draft_base(bool(drafts), draft_base, commit, place=sandbox_place(settings.local_mode)):
             raise RepoGateError(moved)
     workdir = Path(tempfile.mkdtemp(prefix="app-repo-"))
@@ -538,9 +550,9 @@ def stage_repository(
             try:
                 snapshot = fetch_snapshot(repo["repository"], commit, token, workdir, **repo_hosts.git_kwargs(provider))
             except RepoFetchError as error:
-                if token is not None:
+                if loaded.no_token is None:
                     raise
-                raise _anonymous_fetch_error(error, provider) from error
+                raise _anonymous_fetch_error(error, provider, loaded.no_token) from error
         # The setup draft's files replace the commit's, so every box and the
         # draft's ascent.toml see the tree the user set up.
         try:
@@ -2320,7 +2332,7 @@ def image_builder(config: Any = settings) -> ImageBuilder | None:
     if config.local_mode and config.local_sandbox_provider == "apple_container":
         return LocalContainerImageBuilder(container=config.container_bin)
     if config.local_mode:
-        return LocalDockerImageBuilder()
+        return LocalDockerImageBuilder(docker=config.docker_bin)
     return codebuild_builder(image_registry(config), config)
 
 
@@ -2611,6 +2623,13 @@ def _dockerfile_request(
     return request, f"[{role}] dockerfile '{dockerfile}'"
 
 
+# The sources whose Dockerfile is a text and not a repository file, with the name for errors.
+_TEXT_SOURCES = {
+    "apt": "the image with the setup's Debian packages",
+    "environment": "the Dockerfile of the chat's environment",
+}
+
+
 def _dockerfile_image(
     staged: StagedRepository,
     role: str,
@@ -2631,7 +2650,8 @@ def _dockerfile_image(
         staged: The staged tree.
         role: ``run`` or ``metric``.
         dockerfile: The Dockerfile's repository path, whose folder is the build context; for an
-            ``apt`` source, the generated Dockerfile text, built with an empty context (SKY-967).
+            ``apt`` source, the generated Dockerfile text, built with an empty context (SKY-967),
+            and for an ``environment`` source the text that the user wrote (SKY-1406).
         owner_id: Job identity naming the build operation.
         username: The run's owner.
         builder: The Dockerfile builder, or ``None``.
@@ -2639,7 +2659,7 @@ def _dockerfile_image(
         budget: The run's budget runtime, or ``None``.
         registry: The registry that must still hold a reused build, or ``None``.
         cancelled: Tells whether the run was cancelled, or ``None``.
-        source: ``dockerfile`` or ``apt``.
+        source: ``dockerfile``, ``apt`` or ``environment``.
 
     Returns:
         The box's image record: image, digest, source, input hash and build log reference.
@@ -2652,12 +2672,12 @@ def _dockerfile_image(
     """
     if builder is None:
         raise BoxImageError(DOCKERFILE_UNSUPPORTED.format(role=role))
-    if source == "apt":
-        context = staged.workdir / "image-context-apt"
+    if source in _TEXT_SOURCES:
+        context = staged.workdir / f"image-context-{source}"
         context.mkdir(parents=True, exist_ok=True)
-        (context / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+        (context / "Dockerfile").write_text(dockerfile, encoding="utf-8", newline="\n")
         request = BuildRequest(context_dir=context, owner=image_owner(username), dockerfile="Dockerfile")
-        label = "the image with the setup's Debian packages"
+        label = _TEXT_SOURCES[source]
     else:
         request, label = _dockerfile_request(staged, role, dockerfile, username)
     kind = builder.kind
@@ -2747,6 +2767,63 @@ def _dockerfile_image(
     return {"image": outcome.image, "digest": outcome.digest, **record, "build_log": f"image-build:{build_id}"}
 
 
+def chat_box_image(
+    archive: Path | None,
+    source: str,
+    value: str,
+    *,
+    owner_id: str,
+    username: str,
+    builder: ImageBuilder | None,
+    store: Any,
+    budget: Any,
+    registry: ImageRegistry | None,
+    copies: bool,
+    cancelled: Callable[[], bool] | None = None,
+) -> UserImage:
+    """Return the image of a chat sandbox on the image path of the runs (SKY-1406).
+
+    A chat has no hidden scoring files: the agent already reads the whole repository.
+
+    Args:
+        archive: The chat's packed repository, which is the context of a ``dockerfile`` source.
+        source: ``image`` for a reference, ``dockerfile`` for a repository path, ``environment`` for a text.
+        value: The reference, path or text.
+        owner_id: Identity that names the build operation.
+        username: The chat's owner.
+        builder: The Dockerfile builder, or ``None``.
+        store: Keeps the image builds.
+        budget: Pays for a build.
+        registry: The user image registry, or ``None``.
+        copies: Whether the provider starts each box from a copy of the image.
+        cancelled: Tells whether nobody waits any more.
+
+    Returns:
+        The image and its pull access.
+
+    Raises:
+        BoxImageError: When the image is not allowed or did not build.
+        ImageBuildCancelledError: When ``cancelled`` stopped the build.
+    """
+    if source != "image":
+        with tempfile.TemporaryDirectory(prefix="chat-image-") as folder:
+            snapshot = RepoSnapshot(commit="", archive=archive or Path(folder), readonly_paths=(), size_bytes=0)
+            value = _dockerfile_image(
+                StagedRepository(snapshot=snapshot, secrets={}, workdir=Path(folder)),
+                "run",
+                value,
+                owner_id=owner_id,
+                username=username,
+                builder=builder,
+                store=store,
+                budget=budget,
+                registry=registry,
+                cancelled=cancelled,
+                source=source,
+            )["image"]
+    return _user_image(registry, username, "run", value, copies=copies)
+
+
 def still_held(registry: ImageRegistry | None, builder: str, owner: str, image: str) -> bool:
     """Check that a reused build's image still exists where the builder puts it.
 
@@ -2799,7 +2876,11 @@ def _local_image_exists(image: str) -> bool:
         return True
     try:
         result = subprocess.run(
-            ["docker", "image", "inspect", image], capture_output=True, timeout=_INSPECT_TIMEOUT_SECONDS, check=False
+            [settings.docker_bin, "image", "inspect", image],
+            capture_output=True,
+            timeout=_INSPECT_TIMEOUT_SECONDS,
+            check=False,
+            **new_group_kwargs(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -2856,7 +2937,7 @@ def _check_box_image(
         except _NOT_IMAGE_ERRORS:
             raise
         except Exception as error:
-            if not _program_refused(error):
+            if not program_refused(error):
                 raise
             raise BoxImageError(
                 NO_SETPRIV.format(
@@ -2979,29 +3060,10 @@ def _run_root_probe(session: Any, role: str) -> Any:
         raise
     except Exception as error:
         # Only a refusal of the command itself says the image has no usable root.
-        if not _program_refused(error):
+        if not program_refused(error):
             raise
         logger.info("The image check box could not start a root command.", exc_info=True)
         return None
-
-
-def _program_refused(error: BaseException) -> bool:
-    """Tell whether the provider refused a command because the image lacks its program.
-
-    Vercel answers with a 400 ``executable_not_found`` error when the image has
-    no sudo (checked on a real box), and so also when it has no setpriv, the
-    first program of every box-user command. Other providers start commands with no such
-    program, and the bridge turns their refusals into ``ServiceError``, so they
-    have no image refusal to match.
-
-    Args:
-        error: The error that the command raised.
-
-    Returns:
-        ``True`` for Vercel's ``executable_not_found`` answer.
-    """
-    api = sandbox_api_error(error)
-    return getattr(api, "status_code", None) == 400 and getattr(api, "code", None) == "executable_not_found"
 
 
 def _unwritable_workdir(result: Any) -> str | None:
@@ -3112,11 +3174,12 @@ def _local_image_user(image: str) -> tuple[str, ...] | None:
         return users if all(isinstance(user, str) for user in users) else None
     try:
         result = subprocess.run(
-            ["docker", "image", "inspect", "--format", "{{json .Config.User}}", image],
+            [settings.docker_bin, "image", "inspect", "--format", "{{json .Config.User}}", image],
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=_INSPECT_TIMEOUT_SECONDS,
             check=False,
+            **new_group_kwargs(),
         )
         user = json.loads(result.stdout) if result.returncode == 0 else None
     except (OSError, subprocess.TimeoutExpired, ValueError):
@@ -3537,7 +3600,15 @@ def bind_repo_scorer(
         ServiceError: When the scorer has a model but no scoped route from the trusted
             parent, or the proposer has MCP servers or services but no model route.
     """
-    model_gateway = _repo_model_gateway(payload["scorer"])
+    max_concurrency = int(payload.get("max_concurrency") or 1)
+    metric_cli = cli_metric_model(payload) if settings.local_mode else None
+    if metric_cli is None:
+        model_gateway = _repo_model_gateway(payload["scorer"])
+    else:
+        model_gateway = _cli_model_gateway(payload["scorer"], gateway, *metric_cli, repo=payload["target"]["repo"])
+        if payload.get("metric_model") or scan_metric_llm(str(payload["scorer"].get("metric_code") or "")).uses_llm:
+            # A case that waits for a CLI slot uses up its own time limit, so no more cases run than the CLI has slots.
+            max_concurrency = min(max_concurrency, SUBSCRIPTION_MAX_PARALLEL_SESSIONS.get(metric_cli[0], 1))
     rule_judge = _rule_judge(payload, staged, gateway, owner_id=owner_id, managed_key=managed_key)
     descriptor = payload["_budget_gateway_descriptor"]
     target = payload["target"]
@@ -3581,7 +3652,7 @@ def bind_repo_scorer(
         stage_runtime=gateway.parent_sandbox_runtime() if staged.targets else None,
         stage_archive=staged.agent_archive,
         hidden_paths=staged.hidden_paths,
-        max_concurrency=int(payload.get("max_concurrency") or 1),
+        max_concurrency=max_concurrency,
         services=staged.services,
         service_roles=staged.service_roles,
         mcp_roles=staged.mcp_roles,
@@ -3714,6 +3785,44 @@ def _repo_model_gateway(scorer_spec: dict[str, Any]) -> ScorerGateway | None:
     if not isinstance((model.get("extra") or {}).get(ROUTE_KEY), dict):
         raise ServiceError("Repository scorers reach a model only through the trusted parent's scoped route.")
     return scorer_gateway(ModelConfig.model_validate(model), settings)
+
+
+def _cli_model_gateway(
+    scorer_spec: dict[str, Any], gateway: Any, cli: str, model: str | None, *, repo: Mapping[str, Any]
+) -> ScorerGateway:
+    """Open the model route that the user's own CLI answers, for a local run's boxes.
+
+    Args:
+        scorer_spec: The payload's scorer, read for its time limit and the model that its metric names.
+        gateway: The run's model gateway, which holds the route in this process.
+        cli: The CLI's chat provider id.
+        model: The CLI's model id, or ``None`` for its default model.
+        repo: The target's ``repo`` block. The CLI must not read the original of a local folder.
+
+    Returns:
+        The route, with an opaque token and no sign-in or key.
+    """
+    turn_seconds = float(settings.lm_request_timeout_seconds)
+    closed = (Path(repo["path"]).resolve(),) if is_local(repo) else ()
+    route = gateway.register_cli_route(
+        CliModelRoute(
+            cli=cli,
+            model=model,
+            turn=functools.partial(run_turn, closed=closed),
+            timeout_seconds=turn_seconds,
+            runtime=getattr(gateway, "runtime", None),
+        )
+    )
+    return ScorerGateway(
+        url=route["url"],
+        model=route["model"],
+        api_key=route["token"],
+        # The box accepts llm(model=...) only for this name; the CLI still answers with its own model.
+        billing_model=next(iter(scan_metric_llm(str(scorer_spec.get("metric_code") or "")).names), route["model"]),
+        # The box's own limit ends a slow case first, with an error that names the metric.
+        timeout_seconds=max(turn_seconds, float(scorer_spec["timeout_seconds"])),
+        protected=True,
+    )
 
 
 def _has_no_score(side_info: dict[str, Any]) -> bool:
@@ -4596,7 +4705,8 @@ def _suite_patch(archive: Path, files: dict[str, str], workdir: Path) -> str:
         base = _git(root, "write-tree").strip()
         for path, text in files.items():
             (root / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / path).write_text(text, encoding="utf-8")
+            # Windows would write CRLF, and the patch must hold the text as it is.
+            (root / path).write_text(text, encoding="utf-8", newline="\n")
         _git(root, "add", "--all")
         return _git(root, "diff", "--cached", "--binary", base)
     finally:
@@ -4628,13 +4738,16 @@ def _git(cwd: Path, *arguments: str) -> str:
     Returns:
         Standard output.
     """
+    # Git for Windows does not start without SYSTEMROOT.
+    system = {name: os.environ[name] for name in ("SYSTEMROOT",) if name in os.environ}
     return subprocess.run(
         ["git", "-c", "core.autocrlf=false", *SAFE_GIT, *arguments],
         cwd=cwd,
         check=True,
         capture_output=True,
-        text=True,
-        env={"PATH": os.environ.get("PATH", ""), **_SCRATCH_GIT_ENV},
+        encoding="utf-8",
+        env={"PATH": os.environ.get("PATH", ""), **system, **_SCRATCH_GIT_ENV},
+        **new_group_kwargs(),
     ).stdout
 
 

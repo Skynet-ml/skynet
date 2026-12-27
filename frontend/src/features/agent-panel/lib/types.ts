@@ -1,6 +1,9 @@
 import type { WorkflowSpec } from "@/shared/types/api";
 import type { DataMode, OptimizerChoice } from "@/shared/types/unified-run";
+import type { ModelParts } from "@/shared/ui/agent/model-parts";
 import type { ProviderNotice, TodoList } from "@/shared/ui/agent/types";
+
+import type { ChatSchedule } from "./chat-schedules";
 
 export type { ProviderNotice, TodoList };
 
@@ -20,6 +23,8 @@ export interface ChatTurn {
   id?: number;
   /** User turns only: the files the turn attached, so the model knows they existed. */
   media?: Array<{ name: string; kind: string }>;
+  /** User turns only: the places in `content` that the user did not write, in code points (`partsToWire`). */
+  model_parts?: ModelParts;
 }
 
 /**
@@ -108,6 +113,8 @@ export interface WizardState {
   next_screen?: string;
   /** The setup is a copy of an earlier run, so the agent waits for the user. */
   cloned_run?: boolean;
+  /** The wizard is a chat's Setup tab, not the /submit page; only there can the agent launch the setup. */
+  setup_tab?: boolean;
 }
 
 /** A note one wizard screen's agent left for the screens after it. */
@@ -125,6 +132,8 @@ export interface ToolStartPayload {
   kind?: string;
   /** The subagent call that ran this item. */
   parentId?: string;
+  /** Whether a stop can reach this subagent; the server sends it for subagents only. */
+  stoppable?: boolean;
 }
 
 /** One file a local CLI item changed, with its unified diff. */
@@ -136,6 +145,16 @@ export interface FileChange {
   oldPath?: string;
 }
 
+/** One image of a tool call: a stored file, or why there is none. */
+export interface ToolMedia {
+  id?: string;
+  name?: string;
+  kind: "image";
+  width?: number;
+  height?: number;
+  problem?: string;
+}
+
 export interface ToolEndPayload {
   id: string;
   tool: string;
@@ -145,6 +164,16 @@ export interface ToolEndPayload {
   changes?: FileChange[];
   /** The exit code of a local CLI command. */
   exitCode?: number;
+  /** The images the call made, viewed or returned, as the chat's stored files. */
+  media?: ToolMedia[];
+  /** The call started work that goes on after it ends, such as a background subagent. */
+  background?: boolean;
+  /** How a script ended and what it printed, for its row. */
+  outcome?: object;
+  /** False when no stop reaches that work alone: its CLI ends it with the reply. */
+  stoppable?: false;
+  /** Why a model that the user tagged got no subagent; the row stands for that model. */
+  startFailure?: string;
 }
 
 /** One choice of a local CLI question. */
@@ -160,22 +189,22 @@ export interface UserInputQuestion {
   header: string;
   options: UserInputOption[];
   multiSelect: boolean;
+  /** The question can stay empty. */
+  optional?: boolean;
+  /** An MCP server asks, so the card has a button that declines its form. */
+  skippable?: boolean;
+  /** The question takes only accept or decline. */
+  confirm?: boolean;
+  /** The web page that the user opens before a `confirm` answer. */
+  link?: string;
 }
 
 /** A local CLI waits for the user's answers to these questions. */
 export interface UserInputRequestPayload {
   requestId: string;
   questions: UserInputQuestion[];
-}
-
-/** A local CLI's token use; null where the CLI did not say. */
-export interface ContextUsage {
-  usedTokens: number | null;
-  contextWindow: number | null;
-  inputTokens: number | null;
-  cachedInputTokens: number | null;
-  outputTokens: number | null;
-  costUsd: number | null;
+  /** The subagent call that asks; the chat's own turn has none. */
+  parentId?: string;
 }
 
 /** A Codex goal and its state. */
@@ -190,26 +219,47 @@ export type InteractionMode = "default" | "plan";
 /** How long an approval lasts: this call only, or this tool for the rest of the chat. */
 export type ApprovalScope = "once" | "conversation";
 
-/** What the user picked besides yes or no: the scope, and a note with a decline. */
+/** What the user picked besides yes or no: the scope, and a note with the decision. */
 export interface ApprovalChoice {
   /** `cancel` declines a local CLI's request and ends its turn on the server too. */
   scope?: ApprovalScope | "cancel";
-  /** Tells the agent what to do instead; the backend keeps at most 500 characters. */
+  /** The agent reads it as the user's words; the backend keeps at most 500 characters. */
   note?: string;
+}
+
+/** The exact change that an approval sends; its hidden characters show as codes. */
+export interface PullRequestApproval {
+  repository: string;
+  branch: string;
+  base: string;
+  /** Each changed file: git's letter for the change, the path, and its line counts and mode. */
+  files: Array<{ change: string; path: string; note: string }>;
+  /** Also the commit message. */
+  title: string;
+  body: string;
+  diff: string;
+  /** True when the diff holds only the start of a longer one. */
+  truncated: boolean;
 }
 
 export interface PendingApprovalPayload {
   id: string;
   tool: string;
   arguments: Record<string, unknown>;
+  /** The exact text of each number that JavaScript changes, by its JSON pointer in `arguments`. */
+  exact_numbers?: Record<string, string>;
   /** True when "Allow for this chat" may cover this tool. */
   chat_rule?: boolean;
+  /** True when a note with a yes reaches the agent. */
+  comment?: boolean;
   /** The auto-review stopped this call; the user can approve it anyway. */
   auto_review?: { denied: true };
   /** A local CLI's own approval: what it asks for, its one-line title and its detail. */
   kind?: ApprovalKind;
   title?: string;
   detail?: string;
+  /** What `open_draft_pull_request` sends to GitHub. */
+  pull_request?: PullRequestApproval;
   /** Why the local CLI asks. */
   reason?: string;
   /** False when the CLI cannot remember the choice for the chat. */
@@ -218,6 +268,25 @@ export interface PendingApprovalPayload {
   session_warning?: string;
   /** The answers the CLI offers; a missing list offers all four. */
   options?: ApprovalOffer[];
+  /** The subagent call that asks; the chat's own turn has none. */
+  parentId?: string;
+  /** What a schedule tool's call is about: which chat it runs in, and with which rights. */
+  schedule?: ScheduleApproval;
+}
+
+/** The fields of a schedule that say what runs and when. */
+export type SchedulePlan = Pick<
+  ChatSchedule,
+  "kind" | "interval_seconds" | "rule" | "timezone" | "next_at" | "target" | "prompt"
+>;
+
+export interface ScheduleApproval {
+  title: string | null;
+  chat_title: string | null;
+  this_chat: boolean;
+  trust_mode: string;
+  /** What runs and when, as it will be stored; absent for a call that only pauses or deletes. */
+  plan?: SchedulePlan;
 }
 
 /** A local CLI's approval answer, as the backend names T3 Code's decisions. */
@@ -228,7 +297,7 @@ export interface ApprovalResolvedPayload {
   tool: string;
   approved: boolean;
   scope?: ApprovalScope;
-  /** The note the user sent with a decline. */
+  /** The note the user sent with the decision. */
   note?: string;
   /** The auto-review denied this call before the user decided. */
   auto_review_denied?: boolean;

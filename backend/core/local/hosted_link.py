@@ -16,6 +16,7 @@ import logging
 import secrets
 import threading
 import time
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
@@ -335,7 +336,7 @@ def _exchange_and_save(engine: Engine, username: str, *, code: str, verifier: st
         logger.info("Hosted refused the link code (status %s, %s)", response.status_code, _hosted_code(response))
         raise DomainError("hosted_link.failed", status=400)
     view = _save_pair(engine, username, response.json())
-    logger.info("Linked the Mac app to a hosted account")
+    logger.info("Linked the desktop app to a hosted account")
     return view
 
 
@@ -636,14 +637,17 @@ def access_token(engine: Engine, username: str) -> str:
     return refresh_after(engine, username, stale_access_token=secret.access_token)
 
 
-def _send(method: str, path: str, token: str, body: Any = None) -> httpx.Response:
+def _send(
+    method: str, path: str, token: str, body: Any = None, files: Sequence[tuple[str, bytes]] | None = None
+) -> httpx.Response:
     """Send one authenticated request to the hosted desktop API.
 
     Args:
         method: The HTTP verb.
-        path: The ``/desktop/v1/...`` path.
+        path: The hosted path.
         token: The desktop access token.
         body: The JSON body, or ``None`` for none.
+        files: The paths and bytes of an upload in the form of ``POST /agent/skills``, or ``None``.
 
     Returns:
         The hosted response.
@@ -653,15 +657,33 @@ def _send(method: str, path: str, token: str, body: Any = None) -> httpx.Respons
     """
     try:
         with _client() as client:
-            return client.request(method, path, json=body, headers={"Authorization": f"Bearer {token}"})
+            return client.request(
+                method,
+                path,
+                json=body,
+                data=None if files is None else {"paths": json.dumps([name for name, _data in files])},
+                files=None if files is None else [("files", ("file", data)) for _name, data in files],
+                headers={"Authorization": f"Bearer {token}"},
+            )
     except httpx.HTTPError as exc:
         raise DomainError("hosted_link.unreachable", status=503) from exc
 
 
 def hosted_request(
-    engine: Engine, username: str, method: str, path: str, body: Any = None, *, absent_code: str | None = None
+    engine: Engine,
+    username: str,
+    method: str,
+    path: str,
+    body: Any = None,
+    *,
+    absent_code: str | None = None,
+    keep_client_status: bool = False,
+    files: Sequence[tuple[str, bytes]] | None = None,
 ) -> Any:
-    """Call a hosted ``/desktop/v1`` route with the linked account.
+    """Call a hosted route with the linked account.
+
+    The route is a ``/desktop/v1`` route, or a route that the desktop ``sync``
+    token may call, such as the provider key routes (SKY-1363).
 
     A 401 ``desktop.token_expired`` or ``auth.invalid_token`` refreshes once
     and retries once. An ``auth.invalid_token`` after that refresh means hosted
@@ -675,6 +697,10 @@ def hosted_request(
         body: The JSON body, or ``None`` for none.
         absent_code: A hosted 404 error code that means "nothing there"; that
             answer returns ``None`` instead of raising.
+        keep_client_status: Raise a hosted 4xx answer (not 401) with its own
+            status, so the caller can tell a refusal from an outage. The
+            error's ``hosted_code`` parameter then holds the hosted code.
+        files: The paths and bytes of an upload, or ``None``.
 
     Returns:
         The JSON body, or ``None`` for an empty 2xx answer or an
@@ -683,13 +709,14 @@ def hosted_request(
     Raises:
         DomainError: 409 when not linked, 401 when the link is revoked (local
             link data is then deleted), 502 on another hosted error, 503 when
-            hosted is unreachable.
+            hosted is unreachable. The param ``hosted_code`` holds the code of
+            another hosted error.
     """
     token = access_token(engine, username)
-    response = _send(method, path, token, body)
+    response = _send(method, path, token, body, files)
     if response.status_code == 401 and _hosted_code(response) in _REFRESH_CODES:
         token = refresh_after(engine, username, stale_access_token=token)
-        response = _send(method, path, token, body)
+        response = _send(method, path, token, body, files)
     if 200 <= response.status_code < 300:
         return response.json() if response.content else None
     hosted_code = _hosted_code(response)
@@ -699,7 +726,9 @@ def hosted_request(
     if response.status_code == 401 and (hosted_code in _GONE_CODES or hosted_code == "auth.invalid_token"):
         raise _gone(engine, username)
     logger.warning("Hosted call %s %s failed (status %s, %s)", method, path, response.status_code, hosted_code)
-    raise DomainError("hosted_link.failed", status=502)
+    if keep_client_status and 400 <= response.status_code < 500 and response.status_code != 401:
+        raise DomainError("hosted_link.failed", status=response.status_code, hosted_code=hosted_code)
+    raise DomainError("hosted_link.failed", status=502, hosted_code=hosted_code)
 
 
 def hosted_get(engine: Engine, username: str, path: str, *, absent_code: str | None = None) -> dict[str, Any]:
@@ -795,5 +824,5 @@ def unlink(engine: Engine, username: str) -> bool:
             except (httpx.HTTPError, DomainError):
                 revoked = False
         clear_link(engine, username)
-    logger.info("Unlinked the Mac app (hosted revoke confirmed: %s)", revoked)
+    logger.info("Unlinked the desktop app (hosted revoke confirmed: %s)", revoked)
     return revoked

@@ -1,12 +1,13 @@
 "use client";
 
 import * as React from "react";
-import { ToolCallRow } from "@/features/agent-panel";
+import { ToolCallRow, useToolNames } from "@/features/agent-panel";
 import { HardeningVerdictBar, HardeningViewFrame } from "@/features/artifacts";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import type { HardeningArtifact, HardeningExploit } from "@/shared/types/hardening";
 import { AgentBubble } from "@/shared/ui/agent/agent-bubble";
+import { ToolNamesContext } from "@/shared/ui/agent/tool-names";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import { UserBubble } from "@/shared/ui/agent/user-bubble";
 import { ArrowLeft, Info, X } from "@/shared/ui/icons";
@@ -23,13 +24,13 @@ import {
 
 type T = (key: string, params?: Record<string, string | number>) => string;
 
-function renderToolCall(call: AgentToolCall, ctx: { isRetry: boolean }): React.ReactNode {
+function renderToolCall(call: AgentToolCall): React.ReactNode {
   const score = call.tool === "run_metric" && call.status === "done" ? call.payload?.score : undefined;
   const summary =
     typeof score === "number"
       ? new Intl.NumberFormat(getActiveIntlLocale(), { maximumFractionDigits: 3 }).format(score)
       : null;
-  return <ToolCallRow call={call} isRetry={ctx.isRetry} summary={summary} />;
+  return <ToolCallRow call={call} summary={summary} />;
 }
 
 const isStepCall = () => true;
@@ -199,6 +200,7 @@ export function HardenSessionDrawer({
   const session = round.sessions.find((s) => s.index === node) ?? null;
   const cards = React.useMemo(() => reviewOrder(sessionExploits(round.exploits, node)), [round.exploits, node]);
   const messages = session?.transcript ?? [];
+  const toolNames = useToolNames(session?.transcript);
   // The page owns the focused card, so its "to review" step starts from the card
   // the user is on, also after J or K in here.
   const focus = focusCard ? cards.findIndex((c) => c.id === focusCard) : -1;
@@ -276,7 +278,7 @@ export function HardenSessionDrawer({
           <ArrowLeft className="rtl:rotate-180" aria-hidden />
           {t("submit.v2.harden.drawer.back")}
         </Button>
-        <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h3>
+        <h3 className="min-w-0 flex-1 truncate text-sm! font-semibold!">{title}</h3>
         {toReview > 0 && (
           <Button
             variant="link"
@@ -305,16 +307,18 @@ export function HardenSessionDrawer({
             <p className="text-sm text-muted-foreground">{session.brief}</p>
             {messages.map((m, i) =>
               m.hidden ? null : m.role === "user" ? (
-                <UserBubble key={i} content={m.content} createdAt={m.createdAt} editable={false} />
+                <UserBubble key={i} content={m.content} createdAt={m.createdAt} />
               ) : (
                 <div key={i} className="flex motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1">
-                  <AgentBubble
-                    msg={m}
-                    streaming={running && i === messages.length - 1}
-                    renderToolCall={renderToolCall}
-                    isStepCall={isStepCall}
-                    className="max-w-full"
-                  />
+                  <ToolNamesContext.Provider value={toolNames}>
+                    <AgentBubble
+                      msg={m}
+                      streaming={running && i === messages.length - 1}
+                      renderToolCall={renderToolCall}
+                      isStepCall={isStepCall}
+                      className="max-w-full"
+                    />
+                  </ToolNamesContext.Provider>
                 </div>
               ),
             )}

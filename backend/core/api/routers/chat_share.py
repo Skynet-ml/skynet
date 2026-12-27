@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import secrets
 from datetime import UTC, datetime
-from typing import Annotated
+from typing import Annotated, Any
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -33,7 +33,12 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session, defer
 
 from ...service_gateway.agents.attachment_sandbox import rewrite_paths, stop_chat_runner
+from ...service_gateway.agents.chat_pull_requests import others_could_write
+from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
+from ...service_gateway.agents.chat_workspace import drop_snapshots
+from ...service_gateway.agents.late_helpers import stop_late_turns
 from ...storage.models import (
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentMessageModel,
     AgentScratchFileModel,
@@ -42,6 +47,8 @@ from ...storage.models import (
     ChatShareLinkModel,
     ConversationEmbeddingModel,
 )
+from ...storage.tree_purge import purge_chats
+from ...worker.chat_schedules import pause_shared_schedules
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import (
     get_active_link,
@@ -60,6 +67,7 @@ from ..sharing_access import (
     MEMBER_ROLES,
     ShareRole,
 )
+from ._chat_window import WITHOUT_TRAINING
 from ._helpers import enforce_storage_quota
 from .agent_history import (
     ACTIVITY_QUESTION,
@@ -67,7 +75,10 @@ from .agent_history import (
     ConversationSummary,
     _fetch_previews,
     _fork_metadata,
+    _forked_tool_calls,
     _media_ids,
+    _named_tools,
+    _public_stats,
     _row_to_summary,
     conversation_detail,
     ends_on_question,
@@ -81,6 +92,70 @@ _GENERAL_ACCESS_VALUES = (GENERAL_ACCESS_RESTRICTED, GENERAL_ACCESS_ANYONE)
 # An editor continues the owner's real chat, and only a named grant allows that
 # (see ``may_continue``), so a chat link grants no more than ``viewer``.
 _CHAT_LINK_ROLES = (str(ShareRole.viewer),)
+
+
+def _shared_fork_metadata(meta: Any, held: dict[str, str], named: list[str]) -> dict[str, Any] | None:
+    """Copy one row's ``router_metadata`` for another user's fork.
+
+    Args:
+        meta: The source row's ``router_metadata``.
+        held: A map from each source file id to the fork's copy of it.
+        named: The tools that the chat's text names in full; the other stored names go.
+
+    Returns:
+        The copy, or ``None`` when the source row has none.
+    """
+    copy = _fork_metadata(meta, held)
+    if copy:
+        copy.pop("tools_user", None)
+    if copy and copy.get("cli_tools"):
+        copy["cli_tools"] = [name for name in copy["cli_tools"] if name in named]
+    return copy
+
+
+def _drop_unnamed_connectors(session: Session, conversation_id: str) -> None:
+    """Remove the old owner's account and costs, and the connector tools that the text does not name in full.
+
+    Args:
+        session: Open DB session; the caller commits.
+        conversation_id: The chat that gets a new owner.
+    """
+    # A turn's late labels and stats replace the same whole value, so each row stays locked until the commit.
+    msgs = session.scalars(
+        select(AgentMessageModel)
+        .where(AgentMessageModel.conversation_id == conversation_id)
+        .order_by(AgentMessageModel.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).all()
+    named = _named_tools(msgs, owner=None)
+
+    def kept(names: list[str]) -> list[str]:
+        """Keep the named tools and the tools that belong to no connector.
+
+        Args:
+            names: The stored tool names of one turn.
+
+        Returns:
+            The names that the new owner may see.
+        """
+        return [name for name in names if "__" not in name or name in named]
+
+    for m in msgs:
+        if m.allowed_tools:
+            m.allowed_tools = kept(m.allowed_tools)
+        meta = m.router_metadata
+        if isinstance(meta, dict) and meta.get("cli_tools"):
+            meta = {**meta, "cli_tools": kept(meta["cli_tools"])}
+        if isinstance(meta, dict):
+            meta = {key: value for key, value in meta.items() if key not in ("tools_user", "side_cents")}
+            stats = meta.get("stats")
+            if isinstance(stats, dict):
+                meta["stats"] = _public_stats(stats)
+            compaction = meta.get("compaction")
+            if isinstance(compaction, dict) and "cents" in compaction:
+                meta["compaction"] = {**compaction, "cents": None}
+            m.router_metadata = meta
 
 
 class ChatSharingMember(BaseModel):
@@ -185,25 +260,50 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             ],
         )
 
-    def _ensure_link(session: Session, conversation_id: str, created_by: str) -> ChatShareLinkModel:
-        """Return the active link, minting one if none exists.
+    def _locked_owner(
+        session: Session, conversation_id: str, user: AuthenticatedUser, *, full: bool = False
+    ) -> str | None:
+        """Check that the caller manages the chat, lock it for a sharing change, then check again.
+
+        Two calls at once (a double click) then cannot mint two active links, and a
+        call that waited for a delete or a transfer sees its result. The first check
+        refuses a stranger without a wait, so the time of a 404 does not tell that
+        the chat exists.
+
+        Args:
+            session: Open DB session.
+            conversation_id: Chat to change.
+            user: Authenticated caller.
+            full: Take the full row lock, for a change that also purges the chat's data.
+
+        Returns:
+            The chat owner's username.
+        """
+        require_owner(session, conversation_id, user)
+        session.execute(
+            select(AgentConversationModel.id)
+            .where(AgentConversationModel.id == conversation_id)
+            .with_for_update(key_share=not full)
+        )
+        return require_owner(session, conversation_id, user)
+
+    def _ensure_link(
+        session: Session, conversation_id: str, created_by: str, *, lock: bool = False
+    ) -> ChatShareLinkModel:
+        """Return the active link, minting one if none exists; the caller holds the chat's lock.
 
         Args:
             session: Open DB session (caller commits).
             conversation_id: Chat the link belongs to.
             created_by: Username recorded as the link creator.
+            lock: Lock the link, for a caller that then writes it. The account delete of
+                the link's creator holds it while the image registry works, so a caller
+                that only needs a link must not wait for it.
 
         Returns:
             The active :class:`ChatShareLinkModel`.
         """
-        # Lock the chat row first, so two concurrent calls (a double click)
-        # cannot both see no link and mint two active links.
-        session.execute(
-            select(AgentConversationModel.id)
-            .where(AgentConversationModel.id == conversation_id)
-            .with_for_update(key_share=True)
-        )
-        link = get_active_link(session, conversation_id)
+        link = get_active_link(session, conversation_id, lock=lock)
         if link is None:
             link = ChatShareLinkModel(
                 token=secrets.token_urlsafe(24),
@@ -215,6 +315,22 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             )
             session.add(link)
         return link
+
+    def _mark_other_writer(session: Session, conversation_id: str, role: str) -> None:
+        """Record for good that another person can write in the chat, when the role gives that.
+
+        Args:
+            session: The open session; the caller commits it.
+            conversation_id: The chat.
+            role: The role that the person gets.
+        """
+        if role == ShareRole.editor.value:
+            # A direct write takes the chat's row before the grant's row, as a transfer does, so the two never deadlock.
+            session.execute(
+                update(AgentConversationModel)
+                .where(AgentConversationModel.id == conversation_id)
+                .values(had_other_writers=True)
+            )
 
     def _check_member_role(role: str) -> None:
         """Reject a role that a member grant cannot hold.
@@ -276,11 +392,14 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 "share.invalid_role", status=400, role=req.general_role, allowed=", ".join(_CHAT_LINK_ROLES)
             )
         with Session(job_store.engine) as session:
-            owner = require_owner(session, conversation_id, current_user)
+            owner = _locked_owner(session, conversation_id, current_user)
             link = _ensure_link(session, conversation_id, current_user.username)
-            link.general_access = req.general_access
-            if req.general_role is not None:
-                link.general_role = req.general_role
+            same_role = req.general_role in (None, link.general_role)
+            if link.general_access != req.general_access or not same_role:
+                link = _ensure_link(session, conversation_id, current_user.username, lock=True)
+                link.general_access = req.general_access
+                if req.general_role is not None:
+                    link.general_role = req.general_role
             session.commit()
             return _sharing_state(session, conversation_id, owner)
 
@@ -308,12 +427,15 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         _check_member_role(req.role)
         grantee = req.username.strip().lower()
         with Session(job_store.engine) as session:
-            owner = require_owner(session, conversation_id, current_user)
+            owner = _locked_owner(session, conversation_id, current_user)
             if owner is not None and grantee == owner:
                 raise DomainError("chat.share.cannot_grant_self", status=400)
+            if req.role == ShareRole.editor:
+                pause_shared_schedules(session, conversation_id, datetime.now(UTC))
+            _mark_other_writer(session, conversation_id, req.role)
             # A member opens the chat through its link, so an invite mints one.
             _ensure_link(session, conversation_id, current_user.username)
-            existing = get_grant(session, conversation_id, grantee)
+            existing = get_grant(session, conversation_id, grantee, lock=True)
             if existing is not None:
                 existing.role = req.role
                 existing.created_by = current_user.username
@@ -359,14 +481,19 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         _check_member_role(req.role)
         grantee = username.strip().lower()
         with Session(job_store.engine) as session:
-            owner = require_owner(session, conversation_id, current_user)
+            owner = _locked_owner(session, conversation_id, current_user)
             if grantee == current_user.username.strip().lower():
                 raise DomainError("chat.share.cannot_modify_self", status=400)
-            grant = get_grant(session, conversation_id, grantee)
+            if req.role == ShareRole.editor:
+                pause_shared_schedules(session, conversation_id, datetime.now(UTC))
+            grant = get_grant(session, conversation_id, grantee, lock=True)
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=grantee)
+            _mark_other_writer(session, conversation_id, req.role)
             grant.role = req.role
             session.commit()
+            if req.role != ShareRole.editor.value:
+                stop_late_turns(conversation_id, grantee)
             return _sharing_state(session, conversation_id, owner)
 
     @router.delete(
@@ -394,11 +521,12 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             owner = require_owner(session, conversation_id, current_user)
             if grantee == current_user.username.strip().lower():
                 raise DomainError("chat.share.cannot_modify_self", status=400)
-            grant = get_grant(session, conversation_id, grantee)
+            grant = get_grant(session, conversation_id, grantee, lock=True)
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=grantee)
             session.delete(grant)
             session.commit()
+            stop_late_turns(conversation_id, grantee)
             return _sharing_state(session, conversation_id, owner)
 
     @router.post(
@@ -415,7 +543,9 @@ def create_chat_share_router(*, job_store) -> APIRouter:
         becomes an ``editor`` grant, and the new owner's grant is dropped.
         The previous owner's environment stays private: the transfer clears
         the repository or local-folder binding and the pane tabs, deletes
-        the chat's scratch files, and stops the chat's sandbox.
+        the chat's scratch files and saved repository files with their
+        sandbox images, removes the connector tools that the text does not
+        name, and stops the chat's sandbox on the previous owner's account.
 
         Args:
             conversation_id: Chat whose ownership moves.
@@ -438,15 +568,13 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             # reads the new owner. Each running turn rewrites the mark at each
             # beat, and a turn that overlapped another one ends with a future
             # ``activity_at``, so an earlier end never clears a running turn.
-            session.execute(
-                select(AgentConversationModel.id)
-                .where(AgentConversationModel.id == conversation_id)
-                .with_for_update(key_share=True)
-            )
-            owner = require_owner(session, conversation_id, current_user)
+            # purge_chats below needs the full lock; to raise a weaker one
+            # could deadlock with a delete of the chat.
+            owner = _locked_owner(session, conversation_id, current_user, full=True)
             if owner is not None and new_owner == owner:
                 raise DomainError("chat.share.cannot_grant_self", status=400)
-            grant = get_grant(session, conversation_id, new_owner)
+            pause_shared_schedules(session, conversation_id, datetime.now(UTC))
+            grant = get_grant(session, conversation_id, new_owner, lock=True)
             if grant is None:
                 raise DomainError("chat.share.member_not_found", status=404, username=new_owner)
             row = session.get(AgentConversationModel, conversation_id)
@@ -458,16 +586,23 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 raise DomainError("chat.share.transfer_busy", status=409)
             previous_owner = row.username
             row.username = new_owner
-            # The binding, the tabs and the scratch files are the old owner's
+            row.had_other_writers = True
+            # The binding, the tabs, the scratch files and the script state are the old owner's
             # environment; the new owner's next turn must not load them.
             row.repo_provider = None
             row.repository = None
             row.repo_path = None
             row.repo_branch = None
+            row.environment_id = None
+            row.extra_repositories = None
             row.pane_tabs = None
             session.execute(
                 delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id == conversation_id)
             )
+            session.execute(delete(AgentCodeStateModel).where(AgentCodeStateModel.conversation_id == conversation_id))
+            # An owner's own chat also matches a connector's tool by its short name.
+            _drop_unnamed_connectors(session, conversation_id)
+            _, _, snapshots = purge_chats(session, [conversation_id])
             # The history search filters on this copy of the owner.
             session.execute(
                 update(ConversationEmbeddingModel)
@@ -491,6 +626,9 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             # A new owner's turn that runs before this stop closes the old box
             # and caches its own, which this stop leaves running.
             stop_chat_runner(conversation_id, previous_owner)
+            # Another API task stops its own ones at their next store, which reads the owner again.
+            stop_late_turns(conversation_id, previous_owner)
+            drop_snapshots(snapshots, PaidSnapshots(job_store.engine, previous_owner))
             return _sharing_state(session, conversation_id, new_owner)
 
     def _shared_row(session: Session, token: str, user: AuthenticatedUser) -> tuple[AgentConversationModel, ShareRole]:
@@ -523,7 +661,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
     def get_shared_chat(token: str, current_user: AuthenticatedUserDep) -> SharedChatResponse:
         """Return the shared chat's turns for a read-only view.
 
-        The owner's workspace binding and pane tabs stay private. The reported
+        The owner's workspace binding, environment and pane tabs stay private. The reported
         role is ``owner`` or ``editor`` only when the caller may open the real
         chat (:func:`may_continue`); an admin or a link visitor gets ``viewer``,
         so the page shows the read-only view and not a chat that answers 403.
@@ -543,7 +681,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 role = ShareRole.editor
             else:
                 role = ShareRole.viewer
-            detail = conversation_detail(session, row).model_copy(update={"workspace": None, "pane_tabs": None})
+            detail = conversation_detail(session, row, reader=None, own=role is ShareRole.owner)
             return SharedChatResponse(
                 conversation_id=row.id, role=role.value, owner=row.username.strip().lower(), conversation=detail
             )
@@ -608,6 +746,7 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             source, _role = _shared_row(session, token, current_user)
             msgs = session.scalars(
                 select(AgentMessageModel)
+                .options(*WITHOUT_TRAINING)
                 .where(AgentMessageModel.conversation_id == source.id)
                 .order_by(AgentMessageModel.created_at.asc(), AgentMessageModel.id.asc())
             ).all()
@@ -630,6 +769,8 @@ def create_chat_share_router(*, job_store) -> APIRouter:
                 title=source.title,
                 pinned=False,
                 archived_at=None,
+                had_other_writers=source.username != current_user.username or others_could_write(session, source.id),
+                had_variables=source.had_variables,
                 # The app shows the question of a last copied reply that asks one.
                 activity=ACTIVITY_QUESTION if msgs and ends_on_question(msgs[-1].role, msgs[-1].tool_calls) else None,
                 created_at=now,
@@ -639,21 +780,23 @@ def create_chat_share_router(*, job_store) -> APIRouter:
             session.add(row)
             session.flush()
             held = copy_chat_media(session, source.id, media_ids, current_user.username, row.id)
+            # The copy's owner must not learn the source owner's connectors from the stored tool lists.
+            named = _named_tools(msgs, owner=None)
             session.add_all(
                 AgentMessageModel(
                     conversation_id=row.id,
                     role=m.role,
                     content=rewrite_paths(m.content, held),
-                    tool_calls=m.tool_calls,
+                    tool_calls=calls,
                     model=m.model,
-                    router_metadata=_fork_metadata(m.router_metadata, held),
+                    router_metadata=_shared_fork_metadata(m.router_metadata, held, named),
                     created_at=m.created_at,
                 )
-                for m in msgs
+                for m, calls in zip(msgs, _forked_tool_calls(source.id, msgs, held), strict=True)
             )
             session.commit()
             session.refresh(row)
-            return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id))
+            return _row_to_summary(row, _fetch_previews(session, [row.id]).get(row.id), current_user.username)
 
     @router.get(
         "/agent/shared-with-me",

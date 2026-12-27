@@ -36,9 +36,9 @@ Object.assign(globalThis, {
 });
 const catalog = await import("./model-catalog.ts");
 
-void test("cached, fresh, hosted and BYOK catalogs exclude models without sliders", async () => {
+void test("cached, fresh, hosted and BYOK catalogs keep models without an effort slider", async () => {
   const ids = (value: { models: Array<{ value: string }> } | null) => value?.models.map((model) => model.value);
-  const expected = ["openrouter/example/adjustable"];
+  const expected = fixture.models.map((model) => model.value);
   assert.deepEqual(ids(catalog.cachedCatalog()), expected);
   finishFetch(new Response(JSON.stringify(fixture)));
   assert.deepEqual(ids(await catalog.getModelCatalog()), expected);

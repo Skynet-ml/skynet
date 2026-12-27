@@ -16,7 +16,10 @@ import logging
 import re
 import unicodedata
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import Any
+
+from ...async_tasks import cancel_and_wait, log_failure
 
 logger = logging.getLogger(__name__)
 
@@ -283,19 +286,21 @@ async def with_title_event(
                 # ``sse_from_events``. So the wrapped stream must never hold a
                 # contextvar token, an anyio task group or an
                 # ``asyncio.timeout`` across a yield: its exit would run in
-                # another task and fail (see ``code_interview.py``).
+                # another task and fail with "exit cancel scope in a
+                # different task" or "Token was created in a different
+                # Context".
                 next_event = asyncio.ensure_future(anext(iterator))
             # The title waits for the first source event, the turn's own
             # ``conversation_meta``, so the panel knows the chat first.
             waits = {next_event} if pending is None or not started else {next_event, pending}
             done, _ = await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
             if next_event in done:
+                # The reader gets a failed step's error, so the ``finally`` must not log it too.
+                step, next_event = next_event, None
                 try:
-                    item = next_event.result()
+                    item = step.result()
                 except StopAsyncIteration:
-                    next_event = None
                     break
-                next_event = None
                 started = True
                 yield item
             if started and pending is not None and pending.done():
@@ -308,7 +313,12 @@ async def with_title_event(
             yield {"event": "turn_billed", "data": {}}
             await asyncio.wait({pending}, timeout=TAIL_WAIT_SECONDS)
             if pending.done():
-                yield _title_event(pending)
+                event = _title_event(pending)
+                pending = None
+                yield event
     finally:
+        if pending is not None:
+            # The stream ends before the title, and nobody else reads its failure.
+            pending.add_done_callback(partial(log_failure, level=logging.WARNING))
         if next_event is not None:
-            next_event.cancel()
+            await cancel_and_wait(next_event)

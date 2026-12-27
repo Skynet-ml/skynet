@@ -18,13 +18,15 @@ extraction rules.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import gc
 import logging
 import os
 import signal
 import threading
-from collections.abc import AsyncIterator, Iterable
+import time
+from collections.abc import AsyncIterator, Callable, Iterable
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from functools import partial
@@ -40,7 +42,9 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from psycopg2 import errors as pg_errors
 from starlette.datastructures import Headers, MutableHeaders
+from starlette.middleware import Middleware
 from starlette.middleware.gzip import GZipMiddleware, GZipResponder
+from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 try:
@@ -50,6 +54,7 @@ except ImportError:  # Optional dep: tests/CI can run without the Scalar docs UI
     DocumentDownloadType = None  # type: ignore[assignment, misc]
     get_scalar_api_reference = None  # type: ignore[assignment]
 
+from ..async_tasks import closing_tasks
 from ..billing import (
     StripeBillingService,
     start_issuing_funding_sweeper,
@@ -63,22 +68,38 @@ from ..config import LOCAL_MODE_LOOPBACK_HOSTS, settings
 from ..connectors.registry import oauth_config_problems
 from ..error_reporting import capture_exception
 from ..exceptions import AppError
+from ..i18n_en import t_en
+from ..local import app_terminal, cli_update
+from ..local.chat_providers import kept_clis
+from ..local.skills_sync import SkillsSyncTimer
 from ..models import HEALTH_STATUS_OK, HealthResponse, QueueStatusResponse
 from ..notifications import configure_notification_preferences, start_notification_hold_sweeper
 from ..registry import ServiceRegistry
+from ..service_gateway.agents.attachment_sandbox import close_all_chat_boxes
+from ..service_gateway.agents.background_calls import clear_crash_records
+from ..service_gateway.agents.chat_stop import lose_turns
+from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
+from ..service_gateway.agents.local_command_runner import allow_commands, quit_commands
+from ..service_gateway.agents.tokenizer_job import start_tokenizer_job
+from ..service_gateway.agents.vendor_count_store import configure_vendor_counts
 from ..service_gateway.embedding_pipeline import (
     backfill_missing_conversation_embeddings,
     purge_orphan_conversation_embeddings,
     purge_orphan_embeddings,
     start_embedding_index_sweeper,
 )
-from ..service_gateway.language_models import install_openrouter_served_model_patch
+from ..service_gateway.language_models import (
+    install_openrouter_provider_patch,
+    install_openrouter_served_model_patch,
+)
 from ..service_gateway.service_builder import wire_registry_aliases
 from ..storage import get_job_store
 from ..storage.tree_compactor import start_tree_compactor
+from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
+from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
 from .directory_client import build_directory_client
 from .errors import DomainError
 from .mcp_mount import mount_mcp_on_app
@@ -105,10 +126,12 @@ from .routers.admin import create_admin_router
 from .routers.admin_dashboard import create_admin_dashboard_router
 from .routers.agent_history import create_agent_history_router
 from .routers.agent_ide_completion import create_agent_ide_completion_router
+from .routers.agent_instructions import create_agent_instructions_router
 from .routers.agent_settings import create_agent_settings_router
 from .routers.agent_tabs import create_agent_tabs_router
 from .routers.analytics import create_analytics_router
 from .routers.api_tokens import create_api_tokens_router
+from .routers.app_theme import create_app_theme_router
 from .routers.artifact_bridge import create_artifact_bridge_router
 from .routers.artifact_jobs import create_artifact_jobs_router
 from .routers.artifact_library import create_artifact_library_router
@@ -116,9 +139,12 @@ from .routers.artifact_library_share import create_artifact_library_share_router
 from .routers.artifact_runtime import FramePreflightMiddleware, create_artifact_runtime_router
 from .routers.artifacts import create_artifacts_router
 from .routers.billing import create_billing_router
+from .routers.chat_changes import create_chat_changes_router
+from .routers.chat_environments import create_chat_environments_router
 from .routers.chat_media import create_chat_media_router
+from .routers.chat_pull_requests import create_chat_pull_requests_router
+from .routers.chat_schedules import create_chat_schedules_router
 from .routers.chat_share import create_chat_share_router
-from .routers.code_agent import create_code_agent_router
 from .routers.code_validation import create_code_validation_router
 from .routers.connectors import create_connectors_router
 from .routers.continuous import create_continuous_router
@@ -132,14 +158,16 @@ from .routers.docs_agent import create_docs_agent_router
 from .routers.execution_budgets import create_execution_budgets_router
 from .routers.execution_runtimes import create_execution_runtimes_router
 from .routers.experience import create_experience_router
-from .routers.generalist_agent import create_generalist_agent_router
+from .routers.generalist_agent import create_generalist_agent_router, finish_end_saves
 from .routers.hardening import create_hardening_router
+from .routers.local_accounts import create_local_accounts_router
 from .routers.local_cli_usage import create_local_cli_usage_router
 from .routers.local_hosted_link import create_local_hosted_link_router
 from .routers.local_hosted_proxy import create_local_hosted_proxy_router
 from .routers.local_mcp import create_local_mcp_router
 from .routers.local_notifications import create_local_notifications_router
 from .routers.local_runtime import create_local_runtime_router
+from .routers.local_terminal import create_local_terminal_router
 from .routers.local_workspace import create_local_workspace_router
 from .routers.managed_inference import create_managed_inference_router
 from .routers.mcp_connections import create_mcp_connections_router
@@ -148,6 +176,7 @@ from .routers.mcp_probe import create_mcp_probe_router
 from .routers.mcp_proxy import create_mcp_proxy_router
 from .routers.model_privacy import create_model_privacy_router
 from .routers.models import create_models_router
+from .routers.mods import create_mods_router
 from .routers.notification_preferences import create_notification_preferences_router
 from .routers.notifications import create_notifications_router
 from .routers.optimizations import create_optimizations_router
@@ -159,6 +188,7 @@ from .routers.setup_billing import create_setup_billing_router
 from .routers.setup_draft import create_setup_draft_router
 from .routers.share import create_share_router
 from .routers.shared_with_me import create_shared_with_me_router
+from .routers.skills import create_skills_router
 from .routers.submissions import create_submissions_router
 from .routers.telemetry import create_telemetry_router
 from .routers.transcription import close_http_client as close_transcription_http_client
@@ -523,6 +553,15 @@ html[data-app-sidebar="hidden"] .app-sidebar-header {
 }
 """
 
+# The Mac app kills a backend that still runs 15 s after the stop signal. Uvicorn may wait 5 s
+# (``main.run_server``), so each step that can wait gets this long in local mode.
+_LOCAL_STOP_STEP_SECONDS = 3.0
+# The cloud kills the process 120 s after the stop signal (infra/terraform/modules/environment/services.tf,
+# stop_timeout). Every wait at the lifespan's end shares this one deadline, which counts from the signal.
+_STOP_SECONDS = 105.0
+# A provider that does not answer may not take the worker's part of the time that ECS gives a stopping task.
+_CHAT_BOX_STOP_SECONDS = 10.0
+
 _OPENAPI_TAGS = [
     {
         "name": "Optimizations",
@@ -541,25 +580,65 @@ _OPENAPI_TAGS = [
 
 def _graceful_shutdown_handler(
     worker: BackgroundWorker | None,
+    loop: asyncio.AbstractEventLoop,
+    close_schedules: Callable[..., None],
     original_handler: Any,
     signum: int,
-    frame: FrameType | None,
+    _frame: FrameType | None,
 ) -> None:
-    """Stop the background worker on SIGTERM, then chain to the original handler.
+    """Stop the background worker on SIGTERM, let the scheduled chats finish, then chain to the original handler.
+
+    Uvicorn's handler closes the server at once, and with it the tools of every running
+    turn. So it waits until the scheduled chats ended or their time is over. Without a
+    running scheduled chat it follows immediately. The time counts from here, also while
+    the worker's stop blocks the event loop.
 
     Any prior handler that is neither ``SIG_DFL`` nor ``SIG_IGN`` is invoked
     so an outer process supervisor can still respond.
 
     Args:
         worker: The background worker to stop, or ``None`` when not yet started.
+        loop: The app's event loop.
+        close_schedules: Starts the end of the scheduled chats and calls ``then`` after their time; runs on the loop.
         original_handler: The previously installed SIGTERM handler.
+        signum: The signal number forwarded by the runtime.
+        _frame: Unused; the original handler runs later, outside this frame.
+    """
+    lose_turns()
+    logger.info("SIGTERM received, stopping worker gracefully")
+    chained = callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN)
+    then = partial(original_handler, signum, None) if chained else None
+    loop.call_soon_threadsafe(partial(close_schedules, then=then, since=time.monotonic()))
+    if worker:
+        worker.stop()
+
+
+def _local_stop_handler(
+    loop: asyncio.AbstractEventLoop,
+    close_schedules: Callable[[], None],
+    original_handler: Any,
+    signum: int,
+    frame: FrameType | None,
+) -> None:
+    """Close the Mac app's shells and commands on a stop signal, then chain to uvicorn's handler.
+
+    Uvicorn waits for open requests before the lifespan ends, and a request can wait on a
+    shell for longer than the Mac app waits for the backend. The worker stops in the
+    lifespan: a join here would hold that wait back.
+
+    Args:
+        loop: The app's event loop. It starts the threads, because a signal handler can
+            interrupt code that holds a lock which a thread start needs.
+        close_schedules: Starts the end of the scheduled chats; runs on the loop.
+        original_handler: The previously installed handler of the signal.
         signum: The signal number forwarded by the runtime.
         frame: The current stack frame at signal delivery, or ``None``.
     """
-    logger.info("SIGTERM received, stopping worker gracefully")
-    if worker:
-        worker.stop()
-    if callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN):
+    lose_turns()
+    for end in (app_terminal.close_all, quit_commands):
+        loop.call_soon_threadsafe(threading.Thread(target=end, daemon=True).start)
+    loop.call_soon_threadsafe(close_schedules)
+    if callable(original_handler):
         original_handler(signum, frame)
 
 
@@ -594,6 +673,8 @@ def _format_validation_loc(loc: Iterable[Any]) -> str:
 # psycopg2 raises this class for SQLSTATE 53100. Its type stubs do not
 # declare ``errors.DiskFull``, so look the class up by code.
 _PG_DISK_FULL = pg_errors.lookup("53100")
+_PG_UNTRANSLATABLE = pg_errors.lookup("22P05")
+_PG_INVALID_TEXT = pg_errors.lookup("22P02")
 
 
 def _is_disk_full(exc: BaseException) -> bool:
@@ -617,6 +698,29 @@ def _is_disk_full(exc: BaseException) -> bool:
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+def _is_unstorable_text(exc: BaseException) -> bool:
+    """Return whether ``exc`` reports text that PostgreSQL or UTF-8 cannot hold: a NUL or half a character.
+
+    Args:
+        exc: The unhandled exception.
+
+    Returns:
+        True for the server's refusal of either in JSONB (SQLSTATE 22P05 and
+        22P02), the driver's refusal of a NUL, and an encode of half a character,
+        in the driver or in the answer.
+    """
+    error = getattr(exc, "orig", None) or exc
+    if isinstance(error, _PG_UNTRANSLATABLE):
+        return True
+    # The server gives 22P02 for each bad literal, so only its text names half a character.
+    if isinstance(error, _PG_INVALID_TEXT):
+        return "surrogate" in str(error)
+    # Pydantic wraps an encode error in its own ValueError and keeps only the text.
+    return isinstance(error, ValueError) and (
+        "cannot contain NUL" in str(error) or "surrogates not allowed" in str(error)
+    )
 
 
 def _cache_control_for(path: str, query_string: bytes) -> str | None:
@@ -682,6 +786,68 @@ class CacheControlMiddleware:
             await send(message)
 
         await self.app(scope, receive, send_with_cache)
+
+
+class UnstorableTextMiddleware:
+    """Answer text that cannot be stored with a 422, and report the fault without the text.
+
+    A handler for ``Exception`` cannot do this: Starlette raises the original
+    error again after it, so Sentry and the server would record the user's text.
+    Handlers for ``ValueError`` and ``DBAPIError`` would change the error that every
+    other fault of these types gives once a response started. Every other error
+    passes through unchanged.
+    """
+
+    def __init__(self, app: ASGIApp, respond: Callable[[Request], Response]) -> None:
+        """Wrap ``app``.
+
+        Args:
+            app: The downstream ASGI application.
+            respond: Builds the 422 answer to a request.
+        """
+        self.app = app
+        self.respond = respond
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Run the request, and replace an error that can hold the user's text.
+
+        Args:
+            scope: The ASGI connection scope.
+            receive: The ASGI receive channel.
+            send: The ASGI send channel.
+
+        Raises:
+            RuntimeError: The report without the text, when the answer already started.
+        """
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        started = False
+
+        async def send_and_note(message: Message) -> None:
+            """Note that the answer started, and forward the message."""
+            nonlocal started
+            started = started or message["type"] == "http.response.start"
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_and_note)
+            return
+        except Exception as exc:
+            if not _is_unstorable_text(exc):
+                raise
+            kind = type(exc).__name__
+        # Outside the ``except``, so the report has no ``__context__``. A model or the server itself can make
+        # the text, so a fault must not stay hidden. Name only the type and the route's template: the error's
+        # text, its causes and the path can hold the user's text.
+        route = getattr(scope.get("route"), "path", "?")
+        fault = RuntimeError(f"Text that cannot be stored in {scope['method']} {route} ({kind})")
+        if started:
+            # The server must cut the answer off, and the generic handler reports this error.
+            raise fault
+        capture_exception(fault)
+        logger.warning("%s", fault)
+        await self.respond(Request(scope))(scope, receive, send)
 
 
 class _SSEFriendlyGZipResponder(GZipResponder):
@@ -754,6 +920,7 @@ def create_app(
         The fully wired :class:`FastAPI` application.
     """
     install_openrouter_served_model_patch()
+    install_openrouter_provider_patch()
     registry = registry or ServiceRegistry()
     # Mirror the alias-backed factories from the resolver into the registry
     # so ``get_registry_snapshot`` reflects the actually-supported names
@@ -764,6 +931,7 @@ def create_app(
     job_store = get_job_store()
     configure_notification_preferences(job_store.engine)
     configure_data_policy(job_store.engine)
+    configure_vendor_counts(getattr(job_store, "engine", None))
     configure_mcp_connections(job_store.engine)
 
     worker: BackgroundWorker | None = None
@@ -771,11 +939,16 @@ def create_app(
     orphan_sweeper = None
     stale_conversation_sweeper = None
     staged_dataset_sweeper = None
+    tokenizer_job = None
     openrouter_float_sweeper = None
     issuing_funding_sweeper = None
     embedding_sweeper = None
     notification_hold_sweeper = None
+    skills_sync_timer = None
     continuous_sweeper = None
+    schedule_runner = ChatScheduleRunner(job_store)
+    # Reads the pull requests that a web chat follows up; the chat router gives it the start of a turn.
+    follow_up_runner = PullRequestFollowUpRunner(job_store)
     tree_compactor = None
     loop_lag_monitor = None
 
@@ -794,14 +967,18 @@ def create_app(
             orphan_sweeper, \
             queue_metrics_refresher, \
             staged_dataset_sweeper, \
+            tokenizer_job, \
             stale_conversation_sweeper, \
             openrouter_float_sweeper, \
             issuing_funding_sweeper, \
             embedding_sweeper, \
             notification_hold_sweeper, \
+            skills_sync_timer, \
             continuous_sweeper, \
             tree_compactor, \
             worker
+        app_terminal.reopen()
+        allow_commands()
         # Reclaim jobs whose worker lease has expired. Under multi-pod scaling
         # this only fails rows whose ``lease_expires_at`` is in the past — a
         # peer pod's in-flight job is not orphaned and is left alone. The
@@ -811,6 +988,8 @@ def create_app(
         if settings.local_mode:
             # The Mac setup agent's folder copies (SKY-997) do not outlive the app process that made them.
             await asyncio.to_thread(sweep_stale_copies)
+            await asyncio.to_thread(sweep_crashed)
+            await asyncio.to_thread(clear_crash_records, getattr(job_store, "engine", None))
         for problem in oauth_config_problems():
             logger.warning("Connector OAuth misconfigured: %s", problem)
         # ``recover_pending_jobs`` is no longer required for correctness because
@@ -837,6 +1016,8 @@ def create_app(
         orphan_sweeper = start_orphan_recovery_sweeper(job_store)
         stale_conversation_sweeper = start_stale_conversation_sweeper(getattr(job_store, "engine", None))
         staged_dataset_sweeper = start_staged_dataset_sweeper(getattr(job_store, "engine", None))
+        if not settings.local_mode:
+            tokenizer_job = start_tokenizer_job(getattr(job_store, "engine", None))
         # The Stripe webhook only checks the OpenRouter float when someone tops
         # up; this loop catches a declined Auto Top-Up card on a quiet day.
         openrouter_float_sweeper = start_openrouter_float_sweeper(
@@ -848,8 +1029,15 @@ def create_app(
         # Releases notifications held for the user's hold window (non-urgent
         # email/push/Slack wait so reading the inbox first can cancel them).
         notification_hold_sweeper = start_notification_hold_sweeper(getattr(job_store, "engine", None))
+        local_engine = getattr(job_store, "engine", None)
+        if settings.local_mode and local_engine is not None:
+            skills_sync_timer = SkillsSyncTimer(local_engine)
+            skills_sync_timer.start()
         # Runs due continuous-optimization checks; one replica per tick holds its lock.
         continuous_sweeper = start_continuous_sweeper(job_store)
+        schedule_runner.start()
+        if not settings.local_mode:
+            follow_up_runner.start()
         warn_if_local_key_uncapped()
         if settings.event_loop_lag_monitor_enabled:
             loop_lag_monitor = start_event_loop_lag_monitor()
@@ -902,13 +1090,17 @@ def create_app(
         # thread. ``threading.current_thread()`` lets us detect when the
         # lifespan is running inside a worker thread (e.g. uvicorn reload).
         can_register_signal = threading.current_thread() is threading.main_thread()
-        original_handler = signal.getsignal(signal.SIGTERM) if can_register_signal else None
-
-        if can_register_signal:
-            signal.signal(
-                signal.SIGTERM,
-                partial(_graceful_shutdown_handler, worker, original_handler),
+        stop_signals = (signal.SIGTERM, signal.SIGINT) if settings.local_mode else (signal.SIGTERM,)
+        original_handlers = {sig: signal.getsignal(sig) for sig in stop_signals} if can_register_signal else {}
+        loop = asyncio.get_running_loop()
+        for sig, original_handler in original_handlers.items():
+            stop_handler = (
+                # The Mac app kills the backend after 15 s, so its runs get no time to finish.
+                partial(_local_stop_handler, loop, partial(schedule_runner.close, 0.0), original_handler)
+                if settings.local_mode
+                else partial(_graceful_shutdown_handler, worker, loop, schedule_runner.close, original_handler)
             )
+            signal.signal(sig, stop_handler)
 
         # The worker forks a child process per optimization job, and CPython's
         # GC writes to every tracked object's header during collection —
@@ -923,36 +1115,56 @@ def create_app(
         try:
             yield
         finally:
-            if can_register_signal and original_handler is not None:
-                signal.signal(signal.SIGTERM, original_handler)
-            # A background judge score needs the app's database to store its outcome, so it ends first.
-            await asyncio.to_thread(drain_judge_scores)
+            for sig, original_handler in original_handlers.items():
+                if original_handler is not None:
+                    signal.signal(sig, original_handler)
+            stop_at = loop.time() + _STOP_SECONDS - schedule_runner.seconds_closed
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout_at(stop_at):
+                    # First, because the Mac app kills a backend that takes too long to stop.
+                    await asyncio.to_thread(app_terminal.close_all)
+                    await asyncio.to_thread(quit_commands)
+                    kept_clis.quit_all()
+                    await finish_end_saves(_LOCAL_STOP_STEP_SECONDS)
+                    await asyncio.to_thread(cli_update.stop_updates)
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(asyncio.to_thread(close_all_chat_boxes), timeout=_CHAT_BOX_STOP_SECONDS)
+                    # A background judge score needs the app's database to store its outcome, so it ends first.
+                    await asyncio.wait_for(
+                        # The scores also ran while the scheduled chats finished, and the platform counts that time.
+                        asyncio.to_thread(drain_judge_scores, schedule_runner.seconds_closed),
+                        timeout=_LOCAL_STOP_STEP_SECONDS if settings.local_mode else None,
+                    )
             if worker:
-                worker.stop()
+                if settings.local_mode:
+                    worker.stop(timeout=_LOCAL_STOP_STEP_SECONDS)
+                else:
+                    worker.stop(timeout=min(30.0, max(0.0, stop_at - loop.time())))
                 logger.info("Background worker stopped")
-            if queue_metrics_refresher:
-                queue_metrics_refresher.stop()
-            if orphan_sweeper:
-                orphan_sweeper.stop()
-            if stale_conversation_sweeper:
-                stale_conversation_sweeper.stop()
-            if staged_dataset_sweeper:
-                staged_dataset_sweeper.stop()
-            if openrouter_float_sweeper:
-                openrouter_float_sweeper.stop()
-            if issuing_funding_sweeper:
-                issuing_funding_sweeper.stop()
-            if embedding_sweeper:
-                embedding_sweeper.stop()
-            if notification_hold_sweeper:
-                notification_hold_sweeper.stop()
-            if continuous_sweeper:
-                continuous_sweeper.stop()
-            if tree_compactor:
-                tree_compactor.stop()
-            if loop_lag_monitor:
-                loop_lag_monitor.stop()
-            await close_transcription_http_client()
+            # Not ``wait_for``: its cancel would reach the cut turns a second time, while they store their cost.
+            runner_stops = {loop.create_task(runner.stop()) for runner in (schedule_runner, follow_up_runner)}
+            await asyncio.wait({*runner_stops, *closing_tasks}, timeout=max(0.0, stop_at - loop.time()))
+            for sweeper in (
+                queue_metrics_refresher,
+                orphan_sweeper,
+                stale_conversation_sweeper,
+                staged_dataset_sweeper,
+                tokenizer_job,
+                openrouter_float_sweeper,
+                issuing_funding_sweeper,
+                embedding_sweeper,
+                notification_hold_sweeper,
+                skills_sync_timer,
+                continuous_sweeper,
+                tree_compactor,
+                loop_lag_monitor,
+            ):
+                # Each stop can wait 2 s for a daemon thread, which the exit ends anyway.
+                if sweeper and loop.time() < stop_at:
+                    sweeper.stop()
+            with contextlib.suppress(TimeoutError):
+                async with asyncio.timeout_at(stop_at):
+                    await close_transcription_http_client()
 
     app = FastAPI(
         title=APP_NAME,
@@ -960,10 +1172,11 @@ def create_app(
         openapi_tags=_OPENAPI_TAGS,
         servers=[{"url": "/", "description": "This server"}],
         # Disable FastAPI's built-in Swagger UI and ReDoc — Scalar at
-        # /scalar replaces both. /openapi.json stays enabled so Scalar
-        # and any other consumers can still fetch the spec.
+        # /scalar replaces both. The app serves /openapi.json itself (below),
+        # because FastAPI's route builds the document on the event loop.
         docs_url=None,
         redoc_url=None,
+        openapi_url=None,
         description=(
             f"HTTP API for **{APP_NAME}**. Submit optimization runs for "
             "the code in a repository, poll "
@@ -984,6 +1197,34 @@ def create_app(
         name="scalar-static",
     )
 
+    openapi_lock = asyncio.Lock()
+
+    async def full_openapi() -> dict[str, Any]:
+        """Return the OpenAPI document of all routes, built on the first call.
+
+        The build takes more than a second of CPU, so it runs in a thread and
+        the event loop keeps serving. The lock lets concurrent first requests
+        share one build.
+
+        Returns:
+            The document that ``app.openapi()`` stores. Do not change it.
+        """
+        # A stored document needs no thread, so a full thread pool cannot delay it.
+        if app.openapi_schema:
+            return app.openapi_schema
+        async with openapi_lock:
+            return await asyncio.to_thread(app.openapi)
+
+    # HEAD as well, as FastAPI's own route has it.
+    @app.api_route("/openapi.json", methods=["GET", "HEAD"], include_in_schema=False)
+    async def openapi_document() -> JSONResponse:
+        """Serve the OpenAPI document of all routes.
+
+        Returns:
+            A :class:`JSONResponse` with the full document.
+        """
+        return JSONResponse(await full_openapi())
+
     @app.get("/openapi.public.json", include_in_schema=False)
     async def public_openapi() -> JSONResponse:
         """Filtered copy of /openapi.json restricted to the public dev surface.
@@ -991,7 +1232,7 @@ def create_app(
         Returns:
             A :class:`JSONResponse` containing the trimmed OpenAPI document.
         """
-        base = app.openapi()
+        base = await full_openapi()
         spec = deepcopy(base)
         paths = spec.get("paths", {})
         for path in list(paths.keys()):
@@ -1243,7 +1484,7 @@ def create_app(
                 request,
                 status=507,
                 error_type="insufficient_storage",
-                detail="The disk is full. Free up space on your Mac and try again.",
+                detail="The disk is full. Free up space on this computer and try again.",
                 code="local.disk_full",
                 headers=_cors_headers_for(request),
             )
@@ -1271,6 +1512,26 @@ def create_app(
             # HTTPException, validation) run inside CORSMiddleware and don't need this.
             headers=_cors_headers_for(request),
         )
+
+    def _unstorable_text_response(request: Request) -> JSONResponse:
+        """Build the 422 answer for text that cannot be stored.
+
+        Args:
+            request: The incoming HTTP request.
+
+        Returns:
+            A 422 ``artifacts.text_unstorable`` envelope.
+        """
+        return _problem_response(
+            request,
+            status=422,
+            error_type="invalid_request",
+            detail=t_en("artifacts.text_unstorable"),
+            code="artifacts.text_unstorable",
+        )
+
+    # Appended, so it is the innermost: CORS, request id and metrics see the 422.
+    app.user_middleware.append(Middleware(UnstorableTextMiddleware, respond=_unstorable_text_response))
 
     worker_stale_threshold = float(os.getenv("WORKER_STALE_THRESHOLD", "600"))
 
@@ -1325,7 +1586,7 @@ def create_app(
     app.add_middleware(CacheControlMiddleware)
     # Outermost so it compresses the fully-assembled response body. Skips
     # text/event-stream to keep SSE streams flushing incrementally.
-    app.add_middleware(SSEFriendlyGZipMiddleware, minimum_size=1024)
+    app.add_middleware(SSEFriendlyGZipMiddleware, minimum_size=1024, compresslevel=6)
     if settings.local_mode:
         # DNS rebinding: a web page can point its own hostname at 127.0.0.1 and
         # call this API from the browser, but its Host header keeps naming that
@@ -1406,8 +1667,13 @@ def create_app(
     app.include_router(create_transcription_router(job_store=job_store), tags=["Transcription"])
     app.include_router(create_docs_agent_router(), tags=["Docs"])
     app.include_router(create_chat_media_router(job_store=job_store), tags=["Optimizations"])
-    app.include_router(create_code_agent_router(job_store=job_store), tags=["Code Validation"])
-    app.include_router(create_generalist_agent_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(
+        create_generalist_agent_router(
+            job_store=job_store, schedule_runner=schedule_runner, follow_up_runner=follow_up_runner
+        ),
+        tags=["Optimizations"],
+    )
+    app.include_router(create_chat_schedules_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
@@ -1430,6 +1696,8 @@ def create_app(
     )
     app.include_router(create_account_security_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_runtime_router(), tags=["Auth"])
+    app.include_router(create_local_terminal_router(job_store=job_store))
+    app.include_router(create_local_accounts_router(job_store=job_store))
     app.include_router(create_local_workspace_router(), tags=["Auth"])
     app.include_router(create_local_cli_usage_router(job_store=job_store), tags=["Auth"])
     app.include_router(create_local_hosted_link_router(job_store=job_store), tags=["Auth"])
@@ -1441,11 +1709,16 @@ def create_app(
     app.include_router(create_notifications_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_experience_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_model_privacy_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_agent_instructions_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_setup_billing_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_scorer_dependencies_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_datasets_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_library_router(job_store=job_store), tags=["Datasets"])
     app.include_router(create_dataset_share_router(job_store=job_store), tags=["Datasets"])
+    app.include_router(create_chat_environments_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_skills_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_chat_changes_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_chat_pull_requests_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_chat_share_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_shared_with_me_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_continuous_router(job_store=job_store), tags=["Optimizations"])
@@ -1456,6 +1729,8 @@ def create_app(
     app.include_router(create_usage_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_user_preferences_router(), tags=["Settings"])
     app.include_router(create_agent_settings_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_app_theme_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_mods_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_agent_tabs_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])
     app.include_router(create_wizard_router(), tags=["Wizard"])
@@ -1481,8 +1756,8 @@ def create_app(
         tags=["Optimizations"],
     )
 
-    # Mount FastMCP AFTER routers so from_fastapi() sees the full route
-    # table. Only endpoints tagged "agent" are projected into tools; every
+    # Mount FastMCP AFTER routers so agent_openapi() sees every agent route.
+    # Only endpoints tagged "agent" are projected into tools; every
     # other REST route is unaffected. The sub-app handles Streamable HTTP
     # at POST /mcp. Tolerated import error so the backend still boots in
     # environments where the dep hasn't been reinstalled yet.

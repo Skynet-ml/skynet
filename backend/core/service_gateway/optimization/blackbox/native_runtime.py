@@ -71,6 +71,8 @@ class NativeOptions:
     shinka_embedding: dict[str, str] | None = field(default=None, repr=False)
     # The optimization model's effort level, which the proposer CLI applies.
     reasoning_effort: str | None = None
+    # False when the run has no API model, so the user's own CLI answers the optimizer's calls.
+    api_models: bool = True
     usage_by_model: dict[str, dict[str, int]] = field(default_factory=dict)
     usage_lock: Any = field(default_factory=threading.Lock, repr=False, compare=False)
 

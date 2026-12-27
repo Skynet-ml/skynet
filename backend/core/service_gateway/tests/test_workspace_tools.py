@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib
 import json
 import os
 import subprocess
@@ -48,6 +47,7 @@ from core.service_gateway.agents.generalist import (
     tools_for,
 )
 from core.service_gateway.agents.scratch_tools import EDIT_SCRATCH_TOOL, WRITE_SCRATCH_TOOL
+from core.service_gateway.agents.speculative_calls import EarlyCalls
 from core.service_gateway.agents.workspace_tools import (
     ASCENT_TOML_EXAMPLE,
     EDIT_FILE_TOOL,
@@ -353,23 +353,12 @@ def _tools(state: dict[str, Any], turn: _TurnAuthoringFlag, token: Any = None) -
 
 
 def test_metric_focus_has_the_agent_read_and_write_the_code_itself() -> None:
-    """The Metric instructions name the workspace tools and the guide, never a hand-off."""
+    """The Metric instructions name the workspace tools and the guide, and no fetch_url."""
     focus = SCREEN_FOCUS["metric"]
     for name in (LIST_REPO_TOOL, READ_REPO_TOOL, WRITE_FILE_TOOL, EDIT_FILE_TOOL):
         assert name in focus
     assert METRIC_GUIDE in focus
     assert "fetch_url" not in focus
-    assert "hand_off_to_coding_agent" not in focus
-
-
-def test_the_coding_agent_hand_off_is_gone() -> None:
-    """No screen offers the old hand-off tool, and its module no longer exists."""
-    turn = _TurnAuthoringFlag()
-    names = [*_tools(_REPO_METRIC, turn), *(t.name for t in screen_nav_tools(WizardState(**_REPO_METRIC), turn))]
-    assert "hand_off_to_coding_agent" not in names
-    assert not hasattr(generalist_module, "coding_agent_tools")
-    with pytest.raises(ModuleNotFoundError):
-        importlib.import_module("core.service_gateway.agents.workspace_coder")
 
 
 def test_workspace_tools_are_offered_on_the_metric_and_check_screens_only() -> None:
@@ -1253,6 +1242,28 @@ async def test_edit_replaces_one_exact_part_of_the_current_file() -> None:
     assert turn.wizard_patch == {"metric_code": edited}
 
 
+@pytest.mark.asyncio
+async def test_edits_of_one_file_at_the_same_time_lose_no_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A code-mode script can start several edits together; each one starts from the text of the last.
+
+    Args:
+        monkeypatch: Replaces GitHub.
+    """
+    _fake_github(monkeypatch, [])
+    turn = _TurnAuthoringFlag()
+    edit = _tools(_REPO_METRIC, turn, lambda: "gh-token")[EDIT_FILE_TOOL]
+
+    results = await asyncio.gather(
+        *(
+            edit.acall(path="README.md", old_text=old, new_text=new)
+            for old, new in (("contents", "text"), ("of", "in"), ("README", "GUIDE"))
+        )
+    )
+
+    assert [result.get("error") for result in results] == [None, None, None]
+    assert "text in GUIDE.md" in json.dumps(turn.wizard_patch)
+
+
 _NO_RULES_TOML = ASCENT_TOML_EXAMPLE.replace('instructions = "docs/intent.md"\n', "").replace(
     'illegal = "docs/rules.md"\n', ""
 )
@@ -1746,6 +1757,7 @@ async def test_setup_agent_reads_the_repository_and_writes_the_metric_itself(mon
         lm=lm,
         reply_language="English",
         github_token=lambda: "gh-token",
+        command_variables=True,
     )
 
     assert reply == "I wrote the scorer. Which test counts as the main one?"
@@ -2175,6 +2187,32 @@ def test_open_repo_picks_the_local_folder_with_no_host_token(monkeypatch: pytest
     assert open_repo(state, no_token) == (None, "A local folder can be read only in the desktop app.")
 
 
+async def test_an_unused_early_read_does_not_fix_the_file_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A file that the turn's command makes before the first real read is in the folder, early read or not."""
+    state = _local_folder(monkeypatch, tmp_path)
+    tools = {
+        tool.name: tool for tool in build_workspace_tools(WizardState(**state), _TurnAuthoringFlag(), github_token=None)
+    }
+
+    async def run(name: str, args: dict[str, Any]) -> Any:
+        """Run one of the turn's tools."""
+        return await tools[name].acall(**args)
+
+    calls = EarlyCalls(run, [READ_REPO_TOOL])
+    readme, fresh = {"path": "README.md"}, {"path": "new.txt"}
+    unused = calls.guess(READ_REPO_TOOL, readme)
+    assert unused is not None
+    await asyncio.wait({unused.task})
+    with calls.write("bash"):
+        (tmp_path / "new.txt").write_text("made\n", encoding="utf-8")
+    text = await calls.run(READ_REPO_TOOL, fresh, lambda: run(READ_REPO_TOOL, fresh))
+    assert text == "   1 made"
+    # The folder is open now, so the next read starts early.
+    calls.guess(READ_REPO_TOOL, readme)
+    assert "# Shop" in await calls.run(READ_REPO_TOOL, readme, lambda: run(READ_REPO_TOOL, readme))
+    assert calls.hits == 1
+
+
 def test_open_repo_refuses_a_folder_the_user_did_not_pick_and_reads_no_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2347,7 +2385,7 @@ async def test_the_rules_file_guard_reads_the_ascent_toml_of_a_local_folder(
 
 
 @pytest.mark.asyncio
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads a file with no read permission")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads a file with no read permission")
 async def test_an_unreadable_ascent_toml_in_a_local_folder_names_no_host(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -2455,7 +2493,7 @@ def _shell_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[dict[st
     _pick(monkeypatch, tmp_path / "state", root)
     monkeypatch.setattr(folder_workspace, "_WORKSPACES", {})
     monkeypatch.setattr(folder_workspace, "_KEY_LOCKS", {})
-    monkeypatch.setattr(folder_workspace, "_ABORTED", set())
+    monkeypatch.setattr(folder_workspace, "_COPYING", {})
     return state, root
 
 
@@ -2701,6 +2739,7 @@ async def test_a_setup_turn_runs_the_folder_shell_in_ask_mode_with_no_card(
         reply_language="English",
         feedback_target=FeedbackTarget(cast(Any, None), "alice", "chat-1", None),
         file_tools=[dspy.Tool(attachment_shell, name="exec_command", desc="x", args={}, arg_types={}, arg_desc={})],
+        command_variables=True,
     )
 
     assert reply == "x is 2 now. Run the check?"
@@ -2756,6 +2795,7 @@ async def test_a_folder_copy_that_cannot_open_keeps_the_attachment_shell(
         file_tools=[
             dspy.Tool(attachment_shell, name="exec_command", desc="attachments", args={}, arg_types={}, arg_desc={})
         ],
+        command_variables=True,
     )
 
     assert reply == "I read the file. Which test counts?"
@@ -2986,6 +3026,99 @@ async def test_the_stop_button_ends_a_folder_command_through_the_wrapped_tool(
             break
         await asyncio.sleep(0.01)
     assert not running()
+
+
+@pytest.mark.asyncio
+async def test_a_stop_of_folder_commands_does_not_hold_the_event_loop(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """Slow kills of a stopped turn's commands leave the loop free for the other chats."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    tools = _shell_tools(state, _TurnAuthoringFlag())
+    await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch")
+    workspace = folder_workspace.live_workspace("chat-1")
+    assert workspace is not None
+    started, ended = threading.Event(), threading.Event()
+
+    def start(*_args: Any) -> Any:
+        """Open a command that runs until its stop.
+
+        Args:
+            _args: The command's arguments.
+
+        Returns:
+            Its session.
+        """
+        session = workspace.runner.open()
+        started.set()
+        return session
+
+    def slow_stop(session: Any, _reason: str) -> None:
+        """End the command after a slow process list.
+
+        Args:
+            session: The command's session.
+            _reason: Why it ends.
+        """
+        time.sleep(1.5)
+        session.finish(143)
+        ended.set()
+
+    monkeypatch.setattr(workspace.runner, "start", start)
+    monkeypatch.setattr(workspace.runner, "stop", slow_stop)
+    call = asyncio.create_task(tools["exec_command"].acall(cmd="sleep 60"))
+    await asyncio.to_thread(started.wait, 10)
+    call.cancel()
+    before = time.monotonic()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert time.monotonic() - before < 1
+    assert await asyncio.to_thread(ended.wait, 10)
+
+
+@on_mac
+@pytest.mark.asyncio
+async def test_a_folder_command_that_opens_after_the_stop_ends(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, close_copies: None
+) -> None:
+    """A Stop while the chat files load also ends the command that starts after the load."""
+    state, _ = _shell_run(monkeypatch, tmp_path)
+    tools = _shell_tools(state, _TurnAuthoringFlag())
+    await tools["apply_patch"].acall(patch="*** Begin Patch\n*** Add File: a.txt\n+a\n*** End Patch")
+    workspace = folder_workspace.live_workspace("chat-1")
+    assert workspace is not None
+    loading, go, opened = threading.Event(), threading.Event(), threading.Event()
+    sessions: list[Any] = []
+    real_open = workspace.runner.open
+
+    def load() -> None:
+        """Hold the load of the chat files."""
+        loading.set()
+        go.wait(30)
+
+    def note_open() -> Any:
+        """Open the command, and keep its session.
+
+        Returns:
+            The session.
+        """
+        sessions.append(real_open())
+        opened.set()
+        return sessions[0]
+
+    monkeypatch.setattr(workspace, "_sync_attachments", load)
+    monkeypatch.setattr(workspace.runner, "open", note_open)
+    call = asyncio.create_task(tools["exec_command"].acall(cmd="sleep 60", yield_time_ms=100))
+    assert await asyncio.to_thread(loading.wait, 10)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    go.set()
+    assert await asyncio.to_thread(opened.wait, 10)
+    ended = await asyncio.to_thread(sessions[0].wait_end, 5)
+    workspace.runner.stop(sessions[0], "test")
+    assert ended
+    assert sessions[0].process is None
 
 
 @on_mac

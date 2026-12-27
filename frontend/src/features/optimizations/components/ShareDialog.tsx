@@ -23,6 +23,7 @@ import {
   updateShareMember,
   type SharingState,
 } from "@/shared/lib/api";
+import type { ApiSource } from "@/shared/lib/api-route";
 import { msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { ObjectShareDialog, type ShareTarget } from "@/shared/ui/share-dialog";
@@ -30,14 +31,16 @@ import { ObjectShareDialog, type ShareTarget } from "@/shared/ui/share-dialog";
 /**
  * Explore-corpus visibility: a separate axis from the link's general access.
  * It controls public discovery in /explore, not who can open the share link.
- * The Mac app keeps it next to the hosted-account notice.
+ * For a run on this Mac, it is the only row that the Mac app shows.
  */
 function VisibilityRow({
   optimizationId,
+  source,
   state,
   onChange,
 }: {
   optimizationId: string;
+  source: ApiSource;
   state: SharingState;
   onChange: (next: SharingState) => void;
 }) {
@@ -45,7 +48,7 @@ function VisibilityRow({
   const handleChange = async (isPrivate: boolean) => {
     setSaving(true);
     try {
-      onChange(await setOptimizationVisibility(optimizationId, isPrivate));
+      onChange(await setOptimizationVisibility(optimizationId, isPrivate, source));
       toast.success(
         isPrivate ? msg("share.visibility.now_private") : msg("share.visibility.now_public"),
       );
@@ -74,22 +77,38 @@ function VisibilityRow({
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
-          <SelectItem value="public">{msg("share.visibility.public")}</SelectItem>
-          <SelectItem value="private">{msg("share.visibility.private")}</SelectItem>
+          <SelectItem value="public">
+            <span className="flex items-center gap-2">
+              <Globe className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              {msg("share.visibility.public")}
+            </span>
+          </SelectItem>
+          <SelectItem value="private">
+            <span className="flex items-center gap-2">
+              <Lock className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+              {msg("share.visibility.private")}
+            </span>
+          </SelectItem>
         </SelectContent>
       </Select>
     </SettingsRow>
   );
 }
 
-/** The share dialog of an optimization: the shared dialog plus the Explore visibility row. */
+/**
+ * The share dialog of an optimization: the shared dialog plus the Explore visibility row.
+ * In the Mac app a `source="hosted"` run (of the linked hosted account) shares through
+ * the hosted proxy; a run on this Mac keeps only the visibility row.
+ */
 export function ShareDialog({
   optimizationId,
+  source = "local",
   open,
   onOpenChange,
   hideTrigger = false,
 }: {
   optimizationId: string;
+  source?: ApiSource;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
   hideTrigger?: boolean;
@@ -97,24 +116,32 @@ export function ShareDialog({
   const target = useMemo<ShareTarget<SharingState>>(
     () => ({
       kind: "optimization",
-      load: () => getSharing(optimizationId),
-      put: (body) => putSharing(optimizationId, body),
-      addMember: (body) => addShareMember(optimizationId, body),
-      updateMember: (username, body) => updateShareMember(optimizationId, username, body),
-      removeMember: (username) => removeShareMember(optimizationId, username),
-      transfer: (username) => transferOwnership(optimizationId, username),
+      source,
+      load: () => getSharing(optimizationId, source),
+      put: (body) => putSharing(optimizationId, body, source),
+      addMember: (body) => addShareMember(optimizationId, body, source),
+      updateMember: (username, body) => updateShareMember(optimizationId, username, body, source),
+      removeMember: (username) => removeShareMember(optimizationId, username, source),
+      transfer: (username) => transferOwnership(optimizationId, username, source),
       linkPath: (token) => `/share/${token}`,
     }),
-    [optimizationId],
+    [optimizationId, source],
   );
   return (
     <ObjectShareDialog
+      // The dialog keeps the state it loaded, so another run needs a new one.
+      key={`${source}:${optimizationId}`}
       target={target}
       open={open}
       onOpenChange={onOpenChange}
       hideTrigger={hideTrigger}
       extraRow={(state, setState) => (
-        <VisibilityRow optimizationId={optimizationId} state={state} onChange={setState} />
+        <VisibilityRow
+          optimizationId={optimizationId}
+          source={source}
+          state={state}
+          onChange={setState}
+        />
       )}
     />
   );

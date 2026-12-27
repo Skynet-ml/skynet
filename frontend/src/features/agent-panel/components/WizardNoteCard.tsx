@@ -24,18 +24,22 @@ export function savedNote(call: AgentToolCall): string {
   return typeof note === "string" ? note.trim() : "";
 }
 
+/** The line of a finished note: the saved note, or why the tool refused it. Empty when there is nothing to show. */
+export function noteText(call: AgentToolCall): string {
+  const result = call.payload?.result;
+  // The tool refuses an empty note with a plain sentence instead of a patch.
+  return savedNote(call) || (typeof result === "string" ? result.trim() : "");
+}
+
 /**
  * What the setup agent kept for a later screen, as a receipt: one step line
  * holding the note in the user's own words. A note too long for the line
  * opens under it. A refused call shows why.
  */
 export function WizardNoteCard({ call }: { call: AgentToolCall }) {
-  const note = savedNote(call);
-  // The tool refuses an empty note with a plain sentence instead of a patch.
-  const refusal = typeof call.payload?.result === "string" ? call.payload.result.trim() : "";
-  const failed = call.status === "error" || (!note && Boolean(refusal));
-  const shown = note || refusal;
+  const shown = noteText(call);
   if (!shown) return null;
+  const failed = call.status === "error" || !savedNote(call);
   return (
     <StepRow
       icon={PushPin}

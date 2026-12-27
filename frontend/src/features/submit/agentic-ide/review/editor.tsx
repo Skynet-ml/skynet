@@ -44,6 +44,10 @@ const theme = EditorView.theme({
     backgroundColor: "var(--diff-added-bg)",
     boxShadow: "inset 3px 0 0 var(--diff-added)",
   },
+  ".cm-ide-line": {
+    backgroundColor: "color-mix(in srgb, var(--primary) 14%, transparent)",
+    boxShadow: "inset 3px 0 0 var(--primary)",
+  },
   ".cm-ide-del": {
     backgroundColor: "var(--diff-removed-bg)",
     boxShadow: "inset 3px 0 0 var(--diff-removed)",
@@ -119,6 +123,29 @@ function lastTurnDiff(base: string): Extension {
     create: (state) => build(state.doc.toString()),
     update: (deco, tr) => (tr.docChanged ? build(tr.state.doc.toString()) : deco),
     provide: (field) => EditorView.decorations.from(field),
+  });
+}
+
+// ---------- the line a chat link names ----------
+
+const markedLine = Decoration.line({ class: "cm-ide-line" });
+const lineStart = (state: EditorState, line: number) =>
+  state.doc.line(Math.min(Math.max(line, 1), state.doc.lines)).from;
+
+/** Mark one line; an edit above it moves the mark with its text. */
+const lineMark = (line: number) =>
+  StateField.define<DecorationSet>({
+    create: (state) => Decoration.set(markedLine.range(lineStart(state, line))),
+    update: (marks, tr) => marks.map(tr.changes),
+    provide: (field) => EditorView.decorations.from(field),
+  });
+
+/** Move to the line and put it in the middle of the view. */
+function showLine(view: EditorView, line: number) {
+  const at = lineStart(view.state, line);
+  view.dispatch({
+    selection: { anchor: at },
+    effects: EditorView.scrollIntoView(at, { y: "center" }),
   });
 }
 
@@ -218,6 +245,7 @@ export function CodeEditor({
   wrap = false,
   onNav,
   navRef,
+  mark = null,
 }: {
   path: string;
   base: string;
@@ -230,6 +258,8 @@ export function CodeEditor({
   /** Reports the cursor's place among the changes while `review` is on. */
   onNav?: (nav: ChangeNav) => void;
   navRef?: React.Ref<ChangeNavHandle>;
+  /** A line to mark and scroll to; a new object scrolls again. */
+  mark?: { line: number } | null;
 }) {
   const view = React.useRef<EditorView | null>(null);
   React.useImperativeHandle(
@@ -264,15 +294,19 @@ export function CodeEditor({
     lastNav.current = null;
     if (review && view.current) report(navOf(view.current.state, base), onNav);
   }, [review, base]);
+  React.useEffect(() => {
+    if (mark && view.current) showLine(view.current, mark.line);
+  }, [mark]);
   // The callbacks read the latest props through a ref, so their identity stays fixed.
   // A new onChange or onUpdate makes CodeMirror reconfigure the whole editor.
-  const latest = React.useRef({ review, base, onNav, onChange });
+  const latest = React.useRef({ review, base, onNav, onChange, mark });
   React.useLayoutEffect(() => {
-    latest.current = { review, base, onNav, onChange };
+    latest.current = { review, base, onNav, onChange, mark };
   });
   const onCreateEditor = React.useCallback((v: EditorView) => {
     view.current = v;
-    const { review, base, onNav } = latest.current;
+    const { review, base, onNav, mark } = latest.current;
+    if (mark) showLine(v, mark.line);
     if (review) report(navOf(v.state, base), onNav);
   }, [report]);
   const onUpdate = React.useCallback((u: ViewUpdate) => {
@@ -281,6 +315,7 @@ export function CodeEditor({
   }, [report]);
   const handleChange = React.useCallback((text: string) => latest.current.onChange(text), []);
   const lang = useLanguage(path);
+  const marked = React.useMemo(() => (mark ? [lineMark(mark.line)] : []), [mark]);
   const extensions = React.useMemo(
     () => [
       theme,
@@ -289,8 +324,9 @@ export function CodeEditor({
       ...(readOnly ? [] : [agentComplete(path), ...editing]),
       ...(review ? [lastTurnDiff(base)] : []),
       ...(wrap ? [EditorView.lineWrapping] : []),
+      ...marked,
     ],
-    [lang, review, base, readOnly, wrap, path],
+    [lang, review, base, readOnly, wrap, path, marked],
   );
   return (
     <div className="ide-editor h-full min-w-0" dir="ltr">

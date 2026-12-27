@@ -7,11 +7,13 @@ import threading
 from decimal import Decimal
 
 import httpx
+import pytest
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 
 from core.billing.model_batch import BatchCollector, allocate_cost
 from core.billing.model_dispatch import OpenRouterDispatcher
+from core.billing.openrouter_quotes import request_content
 from core.billing.operation_pricing import ChargePolicy
 from core.billing.tests.test_protected_dispatch import CATALOG, REQUEST, _runtime
 from core.config import settings
@@ -119,6 +121,27 @@ def test_concurrent_requests_share_one_batch_and_its_bill() -> None:
     assert sorted(costs) == [Decimal("0.0001"), Decimal("0.0002")]
     assert all(answer.status == 200 and not answer.interrupted for answer in answers)
     assert len(beats) == 2
+
+
+def test_half_a_character_in_one_request_does_not_break_the_batch() -> None:
+    """One request with half a character is sent as ``?``, so the other requests still run."""
+    sent = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        """Keep the submitted texts and refuse the batch, which ends the round."""
+        sent.extend(item["body"]["messages"][0]["content"] for item in json.loads(request.content)["requests"])
+        return httpx.Response(400, json={"error": "bad"})
+
+    collector, client = _collector(provider)
+    with client:
+        _run_all(collector, ["cut \ud83d", "שלום 😀"])
+    assert sorted(sent) == ["cut ?", "שלום 😀"]
+
+
+def test_a_request_with_a_number_that_json_does_not_have_is_refused() -> None:
+    """``NaN`` is not JSON, so the request fails here and not at the provider."""
+    with pytest.raises(ValueError, match="not JSON compliant"):
+        request_content({"x": float("nan")})
 
 
 def test_rejected_batch_is_refused_without_a_charge() -> None:

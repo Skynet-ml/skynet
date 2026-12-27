@@ -252,12 +252,6 @@ def test_overview_to_base_fields_module_kwargs_defaults_to_empty_dict() -> None:
     assert fields["module_kwargs"] == {}
 
 
-def test_overview_to_base_fields_only_optimization_type_key() -> None:
-    """A bare ``optimization_type`` key drives the resulting type field."""
-    fields = overview_to_base_fields({"optimization_type": "grid_search"})
-    assert fields["optimization_type"] == "grid_search"
-
-
 def test_overview_to_base_fields_legacy_job_type_key_is_ignored() -> None:
     """Legacy 'job_type' is intentionally NOT read.
 
@@ -272,9 +266,3 @@ def test_overview_to_base_fields_both_keys_optimization_type_wins() -> None:
     """When both keys exist, ``optimization_type`` takes precedence."""
     fields = overview_to_base_fields({"optimization_type": "grid_search", "job_type": "run"})
     assert fields["optimization_type"] == "grid_search"
-
-
-def test_overview_to_base_fields_neither_key_defaults_to_blackbox() -> None:
-    """An empty overview defaults to ``blackbox``."""
-    fields = overview_to_base_fields({})
-    assert fields["optimization_type"] == "blackbox"

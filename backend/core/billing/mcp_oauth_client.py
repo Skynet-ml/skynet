@@ -2,20 +2,20 @@
 
 This is the client side of the MCP authorization spec: discovery from the
 server's 401 answer (RFC 9728 protected resource metadata, RFC 8414 server
-metadata), client registration, the authorization code
-grant with PKCE S256 and the RFC 8707 ``resource`` parameter, refresh, and
-RFC 7009 revocation on disconnect. Tokens are Fernet-encrypted under
-``BYOK_VAULT_KEY``; only the broker on the parent reads them, so no token
-reaches the box. Every fetch pins the resolved address with the same SSRF
-policy as the MCP broker and never follows a redirect.
+metadata), client registration, the authorization code grant with PKCE S256 and
+the RFC 8707 ``resource`` parameter, refresh, and RFC 7009 revocation on
+disconnect. Tokens are Fernet-encrypted under ``BYOK_VAULT_KEY``; only the
+broker on the parent reads them, so no token reaches the box. Every fetch pins
+the resolved address with the same SSRF policy as the MCP broker and never
+follows a redirect.
 
 Client registration follows Claude Code and Codex (SKY-1231): a pre-registered
-client of the preset when the settings hold one, then the Skynet client
-metadata document (CIMD) when the server supports it, then dynamic client
-registration (RFC 7591). A pre-registered client secret stays in the settings;
-it is never stored with the connection. When the server refuses the discovered
-scope, at registration or at the authorization endpoint, the sign-in tries once
-more without scopes, as Codex does (SKY-1253).
+client of the preset when the settings hold one, then dynamic client
+registration (RFC 7591), then the Skynet client metadata document (CIMD) when
+the server supports it and refuses the registration. A pre-registered client
+secret stays in the settings; it is never stored with the connection. When the
+server refuses the discovered scope, at registration or at the authorization
+endpoint, the sign-in tries once more without scopes, as Codex does (SKY-1253).
 
 A new connection stores the row default ``auto``, as in Codex, under
 ``DEFAULT_MODE_KEY``; a row from before SKY-1253 has no such marker, so its
@@ -37,6 +37,7 @@ import base64
 import contextlib
 import hashlib
 import hmac
+import ipaddress
 import json
 import re
 import secrets
@@ -81,9 +82,13 @@ _STATUS_LEGACY_REAUTH = "reauth_required"
 REGISTRATION_PREREGISTERED = "preregistered"
 REGISTRATION_CIMD = "cimd"
 REGISTRATION_DCR = "dcr"
-# No OAuth client: a dataset connection (SKY-1240), or a server that answered
-# ``initialize`` with no 401, so Skynet sends no bearer.
+# No OAuth client: a dataset connection (SKY-1240), or a server that listed its
+# tools with no sign-in, so Skynet sends no bearer.
 REGISTRATION_NONE = "none"
+# No OAuth client: the user pasted an access key, and Skynet sends it as the bearer.
+REGISTRATION_KEY = "key"
+# What an HTTP header value can hold without an encoding error that names the key.
+_ACCESS_KEY = re.compile(r"[\x21-\x7e]+")
 
 KIND_REMOTE = "remote"
 KIND_DATASET = "dataset"
@@ -414,6 +419,28 @@ def validate_name(name: str) -> str:
     return name
 
 
+def is_web_address(url: object) -> bool:
+    """Tell whether a request can go to a URL that a user gave.
+
+    ``urlsplit`` reads the port only on use, and httpx refuses some hosts that
+    ``urlsplit`` takes, so both must read the URL.
+
+    Args:
+        url: The URL as it came in.
+
+    Returns:
+        Whether it has a host, and a port that exists when it names one.
+    """
+    if not isinstance(url, str):
+        return False
+    try:
+        parts = urlsplit(url)
+        httpx.URL(url)
+        return bool(parts.hostname) and parts.port != 0
+    except (ValueError, httpx.InvalidURL):
+        return False
+
+
 def _validate_server_url(server_url: str) -> str:
     """Check that an MCP server URL is HTTPS without credentials, query or fragment.
 
@@ -426,12 +453,11 @@ def _validate_server_url(server_url: str) -> str:
     Raises:
         McpOAuthError: When the URL is not a plain HTTPS address.
     """
-    parsed = urlsplit(server_url) if isinstance(server_url, str) else None
+    parsed = urlsplit(server_url) if is_web_address(server_url) else None
     plain_http_allowed = settings.discover_allow_private and parsed is not None and parsed.scheme == "http"
     if (
         parsed is None
         or (parsed.scheme != "https" and not plain_http_allowed)
-        or not parsed.hostname
         or parsed.username
         or parsed.password
         or parsed.query
@@ -570,109 +596,152 @@ def _first_metadata(urls: list[str], model: type[Any], *, label: str) -> tuple[A
     return None
 
 
-def _initialize_version(probe: httpx.Response) -> str | None:
-    """Read the protocol version from a JSON-RPC ``initialize`` result, sent as JSON or as server-sent events.
+def _rpc_result(answer: httpx.Response, request_id: int) -> dict[str, Any]:
+    """Read the result of one JSON-RPC call, sent as JSON or as server-sent events.
 
     Args:
-        probe: The answer to the ``initialize`` probe.
+        answer: The HTTP answer to the call.
+        request_id: The id of the call.
 
     Returns:
-        The protocol version, or ``None`` when the answer is not an ``initialize`` result.
+        The result object, or an empty one when the answer holds no result for the call.
     """
-    content_type = probe.headers.get("content-type", "").split(";")[0].strip().lower()
+    content_type = answer.headers.get("content-type", "").split(";")[0].strip().lower()
+    if not answer.is_success:
+        return {}
     if content_type == "application/json":
-        payloads = [probe.text]
+        payloads = [answer.text]
     elif content_type == "text/event-stream":
-        events = probe.text.replace("\r\n", "\n").replace("\r", "\n").split("\n\n")
+        events = answer.text.replace("\r\n", "\n").replace("\r", "\n").split("\n\n")
         payloads = [
             "\n".join(line[5:].removeprefix(" ") for line in event.split("\n") if line.startswith("data:"))
             for event in events
         ]
     else:
-        return None
+        return {}
     for payload in payloads:
         try:
             message = json.loads(payload)
         except ValueError:
             continue
-        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or message.get("id") != 1:
+        if not isinstance(message, dict) or message.get("jsonrpc") != "2.0" or message.get("id") != request_id:
             continue
-        result = message.get("result")
-        if isinstance(result, dict) and isinstance(result.get("protocolVersion"), str):
-            return result["protocolVersion"]
-    return None
+        if isinstance(message.get("result"), dict):
+            return message["result"]
+    return {}
 
 
-def _end_probe_session(server_url: str, session_id: str, version: str) -> None:
-    """Ask the server to end the session that the probe opened, as the broker does on close.
-
-    Args:
-        server_url: The MCP endpoint.
-        session_id: The server's ``mcp-session-id``.
-        version: The protocol version for the request header.
-    """
-    # Ending the session is a courtesy: its failure must not fail the connection.
-    with contextlib.suppress(McpOAuthError):
-        _fetch(
-            "DELETE",
-            server_url,
-            code="mcp_connection.discovery_failed",
-            label="MCP server",
-            headers={"mcp-session-id": session_id, "mcp-protocol-version": version},
-        )
-
-
-def _discover(server_url: str, *, require_auth: bool) -> tuple[OAuthMetadata, str, str | None, bool] | None:
-    """Find the authorization server, the resource and the scope of an MCP server.
+def _probe_call(server_url: str, headers: dict[str, str], message: dict[str, Any]) -> httpx.Response:
+    """Send one JSON-RPC message of the probe to an MCP server.
 
     Args:
         server_url: The MCP endpoint.
-        require_auth: Find the authorization server also when the server
-            serves ``initialize`` with no auth.
+        headers: The session and bearer headers of the probe.
+        message: The JSON-RPC message without its version.
 
     Returns:
-        The server metadata, the RFC 8707 resource, the scope to ask for, and
-        whether the server sends the RFC 9207 ``iss`` callback parameter; or
-        ``None`` when the server serves ``initialize`` with no auth and
-        ``require_auth`` is false.
+        The answer.
 
     Raises:
-        McpOAuthError: When discovery fails, the server cannot do PKCE S256,
-            or a probe success is not an ``initialize`` result.
+        McpOAuthError: When the server cannot be reached or its address is blocked.
     """
-    probe = _fetch(
+    return _fetch(
         "POST",
         server_url,
         code="mcp_connection.discovery_failed",
         label="MCP server",
-        headers={"Accept": "application/json, text/event-stream", "Content-Type": "application/json"},
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": LATEST_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "Skynet", "version": "1"},
-            },
-        },
+        headers={"Accept": "application/json, text/event-stream", "Content-Type": "application/json", **headers},
+        json={"jsonrpc": "2.0", **message},
     )
-    if probe.is_success:
-        version = _initialize_version(probe)
-        session_id = probe.headers.get("mcp-session-id")
+
+
+def _connection_refusal(
+    server_url: str, preset: str | None, *, access_key: str = "", must_sign_in: bool = False
+) -> httpx.Response | None:
+    """Decide whether a server counts as connected with what Skynet holds: an access key, or nothing.
+
+    Each way to add a server asks this one function. The server must list its
+    tools, because some servers answer ``initialize`` to anyone. Some also list
+    their tools to anyone and refuse only the calls. The presets name the known
+    ones, so with no key their address always needs a sign-in. For any other
+    such server, a wrong key or a missing sign-in shows only at the first tool call.
+
+    Args:
+        server_url: The MCP endpoint.
+        preset: Preset the user picked, or ``None`` for a URL they typed.
+        access_key: The key to send as the bearer, or an empty string for none.
+        must_sign_in: The stored connection needs a sign-in, whatever the server serves.
+
+    Returns:
+        ``None`` when the server counts as connected, or the answer that asks
+        for a sign-in or refuses the key.
+
+    Raises:
+        McpOAuthError: ``oauth_unsupported`` when the address does not work as
+            an MCP server; ``discovery_failed`` or ``blocked_address`` when it
+            cannot be reached.
+    """
+    headers = {"Authorization": f"Bearer {access_key}"} if access_key else {}
+    params = {
+        "protocolVersion": LATEST_PROTOCOL_VERSION,
+        "capabilities": {},
+        "clientInfo": {"name": "Skynet", "version": "1"},
+    }
+    opened = _probe_call(server_url, headers, {"id": 1, "method": "initialize", "params": params})
+    if opened.status_code == 401 or (access_key and opened.status_code == 403):
+        return opened
+    unsupported = McpOAuthError("mcp_connection.oauth_unsupported", 502)
+    if not opened.is_success:
+        raise unsupported
+    version = _rpc_result(opened, 1).get("protocolVersion")
+    known = isinstance(version, str)
+    headers["mcp-protocol-version"] = version if isinstance(version, str) else LATEST_PROTOCOL_VERSION
+    session_id = opened.headers.get("mcp-session-id")
+    if session_id:
+        headers["mcp-session-id"] = session_id
+    try:
+        if not access_key and (must_sign_in or _needs_sign_in(server_url, preset)):
+            return opened
+        if not known:
+            raise unsupported
+        _probe_call(server_url, headers, {"method": "notifications/initialized"})
+        listing = _probe_call(server_url, headers, {"id": 2, "method": "tools/list"})
+    finally:
         if session_id:
-            _end_probe_session(server_url, session_id, version or LATEST_PROTOCOL_VERSION)
-        # Codex and Claude Code connect a server that serves the call, and start
-        # OAuth only on a 401; Skynet connectors work the same way.
-        if not require_auth:
-            if version is None:
-                raise McpOAuthError("mcp_connection.oauth_unsupported", 502)
-            return None
-    elif probe.status_code != 401:
-        raise McpOAuthError("mcp_connection.oauth_unsupported", 502)
+            # Ending the session is a courtesy: its failure must not fail the connection.
+            with contextlib.suppress(McpOAuthError):
+                _fetch(
+                    "DELETE",
+                    server_url,
+                    code="mcp_connection.discovery_failed",
+                    label="MCP server",
+                    headers=headers,
+                )
+    if isinstance(_rpc_result(listing, 2).get("tools"), list):
+        return None
+    # A server can also refuse with a JSON-RPC error in a 200 answer.
+    if listing.is_success or listing.status_code in (401, 403):
+        return listing
+    raise unsupported
+
+
+def _discover(server_url: str, refusal: httpx.Response) -> tuple[OAuthMetadata, str, str | None, bool]:
+    """Find the authorization server, the resource and the scope of an MCP server.
+
+    Args:
+        server_url: The MCP endpoint.
+        refusal: The answer of :func:`_connection_refusal`, which can name the metadata and the scope.
+
+    Returns:
+        The server metadata, the RFC 8707 resource, the scope to ask for, and
+        whether the server sends the RFC 9207 ``iss`` callback parameter.
+
+    Raises:
+        McpOAuthError: When discovery fails or the server cannot do PKCE S256.
+    """
     found_prm = _first_metadata(
         build_protected_resource_metadata_discovery_urls(
-            extract_field_from_www_auth(probe, "resource_metadata"), server_url
+            extract_field_from_www_auth(refusal, "resource_metadata"), server_url
         ),
         ProtectedResourceMetadata,
         label="resource metadata endpoint",
@@ -701,7 +770,7 @@ def _discover(server_url: str, *, require_auth: bool) -> tuple[OAuthMetadata, st
         raise McpOAuthError("mcp_connection.issuer_mismatch", 502)
     if "S256" not in (metadata.code_challenge_methods_supported or []):
         raise McpOAuthError("mcp_connection.pkce_unsupported", 502)
-    scope = get_client_metadata_scopes(extract_scope_from_www_auth(probe), prm, metadata)
+    scope = get_client_metadata_scopes(extract_scope_from_www_auth(refusal), prm, metadata)
     return metadata, resource, scope, iss_supported
 
 
@@ -793,25 +862,79 @@ def preset_ready(preset: McpServerPreset) -> bool:
     return client is not None and bool(client[1])
 
 
+def _address(url: str) -> tuple[str, str, int | None, str]:
+    """Return the parts that name an MCP endpoint, equal for each spelling of one address.
+
+    Args:
+        url: The endpoint URL.
+
+    Returns:
+        The scheme, the host, the port and the path.
+    """
+    parts = urlsplit(url)
+    port = parts.port or {"https": 443, "http": 80}.get(parts.scheme)
+    return parts.scheme, (parts.hostname or "").rstrip("."), port, parts.path.rstrip("/")
+
+
+def _needs_sign_in(server_url: str, preset: str | None) -> bool:
+    """Tell whether a server is one of the presets whose tools need the user's account.
+
+    The address counts as much as the picked preset: a user can type or import
+    the address of a preset.
+
+    Args:
+        server_url: The MCP endpoint.
+        preset: Preset name, or ``None`` for a custom server.
+
+    Returns:
+        ``True`` when an answer to an anonymous probe must not count as connected.
+    """
+    address = _address(server_url)
+    return any(entry.sign_in and (entry.name == preset or _address(entry.url) == address) for entry in PRESETS.values())
+
+
 def _cimd_client_id() -> str | None:
     """Return the URL of the Skynet client metadata document, used as the CIMD client id.
 
-    The CIMD draft requires an HTTPS client id URL with a path, so a local
-    ``http://`` app URL cannot use it.
-
     Returns:
-        The document URL, or ``None`` when the app URL is not HTTPS.
+        The document URL, or ``None`` when no authorization server can read the app URL.
     """
     base = settings.app_public_url.strip().rstrip("/")
-    if urlsplit(base).scheme != "https":
-        return None
-    return f"{base}/oauth/client.json"
+    return f"{base}/oauth/web/client.json" if serves_client_documents(base) else None
+
+
+def serves_client_documents(site: str) -> bool:
+    """Tell whether an authorization server on the internet can read a client document on a site.
+
+    The CIMD draft requires an HTTPS client id URL. A local site can have one
+    too, but only this machine or network can open it.
+
+    Args:
+        site: Origin of the site that serves the document.
+
+    Returns:
+        ``False`` for a site that is not HTTPS, or is local by its name or address.
+    """
+    parts = urlsplit(site)
+    host = parts.hostname or ""
+    if parts.scheme != "https" or not host:
+        return False
+    try:
+        return ipaddress.ip_address(host).is_global
+    except ValueError:
+        return host != "localhost" and not host.endswith((".localhost", ".local"))
 
 
 def _pick_client(
     metadata: OAuthMetadata, redirect_uri: str, scope: str | None, preset: str | None
 ) -> tuple[dict[str, Any], str, str | None]:
-    """Choose the OAuth client in the SKY-1231 order and register it when needed.
+    """Choose the OAuth client: pre-registered, then dynamic registration, then the client document.
+
+    Registration comes before the document, although the MCP specification
+    lists them the other way. A server refuses a document only on its own
+    page in the user's browser, with no callback, so nothing can follow it.
+    Firecrawl advertises documents and refuses Skynet's this way. A refused
+    registration is an answer to Skynet, so the document can still follow.
 
     Args:
         metadata: Authorization server metadata.
@@ -838,10 +961,13 @@ def _pick_client(
                 "client_secret_post" if supported and "client_secret_basic" not in supported else "client_secret_basic"
             )
         return {"client_id": client_id, "token_endpoint_auth_method": method}, REGISTRATION_PREREGISTERED, scope
-    cimd = _cimd_client_id()
-    if cimd is not None and metadata.client_id_metadata_document_supported:
+    try:
+        client, scope = _register(metadata, redirect_uri, scope)
+    except McpOAuthError as error:
+        cimd = _cimd_client_id() if metadata.client_id_metadata_document_supported else None
+        if cimd is None or error.code != "mcp_connection.registration_required":
+            raise
         return {"client_id": cimd, "token_endpoint_auth_method": "none"}, REGISTRATION_CIMD, scope
-    client, scope = _register(metadata, redirect_uri, scope)
     return client.model_dump(mode="json", exclude_none=True), REGISTRATION_DCR, scope
 
 
@@ -1054,55 +1180,39 @@ def _check_provider_free(session: Session, username: str, name: str, preset: str
         raise McpOAuthError("mcp_connection.provider_taken", 409, provider=PRESETS[preset].title)
 
 
-def start_connection(
-    username: str,
-    name: str,
-    server_url: str,
-    redirect_uri: str,
-    *,
-    preset: str | None = None,
-    title: str | None = None,
-    client: str = CLIENT_WEB,
-) -> str | None:
-    """Discover the server, pick Skynet's OAuth client and return the URL where the user signs in.
+def _check_new(row: McpServerConnectionModel | None, name: str, *, must_be_new: bool) -> None:
+    """Refuse a name that a connection has, for a request that may not change one.
 
-    A server that serves ``initialize`` with no 401 needs no sign-in: the
-    connection is ``connected`` at once and calls go out with no bearer. A
-    connection that holds OAuth tokens or needs auth always signs in.
+    Args:
+        row: The connection with the name, or ``None``.
+        name: Connector name.
+        must_be_new: What the request asks for.
+
+    Raises:
+        McpOAuthError: 409 ``name_reserved`` when a connection has the name.
+    """
+    if must_be_new and row is not None:
+        raise McpOAuthError("mcp_connection.name_reserved", 409, name=name)
+
+
+def _check_target(username: str, name: str, server_url: str, preset: str | None, *, must_be_new: bool) -> None:
+    """Check that the name is free for this server and that the server's address is public.
 
     Args:
         username: Owner of the connection.
-        name: Connector name for ``env_connectors``.
+        name: Connector name.
         server_url: Remote MCP endpoint.
-        redirect_uri: Skynet's OAuth callback URL.
         preset: Preset the user picked, or ``None`` for a URL they typed.
-        title: Name the management UI shows; defaults to the preset title or the name.
-        client: ``web``, ``mac`` or ``mac-staging``: the app the callback sends the browser back to.
-
-    Returns:
-        The authorization URL for the browser, or ``None`` when the server needs no sign-in.
+        must_be_new: Refuse the name when any connection has it.
 
     Raises:
-        McpOAuthError: When the name, URL, client or preset is invalid, the URL
-            resolves to a private or loopback address, or discovery or
-            registration fails. 409 ``name_reserved`` when a dataset
-            connection holds the name and the preset is not its own; 409
-            ``provider_taken`` when another connection serves the preset's
-            dataset tools.
+        McpOAuthError: 409 ``name_reserved`` or ``provider_taken``; 422
+            ``blocked_address`` for a private or loopback address; 502
+            ``discovery_failed`` when the host name does not resolve.
     """
-    validate_name(name)
-    _validate_server_url(server_url)
-    if client not in CLIENTS:
-        raise McpOAuthError("mcp_connection.invalid_request", 422)
-    if preset is not None:
-        entry = PRESETS.get(preset)
-        # A preset's client secret may go only to that preset's own server.
-        if entry is None or entry.url != server_url or not preset_ready(entry):
-            raise McpOAuthError("mcp_connection.invalid_preset", 422)
-        title = title or entry.title
-    title = (title or name)[:200]
     with Session(_db()) as session:
         held = _row(session, username, name)
+        _check_new(held, name, must_be_new=must_be_new)
         # Only the provider's own preset may turn a dataset row into a remote
         # one (decision D1). Another server would take the row, and the linked
         # connector would have no connection for its tools.
@@ -1117,14 +1227,72 @@ def start_connection(
     except ValueError as error:
         raise McpOAuthError("mcp_connection.blocked_address", 422) from error
     vault_cipher()
+
+
+def start_connection(
+    username: str,
+    name: str,
+    server_url: str,
+    redirect_uri: str,
+    *,
+    preset: str | None = None,
+    title: str | None = None,
+    client: str = CLIENT_WEB,
+    tool_approvals: Mapping[str, str] | None = None,
+    must_be_new: bool = False,
+) -> str | None:
+    """Discover the server, pick Skynet's OAuth client and return the URL where the user signs in.
+
+    A server that lists its tools to anyone needs no sign-in: the connection
+    is ``connected`` at once and calls go out with no bearer. The address of a
+    preset that needs a sign-in, and a connection that holds OAuth tokens or
+    needs auth, always sign in.
+
+    Args:
+        username: Owner of the connection.
+        name: Connector name for ``env_connectors``.
+        server_url: Remote MCP endpoint.
+        redirect_uri: Skynet's OAuth callback URL.
+        preset: Preset the user picked, or ``None`` for a URL they typed.
+        title: Name the management UI shows; defaults to the preset title or the name.
+        client: ``web``, ``mac`` or ``mac-staging``: the app the callback sends the browser back to.
+        tool_approvals: The first modes of a new connection. A known connection keeps its own.
+        must_be_new: Refuse the name when any connection has it, and change nothing.
+
+    Returns:
+        The authorization URL for the browser, or ``None`` when the server needs no sign-in.
+
+    Raises:
+        McpOAuthError: When the name, URL, client or preset is invalid, the URL
+            resolves to a private or loopback address, or discovery or
+            registration fails. 409 ``name_reserved`` when a dataset
+            connection holds the name and the preset is not its own, or
+            when any connection holds it and it must be new; 409
+            ``provider_taken`` when another connection serves the preset's
+            dataset tools.
+    """
+    validate_name(name)
+    _validate_server_url(server_url)
+    if client not in CLIENTS:
+        raise McpOAuthError("mcp_connection.invalid_request", 422)
+    if preset is not None:
+        entry = PRESETS.get(preset)
+        # A preset's client secret may go only to that preset's own server.
+        if entry is None or entry.url != server_url or not preset_ready(entry):
+            raise McpOAuthError("mcp_connection.invalid_preset", 422)
+        title = title or entry.title
+    title = (title or name)[:200]
+    _check_target(username, name, server_url, preset, must_be_new=must_be_new)
     with Session(_db()) as session:
         existing = _row(session, username, name)
-        require_auth = existing is not None and _holds_auth(existing)
-    discovered = _discover(server_url, require_auth=require_auth)
-    if discovered is None:
-        _connect_without_auth(username, name, server_url, preset, title)
+        must_sign_in = existing is not None and _holds_auth(existing)
+    refusal = _connection_refusal(server_url, preset, must_sign_in=must_sign_in)
+    if refusal is None:
+        _store_connected(
+            username, name, server_url, preset, title, tool_approvals=tool_approvals, must_be_new=must_be_new
+        )
         return None
-    metadata, resource, scope, iss_supported = discovered
+    metadata, resource, scope, iss_supported = _discover(server_url, refusal)
     _require_https(str(metadata.authorization_endpoint))
     client_info, registration, scope = _pick_client(metadata, redirect_uri, scope, preset)
     pkce = PKCEParameters.generate()
@@ -1148,7 +1316,10 @@ def start_connection(
     }
     now = datetime.now(UTC)
     with Session(_db()) as session:
+        lock_user_connections(session, username)
         row = _row(session, username, name)
+        # Another request can take the name while the server answers.
+        _check_new(row, name, must_be_new=must_be_new)
         if row is None:
             row = McpServerConnectionModel(
                 username=username,
@@ -1158,7 +1329,7 @@ def start_connection(
                 server_url=server_url,
                 status=STATUS_PENDING,
                 client_registration=registration,
-                tool_approvals={DEFAULT_MODE_KEY: NEW_CONNECTION_APPROVAL},
+                tool_approvals={DEFAULT_MODE_KEY: NEW_CONNECTION_APPROVAL, **(tool_approvals or {})},
             )
             session.add(row)
         row.pending_state_hash = _state_hash(state)
@@ -1307,6 +1478,56 @@ def start_dataset_connection(
         return row.id
 
 
+def connect_with_key(
+    username: str,
+    name: str,
+    server_url: str,
+    access_key: str,
+    *,
+    title: str | None = None,
+    tool_approvals: Mapping[str, str] | None = None,
+    must_be_new: bool = False,
+) -> None:
+    """Connect a server that takes an access key in place of an OAuth sign-in.
+
+    The key has no expiry. A later 401 for it sets ``needs_auth``, as for a
+    token. A server that lists its tools to anyone does not prove the key, so
+    a wrong key for it shows only at the first tool call.
+
+    Args:
+        username: Owner of the connection.
+        name: Connector name.
+        server_url: Remote MCP endpoint.
+        access_key: The key, sent as ``Authorization: Bearer``.
+        title: Name the management UI shows; defaults to the name.
+        tool_approvals: The first modes of a new connection. A known connection keeps its own.
+        must_be_new: Refuse the name when any connection has it, and change nothing.
+
+    Raises:
+        McpOAuthError: When the name or URL is invalid, the URL resolves to a
+            private or loopback address, or the server cannot be reached; 422
+            ``key_refused`` when the server or the header format refuses the
+            key; ``oauth_unsupported`` when the address is not an MCP server.
+    """
+    validate_name(name)
+    _validate_server_url(server_url)
+    if _ACCESS_KEY.fullmatch(access_key) is None:
+        raise McpOAuthError("mcp_connection.key_refused", 422)
+    _check_target(username, name, server_url, None, must_be_new=must_be_new)
+    if _connection_refusal(server_url, None, access_key=access_key) is not None:
+        raise McpOAuthError("mcp_connection.key_refused", 422)
+    _store_connected(
+        username,
+        name,
+        server_url,
+        None,
+        (title or name)[:200],
+        access_key=access_key,
+        tool_approvals=tool_approvals,
+        must_be_new=must_be_new,
+    )
+
+
 def _holds_auth(row: McpServerConnectionModel) -> bool:
     """Tell whether a connection must keep OAuth, so a probe that passes cannot make it a no-auth one.
 
@@ -1323,8 +1544,18 @@ def _holds_auth(row: McpServerConnectionModel) -> bool:
     return _status(row) == STATUS_NEEDS_AUTH or oauth_tokens
 
 
-def _connect_without_auth(username: str, name: str, server_url: str, preset: str | None, title: str) -> None:
-    """Store a connected row for a server that needs no sign-in.
+def _store_connected(
+    username: str,
+    name: str,
+    server_url: str,
+    preset: str | None,
+    title: str,
+    *,
+    access_key: str = "",
+    tool_approvals: Mapping[str, str] | None = None,
+    must_be_new: bool = False,
+) -> None:
+    """Store a connected row for a server that needs no sign-in, or that took an access key.
 
     The empty access token keeps every caller on the one token path: the
     broker sends no bearer for it, and a later 401 for it sets ``needs_auth``.
@@ -1335,20 +1566,25 @@ def _connect_without_auth(username: str, name: str, server_url: str, preset: str
         server_url: Remote MCP endpoint.
         preset: Preset the user picked, or ``None``.
         title: Name the management UI shows.
+        access_key: The key that the server took, or an empty string for a server with no auth.
+        tool_approvals: The first modes of a new connection. A known connection keeps its own.
+        must_be_new: Refuse the name when any connection has it, and change nothing.
 
     Raises:
         McpOAuthError: ``discovery_failed`` when a parallel request stored
             OAuth state on the row after the probe; ``name_reserved`` (409)
-            when a dataset connection of another preset took the name;
+            when a dataset connection of another preset took the name, or
+            any connection did and it must be new;
             ``provider_taken`` (409) when another connection took the
             preset's provider.
     """
+    registration = REGISTRATION_KEY if access_key else REGISTRATION_NONE
     credentials = {
         "server_url": server_url,
-        "client_registration": REGISTRATION_NONE,
+        "client_registration": registration,
         "preset": preset,
         "title": title,
-        "access_token": "",
+        "access_token": access_key,
         "refresh_token": None,
     }
     now = datetime.now(UTC)
@@ -1357,6 +1593,7 @@ def _connect_without_auth(username: str, name: str, server_url: str, preset: str
         # start_connection ran before the probe, so run them again under the lock.
         lock_user_connections(session, username)
         row = _row(session, username, name)
+        _check_new(row, name, must_be_new=must_be_new)
         upgrade = row is not None and row.kind == KIND_DATASET and row.preset == preset
         if row is not None and row.kind == KIND_DATASET and not upgrade:
             raise McpOAuthError("mcp_connection.name_reserved", 409, name=name)
@@ -1367,10 +1604,11 @@ def _connect_without_auth(username: str, name: str, server_url: str, preset: str
                 name=name,
                 server_url=server_url,
                 status=STATUS_PENDING,
-                tool_approvals={DEFAULT_MODE_KEY: NEW_CONNECTION_APPROVAL},
+                tool_approvals={DEFAULT_MODE_KEY: NEW_CONNECTION_APPROVAL, **(tool_approvals or {})},
             )
             session.add(row)
-        elif _holds_auth(row):
+        # A key is the user's own choice of auth, so it may replace an OAuth sign-in.
+        elif not access_key and _holds_auth(row):
             raise McpOAuthError("mcp_connection.discovery_failed", 502)
         # Approvals belong to the server the user granted them for, as in a
         # sign-in. A dataset row of the same preset keeps its dataset tools.
@@ -1382,7 +1620,7 @@ def _connect_without_auth(username: str, name: str, server_url: str, preset: str
         row.expires_at = None
         row.status = STATUS_CONNECTED
         row.last_error = None
-        row.client_registration = REGISTRATION_NONE
+        row.client_registration = registration
         row.preset = preset
         row.title = title
         row.pending_state_hash = None
@@ -1498,6 +1736,25 @@ def authorize_connection(state: str, code: str, iss: str | None = None) -> tuple
         row.pending_expires_at = datetime.now(UTC) + _STATE_TTL
         session.commit()
         return row.id, handle
+
+
+def callback_error_key(error: str | None) -> str:
+    """Return the error key for a callback that carries no usable code.
+
+    Only ``access_denied`` is the user's own choice. Any other RFC 6749 error
+    is the server's, and shown as a decline it would hide the real cause.
+
+    Args:
+        error: The ``error`` value of the callback, which is untrusted text.
+
+    Returns:
+        The key to show.
+    """
+    if not error or error == "access_denied":
+        return "mcp_connection.declined"
+    if error in ("server_error", "temporarily_unavailable"):
+        return "mcp_connection.exchange_failed"
+    return "mcp_connection.request_refused"
 
 
 def pending_connection_id(state: str) -> str | None:
@@ -1664,13 +1921,22 @@ def complete_connection(username: str, connection_id: str, pending: dict[str, An
 def _status(row: McpServerConnectionModel) -> str:
     """Return the row's status, with the pre-SKY-1231 reauth status read as ``needs_auth``.
 
+    An anonymous row for the address of a preset that needs a sign-in reads as
+    ``needs_auth`` too: its server answered ``initialize`` to anyone, and serves no account.
+
     Args:
         row: The connection row.
 
     Returns:
         The status.
     """
-    return STATUS_NEEDS_AUTH if row.status == _STATUS_LEGACY_REAUTH else row.status
+    anonymous = (
+        row.kind == KIND_REMOTE
+        and row.credentials_encrypted is not None
+        and row.client_registration == REGISTRATION_NONE
+        and _needs_sign_in(row.server_url, row.preset)
+    )
+    return STATUS_NEEDS_AUTH if anonymous or row.status == _STATUS_LEGACY_REAUTH else row.status
 
 
 def connected_server_url(username: str, name: str) -> str | None:
@@ -1919,6 +2185,9 @@ def get_connection(username: str, connection_id: str) -> ConnectionView | None:
     Returns:
         The view, or ``None`` when it does not exist or belongs to another user.
     """
+    # The id comes from a URL, and PostgreSQL refuses a NUL.
+    if "\0" in connection_id:
+        return None
     with Session(_db()) as session:
         row = (
             session.query(McpServerConnectionModel)

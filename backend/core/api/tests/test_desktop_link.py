@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
 import secrets
 from datetime import UTC, datetime, timedelta
+from inspect import signature
 from typing import Annotated, Any
 from unittest.mock import MagicMock, patch
 
@@ -24,15 +26,18 @@ from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import create_engine, inspect, select
+from sqlalchemy import create_engine, inspect, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ...billing.byok_vault import ProviderKeyVault, SyncedKey
 from ...billing.mcp_oauth_client import configure_mcp_connections
 from ...config import settings
 from ...connectors.vault import ConnectorVault
 from ...registry.core import ServiceRegistry
+from ...service_gateway.agents import web_skills
 from ...storage.models import (
+    AccountSkillModel,
     Base,
     BillingCustomerModel,
     DesktopLinkCodeModel,
@@ -41,17 +46,21 @@ from ...storage.models import (
     UserModel,
 )
 from .. import auth as auth_mod
-from .. import desktop_auth
+from .. import desktop_auth, rate_limit
 from ..account_data_service import delete_account, export_account
 from ..app import create_app
 from ..auth import AuthenticatedUser, get_authenticated_user, hash_api_token, is_admin
 from ..desktop_auth import DesktopPrincipal, get_desktop_principal
 from ..errors import DomainError
+from ..mcp_mount import AGENT_TAG
+from ..remote_mcp_routes import session_token
 from ..routers import desktop_link
 from ..routers.api_tokens import create_api_tokens_router
+from ..routers.billing import create_billing_router
 from ..routers.desktop_link import create_desktop_link_router
 from ..routers.mcp_connections import create_mcp_connections_router
 from ..routers.model_privacy import create_model_privacy_router
+from ..routers.skills import _writer, create_skills_router
 
 _SessionUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 _SyncDep = Annotated[DesktopPrincipal, Depends(get_desktop_principal("sync"))]
@@ -600,6 +609,34 @@ def test_allowlisted_route_refuses_a_revoked_link(harness: Any) -> None:
     assert _code(response) == "desktop.link_revoked"
 
 
+@pytest.mark.parametrize("end", ["revoked", "expired", "deleted"])
+def test_a_wake_token_stops_with_its_link(harness: Any, monkeypatch: pytest.MonkeyPatch, end: str) -> None:
+    """The hours-long session token of a chat's background work works on each route only while its Mac link does."""
+    key = secrets.token_hex(16)
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(key))
+    client, engine, _ = harness
+    mine, other = _link(client), _link(client)
+    client.app.dependency_overrides.clear()
+    wake, other_wake, web = (
+        _bearer(session_token("alice@example.test", key, link_id=link_id))
+        for link_id in (mine["link_id"], other["link_id"], None)
+    )
+    paths = ("/session-only", "/optimizations", "/account/export")
+    assert [client.get(path, headers=wake).status_code for path in paths] == [200, 200, 200]
+    with Session(engine) as session, session.begin():
+        link = session.get_one(DesktopLinkModel, mine["link_id"])
+        if end == "revoked":
+            link.revoked_at = datetime.now(UTC)
+        elif end == "expired":
+            link.absolute_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        else:
+            session.delete(link)
+    for path in paths:
+        refused = client.get(path, headers=wake)
+        assert (refused.status_code, _code(refused)) == (401, "desktop.link_revoked")
+        assert [client.get(path, headers=caller).status_code for caller in (other_wake, web)] == [200, 200]
+
+
 def test_sync_token_is_never_admin(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """An admin account that calls through the Mac link gets no admin rights."""
     monkeypatch.setattr(auth_mod.settings, "admin_usernames", "alice@example.test")
@@ -653,9 +690,12 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/agent/conversations", True),
     ("/billing/wallet", True),
     ("/account/experience", True),
+    ("/account/agent-instructions", True),
     ("/settings/user-preferences", True),
     ("/notifications", True),
     ("/sandbox-providers", True),
+    ("/chat-schedules", True),
+    ("/models/inference/v1/decisions", True),
     ("/admin/quotas", False),
     ("/settings/api-token", False),
     ("/settings/desktop-links", False),
@@ -669,15 +709,28 @@ _POLICY_CASES: list[tuple[str, bool]] = [
     ("/account/export", False),
     ("/account/delete", False),
     ("/agent/protected-settings", False),
+    ("/agent/pull-requests/{pull_request_id}/follow-up", False),
+    ("/agent/environments", False),
+    ("/agent/environments/{environment_id}", False),
+    ("/agent/environments/{environment_id}/archive", False),
+    ("/agent/environments/{environment_id}/setup", False),
+    # Without a method the skill routes are closed; see the skill test below.
+    ("/agent/skills", False),
+    ("/agent/skills/sync", False),
+    ("/agent/skills/{skill_id}", False),
+    ("/agent/skills/{skill_id}/files", False),
     ("/billing/checkout", False),
     ("/billing/portal", False),
     ("/billing/payment-methods/{payment_method_id}", False),
-    ("/billing/byok/keys", False),
+    ("/billing/byok/keys", True),
+    ("/billing/byok/keys/{key_id}", True),
+    ("/billing/byok/keys/{key_id}/routing", False),
     ("/billing/byok/openrouter/oauth/start", False),
     ("/connectors/{provider}", True),
     ("/connectors/{provider}/credentials", False),
     ("/connectors/{provider}/oauth/start", False),
     ("/connectors/github/file", True),
+    ("/connectors/github/raw", True),
     ("/connectors/huggingface/token", False),
     ("/connectors/huggingface/oauth/start", False),
     ("/notifications/slack/oauth/start", False),
@@ -713,9 +766,16 @@ _SENSITIVE_SEGMENTS = frozenset(
 
 # Reviewed open routes that carry a sensitive path word. A web session may
 # share, claim and export the account's own items, so the Mac token may too.
-# None of them returns a stored credential.
+# None of them returns a stored credential. The provider key routes are open
+# for the two-way key sync (Gilad, SKY-1363); they return masked keys only.
+# The mod delete removes only a look that the account made.
 _REVIEWED_SENSITIVE_OPEN = frozenset(
     {
+        "/billing/byok/keys",
+        "/billing/byok/keys/reorder",
+        "/billing/byok/keys/{key_id}",
+        "/billing/byok/keys/{key_id}/verify",
+        "/agent/mods/delete",
         "/agent/conversations/{conversation_id}/sharing",
         "/agent/conversations/{conversation_id}/sharing/members",
         "/agent/conversations/{conversation_id}/sharing/members/{username}",
@@ -762,9 +822,176 @@ def test_sync_route_policy(path: str, allowed: bool) -> None:
     assert desktop_auth.desktop_sync_route_allowed(path) is allowed
 
 
+def test_only_the_skill_calls_of_the_sync_are_open() -> None:
+    """A Mac token reaches the five calls of the skills sync, and no other method or path of the skills."""
+    application = FastAPI()
+    application.include_router(create_skills_router(job_store=MagicMock()))
+    calls = {
+        (method, route.path) for route in application.routes if isinstance(route, APIRoute) for method in route.methods
+    }
+    assert {call for call in calls if desktop_auth.desktop_sync_route_allowed(call[1], call[0])} == {
+        ("GET", "/agent/skills/sync"),
+        ("GET", "/agent/skills/{skill_id}/files"),
+        ("POST", "/agent/skills"),
+        ("PUT", "/agent/skills/{skill_id}"),
+        ("DELETE", "/agent/skills/{skill_id}"),
+    }
+    assert not desktop_auth.desktop_sync_route_allowed("/agent/skills/new-route", "GET")
+
+
+def test_the_server_names_the_writer_of_a_skill(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the caller's own token decides who wrote a version, and a web switch does not change it (SKY-1407)."""
+    client, engine, _ = harness
+    store: Any = _Store(engine)
+    store.get_effective_user_storage_quota = lambda _username: 10**9
+    store.compute_user_storage = lambda _username: MagicMock(total=0)
+    monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
+    client.app.include_router(create_skills_router(job_store=store))
+    pat = _bearer(client.post("/settings/api-token").json()["token"])
+    one, two = (_bearer(_link(client)["access_token"]) for _ in range(2))
+    web: dict[str, str] = {}
+
+    def upload(method: str, path: str, caller: dict[str, str], name: str) -> Any:
+        """Send the files of a skill, with a claim about the writer.
+
+        Args:
+            method: The HTTP verb, which the instructions name, so a change is a new version.
+            path: The path.
+            caller: The caller's headers.
+            name: The skill's name.
+
+        Returns:
+            The answer.
+        """
+        return client.request(
+            method,
+            path + ("&" if "?" in path else "?") + "written_by=web",
+            data={"paths": json.dumps([f"{name}/SKILL.md"])},
+            files=[("files", ("file", method.encode()))],
+            headers=caller,
+        )
+
+    def writers(caller: dict[str, str]) -> dict[str, str]:
+        """Read who wrote each skill.
+
+        Args:
+            caller: The caller's headers.
+
+        Returns:
+            The writer by the skill's name.
+        """
+        state = client.get("/agent/skills/sync", headers=caller).json()
+        return {row["name"]: row["written_by"] for row in state["skills"]}
+
+    ids: dict[str, str] = {}
+    session_override = client.app.dependency_overrides.pop(get_authenticated_user)
+    for name, caller in {"by-one": one, "by-pat": pat}.items():
+        answer = upload("POST", "/agent/skills", caller, name)
+        assert answer.status_code == 201, answer.text
+        ids[name] = answer.json()["id"]
+    client.app.dependency_overrides[get_authenticated_user] = session_override
+    ids["by-web"] = upload("POST", "/agent/skills", web, "by-web").json()["id"]
+    for enabled in (False, True):
+        assert client.patch(f"/agent/skills/{ids['by-one']}", json={"enabled": enabled}).status_code == 200
+    client.app.dependency_overrides.pop(get_authenticated_user)
+
+    assert writers(one) == {"by-one": "this_mac", "by-pat": "api_token", "by-web": "web"}
+    assert writers(two) == {"by-one": "mac", "by-pat": "api_token", "by-web": "web"}
+    digest = next(
+        row["digest"]
+        for row in client.get("/agent/skills/sync", headers=two).json()["skills"]
+        if row["name"] == "by-web"
+    )
+    changed = upload("PUT", f"/agent/skills/{ids['by-web']}?digest={digest}", two, "by-web")
+    assert changed.status_code == 200, changed.text
+    assert writers(one)["by-web"] == "mac"
+    assert writers(two)["by-web"] == "this_mac"
+    # A row from before the column, or from an older server during a deploy, is not the web's.
+    for stored in (None, "", "artifact_job", "a later kind"):
+        with Session(engine) as session, session.begin():
+            session.execute(update(AccountSkillModel).values(written_by=stored))
+        assert set(writers(one).values()) == {"unknown"}
+    for method, path in (("GET", "/agent/skills"), ("PATCH", f"/agent/skills/{ids['by-web']}")):
+        answer = client.request(method, path, json={"enabled": False}, headers=one)
+        assert (answer.status_code, _code(answer)) == (401, "auth.desktop_token_not_allowed")
+
+
+@pytest.mark.parametrize(
+    ("credential", "writer"),
+    [
+        ("web session", "web"),
+        ("mac link", "this_mac"),
+        ("mac link without the sync scope", 403),
+        ("mac refresh token", 401),
+        ("personal access token", "api_token"),
+        ("mcp token", 401),
+        ("artifact job token", 401),
+    ],
+)
+def test_only_a_web_session_writes_as_the_web(
+    harness: Any, monkeypatch: pytest.MonkeyPatch, credential: str, writer: str | int
+) -> None:
+    """Each other kind of token is refused, or the server names it, so no Mac trusts its version (SKY-1407)."""
+    client, engine, _ = harness
+    store: Any = _Store(engine)
+    store.get_effective_user_storage_quota = lambda _username: 10**9
+    store.compute_user_storage = lambda _username: MagicMock(total=0)
+    monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
+    key = secrets.token_hex(16)
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(key))
+    client.app.include_router(create_skills_router(job_store=store))
+    link = _link(client)
+    tokens = {
+        "web session": session_token("alice@example.test", key),
+        "mac link": link["access_token"],
+        "mac link without the sync scope": _link(client, scope="connectors")["access_token"],
+        "mac refresh token": link["refresh_token"],
+        "personal access token": client.post("/settings/api-token").json()["token"],
+        "mcp token": f"skym_at_{secrets.token_hex(16)}",
+        "artifact job token": f"skyj_{secrets.token_hex(16)}",
+    }
+    client.app.dependency_overrides.pop(get_authenticated_user)
+    answer = client.post(
+        "/agent/skills",
+        data={"paths": json.dumps(["greet/SKILL.md"])},
+        files=[("files", ("file", b"Hi."))],
+        headers=_bearer(tokens[credential]),
+    )
+    state = client.get("/agent/skills/sync", headers=_bearer(link["access_token"])).json()
+    if isinstance(writer, int):
+        assert answer.status_code == writer, answer.text
+        assert state["skills"] == []
+        return
+    assert answer.status_code == 201, answer.text
+    assert [row["written_by"] for row in state["skills"]] == [writer]
+
+
+@pytest.mark.parametrize("channel", ["desktop", "api_token", "artifact_job", "a later kind"])
+def test_a_marked_channel_is_never_the_web(channel: str) -> None:
+    """A token without a link, or of a kind that comes later, does not count as the web session (SKY-1407)."""
+    request: Any = MagicMock()
+    request.state.auth_channel = channel
+    assert _writer(request, AuthenticatedUser(username="alice@example.test", role="user", groups=())) == channel
+
+
 def test_policy_cases_are_live_routes(live_route_paths: set[str]) -> None:
     """Every policy case names a route the app really serves."""
     assert {path for path, _ in _POLICY_CASES} - live_route_paths == set()
+
+
+@pytest.mark.parametrize("write", [web_skills.store_skill, web_skills.replace_skill])
+def test_each_caller_must_name_the_writer(write: Any) -> None:
+    """A new caller that forgets the writer fails. Its version must not count as the web session's (SKY-1407)."""
+    written_by = signature(write).parameters["written_by"]
+    assert written_by.kind is written_by.KEYWORD_ONLY
+    assert written_by.default is written_by.empty
+
+
+def test_no_agent_tool_reaches_the_skill_routes() -> None:
+    """The agent and the remote MCP server act with a session token, so a skill route would name them the web."""
+    routes = [route for route in create_skills_router(job_store=MagicMock()).routes if isinstance(route, APIRoute)]
+    assert routes
+    assert [route.path for route in routes if AGENT_TAG in route.tags] == []
 
 
 def test_removed_account_index_routes_are_not_served() -> None:
@@ -998,10 +1225,10 @@ def test_new_link_sends_a_notice(harness: Any, mailbox: Mailbox) -> None:
     assert len(mailbox) == 1
     to, subject, body, html_body = mailbox[0]
     assert to == "alice@example.test"
-    assert "linked" in subject.lower()
+    assert subject == "A computer was linked to your Skynet account"
     assert body == (
-        'The Mac "Alice\'s MacBook Pro" is now linked to your Skynet account.\n\n'
-        "If you did not link this Mac, open Settings > Security on the Skynet website and remove it."
+        'The computer "Alice\'s MacBook Pro" is now linked to your Skynet account.\n\n'
+        "If you did not link this computer, open Settings > Security on the Skynet website and remove it."
     )
     assert "skyl_" not in body
     assert html_body.startswith("<!doctype html>")
@@ -1024,15 +1251,15 @@ def test_reuse_revocation_sends_a_notice(harness: Any, mailbox: Mailbox) -> None
     assert len(mailbox) == 1
     to, subject, body, html_body = mailbox[0]
     assert to == "alice@example.test"
-    assert "removed" in subject.lower()
+    assert subject == "Skynet removed a linked computer"
     assert body == (
-        'Skynet removed the link to the Mac "Alice\'s MacBook Pro". '
-        "An old sign-in token of this Mac was used again. Someone can have a copy of it.\n\n"
-        "To continue, link the Mac again from the Skynet app."
+        'Skynet removed the link to the computer "Alice\'s MacBook Pro". '
+        "An old sign-in token of this computer was used again. Someone can have a copy of it.\n\n"
+        "To continue, link the computer again from the Skynet app."
     )
     assert html_body.startswith("<!doctype html>")
     assert "Alice&#x27;s MacBook Pro" in html_body
-    assert "link the Mac again from the Skynet app" in html_body
+    assert "link the computer again from the Skynet app" in html_body
     assert 'class="sk-btn-a"' not in html_body
 
 
@@ -1647,3 +1874,123 @@ def test_email_start_reports_a_failed_send(harness: Any, monkeypatch: pytest.Mon
     response = client.post("/desktop/link/email/start", json={"email": "alice@example.test"})
 
     assert (response.status_code, _code(response)) == (502, "accounts.email_send_failed")
+
+
+_SECRET = "sk-test-desktop-export-0001"
+
+
+def _stored_key(engine: Any) -> str:
+    """Store one OpenAI key for Alice with no provider probe and return its id.
+
+    Args:
+        engine: The harness engine.
+
+    Returns:
+        The key id.
+    """
+    vault = ProviderKeyVault(engine=engine)
+    key = SyncedKey(
+        id="",
+        provider="openai",
+        label="Work",
+        api_base=None,
+        params={},
+        secret=_SECRET,
+        status="verified",
+        disabled=False,
+    )
+    vault.store_synced_key("alice@example.test", key, key_id=None, hosted_key_id="h", digest="d", hosted_account="a")
+    return vault.list_keys("alice@example.test").keys[0].id
+
+
+def test_byok_export_gives_secrets_to_a_desktop_token(harness: Any, connector_vault: ConnectorVault) -> None:
+    """A desktop ``sync`` token reads the account's keys with secrets, and nothing caches them (SKY-1363)."""
+    client, engine, _ = harness
+    key_id = _stored_key(engine)
+    pair = _link(client)
+    client.app.dependency_overrides.clear()
+
+    response = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"]))
+
+    assert response.status_code == 200, response.text
+    assert response.headers["cache-control"] == "no-store"
+    assert response.json()["account"].startswith("alice@example.test|")
+    [key] = response.json()["keys"]
+    assert key["id"] == key_id
+    assert key["secret"] == _SECRET
+    assert (key["provider"], key["label"], key["status"], key["disabled"]) == ("openai", "Work", "verified", False)
+
+
+def test_byok_export_names_a_recreated_account_as_another_account(
+    harness: Any, connector_vault: ConnectorVault
+) -> None:
+    """The same email after an account delete and a new sign-up gives a new account id, so the Mac deletes nothing."""
+    client, engine, _ = harness
+    pair = _link(client)
+    client.app.dependency_overrides.clear()
+    first = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"])).json()["account"]
+    with Session(engine) as session:
+        user = session.get(UserModel, "alice@example.test")
+        assert user is not None
+        user.created_at = user.created_at + timedelta(days=1)
+        session.commit()
+
+    again = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"])).json()["account"]
+
+    assert again.startswith("alice@example.test|")
+    assert again != first
+
+
+def test_byok_export_refuses_web_sessions_and_api_tokens(harness: Any, connector_vault: ConnectorVault) -> None:
+    """A web session, an API token or a refresh token never reads a stored secret (SKY-1363)."""
+    client, engine, _ = harness
+    _stored_key(engine)
+    pat = client.post("/settings/api-token").json()["token"]
+    pair = _link(client)
+
+    session = client.get("/desktop/v1/byok-keys")
+    assert session.status_code == 401
+    assert _SECRET not in session.text
+    client.app.dependency_overrides.clear()
+    for token in (pat, "eyJhbGciOiJIUzI1NiJ9.e30.sig", pair["refresh_token"]):
+        response = client.get("/desktop/v1/byok-keys", headers=_bearer(token))
+        assert response.status_code == 401
+        assert _SECRET not in response.text
+
+
+def test_byok_export_needs_the_sync_scope(harness: Any, connector_vault: ConnectorVault) -> None:
+    """A link without ``sync`` cannot read the keys."""
+    client, engine, _ = harness
+    _stored_key(engine)
+    pair = _link(client, scope="identity")
+    client.app.dependency_overrides.clear()
+
+    response = client.get("/desktop/v1/byok-keys", headers=_bearer(pair["access_token"]))
+
+    assert response.status_code == 403
+    assert _code(response) == "desktop.scope_missing"
+
+
+def test_sync_token_writes_byok_keys_but_not_their_routing(harness: Any, connector_vault: ConnectorVault) -> None:
+    """A desktop ``sync`` token changes and deletes keys, but cannot reroute their spend (SKY-1363)."""
+    client, engine, _ = harness
+    store = _Store(engine)
+    client.app.include_router(create_billing_router(job_store=store))
+    client.app.include_router(create_model_privacy_router(job_store=store))
+    key_id = _stored_key(engine)
+    pair = _link(client)
+    client.app.dependency_overrides.clear()
+    headers = _bearer(pair["access_token"])
+
+    listed = client.get("/billing/byok/keys", headers=headers)
+    assert listed.status_code == 200, listed.text
+    assert _SECRET not in listed.text
+    renamed = client.patch(f"/billing/byok/keys/{key_id}", json={"label": "Home", "disabled": True}, headers=headers)
+    assert renamed.status_code == 200, renamed.text
+    assert (renamed.json()["label"], renamed.json()["disabled"]) == ("Home", True)
+    routing = client.patch(f"/billing/byok/keys/{key_id}/routing", json={"mode": "byok_only"}, headers=headers)
+    assert routing.status_code == 401
+    assert _code(routing) == "auth.desktop_token_not_allowed"
+    deleted = client.delete(f"/billing/byok/keys/{key_id}", headers=headers)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["keys"] == []

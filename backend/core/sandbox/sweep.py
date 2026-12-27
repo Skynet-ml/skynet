@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import functools
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from pathlib import Path
+from typing import IO, TYPE_CHECKING, Any, cast
 
 from core.config import settings
+from core.platform_compat import lock_file
 
 from . import sync_bridge
 from .errors import SandboxFatalError
@@ -28,6 +30,8 @@ logger = logging.getLogger(__name__)
 _DOCKER = "docker"
 _APPLE_CONTAINER = "apple_container"
 _VERCEL = "vercel"
+# Open until this process ends: the lock on it tells other backends that this one runs.
+_owner_lock: IO[bytes] | None = None
 
 
 def stop_job_sandboxes(job_id: str, *, local_mode: bool, docker_bin: str) -> int | None:
@@ -74,6 +78,43 @@ def remove_idle_sandbox_networks(docker_bin: str) -> int:
         logger.info("Skipped the idle Docker sandbox network cleanup: %s", error)
         return 0
     return sync_bridge.run(functools.partial(docker.remove_idle_networks, docker_bin=docker_bin))
+
+
+def remove_orphan_docker_sandboxes(docker_bin: str) -> int:
+    """Remove the Docker job boxes, and their networks, that a killed backend left running on Windows.
+
+    Each backend holds a lock in its state folder until its process ends, also after a crash. So a free lock
+    proves that the last backend of this folder is gone. Boxes of a backend with another folder stay. Call it
+    only before any box of this backend opens.
+
+    Args:
+        docker_bin: The Docker CLI path.
+
+    Returns:
+        The number of boxes removed, or ``0`` on a host that is not Windows, or when another backend uses the
+        state folder or the Docker provider cannot load here.
+    """
+    global _owner_lock
+    try:
+        docker = cast("type[DockerEnvironment]", load_provider(_DOCKER))
+    except SandboxFatalError as error:
+        logger.info("Skipped the orphan Docker sandbox cleanup: %s", error)
+        return 0
+    owner = docker.backend_owner()
+    if owner is None:
+        return 0
+    try:
+        handle = (Path(settings.local_state_dir) / "sandbox-owner.lock").open("ab")
+        try:
+            lock_file(handle, blocking=False)
+        except OSError:
+            handle.close()
+            raise
+    except OSError as error:
+        logger.info("Skipped the orphan Docker sandbox cleanup: %s", error)
+        return 0
+    _owner_lock = handle
+    return sync_bridge.run(functools.partial(docker.remove_orphan_job_sandboxes, owner, docker_bin=docker_bin))
 
 
 def remove_orphan_container_sandboxes(container_bin: str) -> int:

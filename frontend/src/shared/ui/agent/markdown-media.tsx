@@ -10,10 +10,10 @@
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
-import { CaretLeft, CaretRight, Image as ImageIcon } from "@/shared/ui/icons";
-import { Button } from "@/shared/ui/primitives/button";
-import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
+import { Image as ImageIcon } from "@/shared/ui/icons";
+import { FileLinkMenu, type FileTarget } from "./file-actions";
 import { isInlineImageSrc, remoteImageHost } from "./markdown-source";
+import { ChatImage, MediaViewer } from "./media-attachments";
 
 // The image URLs the reader chose to load, for this page load. The choice is
 // per URL, not per host: a later reply could put data in a new URL's query on
@@ -48,19 +48,8 @@ export const ImageGalleryContext = React.createContext<ImageGallery | null>(null
  *   src: The image URL from the Markdown.
  *   alt: Its alt text.
  *   index: Its place in the message's gallery; a click opens the viewer there.
- *   inViewer: The image is in the viewer, so it fills the view and is not a button.
  */
-export function MarkdownImage({
-  src,
-  alt,
-  index,
-  inViewer = false,
-}: {
-  src: string;
-  alt: string;
-  index?: number;
-  inViewer?: boolean;
-}) {
+export function MarkdownImage({ src, alt, index }: { src: string; alt: string; index?: number }) {
   const gallery = React.useContext(ImageGalleryContext);
   const host = isInlineImageSrc(src) ? null : remoteImageHost(src);
   const shown = React.useSyncExternalStore(
@@ -68,15 +57,6 @@ export function MarkdownImage({
     () => host !== null && shownImages.has(src),
     () => false,
   );
-  const [failed, setFailed] = React.useState(false);
-  if (failed || (!isInlineImageSrc(src) && host === null)) {
-    return (
-      <span className="md-image-note" role="img" aria-label={alt || undefined}>
-        <ImageIcon className="size-4" aria-hidden="true" />
-        {msg("shared.agent.image_unavailable")}
-      </span>
-    );
-  }
   if (host !== null && !shown) {
     return (
       <button
@@ -96,34 +76,35 @@ export function MarkdownImage({
       </button>
     );
   }
-  const img = (
-    <img
-      src={src}
-      alt={alt}
-      loading="lazy"
-      referrerPolicy="no-referrer"
-      className={inViewer ? "max-h-[80vh] max-w-full object-contain" : undefined}
-      onError={() => setFailed(true)}
-    />
-  );
-  if (inViewer || !gallery || index === undefined) return img;
+  const blocked = !isInlineImageSrc(src) && host === null;
   return (
-    <button
-      type="button"
-      className="md-image-button"
-      aria-label={msg("shared.agent.zoom_image", { alt: alt || "" })}
-      onClick={(e) => {
-        e.preventDefault();
-        gallery.open(index);
+    <ChatImage
+      key={src}
+      media={{
+        id: src,
+        name: alt || msg("shared.agent.media_preview_image"),
+        kind: "image",
+        url: src,
+        problem: msg("shared.agent.image_unavailable"),
+        ...(blocked ? { status: "failed" as const } : {}),
       }}
-    >
-      {img}
-    </button>
+      size="large"
+      alt={alt}
+      onOpen={
+        gallery && index !== undefined
+          ? (e) => {
+              e.preventDefault();
+              gallery.open(index);
+            }
+          : undefined
+      }
+    />
   );
 }
 
 /**
- * The image viewer of one message, with previous and next, as in Codex.
+ * The viewer of one message's images. It pages through the images that show in the message;
+ * a remote image that the reader did not load stays out, so the viewer never loads it.
  *
  * Args:
  *   images: The message's images, in order.
@@ -139,47 +120,20 @@ export function ImageViewer({
   index: number | null;
   onIndex: (index: number | null) => void;
 }) {
-  const image = index === null ? undefined : images[index];
-  const step = (by: number) => {
-    if (index === null || images.length < 2) return;
-    onIndex((index + by + images.length) % images.length);
-  };
+  if (!images.length) return null;
+  const media = images.flatMap(({ src, alt }, i) =>
+    isInlineImageSrc(src) || shownImages.has(src)
+      ? [{ id: String(i), name: alt || msg("shared.agent.media_preview_image"), kind: "image" as const, url: src }]
+      : [],
+  );
+  const at = media.findIndex((m) => m.id === String(index));
   return (
-    <Dialog open={image !== undefined} onOpenChange={(open) => !open && onIndex(null)}>
-      <DialogContent
-        aria-describedby={undefined}
-        className="flex w-fit max-w-[calc(100%-2rem)] items-center justify-center px-4 pt-12 pb-6 sm:max-w-[90vw]"
-        onKeyDown={(e) => {
-          if (e.key === "ArrowLeft") step(-1);
-          if (e.key === "ArrowRight") step(1);
-        }}
-      >
-        <DialogTitle className="sr-only">
-          {image?.alt || msg("shared.agent.image_viewer")}
-        </DialogTitle>
-        {image && <MarkdownImage key={index} src={image.src} alt={image.alt} inViewer />}
-        {images.length > 1 && (
-          <div dir="ltr" className="absolute top-3 start-3 flex gap-1">
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={msg("shared.agent.previous_image")}
-              onClick={() => step(-1)}
-            >
-              <CaretLeft className="size-3.5" aria-hidden="true" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={msg("shared.agent.next_image")}
-              onClick={() => step(1)}
-            >
-              <CaretRight className="size-3.5" aria-hidden="true" />
-            </Button>
-          </div>
-        )}
-      </DialogContent>
-    </Dialog>
+    <MediaViewer
+      media={media}
+      index={at < 0 ? null : at}
+      onIndex={(i) => onIndex(Number(media[i]?.id))}
+      onClose={() => onIndex(null)}
+    />
   );
 }
 
@@ -203,6 +157,8 @@ export interface FileLinks {
   open: (path: string, line: number | null, reveal: boolean) => void;
   /** The path opens on this computer, so Cmd-click can show it in Finder. */
   local: boolean;
+  /** The file behind a path, for the link's right-click menu. */
+  target: (path: string) => FileTarget;
 }
 
 export const FileLinkContext = React.createContext<FileLinks | null>(null);
@@ -227,20 +183,62 @@ export function FileLinkCode({
   line: number | null;
   links: FileLinks;
 }) {
+  const press = React.useRef<{ x: number; y: number; touch: boolean; up: boolean } | null>(null);
+  // An inline span, not a button: a button is one box, so a long path could not
+  // wrap inside its chip, and the touch rule for buttons made its row 44px high.
   return (
     <code dir="ltr" className="md-file-link">
-      <button
-        type="button"
-        title={links.local ? msg("shared.agent.open_file_local_hint") : undefined}
-        aria-label={msg("shared.agent.open_file", { path })}
-        onClick={(e) => {
-          // The path may sit in a Markdown link; one click must not also follow it.
-          e.preventDefault();
-          links.open(path, line, links.local && (e.metaKey || e.ctrlKey));
-        }}
-      >
-        {text}
-      </button>
+      <FileLinkMenu target={() => links.target(path)}>
+        <span
+          role="button"
+          tabIndex={0}
+          className="rounded-sm focus-visible:ring-2 focus-visible:ring-ring"
+          title={links.local ? msg("shared.agent.open_file_local_hint") : undefined}
+          aria-label={msg("shared.agent.open_file", { path })}
+          onPointerDown={(e) => {
+            const touch = e.pointerType === "touch";
+            press.current = { x: e.clientX, y: e.clientY, touch, up: false };
+          }}
+          onPointerUp={() => {
+            if (press.current) press.current.up = true;
+          }}
+          onContextMenu={(e) => {
+            // A tap on selected text asks for the menu after the finger is up, and
+            // the menu would take the click. A long press asks while it is down.
+            if (press.current?.touch && press.current.up) e.preventDefault();
+          }}
+          onClick={(e) => {
+            // The path may sit in a Markdown link; one click must not also follow it.
+            e.preventDefault();
+            const from = press.current;
+            press.current = null;
+            // The end of a drag that selects the name is not a click on it. A click
+            // from a script or assistive technology has detail 0. A finger moves a
+            // little in a normal tap, and a touch drag scrolls.
+            if (
+              from &&
+              !from.touch &&
+              e.detail > 0 &&
+              Math.hypot(e.clientX - from.x, e.clientY - from.y) > 4 &&
+              window.getSelection()?.isCollapsed === false
+            )
+              return;
+            links.open(path, line, links.local && (e.metaKey || e.ctrlKey));
+          }}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+            e.preventDefault();
+            if (!e.repeat) links.open(path, line, links.local && (e.metaKey || e.ctrlKey));
+          }}
+        >
+          {text.split(/([/\\])/).map((part, i) => (
+            <React.Fragment key={i}>
+              {part}
+              {i % 2 === 1 && <wbr />}
+            </React.Fragment>
+          ))}
+        </span>
+      </FileLinkMenu>
     </code>
   );
 }

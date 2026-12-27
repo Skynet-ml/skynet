@@ -50,14 +50,14 @@ def test_host_token_uses_the_host_oauth_app(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_host_token_missing_connection_is_a_fetch_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A missing or expired connection asks the user to connect the host again."""
+    """A missing connection asks the user to connect the host."""
 
     def refuse(*_args: Any) -> str:
         """Fail as the vault does for a missing connection."""
         raise DomainError("connectors.not_connected", status=404)
 
     monkeypatch.setattr(repo_hosts, "current_oauth_token", refuse)
-    with pytest.raises(RepoFetchError, match="Connect GitLab again"):
+    with pytest.raises(RepoFetchError, match=r"^Connect GitLab: this account has no GitLab connection"):
         repo_hosts.host_token(object(), "alice", "gitlab")
 
 
@@ -187,6 +187,6 @@ def test_the_mac_never_reads_a_host_token_from_the_vault(
         repo_hosts.host_token(None, "alice", provider)
 
     message = str(raised.value)
-    assert f"The Mac app reads only public {name} repositories and cannot push to {name}." in message
+    assert f"The desktop app reads only public {name} repositories and cannot push to {name}." in message
     assert "gh auth login" not in message
     assert "git credentials" not in message

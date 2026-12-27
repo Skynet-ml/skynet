@@ -24,8 +24,8 @@ def test_run_worker_boots_against_the_real_store_signatures(monkeypatch, compact
         "configure_error_reporting",
         "configure_notification_preferences",
         "configure_data_policy",
+        "configure_vendor_counts",
         "get_worker",
-        "start_queue_metrics_refresher",
         "start_orphan_recovery_sweeper",
         "start_embedding_index_sweeper",
         "start_tree_compactor",
@@ -41,6 +41,8 @@ def test_run_worker_boots_against_the_real_store_signatures(monkeypatch, compact
     worker_main.run_worker()
 
     store.recover_orphaned_jobs.assert_called_once_with()
+    # This process serves no /metrics, so nobody can read the queue gauges here.
+    store.get_queue_metrics.assert_not_called()
     worker_main.get_worker.return_value.stop.assert_called_once_with()
     worker_main.start_tree_compactor.assert_called_once_with(store.engine)
     # With None, the run itself is the check: a None in the sweeper list fails at its stop() call.

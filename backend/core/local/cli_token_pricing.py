@@ -474,3 +474,41 @@ def rate_table(state_dir: str) -> RateTable:
         if _table.status == "fresh" and _table.fetched_at_ms is not None and now - _table.fetched_at_ms >= _TTL_MS:
             _table = replace(_table, status="cached")
         return _table
+
+
+def estimate_cost_usd(
+    table: dict[str, ModelRates],
+    model: str,
+    *,
+    input_tokens: int,
+    cached_input_tokens: int,
+    output_tokens: int,
+    cache_write_tokens: int = 0,
+    speed: str = "standard",
+) -> float | None:
+    """Estimate one model call's cost at list price, as the local Usage tab prices it (SKY-1353).
+
+    Args:
+        table: The rates from :func:`rate_table`.
+        model: The CLI's model name.
+        input_tokens: Input tokens, the cache reads and writes included.
+        cached_input_tokens: The cache reads in ``input_tokens``.
+        output_tokens: Output tokens, reasoning included.
+        cache_write_tokens: The cache writes in ``input_tokens``.
+        speed: ``standard``, ``fast`` or ``ultrafast``.
+
+    Returns:
+        The cost in USD, or ``None`` when the table has no price for ``model``.
+    """
+    rates = lookup_rates(table, model)
+    if rates is None:
+        return None
+    cached = min(max(0, cached_input_tokens), max(0, input_tokens))
+    writes = min(max(0, cache_write_tokens), max(0, input_tokens) - cached)
+    totals = {
+        "uncached": max(0, input_tokens) - cached - writes,
+        "cached": cached,
+        "cache_creation": writes,
+        "output": output_tokens,
+    }
+    return price_record(rates, totals, speed=speed).cost_usd

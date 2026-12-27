@@ -1,18 +1,20 @@
 /**
  * Pure helpers for the Mac app's chat model menu and the local usage labels.
- * Both chat sides list models from the linked web account: the Web side its
- * whole catalog, the Local side its OpenRouter rows, which the Mac's own
- * backend runs. When the Mac's own `claude` CLI is signed in, the Local side
- * lists its models instead (SKY-1286). The Local side also lists the models of
- * the custom endpoints saved on this Mac.
+ * The Web side lists the linked web account's whole catalog. The Local side
+ * lists three sources (SKY-1361): the Mac's own signed-in CLIs (SKY-1286),
+ * the keys saved on this Mac (the OpenRouter key and custom endpoints), and
+ * Managed, the web account's OpenRouter rows that run on Skynet credits.
  */
 import {
+  HOST_CLI_PROVIDERS,
   SUBSCRIPTION_CLIS,
   type SubscriptionCli,
   subscriptionFromPick,
   subscriptionPick,
 } from "@/shared/lib/cli-providers";
-import { effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
+import { CHAT_MODES, type ChatMode } from "@/shared/lib/chat-mode";
+import { EFFORT_ORDER, effortsFor, supportsEffortSlider, unpickedEffort } from "@/shared/lib/model-efforts";
+import { modelLabName } from "@/shared/lib/model-provider";
 import type {
   BlackboxHarness,
   BlackboxProposer,
@@ -20,6 +22,7 @@ import type {
   ModelCatalogResponse,
 } from "@/shared/types/api";
 import type { RunUsageRow } from "@/shared/types/run-usage";
+import type { ModelMention } from "@/shared/ui/agent/file-mentions";
 
 /**
  * The effort an agent request sends with `sent`, the model it resolved for the
@@ -68,7 +71,6 @@ export function webMenuModels(
   const allModels = (catalog ?? []).filter(
     (row) =>
       row.available &&
-      menuListable(row) &&
       (!openRouterOnly || isOpenRouterModelId(row.value) || isHostCliModelId(row.value)),
   );
   const featured = allModels.filter((row) => row.featured || row.is_default);
@@ -98,32 +100,9 @@ export function webAgentModel(
   return models[0]?.value ?? null;
 }
 
-/**
- * The model a Local-side request sends when no CLI or hosted row resolves: the
- * first custom-endpoint row, which the chip names when no pick applies here.
- */
-export function customFallbackModel(
-  pick: string | null,
-  custom: CatalogModel[] | null,
-): string | null {
-  return pick && !otherSidePick(pick, "local") ? null : (custom?.[0]?.value ?? null);
-}
-
-// The Mac's own agent CLIs that the local backend can chat through
-// (SKY-1293): a model id is `<provider id>/<model>`. Brand names stay as is.
-// The backend also lists each public ACP registry agent as `acp:<id>`; those
-// are not known ahead, so their label comes from the backend's row.
-export const HOST_CLI_PROVIDERS: Readonly<Record<string, string>> = {
-  "claude-code": "Claude Code",
-  "codex-cli": "Codex",
-  antigravity: "Antigravity",
-  kiro: "Kiro",
-  copilot: "GitHub Copilot",
-  opencode: "OpenCode",
-  pi: "Pi",
-  muse: "Muse",
-  fx: "fx",
-};
+export const ANTIGRAVITY = "antigravity";
+// The one Antigravity row until the user picks Antigravity: its real list can open a browser sign-in.
+export const ANTIGRAVITY_DEFAULT = "antigravity/default";
 
 /** The host CLI provider id of a `<provider id>/<model>` id, else null. */
 export function hostCliProvider(model: string | null | undefined): string | null {
@@ -138,19 +117,41 @@ export function isHostCliModelId(model: string | null | undefined): boolean {
   return hostCliProvider(model) !== null;
 }
 
-/**
- * Whether the composer menu lists a row: one that takes the effort slider, a
- * local CLI's, whose CLI may take no effort level, or a custom endpoint's row
- * from customEndpointCatalog, which takes one only when its endpoint declares
- * thinking.
- */
-export function menuListable(row: CatalogModel): boolean {
-  return supportsEffortSlider(row) || isHostCliModelId(row.value) || customEndpointRows.has(row);
+/** Sort `rows` by CLI as the backend lists them; the ACP registry agents stay last, in their own order. */
+export function inCliOrder<T extends { value: string }>(rows: readonly T[]): T[] {
+  const ids = Object.keys(HOST_CLI_PROVIDERS);
+  const place = (row: T) => {
+    const index = ids.indexOf(hostCliProvider(row.value) ?? "");
+    return index < 0 ? ids.length : index;
+  };
+  return [...rows].sort((a, b) => place(a) - place(b));
 }
 
-// The rows customEndpointCatalog made. Only these custom-endpoint rows skip
-// the effort rule, so the web account's own custom rows stay as they are.
+// The rows customEndpointCatalog made.
 const customEndpointRows = new WeakSet<CatalogModel>();
+
+// The rows of a saved Antigravity pick whose model Antigravity did not list yet.
+const unlistedPickRows = new WeakSet<CatalogModel>();
+
+// The name of the saved key behind each row the two key catalogs made.
+const keyNames = new WeakMap<CatalogModel, string>();
+
+/**
+ * The name of the saved key a BYOK row runs on, for its menu header
+ * (SKY-1361): a custom endpoint's own name, else its provider's name.
+ */
+export function ownKeyName(row: CatalogModel): string {
+  const slug = row.byok_provider ?? row.provider;
+  // modelLabName names model labs, and OpenRouter is no lab.
+  return keyNames.get(row) ?? (slug === OPENROUTER_KEY ? "OpenRouter" : modelLabName(slug));
+}
+
+// The CLI's own name behind each row hostCliCatalog made; a registry agent has no other source for it.
+const cliNames = new WeakMap<CatalogModel, string>();
+
+// The OpenRouter key's rows that openRouterKeyCatalog made. Like the custom-endpoint
+// rows they load on their own, so they alone never judge a saved pick.
+const openRouterKeyRows = new WeakSet<CatalogModel>();
 
 /** Whether a row is a custom endpoint's: the backend keys its id as `<provider>::<model>`. */
 function isKeyedCustomRow(model: CatalogModel): boolean {
@@ -194,23 +195,102 @@ export function customEndpointCatalog(
       is_default: false,
     };
     customEndpointRows.add(row);
+    if (name) keyNames.set(row, name);
     return row;
   });
 }
 
+const OPENROUTER_KEY = "openrouter";
+
 /**
- * A Local-side menu with the custom-endpoint rows added after its own rows.
- * A row the menu already lists keeps its place.
+ * The models of the OpenRouter key saved on this Mac, from the local
+ * `/billing/byok/models` list. Managed lists the same OpenRouter ids, so each
+ * row gets the keyed id `openrouter::<id>`: the backend runs a keyed pick on
+ * the key and a plain one on Skynet credits (SKY-1361).
  */
-export function withCustomEndpointRows(
-  menu: { models: CatalogModel[]; allModels: CatalogModel[] },
-  custom: CatalogModel[] | null | undefined,
-): { models: CatalogModel[]; allModels: CatalogModel[] } {
-  const added = (custom ?? []).filter(
-    (row) => !menu.allModels.some((model) => model.value === row.value),
+export function openRouterKeyCatalog(
+  catalog: ModelCatalogResponse | null | undefined,
+): CatalogModel[] {
+  const name =
+    catalog?.providers?.find((provider) => provider.slug === OPENROUTER_KEY)?.label ?? "OpenRouter";
+  return (catalog?.models ?? [])
+    .filter(
+      (model) =>
+        model.available &&
+        model.byok_provider === OPENROUTER_KEY &&
+        isOpenRouterModelId(model.value),
+    )
+    .map((model) => {
+      const row = { ...model, value: `${OPENROUTER_KEY}::${model.value}`, is_default: false };
+      openRouterKeyRows.add(row);
+      keyNames.set(row, name);
+      return row;
+    });
+}
+
+/**
+ * The Local side's rows in section order: the signed-in CLIs, the keys saved
+ * on this Mac, then Managed. Managed is the web account's OpenRouter rows that
+ * run on Skynet credits, its suggested rows first and then the rest, each
+ * once. With no linked account `hosted` is empty and Managed has no rows. The
+ * first row runs with no pick.
+ *
+ * A plain OpenRouter `pick` saved before SKY-1361 that Managed does not list
+ * names the key's row under that plain id, so the pick stays. The request
+ * sends its keyed id (localRequestModel), so it runs on the key.
+ *
+ * A saved Antigravity `pick` keeps a row until Antigravity lists its models,
+ * so the chat does not move to another CLI.
+ */
+export function localMenuModels(
+  cli: CatalogModel[] | null | undefined,
+  keys: CatalogModel[] | null | undefined,
+  hosted: CatalogModel[] | null | undefined,
+  pick: string | null = null,
+): CatalogModel[] {
+  const managed = webMenuModels(
+    hosted?.filter((row) => !row.byok_provider),
+    null,
+    true,
   );
-  if (!added.length) return menu;
-  return { models: [...menu.models, ...added], allModels: [...menu.allModels, ...added] };
+  const legacy =
+    pick && isOpenRouterModelId(pick) && !managed.allModels.some((row) => row.value === pick)
+      ? `${OPENROUTER_KEY}::${pick}`
+      : null;
+  const keyRows = (keys ?? []).map((row) => {
+    if (row.value !== legacy || !openRouterKeyRows.has(row)) return row;
+    const plain = { ...row, value: pick! };
+    openRouterKeyRows.add(plain);
+    keyNames.set(plain, ownKeyName(row));
+    return plain;
+  });
+  const cliRows = (cli ?? []).flatMap((row) => {
+    if (row.value !== ANTIGRAVITY_DEFAULT || !pick || hostCliProvider(pick) !== ANTIGRAVITY) return [row];
+    if (antigravityListed(cli ?? [])) return [row];
+    const label = pick.slice(ANTIGRAVITY.length + 1);
+    const saved = { ...row, value: pick, label, display_name: label, is_default: false };
+    unlistedPickRows.add(saved);
+    cliNames.set(saved, cliNames.get(row) ?? HOST_CLI_PROVIDERS[ANTIGRAVITY]!);
+    return [row, saved];
+  });
+  const rows = [...cliRows, ...keyRows, ...managed.models, ...managed.allModels];
+  return rows.filter(
+    (row, index) =>
+      row.available && rows.findIndex((r) => r.value === row.value) === index,
+  );
+}
+
+/**
+ * The model id a Local agent request sends for `pick` among the menu `rows`
+ * (localMenuModels): the listed pick, else the first row. A key row listed
+ * under a plain id sends its keyed id, so it runs on the key the menu shows
+ * and never on managed credits.
+ */
+export function localRequestModel(pick: string | null, rows: CatalogModel[]): string | null {
+  const row = (pick ? rows.find((r) => r.value === pick) : undefined) ?? rows[0];
+  if (!row) return null;
+  const keyed = openRouterKeyRows.has(row) && !row.value.startsWith(`${OPENROUTER_KEY}::`);
+  return keyed ? `${OPENROUTER_KEY}::${row.value}` : row.value;
 }
 
 /** One row of the local backend's `/local/host-cli/models` list. */
@@ -223,6 +303,8 @@ export interface HostCliModel {
   reasoning_efforts: string[];
   /** What the model's CLI can do in a chat turn (`plan_mode`, `steer`, `rollback` ...); absent from an older backend. */
   capabilities?: string[];
+  /** The chat modes the CLI can run, strict to free; absent from an older backend. */
+  modes?: string[];
 }
 
 /**
@@ -232,6 +314,33 @@ export interface HostCliModel {
 export function hostCliCapabilityMap(rows: HostCliModel[]): Map<string, ReadonlySet<string>> {
   return new Map(
     rows.flatMap((row) => (Array.isArray(row.capabilities) ? [[row.value, new Set(row.capabilities)]] : [])),
+  );
+}
+
+/** The capabilities or modes of `model`'s CLI. A saved Antigravity model that is not listed yet has those of the default. */
+export function ofHostCliModel<T>(byModel: ReadonlyMap<string, T>, model: string | null | undefined): T | undefined {
+  if (!model) return undefined;
+  const own = byModel.get(model);
+  return own ?? (hostCliProvider(model) === ANTIGRAVITY ? byModel.get(ANTIGRAVITY_DEFAULT) : undefined);
+}
+
+/** Whether `rows` have models that Antigravity itself listed. */
+function antigravityListed(rows: readonly CatalogModel[]): boolean {
+  return rows.some(
+    (row) =>
+      hostCliProvider(row.value) === ANTIGRAVITY &&
+      row.value !== ANTIGRAVITY_DEFAULT &&
+      !unlistedPickRows.has(row),
+  );
+}
+
+/** The chat modes of each host CLI model that lists them, strict to free. */
+export function hostCliModeMap(rows: HostCliModel[]): Map<string, readonly ChatMode[]> {
+  return new Map(
+    rows.flatMap((row) => {
+      const modes = CHAT_MODES.filter((mode) => row.modes?.includes(mode));
+      return modes.length > 0 ? [[row.value, modes] as const] : [];
+    }),
   );
 }
 
@@ -248,7 +357,7 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
     const caps = Array.isArray(row.capabilities) ? row.capabilities : null;
     // A CLI that declares its capabilities but not `effort` takes no effort level.
     const efforts = caps && !caps.includes("effort") ? [] : row.reasoning_efforts;
-    return {
+    const model: CatalogModel = {
       value: row.value,
       label,
       display_name: label,
@@ -261,6 +370,8 @@ export function hostCliCatalog(rows: HostCliModel[]): CatalogModel[] {
       featured: true,
       is_default: index === 0,
     };
+    if (cli) cliNames.set(model, cli);
+    return model;
   });
 }
 
@@ -296,51 +407,28 @@ export function runEstimateLabelKey(
   return "submit.summary.estimate_cost";
 }
 
-/**
- * The usage tab column that sits next to the provider column. The hosted label
- * names a Skynet charge; the local build only draws on its free local balance.
- */
-export function usageChargedKey(
-  localMode: boolean,
-): "usage_tab.charged" | "usage_tab.charged_local" {
-  return localMode ? "usage_tab.charged_local" : "usage_tab.charged";
-}
-
-type UsageNoteRow = Pick<
-  RunUsageRow,
-  "billing" | "charged_cents" | "provider_cents" | "api_rate_cents" | "calls" | "unpriced_calls"
->;
+type UsageNoteRow = Pick<RunUsageRow, "charged_cents" | "api_rate_cents" | "calls">;
 
 /**
- * The note above the local usage table, or null for none. Own-key amounts in
- * the provider column are at API rates and the provider bills the user's key,
- * so that column gets an asterisk and this note. A run whose model calls drew
- * no charge and no provider spend ran on the subscription, so nothing was
- * billed. That claim is final, so it waits until the run stops and its ledger
- * settles, and it applies only to the whole-run view. When the backend priced
- * every call's tokens at API rates, the note also explains the "*" amounts; a
- * run with an unpriced model keeps the plain note, so no partial sum reads as
- * the run's amount. Any other run, and hosted mode, gets no note.
+ * The note above the local usage table, or null for none. A run whose model
+ * calls drew no charge ran on the subscription, so nothing was billed. That
+ * claim is final, so it waits until the run stops and its ledger settles, and
+ * it applies only to the whole-run view. When the backend priced every call's
+ * tokens at API rates, the note also explains the "*" amounts; a run with an
+ * unpriced model keeps the plain note, so no partial sum reads as the run's
+ * amount. A run where any model used the owner's key gets no note here: that
+ * key paid the provider, and the table has its own note for it. Any
+ * other run, and hosted mode, gets no note.
  */
 export function usageCostNoteKey(
   localMode: boolean,
   rows: readonly UsageNoteRow[],
-  view: { final: boolean },
-):
-  | "usage_tab.api_rates_note_local"
-  | "usage_tab.subscription_note_local"
-  | "usage_tab.subscription_api_rates_note_local"
-  | null {
-  if (!localMode) return null;
-  if (rows.some((r) => r.provider_cents != null)) return "usage_tab.api_rates_note_local";
-  if (!view.final) return null;
-  // Local mode refuses managed models (models.managed_unavailable_local), so a
-  // local row with no charge and no own-key billing is a CLI call on the
-  // user's subscription.
-  const billed = rows.some(
-    (r) =>
-      r.charged_cents > 0 || r.unpriced_calls > 0 || r.billing === "byok" || r.billing === "direct",
-  );
+  view: { final: boolean; ownKey: boolean },
+): "usage_tab.subscription_note_local" | "usage_tab.subscription_api_rates_note_local" | null {
+  if (!localMode || !view.final || view.ownKey) return null;
+  // A managed call on the linked account bills the web account, not this
+  // Mac, so a local row with no charge is a CLI call on the user's subscription.
+  const billed = rows.some((r) => r.charged_cents > 0);
   const calls = rows.reduce((n, r) => n + r.calls, 0);
   if (calls === 0 || billed) return null;
   return rows.every((r) => r.calls === 0 || r.api_rate_cents != null)
@@ -397,7 +485,7 @@ function subscriptionHarness(proposer: BlackboxProposer): boolean {
   if (!harness) return false;
   return (
     SUBSCRIPTION_ONLY_HARNESSES.includes(harness) ||
-    (!!cli && harness === SUBSCRIPTION_HARNESSES[cli])
+    SUBSCRIPTION_CLIS.some((known) => known === cli && harness === SUBSCRIPTION_HARNESSES[known])
   );
 }
 
@@ -458,32 +546,99 @@ export function menuModelGroup(model: CatalogModel): MenuModelGroup {
 export type MenuSide = "local" | "web";
 
 /**
- * Whether a saved pick belongs to the other side: a host CLI model in
- * the Web menu, or any other non-OpenRouter model in the Local menu. Both
- * sides share one saved pick, so the menu hides such a pick but keeps it for
- * when the user switches back.
+ * Whether a saved pick belongs to the other side: a host CLI model or a key
+ * saved on this Mac (a `<provider>::<model>` id) in the Web menu, or any other
+ * non-OpenRouter model in the Local menu. Both sides share one saved pick, so
+ * the menu hides such a pick but keeps it for when the user switches back.
  */
 export function otherSidePick(pick: string | null, side: MenuSide | undefined): boolean {
   if (!pick || !side || pick === RETIRED_AUTO_MODEL) return false;
-  if (side === "web") return isHostCliModelId(pick);
+  if (side === "web") return isHostCliModelId(pick) || pick.includes("::");
   return !isOpenRouterModelId(pick) && !isHostCliModelId(pick);
 }
 
 /**
  * Whether the composer menu lists a saved pick, and whether the pick is stale
  * (the menu clears it). Only a non-empty list judges a pick, so a list that
- * still loads or failed never clears one. Custom-endpoint rows load on their
- * own, so they alone do not judge a pick. A pick from the other side is
+ * still loads or failed never clears one. Custom-endpoint and OpenRouter key
+ * rows load on their own, so they alone do not judge a pick. A pick from the other side is
  * unlisted but not stale, unless the list holds it (a Local-side custom
- * endpoint's row).
+ * endpoint's row). A host CLI pick on the Local side stays the pick even when
+ * the chat's account does not have it: only the user moves a chat to another CLI.
  */
 export function menuPickState(
   pick: string | null,
   listed: CatalogModel[] | undefined,
   side: MenuSide | undefined,
 ): { unlisted: boolean; stale: boolean } {
+  if (side === "local" && isHostCliModelId(pick)) return { unlisted: false, stale: false };
   const held = !!pick && !!listed?.some((model) => model.value === pick);
-  const omitted = !!pick && !!listed?.some((model) => !customEndpointRows.has(model)) && !held;
+  const omitted =
+    !!pick &&
+    !!listed?.some((model) => !customEndpointRows.has(model) && !openRouterKeyRows.has(model)) &&
+    !held;
   const hidden = otherSidePick(pick, side) && !held;
   return { unlisted: omitted || hidden, stale: omitted && !hidden };
+}
+
+/** A host CLI that is installed and shown, but signed out, so none of its models can run. */
+export interface SignedOutCli {
+  provider: string;
+  provider_label: string;
+}
+
+/**
+ * The models the composer's "@" menu lists, from the model picker's rows. A
+ * tagged model runs as a subagent. A turn on this Mac can run every row. A turn on the
+ * server bills all its calls under one source, so there "@" lists only the
+ * rows on Skynet credits, and none when the chat's own model runs on a key.
+ *
+ * Args:
+ *   rows: The picker's rows (`localMenuModels`, `webMenuModels` or the catalog).
+ *   pick: The chat's model.
+ *   server: Whether the turn runs on the server.
+ *   credits: The name of the Skynet credits group.
+ *   signedOut: The signed-out host CLIs. The model picker still lists their fixed rows.
+ *
+ * Returns:
+ *   One entry per row that can run, in the picker's order.
+ *   Antigravity has none until it listed its models: a subagent must not open its sign-in.
+ */
+export function modelMentions(
+  rows: CatalogModel[],
+  pick: string | null,
+  server: boolean,
+  credits: string,
+  signedOut: readonly SignedOutCli[] = [],
+): ModelMention[] {
+  const parent = rows.find((row) => row.value === pick);
+  if (server && parent?.byok_provider) return [];
+  const closed = server ? [] : signedOut;
+  const antigravity = antigravityListed(rows);
+  return rows
+    .filter((row) => row.available !== false && !(server && row.byok_provider))
+    .filter((row) => antigravity || hostCliProvider(row.value) !== ANTIGRAVITY)
+    .filter((row) => !(cliNames.has(row) && closed.some((cli) => row.value.startsWith(`${cli.provider}/`))))
+    .map((row) => {
+      const cli = cliNames.get(row);
+      const own = cli ?? (row.byok_provider ? ownKeyName(row) : null);
+      const shown = row.display_name?.trim() || row.label;
+      const name = own && shown.endsWith(` · ${own}`) ? shown.slice(0, -` · ${own}`.length) : shown;
+      const efforts = supportsEffortSlider(row)
+        ? effortsFor(row.value, [row]).filter(
+            // An older server can list a CLI's level that no request accepts.
+            (level) => level !== "none" && EFFORT_ORDER.includes(level),
+          )
+        : [];
+      // The lowest-level rule of `unpickedEffort` is for credits. A CLI or a key with no known
+      // default gets no level, and then runs at its own.
+      const ownDefault = (cliNames.has(row) || row.byok_provider) && !row.reasoning_default_enabled;
+      return {
+        value: localRequestModel(row.value, rows)!,
+        name,
+        source: own ?? (server ? "" : credits),
+        label: own || !server ? `${name} · ${own ?? credits}` : name,
+        ...(efforts.length ? { efforts, defaultEffort: ownDefault ? null : unpickedEffort(row) } : {}),
+      };
+    });
 }

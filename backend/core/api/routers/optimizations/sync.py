@@ -165,7 +165,7 @@ def register_sync_routes(router: APIRouter, *, job_store) -> None:
         "/optimizations/import",
         status_code=201,
         include_in_schema=False,
-        summary="Import a run exported from the Mac app",
+        summary="Import a run exported from the desktop app",
     )
     async def import_optimization(request: Request, current_user: AuthenticatedUserDep) -> JSONResponse:
         """Store an exported bundle as a new read-only run owned by the caller.

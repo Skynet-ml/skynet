@@ -5,7 +5,8 @@ import { CaretDown, CaretUp, Check } from "@/shared/ui/icons";
 import { Select as SelectPrimitive } from "radix-ui";
 
 import { cn } from "@/shared/lib/utils";
-import { menuRowHighlight } from "@/shared/ui/primitives/menu-row";
+import { menuSurfaceClass } from "@/shared/ui/primitives/menu-surface";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 function Select({ ...props }: React.ComponentProps<typeof SelectPrimitive.Root>) {
   return <SelectPrimitive.Root data-slot="select" {...props} />;
@@ -17,7 +18,7 @@ function SelectValue({ ...props }: React.ComponentProps<typeof SelectPrimitive.V
 
 /** The closed-select look, shared with hand-rolled Popover triggers. */
 const selectTriggerClass =
-  "group/select-trigger flex w-fit select-none items-center justify-between gap-2 rounded-xl border border-input/90 bg-background/75 px-3 py-2 text-sm whitespace-nowrap backdrop-blur-sm cursor-pointer transform-gpu transition-[transform,background-color,color,border-color,box-shadow] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] outline-none hover:border-foreground/20 hover:bg-accent/55 data-[state=open]:border-foreground/25 data-[state=open]:bg-accent/60 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transform-none motion-reduce:transition-none aria-invalid:border-destructive aria-invalid:ring-destructive/20 data-[placeholder]:text-muted-foreground *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground";
+  "group/select-trigger flex w-fit select-none items-center justify-between gap-2 rounded-xl border border-input/90 bg-background/75 px-3 py-2 text-sm whitespace-nowrap backdrop-blur-sm cursor-pointer transform-gpu transition-[transform,background-color,color,border-color,box-shadow] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] outline-none hover:border-foreground/20 hover:bg-accent/55 data-[state=open]:border-foreground/25 data-[state=open]:bg-accent/60 focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 motion-reduce:transform-none motion-reduce:transition-none aria-invalid:border-destructive aria-invalid:ring-destructive/20 data-[placeholder]:text-muted-foreground *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-2 [&>[data-slot=select-value]>span]:min-w-0 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground";
 
 function SelectTrigger({
   className,
@@ -42,7 +43,7 @@ function SelectTrigger({
     >
       {children}
       <SelectPrimitive.Icon asChild>
-        <CaretDown className="size-4 opacity-50 transition-[transform,opacity] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover/select-trigger:opacity-80 group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:opacity-80" />
+        <CaretDown className="size-4 opacity-50 transition-[rotate,opacity] duration-120 ease-[cubic-bezier(0.2,0.8,0.2,1)] group-hover/select-trigger:opacity-80 group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:opacity-80" />
       </SelectPrimitive.Icon>
     </SelectPrimitive.Trigger>
   );
@@ -67,9 +68,10 @@ function SelectContent({
         data-slot="select-content"
         className={cn(
           // A long list scrolls inside about seven rows instead of filling the
-          // screen. The menu grows out of its trigger; reduced motion keeps only
-          // the fade. Radix unmounts the menu at once on close, so it has no exit.
-          "scrollbar-subtle relative z-50 max-h-[min(var(--radix-select-content-available-height),18rem)] min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-2xl border border-border bg-card text-foreground shadow-[var(--shadow-float)] data-[side=bottom]:slide-in-from-top-1 data-[side=left]:slide-in-from-right-1 data-[side=right]:slide-in-from-left-1 data-[side=top]:slide-in-from-bottom-1 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-96 data-[state=open]:duration-200 data-[state=open]:ease-[cubic-bezier(0.16,1,0.3,1)] data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95 motion-reduce:[--tw-enter-scale:1]! motion-reduce:[--tw-enter-translate-x:0]! motion-reduce:[--tw-enter-translate-y:0]!",
+          // screen. The menu unrolls from its trigger (`.bui-menu`). Radix
+          // unmounts the menu at once on close, so it has no exit.
+          menuSurfaceClass,
+          "scrollbar-subtle z-50 max-h-[min(var(--radix-select-content-available-height),18rem)] min-w-[8rem] origin-(--radix-select-content-transform-origin) overflow-x-hidden overflow-y-auto text-foreground",
           position === "popper" &&
             "max-w-(--radix-select-content-available-width) data-[side=bottom]:translate-y-1 data-[side=left]:-translate-x-1 data-[side=right]:translate-x-1 data-[side=top]:-translate-y-1",
           className,
@@ -84,10 +86,11 @@ function SelectContent({
         <SelectScrollUpButton />
         <SelectPrimitive.Viewport
           className={cn(
-            "p-2",
+            "isolate p-1.5",
             position === "popper" && "w-full min-w-[var(--radix-select-trigger-width)] scroll-my-1",
           )}
         >
+          <SlidingHighlight />
           {children}
         </SelectPrimitive.Viewport>
         <SelectScrollDownButton />
@@ -109,8 +112,7 @@ function SelectItem({
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        menuRowHighlight,
-        "flex w-full cursor-pointer items-center justify-between gap-2 rounded-[10px] p-2 text-sm text-foreground outline-hidden select-none data-[state=checked]:font-medium data-[state=checked]:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
+        "flex w-full cursor-pointer items-center justify-between gap-2 p-2 text-sm text-foreground outline-hidden select-none data-[state=checked]:font-medium data-[state=checked]:text-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg:not([class*='text-'])]:text-muted-foreground",
         className,
       )}
       {...props}

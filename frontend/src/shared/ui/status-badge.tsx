@@ -10,6 +10,8 @@ interface StatusBadgeProps {
   className?: string;
   /** Compact variant for table rows: smaller dot and text. */
   compact?: boolean;
+  /** Replaces the status word when it would name a wrong reason. */
+  label?: string;
 }
 
 export type StatusTone = "success" | "running" | "failed" | "pending" | "cancelled" | "paused";
@@ -41,7 +43,7 @@ export function StatusDot({
 }
 
 /** A job status as a colored dot and a plain label, no filled pill. */
-export function StatusBadge({ status, className = "", compact = false }: StatusBadgeProps) {
+export function StatusBadge({ status, className = "", compact = false, label }: StatusBadgeProps) {
   return (
     <span
       className={cn(
@@ -54,7 +56,7 @@ export function StatusBadge({ status, className = "", compact = false }: StatusB
       )}
     >
       <StatusDot status={status} size={compact ? "sm" : "md"} />
-      {getStatusLabel(status)}
+      {label ?? getStatusLabel(status)}
     </span>
   );
 }

@@ -9,6 +9,7 @@ import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { MenuSide } from "@/features/local-runtime";
 import type { CatalogModel } from "@/shared/types/api";
+import type { ModelMenuAccounts, ModelMenuCliModels } from "./composer-model-menu";
 
 const dom = new JSDOM("<!doctype html><html><body></body></html>", {
   url: "https://example.test/",
@@ -111,6 +112,8 @@ globalThis.fetch = async (url) =>
         ? {
             supports_fast: /claude-opus-5\.5|gpt-5\.5/.test(String(url)),
             supports_ultrafast: /gpt-5\.5/.test(String(url)),
+            fast_price_range: /claude-opus-5\.5|gpt-5\.5/.test(String(url)) ? [2, 2] : null,
+            ultrafast_price_range: /gpt-5\.5/.test(String(url)) ? [3, 5.5] : ["3", 4],
           }
         : { providers: [], models: WEB_ALL },
     ),
@@ -119,6 +122,7 @@ globalThis.fetch = async (url) =>
     },
   );
 const { ComposerModelMenu } = await import("./composer-model-menu");
+const { getModelFastMode } = await import("@/shared/lib/model-catalog");
 
 interface Calls {
   model: Array<string | null>;
@@ -133,13 +137,17 @@ async function mount(
   allModels?: CatalogModel[],
   onAddProvider?: () => void,
   side?: MenuSide,
+  accounts?: ModelMenuAccounts,
+  cliModels?: ModelMenuCliModels,
+  start: string | null = (models ?? WEB)[0]!.value,
+  keyModels?: CatalogModel[],
 ) {
   const calls: Calls = { model: [], effort: [], fast: [], ultrafast: [] };
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
   function ControlledMenu() {
-    const [value, setValue] = React.useState<string | null>((models ?? WEB)[0]!.value);
+    const [value, setValue] = React.useState<string | null>(start);
     const [level, setLevel] = React.useState(effort);
     const [fast, setFast] = React.useState(false);
     const [ultrafast, setUltrafast] = React.useState(false);
@@ -168,8 +176,11 @@ async function mount(
           }}
           models={models ?? undefined}
           allModels={allModels}
+          keyModels={keyModels}
           onAddProvider={onAddProvider}
           side={side}
+          accounts={accounts}
+          cliModels={cliModels}
         />
       </TooltipProvider>
     );
@@ -326,7 +337,7 @@ for (const local of [false, true]) {
   });
 }
 
-void test("the Suggested and All tabs switch the list, and a search selects All", async () => {
+void test("the Suggested and All tabs switch the list, and a search hides them", async () => {
   const m = await mount(null, null);
   try {
     await click(byLabel("Choose a model: GPT-5.5")!);
@@ -347,9 +358,14 @@ void test("the Suggested and All tabs switch the list, and a search selects All"
       Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "candidate");
       input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
     });
-    assert.equal(radio(/All/).getAttribute("aria-checked"), "true");
-    await click(radio(/Suggested/));
-    assert.equal(input.value, "");
+    // A search covers every section, so the switch hides while it is typed.
+    assert.equal(document.querySelector('[role="radiogroup"]'), null);
+    assert.equal(menuRows().length, 1);
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "");
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    assert.equal(radio(/Suggested/).getAttribute("aria-checked"), "true");
     assert.deepEqual(menuRows(), ["GPT-5.5", "GPT-5.4 mini"]);
   } finally {
     await m.unmount();
@@ -495,7 +511,7 @@ void test("search has a placeholder, clear recovery, Escape recovery and direct 
       });
     };
     await setSearch("missing");
-    await click(byLabel("Clear search")!);
+    await click(byLabel("Clear the search")!);
     assert.equal(input.value, "");
     assert.equal(document.activeElement, input);
     assert.equal(menuRows().length, 2);
@@ -524,51 +540,28 @@ void test("search has a placeholder, clear recovery, Escape recovery and direct 
 });
 
 for (const [thinking, levels] of [[false, ["low", "high"]], [true, []], [true, ["none"]]] as const) {
-  void test(`models without a slider are removed from defaults, shortlist and search (${thinking}/${levels})`, async () => {
+  void test(`models without a slider stay listed and name no effort (${thinking}/${levels})`, async () => {
     const unsupported = { ...WEB[0]!, supports_thinking: thinking, reasoning_efforts: [...levels] };
     const m = await mount("high", [unsupported, WEB[1]!], [unsupported, ...WEB.slice(1), SEARCHABLE]);
     try {
-      assert.deepEqual(m.calls.model, [null]);
-      assert.deepEqual(m.calls.effort, [null]);
-      assert.match(m.trigger.textContent ?? "", /GPT-5.4 mini/);
-      assert.ok(document.querySelector('[role="slider"]'));
-      await click(byLabel("Choose a model: GPT-5.4 mini")!);
-      assert.deepEqual(menuRows(), ["GPT-5.4 mini"]);
-      const input = document.querySelector<HTMLInputElement>('input')!;
-      await React.act(async () => {
-        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "GPT-5.5");
-        input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
-      });
-      assert.deepEqual(menuRows(), []);
-      assert.match(document.querySelector('[role="status"]')?.textContent ?? "", /No matching models/);
+      assert.deepEqual(m.calls.model, []);
+      assert.deepEqual(m.calls.effort, []);
+      assert.equal(m.trigger.textContent?.replace(/^OpenAI/, ""), "GPT-5.5");
+      assert.equal(document.querySelector<HTMLElement>('[role="slider"]')?.hidden, true);
+      await click(byLabel("Choose a model: GPT-5.5")!);
+      assert.deepEqual(menuRows(), ["GPT-5.5", "GPT-5.4 mini"]);
     } finally {
       await m.unmount();
     }
   });
 }
 
-void test("an engine without supported models cannot open an empty slider", async () => {
+void test("a model without effort levels still opens its menu", async () => {
   const m = await mount(null, [{ ...LISTED[0]!, reasoning_efforts: [] }]);
   try {
-    assert.equal(m.trigger.disabled, true);
-    assert.deepEqual(m.calls.model, [null]);
-    assert.equal(document.querySelector('[role="menu"]'), null);
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("a menu without models still opens its list to add a provider", async () => {
-  let added = 0;
-  const m = await mount(null, [{ ...LISTED[0]!, reasoning_efforts: [] }], undefined, () => added++);
-  try {
     assert.equal(m.trigger.disabled, false);
-    const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) =>
-      row.textContent?.includes("Add provider"),
-    );
-    assert.ok(item !== undefined && item.closest("[inert]") === null);
-    await click(item);
-    assert.equal(added, 1);
+    assert.deepEqual(m.calls.model, []);
+    assert.ok(document.querySelector('[role="menu"]'));
   } finally {
     await m.unmount();
   }
@@ -599,76 +592,124 @@ async function openModelList() {
   await click(document.querySelector<HTMLButtonElement>('button[aria-label^="Choose a model: "]')!);
 }
 
-void test("a web list that mixes credits and a key names the own-key rows", async () => {
+/** The open list's section headers, each with its row names. */
+function groups(): Array<[string | null, string[]]> {
+  return [...document.querySelectorAll('[role="group"].model-section')].map((group) => [
+    group.getAttribute("aria-label"),
+    [...group.querySelectorAll("span.flex-col > span")].map((el) => el.textContent ?? ""),
+  ]);
+}
+
+const sectionSwitch = () => document.querySelector('[role="radiogroup"][aria-label="Model source"]');
+const sectionNames = () =>
+  [...document.querySelectorAll('[role="radio"]')].map((radio) => radio.getAttribute("aria-label"));
+
+void test("a web list shows credits under All and the account's keys in their own section", async () => {
   const m = await mount(null, [LISTED[0]!, OWN_KEY], undefined, undefined, "web");
   try {
     await openModelList();
-    assert.deepEqual(rowNotes(), [
-      ["GPT-5.5", ""],
-      ["GPT-5.4 mini", "Bring your own key"],
-    ]);
-    assert.equal(document.querySelector('[role="radiogroup"][aria-label="Model source"]'), null);
+    assert.ok(sectionSwitch());
+    assert.deepEqual(sectionNames(), ["All (1)", "Bring your own key"]);
+    assert.deepEqual(rowNotes(), [["GPT-5.5", ""]]);
+    await click(byLabel("Bring your own key")!);
+    assert.deepEqual(groups(), [["OpenAI key", ["GPT-5.4 mini"]]]);
   } finally {
     await m.unmount();
   }
 });
 
-void test("the Local list splits CLI models from own-key models with a source switch", async () => {
-  const m = await mount(null, [CLI_ROW, OWN_KEY], undefined, undefined, "local");
-  try {
-    await openModelList();
-    const sources = document.querySelector('[role="radiogroup"][aria-label="Model source"]');
-    assert.ok(sources);
-    assert.deepEqual(rowNotes(), [["Opus", ""]]);
-    await click(sources.querySelector('[role="radio"][aria-label="BYOK"]')!);
-    // The switch names the source, so the rows carry no own-key line.
-    assert.deepEqual(rowNotes(), [["GPT-5.4 mini", ""]]);
-  } finally {
-    await m.unmount();
-  }
-});
-
-void test("a split Local list shows a credit row once, under CLI", async () => {
+void test("the Local list shows CLI, own-key and Managed sections, each row once", async () => {
   const m = await mount(null, [CLI_ROW, OWN_KEY, LISTED[0]!], undefined, undefined, "local");
   try {
     await openModelList();
-    const names = () => rowNotes().map(([name]) => name).sort();
-    assert.deepEqual(names(), ["GPT-5.5", "Opus"]);
-    await click(byLabel("BYOK")!);
-    assert.deepEqual(names(), ["GPT-5.4 mini"]);
+    assert.deepEqual(sectionNames(), ["CLI", "Bring your own key", "Managed"]);
+    const names = () => rowNotes().map(([name]) => name);
+    assert.deepEqual(names(), ["Opus"]);
+    await click(byLabel("Bring your own key")!);
+    assert.deepEqual(groups(), [["OpenAI key", ["GPT-5.4 mini"]]]);
+    await click(byLabel("Managed")!);
+    assert.deepEqual(names(), ["GPT-5.5"]);
   } finally {
     await m.unmount();
   }
 });
 
-void test("a source with no suggested rows lists all its rows and shows no Suggested tab", async () => {
+void test("a Local list with no Managed rows shows no empty Managed section", async () => {
   const otherKey: CatalogModel = { ...LISTED[0]!, byok_provider: "openai" };
   const m = await mount(null, [CLI_ROW], [CLI_ROW, OWN_KEY, otherKey], undefined, "local");
   try {
     await openModelList();
+    assert.deepEqual(sectionNames(), ["CLI", "Bring your own key"]);
     assert.deepEqual(rowNotes().map(([name]) => name), ["Opus"]);
-    await click(byLabel("BYOK")!);
-    assert.deepEqual(rowNotes().map(([name]) => name).sort(), ["GPT-5.4 mini", "GPT-5.5"]);
-    assert.equal(
-      [...document.querySelectorAll('[role="radio"]')].some((r) =>
-        /Suggested/.test(r.getAttribute("aria-label") ?? r.textContent ?? ""),
-      ),
-      false,
-    );
+    await click(byLabel("Bring your own key")!);
+    assert.deepEqual(groups(), [["OpenAI key", ["GPT-5.4 mini", "GPT-5.5"]]]);
   } finally {
     await m.unmount();
   }
 });
 
-void test("a credit row on the Local side is no own-key row, so CLI and credits do not split", async () => {
-  const m = await mount(null, [CLI_ROW, LISTED[0]!], undefined, undefined, "local");
+// SKY-1361: one OpenRouter model under Managed and under the OpenRouter key, with two ids.
+const KEYED_GPT: CatalogModel = {
+  ...LISTED[0]!,
+  value: `openrouter::${LISTED[0]!.value}`,
+  byok_provider: "openrouter",
+  artificial_analysis_url: "https://artificialanalysis.ai/models/gpt-5-5",
+};
+const MANAGED_GPT: CatalogModel = {
+  ...LISTED[0]!,
+  artificial_analysis_url: "https://artificialanalysis.ai/models/gpt-5-5",
+};
+
+void test("one model under Managed and under the key picks two different ids", async () => {
+  const m = await mount(null, [CLI_ROW, KEYED_GPT, MANAGED_GPT], undefined, undefined, "local");
   try {
     await openModelList();
-    assert.equal(document.querySelector('[role="radiogroup"][aria-label="Model source"]'), null);
-    assert.deepEqual(rowNotes(), [
-      ["Opus", ""],
-      ["GPT-5.5", ""],
-    ]);
+    await click(byLabel("Bring your own key")!);
+    assert.deepEqual(groups(), [["OpenRouter key", ["GPT-5.5"]]]);
+    await click(document.querySelector('[role="menuitem"]')!);
+    assert.equal(m.calls.model.at(-1), KEYED_GPT.value);
+    await openModelList();
+    assert.equal(byLabel("Bring your own key")!.getAttribute("aria-checked"), "true");
+    await click(byLabel("Managed")!);
+    await click(document.querySelector('[role="menuitem"]')!);
+    assert.equal(m.calls.model.at(-1), MANAGED_GPT.value);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("only a managed row shows model details, and its click opens Artificial Analysis", async () => {
+  const m = await mount(null, [CLI_ROW, KEYED_GPT, MANAGED_GPT], undefined, undefined, "local");
+  try {
+    await openModelList();
+    const details = () => document.querySelectorAll('[role="menuitem"] button[aria-label="Model details"]');
+    assert.equal(details().length, 0);
+    await click(byLabel("Bring your own key")!);
+    assert.equal(details().length, 0);
+    await click(byLabel("Managed")!);
+    assert.equal(details().length, 1);
+    // A click on the details opens the model's page and picks nothing; the list stays open.
+    const opened: unknown[][] = [];
+    const realOpen = dom.window.open;
+    dom.window.open = ((...args: unknown[]) => {
+      opened.push(args);
+      return null;
+    }) as typeof dom.window.open;
+    const picks = m.calls.model.length;
+    try {
+      const el = details()[0]!;
+      await React.act(async () => {
+        for (const type of ["pointerdown", "pointerup"]) {
+          el.dispatchEvent(new dom.window.MouseEvent(type, { bubbles: true, cancelable: true }));
+        }
+        el.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+      });
+    } finally {
+      dom.window.open = realOpen;
+    }
+    assert.equal(opened[0]?.[0], MANAGED_GPT.artificial_analysis_url);
+    assert.equal(m.calls.model.length, picks);
+    assert.equal(menuRows().length, 1);
   } finally {
     await m.unmount();
   }
@@ -749,19 +790,25 @@ void test("the lightning button toggles fast mode", async () => {
   }
 });
 
-void test("Ultrafast support adds a toggle that clears fast mode, and fast clears it", async () => {
+void test("one bolt button: a click turns on Fast, a double-click Ultrafast, a click turns it off", async () => {
   const m = await mount();
+  const press = async (detail: number) => {
+    const bolt = byLabel("Fast mode") ?? byLabel("Ultrafast mode");
+    assert.ok(bolt);
+    await React.act(async () => {
+      bolt.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true, detail }));
+    });
+  };
   try {
-    const ultrafast = byLabel("Ultrafast mode")!;
-    assert.equal(ultrafast.getAttribute("aria-pressed"), "false");
-    await click(byLabel("Fast mode")!);
-    await click(ultrafast);
+    await press(1);
+    assert.deepEqual(m.calls.fast, [true]);
+    await press(2);
     assert.deepEqual(m.calls.ultrafast, [true]);
-    assert.deepEqual(m.calls.fast, [true, false]);
-    assert.ok(document.querySelector('[role="img"][aria-label="Ultrafast mode on"]'));
-    await click(byLabel("Fast mode")!);
-    assert.deepEqual(m.calls.fast, [true, false, true]);
+    assert.ok(byLabel("Ultrafast mode"));
+    await press(1);
     assert.deepEqual(m.calls.ultrafast, [true, false]);
+    assert.deepEqual(m.calls.fast, [true, false]);
+    assert.ok(byLabel("Fast mode"));
   } finally {
     await m.unmount();
   }
@@ -830,6 +877,18 @@ void test("the right-side reset returns effort to the model default", async () =
   }
 });
 
+void test("an own-key model has no reset, so the model button spans the whole row", async () => {
+  const m = await mount("high", [OWN_KEY]);
+  try {
+    assert.equal(byLabel("Reset to the model default"), null);
+    const pick = document.querySelector<HTMLButtonElement>('button[aria-label^="Choose a model: "]')!;
+    assert.equal(pick.previousElementSibling, null);
+    assert.equal(pick.nextElementSibling, null);
+  } finally {
+    await m.unmount();
+  }
+});
+
 void test("Enter from model search keeps the shared slider", async () => {
   const m = await mount();
   try {
@@ -846,6 +905,254 @@ void test("Enter from model search keeps the shared slider", async () => {
     assert.deepEqual(m.calls.model, [LISTED[1]!.value]);
     assert.ok(document.querySelector('[role="slider"]'));
     assert.deepEqual(menuRows(), []);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("the fast-mode check carries each tier's live price range and drops a malformed one", async () => {
+  assert.deepEqual(await getModelFastMode("openrouter/openai/gpt-5.5"), {
+    fast: true,
+    ultrafast: true,
+    fastPrice: [2, 2],
+    ultrafastPrice: [3, 5.5],
+  });
+  assert.deepEqual(await getModelFastMode("openrouter/anthropic/claude-opus-5.5"), {
+    fast: true,
+    ultrafast: false,
+    fastPrice: [2, 2],
+    ultrafastPrice: null,
+  });
+});
+
+void test("the menu shows CLI accounts only when there is a choice", async () => {
+  const plain = await mount();
+  assert.equal(document.querySelector('[role="group"][aria-label="Account"]'), null);
+  await plain.unmount();
+
+  const picks: string[] = [];
+  let managed = 0;
+  const m = await mount(null, LISTED, undefined, undefined, undefined, {
+    rows: [
+      { id: "first", name: "This Mac", paused: false, disabled: false },
+      { id: "work", name: "Work", paused: false, disabled: false },
+      { id: "old", name: "Old", paused: true, disabled: true },
+    ],
+    current: "first",
+    note: "A new session starts.",
+    onPick: (id) => picks.push(id),
+    onManage: () => managed++,
+  });
+  try {
+    const group = document.querySelector('[role="group"][aria-label="Account"]')!;
+    const item = (name: RegExp) =>
+      [...group.querySelectorAll('[role="menuitem"]')].find((el) => name.test(el.textContent ?? ""))!;
+    assert.equal(group.querySelector('[role="status"]')?.textContent, "A new session starts.");
+    assert.match(item(/Old/).textContent ?? "", /Old · Paused/);
+    await click(item(/Old/));
+    assert.deepEqual(picks, []);
+    await click(item(/Work/));
+    assert.deepEqual(picks, ["work"]);
+    assert.ok(document.querySelector('[role="menu"]'), "the menu stays open to show the note");
+    await click(item(/Manage accounts/));
+    assert.equal(managed, 1);
+    assert.equal(document.querySelector('[role="menu"]'), null);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a list of CLI accounts that did not load says so and can load again", async () => {
+  let retries = 0;
+  const m = await mount(null, LISTED, undefined, undefined, undefined, {
+    rows: [],
+    current: null,
+    note: "Accounts did not load.",
+    onRetry: () => retries++,
+    onPick: () => {},
+    onManage: () => {},
+  });
+  try {
+    const group = document.querySelector('[role="group"][aria-label="Account"]')!;
+    assert.equal(group.querySelector('[role="status"]')?.textContent, "Accounts did not load.");
+    await click([...group.querySelectorAll('[role="menuitem"]')].find((el) => /again/i.test(el.textContent ?? ""))!);
+    assert.equal(retries, 1);
+    assert.ok(document.querySelector('[role="menu"]'), "the menu stays open to show the accounts");
+  } finally {
+    await m.unmount();
+  }
+});
+
+/** The menu's status texts; its search status is empty without a search. */
+const notice = () =>
+  [...document.querySelectorAll('[role="menu"] [role="status"]')].map((el) => el.textContent).join("") || undefined;
+
+void test("the menu says that the CLI models load or did not load, and names no default meanwhile", async () => {
+  let retries = 0;
+  const open = (cliModels: ModelMenuCliModels, start: string | null) =>
+    mount(null, LISTED, undefined, undefined, "local", undefined, cliModels, start);
+  const item = (name: RegExp) =>
+    [...document.querySelectorAll('[role="menuitem"]')].find((el) => name.test(el.textContent ?? ""));
+
+  const ready = await open({ state: "ready", onRetry: () => {} }, null);
+  const first = ready.trigger.textContent;
+  assert.equal(notice(), undefined);
+  await ready.unmount();
+
+  const loading = await open({ state: "loading", onRetry: () => {} }, null);
+  assert.equal(notice(), "Loading the CLI models…");
+  assert.notEqual(loading.trigger.textContent, first);
+  assert.equal(item(/Try again|Retry/i), undefined);
+  await loading.unmount();
+
+  const failed = await open({ state: "failed", onRetry: () => retries++, pickName: "Own Codex" }, "codex-cli/own");
+  try {
+    assert.equal(notice(), "Could not load the CLI models.");
+    // The chip keeps the user's pick, by the name it had.
+    assert.match(failed.trigger.textContent ?? "", /Own Codex/);
+    await click(item(/again|retry/i)!);
+    assert.equal(retries, 1);
+    assert.ok(document.querySelector('[role="menu"]'), "the menu stays open to show the models");
+    assert.deepEqual(failed.calls.model, []);
+  } finally {
+    await failed.unmount();
+  }
+});
+
+void test("the user can cancel the Antigravity sign-in that a pick started", async () => {
+  let cancels = 0;
+  const m = await mount(null, LISTED, undefined, undefined, "local", undefined, {
+    state: "ready",
+    onRetry: () => {},
+    onCancelAntigravity: () => cancels++,
+  });
+  try {
+    assert.match(notice() ?? "", /Antigravity/);
+    await click([...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent === "Cancel")!);
+    assert.equal(cancels, 1);
+  } finally {
+    await m.unmount();
+  }
+});
+
+const LOADS_CLIS = "Loading the CLI models…";
+const NO_CLIS = "Could not load the CLI models.";
+const NO_ROWS = "No matching modelsTry another name or provider.";
+/** Each state of the lists: its texts, its actions, and whether the button works with no "Add provider". */
+const MENU_STATES: Array<
+  [state: string, models: CatalogModel[], cli: "retry" | "loading" | "cancel" | "retryAntigravity" | null, says: string[], action: string | null, opens: boolean]
+> = [
+  ["models", LISTED, null, [], null, true],
+  ["no models", [], null, [NO_ROWS], null, false],
+  ["models, loading", LISTED, "loading", [LOADS_CLIS], null, true],
+  ["no models, loading", [], "loading", [LOADS_CLIS], null, false],
+  ["models, sign-in runs", LISTED, "cancel", ["Antigravity is loading its models. If a browser window opens, sign in there."], "Cancel", true],
+  ["no models, sign-in runs", [], "cancel", ["Antigravity is loading its models. If a browser window opens, sign in there.", NO_ROWS], "Cancel", true],
+  ["models, error", LISTED, "retry", [NO_CLIS], "Try again", true],
+  ["no models, error", [], "retry", [NO_CLIS], "Try again", true],
+  ["models, Antigravity error", LISTED, "retryAntigravity", ["Could not load the Antigravity models."], "Try again", true],
+  ["no models, Antigravity error", [], "retryAntigravity", ["Could not load the Antigravity models.", NO_ROWS], "Try again", true],
+];
+for (const side of ["local", "web"] as const)
+  for (const add of [true, false])
+    for (const [state, models, cli, says, action, opens] of MENU_STATES) {
+      void test(`the ${side} menu ${add ? "with" : "without"} Add provider: ${state}`, async () => {
+        const used: string[] = [];
+        const use = (name: string) => () => void used.push(name);
+        const cliModels: ModelMenuCliModels = {
+          state: cli === "loading" ? "loading" : cli === "retry" ? "failed" : "ready",
+          onRetry: use("retry"),
+          onCancelAntigravity: cli === "cancel" ? use("cancel") : undefined,
+          onRetryAntigravity: cli === "retryAntigravity" ? use("retryAntigravity") : undefined,
+        };
+        const m = await mount(null, models, undefined, add ? use("add") : undefined, side, undefined, cliModels, models[0]?.value ?? null);
+        try {
+          assert.equal(m.trigger.disabled, !(opens || add));
+          if (m.trigger.disabled) return assert.equal(document.querySelector('[role="menu"]'), null);
+          const texts = () =>
+            [...document.querySelectorAll('[role="menu"] [role="status"]')].map((el) => el.textContent).filter(Boolean);
+          assert.deepEqual(texts(), says);
+          // With nothing to say the menu opens at the effort slider.
+          if (!says.length) await click(byLabel("Choose a model: GPT-5.5")!);
+          const item = (name: string) => [...document.querySelectorAll('[role="menuitem"]')].filter((el) => el.textContent === name);
+          for (const name of ["Cancel", "Try again"]) assert.equal(item(name).length, name === action ? 1 : 0, name);
+          assert.equal(item("Add provider").length, add ? 1 : 0);
+          if (action) await click(item(action)[0]!);
+          if (add) await click(item("Add provider")[0]!);
+          assert.deepEqual(used, [...(action ? [cli] : []), ...(add ? ["add"] : [])]);
+        } finally {
+          await m.unmount();
+        }
+      });
+    }
+
+const KEY_ROW: CatalogModel = {
+  ...LISTED[0]!,
+  value: "openai::openai/gpt-5.5",
+  provider: "openai",
+  byok_provider: "openai",
+  featured: false,
+};
+const webMenu = (start: string | null, keys?: CatalogModel[]) =>
+  mount(null, null, undefined, undefined, undefined, undefined, undefined, start, keys);
+const sources = () =>
+  [...document.querySelectorAll<HTMLElement>(".model-view-toggle button, .model-view-toggle [role=radio]")].map(
+    (el) => el.getAttribute("aria-label") ?? el.textContent ?? "",
+  );
+
+void test("a hosted chat lists the saved keys next to Skynet credit, and each row names who pays", async () => {
+  const m = await webMenu(null, [KEY_ROW]);
+  try {
+    await click(document.querySelector('button[aria-label^="Choose a model:"]')!);
+    assert.match(sources().join("|"), /Skynet credit/);
+    assert.match(sources().join("|"), /Your keys/);
+    assert.ok(menuRows().every((row) => row.includes("Skynet credit pays")), menuRows().join("|"));
+    const keys = [...document.querySelectorAll(".model-view-toggle button")].find((el) =>
+      /Your keys/.test(`${el.getAttribute("aria-label")}${el.textContent}`),
+    )!;
+    await click(keys);
+    assert.equal(menuRows().length, 1);
+    assert.match(menuRows()[0]!, /GPT-5\.5.*Your OpenAI key pays/);
+    // The payer follows the page's direction, and the model id stays left to right.
+    const payer = [...document.querySelectorAll('[role="menuitem"] span')].find(
+      (el) => el.textContent === "Your OpenAI key pays",
+    )!;
+    assert.equal(payer.getAttribute("dir"), "auto");
+    await click(document.querySelector('[role="menuitem"]')!);
+    assert.equal(m.calls.model.at(-1), KEY_ROW.value);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a hosted chat without a saved key shows no key group and no payer", async () => {
+  const m = await webMenu(null, []);
+  try {
+    await click(document.querySelector('button[aria-label^="Choose a model:"]')!);
+    assert.doesNotMatch(document.body.textContent ?? "", /Your keys|key pays|credit pays/);
+    assert.doesNotMatch(sources().join("|"), /Your keys/);
+  } finally {
+    await m.unmount();
+  }
+});
+
+void test("a hosted pick of a deleted key stays, so the next message does not run on credit", async () => {
+  for (const keys of [[], [{ ...KEY_ROW, value: "groq::groq/llama", byok_provider: "groq" }]]) {
+    const m = await webMenu(KEY_ROW.value, keys);
+    try {
+      assert.deepEqual(m.calls.model, []);
+      assert.match(m.trigger.textContent ?? "", /gpt-5\.5/i);
+    } finally {
+      await m.unmount();
+    }
+  }
+});
+
+void test("saved keys alone never become the model of a chat with no pick", async () => {
+  const m = await webMenu(null, [{ ...KEY_ROW, is_default: true }]);
+  try {
+    assert.doesNotMatch(m.trigger.textContent ?? "", /key/);
+    assert.deepEqual(m.calls.model, []);
   } finally {
     await m.unmount();
   }

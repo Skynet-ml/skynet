@@ -3,26 +3,12 @@
 import { MicroPill } from "@/shared/ui/model-chip";
 import * as React from "react";
 import { motion, useReducedMotion } from "motion/react";
-import {
-  ArrowDown,
-  ArrowUp,
-  Brain,
-  Check,
-  CaretDown,
-  Eye,
-  Gauge,
-  Info,
-  MagnifyingGlass,
-  ShieldCheck,
-  Stack,
-  Timer,
-  Warning,
-} from "@/shared/ui/icons";
+import { Check, CaretDown, Info, Warning } from "@/shared/ui/icons";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 
 import { cn } from "@/shared/lib/utils";
-import type { Icon } from "@/shared/ui/icons";
-import { InfoRows } from "@/shared/ui/info-rows";
+import { FOCUS_RING_INSET, FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import {
@@ -33,9 +19,13 @@ import {
   type ModelRanking,
 } from "@/shared/lib/model-catalog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
-import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
+import {
+  formatNumber as number,
+  ModelDetailsTip,
+  RowIconTip,
+} from "@/shared/ui/model-details-tip";
 import { modelProviderSlug } from "@/shared/lib/model-provider";
 import { litellmProviderForByok } from "@/features/billing";
 import { getModelPrivacy } from "@/shared/lib/api";
@@ -45,6 +35,7 @@ import type {
   ModelCatalogResponse,
   ModelDataPolicy,
 } from "@/shared/types/api";
+import { SearchInput } from "@/shared/ui/search-input";
 
 /** A picker group: models paid with Skynet credits, or models the user's own keys serve. */
 export type ModelPickerGroup = "credits" | "byok";
@@ -113,129 +104,6 @@ const COLUMN_HELP_KEYS: Record<ModelRanking, [MessageKey, MessageKey]> = {
 const SCORE_COL = "w-20 shrink-0 text-end";
 const LINKS_COL = "flex w-14 shrink-0 justify-end lg:w-12";
 
-const number = (value: number, digits: number) =>
-  value.toLocaleString(undefined, { maximumFractionDigits: digits });
-
-/**
- * An icon button beside a picker row that shows `children` in a tooltip on
- * hover, keyboard focus or tap (Radix tooltips ignore taps, so a click toggles
- * it too).
- */
-function RowIconTip({
-  label,
-  icon,
-  children,
-  className,
-  contentClassName = "max-w-72 leading-relaxed",
-}: {
-  label: string;
-  icon: React.ReactNode;
-  children: React.ReactNode;
-  className?: string;
-  contentClassName?: string;
-}) {
-  const [open, setOpen] = React.useState(false);
-  // Touch has no hover, so a tap toggles; a mouse click must not close the
-  // tooltip its hover just opened.
-  const pointerType = React.useRef("");
-  return (
-    <Tooltip open={open} onOpenChange={setOpen}>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label={label}
-          onPointerDown={(e) => {
-            pointerType.current = e.pointerType;
-          }}
-          onClick={(e) => {
-            e.preventDefault();
-            if (pointerType.current === "touch") setOpen((v) => !v);
-            else setOpen(true);
-          }}
-          className={cn(
-            "flex min-h-[44px] w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:size-6",
-            className,
-          )}
-        >
-          {icon}
-        </button>
-      </TooltipTrigger>
-      <TooltipContent side="top" className={contentClassName} dir={getActiveDir()}>
-        {children}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
-const perMillion = (perToken: number | null | undefined) =>
-  perToken == null
-    ? msg("submit.modelpicker.speed.unknown")
-    : msg("submit.modelpicker.detail.price", { price: number(perToken * 1e6, 2) });
-
-function retention(model: CatalogModel): string {
-  if (model.zero_retention) return msg("settings.model_privacy.zdr.label");
-  if (model.zero_retention === false) return msg("submit.modelpicker.detail.retention_kept");
-  return msg("submit.modelpicker.speed.unknown");
-}
-
-/** One info icon per row; its tooltip holds price, context, vision, retention, score and speed. */
-function ModelDetailsTip({ model }: { model: CatalogModel }) {
-  const unknown = msg("submit.modelpicker.speed.unknown");
-  const rows: Array<[Icon, string, string]> = [
-    [ArrowDown, msg("submit.modelpicker.detail.input"), perMillion(model.input_cost_per_token)],
-    [ArrowUp, msg("submit.modelpicker.detail.output"), perMillion(model.output_cost_per_token)],
-    [
-      Stack,
-      msg("submit.modelpicker.detail.context"),
-      model.max_input_tokens
-        ? msg("submit.modelpicker.detail.tokens", {
-            tokens: model.max_input_tokens.toLocaleString(undefined, { notation: "compact" }),
-          })
-        : unknown,
-    ],
-    [
-      Eye,
-      msg("submit.modelpicker.detail.vision"),
-      msg(
-        model.supports_vision
-          ? "submit.modelpicker.detail.vision_yes"
-          : "submit.modelpicker.detail.vision_no",
-      ),
-    ],
-    [ShieldCheck, msg("submit.modelpicker.detail.retention"), retention(model)],
-    [
-      Brain,
-      msg("submit.modelpicker.detail.intelligence"),
-      model.intelligence_index != null ? number(model.intelligence_index, 1) : unknown,
-    ],
-    [
-      Gauge,
-      msg("submit.modelpicker.speed_label"),
-      model.throughput_tps
-        ? msg("submit.modelpicker.stat.speed", { tps: number(model.throughput_tps, 0) })
-        : unknown,
-    ],
-    [
-      Timer,
-      msg("submit.modelpicker.detail.first_token"),
-      model.ttft_ms
-        ? msg("submit.modelpicker.speed.seconds", { s: number(model.ttft_ms / 1000, 2) })
-        : unknown,
-    ],
-  ];
-  return (
-    <RowIconTip
-      label={msg("submit.modelpicker.details_label")}
-      icon={<Info className="size-3.5" aria-hidden="true" />}
-    >
-      <span className="mb-1 block text-center font-medium" dir="ltr">
-        {model.display_name || model.label}
-      </span>
-      <InfoRows rows={rows.map(([icon, label, value]) => ({ icon, label, value }))} />
-    </RowIconTip>
-  );
-}
-
 /**
  * The number the active tab ranks by: points per blended dollar, intelligence
  * index, or output tokens per second. The column header names the unit.
@@ -259,13 +127,13 @@ function RankScore({ model, ranking }: { model: CatalogModel; ranking: ModelRank
 /** The sticky column header: rank, model, the active tab's score with its meaning in a tooltip, and links. */
 function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
   return (
-    <div className="sticky top-0 z-10 flex items-center bg-background text-[0.625rem] font-semibold text-muted-foreground/70">
+    <div className="sticky top-0 z-10 flex items-center bg-background text-[0.625rem] font-semibold text-muted-foreground">
       <div className="flex min-w-0 flex-1 items-center gap-2 px-3 py-1">
         <span className="w-5 shrink-0 text-center">{msg("submit.modelpicker.col.rank")}</span>
         <span className="min-w-0 flex-1 truncate text-start">
           {msg("submit.modelpicker.col.model")}
         </span>
-        <span className={cn(SCORE_COL, "flex justify-end")}>
+        <span className={cn(SCORE_COL, "flex justify-end lg:-my-0.5 lg:[&_button]:min-h-[24px]")}>
           <RowIconTip
             label={msg("submit.modelpicker.col.help_label")}
             icon={
@@ -274,7 +142,7 @@ function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
                 <Info className="size-3 shrink-0" aria-hidden="true" />
               </>
             }
-            className="w-auto max-w-full gap-1 px-0 text-muted-foreground/70 lg:size-auto"
+            className="w-auto max-w-full gap-1 px-0 text-muted-foreground lg:size-auto"
             contentClassName="max-w-60 px-2.5 py-2 text-start leading-snug text-pretty"
           >
             <span className="block text-center">{msg(COLUMN_HELP_KEYS[ranking][0])}</span>
@@ -289,39 +157,6 @@ function ColumnHeader({ ranking }: { ranking: ModelRanking }) {
         {msg("submit.modelpicker.col.links")}
       </span>
     </div>
-  );
-}
-
-/** Artificial Analysis's own mark, so the link reads as their index at a glance. */
-function AaLogo() {
-  return (
-    <svg viewBox="0 0 16 16" className="size-3.5" fill="#8842fd" aria-hidden="true">
-      <path d="M13.982 16h1.996v-3.997h-3.992V16zM7.984 0 3.992 3.997H0v3.998h5.988L9.98 3.997h2.006V0zM7.984 7.995l-3.992 4.008H0V16h5.988l3.992-3.997h2.006V7.995zM15.978 7.995V3.997h-3.992v3.998h3.992" />
-    </svg>
-  );
-}
-
-/** A link icon beside the details icon that opens the model's Artificial Analysis page; nothing when there is none. */
-function AaLinkTip({ url }: { url: string | null | undefined }) {
-  if (!url) return null;
-  const label = msg("submit.modelpicker.detail.aa_link");
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <a
-          href={url}
-          target="_blank"
-          rel="noopener noreferrer"
-          aria-label={label}
-          className="flex min-h-[44px] w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:size-6"
-        >
-          <AaLogo />
-        </a>
-      </TooltipTrigger>
-      <TooltipContent side="top" className="px-1.5 py-0.5">
-        {label}
-      </TooltipContent>
-    </Tooltip>
   );
 }
 
@@ -340,7 +175,7 @@ function RankBadge({ rank }: { rank: number }) {
   const medal = MEDALS[rank - 1];
   if (!medal) {
     return (
-      <span className="flex w-5 shrink-0 justify-center text-[0.625rem] font-semibold tabular-nums text-muted-foreground/70">
+      <span className="flex w-5 shrink-0 justify-center text-[0.625rem] font-semibold tabular-nums text-muted-foreground">
         {rank}
       </span>
     );
@@ -565,9 +400,9 @@ export function ModelPicker({
           aria-haspopup="listbox"
         >
           {value ? (
-            <span className="flex min-w-0 flex-1 items-center gap-2" dir="ltr">
+            <span className="flex min-w-0 flex-1 items-center gap-2">
               <ProviderLogo slug={modelProviderSlug(value)} size={16} />
-              <span className="truncate text-[0.8125rem]">
+              <span className="truncate text-[0.8125rem]" dir="ltr">
                 {selectedModel?.display_name || selectedModel?.label || value}
               </span>
             </span>
@@ -600,20 +435,22 @@ export function ModelPicker({
           inputRef.current?.focus();
         }}
       >
-        <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3 py-2">
-          <MagnifyingGlass className="size-4 shrink-0 text-muted-foreground" />
-          <input
+        <div className="shrink-0 border-b border-border/50 p-2">
+          <SearchInput
+            size="sm"
+            aria-label={msg("auto.features.submit.components.modelpicker.literal.4")}
+            onClear={() => setQuery("")}
             ref={inputRef}
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={msg("auto.features.submit.components.modelpicker.literal.4")}
-            className="min-h-[44px] flex-1 bg-transparent text-start text-base outline-none placeholder:text-start placeholder:text-muted-foreground/90 lg:min-h-0 lg:text-sm"
           />
         </div>
 
         <div
           role="tablist"
           aria-label={msg("submit.modelpicker.tabs.aria")}
+          onKeyDown={moveByArrowKeys}
           className="flex shrink-0 gap-1 border-b border-border/50 px-3 py-2"
         >
           {RANKINGS.map((r) => (
@@ -622,9 +459,11 @@ export function ModelPicker({
               type="button"
               role="tab"
               aria-selected={ranking === r}
+              tabIndex={ranking === r ? 0 : -1}
               onClick={() => setRanking(r)}
               className={cn(
                 "relative min-h-[44px] flex-1 cursor-pointer rounded-md px-2 py-1 text-xs font-medium transition-colors duration-150 lg:min-h-0",
+                FOCUS_RING_OFFSET,
                 ranking === r
                   ? "text-primary-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -634,11 +473,7 @@ export function ModelPicker({
                 <motion.span
                   layoutId="model-picker-ranking-active"
                   className="absolute inset-0 rounded-md bg-primary-fill"
-                  transition={
-                    prefersReduced
-                      ? { duration: 0 }
-                      : { type: "spring", stiffness: 350, damping: 28 }
-                  }
+                  transition={prefersReduced ? { duration: 0 } : HIGHLIGHT_TRANSITION}
                 />
               )}
               <span className="relative">{msg(RANKING_LABEL_KEYS[r])}</span>
@@ -653,7 +488,7 @@ export function ModelPicker({
           initial={prefersReduced ? false : { opacity: 0, y: 6 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.18, ease: "easeOut" }}
-          className="max-h-60 min-h-0 flex-1 overflow-y-auto pb-1"
+          className="max-h-60 min-h-0 flex-1 overflow-y-auto edge-fade-y [--edge-fade-start:0px] pb-1"
         >
           {showNone && (
             <button
@@ -664,6 +499,7 @@ export function ModelPicker({
               }}
               className={cn(
                 "flex min-h-[44px] w-full items-center gap-2 px-3 py-1.5 text-start text-sm transition-colors hover:bg-accent/70 lg:min-h-0",
+                FOCUS_RING_INSET,
                 !value && "bg-accent/50",
               )}
               role="option"
@@ -700,6 +536,7 @@ export function ModelPicker({
                     title={providerLabel(m, group)}
                     className={cn(
                       "flex min-h-[44px] min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-start text-sm lg:min-h-0",
+                      FOCUS_RING_INSET,
                       !m.available && "opacity-60",
                     )}
                     role="option"
@@ -746,7 +583,6 @@ export function ModelPicker({
                   </button>
                   <span className={LINKS_COL}>
                     <ModelDetailsTip model={m} />
-                    <AaLinkTip url={m.artificial_analysis_url} />
                   </span>
                 </div>
               ))}

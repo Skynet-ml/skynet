@@ -19,16 +19,16 @@ import {
   TabsList,
   TabsTrigger,
 } from "@/shared/ui/primitives/tabs";
-import { FadeIn } from "@/shared/ui/motion";
+import { FadeIn, HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { userErrorMessage } from "@/shared/lib/user-error";
+import { failedActionMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { sessionIdentity } from "@/shared/lib/session-identity";
-import { TERMS } from "@/shared/lib/terms";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { useColumnFilters, useColumnResize } from "@/shared/ui/excel-filter";
 import { ACTIVE_STATUSES, getStatusLabel } from "@/shared/constants/job-status";
 import type { OptimizationSummaryResponse } from "@/shared/types/api";
 import { runHref } from "@/shared/lib/api-route";
+import { runEdits } from "@/shared/lib/list-edits";
 import { bulkCancelJobs, bulkPinOptimizations, pauseJob, resumeJob } from "@/shared/lib/api";
 import { transformChartData } from "../lib/transform-chart-data";
 import { useQueueStatus } from "../hooks/use-queue-status";
@@ -198,7 +198,7 @@ export function DashboardView() {
       : [];
   const willPinSelection = !selectedJobs.every((job) => job.pinned);
   const [selectionAction, setSelectionAction] = useState<
-    "pin" | "pause" | "resume" | "stop" | null
+    "pause" | "resume" | "stop" | null
   >(null);
 
   const handleCloneSelected = () => {
@@ -209,9 +209,12 @@ export function DashboardView() {
   const handleTogglePinSelected = async () => {
     if (!canEditSelection || selectionAction) return;
     const ids = selectedJobs.map((job) => job.optimization_id);
-    setSelectionAction("pin");
     try {
-      const result = await bulkPinOptimizations(ids, willPinSelection);
+      let result: Awaited<ReturnType<typeof bulkPinOptimizations>> = { updated: [], skipped: [] };
+      await runEdits.change(ids, { pinned: willPinSelection }, async () => {
+        result = await bulkPinOptimizations(ids, willPinSelection);
+        return { skipped: result.skipped.map((skip) => skip.optimization_id) };
+      });
       if (result.updated.length > 0) {
         toast.success(
           result.updated.length === 1
@@ -231,10 +234,8 @@ export function DashboardView() {
       window.dispatchEvent(new Event("optimizations-changed"));
     } catch (error) {
       toast.error(
-        userErrorMessage(error, msg("auto.features.agent.panel.lib.tool.renderers.literal.16")),
+        failedActionMessage(error, msg(willPinSelection ? "sidebar.pin.failed" : "sidebar.unpin.failed")),
       );
-    } finally {
-      setSelectionAction(null);
     }
   };
 
@@ -441,7 +442,7 @@ export function DashboardView() {
 
   const tabPillTransition = prefersReducedMotion
     ? { duration: 0 }
-    : { type: "tween" as const, duration: 0.2, ease: [0.2, 0.8, 0.2, 1] as const };
+    : HIGHLIGHT_TRANSITION;
 
   return (
     <>
@@ -468,7 +469,7 @@ export function DashboardView() {
                     )}
                     <span className="relative z-10 inline-flex items-center gap-1.5">
                       <Table className="size-3.5" />
-                      {TERMS.optimizationPlural}
+                      {msg("sidebar.mode.optimizations")}
                     </span>
                   </TabsTrigger>
                   <TabsTrigger value="analytics" className={UNDERLINE_TABS_TRIGGER_CLASS}>

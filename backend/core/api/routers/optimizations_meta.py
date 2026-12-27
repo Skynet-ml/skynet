@@ -26,6 +26,7 @@ from ...constants import (
 from ...models import JobLogEntry, OptimizationPayloadResponse
 from ...service_gateway.dashboard import invalidate_public_dashboard_cache
 from ...service_gateway.embedding_pipeline import set_embedding_task_name
+from ...storage.artifacts import make_storable
 from ..auth import AuthenticatedUser, get_authenticated_user, is_admin
 from ..converters import parse_overview
 from ..errors import DomainError
@@ -37,7 +38,7 @@ from ..response_limits import (
     truncate_text,
 )
 from ..sharing_access import ShareRole
-from ._helpers import load_job_for_user, require_role_at_least, strip_api_key
+from ._helpers import load_job_for_user, load_job_without_payload, require_role_at_least, strip_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -162,7 +163,8 @@ def create_optimizations_meta_router(*, job_store) -> APIRouter:
         """
 
         if not is_admin(current_user):
-            load_job_for_user(job_store, optimization_id, current_user)
+            # Only the access check matters here, so the multi-MB columns stay in the database.
+            load_job_without_payload(job_store, optimization_id, current_user, include_result=False)
         elif not job_store.job_exists(optimization_id):
             logger.warning("Optimization logs requested for unknown optimization_id=%s", optimization_id)
             raise DomainError(
@@ -247,11 +249,15 @@ def create_optimizations_meta_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 404 when the optimization is unknown or inaccessible;
-                403 when the caller's share role is below ``editor``.
+                403 when the caller's share role is below ``editor``; 422 when
+                the name has no visible text.
         """
         job_data, _role = require_role_at_least(job_store, optimization_id, current_user, ShareRole.editor)
         overview = parse_overview(job_data)
-        new_name = req.name.strip()
+        # The store cleans the name too, so clean it here: the answer must be the stored name.
+        new_name = make_storable(req.name).strip()
+        if not new_name:
+            raise DomainError("wizard.field_non_empty_string", status=422, field="name")
         overview[PAYLOAD_OVERVIEW_NAME] = new_name
         job_store.set_payload_overview(optimization_id, overview)
         set_embedding_task_name(job_store, optimization_id, new_name)

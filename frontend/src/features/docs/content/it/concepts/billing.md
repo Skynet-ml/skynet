@@ -61,16 +61,16 @@ Skynet applica due addebiti oltre al costo del provider.
 
 | Addebito                                   | Valore predefinito attuale                       | Si applica a                                                  |
 | ------------------------------------------ | ------------------------------------------------ | ------------------------------------------------------------- |
-| Commissione di ricarica                    | 12,5% dell'importo, più 0,35 $                   | Ogni ricarica                                                 |
-| Ricarico sull'utilizzo                     | Costo del provider × 1,15 (costo più 15%)        | Chiamate ai modelli con le chiavi di Skynet e calcolo della sandbox |
+| Commissione di ricarica                    | 5,4% dell'importo, più 0,30 $                    | Ogni ricarica                                                 |
+| Ricarico sull'utilizzo                     | Costo del provider × 1,055 (costo più 5,5%)      | Chiamate ai modelli con le chiavi di Skynet                         |
 
 ### Commissione di ricarica
 
-Skynet arrotonda la parte percentuale al centesimo superiore e poi aggiunge 0,35 $. Ad esempio, una ricarica di 20 $ ha una commissione di 2,85 $. La schermata di ricarica mostra la commissione prima del pagamento.
+Skynet arrotonda la parte percentuale al centesimo superiore e poi aggiunge 0,30 $. Ad esempio, una ricarica di 20 $ ha una commissione di 1,38 $. La schermata di ricarica mostra la commissione prima del pagamento.
 
 ### Ricarico sull'utilizzo
 
-Skynet moltiplica il costo del provider per il ricarico sull'utilizzo. Il ricarico si applica alle chiamate ai modelli che paga Skynet e al calcolo della sandbox. Le riserve, l'importo necessario per iniziare e i prezzi dei modelli nell'app includono già il ricarico.
+Skynet moltiplica il costo del provider per il ricarico sull'utilizzo. Il ricarico si applica alle chiamate ai modelli che paga Skynet. Il calcolo della sandbox viene addebitato al costo del provider, senza ricarico. Le riserve, l'importo necessario per iniziare e i prezzi dei modelli nell'app includono già il ricarico.
 
 Skynet determina il costo del provider di una chiamata al modello in quest'ordine:
 
@@ -104,7 +104,7 @@ Il codice del tuo repository e il tuo scorer girano in una sandbox. Skynet misur
 
 1. Prima che una sandbox parta, Skynet riserva un importo dal limite dell'esecuzione.
 2. Quando la sandbox termina, Skynet addebita l'uso finale riportato dal provider della sandbox.
-3. Il ricarico sull'utilizzo si applica al calcolo della sandbox.
+3. Skynet non aggiunge alcun ricarico al calcolo della sandbox.
 
 Il calcolo della sandbox fa parte del limite di spesa dell'esecuzione, anche quando le chiamate ai modelli usano la tua chiave. L'uso della sandbox nei controlli di configurazione è pagato dal tuo saldo, a meno che la configurazione conti nel limite.
 

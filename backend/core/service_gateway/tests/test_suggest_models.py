@@ -154,7 +154,10 @@ def test_custom_endpoint_suggestion_runs_on_the_turn_model(
     assert config.name == "openai/silk-large"
     assert config.base_url == "https://api.silk.example/v1"
     assert config.extra["api_key"] == "sk-silk-fake"
-    assert config.max_tokens == 60
+    # The catalog does not list it, so it may think first: a one-line cap would
+    # end in its thinking and leave the chat with no title.
+    assert config.max_tokens == generalist._UNLISTED_SUGGEST_MAX_TOKENS
+    assert config.max_tokens > 1000
 
 
 def test_no_engine_gives_no_suggestion_model(built: list[ModelConfig]) -> None:

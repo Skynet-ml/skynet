@@ -201,7 +201,7 @@ def test_a_failed_file_write_stops_the_harness_command(harness: str, tmp_path: P
     """
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    for name, version in (("pi", "0.87.1"), ("codex", "codex-cli 0.153.0")):
+    for name, version in (("pi", "1.10.0"), ("codex", "codex-cli 0.153.0")):
         stub = bin_dir / name
         stub.write_text(f'#!/bin/sh\n[ "$1" = --version ] && echo "{version}" && exit 0\necho ran\n')
         stub.chmod(0o755)

@@ -10,13 +10,16 @@ import {
   forkSharedChat,
   getSharedChat,
   sharedChatMediaResolver,
+  useToolNames,
   type SharedChat,
 } from "@/features/agent-panel";
 import { setApiAuthToken } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { ChatTranscript } from "@/shared/ui/agent/chat-transcript";
+import { preloadMessageMarkdown } from "@/shared/ui/agent/lazy-message-markdown";
 import { MediaUrlContext } from "@/shared/ui/agent/media-attachments";
 import { GitFork } from "@/shared/ui/icons";
+import { LoadingState } from "@/shared/ui/loading-state";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 
@@ -34,12 +37,14 @@ export default function ChatSharePage() {
   const [chat, setChat] = useState<SharedChat | null>(null);
   const [failed, setFailed] = useState(false);
   const [forking, setForking] = useState(false);
+  const toolNames = useToolNames(chat?.conversation.messages, chat?.conversation.id);
   const resolveMedia = useMemo(() => sharedChatMediaResolver(token), [token]);
 
   useEffect(() => {
     // Attach the bearer first: the root bridge may not have synced it yet.
     if (status === "loading") return;
     let cancelled = false;
+    preloadMessageMarkdown();
     if (session?.backendAccessToken) setApiAuthToken(session.backendAccessToken);
     void getSharedChat(token).then((res) => {
       if (cancelled) return;
@@ -78,11 +83,7 @@ export default function ChatSharePage() {
   }
 
   if (!chat) {
-    return (
-      <div className="flex min-h-dvh items-center justify-center">
-        <Spinner className="size-8 text-primary" />
-      </div>
-    );
+    return <LoadingState fullPage className="min-h-dvh" />;
   }
 
   const title =
@@ -92,7 +93,11 @@ export default function ChatSharePage() {
     <div className="flex h-dvh flex-col">
       <header className="flex h-12 shrink-0 items-center gap-3 border-b border-border/40 px-4">
         <div className="min-w-0 flex-1">
-          <h1 className="truncate text-[13px] font-medium text-foreground" dir="auto">
+          {/* As wide as its text, so a title in the other direction stays at the page's start edge. */}
+          <h1
+            className="w-fit max-w-full truncate text-[13px]! font-medium! text-foreground"
+            dir="auto"
+          >
             {title}
           </h1>
           <p className="truncate text-xs text-muted-foreground">
@@ -112,6 +117,7 @@ export default function ChatSharePage() {
         <div className="mx-auto w-full max-w-3xl px-4 py-6">
           <MediaUrlContext.Provider value={resolveMedia}>
             <ChatTranscript
+              toolNames={toolNames}
               messages={chat.conversation.messages}
               streaming={false}
               editAndResend={noEdit}

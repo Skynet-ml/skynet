@@ -1,4 +1,4 @@
-"""Keep the Mac app's local MCP secrets in the macOS Keychain (SKY-1237).
+"""Keep the desktop app's local MCP secrets in the macOS Keychain (SKY-1237), or encrypted on Windows (SKY-1468).
 
 Each secret is a generic password of the service ``Skynet MCP`` (``Skynet
 Staging MCP`` in the staging build, which runs beside the release app). The account
@@ -12,22 +12,29 @@ The secret never goes on a command line, where other processes could read it:
 That command reads each line into a buffer of about 4 KB, so a longer secret
 goes into several Keychain items: the account item names the part count, and
 the parts are ``<account>.<index>``.
+
+Windows has no such tool, and its Credential Manager takes only 2,560 bytes for one entry. So the same file is the
+only store there, and the Windows data protection API (DPAPI) encrypts each secret in it for the Windows user. When
+Windows does not encrypt a secret, the save fails: no plain text goes to the disk.
 """
 
 from __future__ import annotations
 
+import base64
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
 import subprocess
 import tempfile
+import uuid
 from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
 from ..config import HOSTED_TARGET_STAMP
+from ..platform_compat import IS_WINDOWS, lock_file
+from .vault_key import protect, unprotect, wait_while_busy
 
 
 def service_name(stamp_file: Path = HOSTED_TARGET_STAMP) -> str:
@@ -54,6 +61,8 @@ _TIMEOUT_SECONDS = 10
 # 1,500 characters become 3,000 hex digits, well under the 4 KB line buffer of ``security -i``.
 _PART_SIZE = 1500
 _PARTS_PREFIX = "skynet-keychain-parts:"
+# On Windows, a damaged store file gets this ending and a unique id, so that no save removes the values in it.
+_DAMAGED_SUFFIX = ".damaged-"
 
 Runner = Callable[..., subprocess.CompletedProcess[str]]
 
@@ -86,7 +95,7 @@ def secret_name(key: str, prefix: str = "MCP_OAUTH") -> str:
 
 
 class SecretStore:
-    """Read and write secrets in the Keychain, with a private file as the fallback."""
+    """Read and write secrets in the Keychain, with a private file as the fallback; on Windows, in an encrypted file."""
 
     def __init__(self, state_dir: str | os.PathLike[str], *, runner: Runner = subprocess.run) -> None:
         """Bind the store to the local state folder.
@@ -178,8 +187,14 @@ class SecretStore:
             account: The Keychain account name.
 
         Returns:
-            The secret, or ``None`` when neither the Keychain nor the file has it.
+            The secret, or ``None`` when neither the Keychain nor the file has it, or when Windows cannot decrypt it.
+
+        Raises:
+            OSError: On Windows, when the file is there but cannot be read. "No secret" would be wrong then: a token
+                refresh without its client secret ends the sign-in.
         """
+        if IS_WINDOWS:
+            return self._load_encrypted(account)
         head = self._find(account)
         count = self._part_count(head)
         if count:
@@ -190,13 +205,30 @@ class SecretStore:
             return head
         return self._read_file().get(account)
 
-    def save(self, account: str, value: str) -> None:
+    def save(self, account: str, value: str, *, fallback: bool = True) -> bool:
         """Write one secret, to the Keychain when it works and to the file when not.
 
         Args:
             account: The Keychain account name.
             value: The secret; ASCII, so ``security -w`` reads it back as text.
+            fallback: Whether the file may hold the secret.
+
+        Returns:
+            Whether the secret is stored.
+
+        Raises:
+            OSError: When the file cannot take the secret. On Windows, only with ``fallback``: that is how a caller
+                that does not look at the answer learns of the failure.
         """
+        if IS_WINDOWS:
+            try:
+                encrypted = base64.b64encode(protect(value.encode())).decode("ascii")
+                self._update_file(lambda data: data.__setitem__(account, encrypted))
+            except OSError:
+                if fallback:
+                    raise
+                return False
+            return True
         old_count = self._part_count(self._find(account))
         parts = [value[start : start + _PART_SIZE] for start in range(0, len(value), _PART_SIZE)]
         if len(parts) <= 1:
@@ -210,12 +242,14 @@ class SecretStore:
             for index in range(len(parts) if len(parts) > 1 else 0, old_count):
                 self._security(["delete-generic-password", "-s", SERVICE, "-a", f"{account}.{index}"])
             self._update_file(lambda data: data.pop(account, None))
-            return
+            return True
         # An older Keychain copy would win over the file on the next load.
         for index in range(max(len(parts), old_count)):
             self._security(["delete-generic-password", "-s", SERVICE, "-a", f"{account}.{index}"])
         self._security(["delete-generic-password", "-s", SERVICE, "-a", account])
-        self._update_file(lambda data: data.__setitem__(account, value))
+        if fallback:
+            self._update_file(lambda data: data.__setitem__(account, value))
+        return fallback
 
     def delete(self, account: str) -> None:
         """Remove one secret from the Keychain and the file.
@@ -223,18 +257,49 @@ class SecretStore:
         Args:
             account: The Keychain account name.
         """
-        self._remove_keychain(account)
+        if not IS_WINDOWS:
+            self._remove_keychain(account)
         self._update_file(lambda data: data.pop(account, None))
+
+    def _load_encrypted(self, account: str) -> str | None:
+        """Read one secret from the encrypted file on Windows.
+
+        Args:
+            account: The account name.
+
+        Returns:
+            The secret, or ``None`` when the file does not have it or Windows cannot decrypt it.
+
+        Raises:
+            OSError: When the file is there but cannot be read.
+        """
+        if not self.path.exists():
+            return None
+        # Windows does not replace a file that a reader has open, so a reader takes the lock too.
+        with self._locked():
+            encrypted = self._read_file().get(account)
+        if encrypted is None:
+            return None
+        try:
+            return unprotect(base64.b64decode(encrypted, validate=True)).decode()
+        except (OSError, ValueError):
+            return None
 
     def _read_file(self) -> dict[str, str]:
         """Read the fallback file.
 
         Returns:
             The secrets by account, or an empty map when the file is missing or broken.
+
+        Raises:
+            OSError: On Windows, when the file is there but cannot be read. It is the only store there, so a save
+                after an empty map would remove every other secret.
         """
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+            data = json.loads(wait_while_busy(lambda: self.path.read_text(encoding="utf-8")))
+        except (OSError, ValueError) as error:
+            if IS_WINDOWS and isinstance(error, OSError) and not isinstance(error, FileNotFoundError):
+                raise
             return {}
         return {str(key): str(value) for key, value in data.items()} if isinstance(data, dict) else {}
 
@@ -248,7 +313,7 @@ class SecretStore:
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         fd = os.open(self.directory / f"{FALLBACK_FILE}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            lock_file(fd)
             yield
         finally:
             os.close(fd)
@@ -264,6 +329,9 @@ class SecretStore:
         with self._locked():
             exists = self.path.exists()
             data = self._read_file()
+            if IS_WINDOWS and exists and not data and self.path.stat().st_size > len("{}"):
+                damaged = self.path.with_name(f"{FALLBACK_FILE}{_DAMAGED_SUFFIX}{uuid.uuid4().hex}")
+                wait_while_busy(lambda: self.path.replace(damaged))
             change(data)
             if not exists and not data:
                 return
@@ -274,6 +342,6 @@ class SecretStore:
                     json.dump(data, handle)
                     handle.flush()
                     os.fsync(handle.fileno())
-                Path(temp_name).replace(self.path)
+                wait_while_busy(lambda: Path(temp_name).replace(self.path))
             finally:
-                Path(temp_name).unlink(missing_ok=True)
+                wait_while_busy(lambda: Path(temp_name).unlink(missing_ok=True))

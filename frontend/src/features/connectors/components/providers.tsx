@@ -1,7 +1,10 @@
 "use client";
 
 import type * as React from "react";
-import { Github, HuggingFace, Langfuse, Notion } from "@lobehub/icons";
+import Github from "@lobehub/icons/es/Github";
+import HuggingFace from "@lobehub/icons/es/HuggingFace";
+import Langfuse from "@lobehub/icons/es/Langfuse";
+import Notion from "@lobehub/icons/es/Notion";
 import { GitLab } from "@/shared/ui/brand-marks";
 import {
   saveConnectorCredentials,

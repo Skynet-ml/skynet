@@ -18,8 +18,10 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { cn } from "@/shared/lib/utils";
 import { ArrowDown, ArrowUp, CaretDown, CaretRight, MagnifyingGlass, X } from "@/shared/ui/icons";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { SEARCH_BAR_CLASS } from "@/shared/ui/search-input";
 
 // Counting stops here so a pattern with thousands of hits never stalls the panel.
 const MATCH_COUNT_CAP = 10_000;
@@ -29,9 +31,9 @@ const WORD_GLYPH = "W";
 const REGEX_GLYPH = ".*";
 
 const ICON_BUTTON_CLASS =
-  "flex shrink-0 items-center rounded p-0.5 text-[var(--text-2)] transition-[transform,background-color] duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 enabled:active:scale-95 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8B8A4] disabled:cursor-not-allowed disabled:opacity-40";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex size-[24px] shrink-0 items-center justify-center rounded text-[var(--text-2)] press duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 const TEXT_BUTTON_CLASS =
-  "shrink-0 rounded px-1.5 py-0.5 font-medium text-[var(--text-2)] transition-[transform,background-color] duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 enabled:active:scale-95 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8B8A4] disabled:cursor-not-allowed disabled:opacity-40";
+  "shrink-0 rounded px-1.5 py-0.5 font-medium text-[var(--text-2)] press duration-150 ease-out hover:bg-black/5 dark:hover:bg-white/10 motion-reduce:transform-none motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-40";
 const FIELD_CLASS =
   "min-w-0 flex-1 bg-transparent py-1 font-mono text-[11.5px] text-primary outline-none placeholder:text-[#B09878] dark:placeholder:text-[#d2b998]";
 
@@ -88,7 +90,7 @@ function Toggle({ pressed, label, onClick, children }: ToggleProps) {
         aria-pressed={pressed}
         aria-label={label}
         onClick={onClick}
-        className={`rounded px-1 font-mono text-[10.5px] leading-4 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[#C8B8A4] ${
+        className={`inline-flex size-[24px] shrink-0 items-center justify-center rounded font-mono text-[10.5px] leading-4 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
           pressed ? "bg-[#E8DDD4] dark:bg-[#4d4239] text-primary" : "text-muted-foreground hover:bg-black/5 dark:hover:bg-white/10"
         }`}
       >
@@ -214,11 +216,14 @@ function FindPanel({ view, listeners, replaceOpen, onReplaceOpenChange }: FindPa
           </TooltipButton>
         )}
         <div
-          className={`relative flex min-w-0 flex-1 items-center rounded-md border bg-[#FAF6F0] dark:bg-[#40382d] transition-colors focus-within:ring-1 ${
+          className={cn(
+            "relative flex min-w-0 flex-1 items-center",
+            SEARCH_BAR_CLASS,
+            "focus-within:ring-2",
             invalid
-              ? "border-[#B5654A] focus-within:ring-[#B5654A]/40"
-              : "border-border-subtle focus-within:border-[#C8B8A4] dark:focus-within:border-[#6d6254] focus-within:ring-[#C8B8A4]/50"
-          }`}
+              ? "border-[#B5654A] hover:border-[#B5654A] focus-within:ring-[#B5654A]/40"
+              : "has-[input:focus]:border-ring focus-within:ring-ring/50",
+          )}
         >
           <MagnifyingGlass
             className="pointer-events-none absolute left-1.5 size-3 text-muted-foreground"
@@ -270,32 +275,38 @@ function FindPanel({ view, listeners, replaceOpen, onReplaceOpenChange }: FindPa
         >
           {countLabel}
         </span>
-        <button
-          type="button"
-          aria-label={msg("shared.code_editor.find.previous")}
-          disabled={count.total === 0}
-          onClick={() => findPrevious(view)}
-          className={ICON_BUTTON_CLASS}
-        >
-          <ArrowUp className="size-3" />
-        </button>
-        <button
-          type="button"
-          aria-label={msg("shared.code_editor.find.next")}
-          disabled={count.total === 0}
-          onClick={() => findNext(view)}
-          className={ICON_BUTTON_CLASS}
-        >
-          <ArrowDown className="size-3" />
-        </button>
-        <button
-          type="button"
-          aria-label={msg("shared.code_editor.find.close")}
-          onClick={() => closeSearchPanel(view)}
-          className={ICON_BUTTON_CLASS}
-        >
-          <X className="size-3" />
-        </button>
+        <TooltipButton tooltip={msg("shared.code_editor.find.previous")}>
+          <button
+            type="button"
+            aria-label={msg("shared.code_editor.find.previous")}
+            disabled={count.total === 0}
+            onClick={() => findPrevious(view)}
+            className={ICON_BUTTON_CLASS}
+          >
+            <ArrowUp className="size-3" />
+          </button>
+        </TooltipButton>
+        <TooltipButton tooltip={msg("shared.code_editor.find.next")}>
+          <button
+            type="button"
+            aria-label={msg("shared.code_editor.find.next")}
+            disabled={count.total === 0}
+            onClick={() => findNext(view)}
+            className={ICON_BUTTON_CLASS}
+          >
+            <ArrowDown className="size-3" />
+          </button>
+        </TooltipButton>
+        <TooltipButton tooltip={msg("shared.code_editor.find.close")}>
+          <button
+            type="button"
+            aria-label={msg("shared.code_editor.find.close")}
+            onClick={() => closeSearchPanel(view)}
+            className={ICON_BUTTON_CLASS}
+          >
+            <X className="size-3" />
+          </button>
+        </TooltipButton>
       </div>
 
       {showReplace && (

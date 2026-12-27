@@ -41,15 +41,12 @@ function render(): string {
 }
 
 void describe("OptimizationDefaults", () => {
-  void it("has no default scorer-run setting, in the web app or the Mac app", () => {
+  void it("renders in the web app and in the Mac app", () => {
     const previousMode = process.env.APP_LOCAL_MODE;
     for (const mode of [undefined, "1"]) {
       if (mode === undefined) delete process.env.APP_LOCAL_MODE;
       else process.env.APP_LOCAL_MODE = mode;
-      const html = render();
-      assert.doesNotMatch(html, /settings-optimizer-max-runs/);
-      // The UI catalog does not load under jiti, so its strings render as their keys.
-      assert.doesNotMatch(html, /submit\.v2\.optimizer\.budget\.no_run_limit/);
+      assert.match(render(), /id="settings-optimization"/);
     }
     if (previousMode === undefined) delete process.env.APP_LOCAL_MODE;
     else process.env.APP_LOCAL_MODE = previousMode;

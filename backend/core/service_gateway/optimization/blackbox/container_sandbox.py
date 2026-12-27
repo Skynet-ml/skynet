@@ -44,6 +44,14 @@ _probe_cache: dict[tuple[str, str], tuple[float, str | None]] = {}
 _probe_cache_lock = threading.Lock()
 
 
+def forget_container_probe() -> None:
+    """Drop the kept answers, so the next availability check asks the service again."""
+    global _probe_cache
+    with _probe_cache_lock:
+        # A new dict, not clear: a probe that still runs then keeps its old answer in the old one.
+        _probe_cache = {}
+
+
 def container_jobs_refused_reason() -> str | None:
     """Return a refusal when the provider lacks a network mode of local jobs.
 
@@ -79,12 +87,13 @@ def container_sandbox_unavailable_reason(settings: Settings) -> str | None:
     key = (settings.container_bin, settings.local_sandbox_image or "")
     now = time.monotonic()
     with _probe_cache_lock:
-        cached = _probe_cache.get(key)
+        cache = _probe_cache
+        cached = cache.get(key)
     if cached is not None and now - cached[0] < _PROBE_CACHE_SECONDS:
         return cached[1]
     reason = _probe_container(settings)
     with _probe_cache_lock:
-        _probe_cache[key] = (time.monotonic(), reason)
+        cache[key] = (time.monotonic(), reason)
     return reason
 
 

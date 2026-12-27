@@ -3,34 +3,55 @@
 The CLI lists its own models in a helper VM on its master login
 (:func:`.cli_login_folders.read_with_login`), so no CLI runs on the host
 (SKY-1219) and Skynet calls no vendor endpoint itself. Codex lists them with
-``codex debug models`` and Antigravity with ``agy models``. Claude Code has no
-command that prints its model list, so its list is the static, versioned
-``CLI_LABELS`` table. A read that fails also gives that table.
+``codex debug models`` and Antigravity with ``agy models``. Claude Code names
+its models in its answer to the ``initialize`` message of its stream protocol,
+which starts no model call. A read that fails gives the ``CLI_LABELS`` table.
 """
 
 from __future__ import annotations
 
+import shlex
 import threading
 import time
 from collections.abc import Callable
 from typing import Any, get_args
 
 from ..config import Settings
-from .cli_catalog import CliProvider, parse_agy_models, parse_codex_models, static_cli_models
+from .cli_catalog import (
+    CLAUDE_INITIALIZE,
+    CLAUDE_LIST_ARGS,
+    CliProvider,
+    claude_list_pairs,
+    parse_agy_models,
+    parse_codex_models,
+    static_cli_models,
+)
 from .cli_login_folders import LoginFolderError, login_change_listeners, read_with_login
 
 # A fresh folder, so the CLI reads no project settings file.
 _IN_TEMP_DIR = 'cd "$(mktemp -d)" && '
 # agy fetches its list from Google, so it can take longer than a local read.
 _TIMEOUT_SECONDS = 20.0
+# Claude Code can need 10 s or more only to start on a busy Mac.
+_CLAUDE_TIMEOUT_SECONDS = 45.0
 # Each read boots a helper VM, and a CLI's models change only with a CLI update.
 _CACHE_SECONDS = 30 * 60.0
 # A failed read keeps the static list only this long, so the CLI's own list comes back soon.
 _FALLBACK_CACHE_SECONDS = 2 * 60.0
 
-_READERS: dict[str, tuple[str, Callable[[str], list[tuple[str, str]]]]] = {
-    "codex": (f"{_IN_TEMP_DIR}codex debug models", parse_codex_models),
-    "antigravity": (f"{_IN_TEMP_DIR}agy models </dev/null", parse_agy_models),
+# Claude Code can stop at the end of its input before it answers, so the input stays open until the answer is there.
+_CLAUDE_COMMAND = (
+    f"{_IN_TEMP_DIR}mkfifo in && {{ claude {shlex.join(CLAUDE_LIST_ARGS)} <in >out 2>/dev/null & }} && pid=$! && "
+    f"exec 3>in && printf '%s\\n' {shlex.quote(CLAUDE_INITIALIZE)} >&3; "
+    "n=0; while [ $n -lt 80 ] && kill -0 $pid 2>/dev/null && ! grep -q '\"control_response\".*}$' out; "
+    "do sleep 0.5; n=$((n+1)); done; kill $pid 2>/dev/null; cat out"
+)
+
+# The command, the parser and the time limit of each CLI's read.
+_READERS: dict[str, tuple[str, Callable[[str], list[tuple[str, str]]], float]] = {
+    "codex": (f"{_IN_TEMP_DIR}codex debug models", parse_codex_models, _TIMEOUT_SECONDS),
+    "claude": (_CLAUDE_COMMAND, claude_list_pairs, _CLAUDE_TIMEOUT_SECONDS),
+    "antigravity": (f"{_IN_TEMP_DIR}agy models </dev/null", parse_agy_models, _TIMEOUT_SECONDS),
 }
 
 # Held while one CLI's read runs, so a second request for that CLI waits and takes the cached list
@@ -70,9 +91,9 @@ def _read(cli: CliProvider, settings: Settings) -> dict[str, Any]:
     """
     reader = _READERS.get(cli)
     if reader is not None:
-        command, parse = reader
+        command, parse, seconds = reader
         try:
-            result = read_with_login(cli, settings, command, seconds=_TIMEOUT_SECONDS)
+            result = read_with_login(cli, settings, command, seconds=seconds)
         except LoginFolderError:
             result = None
         # The output can hold account details, so it is parsed and never logged.

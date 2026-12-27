@@ -21,24 +21,31 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import itertools
 import json
-import os
 import re
-import signal
 import tempfile
 import uuid
-from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
+from textwrap import shorten
 from typing import Any, Literal
 
+from core.async_tasks import log_failure
+from core.local import cli_settings, tool_images
+from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
     Attachment,
+    BackgroundEnded,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
+    ContextCompacting,
+    ContextItem,
     FileChange,
     GoalUpdated,
     InputOption,
@@ -50,17 +57,37 @@ from core.local.chat_providers.base import (
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
+    SignedOutModels,
+    SubagentOutcome,
     TextDelta,
     ToolFinished,
+    ToolImage,
     ToolKind,
     ToolOutputDelta,
     ToolStarted,
     TurnCompleted,
+    UsageLimitReached,
     UsageUpdated,
     UserInputRequested,
+    unsent_text,
+)
+from core.local.chat_providers.context_split import Counter, Parts, count_parts, estimated_split, shown_path
+from core.local.chat_providers.elicitation import CANCEL, elicitation_input
+from core.local.claude_code import cli_argv
+from core.local.cli_accounts import AccountError, listing_env
+from core.local.cli_commands import (
+    CliCommand,
+    CliHook,
+    clean,
+    clean_hooks,
+    command_word,
+    resolve_command,
+    split_command,
 )
 from core.local.codex_cli import TOKEN_ENV, codex_env, find_codex
+from core.platform_compat import new_group_kwargs
 
 PROVIDER_ID = "codex-cli"
 _CLIENT_NAME = "skynet"
@@ -68,7 +95,17 @@ _REQUEST_TIMEOUT_SECONDS = 60.0
 # T3: "Initialize normally answers in under a second; leave room for a slow first launch."
 _INITIALIZE_TIMEOUT_SECONDS = 30.0
 _STOP_GRACE_SECONDS = 3.0
-_STDOUT_LIMIT = 16 * 1024 * 1024
+_ACCOUNT_READ_SECONDS = 5.0
+# How long one stop of a command or a subagent may take, first for Codex's answer and then for the end.
+_STOP_CALL_SECONDS = 2.0
+_EXIT_POLL_SECONDS = 1.0
+# The tail of a background command's output, and the part of a subagent's report, that the chat keeps.
+_END_OUTPUT_CHARS = 2_000
+_REPORT_CHARS = 40_000
+# One line can hold a whole base64 image, and a longer line would end the turn.
+_STDOUT_LIMIT = 64 * 1024 * 1024
+# Codex cuts a project's instruction files at this total size (its ``project_doc_max_bytes`` default).
+_PROJECT_DOC_BYTES = 32 * 1024
 _STDERR_TAIL = 4000
 # T3's CODEX_T3_MCP_TOOL_TIMEOUT_SEC.
 _MCP_TOOL_TIMEOUT_SECONDS = 65 * 60
@@ -78,12 +115,22 @@ _THREAD_CONFIG: dict[str, Any] = {
     "mcp_optional_startup_grace_ms": 10_000,
     "features.concurrent_reasoning_summaries": True,
 }
-_TOOL_ITEMS = {"commandExecution", "fileChange", "mcpToolCall", "dynamicToolCall", "webSearch"}
+_TOOL_ITEMS = {
+    "commandExecution",
+    "fileChange",
+    "mcpToolCall",
+    "dynamicToolCall",
+    "webSearch",
+    "imageGeneration",
+    "imageView",
+}
 _TOOL_KINDS: dict[str, ToolKind] = {
     "commandExecution": "command",
     "fileChange": "file_change",
     "mcpToolCall": "mcp_tool",
     "webSearch": "web_search",
+    "imageGeneration": "image_generation",
+    "imageView": "file_read",
 }
 _ONCE_OPTION = re.compile(
     r"^(?:once|accept|approve|allow)(?:[_\s-]*(?:once(?:[_\s-]*only)?|this[_\s-]*time))?$", re.IGNORECASE
@@ -101,7 +148,7 @@ _LEGACY_DECISIONS: dict[ApprovalDecision, Any] = {
     ApprovalDecision.CANCEL: "abort",
 }
 # Codex's ``ReasoningEffort`` values; Skynet's retired ``ultra`` and ``ultracode`` levels are left out.
-_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh"})
+_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max"})
 # T3's isProviderSendTurnSupportedImageMimeType: the images Codex takes inline.
 _NATIVE_IMAGE_TYPES = {"image/gif", "image/jpeg", "image/png", "image/webp"}
 # T3's MAX_THREAD_GOAL_OBJECTIVE_CHARS.
@@ -116,13 +163,14 @@ _GOAL_STATUSES = {
     "complete": "complete",
 }
 _NO_GOAL = ("", "cleared")
-_GOAL_COMMAND = re.compile(r"^/goal(?:\s+([\s\S]*))?$")
+_GOAL_COMMAND = re.compile(r"^/goal(?:\s+([\s\S]*))?$", re.IGNORECASE)
 _PLAN_STATUSES: dict[str, Literal["pending", "in_progress", "completed"]] = {
     "pending": "pending",
     "inProgress": "in_progress",
     "completed": "completed",
 }
-_SUBAGENT_DONE = {"interrupted", "completed", "errored", "shutdown", "notFound"}
+_SUBAGENT_GONE = {"shutdown", "notFound"}
+_SUBAGENT_DONE = {"interrupted", "completed", "errored", *_SUBAGENT_GONE}
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 # T3's quoteGitPatchPath escapes.
 _PATCH_ESCAPES = {
@@ -138,6 +186,23 @@ _PATCH_ESCAPES = {
 }
 _PATCH_NEEDS_QUOTES = re.compile(r'["\\\x00-\x1f\x7f]')
 _EOF = object()
+# Put in the event queue when Codex starts a turn that nobody asked for.
+_SELF_TURN = object()
+
+
+# The app-server lists skills only. Skynet runs these built-ins of the terminal by their own requests, so they
+# do not depend on the text a model gets. ``init`` has no request; the terminal sends a stored prompt too.
+_BUILT_INS: tuple[dict[str, Any], ...] = (
+    {"name": "compact"},
+    {"name": "goal", "hint": "[objective|clear|edit|pause|resume]"},
+    {"name": "review", "hint": "[instructions]"},
+    {"name": "init"},
+)
+_INIT_PROMPT = (
+    "Write an AGENTS.md file in the root of this project for the coding agents that work here. Read the project "
+    "first. Say how to build, test and check it, how its files are arranged, and which rules its code follows. "
+    "Keep it short and use only facts from the project. If AGENTS.md exists, improve it and keep what is still right."
+)
 
 
 class CodexRpcError(RuntimeError):
@@ -223,11 +288,38 @@ def thread_config(config: SessionConfig) -> dict[str, Any]:
     """
     return {
         **_THREAD_CONFIG,
+        **({"features.code_mode": True} if config.code_mode else {}),
+        # T3: a loaded thread runs at its load effort and ignores a higher one on ``turn/start``.
+        **({"model_reasoning_effort": config.options.effort} if config.options.effort in _EFFORTS else {}),
         f"mcp_servers.{config.mcp.name}": {
             "url": config.mcp.url,
             "bearer_token_env_var": TOKEN_ENV,
             "tool_timeout_sec": _MCP_TOOL_TIMEOUT_SECONDS,
         },
+    }
+
+
+def instruction_parts(sources: Sequence[str], codex_home: Path, cwd: Path, count: Counter) -> Parts:
+    """Count the instruction files that Codex loaded.
+
+    Args:
+        sources: The file paths that Codex reports, the user's own file first.
+        codex_home: Codex's own folder. The user's file in it has no size limit.
+        cwd: The chat's folder.
+        count: The token counter.
+
+    Returns:
+        The memory files, or nothing when Codex may have cut the project's files.
+    """
+    # Codex goes by the folder where it found a file, not by where a link points. Only the first file can be the user's.
+    has_user_file = bool(sources) and Path(sources[0]).parent.resolve() == codex_home.resolve()
+    if sum(Path(path).stat().st_size for path in sources[has_user_file:]) > _PROJECT_DOC_BYTES:
+        return {}
+    return {
+        "memory_files": [
+            ContextItem(shown_path(path, cwd), count([Path(path).read_bytes().decode("utf-8", "replace")]))
+            for path in sources
+        ]
     }
 
 
@@ -256,23 +348,102 @@ def turn_input(text: str, attachments: Sequence[Attachment] = ()) -> list[dict[s
     return items
 
 
-def goal_command(prompt: str, attachments: Sequence[Attachment] = ()) -> tuple[str, str] | None:
+def goal_command(prompt: str) -> tuple[str, str] | None:
     """Read a ``/goal`` control message (T3 ``parseGoalCommand``).
 
     Args:
         prompt: The user's message.
-        attachments: The turn's files; a message with files is an ordinary prompt.
 
     Returns:
         ``(command, objective)`` with command ``show``, ``clear``, ``pause``, ``resume`` or ``set``;
         ``None`` for an ordinary prompt.
     """
-    match = None if attachments else _GOAL_COMMAND.match(prompt.strip())
+    match = _GOAL_COMMAND.match(prompt.strip())
     if match is None:
         return None
     argument = (match.group(1) or "").strip()
     command = {"": "show", "edit": "show", "clear": "clear", "pause": "pause", "resume": "resume"}
     return command.get(argument.lower(), "set"), argument
+
+
+def _skill_rows(result: Any) -> list[dict[str, Any]]:
+    """Read the enabled skills of a ``skills/list`` answer.
+
+    Args:
+        result: The answer, with one entry per folder.
+
+    Returns:
+        The skills.
+    """
+    entries = result.get("data") if isinstance(result, dict) else None
+    return [
+        skill
+        for entry in entries or []
+        if isinstance(entry, dict)
+        for skill in entry.get("skills") or []
+        if isinstance(skill, dict) and skill.get("name") and skill.get("enabled") is not False
+    ]
+
+
+def _hook_rows(result: Any) -> list[dict[str, Any]]:
+    """Read the hooks of a ``hooks/list`` answer.
+
+    Args:
+        result: The answer, with one entry per folder.
+
+    Returns:
+        The rows for :func:`clean_hooks`.
+
+    Raises:
+        CodexRpcError: If Codex could not read a hooks file and lists no hook.
+    """
+    entries = [
+        entry for entry in (result.get("data") if isinstance(result, dict) else None) or [] if isinstance(entry, dict)
+    ]
+    rows = []
+    for entry in entries:
+        for hook in entry.get("hooks") or []:
+            if not isinstance(hook, dict):
+                continue
+            kind = hook.get("handlerType")
+            runs = f"{hook.get('server')}: {hook.get('tool')}" if kind == "mcpTool" else kind
+            rows.append(
+                {
+                    "event": hook.get("eventName"),
+                    "matcher": hook.get("matcher"),
+                    "runs": hook.get("command") if kind == "command" else runs,
+                    "source": hook.get("sourcePath"),
+                    # Codex skips a hook that the user did not trust yet, or that changed after that.
+                    # An older Codex has no such field.
+                    "enabled": hook.get("enabled") is not False
+                    and hook.get("trustStatus") not in ("untrusted", "modified"),
+                }
+            )
+    if not rows and any(entry.get("errors") for entry in entries):
+        raise CodexRpcError("Codex could not read the hooks")
+    return rows
+
+
+def command_rows(skills: Sequence[dict[str, Any]]) -> tuple[dict[str, Any], ...]:
+    """List the built-ins that Skynet runs, and then the skills.
+
+    Args:
+        skills: The skills of :func:`_skill_rows`.
+
+    Returns:
+        The command rows. A skill with a built-in's name keeps Codex's own ``$name`` form, so both can run.
+    """
+    built_in = {row["name"] for row in _BUILT_INS}
+    return (
+        *_BUILT_INS,
+        *(
+            {
+                "name": f"${skill['name']}" if str(skill["name"]).lower() in built_in else skill["name"],
+                "description": skill.get("shortDescription") or skill.get("description"),
+            }
+            for skill in skills
+        ),
+    )
 
 
 def _goal_of(goal: Any) -> tuple[str, str] | None:
@@ -569,6 +740,48 @@ def _is_always_field(key: str, field: dict[str, Any]) -> bool:
     return key.lower() == "persist" or any(word in text.lower() for text in words for word in persistent)
 
 
+def _is_approval(params: dict[str, Any]) -> bool:
+    """Tell whether an elicitation only asks for permission, so the approval card answers it.
+
+    Args:
+        params: The ``mcpServer/elicitation/request`` params.
+
+    Returns:
+        Whether Codex marks it as an approval, or its form asks for nothing but how long the permission lasts.
+    """
+    meta = params.get("_meta")
+    if isinstance(meta, dict) and meta.get("codex_approval_kind"):
+        return True
+    schema = params.get("requestedSchema")
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    if params.get("mode") == "url":
+        return False
+
+    def lasting(key: str, field: Any) -> bool:
+        """Tell whether one field only asks how long the permission lasts.
+
+        Args:
+            key: The field name.
+            field: The field schema.
+
+        Returns:
+            Whether it is a persistence switch, or a choice of once, session and always.
+        """
+        if not isinstance(field, dict):
+            return False
+        options = [str(option.get("const")) for option in field.get("oneOf") or [] if isinstance(option, dict)]
+        options = options or [str(value) for value in field.get("enum") or []]
+        if not options:
+            return field.get("type") == "boolean" and _is_always_field(key, field)
+        return all(
+            _persistence(option) or _ONCE_OPTION.match(option.strip()) or "always" in option.lower()
+            for option in options
+        )
+
+    # A form without fields only asks for a yes.
+    return not isinstance(properties, dict) or all(lasting(key, field) for key, field in properties.items())
+
+
 def elicitation_response(params: dict[str, Any], decision: ApprovalDecision) -> dict[str, Any]:
     """Answer an MCP elicitation (T3 ``toMcpElicitationResponse``).
 
@@ -644,6 +857,81 @@ def _permissions_kind(permissions: dict[str, Any]) -> ApprovalKind:
     return "file_change" if asks("write") else "file_read" if asks("read") else "command"
 
 
+def _content_text(parts: Any) -> str:
+    """Join the text of a tool's content parts.
+
+    Args:
+        parts: MCP content, or the content items of a dynamic tool.
+
+    Returns:
+        The texts.
+    """
+    texts = [part.get("text") for part in parts if isinstance(part, dict)] if isinstance(parts, list) else []
+    return "\n".join(str(text) for text in texts if text)
+
+
+def _made_image(item: dict[str, Any]) -> tuple[str, bool, tuple[ToolImage, ...]]:
+    """Read a finished image generation.
+
+    Args:
+        item: The completed ``imageGeneration`` item.
+
+    Returns:
+        The prompt that Codex used or the reason that there is no image, whether the generation failed, and
+        the image.
+    """
+    failure = item.get("failure")
+    if isinstance(failure, dict) and failure.get("type") == "usageLimitExceeded":
+        return "Your plan's image limit is reached.", True, ()
+    image = tool_images.encoded_image(item.get("result")) or tool_images.file_image(item.get("savedPath"))
+    # An item can hold only ``fileId``, a file of the vendor that this app cannot read.
+    if image is None or (failure and not image.data):
+        return "Codex did not return an image.", True, ()
+    return str(item.get("revisedPrompt") or ""), False, (image,)
+
+
+def _shown_images(item: dict[str, Any]) -> tuple[ToolImage, ...]:
+    """Read the images that a finished tool item shows, other than a made one.
+
+    Args:
+        item: The completed thread item.
+
+    Returns:
+        The images.
+    """
+    if item.get("type") == "imageView":
+        image = tool_images.file_image(item.get("path"))
+        return (image,) if image else ()
+    if item.get("type") == "mcpToolCall":
+        return tool_images.part_images((item.get("result") or {}).get("content"))
+    return tool_images.part_images(item.get("contentItems"))
+
+
+def _web_output(item: dict[str, Any]) -> str:
+    """Read what a finished web search did; Codex names the query only at the end.
+
+    Args:
+        item: The completed ``webSearch`` item.
+
+    Returns:
+        The queries or the page, then the results in Claude Code's ``Links:`` form, which the chat shows as links.
+    """
+    action = value if isinstance(value := item.get("action"), dict) else {}
+    if action.get("type") == "openPage":
+        texts = [action.get("url")]
+    elif action.get("type") == "findInPage":
+        texts = [action.get("pattern"), action.get("url")]
+    else:
+        texts = action.get("queries") or [action.get("query") or item.get("query")]
+    links = [
+        {"title": str(result.get("title") or result["url"]), "url": result["url"]}
+        for result in item.get("results") or []
+        if isinstance(result, dict) and result.get("url")
+    ]
+    lines = [str(text) for text in texts if text]
+    return "\n".join([*lines, f"Links: {json.dumps(links, ensure_ascii=False)}"] if links else lines)
+
+
 def _tool_output(item: dict[str, Any]) -> tuple[str, bool]:
     """Read a finished tool item's output.
 
@@ -664,14 +952,25 @@ def _tool_output(item: dict[str, Any]) -> tuple[str, bool]:
         error = item.get("error") or {}
         if error:
             return str(error.get("message") or error), True
-        content = (item.get("result") or {}).get("content") or []
-        texts = [str(part.get("text")) for part in content if isinstance(part, dict) and part.get("type") == "text"]
-        return "\n".join(texts), failed
+        return _content_text((item.get("result") or {}).get("content")), failed
     if kind == "dynamicToolCall":
-        parts = item.get("contentItems") or []
-        texts = [str(part.get("text")) for part in parts if isinstance(part, dict) and part.get("text")]
-        return "\n".join(texts), failed or item.get("success") is False
+        return _content_text(item.get("contentItems")), failed or item.get("success") is False
+    if kind == "webSearch":
+        return _web_output(item), failed
     return "", failed
+
+
+def _model_fast(row: dict[str, Any]) -> bool:
+    """Return whether a ``model/list`` row has the fast tier, as T3's ``CodexProvider`` reads it.
+
+    Args:
+        row: One model row.
+
+    Returns:
+        Whether a service tier, or on an older Codex a speed tier, is the fast one.
+    """
+    tiers = [tier.get("id") for tier in row.get("serviceTiers") or [] if isinstance(tier, dict)]
+    return bool({"fast", "priority"}.intersection(tiers or row.get("additionalSpeedTiers") or []))
 
 
 def _model_efforts(row: dict[str, Any]) -> tuple[str, ...]:
@@ -734,6 +1033,11 @@ def _tool_started(item: dict[str, Any], parent: str | None = None) -> ToolStarte
         return ToolStarted(call_id, kind, title, {"changes": changes}, tool_kind, parent)
     if kind == "webSearch":
         return ToolStarted(call_id, kind, str(item.get("query") or ""), {"query": item.get("query")}, tool_kind, parent)
+    if kind == "imageGeneration":
+        return ToolStarted(call_id, kind, "", {}, tool_kind, parent)
+    if kind == "imageView":
+        path = str(item.get("path") or "")
+        return ToolStarted(call_id, kind, path, {"path": path}, tool_kind, parent)
     arguments = item.get("arguments")
     tool = str(item.get("tool") or kind)
     server = item.get("server")
@@ -773,6 +1077,8 @@ class _PendingInput:
 
     rpc_id: Any
     native_ids: dict[str, str]
+    # Builds the result of an MCP form; ``None`` for Codex's own questions.
+    respond: Callable[[dict[str, list[str]]], dict[str, Any]] | None = None
 
 
 class CodexChatSession:
@@ -789,6 +1095,13 @@ class CodexChatSession:
         self._binary = binary
         self._proc: asyncio.subprocess.Process | None = None
         self._tasks: list[asyncio.Task[None]] = []
+        # The calls that ``run_turn`` handed over as background work, and whether a Stop reaches each. ``close``
+        # keeps the process for those that it reaches.
+        self._handed: dict[str, bool] = {}
+        self._on_background_end: Callable[[list[BackgroundEnded | Notice]], None] | None = None
+        self._account = ""
+        self._sign_outs = 0
+        self._parked = False
         self._reset()
 
     def _reset(self) -> None:
@@ -804,18 +1117,45 @@ class CodexChatSession:
         self._allowed: set[str] = set()
         self._mode = ChatMode.SUPERVISED
         self._thread_id: str | None = None
+        # The count of the instruction files that Codex says it loaded.
+        self._parts: asyncio.Task[Parts] | None = None
         self._turn_id: str | None = None
         self._interrupting = False
         self._compacting = False
+        # Whether the chat shows a compaction that has no result yet.
+        self._compaction_open = False
+        self._new_chat = True
+        self._warned: set[str] = set()
         self._error: str | None = None
+        self._code: str | None = None
         # Child thread id to the subagent call that started it.
         self._children: dict[str, str] = {}
+        # What a thread did before a call named it as a child.
+        self._early: dict[str, list[tuple[str, dict[str, Any]]]] = {}
         self._open_subagents: set[str] = set()
+        # Each working child thread's turn, which ``turn/interrupt`` must name; empty until a new child begins it.
+        self._child_turns: dict[str, str] = {}
+        # The row of the newest task that ``sendInput`` gave each known child; its next turn opens it.
+        self._next_tasks: dict[str, ToolStarted] = {}
+        # Each subagent call's last message.
+        self._reports: dict[str, str] = {}
+        # Each open command's thread and Codex process id, and the tail of its output.
+        self._commands: dict[str, tuple[str, str | None]] = {}
+        # The row of each command and subagent, by call id.
+        self._rows: dict[str, ToolStarted] = {}
+        self._tails: dict[str, str] = {}
+        self._outcomes: dict[str, SubagentOutcome] = {}
+        self._stops: dict[str, asyncio.Future[SubagentOutcome]] = {}
+        self._turn_over = False
         self._phases: dict[str, str] = {}
         self._buffers: dict[str, str] = {}
         self._streamed: dict[str, str] = {}
         self._final_items: list[str] = []
         self._final_texts: set[str] = set()
+        self._review = ""
+        # Why a hook blocked or stopped the turn, and whether the turn did anything that the chat shows.
+        self._hook_block = ""
+        self._active = False
         self._plans: dict[str, str] = {}
         self._file_kinds: dict[str, dict[str, Any]] = {}
         self._denials: dict[str, str] = {}
@@ -824,22 +1164,24 @@ class CodexChatSession:
         self._mcp_failed: set[str] = set()
         self._background: set[asyncio.Task[None]] = set()
 
-    async def _start(self, cwd: Path, env: dict[str, str]) -> None:
+    async def _start(self, cwd: Path, env: dict[str, str], launcher: Path | None = None) -> None:
         """Start ``codex app-server`` and initialize it (T3 ``codexAppServerArgs``, ``buildCodexInitializeParams``).
 
         Args:
             cwd: The process's working folder.
             env: The process environment.
+            launcher: The program to start in the place of ``codex``.
 
         Raises:
             CodexRpcError: When the binary is missing or initialize fails.
         """
-        binary = self._binary or find_codex()
+        binary = str(launcher) if launcher else self._binary or find_codex()
         if binary is None:
             raise CodexRpcError("the codex CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             "app-server",
+            *cli_settings.launch_flags("codex-cli"),
             "-c",
             "thread_unload_delay_secs=0",
             cwd=str(cwd),
@@ -847,9 +1189,10 @@ class CodexChatSession:
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
             limit=_STDOUT_LIMIT,
         )
+        kept_clis.record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
         await self._request(
             "initialize",
@@ -921,6 +1264,8 @@ class CodexChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(CodexRpcError("the codex app-server stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -959,6 +1304,10 @@ class CodexChatSession:
         Args:
             event: The event.
         """
+        if isinstance(event, ToolStarted) and event.kind in ("command", "subagent"):
+            self._rows[event.call_id] = event
+        if isinstance(event, TextDelta | ReasoningDelta | ToolStarted | ProposedPlan):
+            self._active = True
         self._events.put_nowait(event)
 
     def _on_notification(self, method: str, params: dict[str, Any]) -> None:
@@ -974,21 +1323,39 @@ class CodexChatSession:
         thread = params.get("threadId")
         parent = self._children.get(thread) if isinstance(thread, str) else None
         if thread not in (None, self._thread_id) and parent is None:
+            # A child can start its turn before the spawn call names its thread.
+            if method in ("turn/started", "turn/completed", "item/started", "item/completed"):
+                self._early.setdefault(str(thread), []).append((method, params))
+            return
+        if method == "serverRequest/resolved":
+            request_id = str(params.get("requestId"))
+            # An answer of the user already left both maps; Codex dropped a request that is still in one.
+            if self._pending.pop(request_id, None) or self._inputs.pop(request_id, None):
+                self._emit(RequestWithdrawn(request_id))
             return
         raw_item = params.get("item")
         item: dict[str, Any] = raw_item if isinstance(raw_item, dict) else {}
         if method == "item/agentMessage/delta" and params.get("delta"):
             self._on_text_delta(str(params.get("itemId")), str(params["delta"]), parent)
         elif method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta") and params.get("delta"):
-            # ReasoningDelta has no parent field, so a child's reasoning would mix into the root's.
-            if parent is None:
-                self._emit(ReasoningDelta(str(params["delta"])))
+            # A child's reasoning names its subagent call, so it shows only in that subagent's chat.
+            self._emit(ReasoningDelta(str(params["delta"]), parent_call_id=parent))
         elif method == "item/commandExecution/outputDelta" and params.get("delta"):
-            self._emit(ToolOutputDelta(str(params.get("itemId")), str(params["delta"])))
+            item_id, text = str(params.get("itemId")), str(params["delta"])
+            self._tails[item_id] = (self._tails.get(item_id, "") + text)[-_END_OUTPUT_CHARS:]
+            self._emit(ToolOutputDelta(item_id, text))
+        elif method == "item/mcpToolCall/progress" and params.get("message"):
+            self._emit(ToolOutputDelta(str(params.get("itemId")), f"{params['message']}\n"))
         elif method == "item/plan/delta" and parent is None:
             item_id = str(params.get("itemId"))
             self._plans[item_id] = self._plans.get(item_id, "") + str(params.get("delta") or "")
         elif method == "item/started":
+            if item.get("type") == "commandExecution":
+                process = item.get("processId")
+                self._commands[str(item.get("id"))] = (
+                    str(thread or self._thread_id),
+                    None if process is None else str(process),
+                )
             self._on_item_started(item, parent)
         elif method == "item/completed":
             self._on_item_completed(item, parent)
@@ -998,11 +1365,43 @@ class CodexChatSession:
             if review.get("status") == "denied" and params.get("targetItemId") and rationale:
                 self._denials[str(params["targetItemId"])] = f"Auto-review denied this command: {rationale}"
         elif parent is not None:
-            if method == "turn/completed":
-                status = (params.get("turn") or {}).get("status")
-                self._finish_subagent(parent, "", status == "failed")
+            turn = params.get("turn") or {}
+            if method == "turn/started":
+                self._on_child_turn_started(str(thread), str(turn.get("id")))
+            elif method == "turn/completed":
+                self._child_turns.pop(str(thread), None)
+                status = turn.get("status")
+                self._finish_subagent(parent, "", status == "failed", status == "interrupted")
         else:
             self._on_root_notification(method, params)
+
+    def _add_child(self, thread: str, call_id: str, starts: bool = True) -> None:
+        """Name a child thread's subagent call, and handle what the thread did before.
+
+        Args:
+            thread: The child thread.
+            call_id: The call.
+            starts: Whether the child is new, so its first turn is sure to come.
+        """
+        self._children[thread] = call_id
+        if starts:
+            self._child_turns[thread] = ""
+        for method, params in self._early.pop(thread, ()):
+            self._on_notification(method, params)
+
+    def _on_child_turn_started(self, thread: str, turn_id: str) -> None:
+        """Track a child's turn. A turn of a subagent whose call ended gets a row of its own, with the turn's id.
+
+        Args:
+            thread: The child thread.
+            turn_id: Its turn.
+        """
+        self._child_turns[thread] = turn_id
+        call_id = self._children[thread]
+        if call_id not in self._open_subagents:
+            self._children[thread] = turn_id
+            self._open_subagents.add(turn_id)
+            self._emit(replace(self._next_tasks.get(thread, self._rows[call_id]), call_id=turn_id))
 
     def _on_root_notification(self, method: str, params: dict[str, Any]) -> None:
         """Handle a root-thread notification that is not about one item.
@@ -1040,6 +1439,12 @@ class CodexChatSession:
             else:
                 details = str(error.get("additionalDetails") or "").strip()
                 self._error = details or str(error.get("message") or "the turn failed")
+                self._code = _error_code(error.get("codexErrorInfo"))
+        elif method == "model/rerouted":
+            self._warn(f"Codex switched from {params.get('fromModel')} to {params.get('toModel')} for this turn.")
+        elif method in ("warning", "guardianWarning", "configWarning", "deprecationNotice"):
+            text = "\n".join(str(params[key]) for key in ("message", "summary", "details") if params.get(key))
+            self._warn(text, "deprecation" if method == "deprecationNotice" else "other")
         elif method == "hook/completed" and params.get("turnId") is not None:
             self._on_hook(params.get("run") or {})
         elif method == "mcpServer/startupStatus/updated" and params.get("status") == "failed":
@@ -1063,11 +1468,29 @@ class CodexChatSession:
                 self._turn_id = str(turn_id)
                 if self._interrupting:
                     self._spawn(self._send_interrupt(self._turn_id))
+            elif self._turn_over:
+                self._events.put_nowait(_SELF_TURN)
         elif method == "turn/completed":
             self._on_turn_completed(params.get("turn") or {})
 
+    def _warn(self, message: str, kind: Literal["deprecation", "other"] = "other") -> None:
+        """Show one of Codex's warnings, once.
+
+        Args:
+            message: The warning.
+            kind: The notice kind.
+        """
+        # Each message starts a new process, which repeats its start-up warnings; only a new chat shows them.
+        if not message or message in self._warned or (self._turn_id is None and not self._new_chat):
+            return
+        self._warned.add(message)
+        self._emit(Notice("warning", message, kind))
+
     def _on_hook(self, run: dict[str, Any]) -> None:
         """Report a hook's warnings and its stop reason (T3's ``hook/completed`` handler).
+
+        Codex ends a turn whose prompt a hook blocked as a good turn with nothing in it, so the reason is kept for
+        the turn's end.
 
         Args:
             run: The hook run.
@@ -1077,7 +1500,7 @@ class CodexChatSession:
             """Join the run's entries of one kind.
 
             Args:
-                kind: ``warning`` or ``stop``.
+                kind: ``warning``, ``stop`` or ``feedback``.
 
             Returns:
                 The plain entry texts, one per line.
@@ -1094,6 +1517,14 @@ class CodexChatSession:
             self._emit(Notice("warning", f"{label}: {warning}"))
         if run.get("status") == "stopped" and (reason := text("stop")):
             self._emit(Notice("info", f"{label}: {reason}"))
+        if run.get("status") in ("blocked", "stopped"):
+            detail = shorten(text("feedback") or text("stop") or "it gave no reason", 300, placeholder="...")
+            blocked = f"The {label} blocked the message: {detail}"
+            if not self._active:
+                self._hook_block = self._hook_block or blocked
+            elif run["status"] == "blocked" and run.get("eventName") == "userPromptSubmit":
+                # A message sent into a running turn: the turn goes on without it.
+                self._emit(Notice("warning", blocked))
 
     def _on_text_delta(self, item_id: str, delta: str, parent: str | None) -> None:
         """Stream assistant text (T3's ``item/agentMessage/delta`` handler).
@@ -1126,17 +1557,29 @@ class CodexChatSession:
                 self._phases[item_id] = str(item["phase"])
             if parent is None and item.get("phase") in (None, "final_answer") and item_id not in self._final_items:
                 self._final_items.append(item_id)
-        elif kind == "collabAgentToolCall" and item.get("tool") == "spawnAgent":
+        elif kind == "collabAgentToolCall" and item.get("tool") in ("spawnAgent", "sendInput"):
             prompt = str(item.get("prompt") or "")
             title = prompt or "Subagent"
-            self._open_subagents.add(item_id)
-            self._emit(
-                ToolStarted(
-                    item_id, "spawnAgent", title, {"prompt": prompt, "model": item.get("model")}, "subagent", parent
-                )
+            row = ToolStarted(
+                item_id, "spawnAgent", title, {"prompt": prompt, "model": item.get("model")}, "subagent", parent
             )
+            if item["tool"] == "spawnAgent":
+                self._open_subagents.add(item_id)
+                self._emit(row)
+                return
+            for thread in item.get("receiverThreadIds") or []:
+                if thread in self._children:
+                    known = self._rows[self._children[thread]]
+                    self._next_tasks[thread] = replace(known, title=title, input={**known.input, "prompt": prompt})
+                else:
+                    # A subagent of an earlier process; the turn that this input starts opens its row.
+                    self._rows[item_id] = row
+                    self._add_child(str(thread), item_id, starts=False)
         elif kind == "subAgentActivity":
             self._on_subagent_activity(item, parent)
+        elif kind == "contextCompaction" and parent is None:
+            self._compaction_open = True
+            self._emit(ContextCompacting())
         elif kind in _TOOL_ITEMS:
             if kind == "fileChange":
                 self._file_kinds[item_id] = {
@@ -1159,20 +1602,32 @@ class CodexChatSession:
             text = str(item.get("text") or self._plans.pop(item_id, ""))
             if text.strip():
                 self._emit(ProposedPlan(text))
+        elif kind == "exitedReviewMode" and parent is None:
+            # Codex can repeat the result as an assistant message, which the retry dedupe then drops.
+            self._review = str(item.get("review") or "")
+            self._on_text_completed({**item, "text": self._review, "phase": "final_answer"}, None)
         elif kind == "contextCompaction" and parent is None:
+            self._compaction_open = False
             self._emit(ContextCompacted("manual" if self._compacting else "auto"))
         elif kind == "collabAgentToolCall":
             self._on_collab_completed(item, parent)
         elif kind == "subAgentActivity":
             self._on_subagent_activity(item, parent)
         elif kind in _TOOL_ITEMS:
-            output, is_error = _tool_output(item)
+            if kind == "imageGeneration":
+                output, is_error, images = _made_image(item)
+            else:
+                output, is_error = _tool_output(item)
+                images = _shown_images(item)
             denial = self._denials.pop(item_id, None)
             if item.get("status") == "declined" and denial and not output:
                 output = denial
             changes = _file_changes(item) if kind == "fileChange" else ()
             exit_code = item.get("exitCode") if isinstance(item.get("exitCode"), int) else None
-            self._emit(ToolFinished(item_id, output, is_error, changes, exit_code))
+            if self._commands.pop(item_id, None) is not None:
+                self._tails.pop(item_id, None)
+                self._settle(item_id, is_error)
+            self._emit(ToolFinished(item_id, output, is_error, changes, exit_code, images=images))
 
     def _on_text_completed(self, item: dict[str, Any], parent: str | None) -> None:
         """Finish an assistant message (T3's ``agentMessage`` completion and retry dedupe).
@@ -1192,18 +1647,19 @@ class CodexChatSession:
         buffered = self._buffers.pop(item_id, "")
         streamed = self._streamed.pop(item_id, "")
         text = str(item.get("text") or buffered)
+        if parent is not None and text:
+            self._reports[parent] = text
         if parent is None and phase in (None, "final_answer"):
             if item_id in self._final_items:
                 self._final_items.remove(item_id)
             duplicate = bool(self._final_texts) and (
-                not text or (phase == "final_answer" and text in self._final_texts)
+                not text or ((phase == "final_answer" or text == self._review) and text in self._final_texts)
             )
             if text:
                 self._final_texts.add(text)
             if duplicate:
                 return
-        rest = text[len(streamed) :] if text.startswith(streamed) else ""
-        if rest:
+        if rest := unsent_text(text, streamed):
             self._emit(TextDelta(rest, _text_phase(phase), parent))
 
     def _on_collab_completed(self, item: dict[str, Any], parent: str | None) -> None:
@@ -1217,16 +1673,21 @@ class CodexChatSession:
         if item.get("tool") == "spawnAgent":
             receivers = [str(thread) for thread in item.get("receiverThreadIds") or []]
             for thread in receivers:
-                self._children[thread] = item_id
+                self._add_child(thread, item_id)
             if not receivers:
                 self._finish_subagent(item_id, "", item.get("status") == "failed")
         states = item.get("agentsStates") or {}
         for thread, state in states.items() if isinstance(states, dict) else ():
             call_id = self._children.get(thread)
             status = (state or {}).get("status")
+            # Codex reads the state before the child must begin the new input, and each thread sends its events
+            # alone. So the state can be the one of the task before; the end of the open turn ends this row.
+            if call_id == self._child_turns.get(thread) and status not in _SUBAGENT_GONE:
+                continue
             if call_id is not None and status in _SUBAGENT_DONE:
                 message = str((state or {}).get("message") or "")
-                self._finish_subagent(call_id, message, status in ("errored", "notFound"))
+                failed = status in ("errored", "notFound")
+                self._finish_subagent(call_id, message, failed, status == "interrupted")
 
     def _on_subagent_activity(self, item: dict[str, Any], parent: str | None) -> None:
         """Track a subagent Codex reports as activity (T3 ``registerSubagentActivity``).
@@ -1243,24 +1704,43 @@ class CodexChatSession:
             if thread in self._children:
                 return
             call_id = str(item.get("id"))
-            self._children[thread] = call_id
             self._open_subagents.add(call_id)
             path = str(item.get("agentPath") or "Subagent")
             self._emit(ToolStarted(call_id, "subAgent", path, {"agentPath": path}, "subagent", parent))
+            # A message to an existing child need not start a turn.
+            self._add_child(thread, call_id, starts=not resumed)
         elif kind in ("completed", "interrupted") and thread in self._children:
-            self._finish_subagent(self._children[thread], "", kind == "interrupted")
+            self._finish_subagent(self._children[thread], "", kind == "interrupted", kind == "interrupted")
 
-    def _finish_subagent(self, call_id: str, output: str, is_error: bool) -> None:
+    def _finish_subagent(self, call_id: str, output: str, is_error: bool, interrupted: bool = False) -> None:
         """End a subagent call once.
 
         Args:
             call_id: The call that started the subagent.
             output: The subagent's result text.
             is_error: Whether it failed or stopped.
+            interrupted: Whether it was stopped.
         """
         if call_id in self._open_subagents:
             self._open_subagents.discard(call_id)
+            self._settle(call_id, is_error, interrupted)
             self._emit(ToolFinished(call_id, output, is_error))
+
+    def _settle(self, call_id: str, is_error: bool, interrupted: bool = False) -> None:
+        """Record how a command or a subagent ended, and answer a Stop that waits for it.
+
+        Args:
+            call_id: The call.
+            is_error: Whether it failed or stopped.
+            interrupted: Whether Codex says that it was stopped.
+        """
+        stop = self._stops.get(call_id)
+        # Codex reports a stopped command as a failed one, so only the Stop tells them apart.
+        stopped = interrupted or (is_error and stop is not None)
+        outcome: SubagentOutcome = "cancelled" if stopped else "failed" if is_error else "completed"
+        self._outcomes[call_id] = outcome
+        if stop is not None and not stop.done():
+            stop.set_result(outcome)
 
     def _goal_change(self, goal: tuple[str, str] | None) -> list[GoalUpdated]:
         """Record the thread's goal.
@@ -1286,6 +1766,7 @@ class CodexChatSession:
         task = asyncio.create_task(coroutine)
         self._background.add(task)
         task.add_done_callback(self._background.discard)
+        task.add_done_callback(log_failure)
 
     def _on_turn_completed(self, turn: dict[str, Any]) -> None:
         """End the turn (T3's ``turn/completed`` handler).
@@ -1297,18 +1778,30 @@ class CodexChatSession:
             return
         if self._turn_id is None and self._compacting:
             return
+        if self._compaction_open:
+            self._compaction_open = False
+            self._emit(ContextCompacting(active=False))
         status = turn.get("status")
         message = (turn.get("error") or {}).get("message") or self._error
         if status == "interrupted" or (status == "completed" and self._interrupting):
             event = TurnCompleted(self._thread_id, "interrupted")
         elif status == "failed":
-            event = TurnCompleted(self._thread_id, "error", str(message or "the turn failed"))
+            codes = (self._code, _error_code((turn.get("error") or {}).get("codexErrorInfo")))
+            if "usageLimitExceeded" in codes:
+                self._emit(UsageLimitReached())
+            event = TurnCompleted(
+                self._thread_id, "error", str(message or "the turn failed"), signed_out="unauthorized" in codes
+            )
+        elif self._hook_block and not self._active:
+            event = TurnCompleted(self._thread_id, "error", self._hook_block)
         else:
             event = TurnCompleted(self._thread_id)
+        self._hook_block, self._active = "", False
         self._turn_id = None
         self._interrupting = False
         self._compacting = False
         self._error = None
+        self._turn_over = True
         self._emit(event)
 
     async def _on_server_request(self, rpc_id: Any, method: str, params: dict[str, Any]) -> None:
@@ -1341,6 +1834,15 @@ class CodexChatSession:
             kind = _permissions_kind(permissions)
             detail = _permissions_prompt(permissions)
             await self._ask(rpc_id, method, params, kind, "", detail, reason, None)
+        elif method == "mcpServer/elicitation/request" and not _is_approval(params):
+            # The user's own data or link is no permission, so full access asks for it too.
+            form = elicitation_input(params)
+            if form is None:
+                await self._answer(rpc_id, CANCEL)
+                return
+            request_id = str(rpc_id)
+            self._inputs[request_id] = _PendingInput(rpc_id, {}, form.respond)
+            self._emit(UserInputRequested(request_id, form.questions))
         elif method == "mcpServer/elicitation/request":
             acceptance = elicitation_response(params, ApprovalDecision.ACCEPT)
             if acceptance["action"] != "accept":
@@ -1424,7 +1926,7 @@ class CodexChatSession:
         """
         await self._send({"id": rpc_id, "result": result})
 
-    async def _ensure_thread(self, config: SessionConfig) -> None:
+    async def _ensure_thread(self, config: SessionConfig, review: bool = False) -> None:
         """Start the process and open, resume or fork the thread, then roll it back.
 
         A fork copies ``resume_id`` without its turns (T3 ``forkThread``), so
@@ -1432,11 +1934,20 @@ class CodexChatSession:
 
         Args:
             config: The session config.
+            review: Whether the turn is a ``/review``.
         """
         self._mode = config.mode
+        self._new_chat = not config.resume_id
         self._mcp_name = config.mcp.name
         env = {**codex_env(config.mcp.token), **config.env}
-        await self._start(config.cwd, env)
+        if config.resume_id and not config.fork:
+            # A resume of a thread that another process still runs would share that process's rollout file.
+            rewound = config.rollback_turns > 0
+            reason = kept_clis.LOST_CHAT_REWOUND if rewound else kept_clis.LOST_NEXT_MESSAGE
+            await kept_clis.end_before_turn(config.resume_id, reason)
+        self._account = kept_clis.account_folder(PROVIDER_ID, config.env)
+        self._sign_outs = kept_clis.login_count(PROVIDER_ID, self._account)
+        await self._start(config.cwd, env, config.launcher)
         params: dict[str, Any] = {
             "cwd": str(config.cwd),
             "model": config.model,
@@ -1444,8 +1955,13 @@ class CodexChatSession:
             **({"developerInstructions": config.system_prompt} if config.system_prompt else {}),
         }
         if not config.resume_id:
-            result = await self._request("thread/start", {**params, "threadSource": "user"})
+            # Unlike `turn/start`, `review/start` takes no permissions, so the thread must have the chat's.
+            load = load_permissions(config.mode) if review else {}
+            # An ephemeral thread leaves no session file, so a run adds nothing to the user's Codex history.
+            ephemeral = {"ephemeral": True} if config.launcher else {}
+            result = await self._request("thread/start", {**params, **load, "threadSource": "user", **ephemeral})
             self._thread_id = str(result["thread"]["id"])
+            self._note_instructions(result, env, config)
             return
         try:
             if config.fork:
@@ -1456,10 +1972,44 @@ class CodexChatSession:
                     "thread/resume", {"threadId": config.resume_id, **params, **load_permissions(config.mode)}
                 )
             self._thread_id = str(result["thread"]["id"])
+            self._note_instructions(result, env, config)
             if config.rollback_turns > 0:
                 await self._revert(config.rollback_turns)
         except CodexRpcError as exc:
             raise CodexResumeError(str(exc)) from exc
+
+    def _note_instructions(self, result: dict[str, Any], env: Mapping[str, str], config: SessionConfig) -> None:
+        """Start to count the instruction files that Codex loaded for the thread.
+
+        The count starts here, so its time limit is mostly over before the first usage needs it.
+
+        Args:
+            result: The answer to ``thread/start``, ``thread/resume`` or ``thread/fork``.
+            env: The process's environment.
+            config: The session config.
+        """
+        sources = result.get("instructionSources")
+        paths = [path for path in sources if isinstance(path, str)] if isinstance(sources, list) else []
+        home = Path(env.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+        self._parts = None
+        if paths:
+            self._parts = asyncio.create_task(
+                count_parts(lambda count: instruction_parts(paths, home, config.cwd, count), config.model)
+            )
+
+    async def _split(self, usage: UsageUpdated) -> UsageUpdated:
+        """Show the loaded instruction files next to the messages; Codex itself reports only totals.
+
+        Args:
+            usage: Codex's total.
+
+        Returns:
+            The usage, with rows when Codex named its instruction files.
+        """
+        if self._parts is None:
+            return usage
+        # A cancelled turn must not cancel the count that the next turn uses.
+        return estimated_split(usage, await asyncio.shield(self._parts))
 
     async def _revert(self, turns: int) -> None:
         """Drop the thread's last turns (T3 ``revertCodexThread``).
@@ -1544,6 +2094,46 @@ class CodexChatSession:
         if self._interrupting:
             await self._send_interrupt(self._turn_id)
 
+    async def _start_review(self, instructions: str) -> None:
+        """Start a review of the uncommitted changes, or of what the user asks for.
+
+        Args:
+            instructions: The text after ``/review``.
+        """
+        target = {"type": "custom", "instructions": instructions} if instructions else {"type": "uncommittedChanges"}
+        params = {"threadId": self._thread_id, "target": target, "delivery": "inline"}
+        result = await self._request("review/start", params)
+        self._turn_id = str(result["turn"]["id"])
+        if self._interrupting:
+            await self._send_interrupt(self._turn_id)
+
+    async def _skill_input(
+        self, config: SessionConfig, prompt: str
+    ) -> tuple[CommandsListed, list[dict[str, Any]] | None]:
+        """Turn a typed command that is no built-in into the input for its skill.
+
+        Args:
+            config: The session config.
+            prompt: The message, which starts with a slash.
+
+        Returns:
+            The command list, and the turn's input: the plain text for a file path, or ``None`` when Codex has no
+            such skill.
+        """
+        skills = _skill_rows(await self._request("skills/list", {"cwds": [str(config.cwd)]}))
+        rows = command_rows(skills)
+        text, known = resolve_command(clean(rows), prompt)
+        if known == "unknown":
+            return CommandsListed(rows), None
+        if known == "text":
+            return CommandsListed(rows), turn_input(prompt, config.attachments)
+        # Codex reads a skill from its `$name`; the extra item names the file, so it does not search for it.
+        text = f"${text.removeprefix('/').removeprefix('$')}"
+        name = text.split(maxsplit=1)[0][1:]
+        path = next((skill.get("path") for skill in skills if skill["name"] == name), None)
+        item = [{"type": "skill", "name": name, "path": path}] if path else []
+        return CommandsListed(rows), [*turn_input(text, config.attachments), *item]
+
     async def _goal_turn(
         self, command: str, objective: str
     ) -> tuple[list[GoalUpdated], str | None, list[dict[str, Any]] | None]:
@@ -1594,7 +2184,8 @@ class CodexChatSession:
     async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
         """Send one user message and stream the turn's events.
 
-        ``/compact`` compacts the thread and ``/goal`` runs a goal command, as in T3.
+        ``/compact`` compacts the thread and ``/goal`` runs a goal command, as in T3. ``/review`` starts Codex's
+        own review, and the name of a skill runs the skill.
 
         Args:
             config: The session config.
@@ -1603,8 +2194,10 @@ class CodexChatSession:
         Yields:
             The turn's events, ending with one ``TurnCompleted``.
         """
+        typed = split_command(prompt.strip())
+        command = typed[0].lower() if typed else ""
         try:
-            await self._ensure_thread(config)
+            await self._ensure_thread(config, command == "review")
             if self._interrupting:
                 # A Stop during the setup sends no prompt, so no tool runs after it.
                 yield TurnCompleted(self._thread_id or config.resume_id, "interrupted")
@@ -1612,7 +2205,11 @@ class CodexChatSession:
             self._mode = config.mode
             self._final_items.clear()
             self._final_texts.clear()
-            goal = goal_command(prompt, config.attachments)
+            self._review = ""
+            self._hook_block, self._active = "", False
+            # A resumed thread can keep its older instructions, so the note also goes with the turn.
+            note = turn_input(config.command_note)
+            goal = goal_command(prompt)
             if goal is not None:
                 goal_events, reply, items = await self._goal_turn(*goal)
                 if items is None:
@@ -1622,15 +2219,31 @@ class CodexChatSession:
                         yield TextDelta(reply, "final")
                     yield TurnCompleted(self._thread_id)
                     return
-                await self._start_turn(config, items)
+                await self._start_turn(config, items + turn_input("", config.attachments) + note)
                 result = await self._request("thread/goal/set", {"threadId": self._thread_id, "status": "active"})
                 for event in goal_events + self._goal_change(_goal_of((result or {}).get("goal"))):
                     yield event
-            elif not config.attachments and prompt.strip().lower() == "/compact":
+            elif command == "compact":
+                if config.attachments:
+                    yield Notice("warning", "/compact takes no files, so the agent did not read them.")
                 self._compacting = True
                 await self._request("thread/compact/start", {"threadId": self._thread_id})
+            elif typed and command == "review":
+                # `review/start` takes no note. Codex gives the reviewer the thread's developer instructions, which hold it.
+                items = turn_input(typed[1], config.attachments)
+                await self._start_review(items[0]["text"] if items else "")
+            elif typed and command == "init":
+                text = f"{_INIT_PROMPT}\n\n{typed[1]}" if typed[1] else _INIT_PROMPT
+                await self._start_turn(config, turn_input(text, config.attachments) + note)
+            elif typed:
+                listed, items = await self._skill_input(config, prompt.strip())
+                yield listed
+                if items is None:
+                    yield TurnCompleted(self._thread_id, "error", unknown_command=command_word(prompt.strip()))
+                    return
+                await self._start_turn(config, items + note)
             else:
-                await self._start_turn(config, turn_input(prompt, config.attachments))
+                await self._start_turn(config, turn_input(prompt, config.attachments) + note)
         except (CodexRpcError, OSError, KeyError, TypeError) as exc:
             failed = isinstance(exc, CodexResumeError)
             resume_id = None if failed else self._thread_id or config.resume_id
@@ -1642,9 +2255,66 @@ class CodexChatSession:
                 await self._wait_exit()
                 yield TurnCompleted(self._thread_id, "error", self._failure("the codex app-server stopped"))
                 return
-            yield event
             if isinstance(event, TurnCompleted):
+                for late in self._hand_over(config, event):
+                    yield late
+                yield event
                 return
+            if isinstance(event, UsageUpdated):
+                event = await self._split(event)
+            yield event
+
+    def _hand_over(self, config: SessionConfig, end: TurnCompleted) -> list[ProviderEvent]:
+        """Turn the work that is open at the end of the turn into background work, when Codex can go on with it.
+
+        Args:
+            config: The session config.
+            end: The end of the turn.
+
+        Returns:
+            The events to stream before ``end``: the calls that started or ended right behind it, and one
+            background end for each open call. Only the first when the process closes with the turn.
+        """
+        queued = []
+        while not self._events.empty():
+            queued.append(self._events.get_nowait())
+        # What follows the process's end or a turn that Codex began by itself is not this turn's.
+        own = list(itertools.takewhile(lambda event: event is not _EOF and event is not _SELF_TURN, queued))
+        # Only the turn can add a row. And no watcher reads these when the process closes, and then the chat
+        # would hear that ended work is lost.
+        late: list[ProviderEvent] = [
+            event for event in own if isinstance(event, ToolStarted | ToolFinished | ToolOutputDelta)
+        ]
+        for event in queued:
+            if event not in late:
+                self._events.put_nowait(event)
+        running = {self._children[thread] for thread in self._child_turns if thread in self._children}
+        # A command without a process id has no Stop, so Codex does not stay up for it alone.
+        handed = {call: process is not None for call, (_, process) in self._commands.items()}
+        handed |= {call: True for call in self._open_subagents if call in running}
+        # An active goal makes Codex start paid turns by itself. An open question needs the user, who is gone.
+        if (
+            not config.keep_alive
+            or config.launcher is not None
+            or config.on_background_end is None
+            or end.stop_reason != "end_turn"
+            or self._interrupting
+            or self._goal[1] == "active"
+            or self._pending
+            or self._inputs
+            or not any(handed.values())
+            or len(own) < len(queued)
+        ):
+            return late
+        self._on_background_end = config.on_background_end
+        self._handed = handed
+        return [
+            *late,
+            *(
+                ToolFinished(call, self._tails.get(call, ""), False, background=True, stoppable=stoppable)
+                for call, stoppable in handed.items()
+            ),
+        ]
 
     def _failure(self, reason: str) -> str:
         """Add the stderr tail to a failure reason.
@@ -1683,23 +2353,33 @@ class CodexChatSession:
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event (T3 ``toCodexUserInputAnswers``).
 
         Args:
             request_id: The event's request id.
             answers: Question id to the picked labels or the typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         pending = self._inputs.pop(request_id, None)
         if pending is None:
-            return
-        native = {
-            pending.native_ids[question]: {"answers": [str(value) for value in values]}
-            for question, values in answers.items()
-            if question in pending.native_ids
-        }
-        with contextlib.suppress(CodexRpcError):
-            await self._answer(pending.rpc_id, {"answers": native})
+            return False
+        if pending.respond is not None:
+            result = pending.respond(answers)
+        else:
+            native = {
+                pending.native_ids[question]: {"answers": [str(value) for value in values]}
+                for question, values in answers.items()
+                if question in pending.native_ids
+            }
+            result = {"answers": native}
+        try:
+            await self._answer(pending.rpc_id, result)
+        except CodexRpcError:
+            return False
+        return True
 
     async def steer(self, text: str) -> bool:
         """Add a user message to the running turn with ``turn/steer`` (T3 ``steerTurn``).
@@ -1739,53 +2419,259 @@ class CodexChatSession:
         if self._turn_id is not None:
             await self._send_interrupt(self._turn_id)
 
-    async def close(self) -> None:
-        """Kill the app-server's process group. Safe to call twice."""
-        proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
+    async def stop_subagent(self, call_id: str) -> SubagentOutcome | None:
+        """Stop one subagent of the running turn; the turn goes on.
+
+        Args:
+            call_id: The call that started the subagent.
+
+        Returns:
+            How it ended, or ``None`` when it is not open here or no end came in time.
+        """
+        return await self.stop_call(call_id) if call_id in self._open_subagents else None
+
+    async def stop_call(self, call_id: str) -> SubagentOutcome | None:
+        """Stop one open command or subagent, and wait for its end.
+
+        Args:
+            call_id: The call.
+
+        Returns:
+            How it ended, or ``None`` when Codex cannot stop it or no end came in time.
+        """
+        thread, process = self._commands.get(call_id, (None, None))
+        if process is not None:
+            method, params = "thread/backgroundTerminals/terminate", {"threadId": thread, "processId": process}
+        else:
+            child = next((child for child, call in self._children.items() if call == call_id), None)
+            if child is None or not self._child_turns.get(child):
+                return None
+            method, params = "turn/interrupt", {"threadId": child, "turnId": self._child_turns[child]}
+        stop = self._stops.setdefault(call_id, asyncio.get_running_loop().create_future())
+        try:
+            answer = await self._request(method, params, _STOP_CALL_SECONDS)
+            refused = process is not None and not (answer or {}).get("terminated")
+        except CodexRpcError:
+            refused = True
+        # The end can come before the answer, and then it counts, also when the process closed meanwhile.
+        if refused and not stop.done():
+            self._stops.pop(call_id, None)
+            return None
+        try:
+            return await asyncio.wait_for(asyncio.shield(stop), _STOP_CALL_SECONDS)
+        except TimeoutError:
+            return None
+
+    def _park(self) -> bool:
+        """Keep the process for the work that the turn handed over.
+
+        Returns:
+            Whether it stays up.
+        """
+        proc, thread = self._proc, self._thread_id
+        signed_out = self._sign_outs != kept_clis.login_count(PROVIDER_ID, self._account)
+        if proc is None or proc.returncode is not None or thread is None or self._interrupting or signed_out:
+            reason = kept_clis.LOST_SIGNED_OUT if signed_out else kept_clis.LOST_CLI_CLOSED
+            if self._on_background_end is not None:
+                self._on_background_end(
+                    [BackgroundEnded(call, "lost", reason, title=self._rows[call].title) for call in self._handed]
+                )
+            return False
+        entry = _KeptCodex(
+            provider_id=PROVIDER_ID,
+            account=self._account,
+            takes_turns=False,
+            proc=proc,
+            loop=asyncio.get_running_loop(),
+            open_tasks=set(self._handed),
+            task_calls={call: call for call in self._handed},
+            titles={call: self._rows[call].title for call in self._handed},
+            on_background_end=self._on_background_end,
+            session=self,
+        )
+        entry.watcher = asyncio.create_task(self._watch(thread, entry))
+        entry.watcher.add_done_callback(log_failure)
+        self._parked = True
+        kept_clis.park(thread, entry)
+        return True
+
+    async def _watch(self, thread: str, entry: _KeptCodex) -> None:
+        """Report the ends of a kept process's work, and close the process after the last one that has a Stop.
+
+        Work that a kept subagent starts now has no row, so nobody can stop it. It does not keep the process
+        up, and the chat hears when it is lost.
+
+        Args:
+            thread: The kept process's thread.
+            entry: The kept process.
+        """
+        holds = {call for call, stoppable in self._handed.items() if stoppable}
+        # The subagent call that started each call without a row.
+        rowless: dict[str, str | None] = {}
+        while entry.open_tasks & holds or not self._events.empty():
             try:
-                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
+                event = await asyncio.wait_for(self._events.get(), _EXIT_POLL_SECONDS)
             except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+                # A command that Codex started can hold stdout open after Codex died, and then no end of file comes.
+                if entry.proc.returncode is None:
+                    continue
+                event = _EOF
+            if event is _EOF or event is _SELF_TURN:
+                # No chat turn would stream or bill a turn that Codex starts by itself, so it does not go on.
+                entry.watcher = None
+                kept_clis.lose(thread, entry, kept_clis.LOST_CLI_CLOSED)
+                return
+            if isinstance(event, ApprovalRequested):
+                await self.respond(event.request_id, ApprovalDecision.DECLINE)
+            elif isinstance(event, UserInputRequested):
+                await self.respond_input(event.request_id, {})
+            elif isinstance(event, ToolStarted) and event.kind in ("command", "subagent"):
+                call = event.call_id
+                rowless[call] = event.parent_call_id
+                entry.open_tasks.add(call)
+                entry.task_calls[call] = call
+                entry.titles[call] = event.title
+            elif isinstance(event, ToolFinished) and event.call_id in entry.open_tasks:
+                call = event.call_id
+                is_agent = self._rows[call].kind == "subagent"
+                ended = BackgroundEnded(
+                    call,
+                    self._outcomes.get(call, "completed"),
+                    exit_code=event.exit_code,
+                    output="" if is_agent else event.output[-_END_OUTPUT_CHARS:],
+                    report=(self._reports.get(call) or event.output)[:_REPORT_CHARS] if is_agent else "",
+                    title=entry.titles.get(call, ""),
+                )
+                # A subagent that still works hears itself how the work that it started ended.
+                heard = rowless.get(call) in entry.open_tasks
+                if entry.on_background_end is not None and not heard:
+                    entry.on_background_end([ended])
+                entry.open_tasks.discard(call)
+                del entry.task_calls[call]
+        entry.watcher = None
+        kept_clis.lose(thread, entry, kept_clis.LOST_CLI_CLOSED)
+
+    async def close(self) -> None:
+        """End the app-server, or keep it for the work that the turn handed over. Safe to call twice."""
+        if self._parked or (self._handed and self._park()):
+            return
+        self._handed = {}
+        await self.shut()
+
+    async def shut(self) -> None:
+        """Kill the app-server's process group. Safe to call twice."""
+        for thread in {thread for thread, process in self._commands.values() if process is not None}:
+            # Codex can run a background command in a process session of its own, which the kill below misses.
+            with contextlib.suppress(CodexRpcError):
+                await self._request("thread/backgroundTerminals/clean", {"threadId": thread}, _STOP_CALL_SECONDS)
+        proc, self._proc = self._proc, None
+        if proc is not None:
+            await kept_clis.stop_cli(proc, _STOP_GRACE_SECONDS)
         tasks = [*self._tasks, *self._background]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks = []
 
-    async def list_models(self) -> list[ProviderModel]:
-        """Read the CLI's models with ``model/list``, page by page (T3 ``CodexProvider.ts``).
+    async def list_commands(self, folder: Path, env: Mapping[str, str]) -> list[CliCommand]:
+        """Read the skills of a folder with ``skills/list``, and add the built-ins.
+
+        Args:
+            folder: The folder.
+            env: The account's folder variable.
 
         Returns:
-            The models, or ``[]`` when the CLI is missing or fails.
+            The commands.
         """
-        models: list[ProviderModel] = []
         try:
-            with tempfile.TemporaryDirectory(prefix="skynet-codex-") as folder:
-                await self._start(Path(folder), codex_env())
-                cursor: str | None = None
-                while True:
-                    result = await self._request("model/list", {"cursor": cursor} if cursor else {})
-                    models.extend(
-                        ProviderModel(
-                            str(row["model"]),
-                            str(row.get("displayName") or row["model"]),
-                            _model_efforts(row),
-                        )
-                        for row in result.get("data") or []
-                    )
-                    cursor = result.get("nextCursor")
-                    if not cursor:
-                        break
-        except (CodexRpcError, OSError, KeyError, TypeError, AttributeError):
-            return []
+            await self._start(folder, {**codex_env(), **env})
+            return clean(command_rows(_skill_rows(await self._request("skills/list", {"cwds": [str(folder)]}))))
         finally:
             await self.close()
-        return models
+
+    async def list_hooks(self, folder: Path, env: Mapping[str, str]) -> list[CliHook]:
+        """Read the hooks of a folder with ``hooks/list``, which starts none of them.
+
+        Args:
+            folder: The project's folder. It goes as data only: the process runs in an empty folder, because a
+                CLI can run what its own folder holds.
+            env: The account's folder variable.
+
+        Returns:
+            The hooks.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as empty:
+            try:
+                await self._start(Path(empty), {**codex_env(), **env})
+                return clean_hooks(_hook_rows(await self._request("hooks/list", {"cwds": [str(folder)]})))
+            finally:
+                # Windows removes no folder that a live process works in.
+                await self.close()
+
+    async def list_models(self, account: str | None = None) -> list[ProviderModel]:
+        """Read the CLI's models with ``model/list``, page by page (T3 ``CodexProvider.ts``).
+
+        Args:
+            account: The account of the chat whose menu asks, or ``None`` for the default.
+
+        Returns:
+            The models, or ``[]`` when the CLI is missing or fails, or its account cannot be used.
+        """
+        models: list[ProviderModel] = []
+        signed_out = False
+        try:
+            env = {**codex_env(), **listing_env(PROVIDER_ID, account)}
+            with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as folder:
+                try:
+                    await self._start(Path(folder), env)
+                    cursor: str | None = None
+                    while True:
+                        result = await self._request("model/list", {"cursor": cursor} if cursor else {})
+                        models.extend(
+                            ProviderModel(
+                                str(row["model"]),
+                                str(row.get("displayName") or row["model"]),
+                                _model_efforts(row),
+                                _model_fast(row),
+                                default=row.get("isDefault") is True,
+                            )
+                            for row in result.get("data") or []
+                        )
+                        cursor = result.get("nextCursor")
+                        if not cursor:
+                            break
+                    # An older codex answers with an error, which must not lose the models.
+                    with contextlib.suppress(CodexRpcError):
+                        read = await self._request("account/read", {}, _ACCOUNT_READ_SECONDS)
+                        signed_out = read.get("account") is None and read.get("requiresOpenaiAuth") is True
+                finally:
+                    # Windows removes no folder that a live process works in.
+                    await self.close()
+        except (AccountError, CodexRpcError, OSError, KeyError, TypeError, AttributeError):
+            return []
+        return SignedOutModels(models) if signed_out else models
+
+
+@dataclass(kw_only=True, eq=False)
+class _KeptCodex(kept_clis.KeptCli):
+    """A Codex app-server that stays up for its background commands and subagents."""
+
+    session: CodexChatSession
+
+    async def shut(self) -> None:
+        """Stop the app-server."""
+        await self.session.shut()
+
+    async def stop_task(self, task_id: str) -> SubagentOutcome | None:
+        """Stop one command or subagent; its call id is also its task id.
+
+        Args:
+            task_id: The call.
+
+        Returns:
+            How it ended, or ``None`` when no end came in time.
+        """
+        return await self.session.stop_call(task_id)
 
 
 class _CodexFactory:
@@ -1795,7 +2681,22 @@ class _CodexFactory:
     label = "Codex"
     binary = "codex"
     capabilities = frozenset(
-        {"attachments", "effort", "fast_mode", "fork", "interrupt", "plan_mode", "rollback", "steer", "user_input"}
+        {
+            "attachments",
+            "auto_review",
+            "background_work",
+            "effort",
+            "fast_mode",
+            "fork",
+            "interrupt",
+            "plan_mode",
+            "rollback",
+            "steer",
+            "stop_subagent",
+            "todo_list",
+            "tool_search",
+            "user_input",
+        }
     )
 
     def available(self) -> bool:
@@ -1813,6 +2714,41 @@ class _CodexFactory:
             The models, or ``[]``.
         """
         return await CodexChatSession().list_models()
+
+    async def list_account_models(self, account: str) -> list[ProviderModel]:
+        """Return the models that one account can use.
+
+        Args:
+            account: The account's id.
+
+        Returns:
+            The models, or ``[]``.
+        """
+        return await CodexChatSession().list_models(account)
+
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
+
+        Args:
+            env: The account's folder variable.
+
+        Returns:
+            The commands.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-codex-", ignore_cleanup_errors=True) as empty:
+            return await CodexChatSession().list_commands(Path(empty), env)
+
+    async def list_hooks(self, folder: Path, env: Mapping[str, str]) -> list[CliHook]:
+        """Return the hooks that the CLI has for a folder.
+
+        Args:
+            folder: The project's folder.
+            env: The account's folder variable.
+
+        Returns:
+            The hooks.
+        """
+        return await CodexChatSession().list_hooks(folder, env)
 
     def create(self) -> CodexChatSession:
         """Return a new session.

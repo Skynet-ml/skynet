@@ -1,8 +1,8 @@
 "use client";
 
 import * as React from "react";
-import { AnimatePresence, motion } from "motion/react";
-import { Check, Copy } from "@/shared/ui/icons";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
+import { Copy } from "@/shared/ui/icons";
 
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
@@ -41,7 +41,7 @@ export function useCopyToClipboard(resetMs = 1500) {
 
 /**
  * The app-standard copy glyph: a Copy icon that morphs into a check mark
- * with a quick scale/fade while `copied` is on. Use inside custom-styled
+ * with the shared icon swap while `copied` is on. Use inside custom-styled
  * buttons; plain icon-only controls should use {@link CopyButton} instead.
  */
 export function CopyGlyph({
@@ -54,22 +54,13 @@ export function CopyGlyph({
   checkClassName?: string;
 }) {
   return (
-    <AnimatePresence mode="wait" initial={false}>
-      <motion.span
-        key={copied ? "check" : "copy"}
-        initial={{ scale: 0.5, opacity: 0 }}
-        animate={{ scale: 1, opacity: 1 }}
-        exit={{ scale: 0.5, opacity: 0 }}
-        transition={{ duration: 0.12, ease: "easeOut" }}
-        className="inline-flex"
-      >
-        {copied ? (
-          <Check className={cn(className, checkClassName)} aria-hidden="true" />
-        ) : (
-          <Copy className={className} aria-hidden="true" />
-        )}
-      </motion.span>
-    </AnimatePresence>
+    <IconSwap id={copied ? "check" : "copy"}>
+      {copied ? (
+        <DrawnCheck className={cn(className, checkClassName)} />
+      ) : (
+        <Copy className={className} aria-hidden="true" />
+      )}
+    </IconSwap>
   );
 }
 
@@ -114,7 +105,6 @@ export function CopyButton({
     <Button
       variant={variant}
       size={size}
-      autoTooltip={false}
       {...rest}
       aria-label={copied && copiedAriaLabel ? copiedAriaLabel : ariaLabel}
       onClick={async (e) => {

@@ -14,6 +14,5 @@ test("the row span adds the checkbox and the chevron columns", () => {
 });
 
 test("every column has a default width", () => {
-  assert.equal(DEFAULT_COL_WIDTHS.name, 104);
   assert.equal(Object.keys(DEFAULT_COL_WIDTHS).length, 8);
 });

@@ -506,13 +506,13 @@ def _score_two(tmp_path: Path, runtime: _VersionRuntime, first: str) -> tuple[li
         "def score(repo_path, case, output):\n    return {'score': 1.0, 'feedback': 'ran'}\n",
         timeout_seconds=60,
         run_entry="src/run.py:run",
-        run_timeout=5.0,
+        run_timeout=1.0 if first == "slow" else 5.0,
     )
     try:
-        scores = [
-            scorer.score(version, {"input": value})["score"]
-            for version, value in zip(versions, (first, "ok"), strict=True)
-        ]
+        scores = [scorer.score(versions[0], {"input": first})["score"]]
+        # Only the run that must run out of time gets the short limit, so a slow host cannot fail this one.
+        scorer._run_timeout = 5.0
+        scores.append(scorer.score(versions[1], {"input": "ok"})["score"])
         return scores, [box.closed for box in runtime.boxes]
     finally:
         scorer.close()

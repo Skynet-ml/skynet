@@ -1,8 +1,11 @@
 """Report what the single-user Mac app needs on this machine. [INTERNAL]
 
-``GET /local/status``, ``GET /local/skills``, ``GET /local/host-cli/models``, the
-``/local/host-cli/providers`` routes (list, registry search, ``PUT`` and ``DELETE`` one)
-and the git-access repository and branch lists exist only in local mode. Hosted
+``GET /local/status``, ``GET /local/skills``, the ``/local/skills/installed`` routes (list, ``GET`` one, one
+file, ``POST`` to open one, ``PUT`` the switch, ``DELETE`` one), the ``/local/plugins`` routes (list, logo, ``PUT`` the switch, ``DELETE`` one, the
+``directory`` with its logos and ``POST`` to install one, ``POST`` a marketplace), ``GET /local/host-cli/models``,
+``GET /local/host-cli/commands``, ``GET /local/host-cli/hooks``, ``GET /local/run-clis``, the
+``/local/host-cli/providers`` routes (list, registry search, ``PUT`` and ``DELETE`` one, ``GET`` and ``PUT`` its
+settings) and the git-access repository and branch lists exist only in local mode. Hosted
 deployments answer 404 and leave them out of the OpenAPI schema, so the public API
 contract is the same with or without local mode.
 """
@@ -10,16 +13,37 @@ contract is the same with or without local mode.
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated, Any
+import contextlib
+import os
+import shutil
+from functools import partial
+from pathlib import Path
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from pydantic import BaseModel, Field
 
 from ...config import settings
 from ...connectors.github import REPO_NAME
 from ...connectors.github_repo import RepoFetchError
-from ...local import git_access
-from ...local.chat_providers import registry
+from ...local import (
+    cli_settings,
+    git_access,
+    host_login,
+    installed_plugins,
+    installed_skills,
+    local_mcp,
+    plugin_directory,
+    plugin_logos,
+    run_clis,
+    server_icons,
+)
+from ...local.chat_providers import acp_registry, antigravity_sign_in, kept_clis, registry
+from ...local.claude_chrome import extension_installed
+from ...local.claude_code import search_path
+from ...local.cli_accounts import FIRST, AccountError, find, folder_env
+from ...local.cli_commands import hook_listing, listing
+from ...local.cli_models import clear_model_cache
 from ...local.cli_probe import docker_status
 from ...local.picked_folders import is_picked
 from ...service_gateway.agents.skills import discover_skills
@@ -36,6 +60,40 @@ class HostCliProviderChoice(BaseModel):
     label: str | None = None
 
 
+# The settings of one CLI that change; a field that is not sent stays as it is.
+class HostCliSettingsChange(BaseModel):
+    program: str | None = Field(default=None, max_length=4096)
+    env: dict[str, str] | None = None
+    values: dict[str, Any] | None = None
+
+
+# How the user signs in: an id from the provider's sign-in methods; no id means the provider's default.
+class HostLoginStart(BaseModel):
+    method: str | None = Field(default=None, max_length=128)
+
+
+# Keys the sign-in terminal sends, as xterm.js gives them.
+class HostLoginInput(BaseModel):
+    data: str = Field(max_length=8000)
+
+
+# The sign-in terminal's size in cells.
+class HostLoginSize(BaseModel):
+    cols: int = Field(ge=2, le=500)
+    rows: int = Field(ge=2, le=300)
+
+
+# The offers of one plugin in the directory that the user picked.
+class PluginInstall(BaseModel):
+    offers: list[str] = Field(min_length=1, max_length=20)
+
+
+# A marketplace to add to one CLI. "codex" and the logo slug "codex-cli" both mean Codex.
+class PluginMarketplace(BaseModel):
+    source: str = Field(min_length=1, max_length=500)
+    slug: Literal["claude-code", "codex", "codex-cli"]
+
+
 def require_local_mode() -> None:
     """Hide a local-only route outside local mode.
 
@@ -46,12 +104,111 @@ def require_local_mode() -> None:
         raise DomainError("local.not_available", status=404)
 
 
+async def _logo_response(plugin_id: str, *, in_directory: bool, dark: bool) -> Response:
+    """Build the answer with a plugin's logo. A plugin's image is not trusted, and an SVG can hold a script.
+
+    Args:
+        plugin_id: The plugin's id.
+        in_directory: The plugin is in the directory.
+        dark: Prefer the logo for a dark screen.
+
+    Returns:
+        The image, which a browser may only draw.
+
+    Raises:
+        HTTPException: 404 when there is no image.
+    """
+    find = partial(
+        plugin_logos.plugin_logo, state_dir=Path(settings.local_state_dir), in_directory=in_directory, dark=dark
+    )
+    logo = await asyncio.wrap_future(server_icons.start_search(find, plugin_id))
+    if logo is None:
+        raise HTTPException(status_code=404)
+    content, media_type = logo
+    return Response(
+        content,
+        media_type=media_type,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        },
+    )
+
+
+def _found_program(provider_id: str) -> str | None:
+    """Return the program that Skynet runs when the user sets none; no process starts.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        The path, or ``None`` when none is on the search path or installed.
+    """
+    provider = registry.PROVIDERS.get(provider_id)
+    if isinstance(provider, acp_registry.RegistryProviderFactory):
+        command = provider.installed_command()
+        return str(command) if command else None
+    binaries = [binary for binary, owner in cli_settings.PROGRAM_IDS.items() if owner == provider_id]
+    return shutil.which(binaries[0], path=search_path()) if binaries else None
+
+
+def _settings_refused(error: cli_settings.CliSettingsError) -> HTTPException:
+    """Build the answer for a change of a CLI's settings that Skynet refuses.
+
+    Args:
+        error: The reason.
+
+    Returns:
+        409 when the settings file does not read, else 422, with ``{code, name}``.
+    """
+    status = 409 if error.code == "file" else 422
+    return HTTPException(status_code=status, detail={"code": error.code, "name": error.name})
+
+
+def _cli_settings_view(provider_id: str) -> dict[str, Any]:
+    """Return one CLI's settings for the screen. A secret only tells that it is stored.
+
+    Args:
+        provider_id: The provider.
+
+    Returns:
+        ``{provider_id, program, found_program, env: [{name, value}], fields: [{key, kind, group, value,
+        stored, options, min, max, available, default}]}``.
+    """
+    saved = cli_settings.settings_for(provider_id)
+    fields = []
+    for spec in cli_settings.fields_for(provider_id):
+        key, secret, chrome = spec["key"], spec["kind"] == "secret", spec["key"] == "chrome"
+        fields.append(
+            {
+                "key": key,
+                "kind": spec["kind"],
+                "group": spec.get("group", "settings"),
+                "value": None if secret else saved.values.get(key),
+                "stored": cli_settings.has_secret(provider_id, key) if secret else key in saved.values,
+                "options": list(spec["options"]) if spec.get("options") else None,
+                "min": spec.get("min"),
+                "max": spec.get("max"),
+                "available": extension_installed() if chrome else True,
+                "default": True if chrome else spec.get("default"),
+            }
+        )
+    return {
+        "provider_id": provider_id,
+        "program": saved.program,
+        "found_program": _found_program(provider_id),
+        "env": [{"name": name, "value": value} for name, value in saved.env.items()],
+        "fields": fields,
+    }
+
+
 def create_local_runtime_router() -> APIRouter:
     """Build the local-mode status router.
 
     Returns:
         A FastAPI ``APIRouter`` exposing ``GET /local/status``, ``GET /local/skills``,
-        ``GET /local/host-cli/models``, the ``/local/host-cli/providers`` routes,
+        ``GET /local/host-cli/models``, ``GET /local/host-cli/commands``,
+        ``GET /local/host-cli/hooks``, the ``/local/host-cli/providers`` routes,
         ``GET /local/git-access/repos`` and
         ``GET /local/git-access/branches``.
     """
@@ -84,37 +241,455 @@ def create_local_runtime_router() -> APIRouter:
         }
 
     @router.get("/local/skills", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    async def local_skills(user: AuthenticatedUserDep, folder: str | None = None) -> dict[str, Any]:
+    async def local_skills(
+        user: AuthenticatedUserDep, folder: str | None = None, claude_account: str = FIRST
+    ) -> dict[str, Any]:
         """List the installed skills for the composer's @ menu.
 
         Args:
             user: The signed-in local user.
             folder: The chat's folder, whose project skills join the list.
+            claude_account: The Claude Code account whose skills the next message loads. Only a message on
+                Claude Code can load the skills of an added account.
 
         Returns:
-            ``{skills: [{name, description}, ...]}`` in Claude Code's order.
+            ``{skills: [{name, description}, ...]}`` in Claude Code's order; empty when the account cannot be
+            used, as the turn then loads none.
 
         Raises:
             DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
         """
         if folder and not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
             raise DomainError("local.folder_not_picked", status=403)
-        skills = await asyncio.to_thread(discover_skills, folder or None)
+        try:
+            if claude_account != FIRST:
+                # The id comes from the request, so only a listed account becomes a folder.
+                await asyncio.to_thread(find, "claude-code", claude_account)
+            env = folder_env("claude-code", claude_account)
+        except AccountError:
+            return {"skills": []}
+        skills = await asyncio.to_thread(discover_skills, folder or None, environ={**os.environ, **env})
         return {"skills": [{"name": skill.name, "description": skill.description} for skill in skills]}
 
-    @router.get("/local/host-cli/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    async def host_cli_models(user: AuthenticatedUserDep) -> dict[str, Any]:
-        """List the models of every host CLI chat provider installed on this Mac.
+    async def installed_skill(skill_id: str, *, read_only: bool = False) -> installed_skills.InstalledSkill:
+        """Find one installed skill by its id.
+
+        Args:
+            skill_id: The id from the list. It never becomes a path.
+            read_only: Take the kept entry, which is enough to read its files. A change needs a new look.
+
+        Returns:
+            The skill.
+
+        Raises:
+            HTTPException: 404 when the skill is gone.
+        """
+        find = installed_skills.kept_skill if read_only else installed_skills.find_skill
+        entry = await asyncio.to_thread(find, skill_id)
+        if entry is None:
+            raise HTTPException(status_code=404)
+        return entry
+
+    @router.get("/local/skills/installed", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def list_installed_skills(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the skills of every CLI on this Mac for the settings page.
 
         Args:
             user: The signed-in local user.
 
         Returns:
-            ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities}, ...]}``,
+            ``{skills: [{id, name, description, path, sources: [{slug, name}], enabled, editable, deletable}]}``.
+        """
+        entries = await asyncio.to_thread(installed_skills.installed_skills)
+        return {"skills": [installed_skills.summary(entry) for entry in entries]}
+
+    @router.get(
+        "/local/skills/installed/{skill_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def installed_skill_files(user: AuthenticatedUserDep, skill_id: str) -> dict[str, Any]:
+        """List the files of one installed skill.
+
+        Args:
+            user: The signed-in local user.
+            skill_id: The skill's id from the list.
+
+        Returns:
+            ``{files}``: paths inside the skill's folder, the skill's own file first.
+        """
+        entry = await installed_skill(skill_id, read_only=True)
+        return {"files": await asyncio.to_thread(installed_skills.skill_files, entry)}
+
+    @router.get(
+        "/local/skills/installed/{skill_id}/file", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def installed_skill_file(
+        user: AuthenticatedUserDep, skill_id: str, path: str, raw: bool = False
+    ) -> dict[str, Any]:
+        """Read one file of an installed skill.
+
+        Args:
+            user: The signed-in local user.
+            skill_id: The skill's id from the list.
+            path: One of the skill's listed files.
+            raw: Give the skill's own file with its frontmatter.
+
+        Returns:
+            ``{text}``; ``None`` when the file is not text or is too large to show.
+        """
+        entry = await installed_skill(skill_id, read_only=True)
+        return {"text": await asyncio.to_thread(installed_skills.read_skill_file, entry, path, raw=raw)}
+
+    @router.post(
+        "/local/skills/installed/{skill_id}/open", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def open_installed_skill(user: AuthenticatedUserDep, skill_id: str, reveal: bool = False) -> dict[str, bool]:
+        """Open an installed skill in the user's editor, or show it in its folder.
+
+        Args:
+            user: The signed-in local user.
+            skill_id: The skill's id from the list.
+            reveal: Show it in its folder instead.
+
+        Returns:
+            ``{opened}``.
+        """
+        return {"opened": await installed_skills.open_skill(await installed_skill(skill_id), reveal=reveal)}
+
+    @router.put(
+        "/local/skills/installed/{skill_id}/enabled",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def set_installed_skill_enabled(user: AuthenticatedUserDep, skill_id: str, value: bool) -> dict[str, bool]:
+        """Turn an installed skill on or off in every CLI that has it.
+
+        Args:
+            user: The signed-in local user.
+            skill_id: The skill's id from the list.
+            value: True to turn it on.
+
+        Returns:
+            ``{enabled}``.
+
+        Raises:
+            HTTPException: 409 when a file of the skill cannot change.
+        """
+        entry = await installed_skill(skill_id)
+        try:
+            await asyncio.to_thread(installed_skills.set_enabled, entry, value)
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        return {"enabled": value}
+
+    @router.delete(
+        "/local/skills/installed/{skill_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def delete_installed_skill(user: AuthenticatedUserDep, skill_id: str) -> dict[str, bool]:
+        """Move an installed skill to the trash, from every CLI that has it.
+
+        Args:
+            user: The signed-in local user.
+            skill_id: The skill's id from the list.
+
+        Returns:
+            ``{deleted}``.
+
+        Raises:
+            HTTPException: 409 when a plugin owns the skill or a file cannot move.
+        """
+        entry = await installed_skill(skill_id)
+        try:
+            await asyncio.to_thread(installed_skills.delete_skill, entry)
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        return {"deleted": True}
+
+    @router.get("/local/plugins", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def list_plugins(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the plugins of every CLI, each with its copies, skills and MCP servers.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{plugins}``. No MCP secret is in it.
+        """
+        plugins = await asyncio.to_thread(installed_plugins.installed_plugins)
+        return {"plugins": [installed_plugins.summary(plugin) for plugin in plugins]}
+
+    # The directory's routes come first: a plugin can have the name "directory".
+    @router.get("/local/plugins/directory", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def list_plugin_directory(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the plugins that the user can install from the marketplaces of the CLIs.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{plugins}``.
+        """
+        return {"plugins": plugin_directory.summaries(await asyncio.to_thread(plugin_directory.directory))}
+
+    @router.get(
+        "/local/plugins/directory/{plugin_id}/logo",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def plugin_directory_logo(user: AuthenticatedUserDep, plugin_id: str, dark: bool = False) -> Response:
+        """Return the logo of a plugin in the directory.
+
+        Args:
+            user: The signed-in local user.
+            plugin_id: The plugin's id in the directory.
+            dark: Prefer the logo for a dark screen.
+
+        Returns:
+            The image.
+        """
+        return await _logo_response(plugin_id, in_directory=True, dark=dark)
+
+    @router.post(
+        "/local/plugins/directory/{plugin_id}/install",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def install_plugin(user: AuthenticatedUserDep, plugin_id: str, body: PluginInstall) -> dict[str, Any]:
+        """Install a plugin of the directory with the CLI's own command.
+
+        Args:
+            user: The signed-in local user.
+            plugin_id: The plugin's id in the directory.
+            body: The offers to install.
+
+        Returns:
+            The installed plugin.
+
+        Raises:
+            HTTPException: 404 when the directory does not have it, 409 when an offer did not install.
+        """
+        try:
+            plugin = await asyncio.to_thread(plugin_directory.install, plugin_id, body.offers)
+        except LookupError as error:
+            raise HTTPException(status_code=404) from error
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        return installed_plugins.summary(plugin)
+
+    @router.post("/local/plugins/marketplaces", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def add_plugin_marketplace(user: AuthenticatedUserDep, body: PluginMarketplace) -> dict[str, Any]:
+        """Add a marketplace to Claude Code or Codex.
+
+        Args:
+            user: The signed-in local user.
+            body: The marketplace's address and the CLI.
+
+        Returns:
+            ``{plugins}``: the new directory.
+
+        Raises:
+            HTTPException: 409 when Skynet refuses the address or the CLI did not add it.
+        """
+        try:
+            await asyncio.to_thread(plugin_directory.add_marketplace, body.source, body.slug)
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        return {"plugins": plugin_directory.summaries(await asyncio.to_thread(plugin_directory.directory))}
+
+    @router.get("/local/plugins/{plugin_id}/logo", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def plugin_logo(user: AuthenticatedUserDep, plugin_id: str, dark: bool = False) -> Response:
+        """Return the logo of an installed plugin.
+
+        Args:
+            user: The signed-in local user.
+            plugin_id: The plugin's id from the list.
+            dark: Prefer the logo for a dark screen.
+
+        Returns:
+            The image.
+        """
+        return await _logo_response(plugin_id, in_directory=False, dark=dark)
+
+    @router.put(
+        "/local/plugins/{plugin_id}/enabled", include_in_schema=False, dependencies=[Depends(require_local_mode)]
+    )
+    async def set_plugin_enabled(
+        user: AuthenticatedUserDep, plugin_id: str, value: bool, copy: str | None = None
+    ) -> dict[str, Any]:
+        """Turn a plugin on or off, in one CLI or in every CLI that has it.
+
+        Args:
+            user: The signed-in local user.
+            plugin_id: The plugin's id from the list.
+            value: True to turn it on.
+            copy: The id of the one copy to change.
+
+        Returns:
+            The plugin after the change.
+
+        Raises:
+            HTTPException: 404 when there is no such plugin or copy, 409 when a copy did not change.
+        """
+        try:
+            plugin = await asyncio.to_thread(installed_plugins.set_enabled, plugin_id, value, copy_id=copy)
+        except LookupError as error:
+            raise HTTPException(status_code=404) from error
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        if plugin is None:
+            raise HTTPException(status_code=404)
+        return installed_plugins.summary(plugin)
+
+    @router.delete("/local/plugins/{plugin_id}", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def uninstall_plugin(user: AuthenticatedUserDep, plugin_id: str, copy: str | None = None) -> dict[str, Any]:
+        """Uninstall a plugin from one CLI or from every CLI that has it.
+
+        Args:
+            user: The signed-in local user.
+            plugin_id: The plugin's id from the list.
+            copy: The id of the one copy to remove.
+
+        Returns:
+            ``{plugin}``: the plugin with the copies that are left, or ``None``.
+
+        Raises:
+            HTTPException: 404 when there is no such plugin or copy, 409 when a copy is still there.
+        """
+        try:
+            plugin = await asyncio.to_thread(installed_plugins.uninstall, plugin_id, copy_id=copy)
+            if plugin is None:
+                await asyncio.to_thread(local_mcp.get_manager().forget_plugin, plugin_id)
+        except LookupError as error:
+            raise HTTPException(status_code=404) from error
+        except OSError as error:
+            raise HTTPException(status_code=409) from error
+        return {"plugin": installed_plugins.summary(plugin) if plugin else None}
+
+    @router.get("/local/host-cli/models", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def host_cli_models(
+        user: AuthenticatedUserDep,
+        codex_account: str | None = None,
+        claude_account: str | None = None,
+        provider: str | None = None,
+    ) -> dict[str, Any]:
+        """List the models of every host CLI chat provider installed on this computer.
+
+        Args:
+            user: The signed-in local user.
+            codex_account: The Codex account of the open chat, or ``None`` for the default.
+            claude_account: The Claude Code account of the open chat, or ``None`` for the default.
+            provider: The one provider that a user action needs, or ``None`` to list all. Only
+                ``antigravity`` here starts that CLI; the list of all has what it answered last.
+
+        Returns:
+            ``{models: [{value, label, provider, provider_label, reasoning_efforts, capabilities, modes}, ...]}``,
             grouped by provider; a CLI that is not installed or fails adds no rows. ``capabilities``
             is the sorted list of the provider's optional features (``steer``, ``user_input`` and so on).
+            ``modes`` is the list of chat modes that the model takes.
+            ``signed_out`` is ``[{provider, provider_label}, ...]``, the CLIs that nobody is signed in to.
+            ``failed`` says that Antigravity, when asked for, did not list its models; the rows are then
+            what it answered before.
         """
-        return {"models": await registry.host_cli_models()}
+        models, signed_out = await registry.host_cli_listing(
+            codex_account, claude_account, provider, user_asked=provider is not None
+        )
+        failed = provider == "antigravity" and antigravity_sign_in.SIGN_IN.failed
+        return {"models": models, "signed_out": signed_out, "failed": failed}
+
+    @router.get("/local/host-cli/commands", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def host_cli_commands(
+        user: AuthenticatedUserDep, provider: str, folder: str | None = None, account: str = FIRST
+    ) -> dict[str, Any]:
+        """List the ``/`` commands of the chat's CLI for the composer's menu.
+
+        Args:
+            user: The signed-in local user.
+            provider: The provider of the chat's model.
+            folder: The chat's folder, whose project commands join the list.
+            account: The chat's account of that CLI.
+
+        Returns:
+            ``{label, commands: [{name, description, hint, aliases}, ...], more}``, where ``label`` is the CLI's
+            name. ``more`` says that the CLI still loads some of its commands, so the client asks again soon.
+            No commands for an unknown provider, for an account that cannot be used, and while nothing is known. The
+            texts come from the CLI and from files of the folder, so a client shows them as text only. No CLI starts
+            in the folder for this list.
+
+        Raises:
+            DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
+        """
+        if folder and not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
+            raise DomainError("local.folder_not_picked", status=403)
+        factory = registry.PROVIDERS.get(provider)
+        if factory is None:
+            return {"label": provider, "commands": [], "more": False}
+        try:
+            if account != FIRST:
+                # The id comes from the request, so only a listed account becomes a folder.
+                await asyncio.to_thread(find, provider, account)
+            env = folder_env(provider, account)
+        except AccountError:
+            return {"label": factory.label, "commands": [], "more": False}
+        commands, more = await listing(factory, Path(folder) if folder else None, env)
+        return {"label": factory.label, "commands": commands, "more": more}
+
+    @router.get("/local/host-cli/hooks", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def host_cli_hooks(
+        user: AuthenticatedUserDep, provider: str, folder: str, account: str = FIRST
+    ) -> dict[str, Any]:
+        """List the hooks of the chat's CLI for its folder, and start none of them.
+
+        Args:
+            user: The signed-in local user.
+            provider: The provider of the chat's model.
+            folder: The chat's folder.
+            account: The chat's account of that CLI.
+
+        Returns:
+            ``{hooks: [{event, matcher, runs, source, enabled}, ...], failed}``. ``failed`` says that the CLI
+            did not list its hooks. The texts come from files of the folder, so a client shows them as text only.
+
+        Raises:
+            DomainError: 403 ``local.folder_not_picked`` when the user did not pick the folder in the app.
+        """
+        if not await asyncio.to_thread(is_picked, folder, settings.local_state_dir):
+            raise DomainError("local.folder_not_picked", status=403)
+        factory = registry.PROVIDERS.get(provider)
+        hooks = None
+        if factory is not None:
+            # An account that cannot be used has no list.
+            with contextlib.suppress(AccountError):
+                if account != FIRST:
+                    await asyncio.to_thread(find, provider, account)
+                hooks = await hook_listing(factory, Path(folder), folder_env(provider, account))
+        return {"hooks": hooks or [], "failed": hooks is None}
+
+    @router.get("/local/run-clis", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def run_clis_list(user: AuthenticatedUserDep, provider: str | None = None) -> dict[str, Any]:
+        """List the CLIs that an optimization run can use on this computer.
+
+        Args:
+            user: The signed-in local user.
+            provider: The one CLI that a user action needs, or ``None`` to list all.
+
+        Returns:
+            ``{clis: [{id, label, available, signed_in, models: [{id, label}], efforts, setup}, ...]}``.
+            ``setup`` says which parts of the user's own setup one run can turn off in the CLI.
+        """
+        return {"clis": await run_clis.run_cli_list(provider)}
+
+    @router.delete(
+        "/local/host-cli/antigravity/listing",
+        status_code=204,
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def cancel_antigravity_listing(user: AuthenticatedUserDep) -> None:
+        """Stop the sign-in that the user's pick of Antigravity started, with its CLI.
+
+        Args:
+            user: The signed-in local user.
+        """
+        await antigravity_sign_in.SIGN_IN.cancel()
 
     @router.get("/local/host-cli/providers", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def host_cli_providers(user: AuthenticatedUserDep) -> dict[str, Any]:
@@ -133,7 +708,7 @@ def create_local_runtime_router() -> APIRouter:
         "/local/host-cli/providers/registry", include_in_schema=False, dependencies=[Depends(require_local_mode)]
     )
     async def host_cli_registry(user: AuthenticatedUserDep, query: str = Query("", max_length=200)) -> dict[str, Any]:
-        """Search the ACP registry agents that run on this Mac; nothing is installed.
+        """Search the ACP registry agents that run on this computer; nothing is installed.
 
         Args:
             user: The signed-in local user.
@@ -161,7 +736,7 @@ def create_local_runtime_router() -> APIRouter:
             ``{providers: [...]}``, the list after the change.
 
         Raises:
-            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder;
+            HTTPException: 404 for an unknown provider, or when the desktop app gave no state folder;
                 422 for a label that is too long.
         """
         try:
@@ -186,19 +761,281 @@ def create_local_runtime_router() -> APIRouter:
             ``{providers: [...]}``, the list after the change.
 
         Raises:
-            HTTPException: 404 for an unknown provider, or when the Mac app gave no state folder.
+            HTTPException: 404 for an unknown provider, or when the desktop app gave no state folder;
+                409 with ``{code, name}`` when the settings file does not read.
         """
         try:
+            # First, because it can refuse, and then the provider must stay.
+            await asyncio.to_thread(cli_settings.forget, provider_id)
             await registry.remove_provider(provider_id)
         except KeyError as error:
             raise HTTPException(status_code=404, detail="Unknown provider.") from error
+        except cli_settings.CliSettingsError as error:
+            raise _settings_refused(error) from error
+        await kept_clis.retire_provider(provider_id)
+        clear_model_cache()
         return {"providers": await registry.provider_list()}
+
+    @router.get(
+        "/local/host-cli/providers/{provider_id}/settings",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def host_cli_settings(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Return one CLI's program, environment variables and vendor fields.
+
+        Args:
+            provider_id: The provider, such as ``codex-cli`` or ``acp:goose``.
+            user: The signed-in local user.
+
+        Returns:
+            The settings, in the shape of ``_cli_settings_view``.
+
+        Raises:
+            HTTPException: 404 for an unknown provider, or when the desktop app gave no state folder.
+        """
+        try:
+            await registry.check_provider(provider_id)
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Unknown provider.") from error
+        return await asyncio.to_thread(_cli_settings_view, provider_id)
+
+    @router.put(
+        "/local/host-cli/providers/{provider_id}/settings",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def save_host_cli_settings(
+        provider_id: str, change: HostCliSettingsChange, user: AuthenticatedUserDep
+    ) -> dict[str, Any]:
+        """Save the settings that changed; the CLI's next message uses them.
+
+        Args:
+            provider_id: The provider, such as ``codex-cli`` or ``acp:goose``.
+            change: The program, the whole new set of variables, or the changed fields.
+            user: The signed-in local user.
+
+        Returns:
+            The settings after the change, in the shape of ``_cli_settings_view``.
+
+        Raises:
+            HTTPException: 404 for an unknown provider, or when the desktop app gave no state folder;
+                422 with ``{code, name}`` for a setting that Skynet refuses, and 409 with it when
+                the settings file does not read.
+        """
+        try:
+            await registry.check_provider(provider_id)
+            await asyncio.to_thread(cli_settings.save_settings, provider_id, change.model_dump(exclude_unset=True))
+        except KeyError as error:
+            raise HTTPException(status_code=404, detail="Unknown provider.") from error
+        except cli_settings.CliSettingsError as error:
+            raise _settings_refused(error) from error
+        await kept_clis.retire_provider(provider_id)
+        clear_model_cache()
+        return await asyncio.to_thread(_cli_settings_view, provider_id)
+
+    @router.post(
+        "/local/host-cli/providers/{provider_id}/login",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def start_host_login(
+        provider_id: str, user: AuthenticatedUserDep, body: HostLoginStart | None = None
+    ) -> dict[str, Any]:
+        """Start the provider's own sign-in command in a terminal on this computer.
+
+        Args:
+            provider_id: The provider, such as ``opencode`` or ``acp:gemini``, or ``<provider id>@<account id>``.
+            user: The signed-in local user.
+            body: The sign-in method; without one the provider's default runs.
+
+        Returns:
+            The sign-in state: ``{provider, mode, status, method, url, user_code, exit_code, error}``.
+
+        Raises:
+            HTTPException: 404 for a provider with no sign-in here; 422 for a method it does not offer.
+        """
+        method = body.method if body else None
+        try:
+            return await host_login.start(provider_id, method=method or None)
+        except host_login.LoginError as error:
+            if error.reason == "unknown_method":
+                raise HTTPException(status_code=422, detail={"code": error.reason, "name": method}) from error
+            raise HTTPException(status_code=404, detail=error.reason) from error
+
+    @router.get(
+        "/local/host-cli/providers/{provider_id}/login/methods",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def list_host_login_methods(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """List the ways to sign in to the provider; nothing signs in.
+
+        Args:
+            provider_id: The provider, or ``<provider id>@<account id>`` for one of its accounts.
+            user: The signed-in local user.
+
+        Returns:
+            ``{methods: [{id, name, description, terminal}], default}``. ``terminal`` is ``vm`` for the Usage
+            tab's terminal, or ``host`` for this one.
+
+        Raises:
+            HTTPException: 404 for an unknown provider.
+        """
+        try:
+            return await host_login.login_methods(provider_id)
+        except host_login.LoginError as error:
+            raise HTTPException(status_code=404, detail=error.reason) from error
+
+    @router.post(
+        "/local/host-cli/providers/{provider_id}/install",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def start_host_install(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Start the provider's install in the sign-in terminal on this computer.
+
+        The install shares the sign-in's terminal, so the ``login`` state, input, output and
+        cancel routes serve it too.
+
+        Args:
+            provider_id: The provider, such as ``opencode`` or ``acp:gemini``.
+            user: The signed-in local user.
+
+        Returns:
+            The install state, with ``kind`` ``install``.
+
+        Raises:
+            HTTPException: 404 for a provider with no install here.
+        """
+        try:
+            return await host_login.start(provider_id, "install")
+        except host_login.LoginError as error:
+            raise HTTPException(status_code=404, detail=error.reason) from error
+
+    @router.get(
+        "/local/host-cli/providers/{provider_id}/login",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def host_login_state(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Return the provider's sign-in terminal.
+
+        Args:
+            provider_id: The provider.
+            user: The signed-in local user.
+
+        Returns:
+            The sign-in state.
+
+        Raises:
+            HTTPException: 404 when no sign-in started.
+        """
+        found = host_login.state(provider_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No sign-in.")
+        return found
+
+    @router.post(
+        "/local/host-cli/providers/{provider_id}/login/input",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def host_login_input(provider_id: str, body: HostLoginInput, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Send keys to the provider's sign-in terminal.
+
+        Args:
+            provider_id: The provider.
+            body: The keys.
+            user: The signed-in local user.
+
+        Returns:
+            The sign-in state.
+
+        Raises:
+            HTTPException: 404 when no sign-in started.
+        """
+        found = host_login.write(provider_id, body.data)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No sign-in.")
+        return found
+
+    @router.post(
+        "/local/host-cli/providers/{provider_id}/login/resize",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def host_login_resize(provider_id: str, body: HostLoginSize, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Give the provider's sign-in shell the terminal's new size.
+
+        Args:
+            provider_id: The provider.
+            body: The width and height in cells.
+            user: The signed-in local user.
+
+        Returns:
+            The sign-in state.
+
+        Raises:
+            HTTPException: 404 when no sign-in started.
+        """
+        found = host_login.resize(provider_id, body.cols, body.rows)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No sign-in.")
+        return found
+
+    @router.get(
+        "/local/host-cli/providers/{provider_id}/login/output",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def host_login_output(
+        provider_id: str,
+        user: AuthenticatedUserDep,
+        since: Annotated[int, Query(ge=0)] = 0,
+    ) -> dict[str, Any]:
+        """Return the sign-in terminal's output after an offset; waits up to 10 s for new output.
+
+        Args:
+            provider_id: The provider.
+            user: The signed-in local user.
+            since: The offset the terminal has.
+
+        Returns:
+            The sign-in state with ``data`` and the next ``offset``.
+
+        Raises:
+            HTTPException: 404 when no sign-in started.
+        """
+        found = await host_login.output(provider_id, since, 10.0)
+        if found is None:
+            raise HTTPException(status_code=404, detail="No sign-in.")
+        return found
+
+    @router.delete(
+        "/local/host-cli/providers/{provider_id}/login",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def cancel_host_login(provider_id: str, user: AuthenticatedUserDep) -> dict[str, bool]:
+        """Stop the provider's sign-in.
+
+        Args:
+            provider_id: The provider.
+            user: The signed-in local user.
+
+        Returns:
+            ``{cancelled: true}``.
+        """
+        # ``cancel`` waits for the shell to stop, so it runs off the event loop.
+        await asyncio.to_thread(host_login.cancel, provider_id)
+        return {"cancelled": True}
 
     @router.get("/local/git-access/repos", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def local_git_repositories(
         user: AuthenticatedUserDep, search: Annotated[str, Query(max_length=200)] = ""
     ) -> dict[str, Any]:
-        """List the repositories the picker offers, with the Mac's own git (SKY-1249).
+        """List the repositories the picker offers, with the computer's own git (SKY-1249).
 
         Args:
             user: The signed-in local user.
@@ -208,7 +1045,7 @@ def create_local_runtime_router() -> APIRouter:
             ``{repositories: [...]}`` in the shape of ``GET /connectors/github/repos``.
 
         Raises:
-            HTTPException: 502 when the Mac's git or ``gh`` fails.
+            HTTPException: 502 when the computer's git or ``gh`` fails.
         """
         method = await asyncio.to_thread(git_access.detected_method)
         try:
@@ -221,7 +1058,7 @@ def create_local_runtime_router() -> APIRouter:
     async def local_git_branches(
         user: AuthenticatedUserDep, repo: Annotated[str, Query(pattern=REPO_NAME.pattern)]
     ) -> dict[str, Any]:
-        """List a repository's branches with the Mac's own git (SKY-1249).
+        """List a repository's branches with the computer's own git (SKY-1249).
 
         Args:
             user: The signed-in local user.
@@ -231,7 +1068,7 @@ def create_local_runtime_router() -> APIRouter:
             ``{default_branch, branches}`` in the shape of ``GET /connectors/github/branches``.
 
         Raises:
-            HTTPException: 502 when the Mac's git cannot read the repository.
+            HTTPException: 502 when the computer's git cannot read the repository.
         """
         method = await asyncio.to_thread(git_access.detected_method)
         try:

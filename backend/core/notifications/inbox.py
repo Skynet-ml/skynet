@@ -130,17 +130,15 @@ def unread_counts(session: Session, username: str) -> dict[str, int]:
     Returns:
         ``{"focused": n, "everything": m}``.
     """
-    counts = {}
-    for tab in ("focused", "everything"):
-        counts[tab] = int(
-            session.scalar(
-                select(func.count())
-                .select_from(NotificationModel)
-                .where(*_tab_filter(username, tab), NotificationModel.read_at.is_(None))
-            )
-            or 0
+    everything, focused = session.execute(
+        select(
+            func.count(),
+            func.count().filter(NotificationModel.event_type.in_(sorted(FOCUSED_EVENTS))),
         )
-    return counts
+        .select_from(NotificationModel)
+        .where(*_tab_filter(username, "everything"), NotificationModel.read_at.is_(None))
+    ).one()
+    return {"focused": focused, "everything": everything}
 
 
 def mark_read(session: Session, username: str, notification_id: str, now: datetime | None = None) -> bool:

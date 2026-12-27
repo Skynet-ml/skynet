@@ -15,6 +15,10 @@ export const SCREEN_KICKOFF =
 // it reopens. The server stores no hidden flag, so this text marks the turn.
 const SCREEN_BACK = "[The wizard went back to this screen for your request; I typed nothing.] ";
 
+// The server starts this turn by itself when a chat's background agents end.
+// Must match `WAKE_MARK` in the backend's `core/constants.py`.
+export const BACKGROUND_WAKE = "[The background work finished; I typed nothing.]";
+
 /** The hidden turn that hands the agent's Back request to the reopened screen. */
 export function backRequest(request: string): string {
   return `${SCREEN_BACK}${request.trim()}`;
@@ -54,7 +58,9 @@ export function newSetupChatStart(
 export function hideKickoffs(messages: AgentMessage[]): AgentMessage[] {
   return messages.map((m) =>
     m.role === "user" &&
-    (m.content.trim() === SCREEN_KICKOFF || m.content.startsWith(SCREEN_BACK.trim()))
+    (m.content.trim() === SCREEN_KICKOFF ||
+      m.content.trim() === BACKGROUND_WAKE ||
+      m.content.startsWith(SCREEN_BACK.trim()))
       ? { ...m, hidden: true }
       : m,
   );

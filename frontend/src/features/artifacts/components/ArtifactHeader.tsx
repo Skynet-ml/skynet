@@ -1,12 +1,12 @@
 "use client";
 
-import { motion, useReducedMotion } from "motion/react";
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
-import { cn } from "@/shared/lib/utils";
-import { ArrowLeft, Check, Copy, DownloadSimple } from "@/shared/ui/icons";
+import { CopyButton } from "@/shared/ui/copy-button";
+import { ArrowLeft, Code, DownloadSimple, Eye } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
+import { Segmented } from "@/shared/ui/segmented";
 
 import { downloadName } from "../lib/frame-document";
 import { appNetworkOn, type ArtifactKind } from "../lib/types";
@@ -20,9 +20,6 @@ export type ArtifactView = "preview" | "code";
  * modifier letters (U+02B9) or Roman numerals can resolve differently.
  */
 export const titleDir = (text: string) => (/\p{L}/u.test(text) ? "auto" : undefined);
-
-// The same slide as the Preview / Code toggle of the best-version tab.
-const PILL_TRANSITION = { type: "tween", duration: 0.18, ease: [0.22, 1, 0.36, 1] } as const;
 
 /** The kind's name for the chat card; empty for an unknown kind, which shows no label. */
 export function kindLabel(kind: ArtifactKind | null): string {
@@ -70,20 +67,6 @@ export function ArtifactHeader({
   /** The phone view's way back to the chat. */
   onBack?: () => void;
 }) {
-  const [copied, setCopied] = React.useState(false);
-  React.useEffect(() => {
-    if (!copied) return;
-    const id = window.setTimeout(() => setCopied(false), 1500);
-    return () => window.clearTimeout(id);
-  }, [copied]);
-
-  const copy = () => {
-    if (content === null) return;
-    void navigator.clipboard?.writeText(content).then(
-      () => setCopied(true),
-      () => {},
-    );
-  };
   const download = () => {
     if (content === null) return;
     const url = URL.createObjectURL(new Blob([content], { type: "text/plain;charset=utf-8" }));
@@ -94,77 +77,64 @@ export function ArtifactHeader({
     // Some browsers start the download after the click returns.
     window.setTimeout(() => URL.revokeObjectURL(url), 0);
   };
-  // Each header gets its own pill id, so two open panes never slide one pill between them.
-  const pillId = React.useId();
-  const reduceMotion = useReducedMotion();
-  const viewClass = (active: boolean) =>
-    cn(
-      "relative h-7 rounded-md px-2.5 text-xs font-medium transition-colors duration-200",
-      active ? "text-foreground" : "text-foreground/60 hover:text-foreground",
-    );
-  const pill = (
-    <motion.span
-      layoutId={pillId}
-      className="absolute inset-0 rounded-md bg-background"
-      transition={reduceMotion ? { duration: 0 } : PILL_TRANSITION}
-      aria-hidden="true"
-    />
-  );
 
   // The tab already names the artifact, so the header holds only its controls.
   return (
     <div className="shrink-0 border-b border-border/60">
-      <div className="flex min-h-11 flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5">
-        {onBack && (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={msg("artifacts.back")}
-            onClick={onBack}
-          >
-            <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
-          </Button>
-        )}
-        {versions && <div className="flex shrink-0 items-center">{versions}</div>}
-        {kind === "app" && content !== null && appNetworkOn(content) && (
-          <span
-            title={msg("artifacts.runtime.network_on_hint")}
-            className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300"
-          >
-            {msg("artifacts.runtime.network_on")}
-          </span>
-        )}
-        <div className="ms-auto flex shrink-0 flex-wrap items-center gap-2">
-          <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-muted p-0.5">
-            <button
-              type="button"
-              aria-pressed={view === "preview"}
-              className={viewClass(view === "preview")}
-              onClick={() => onView("preview")}
+      <div className="flex min-h-11 flex-wrap items-center justify-end gap-x-2 gap-y-1 px-2 py-1.5">
+        <div className="me-auto flex items-center gap-2">
+          {onBack && (
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={msg("artifacts.back")}
+              onClick={onBack}
             >
-              {view === "preview" && pill}
-              <span className="relative z-10">{msg("artifacts.preview")}</span>
-            </button>
-            <button
-              type="button"
-              aria-pressed={view === "code"}
-              className={viewClass(view === "code")}
-              onClick={() => onView("code")}
+              <ArrowLeft className="rtl:-scale-x-100" aria-hidden />
+            </Button>
+          )}
+          {versions && <div className="flex shrink-0 items-center">{versions}</div>}
+          {kind === "app" && content !== null && appNetworkOn(content) && (
+            <span
+              title={msg("artifacts.runtime.network_on_hint")}
+              className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-xs font-medium text-amber-700 dark:text-amber-300"
             >
-              {view === "code" && pill}
-              <span className="relative z-10">{msg("artifacts.code")}</span>
-            </button>
-          </div>
+              {msg("artifacts.runtime.network_on")}
+            </span>
+          )}
+        </div>
+        <Segmented<ArtifactView>
+          size="sm"
+          iconOnly
+          segmentClassName="min-w-9"
+          value={view}
+          onChange={onView}
+          options={[
+            {
+              value: "preview",
+              label: msg("artifacts.preview"),
+              tip: msg("artifacts.preview"),
+              icon: <Eye aria-hidden className="size-3.5" />,
+            },
+            {
+              value: "code",
+              label: msg("artifacts.code"),
+              tip: msg("artifacts.code"),
+              icon: <Code aria-hidden className="size-3.5" />,
+            },
+          ]}
+        />
+        {/* A pane too narrow for one row puts these below the version menu and the views. */}
+        <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
           {actions}
-          <Button
-            variant="ghost"
+          <CopyButton
             size="icon-sm"
-            aria-label={copied ? msg("artifacts.copied") : msg("artifacts.copy")}
+            iconClassName="size-4"
+            text={content ?? ""}
+            ariaLabel={msg("artifacts.copy")}
+            copiedAriaLabel={msg("artifacts.copied")}
             disabled={content === null}
-            onClick={copy}
-          >
-            {copied ? <Check aria-hidden /> : <Copy aria-hidden />}
-          </Button>
+          />
           <Button
             variant="ghost"
             size="icon-sm"

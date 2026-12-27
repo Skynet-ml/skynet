@@ -8,3 +8,13 @@ export { ChatSetupProvider } from "./components/v2/UnifiedWizard";
 export { useTaskRepoFiles } from "./components/v2/MetricStep";
 export { useWizardV2, useWizardV2Shell } from "./hooks/use-unified-wizard";
 export { draftReadOnly } from "./lib/setup-draft-sync";
+export { CodeAppearanceStyle } from "./agentic-ide/review/code-style";
+export type { DiffLine } from "./agentic-ide/review/lib";
+export {
+  Caret,
+  CommentBoxes,
+  Counts,
+  DiffView,
+  FileGlyph,
+  PathLabel,
+} from "./agentic-ide/review/parts";

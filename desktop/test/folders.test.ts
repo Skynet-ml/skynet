@@ -10,9 +10,12 @@ import {
   MAX_PICKED_FOLDERS,
   openPickedFile,
   PICKED_FOLDERS_FILE,
+  pickSettingsPath,
   recordPickedFolder,
   rememberPickedFolder,
   resolvePickedFile,
+  resolveWithPickedRoot,
+  revealPickedFolder,
   type FolderSender,
 } from "../src/main/folders";
 
@@ -27,6 +30,14 @@ describe("isValidFolderName", () => {
     for (const name of ["", " ", " lead", "trail ", ".", "..", "a..b", "../x", "a/b", "/abs", "a\\b", "a\0b", "x".repeat(256), "ת".repeat(128), null, undefined, 1, ["a"]]) {
       expect(isValidFolderName(name)).toBe(false);
     }
+  });
+
+  it("refuses the reserved names and characters of Windows only on Windows", () => {
+    for (const name of ["CON", "con", "nul.txt", "COM1", "lpt9.log", "aux .txt", "a:b", "a?", 'a"b', "a|b", "a<b", "tab\there", "dot."]) {
+      expect(isValidFolderName(name, "win32"), name).toBe(false);
+      expect(isValidFolderName(name, "darwin"), name).toBe(true);
+    }
+    for (const name of ["console", "com10", "my-harness", "תיקייה", "a.b"]) expect(isValidFolderName(name, "win32"), name).toBe(true);
   });
 });
 
@@ -131,7 +142,8 @@ describe("recordPickedFolder", () => {
   it("stores the resolved path of a linked folder", () => {
     const real = folder("real");
     const link = path.join(tmp, "link");
-    fs.symlinkSync(real, link);
+    // A junction is the folder link that Windows lets every user create. Other systems ignore the word.
+    fs.symlinkSync(real, link, "junction");
     recordPickedFolder(stateDir, link);
     expect(read()).toEqual([real]);
   });
@@ -219,7 +231,8 @@ describe("resolvePickedFile", () => {
   });
 
   it("refuses a folder the user did not pick, an escape, a link out, a folder and a missing file", () => {
-    fs.symlinkSync(path.join(path.dirname(root), "outside.txt"), path.join(root, "link.txt"));
+    // Windows lets only some users create a file link. Without the link the check below reads a missing file.
+    if (process.platform !== "win32") fs.symlinkSync(path.join(path.dirname(root), "outside.txt"), path.join(root, "link.txt"));
     expect(resolvePickedFile(state, path.dirname(root), "outside.txt")).toBeNull();
     expect(resolvePickedFile(state, root, "../outside.txt")).toBeNull();
     expect(resolvePickedFile(state, root, "link.txt")).toBeNull();
@@ -241,10 +254,87 @@ describe("resolvePickedFile", () => {
     }
   });
 
+  it("never looks at a path on another computer that the user did not pick (Windows)", () => {
+    const realpath = vi.spyOn(fs, "realpathSync");
+    try {
+      for (const file of ["\\\\host\\share\\a.md", "//host/share/a.md", "\\\\?\\C:\\a.md"]) {
+        expect(resolveWithPickedRoot(state, root, file, "win32")).toBeNull();
+      }
+      expect(resolveWithPickedRoot(state, "//host/share", "a.md", "win32")).toBeNull();
+      expect(realpath).not.toHaveBeenCalled();
+    } finally {
+      realpath.mockRestore();
+    }
+  });
+
+  it("finds files in a picked drive or share root (Windows rules)", async () => {
+    const realpath = vi.spyOn(fs, "realpathSync").mockImplementation(((name: string) => name) as never);
+    const stat = vi.spyOn(fs, "statSync").mockReturnValue({ isFile: () => true, isDirectory: () => true } as never);
+    const shell = { showItemInFolder: () => {} };
+    try {
+      for (const [pick, folder, file, target] of [
+        ["D:\\", "D:\\", "a.md", "D:\\a.md"],
+        ["D:\\", "D:\\proj", "src/a.md", "D:\\proj\\src\\a.md"],
+        ["\\\\srv\\share\\", "\\\\srv\\share\\", "a.md", "\\\\srv\\share\\a.md"],
+        ["\\\\srv\\share\\", "\\\\srv\\share", "a.md", "\\\\srv\\share\\a.md"],
+        ["\\\\srv\\share\\", "\\\\srv\\share\\proj", "a.md", "\\\\srv\\share\\proj\\a.md"],
+        ["D:\\proj", "D:\\proj", "D:\\proj\\a.md", "D:\\proj\\a.md"],
+      ] as const) {
+        fs.writeFileSync(path.join(state, PICKED_FOLDERS_FILE), JSON.stringify([pick]));
+        expect(resolveWithPickedRoot(state, folder, file, "win32"), folder).toEqual({ target, pickedRoot: pick });
+        expect(await revealPickedFolder(state, folder, shell, "win32"), folder).toBe(true);
+      }
+      for (const [pick, folder, file] of [
+        ["D:\\proj", "D:\\proj2", "a.md"],
+        ["D:\\proj", "D:\\proj", "..\\proj2\\a.md"],
+        ["D:\\", "C:\\", "a.md"],
+        ["D:\\", "D:\\", "C:\\a.md"],
+        ["\\\\srv\\share\\", "\\\\srv\\share2\\", "a.md"],
+      ] as const) {
+        fs.writeFileSync(path.join(state, PICKED_FOLDERS_FILE), JSON.stringify([pick]));
+        expect(resolveWithPickedRoot(state, folder, file, "win32"), `${folder} ${file}`).toBeNull();
+      }
+    } finally {
+      realpath.mockRestore();
+      stat.mockRestore();
+    }
+  });
+
+  it("refuses a name with a stream, which is a second name of a file or folder on Windows", async () => {
+    const shell = { showItemInFolder: () => {} };
+    expect(resolveWithPickedRoot(state, root, "src/app.ts::$DATA", "win32")).toBeNull();
+    expect(resolveWithPickedRoot(state, `${root}\\src::$INDEX_ALLOCATION`, "app.ts", "win32")).toBeNull();
+    const realpath = vi.spyOn(fs, "realpathSync");
+    try {
+      expect(await revealPickedFolder(state, `${root}\\src::$INDEX_ALLOCATION`, shell, "win32")).toBe(false);
+      expect(realpath).not.toHaveBeenCalled();
+    } finally {
+      realpath.mockRestore();
+    }
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] finds a file and shows a folder when the user picked the whole drive", async () => {
+    const drive = path.parse(root).root;
+    recordPickedFolder(state, drive);
+    const file = path.join(root, "src", "app.ts");
+    expect(resolveWithPickedRoot(state, drive, file)).toEqual({ target: file, pickedRoot: drive });
+    expect(resolveWithPickedRoot(state, root, "src/app.ts")).toEqual({ target: file, pickedRoot: drive });
+    expect(await revealPickedFolder(state, root, { showItemInFolder: () => {} })).toBe(true);
+  });
+
+  it.runIf(process.platform === "win32")("[Windows] finds a file when the user picked a share root", (ctx) => {
+    // The administrator share of this computer. An account without administrator rights cannot open it.
+    const share = `\\\\localhost\\${root[0]}$\\`;
+    if (!fs.existsSync(share)) ctx.skip(`${share} is not open to this account`);
+    recordPickedFolder(state, share);
+    const file = path.join(share, root.slice(3), "src", "app.ts");
+    expect(resolveWithPickedRoot(state, share, file)?.target).toBe(file);
+  });
+
   it("refuses an absolute file outside the folder, and a folder that links out", () => {
     expect(resolvePickedFile(state, root, path.join(path.dirname(root), "outside.txt"))).toBeNull();
     expect(resolvePickedFile(state, root, "/etc/hosts")).toBeNull();
-    fs.symlinkSync(path.dirname(root), path.join(root, "up"));
+    fs.symlinkSync(path.dirname(root), path.join(root, "up"), "junction");
     expect(resolvePickedFile(state, path.join(root, "up"), "outside.txt")).toBeNull();
   });
 });
@@ -267,7 +357,8 @@ describe("isSafeToOpen", () => {
     expect(isSafeToOpen(write("page.html"))).toBe(false);
     expect(isSafeToOpen(write("share.smbloc"))).toBe(false);
     expect(isSafeToOpen(write("Makefile"))).toBe(false);
-    expect(isSafeToOpen(write("data.csv", 0o755))).toBe(false);
+    // Windows has no executable bit.
+    if (process.platform !== "win32") expect(isSafeToOpen(write("data.csv", 0o755))).toBe(false);
     fs.rmSync(dir, { recursive: true, force: true });
   });
 });
@@ -310,5 +401,79 @@ describe("openPickedFile", () => {
     expect(await openPickedFile(state, path.dirname(root), "notes.md", false, shell)).toBe(false);
     expect(calls).toEqual([]);
     expect(await openPickedFile(state, root, "broken.md", false, shell)).toBe(false);
+  });
+});
+
+describe("revealPickedFolder", () => {
+  let state: string;
+  let root: string;
+  const shown: string[] = [];
+  const shell = {
+    // A bundle that is opened starts its app, so the call must never be openPath.
+    openPath: async () => {
+      throw new Error("opened");
+    },
+    showItemInFolder: (dir: string) => void shown.push(dir),
+  };
+  beforeEach(() => {
+    shown.length = 0;
+    state = fs.mkdtempSync(path.join(os.tmpdir(), "state-"));
+    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "repo-")));
+    fs.mkdirSync(path.join(root, "sub"));
+    fs.mkdirSync(path.join(root, "Foo.app"));
+    fs.writeFileSync(path.join(root, "notes.md"), "x");
+    recordPickedFolder(state, root);
+  });
+  afterEach(() => {
+    fs.rmSync(state, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("shows a picked folder, a folder below it or an app bundle, and opens none", async () => {
+    const folders = [root, path.join(root, "sub"), path.join(root, "Foo.app")];
+    for (const folder of folders) expect(await revealPickedFolder(state, folder, shell)).toBe(true);
+    expect(shown).toEqual(folders);
+  });
+
+  it("never looks at a folder on another computer that the user did not pick (Windows)", async () => {
+    const realpath = vi.spyOn(fs, "realpathSync");
+    try {
+      for (const folder of ["\\\\host\\share", "//host/share", "\\\\?\\C:\\repo"]) {
+        expect(await revealPickedFolder(state, folder, shell, "win32")).toBe(false);
+      }
+      expect(realpath).not.toHaveBeenCalled();
+    } finally {
+      realpath.mockRestore();
+    }
+  });
+
+  it("refuses a folder that is not picked, a file, a missing path and other values", async () => {
+    for (const folder of [path.dirname(root), path.join(root, "notes.md"), path.join(root, "gone"), "relative", 1, null]) {
+      expect(await revealPickedFolder(state, folder, shell)).toBe(false);
+    }
+    expect(shown).toEqual([]);
+  });
+});
+
+describe("pickSettingsPath", () => {
+  const dialog = (canceled: boolean, ...filePaths: string[]) => vi.fn(async () => ({ canceled, filePaths }));
+
+  it("opens no dialog for a call that is not from the app page", async () => {
+    const show = dialog(false, "/picked/folder");
+    const iframe = { fromAppWindow: true, fromMainFrame: false, frameUrl: "http://localhost:3000/" };
+    expect(await pickSettingsPath(isAppPageSender(iframe, "http://localhost:3000"), "folder", show)).toBeNull();
+    expect(show).not.toHaveBeenCalled();
+  });
+
+  it("asks for a file or a folder, and keeps links as links", async () => {
+    const show = dialog(false, "/opt/homebrew/bin/claude");
+    expect(await pickSettingsPath(true, "file", show)).toBe("/opt/homebrew/bin/claude");
+    expect(show).toHaveBeenLastCalledWith({ properties: ["openFile", "showHiddenFiles", "noResolveAliases"] });
+    await pickSettingsPath(true, "folder", show);
+    expect(show).toHaveBeenLastCalledWith({ properties: ["openDirectory", "showHiddenFiles", "noResolveAliases"] });
+  });
+
+  it("returns null when the user cancels", async () => {
+    expect(await pickSettingsPath(true, "file", dialog(true))).toBeNull();
   });
 });

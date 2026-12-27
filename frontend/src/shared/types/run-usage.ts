@@ -10,11 +10,8 @@ type UsageRole =
   | "rounding"
   | "other";
 
-/**
- * How a row was paid: through Skynet, through the owner's key with a fee, straight to the provider,
- * or by the owner's CLI subscription (local build).
- */
-type UsageBilling = "skynet" | "byok" | "direct" | "subscription";
+/** How a row was paid: through Skynet, by the owner's CLI subscription (local build), or on the owner's own key. */
+type UsageBilling = "skynet" | "subscription" | "own_key";
 
 /** One row of `GET /optimizations/{id}/usage`. */
 export interface RunUsageRow {
@@ -26,10 +23,14 @@ export interface RunUsageRow {
   kind?: string | null;
   billing: UsageBilling | string;
   charged_cents: number;
-  provider_cents: number | null;
   // What a subscription row's tokens would cost at API rates; display only, never billed.
   api_rate_cents?: number | null;
+  // What the owner's provider reported for an own-key row, never a Skynet charge; null when a call reported none.
+  // Absent for a reader who does not own the run.
+  own_key_cost_cents?: number | null;
   calls: number;
+  // Own-key calls that recorded no tokens, so the row's token counts are only a part.
+  calls_without_usage?: number;
   input_tokens: number;
   output_tokens: number;
   // Parts of input_tokens read from or written to the provider's prompt cache; null when no call recorded a split.
@@ -40,7 +41,6 @@ export interface RunUsageRow {
   cache_savings_cents?: number | null;
   latency_ms_total: number;
   latency_calls: number;
-  unpriced_calls: number;
   pending_calls: number;
 }
 
@@ -48,4 +48,6 @@ export interface RunUsage {
   rows: RunUsageRow[];
   settling: boolean;
   proposer: boolean;
+  /** Whether any model of the run used the owner's own key. */
+  own_key: boolean;
 }

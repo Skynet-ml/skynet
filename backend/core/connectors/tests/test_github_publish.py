@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import os
 import subprocess
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -19,18 +22,22 @@ from ...storage.effect_store import EffectStore, StepEffects
 from ...storage.models import Base, JobModel
 from ...storage.object_store import LocalObjectStore
 from ...storage.step_log_store import StepLogStore
-from .. import github_publish
+from .. import github_publish, github_repo
 from ..github_publish import (
     BEST_BRANCH,
+    BaseGoneError,
     BranchConflictError,
     HardeningSummary,
     PublishedChange,
+    RefusedPathError,
     RepoPublishError,
     open_pull_request,
     push_candidates,
+    push_edits,
     push_version,
 )
 from ..github_repo import RepoFetchError
+from .git_http import SmartHttp
 
 _GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
 
@@ -226,7 +233,7 @@ def test_push_refuses_a_version_that_does_not_apply(tmp_path: Path) -> None:
     pinned = _repository(origin)
     stale = "diff --git a/src/app.py b/src/app.py\n--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-x = 9\n+x = 2\n"
 
-    with pytest.raises(RepoPublishError, match="no longer applies"):
+    with pytest.raises(RepoPublishError, match="The best version no longer applies to the commit the run started from"):
         push_version("acme/app", pinned, stale, "skynet/optimize-1", "Apply it", None, remote=f"file://{origin}")
 
     assert "skynet/optimize-1" not in _git(origin, "branch", "--list")
@@ -877,3 +884,162 @@ def test_a_git_failure_in_a_push_keeps_the_git_error_as_its_cause(tmp_path: Path
 
     assert isinstance(version_error.value.__cause__, RepoFetchError)
     assert isinstance(candidates_error.value.__cause__, RepoFetchError)
+
+
+@pytest.fixture
+def smart_http(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[SmartHttp]:
+    """Stand in for ``github.com`` with git's real protocol, and for its settings.
+
+    Yields:
+        The server.
+    """
+    server = SmartHttp(tmp_path / "hosted")
+    (tmp_path / "hosted/acme").mkdir(parents=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setattr(github_publish, "GITHUB_HOST", server.url)
+    monkeypatch.setattr(github_publish, "git_auth_env", lambda token: github_repo.git_auth_env(token, server.url))
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def _hosted(server: SmartHttp, files: dict[str, bytes]) -> tuple[Path, str]:
+    """Host ``acme/app`` with one commit.
+
+    Args:
+        server: The server.
+        files: The commit's files.
+
+    Returns:
+        A checkout, and the commit.
+    """
+    work = server.root.parent / "work"
+    work.mkdir()
+    _git(work, "init", "--quiet", "-b", "main")
+    for path, data in files.items():
+        (work / path).write_bytes(data)
+    _git(work, "add", "--all")
+    _git(work, "commit", "--quiet", "-m", "init")
+    hosted = server.root / "acme/app.git"
+    _git(work, "clone", "--quiet", "--bare", str(work), str(hosted))
+    for setting in ("uploadpack.allowFilter", "uploadpack.allowAnySHA1InWant", "http.receivepack"):
+        _git(hosted, "config", setting, "true")
+    return work, _git(work, "rev-parse", "HEAD")
+
+
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_push_moves_only_the_edit_also_when_the_base_moved_on(smart_http: SmartHttp, moved: bool) -> None:
+    """Without the base commit as a branch tip, git would download and send each file of the repository again.
+
+    Args:
+        smart_http: The stand-in for GitHub.
+        moved: Whether the base branch got a commit after the chat's copy.
+    """
+    files = {f"large-{index}.bin": os.urandom(1024 * 1024) for index in range(6)}
+    work, commit = _hosted(smart_http, {**files, "app.py": b"x = 1\n"})
+    if moved:
+        (work / "other.txt").write_text("later\n")
+        _git(work, "add", "--all")
+        _git(work, "commit", "--quiet", "-m", "later")
+        _git(work, "push", "--quiet", str(smart_http.root / "acme/app.git"), "main")
+        _git(work, "checkout", "--quiet", commit)
+    (work / "app.py").write_text("x = 2\n")
+    patch = _git(work, "diff", "--binary", "--full-index") + "\n"
+
+    head = push_edits("acme/app", commit, patch, "skynet/chat-1", "Fix", "gho_test")
+
+    assert smart_http.moved < 64 * 1024
+    hosted = smart_http.root / "acme/app.git"
+    assert _git(hosted, "rev-parse", "skynet/chat-1", "skynet/chat-1^").split() == [head, commit]
+    assert _git(hosted, "diff", "--name-only", commit, head) == "app.py"
+    _git(hosted, "fsck", "--connectivity-only")
+    basic = base64.b64encode(b"x-access-token:gho_test").decode()
+    assert set(smart_http.authorizations) == {f"basic {basic}"}
+
+
+def test_a_push_of_many_files_reads_them_in_a_few_requests(smart_http: SmartHttp) -> None:
+    """One request for each file would use up the time limit on a real connection."""
+    work, commit = _hosted(smart_http, {f"{index}.txt": b"%d\n" % index for index in range(40)})
+    for index in range(40):
+        (work / f"{index}.txt").write_text("new\n")
+    patch = _git(work, "diff", "--binary", "--full-index") + "\n"
+
+    push_edits("acme/app", commit, patch, "skynet/chat-1", "Fix", "gho_test")
+
+    assert len(smart_http.authorizations) < 20
+
+
+def _rewrite(work: Path, hosted: Path) -> None:
+    """Replace the hosted branch with one that has another history, as a force-push does.
+
+    Args:
+        work: The checkout.
+        hosted: The hosted repository.
+    """
+    _git(work, "commit", "--quiet", "--amend", "-m", "rewritten")
+    _git(work, "push", "--quiet", "--force", str(hosted), "main")
+
+
+def test_a_push_onto_a_commit_that_no_branch_holds_says_so(smart_http: SmartHttp) -> None:
+    """Git's own reason names neither the cause nor a next step (WC-f-1)."""
+    work, commit = _hosted(smart_http, {"app.py": b"x = 1\n"})
+    _rewrite(work, smart_http.root / "acme/app.git")
+    (work / "app.py").write_text("x = 2\n")
+    patch = _git(work, "diff", "--binary", "--full-index") + "\n"
+
+    with pytest.raises(BaseGoneError) as raised:
+        push_edits("acme/app", commit, patch, "skynet/chat-1", "Fix", "gho_test")
+
+    assert str(raised.value) == "No branch on GitHub holds the commit that the edits started from."
+
+
+def test_an_edit_onto_a_branch_with_other_content_raises(smart_http: SmartHttp) -> None:
+    """The pull request would show content that the card did not show; the branch does not move."""
+    work, commit = _hosted(smart_http, {"app.py": b"x = 1\n"})
+    patches = []
+    for value in (2, 3):
+        (work / "app.py").write_text(f"x = {value}\n")
+        patches.append(_git(work, "diff", "--binary", "--full-index") + "\n")
+    head = push_edits("acme/app", commit, patches[0], "skynet/chat-1", "Fix", "gho_test")
+
+    with pytest.raises(BranchConflictError, match="already holds other content"):
+        push_edits("acme/app", commit, patches[1], "skynet/chat-1", "Fix", "gho_test")
+    assert _git(smart_http.root / "acme/app.git", "rev-parse", "skynet/chat-1") == head
+    assert push_edits("acme/app", commit, patches[0], "skynet/chat-1", "Fix", "gho_test") == head
+
+
+def test_a_push_onto_a_branch_can_refuse_paths_that_it_changes(smart_http: SmartHttp) -> None:
+    """The check compares with the branch: a file that the branch already holds is no change, a rename is two."""
+    work, commit = _hosted(smart_http, {"app.py": b"x = 1\n", "ci.yml": b"on: push\n"})
+    hosted = smart_http.root / "acme/app.git"
+
+    def patch() -> str:
+        """Return the checkout's edits."""
+        _git(work, "add", "--all")
+        return _git(work, "diff", "--cached", "--binary", "--full-index", commit) + "\n"
+
+    def push(onto: str | None) -> str:
+        """Push the checkout's edits.
+
+        Args:
+            onto: The commit that the branch holds now.
+
+        Returns:
+            The new commit.
+        """
+        return push_edits(
+            "acme/app", commit, patch(), "skynet/chat-1", "Fix", "gho_test", onto=onto, refuses=lambda p: p == "ci.yml"
+        )
+
+    (work / "ci.yml").write_text("on: pull_request\n")
+    head = push_edits("acme/app", commit, patch(), "skynet/chat-1", "Fix", "gho_test")
+    (work / "app.py").write_text("x = 2\n")
+    head = push(head)
+    (work / "ci.yml").rename(work / "other.yml")
+    with pytest.raises(RefusedPathError):
+        push(head)
+    (work / "other.yml").rename(work / "ci.yml")
+    (work / "ci.yml").chmod(0o755)
+    with pytest.raises(RefusedPathError):
+        push(head)
+    assert _git(hosted, "rev-parse", "skynet/chat-1") == head

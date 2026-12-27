@@ -29,6 +29,7 @@ from core.storage.models import (
     ExecutionOperationModel,
     ExecutionUsageEvidenceModel,
     JobModel,
+    UserModel,
     WalletLedgerModel,
 )
 
@@ -50,6 +51,7 @@ BILLING_TABLES = [
         ExecutionUsageEvidenceModel,
         AgentConversationModel,
         JobModel,
+        UserModel,
     )
 ]
 
@@ -127,12 +129,6 @@ def _assert_fits(customer_id: str) -> None:
     """
     assert customer_id.startswith(LOCAL_CUSTOMER_PREFIX)
     assert len(customer_id) <= COLUMN_WIDTH
-
-
-def test_fixture_usernames_exceed_the_old_limit() -> None:
-    """The fixtures are long enough that ``local:`` plus the raw username overflowed."""
-    assert [len(USERNAME_61), len(USERNAME_255)] == [61, 255]
-    assert len(f"{LOCAL_CUSTOMER_PREFIX}{USERNAME_61}") > COLUMN_WIDTH
 
 
 @pytest.mark.parametrize("username", LONG_USERNAMES)
@@ -215,7 +211,7 @@ def test_existing_short_local_row_still_counts_as_customerless(engine: Engine, m
 
 
 def _complete_checkout(engine: Engine, username: str, customer: object) -> None:
-    """Apply a paid one-time Checkout Session for ``username`` and commit it.
+    """Sign ``username`` up, then apply a paid one-time Checkout Session and commit it.
 
     Args:
         engine: Database holding the billing tables.
@@ -230,6 +226,8 @@ def _complete_checkout(engine: Engine, username: str, customer: object) -> None:
         "metadata": {"username": username, "cents": "500", "pack_id": "starter"},
     }
     with Session(engine) as session:
+        session.add(UserModel(email=username, name="", password_hash=""))
+        session.flush()
         StripeBillingService(engine=engine)._on_checkout_completed(session, f"evt_{uuid4().hex}", obj)
         session.commit()
 

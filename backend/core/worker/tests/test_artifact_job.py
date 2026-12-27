@@ -23,13 +23,13 @@ from ...api.routers import artifact_jobs as artifact_jobs_router
 from ...billing.budgets import AccountFundsError, BudgetInsufficientError
 from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.runtime import BudgetRuntime, ProviderFailedError, UsagePendingError
-from ...billing.signals import BudgetReached
+from ...billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from ...billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ...config import HOSTED_TARGET_URLS, Settings
 from ...exceptions import ServiceError
 from ...service_gateway.optimization.blackbox.sandbox_contract import CommandResult
 from ...storage.artifacts import JOB_HEARTBEAT_TIMEOUT_SECONDS, ArtifactJobRecord, ArtifactJobStore, ArtifactStore
-from ...storage.models import AgentConversationModel, Base, ExecutionOperationModel
+from ...storage.models import AgentConversationModel, ArtifactJobModel, Base, ExecutionOperationModel
 from .. import artifact_job
 from .. import engine as engine_module
 from ..artifact_job import (
@@ -337,6 +337,15 @@ def test_the_cap_at_open_stops_the_job_with_cap_reached(engine: Engine, error: B
     assert (job.status, job.reason) == ("stopped", "cap_reached")
 
 
+@pytest.mark.parametrize("cause", [TRAFFIC_USED, TRAFFIC_UNMEASURED])
+def test_a_job_that_its_traffic_stops_does_not_blame_the_cap(engine: Engine, cause: str) -> None:
+    """A box that its network traffic stopped gives that cause, because a higher cap does not help."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    _run(engine, BudgetReached("The sandbox stopped.", cause))
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.reason) == ("stopped", cause)
+
+
 @pytest.mark.parametrize(
     ("error", "ended"),
     [
@@ -428,6 +437,62 @@ def test_the_worker_sweeps_lost_jobs_on_its_own_thread(monkeypatch: pytest.Monke
     assert len(passes) == 2
 
 
+def test_an_idle_sweep_is_one_statement(engine: Engine) -> None:
+    """With only final and queued jobs, the sweep reads once and writes nothing."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    jobs.claim()
+    jobs.finish(job_id, "completed")
+    _job(engine, _SCRIPT)
+    assert jobs.get(_OWNER, job_id).cost_final is True
+    statements: list[str] = []
+    event.listen(engine, "before_cursor_execute", lambda *args: statements.append(args[2]))
+
+    assert sweep_lost_artifact_jobs(engine, _SETTINGS) == []
+
+    assert len([statement for statement in statements if not statement.startswith("BEGIN")]) == 1
+
+
+@pytest.mark.parametrize("state", ["running", "stopped", "unsettled"])
+def test_each_open_job_still_reaches_both_sweeps(engine: Engine, monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    """A running job, a stopped job with no worker end, and an ended job with an open cost are sweep work."""
+    jobs, job_id = _job(engine, _SCRIPT)
+    jobs.claim()
+    if state == "stopped":
+        jobs.stop(_OWNER, job_id)
+    if state == "unsettled":
+        jobs.finish(job_id, "completed")
+        with Session(engine) as session:
+            row = session.get_one(ArtifactJobModel, job_id)
+            row.result = {**(row.result or {}), "cost_final": False}
+            session.commit()
+    passes: list[str] = []
+    for name in ("sweep_stale", "settle_costs"):
+        monkeypatch.setattr(ArtifactJobStore, name, lambda _self, name=name: passes.append(name) or [])
+
+    assert sweep_lost_artifact_jobs(engine, _SETTINGS) == []
+    assert passes == ["sweep_stale", "settle_costs"]
+
+
+def test_a_claim_is_reported_before_the_job_runs(engine: Engine) -> None:
+    """The worker hears of a claim before the box opens, and hears nothing with no job."""
+    seen: list[str] = []
+
+    def opener(_record: ArtifactJobRecord, _token: str) -> JobBox:
+        """Give a box and note that it opened."""
+        seen.append("box")
+        return make_box(FakeSession())
+
+    def run_next() -> bool:
+        """Run one pass."""
+        return run_next_artifact_job(engine, _SETTINGS, open_box=opener, on_claim=lambda: seen.append("claim"))
+
+    assert run_next() is False
+    assert seen == []
+    _job(engine, _SCRIPT)
+    assert run_next() is True
+    assert seen == ["claim", "box"]
+
+
 def test_a_failed_box_stop_does_not_skip_the_other_lost_jobs(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """One box that fails to stop leaves the other lost boxes to stop."""
     stops: list[str] = []
@@ -441,6 +506,8 @@ def test_a_failed_box_stop_does_not_skip_the_other_lost_jobs(engine: Engine, mon
 
     monkeypatch.setattr(artifact_job, "stop_job_sandboxes", stop_boxes)
     monkeypatch.setattr(ArtifactJobStore, "sweep_stale", lambda _self: ["a", "b"])
+    jobs, _job_id = _job(engine, _SCRIPT)
+    jobs.claim()
     assert sweep_lost_artifact_jobs(engine, _SETTINGS) == ["a", "b"]
     assert stops == ["artifact-job:a", "artifact-job:b"]
 
@@ -485,6 +552,8 @@ def test_the_worker_stop_ends_the_artifact_jobs(monkeypatch: pytest.MonkeyPatch)
         {
             "_running": True,
             "_sweep_stop": threading.Event(),
+            "_run_gate": engine_module._PollGate(1.0),
+            "_artifact_gate": engine_module._PollGate(1.0),
             "_queue_lock": threading.Lock(),
             "_pending_jobs": [],
             "_cancel_events": {},
@@ -655,6 +724,40 @@ def test_a_refused_tool_call_goes_back_to_the_agent_and_the_job_goes_on(engine: 
     assert (job.status, job.summary) == ("completed", "done")
     results = _tool_results(bodies[1])
     assert results["a"] == "The tool failed: Sandbox paths must be relative."
+
+
+def test_half_a_character_in_a_tool_call_goes_back_to_the_agent(engine: Engine) -> None:
+    """The sandbox client cannot send half a character; the agent gets the error, not a failed job."""
+    jobs, job_id = _job(engine, _AGENT)
+    bodies: list[dict[str, Any]] = []
+    write = {"name": "write_file", "arguments": '{"path": "x", "content": "\\ud83d"}'}
+    finish = {"name": "finish", "arguments": '{"summary": "done"}'}
+    replies = iter(
+        {"role": "assistant", "tool_calls": [{"id": name, "function": call}]}
+        for name, call in (("a", write), ("b", finish))
+    )
+
+    def chat(body: dict[str, Any]) -> dict[str, Any]:
+        """Keep the request and play the next reply."""
+        bodies.append(json.loads(json.dumps(body)))
+        return next(replies)
+
+    class EncodingSession(FakeSession):
+        """A sandbox client that encodes each request to UTF-8, as httpx does."""
+
+        def write_files(self, files: dict[str, str]) -> None:
+            """Encode the files before the write.
+
+            Args:
+                files: Path to text.
+            """
+            json.dumps(files, ensure_ascii=False).encode("utf-8")
+            super().write_files(files)
+
+    _run(engine, make_box(EncodingSession(), chat))
+    job = jobs.get(_OWNER, job_id)
+    assert (job.status, job.summary) == ("completed", "done")
+    assert _tool_results(bodies[1])["a"].startswith("The tool failed:")
 
 
 def test_tool_arguments_that_come_as_an_object_still_reach_the_tool(engine: Engine) -> None:
@@ -835,8 +938,6 @@ def test_the_tool_descriptions_state_their_limits_from_the_constants() -> None:
     assert f"{artifact_job.AGENT_COMMAND_SECONDS:,.0f} seconds" in run
     assert f"last {artifact_job.TOOL_RESULT_CHARS:,} characters" in run
     assert f"first {artifact_job.TOOL_RESULT_CHARS:,} characters" in read
-    assert "600 seconds" in run
-    assert "8,000 characters" in read
 
 
 @pytest.mark.parametrize("arguments", ['{"command": "python x', "[1, 2]", "[]", "0", "false", '""', "", [], 0, False])
@@ -1153,7 +1254,7 @@ def test_the_worker_loop_runs_jobs_until_the_stop(monkeypatch: pytest.MonkeyPatc
     stop = threading.Event()
     passes: list[int] = []
 
-    def run_next(_engine: Any, _settings: Any) -> bool:
+    def run_next(_engine: Any, _settings: Any, *, on_claim: Callable[[], None]) -> bool:
         """Fail once, run once, then stop the loop."""
         passes.append(1)
         if len(passes) == 1:
@@ -1163,7 +1264,8 @@ def test_the_worker_loop_runs_jobs_until_the_stop(monkeypatch: pytest.MonkeyPatc
         return len(passes) == 2
 
     monkeypatch.setattr(engine_module, "run_next_artifact_job", run_next)
-    fake = type("FakeWorker", (), {"_job_store": type("Store", (), {"engine": object()})(), "_poll_interval": 0.01})()
+    gate = engine_module._PollGate(0.01)
+    fake = type("FakeWorker", (), {"_job_store": type("Store", (), {"engine": object()})(), "_artifact_gate": gate})()
     engine_module.BackgroundWorker._artifact_job_loop(fake, stop)  # type: ignore[arg-type]
     assert len(passes) == 3
 

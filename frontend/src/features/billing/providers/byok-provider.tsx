@@ -13,8 +13,9 @@ import {
   type SaveProviderKeyOptions,
   type UpdateProviderKeyChanges,
 } from "@/shared/lib/api";
-import { joinInFlight, type KeyStatus, type ProviderKey } from "../lib/byok";
+import { heldKeyId, joinInFlight, type KeyStatus, type ProviderKey } from "../lib/byok";
 import { invalidateByokModelCatalog } from "@/shared/lib/model-catalog";
+import { useHeldDeletes } from "@/shared/ui/undo-delete";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 
 /** A saved key with its place in the key order. A provider can have many keys. */
@@ -36,7 +37,10 @@ interface ByokContextValue {
   reload: () => Promise<void>;
   /** Whether "Continue with OpenRouter" is offered (the backend vault is configured). */
   openrouterOAuthAvailable: boolean;
-  /** Every saved key of a provider, in key order. */
+  /**
+   * The keys to list for a provider, in key order. A key with a delete that waits for its Undo
+   * time is not in it, and stays in `keys`: runs still use it.
+   */
   keysFor: (provider: string) => ByokKey[];
   /**
    * Save (or rotate) a provider's first active key. The plaintext is sent once to the vault,
@@ -64,6 +68,7 @@ function toProviderKey(r: ProviderKeyResponse): ByokKey {
     provider: r.provider,
     label: r.label ?? null,
     last4: r.last4,
+    shownLength: r.shown_length,
     apiBase: r.api_base ?? null,
     status: r.status,
     addedAt: r.added_at,
@@ -188,9 +193,10 @@ export function ByokKeysProvider({
     };
   }, [sessionStatus, reload]);
 
+  const held = useHeldDeletes();
   const keysFor = React.useCallback(
-    (provider: string) => keys.filter((k) => k.provider === provider),
-    [keys],
+    (provider: string) => keys.filter((k) => k.provider === provider && !held.has(heldKeyId(k))),
+    [keys, held],
   );
 
   /**

@@ -25,12 +25,11 @@
  *   whole catalog through a `LocaleProvider` prop, which duplicated it in the
  *   serialized Flight payload.
  *
- * The window shim itself is rendered by `MessagesShim` (a client component that
- * takes only the locale as a prop) rather than by the layout: a `<script>` in
- * Server Component output is serialized into the Flight payload as well as the
- * HTML, which shipped the whole catalog twice per page. During SSR the shim
- * looks its catalog up by locale in `__APP_PUBLISHED_CATALOGS__`, so a
- * concurrent request in another language can never swap it.
+ * In production the shim is a separate script that the browser caches (see
+ * `messages-script.server.ts`). In development `MessagesShim` renders it inline,
+ * so an edited catalog reaches the page at once. The shim is a client component
+ * that takes the locale as a prop, because a `<script>` in Server Component
+ * output is serialized into the Flight payload as well as the HTML.
  *
  * The merge across the fallback chain happens once, server-side (see
  * `messages.server.ts`); the value here is already a flat, complete map.
@@ -59,6 +58,10 @@ declare global {
 // legal popup loads them on demand from `/legal-messages`.
 export const SERVER_ONLY_KEY_PREFIXES = ["legal.terms.", "legal.privacy.", "legal.chrome."];
 
+// Marks a backend i18n code (`tI18n`) in the catalog: some codes have the same
+// name as a UI key but another text.
+export const CODE_MESSAGE_PREFIX = "code:";
+
 let clientMessages: UiCatalog | null = null;
 
 // Keys `mergeClientMessages` added, so a newer dev catalog does not drop them.
@@ -77,7 +80,7 @@ const browserCatalogs = new WeakMap<UiCatalog, UiCatalog>();
  * Returns:
  *   A copy of the catalog without the server-only keys.
  */
-function browserCatalog(catalog: UiCatalog): UiCatalog {
+export function browserCatalog(catalog: UiCatalog): UiCatalog {
   let filtered = browserCatalogs.get(catalog);
   if (filtered === undefined) {
     filtered = Object.fromEntries(
@@ -104,11 +107,13 @@ function getServerSlot(): { current: UiCatalog | null } {
  * the root layout (and `generateMetadata`) before any descendant resolves a
  * message. Sets both the RSC-graph `cache()` slot (read by Server Components,
  * race-free) and the `globalThis` value SSR of client components reads, and
- * publishes the browser part of the catalog under its locale for `MessagesShim`.
+ * publishes the browser part of the catalog under its locale for `MessagesShim`,
+ * which only development renders.
  */
 export function setServerMessages(catalog: UiCatalog, locale: string): void {
   getServerSlot().current = catalog;
   globalThis.__APP_REQUEST_MESSAGES__ = catalog;
+  if (process.env.NODE_ENV === "production") return;
   (globalThis.__APP_PUBLISHED_CATALOGS__ ??= {})[locale] = browserCatalog(catalog);
 }
 

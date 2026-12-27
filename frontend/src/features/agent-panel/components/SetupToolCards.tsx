@@ -5,6 +5,7 @@ import * as React from "react";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { modelDisplayName, modelProviderSlug } from "@/shared/lib/model-provider";
 import { OPTIMIZER_NAMES } from "@/shared/lib/optimizer-names";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { StepRow } from "@/shared/ui/agent/activity-steps";
 import type { AgentToolCall } from "@/shared/ui/agent/types";
 import {
@@ -12,7 +13,7 @@ import {
   Brain,
   Check,
   Columns,
-  Copy,
+  CopySimple,
   Cpu,
   Crown,
   Database,
@@ -72,16 +73,21 @@ function joinDetail(...parts: Array<string | false | null | undefined>): React.R
   return text ? <span dir="auto">{text}</span> : undefined;
 }
 
+/** A count with the digit groups of the language, for a message without a plural rule. */
+function grouped(n: number): string {
+  return n.toLocaleString(getActiveIntlLocale());
+}
+
 function rowsText(n: number | null): string {
-  return n === null ? "" : formatMsg("datasets.count.rows", { count: n });
+  return n === null ? "" : formatMsg("datasets.count.rows", { count: grouped(n) });
 }
 
 function columnsText(n: number | null): string {
-  return n === null ? "" : formatMsg("datasets.count.columns", { count: n });
+  return n === null ? "" : formatMsg("datasets.count.columns", { count: grouped(n) });
 }
 
 function moreText(n: number): string {
-  return formatMsg("auto.features.agent.panel.components.resultcards.more", { p1: n });
+  return formatMsg("auto.features.agent.panel.components.resultcards.more", { p1: grouped(n) });
 }
 
 /**
@@ -735,16 +741,16 @@ export function DatasetProfileCard({ call }: { call: AgentToolCall }) {
             cols={profile.outputs}
           />
           {profile.duplicates > 0 && (
-            <IconLine icon={Copy} className="text-[var(--warning)]">
-              {formatMsg("agent.tool.profile.duplicates", { count: profile.duplicates })}
+            <IconLine icon={CopySimple} className="text-[var(--warning)]">
+              {formatMsg("agent.tool.profile.duplicates", { count: grouped(profile.duplicates) })}
             </IconLine>
           )}
           {profile.split && (
             <IconLine icon={Columns} className="tabular-nums">
               {[
-                `${msg("submit.split.label_train")} ${profile.split.train}`,
-                `${msg("submit.split.label_val")} ${profile.split.val}`,
-                `${msg("submit.split.label_test")} ${profile.split.test}`,
+                `${msg("submit.split.label_train")} ${grouped(profile.split.train)}`,
+                `${msg("submit.split.label_val")} ${grouped(profile.split.val)}`,
+                `${msg("submit.split.label_test")} ${grouped(profile.split.test)}`,
               ].join(" · ")}
             </IconLine>
           )}

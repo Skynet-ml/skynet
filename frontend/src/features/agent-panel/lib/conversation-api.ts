@@ -9,16 +9,32 @@
 import type { AgentMessage, AgentToolCall } from "@/shared/ui/agent/types";
 import { parseMessageTime } from "@/shared/ui/agent/message-time";
 import { parseTurnStats } from "@/shared/ui/agent/turn-stats";
+import type { NarrationPart } from "@/shared/lib/narration";
+import { storedTags } from "@/shared/ui/agent/tagged-content";
 import { parseThinkingRows } from "@/shared/lib/thinking-segments";
 import { getRuntimeEnv } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
 import { apiUrl, fetchWithAuthRetry, hostedRunsAvailable, webPicked } from "@/shared/lib/api";
 import { parseSourceKey, sourceKey } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
-import { parseWorkspace, rawWorkspace, type ChatWorkspace } from "./chat-workspace";
+import {
+  parseExtras,
+  parseWorkspace,
+  rawWorkspace,
+  withExtras,
+  type ChatWorkspace,
+  type RawExtraRepository,
+} from "./chat-workspace";
 import { parseCompaction } from "./compaction";
+import { forgetChatDraft } from "./composer-drafts";
+import { endComputerChat } from "./computer-state";
 import { beginPaneTabsSave, notePaneTabs, paneTabsLoadMark } from "./pane-tabs-api";
+import { noteGuestChat } from "./guest-chats";
+import { hideKickoffs } from "./screen-agent";
+import { noteTools } from "./known-tools";
+import { parseStartSteps } from "./start-steps";
 import { parseStoredMedia } from "./stored-media";
+import { parseStoredModelParts, parseStoredModelTags } from "./stored-model-tags";
 import { storedNotices, storedTodos } from "./stream-events";
 
 // Resolve lazily — a module-load const races the injected window.__APP_ENV__
@@ -36,20 +52,28 @@ export interface ConversationSummary {
   createdAt: string;
   updatedAt: string;
   preview: string | null;
-  /** "hosted" for a chat on the linked web account; its id is a hosted key. */
-  source?: ApiSource;
   /** The repository or folder the chat works in; null when it has none, absent when not read yet. */
   workspace?: ChatWorkspace | null;
+  /** The environment the chat's sandbox uses; null for the default one, absent when not read yet. */
+  environmentId?: string | null;
   /** What the chat's latest turn does now, on any tab or device; absent on a row the client made. */
   activity?: ConversationActivity;
   /** When the user last read the chat, on any device; null when never, absent when not read yet. */
   lastSeenAt?: string | null;
+  /** How many commands and CLI tasks still run after their tool call; absent when none do. */
+  backgroundRunning?: number;
+  /** The chat has a loop or a schedule: it runs by itself, or its last run needs the user. */
+  schedule?: "active" | "needs_user";
+  /** Changes with each step of the running turn's sandbox start; null when no sandbox starts in it. */
+  startMark?: string | null;
 }
 
 export type ConversationActivity = "idle" | "working" | "waiting";
 
 export interface ConversationDetail extends ConversationSummary {
   messages: AgentMessage[];
+  /** The saved-key model that the last reply ran on, when the reader sent that turn; else null. */
+  keyPick: string | null;
 }
 
 interface RawSummary {
@@ -61,11 +85,17 @@ interface RawSummary {
   updated_at: string;
   preview?: string | null;
   workspace?: unknown;
+  environment_id?: string | null;
+  extra_repositories?: unknown;
   activity?: unknown;
   last_seen_at?: string | null;
+  background_running?: number;
+  schedule?: unknown;
+  start_mark?: string | null;
 }
 
 interface RawMessage {
+  start_steps?: unknown;
   role: string;
   content: string;
   tool_calls?: Array<Record<string, unknown>> | null;
@@ -77,34 +107,53 @@ interface RawMessage {
   thinking?: unknown;
   notices?: unknown;
   commentary?: string | null;
+  narration?: unknown;
   todos?: unknown;
   compaction?: unknown;
   side_cents?: number | null;
   media?: unknown;
+  model_tags?: unknown;
+  scheduled?: { title?: unknown } | null;
+  steer?: boolean | null;
+  model_parts?: unknown;
   id?: number | null;
   created_at: string;
 }
 
 interface RawDetail extends RawSummary {
+  owned?: unknown;
+  own_key_model?: string | null;
   messages: RawMessage[];
+  tool_names?: string[];
+}
+
+/** Read a chat's messages, and note the tools that its text names. */
+function readMessages(raw: RawDetail, source: ApiSource = "local"): AgentMessage[] {
+  noteTools(sourceKey(source, raw.id), raw.tool_names ?? []);
+  return toMessages(raw.messages);
 }
 
 /** Map a server conversation row to the app's shape; exported for its unit test. */
 export function toSummary(raw: RawSummary, source: ApiSource = "local"): ConversationSummary {
   return {
     id: sourceKey(source, raw.id),
-    ...(source === "hosted" ? { source } : {}),
     title: raw.title,
     pinned: Boolean(raw.pinned),
     archivedAt: raw.archived_at,
     createdAt: raw.created_at,
     updatedAt: raw.updated_at,
     preview: raw.preview ?? null,
-    workspace: parseWorkspace(raw.workspace),
+    workspace: withExtras(parseWorkspace(raw.workspace), parseExtras(raw.extra_repositories)),
+    ...(raw.environment_id !== undefined ? { environmentId: raw.environment_id } : {}),
     ...(raw.activity === "working" || raw.activity === "waiting" || raw.activity === "idle"
       ? { activity: raw.activity }
       : {}),
     ...(raw.last_seen_at !== undefined ? { lastSeenAt: raw.last_seen_at } : {}),
+    ...(raw.background_running ? { backgroundRunning: raw.background_running } : {}),
+    ...(raw.schedule === "active" || raw.schedule === "needs_user"
+      ? { schedule: raw.schedule }
+      : {}),
+    startMark: raw.start_mark ?? null,
   };
 }
 
@@ -115,8 +164,20 @@ function toMessage(raw: RawMessage): AgentMessage {
   const role: AgentMessage["role"] = raw.role === "assistant" ? "assistant" : "user";
   const compaction = parseCompaction(raw.compaction);
   const media = role === "user" ? parseStoredMedia(raw.media) : undefined;
-  const notices = storedNotices(raw.notices, msg("agent.cli.compacted"));
+  const modelTags =
+    role === "user" ? storedTags(raw.content, parseStoredModelTags(raw.model_tags)) : [];
+  const modelParts = role === "user" ? parseStoredModelParts(raw.content, raw.model_parts) : undefined;
+  const notices = storedNotices(raw.notices, {
+    compaction: msg("agent.cli.compacted"),
+    wakes_paused: msg("agent.subagent.wakes_paused"),
+  });
   const todos = storedTodos(raw.todos);
+  const narration = Array.isArray(raw.narration)
+    ? raw.narration.filter(
+        (p): p is NarrationPart =>
+          typeof p?.text === "string" && Number.isInteger(p?.toolsBefore) && p.toolsBefore >= 0,
+      )
+    : [];
   return {
     role,
     content: raw.content,
@@ -129,13 +190,42 @@ function toMessage(raw: RawMessage): AgentMessage {
     thinkingSegments: parseThinkingRows(raw.thinking),
     ...(notices ? { notices } : {}),
     ...(typeof raw.commentary === "string" && raw.commentary ? { commentary: raw.commentary } : {}),
+    ...(narration.length ? { narration } : {}),
     ...(todos ? { todos } : {}),
     createdAt: parseMessageTime(raw.created_at),
     ...(compaction ? { compaction } : {}),
     ...(media ? { media } : {}),
+    ...(modelTags.length ? { modelTags } : {}),
+    ...(modelParts ? { modelParts } : {}),
+    ...(role === "user" && typeof raw.scheduled?.title === "string"
+      ? { scheduled: { title: raw.scheduled.title } }
+      : {}),
+    ...(raw.steer === true ? { steer: true } : {}),
     ...(typeof raw.id === "number" ? { id: raw.id } : {}),
     ...(typeof raw.side_cents === "number" && raw.side_cents > 0 ? { sideCents: raw.side_cents } : {}),
   };
+}
+
+/**
+ * Map the saved rows. The server keeps the sandbox start on the user row, as no reply is saved
+ * while it runs or after it fails; the chat shows it on the reply, so a turn without one gets an empty reply.
+ */
+function toMessages(rows: RawMessage[]): AgentMessage[] {
+  const messages: AgentMessage[] = [];
+  let startSteps: AgentMessage["startSteps"];
+  for (const row of rows) {
+    const message = toMessage(row);
+    if (startSteps && message.role === "assistant") {
+      messages.push({ ...message, startSteps });
+    } else {
+      if (startSteps) messages.push({ role: "assistant", content: "", startSteps });
+      messages.push(message);
+    }
+    const saved = message.role === "user" ? parseStartSteps(row.start_steps) : [];
+    startSteps = saved.length ? saved : undefined;
+  }
+  if (startSteps) messages.push({ role: "assistant", content: "", startSteps });
+  return messages;
 }
 
 // Tool-call payloads are stored as the same JSON shape the frontend keeps in
@@ -164,10 +254,27 @@ function rawToToolCall(raw: Record<string, unknown>): AgentToolCall | null {
 export interface ListConversationsParams {
   q?: string;
   pinned?: boolean;
+  /** False leaves every `preview` null, which spares the server a query. */
+  previews?: boolean;
   limit?: number;
   offset?: number;
 }
 
+/** The list reads that start at the end of this task, by side and URL. */
+const nextReads = new Map<string, Promise<ConversationSummary[] | null>>();
+
+/**
+ * List the user's chats on the side picked in the header. Calls of one task
+ * for the same list share one request. A call never joins a request that was
+ * already sent: that one can miss a write the caller waits for.
+ *
+ * Args:
+ *   params: The search, filter and page.
+ *   signal: Aborts the read; a read with a signal is never shared.
+ *
+ * Returns:
+ *   The rows, or null on any failure.
+ */
 export async function listConversations(
   params?: ListConversationsParams,
   signal?: AbortSignal,
@@ -175,14 +282,25 @@ export async function listConversations(
   const q = new URLSearchParams();
   if (params?.q) q.set("q", params.q);
   if (params?.pinned !== undefined) q.set("pinned", String(params.pinned));
+  if (params?.previews === false) q.set("previews", "false");
   if (params?.limit) q.set("limit", String(params.limit));
   if (params?.offset) q.set("offset", String(params.offset));
   const qs = q.toString();
   const path = `/agent/conversations${qs ? `?${qs}` : ""}`;
   // A linked Mac lists the side picked in the header.
-  return webPicked()
-    ? readSummaries(apiUrl(path, "hosted"), "hosted", signal)
-    : readSummaries(`${apiBase()}${path}`, "local", signal);
+  const source: ApiSource = webPicked() ? "hosted" : "local";
+  const url = source === "hosted" ? apiUrl(path, "hosted") : `${apiBase()}${path}`;
+  if (signal) return readSummaries(url, source, signal);
+  const key = `${source} ${url}`;
+  let read = nextReads.get(key);
+  if (!read) {
+    read = Promise.resolve().then(() => {
+      nextReads.delete(key);
+      return readSummaries(url, source);
+    });
+    nextReads.set(key, read);
+  }
+  return read;
 }
 
 /**
@@ -205,7 +323,8 @@ async function readSummaries(
     const res = await fetchWithAuthRetry(url, { method: "GET", signal });
     if (!res.ok) return null;
     const rows = (await res.json()) as RawSummary[];
-    return rows.map((row) => toSummary(row, source));
+    // A read from before a delete can answer after it.
+    return rows.map((row) => toSummary(row, source)).filter((row) => !deletedChats.has(row.id));
   } catch {
     return null;
   }
@@ -233,10 +352,12 @@ export async function getConversation(
 /**
  * Load one conversation. `missing` is true only when the server answers 404,
  * so a server error or no network does not count as a deleted chat.
+ * `onAnswer` runs when the answer starts; a long chat then still needs time to arrive.
  */
 export async function loadConversation(
   conversationId: string,
   signal?: AbortSignal,
+  onAnswer?: () => void,
 ): Promise<{ detail: ConversationDetail | null; missing: boolean }> {
   const { source, id } = parseSourceKey(conversationId);
   // An unlinked Mac would send a web id to the local backend.
@@ -248,12 +369,18 @@ export async function loadConversation(
       source === "hosted" ? apiUrl(path, "hosted") : `${apiBase()}${path}`,
       { method: "GET", signal },
     );
+    onAnswer?.();
     if (!res.ok) return { detail: null, missing: res.status === 404 };
     const raw = (await res.json()) as RawDetail;
     // The pane restores its tabs from this load, so a chat switch reads the history once (SKY-1150).
     notePaneTabs(conversationId, (raw as { pane_tabs?: unknown }).pane_tabs, mark);
+    noteGuestChat(conversationId, raw.owned);
     return {
-      detail: { ...toSummary(raw, source), messages: raw.messages.map(toMessage) },
+      detail: {
+        ...toSummary(raw, source),
+        messages: readMessages(raw, source),
+        keyPick: raw.own_key_model ?? null,
+      },
       missing: false,
     };
   } catch {
@@ -266,6 +393,10 @@ export interface ConversationPatch {
   pinned?: boolean;
   /** A workspace binds the chat to it; null clears the binding. */
   workspace?: ChatWorkspace | null;
+  /** The chat's environment; null goes back to the default one. */
+  environment_id?: string | null;
+  /** Replaces the repositories that the user added to the chat's own one. */
+  extra_repositories?: RawExtraRepository[];
   /** The chat pane's tabs (SKY-1150). */
   pane_tabs?: unknown;
 }
@@ -320,13 +451,56 @@ export async function markConversationSeen(conversationId: string): Promise<bool
   }
 }
 
-export async function deleteConversation(conversationId: string): Promise<boolean> {
+/** Clear the read mark, so the chat shows unread on every tab and device. */
+export async function markConversationUnseen(conversationId: string): Promise<boolean> {
   if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
   try {
-    const res = await fetchWithAuthRetry(conversationUrl(conversationId), { method: "DELETE" });
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId, "/seen"), {
+      method: "DELETE",
+    });
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+const deletedChats = new Set<string>();
+const deletingChats = new Set<string>();
+const deletingListeners = new Set<() => void>();
+
+/** Mark that the server deletes the chat now, or that its answer came. */
+function setDeleting(conversationId: string, on: boolean): void {
+  if (on) deletingChats.add(conversationId);
+  else deletingChats.delete(conversationId);
+  for (const listener of deletingListeners) listener();
+}
+
+/** Run `listener` when a delete starts or gets its answer. Returns its unsubscribe. */
+export function onChatDeleting(listener: () => void): () => void {
+  deletingListeners.add(listener);
+  return () => deletingListeners.delete(listener);
+}
+
+/** Whether a delete of the chat waits for the server's answer. */
+export function isChatDeleting(conversationId: string): boolean {
+  return deletingChats.has(conversationId);
+}
+
+export async function deleteConversation(conversationId: string): Promise<boolean> {
+  if (isHostedConversation(conversationId) && !hostedRunsAvailable()) return false;
+  setDeleting(conversationId, true);
+  try {
+    const res = await fetchWithAuthRetry(conversationUrl(conversationId), { method: "DELETE" });
+    if (res.ok) {
+      deletedChats.add(conversationId);
+      endComputerChat(conversationId);
+      forgetChatDraft(conversationId);
+    }
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    setDeleting(conversationId, false);
   }
 }
 
@@ -388,7 +562,8 @@ export async function getSharedChat(token: string): Promise<SharedChat | null> {
       owner: raw.owner,
       conversation: {
         ...toSummary(raw.conversation),
-        messages: raw.conversation.messages.map(toMessage),
+        messages: hideKickoffs(readMessages(raw.conversation)),
+        keyPick: null,
       },
     };
   } catch {

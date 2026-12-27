@@ -4,14 +4,17 @@ Pi (``@earendil-works/pi-coding-agent``, pinned in
 ``sandbox-runtime/package.json`` and on the API image's ``PATH``) runs the
 agent loop: it streams the model's reply, parses its tool calls, runs the
 tools and calls the model again. Skynet keeps everything that touches money,
-users or data. A per-turn loopback server answers Pi on two channels:
+users or data. A per-turn loopback server answers Pi on three channels:
 
 * ``POST /v1/chat/completions``: Pi's model endpoint. The turn's handler
   calls Skynet's own metered LM, so budgets, BYOK routing and usage
   metering stay as they are, and relays the chunks to Pi.
-* ``GET /tools`` and ``POST /call``: the only extension Pi may load
+* ``GET /tools`` and ``POST /call``: Skynet's tool extension
   (:data:`TOOL_BRIDGE_EXTENSION`) registers the turn's tools from the first
   and sends each call to the second, where the backend runs it.
+* ``POST /code``: with code mode on, a second extension
+  (:data:`CODE_MODE_EXTENSION`) runs the model's scripts and sends their
+  tool calls here (:mod:`.code_mode`). Pi loads no other extension.
 
 Pi starts with its built-in tools, discovered extensions, skills, prompt
 templates, context files and network features off, so it reaches nothing
@@ -34,29 +37,40 @@ import shutil
 import socket
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from time import monotonic
 from typing import Any, Protocol
 
+import anyio
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
+from ...async_tasks import cancel_and_wait, log_failure
+from ...billing.signals import BudgetReached
+from ...connectors.github_repo import remove_tree
+from ...platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
+from ...storage.artifacts import make_well_formed
 from .code import _NativeSubmitArgExtractor
+from .command_groups import Job, end_session, forget, remember
 from .tool_pending import TOOL_PENDING_CLEAR_EVENT, TOOL_PENDING_EVENT
 
 logger = logging.getLogger(__name__)
 
 TOOL_BRIDGE_EXTENSION = "skynet-tool-bridge"
+CODE_MODE_EXTENSION = "skynet-code-mode"
 _EXTENSION_DIR = Path(__file__).with_name("pi_extensions")
 # Pi loads only what these maps name. ``-ne`` and ``-ns`` turn off Pi's own
 # discovery, so an extension or skill reaches a turn only through this list.
-ALLOWED_EXTENSIONS: Mapping[str, Path] = {TOOL_BRIDGE_EXTENSION: _EXTENSION_DIR / f"{TOOL_BRIDGE_EXTENSION}.ts"}
+ALLOWED_EXTENSIONS: Mapping[str, Path] = {
+    name: _EXTENSION_DIR / f"{name}.ts" for name in (TOOL_BRIDGE_EXTENSION, CODE_MODE_EXTENSION)
+}
 ALLOWED_SKILLS: Mapping[str, Path] = {}
 
 PI_PROVIDER = "skynet"
@@ -73,20 +87,37 @@ _PI_SETTINGS = {
     "quietStartup": True,
 }
 _STDOUT_LIMIT = 64 * 1024 * 1024
+# One step of a script carries at most 8 MiB of text and the saved machine, 8 MiB before base64.
+MAX_CODE_BODY_BYTES = 32 * 1024 * 1024
 _KEEPALIVE_SECONDS = 15.0
 # A model call that ignores its cancel must not hold the dropped stream's cleanup open.
 _CANCEL_WAIT_SECONDS = 5.0
 _STOP_GRACE_SECONDS = 3.0
+# Windows can hold the files of a killed process for a moment after its end.
+_FOLDER_REMOVE_SECONDS = 5.0
+_FOLDER_RETRY_SECONDS = 0.1
+# The launcher of the Windows app is a cmd.exe script, and Node cannot start without SYSTEMROOT. The lists of the
+# coding CLIs also hold the user's own folders, which this turn must not see.
+_WINDOWS_SYSTEM_VARIABLES = frozenset({"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT"})
+# Windows programs take their home and temporary folders from these, not from HOME.
+_WINDOWS_FOLDER_VARIABLES = ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP")
 # The stop signals of the turn whose tool runs the current code and of the
 # turns above it: a coding-agent hand-off runs a nested turn in a tool thread.
 _TURN_STOP: ContextVar[tuple[threading.Event, ...]] = ContextVar("pi_turn_stop", default=())
+# The turn model's real context window, which the chat sets before a Pi turn
+# (SKY-1334). ``None`` is an unknown window: Pi then gets
+# _UNKNOWN_CONTEXT_WINDOW, a size no prompt reaches, because Pi's own
+# compaction is off, and the chat router compacts such a model at
+# ``compaction.DEFAULT_CONTEXT_WINDOW``.
+PI_CONTEXT_WINDOW: ContextVar[int | None] = ContextVar("pi_context_window", default=None)
+_UNKNOWN_CONTEXT_WINDOW = 1_000_000
+_PI_MAX_OUTPUT_TOKENS = 64_000
 # The artifact write tools whose ``content`` argument streams into the pane's
 # draft tab (SKY-1059). ``update_artifact`` finds and replaces, so it has no text to show.
 STREAMED_CONTENT_TOOLS = frozenset({"create_artifact", "rewrite_artifact"})
 _STREAMED_ARG = "content"
 TOOL_ARGS_PATCH_EVENT = "tool_args_patch"
-# The extractor parses its whole buffer on each feed, so feeding every delta of a
-# large artifact costs O(n^2) on the event loop. One feed per interval bounds it.
+# One feed per interval bounds the events that a large artifact sends.
 ARGS_PATCH_INTERVAL = 0.1
 
 
@@ -117,6 +148,46 @@ def turn_stopped() -> bool:
     return any(stop.is_set() for stop in _TURN_STOP.get())
 
 
+@contextlib.contextmanager
+def joined_turn_stop(stop: threading.Event) -> Generator[None]:
+    """Add a stop signal to the current turn's stops while the block runs.
+
+    A nested turn that starts in the block copies the context, so its tool
+    threads see this signal through :func:`turn_stopped`, as they see a turn stop.
+
+    Args:
+        stop: The added stop signal, such as one subagent's.
+
+    Yields:
+        Nothing; the stops go back as they were after the block.
+    """
+    token = _TURN_STOP.set((*_TURN_STOP.get(), stop))
+    try:
+        yield
+    finally:
+        _TURN_STOP.reset(token)
+
+
+@contextlib.contextmanager
+def own_turn_stop(stop: threading.Event) -> Generator[None]:
+    """Replace the current turn's stops with one signal while the block runs.
+
+    For work that goes on after the tool call that started it: the call's own
+    turn stops first, and the work ends by its own signal.
+
+    Args:
+        stop: The work's stop signal.
+
+    Yields:
+        Nothing; the stops go back as they were after the block.
+    """
+    token = _TURN_STOP.set((stop,))
+    try:
+        yield
+    finally:
+        _TURN_STOP.reset(token)
+
+
 @dataclass
 class ToolOutcome:
     """What one bridged tool call returns to Pi."""
@@ -124,6 +195,8 @@ class ToolOutcome:
     text: str
     is_error: bool = False
     terminate: bool = False
+    # Each image as (MIME type, base64 data); Pi shows them to a model that takes images.
+    images: tuple[tuple[str, str], ...] = ()
 
 
 class PiTurnHandlers(Protocol):
@@ -210,27 +283,34 @@ def _log_dropped_read(task: asyncio.Future[str]) -> None:
         logger.warning("A cancelled Pi model-call read failed: %r", error)
 
 
-def _write_agent_dir(root: Path, base_url: str) -> Path:
+def _write_agent_dir(
+    root: Path, base_url: str, context_window: int | None = None, *, image_input: bool = False
+) -> Path:
     """Write Pi's ``models.json`` and ``settings.json`` for one turn.
 
     Args:
         root: The turn's private temporary directory.
         base_url: The bridge's OpenAI-compatible base URL.
+        context_window: The turn model's context window, or ``None`` when unknown.
+        image_input: The turn model takes images, so Pi sends tool-result
+            images to it; otherwise Pi sends only their text.
 
     Returns:
         The agent directory to pass as ``PI_CODING_AGENT_DIR``.
     """
     agent_dir = root / "agent"
     agent_dir.mkdir(mode=0o700)
+    window = context_window if context_window and context_window > 0 else _UNKNOWN_CONTEXT_WINDOW
     model = {
         "id": PI_MODEL,
         "name": PI_MODEL,
         # The bridge picks the real model and its reasoning settings; Pi
         # must not add its own thinking fields to the request.
         "reasoning": False,
-        "input": ["text"],
-        "contextWindow": 1_000_000,
-        "maxTokens": 64_000,
+        "input": ["text", "image"] if image_input else ["text"],
+        "contextWindow": window,
+        # Half the window at most, so a small window still leaves Pi room for the prompt.
+        "maxTokens": min(_PI_MAX_OUTPUT_TOKENS, window // 2),
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
     }
     models = {
@@ -260,7 +340,12 @@ def _pi_env(root: Path, agent_dir: Path, base_url: str, token: str) -> dict[str,
     Returns:
         The environment for the Pi process.
     """
+    windows: dict[str, str] = {}
+    if IS_WINDOWS:
+        windows = {name: value for name, value in os.environ.items() if name.upper() in _WINDOWS_SYSTEM_VARIABLES}
+        windows |= dict.fromkeys(_WINDOWS_FOLDER_VARIABLES, str(root))
     return {
+        **windows,
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": str(root),
         "PI_CODING_AGENT_DIR": str(agent_dir),
@@ -301,11 +386,12 @@ class _BridgeApp:
         self.failed = asyncio.Event()
         self.stop = threading.Event()
         self._stops = (*_TURN_STOP.get(), self.stop)
-        self._tool_tasks: set[asyncio.Future[ToolOutcome]] = set()
+        self._tool_tasks: set[asyncio.Future[Any]] = set()
         self.app = Starlette(
             routes=[
                 Route("/tools", self._tools, methods=["GET"]),
                 Route("/call", self._call, methods=["POST"]),
+                Route("/code", self._code, methods=["POST"]),
                 Route("/v1/chat/completions", self._complete, methods=["POST"]),
             ]
         )
@@ -323,14 +409,25 @@ class _BridgeApp:
         return secrets.compare_digest(header, f"Bearer {self._token}")
 
     def _fail(self, error: BaseException) -> None:
-        """Keep the first handler failure so the turn can raise it.
+        """Keep the first handler failure so the turn can raise it, but a stop before any other failure.
+
+        A caller can go on with paid work after an ordinary failure, and must not after a stop.
 
         Args:
             error: The failure.
         """
-        if self.failure is None:
+        if self.failure is None or (isinstance(error, BudgetReached) and not isinstance(self.failure, BudgetReached)):
             self.failure = error
         self.failed.set()
+
+    def _keep_stop(self, task: asyncio.Future[Any]) -> None:
+        """Keep the stop that a tool call or a model read raised, also when nobody reads its response any more.
+
+        Args:
+            task: The work, now done.
+        """
+        if not task.cancelled() and isinstance(error := task.exception(), BudgetReached):
+            self._fail(error)
 
     async def _tools(self, request: Request) -> Response:
         """List the turn's tools.
@@ -361,35 +458,133 @@ class _BridgeApp:
             return Response(status_code=401)
         body = await request.json()
         name = str(body.get("tool") or "")
-        args = body.get("args") if isinstance(body.get("args"), dict) else {}
-        task = asyncio.ensure_future(self._run_tool(name, args))
+        # Pi sends half a character of the model's text as an ASCII escape, which reads back as a half.
+        args = make_well_formed(body.get("args")) if isinstance(body.get("args"), dict) else {}
+
+        async def reply() -> dict[str, Any]:
+            """Run the call and shape its reply.
+
+            Returns:
+                The JSON body.
+            """
+            outcome = await self._run_tool(name, args)
+            if outcome.is_error:
+                return {"ok": False, "error": outcome.text}
+            body: dict[str, Any] = {"ok": True, "text": outcome.text, "terminate": outcome.terminate}
+            if outcome.images:
+                body["images"] = [{"mimeType": mime, "data": data} for mime, data in outcome.images]
+            return body
+
+        def failed(error: BaseException) -> dict[str, Any]:
+            """End the turn on the call's failure.
+
+            Args:
+                error: Why the call failed.
+
+            Returns:
+                The JSON body.
+            """
+            self._fail(error)
+            return {"ok": False, "error": f"Execution error in {name}: {error}"}
+
+        return self._answer(reply(), failed)
+
+    async def _code(self, request: Request) -> Response:
+        """Run one step of a code-mode script (:mod:`.code_mode`).
+
+        A failed step is the script's error and never ends the turn: the
+        model can go on with its normal tools.
+
+        Args:
+            request: The incoming request with ``{step, ...}``.
+
+        Returns:
+            A streamed JSON body with ``ok``, 413 for a body past the limit, 404 when the turn has
+            no code mode, or 401.
+        """
+        if not self._authorized(request):
+            return Response(status_code=401)
+        code_step = getattr(self._handlers, "code_step", None)
+        if code_step is None:
+            return Response(status_code=404)
+        # The code of a script fills these bodies, so none is read whole before its size is known.
+        raw = bytearray()
+        async for chunk in request.stream():
+            raw += chunk
+            if len(raw) > MAX_CODE_BODY_BYTES:
+                error = f"The script sent too much data at once. The limit is {MAX_CODE_BODY_BYTES >> 20} MiB."
+                return JSONResponse({"ok": False, "error": error}, status_code=413)
+        body = json.loads(raw)
+
+        async def reply() -> dict[str, Any]:
+            """Run the step.
+
+            Returns:
+                The JSON body.
+            """
+            self._enter_turn()
+            return await code_step(body)
+
+        def failed(error: BaseException) -> dict[str, Any]:
+            """Give the script its step's failure.
+
+            Args:
+                error: Why the step failed.
+
+            Returns:
+                The JSON body.
+            """
+            logger.warning("A code-mode step failed", exc_info=error)
+            return {"ok": False, "error": f"The step failed: {error}"}
+
+        return self._answer(reply(), failed)
+
+    def _answer(
+        self, work: Coroutine[Any, Any, dict[str, Any]], failed: Callable[[BaseException], dict[str, Any]]
+    ) -> Response:
+        """Run a handler's work, sending whitespace while it runs.
+
+        Args:
+            work: Makes the JSON body.
+            failed: Makes the JSON body when ``work`` fails and the client still reads the stream.
+
+        Returns:
+            The streamed JSON body.
+        """
+        task = asyncio.ensure_future(work)
         self._tool_tasks.add(task)
         task.add_done_callback(self._tool_tasks.discard)
+        task.add_done_callback(self._keep_stop)
 
         async def stream() -> AsyncIterator[bytes]:
-            """Yield keepalive whitespace, then the call's JSON reply.
+            """Yield keepalive whitespace, then the JSON body.
 
             Yields:
                 Body bytes.
             """
-            while not task.done():
-                done, _ = await asyncio.wait({task}, timeout=_KEEPALIVE_SECONDS)
-                if not done:
-                    yield b" "
             try:
-                outcome = task.result()
-            except Exception as error:
-                self._fail(error)
-                reply = {"ok": False, "error": f"Execution error in {name}: {error}"}
-            else:
-                reply = (
-                    {"ok": False, "error": outcome.text}
-                    if outcome.is_error
-                    else {"ok": True, "text": outcome.text, "terminate": outcome.terminate}
-                )
-            yield json.dumps(reply, ensure_ascii=False).encode()
+                while not task.done():
+                    done, _ = await asyncio.wait({task}, timeout=_KEEPALIVE_SECONDS)
+                    if not done:
+                        yield b" "
+            except (asyncio.CancelledError, GeneratorExit):
+                # The server dropped the stream, so nobody reads the call's failure.
+                task.add_done_callback(partial(log_failure, level=logging.WARNING))
+                raise
+            try:
+                reply = task.result()
+            except (Exception, BudgetReached) as error:
+                reply = failed(error)
+            # ASCII, because a script or a tool can give a lone surrogate, which UTF-8 cannot encode.
+            yield json.dumps(reply).encode()
 
         return StreamingResponse(stream(), media_type="application/json")
+
+    def _enter_turn(self) -> None:
+        """Put the turn's stop signals in the context of the task that runs a tool."""
+        _TURN_STOP.set(self._stops)
+        # A nested turn in this tool must not take this turn's window; its own caller sets one.
+        PI_CONTEXT_WINDOW.set(None)
 
     async def _run_tool(self, name: str, args: dict[str, Any]) -> ToolOutcome:
         """Run one tool call with the turn's stop signals in its context.
@@ -401,7 +596,7 @@ class _BridgeApp:
         Returns:
             The handler's outcome.
         """
-        _TURN_STOP.set(self._stops)
+        self._enter_turn()
         return await self._handlers.call_tool(name, args)
 
     def _stopped(self) -> bool:
@@ -468,7 +663,7 @@ class _BridgeApp:
                     except StopAsyncIteration:
                         break
                     yield f"data: {chunk}\n\n".encode()
-            except Exception as error:
+            except (Exception, BudgetReached) as error:
                 self._fail(error)
                 yield b'data: {"error": {"message": "Skynet model relay failed"}}\n\n'
                 return
@@ -478,6 +673,7 @@ class _BridgeApp:
                 if pending is not None and running:
                     # The callback retrieves an error that the read raises instead of the cancel.
                     pending.add_done_callback(_log_dropped_read)
+                    pending.add_done_callback(self._keep_stop)
                     pending.cancel()
                     # aclose() fails while an __anext__ still runs, so the cancel must finish first.
                     running = not (await asyncio.wait({pending}, timeout=_CANCEL_WAIT_SECONDS))[0]
@@ -491,6 +687,8 @@ class _BridgeApp:
                     except Exception:
                         # A cleanup failure must not replace the stream's end.
                         logger.warning("The Pi model-call handler failed to close", exc_info=True)
+                    except BudgetReached as stop:
+                        self._fail(stop)
             yield b"data: [DONE]\n\n"
 
         return StreamingResponse(stream(), media_type="text/event-stream")
@@ -527,7 +725,7 @@ class PiEventTranslator:
         self._reply_tool = reply_tool
         self._extractor = _NativeSubmitArgExtractor(reply_arg)
         self._skip = pending_skip
-        self._streamed = ""
+        self._streamed = False
         self._text_reply = ""
         self._reply_index: int | None = None
         self._tool_index: dict[int, int] = {}
@@ -541,10 +739,27 @@ class PiEventTranslator:
         """Return the plain text of the last assistant message that ended the run."""
         return self._text_reply
 
+    def reopen(self) -> None:
+        """Get ready for one more Pi run of the same turn, which writes the reply again."""
+        self.retract()
+        self._text_reply = ""
+        self.settled = False
+
+    def keep(self, reply: str) -> None:
+        """End the turn with the reply of an earlier run, because the last one failed.
+
+        Args:
+            reply: The earlier run's reply.
+        """
+        self.retract()
+        self._text_reply = reply
+        self._patch(reply)
+        self.error = None
+
     def retract(self) -> None:
         """Take back the reply streamed so far, if any."""
         if self._streamed:
-            self._streamed = ""
+            self._streamed = False
             self._emit({"event": "message_reset", "data": {}})
 
     def _patch(self, delta: str | None) -> None:
@@ -554,7 +769,7 @@ class PiEventTranslator:
             delta: New reply text, or ``None``.
         """
         if delta:
-            self._streamed += delta
+            self._streamed = True
             self._emit({"event": "message_patch", "data": {"chunk": delta}})
 
     def feed(self, event: dict[str, Any]) -> None:
@@ -656,13 +871,15 @@ class PiEventTranslator:
 class _PiProcess:
     """One Pi process in RPC mode."""
 
-    def __init__(self, proc: asyncio.subprocess.Process) -> None:
+    def __init__(self, proc: asyncio.subprocess.Process, job: Job | None = None) -> None:
         """Wrap a started process.
 
         Args:
             proc: The process with piped stdin and stdout.
+            job: The Windows job that holds the process and what it starts.
         """
         self._proc = proc
+        self._job = job
         self._stderr: list[str] = []
         self._stderr_task = asyncio.ensure_future(self._drain_stderr())
 
@@ -678,6 +895,7 @@ class _PiProcess:
         Returns:
             The running process.
         """
+        group: dict[str, Any] = new_group_kwargs() if IS_WINDOWS else {}
         proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE,
@@ -686,8 +904,9 @@ class _PiProcess:
             env=env,
             cwd=str(cwd),
             limit=_STDOUT_LIMIT,
+            **group,
         )
-        return cls(proc)
+        return cls(proc, remember(proc.pid) if IS_WINDOWS else None)
 
     async def _drain_stderr(self) -> None:
         """Keep the tail of Pi's stderr for error reports."""
@@ -739,7 +958,9 @@ class _PiProcess:
     async def stop(self) -> None:
         """Ask Pi to stop, then kill it if it does not."""
         proc = self._proc
-        if proc.returncode is None:
+        if IS_WINDOWS:
+            await self._stop_tree()
+        elif proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 proc.terminate()
             try:
@@ -751,6 +972,51 @@ class _PiProcess:
         self._stderr_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await self._stderr_task
+
+    async def _stop_tree(self) -> None:
+        """End the Windows launcher with the Pi process below it, and wait for their end."""
+        proc = self._proc
+        if proc.returncode is None:
+            # A client that leaves cancels each wait. Without the kill, Pi goes on and holds the turn's folder.
+            with anyio.CancelScope(shield=True):
+                # Not terminate: it ends only the launcher, and the job can miss a process from before its start.
+                await asyncio.to_thread(kill_tree, proc)
+                try:
+                    await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
+                except TimeoutError:
+                    logger.warning("The Pi process %s did not end after the kill", proc.pid)
+        if self._job is not None:
+            # A launcher that ended first leaves Pi running, and only the job still leads to it.
+            end_session(proc.pid, leader_reaped=True, job=self._job)
+        if proc.returncode is not None:
+            forget(proc.pid)
+
+
+@contextlib.asynccontextmanager
+async def _turn_folder() -> AsyncGenerator[Path]:
+    """Make the turn's private folder and delete it after the block.
+
+    On Windows a folder that stays goes to the log: it must not fail a turn that ended.
+
+    Yields:
+        The folder.
+    """
+    if not IS_WINDOWS:
+        with tempfile.TemporaryDirectory(prefix="skynet-pi-") as folder:
+            yield Path(folder)
+        return
+    root = Path(tempfile.mkdtemp(prefix="skynet-pi-"))
+    try:
+        yield root
+    finally:
+        remove_tree(root)
+        deadline = monotonic() + _FOLDER_REMOVE_SECONDS
+        with anyio.CancelScope(shield=True):
+            while root.exists() and monotonic() < deadline:  # noqa: ASYNC240 - one stat of a local folder
+                await asyncio.sleep(_FOLDER_RETRY_SECONDS)
+                remove_tree(root)
+        if root.exists():  # noqa: ASYNC240 - one stat of a local folder
+            logger.warning("Could not delete the folder of a Pi turn: %s", root)
 
 
 @contextlib.asynccontextmanager
@@ -798,6 +1064,7 @@ async def run_pi_turn(
     prompt: str,
     extensions: Iterable[str] = (TOOL_BRIDGE_EXTENSION,),
     skills: Iterable[str] = (),
+    image_input: bool = False,
 ) -> None:
     """Run one agent turn on Pi and return when Pi settles.
 
@@ -809,28 +1076,36 @@ async def run_pi_turn(
             may render the real prompt itself.
         extensions: Allow-listed extensions to load.
         skills: Allow-listed skills to load.
+        image_input: The turn model takes images; tool-result images then reach it.
 
     Raises:
         PiBridgeError: When the ``pi`` executable is missing, Pi fails to
             start, rejects the prompt, or ends the run with an error that no
             handler raised.
+        BudgetReached: When a handler raised it, also after another failure.
         Exception: The first exception a handler raised, as itself, so the
             caller's budget and gateway error handling still applies.
     """
     if not pi_available(binary):
-        raise PiBridgeError(f"The Pi agent harness executable {binary!r} was not found; install Pi 0.87.1")
+        raise PiBridgeError(f"The Pi agent harness executable {binary!r} was not found; install Pi 1.10.0")
     argv = pi_command(binary, extensions=extensions, skills=skills)
     token = secrets.token_urlsafe(32)
     app = _BridgeApp(handlers, token)
-    with tempfile.TemporaryDirectory(prefix="skynet-pi-") as tmp:
-        root = Path(tmp)
-        async with _serve(app) as base_url:
-            agent_dir = _write_agent_dir(root, f"{base_url}/v1")
+    try:
+        async with _turn_folder() as root, _serve(app) as base_url:
+            agent_dir = _write_agent_dir(root, f"{base_url}/v1", PI_CONTEXT_WINDOW.get(), image_input=image_input)
             pi = await _PiProcess.start(argv, _pi_env(root, agent_dir, base_url, token), root)
             try:
                 await _drive(pi, app, translator, prompt)
             finally:
+                # On Mac and Linux, Pi gets a grace period to exit. On every system, a script must not call more tools now.
+                app.stop.set()
                 await pi.stop()
+    except Exception as error:
+        # Pi can end while a stopped tool still finishes, and the caller must hear the stop.
+        if isinstance(app.failure, BudgetReached):
+            raise app.failure from error
+        raise
     if app.failure is not None:
         raise app.failure
     if translator.error:
@@ -852,17 +1127,18 @@ async def _drive(pi: _PiProcess, app: _BridgeApp, translator: PiEventTranslator,
     await pi.send({"type": "prompt", "message": prompt})
     records = pi.records().__aiter__()
     failed = asyncio.ensure_future(app.failed.wait())
+    next_record: asyncio.Future[dict[str, Any]] | None = None
     try:
         while True:
             next_record = asyncio.ensure_future(records.__anext__())
             done, _ = await asyncio.wait({next_record, failed}, return_when=asyncio.FIRST_COMPLETED)
             if failed in done:
-                next_record.cancel()
                 with contextlib.suppress(Exception, asyncio.CancelledError):
                     await pi.send({"type": "abort"})
                 return
+            step, next_record = next_record, None
             try:
-                record = next_record.result()
+                record = step.result()
             except StopAsyncIteration:
                 raise PiBridgeError(f"Pi exited before the turn finished: {pi.stderr_tail()}") from None
             if record.get("type") == "response":
@@ -874,11 +1150,15 @@ async def _drive(pi: _PiProcess, app: _BridgeApp, translator: PiEventTranslator,
                 return
     finally:
         failed.cancel()
+        if next_record is not None:
+            # The turn ends before Pi, and nobody else reads this step.
+            await cancel_and_wait(next_record)
 
 
 __all__ = [
     "ALLOWED_EXTENSIONS",
     "ALLOWED_SKILLS",
+    "CODE_MODE_EXTENSION",
     "TOOL_BRIDGE_EXTENSION",
     "PiBridgeError",
     "PiEventTranslator",

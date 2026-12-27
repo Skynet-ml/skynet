@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import AsyncIterator
+from functools import partial
 from typing import Any
 
 from ....billing.budgets import BudgetService
@@ -44,25 +45,19 @@ async def stream_dashboard_snapshots(
     """
     loop = asyncio.get_running_loop()
 
-    def _fetch(status: str) -> list[dict]:
-        """List up to 100 jobs in the given status from ``job_store``.
-
-        Args:
-            status: The job-store status bucket to enumerate.
+    def _fetch() -> list[dict[str, Any]]:
+        """List up to 100 active jobs of each status from ``job_store``.
 
         Returns:
-            Raw ``job_store`` rows for the requested status (capped at 100).
+            The rows, by status and then newest first.
         """
-        return job_store.list_jobs(status=status, limit=100, username=owner_filter)
+        return job_store.list_jobs_by_status(
+            ("pending", "validating", "running"), username=owner_filter, limit_per_status=100
+        )
 
     while True:
-        active_rows: list[dict] = []
-        for s in ("pending", "validating", "running"):
-            rows = await loop.run_in_executor(None, _fetch, s)
-            active_rows.extend(rows)
-
         summaries = []
-        for row in active_rows:
+        for row in await loop.run_in_executor(None, _fetch):
             overview = parse_overview(row)
             summaries.append(
                 {
@@ -70,10 +65,6 @@ async def stream_dashboard_snapshots(
                     "status": row.get("status", "pending"),
                     "name": overview.get(PAYLOAD_OVERVIEW_NAME),
                     "latest_metrics": row.get("latest_metrics", {}),
-                    # list_jobs already folds these in via two aggregate queries
-                    # (see RemoteDBJobStore._rows_with_counts), so the previous
-                    # per-row COUNT round trips (2 per active job, every tick)
-                    # were pure redundancy.
                     "log_count": row.get("log_count", 0),
                     "progress_count": row.get("progress_count", 0),
                 }
@@ -138,17 +129,15 @@ async def stream_job_updates(job_store, optimization_id: str) -> AsyncIterator[d
         # get_job materializes. get_job_status_fields raises KeyError (not None)
         # when the row is gone, so the not-found path is an except, not a guard.
         try:
-            raw = await loop.run_in_executor(None, job_store.get_job_status_fields, optimization_id)
+            raw = await loop.run_in_executor(
+                None, partial(job_store.get_job_status_fields, optimization_id, with_counts=True)
+            )
         except KeyError:
             yield {"event": "error", "data": {"error": "Optimization not found"}}
             return
 
         status = raw.get("status", "pending")
-        log_count, progress_count, execution_budget = await asyncio.gather(
-            loop.run_in_executor(None, job_store.get_log_count, optimization_id),
-            loop.run_in_executor(None, job_store.get_progress_count, optimization_id),
-            loop.run_in_executor(None, execution_budget_view, job_store, raw),
-        )
+        execution_budget = await loop.run_in_executor(None, execution_budget_view, job_store, raw)
         yield {
             "event": "message",
             "data": {
@@ -161,8 +150,8 @@ async def stream_job_updates(job_store, optimization_id: str) -> AsyncIterator[d
                 "stop_reason": raw.get("stop_reason"),
                 "result_availability": raw.get("result_availability"),
                 "execution_budget": execution_budget,
-                "log_count": log_count,
-                "progress_count": progress_count,
+                "log_count": raw["log_count"],
+                "progress_count": raw["progress_count"],
             },
         }
 

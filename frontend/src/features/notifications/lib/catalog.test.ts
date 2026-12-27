@@ -78,6 +78,19 @@ test("a finished run with no final score says so, never 0", () => {
   });
 });
 
+test("a run that the sandbox traffic stopped says so, also with a score", () => {
+  for (const stop_cause of ["sandbox_traffic", "sandbox_traffic_unmeasured"]) {
+    assert.deepEqual(itemLine(item({ facts: { score: 0.8, stop_cause } }), fmt), {
+      key: "notifications.item.finished_traffic",
+      params: {},
+    });
+  }
+  assert.deepEqual(itemLine(item({ facts: { score: 0.8, stop_cause: "other" } }), fmt), {
+    key: "notifications.item.finished",
+    params: { score: "0.80" },
+  });
+});
+
 test("a missing number falls back to the plain wording", () => {
   assert.deepEqual(itemLine(item({ event_type: "failed" }), fmt), {
     key: "notifications.item.failed_plain",

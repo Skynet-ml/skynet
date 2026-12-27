@@ -28,24 +28,26 @@ from .sharing_access import (
 )
 
 
-def get_active_link(session: Session, conversation_id: str) -> ChatShareLinkModel | None:
+def get_active_link(session: Session, conversation_id: str, *, lock: bool = False) -> ChatShareLinkModel | None:
     """Return the chat's live (non-revoked) sharing row, if any.
 
     Args:
         session: Open DB session.
         conversation_id: Chat to look up.
+        lock: Lock the row, for a caller that then writes it.
 
     Returns:
         The newest active :class:`ChatShareLinkModel`, or ``None``.
     """
-    return session.scalars(
+    query = (
         select(ChatShareLinkModel)
         .where(
             ChatShareLinkModel.conversation_id == conversation_id,
             ChatShareLinkModel.revoked_at.is_(None),
         )
         .order_by(ChatShareLinkModel.created_at.desc())
-    ).first()
+    )
+    return session.scalars(query.with_for_update() if lock else query).first()
 
 
 def get_link_by_token(session: Session, token: str) -> ChatShareLinkModel | None:
@@ -86,13 +88,17 @@ def list_grants(session: Session, conversation_id: str) -> list[ChatShareGrantMo
     )
 
 
-def get_grant(session: Session, conversation_id: str, username: str) -> ChatShareGrantModel | None:
+def get_grant(
+    session: Session, conversation_id: str, username: str, *, lock: bool = False
+) -> ChatShareGrantModel | None:
     """Return one user's grant on a chat, if one exists.
 
     Args:
         session: Open DB session.
         conversation_id: Chat to look up.
         username: Grantee username (compared case-insensitively).
+        lock: Lock the row, for a caller that then writes or deletes it. An
+            account delete removes a grant without a lock on the chat.
 
     Returns:
         The matching :class:`ChatShareGrantModel`, or ``None``.
@@ -100,6 +106,8 @@ def get_grant(session: Session, conversation_id: str, username: str) -> ChatShar
     return session.get(
         ChatShareGrantModel,
         {"conversation_id": conversation_id, "grantee_username": _normalize_username(username)},
+        populate_existing=lock,
+        with_for_update=True if lock else None,
     )
 
 

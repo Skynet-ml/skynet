@@ -18,6 +18,15 @@ The manifest names every entry's offset and length and all step fields, so
 :meth:`StepLogStore.recover` can rebuild the rows from the pack alone after a
 crash between the PUT and the commit.
 
+A run writes its whole repository after each command. With
+``skip_recorded_objects``, a pack holds only the bytes that this store did not
+record before, and its manifest names the others in ``references``. The
+store's memory only suggests what to leave out. The transaction that records
+the pack proves it: each reference needs a row of the run's current owner, or
+nothing of the pack lands and the store writes a pack with all the bytes. So
+each flush leaves the same object rows as with no skip, also when the run
+changes its owner or a purge deletes the rows (SKY-733).
+
 The fence: the flush locks each run's ``jobs`` row and keeps only the steps
 whose ``execution_generation`` is still current. A stale step fails with
 :class:`StepFenceError`, also when a row with its step id exists.
@@ -42,14 +51,18 @@ with an old map never writes a run's steps to the wrong database.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
 import struct
 import threading
 import time
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import islice
+from types import SimpleNamespace
 from typing import Any
 from uuid import uuid4
 
@@ -61,7 +74,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from .base import ObjectStore
-from .models import AgentStepModel, JobModel, StoragePackModel, TreeObjectModel
+from .models import AgentStepModel, ChatWorkspaceModel, JobModel, StoragePackModel, TreeObjectModel, chat_owner
 from .shard_map import MAIN, ShardMap, UnroutableRunError
 
 logger = logging.getLogger(__name__)
@@ -91,8 +104,22 @@ SEQ_MAX = 2**31 - 1
 # Each stale step of a flush adds one verdict for its step and one for its agent, also when the agent stops after it.
 # A verdict is only a key and a step id: the two dicts keep about 0.4 KB for a stale step with a 60-character id.
 FENCE_VERDICT_MAX = 10_000
+# The recorded object ids that a store keeps, about 20 MB. Above it the store forgets all of them; a forgotten id
+# costs one more upload.
+RECORDED_OBJECTS_MAX = 100_000
 # SQLite's default bind-variable limit since 3.32 (SKY-807); PostgreSQL's limit of 65,535 is higher.
 SQL_PARAMS_MAX = 32_766
+# A batch read holds one window of at most this many ids and stored bytes, so a 1 GB tree never loads whole.
+# A single larger object gets a window of its own.
+READ_WINDOW_IDS = 1000
+READ_WINDOW_BYTES = 8 * 1024 * 1024
+# Two ranges of one pack with at most this many unwanted bytes between them come in one GET: reading
+# the gap costs less than one more round trip.
+READ_GAP_BYTES = 64 * 1024
+# A larger object does not go into the read cache: the many small files of a repository make the trips.
+OBJECT_CACHE_ENTRY_MAX = 1024 * 1024
+# What the key, the ids and the dict slot of one cached object use in memory, so many tiny files stay in the cap.
+OBJECT_CACHE_ENTRY_OVERHEAD = 300
 OBJECT_ID = re.compile(r"[0-9a-f]{64}")
 _STEP_FIELDS = (
     "step_id",
@@ -138,6 +165,10 @@ class PackClaimedError(RuntimeError):
             " none of its steps landed"
         )
         self.pack_key = pack_key
+
+
+class MissingReferenceError(RuntimeError):
+    """A pack leaves out an object that has no row for the run's current owner; nothing of the pack landed."""
 
 
 class ObjectTooLargeError(Exception):
@@ -305,13 +336,16 @@ def _encode_body(body: dict[str, Any]) -> bytes:
     return json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
-def _build_pack(worker_id: str, shard: str, batch: list[tuple[_Step | _Object, bytes]]) -> tuple[bytes, dict[str, Any]]:
+def _build_pack(
+    worker_id: str, shard: str, batch: list[tuple[_Step | _Object, bytes]], recorded: set[tuple[str, str]]
+) -> tuple[bytes, dict[str, Any]]:
     """Lay out a batch as one pack.
 
     Args:
         worker_id: The worker that writes the pack.
         shard: The shard that records the pack.
         batch: The buffered entries with their bytes, in commit order.
+        recorded: The objects, by run and id, whose bytes the pack leaves out and whose ids it names.
 
     Returns:
         The pack bytes and its manifest.
@@ -319,8 +353,12 @@ def _build_pack(worker_id: str, shard: str, batch: list[tuple[_Step | _Object, b
     parts: list[bytes] = []
     steps: list[dict[str, Any]] = []
     objects: list[dict[str, Any]] = []
+    references: dict[str, list[str]] = {}
     offset = 0
     for item, data in batch:
+        if isinstance(item, _Object) and (item.run_id, item.object_id) in recorded:
+            references.setdefault(item.run_id, []).append(item.object_id)
+            continue
         location = {"offset": offset, "length": len(data)}
         if isinstance(item, _Step):
             steps.append({**{name: getattr(item, name) for name in _STEP_FIELDS}, **location})
@@ -329,6 +367,8 @@ def _build_pack(worker_id: str, shard: str, batch: list[tuple[_Step | _Object, b
         parts.append(data)
         offset += len(data)
     manifest = {"version": PACK_VERSION, "worker_id": worker_id, "shard": shard, "steps": steps, "objects": objects}
+    if references:
+        manifest["references"] = references
     footer = json.dumps(manifest, separators=(",", ":")).encode("utf-8")
     return b"".join(parts) + footer + _FOOTER.pack(len(footer)), manifest
 
@@ -358,6 +398,7 @@ class StepLogStore:
         flush_window_seconds: float | None = None,
         flush_max_bytes: int | None = None,
         shards: ShardMap | None = None,
+        object_cache_bytes: int = 0,
     ) -> None:
         """Bind the store and start its flusher thread.
 
@@ -372,6 +413,8 @@ class StepLogStore:
             flush_max_bytes: The buffer size cap, at least 1; ``None`` reads the setting.
             shards: The shard map over ``engine``; ``None`` reads ``STEP_LOG_SHARDS``,
                 and :meth:`close` closes the shard engines that this store creates.
+            object_cache_bytes: The memory for tree objects that this store wrote or read, so a
+                run's next read of one needs no database or object store; ``0`` keeps none.
 
         Raises:
             ValueError: When ``worker_id`` is empty, too long, not printable
@@ -423,6 +466,12 @@ class StepLogStore:
         self._steps: dict[str, dict[int, tuple[_Step, bytes]]] = {}
         # Keyed by run, so an unflushed object never reaches another account and each owner counts its own bytes.
         self._tree_objects: dict[tuple[str, str], bytes] = {}
+        # The read cache. The id is the hash of the bytes, so an entry cannot go stale. The key keeps the run, so a
+        # hit means that this run wrote the object or passed the owner check. It holds no pack location, because the
+        # compactor moves objects, and no miss, because another run of the account can store the object later.
+        self._object_cache: dict[tuple[str, str], bytes] = {}
+        self._object_cache_bytes = 0
+        self._object_cache_max = object_cache_bytes
         # Keyed by step id and generation: two generations of one step id get their own verdicts.
         self._waiters: dict[tuple[str, int], _Waiter] = {}
         # For a ``durable`` call that comes after the flush removed the step's waiter. Oldest first, with a cap.
@@ -430,6 +479,11 @@ class StepLogStore:
         self._failures: dict[tuple[str, int], str] = {}
         # Keyed by generation too: a verdict of an old generation does not fail a commit of the run's new generation.
         self._agent_failures: dict[tuple[str, str, int], str] = {}
+        # Whether a pack leaves out the objects that this store recorded before. Only a run's own store sets it:
+        # it is the one that writes the same files again and again.
+        self.skip_recorded_objects = False
+        # By run and id. Only a suggestion: a row can go, or the run can change its owner, so each apply checks.
+        self._recorded_objects: set[tuple[str, str]] = set()
         self._closed = False
         self._thread = threading.Thread(target=self._run, name=f"step-log-{worker_id}", daemon=True)
         self._thread.start()
@@ -653,11 +707,11 @@ class StepLogStore:
         return {**{name: getattr(step, name) for name in _STEP_FIELDS}, "body": json.loads(data)}
 
     def get_object(self, run_id: str, object_id: str, max_bytes: int | None = None) -> bytes | None:
-        """Return one tree object's stored bytes for a run, from the buffer when it is not flushed yet.
+        """Return one tree object's stored bytes for a run, from the buffer or the read cache when they hold it.
 
         Before its flush, an object is visible only to the run that wrote it.
         After the flush, each run of the same account can read it. With ``max_bytes``, the length comes from
-        the buffer or the pack row first, and an object above the cap does not load from its pack.
+        the buffer, the read cache or the pack row first, and an object above the cap does not load from its pack.
 
         Args:
             run_id: The job that reads the object; its owner must own the object.
@@ -675,6 +729,8 @@ class StepLogStore:
         """
         with self._cond:
             buffered = self._tree_objects.get((run_id, object_id))
+            if buffered is None:
+                buffered = self._object_cache.get((run_id, object_id))
         if buffered is not None:
             if max_bytes is not None and len(buffered) > max_bytes:
                 raise ObjectTooLargeError(object_id, len(buffered))
@@ -684,7 +740,144 @@ class StepLogStore:
             return None
         if max_bytes is not None and location[2] > max_bytes:
             raise ObjectTooLargeError(object_id, location[2])
-        return self._objects.get(*location)
+        data = self._objects.get(*location)
+        with self._cond:
+            self._cache_object(run_id, object_id, data)
+        return data
+
+    def _cache_object(self, run_id: str, object_id: str, data: bytes) -> None:
+        """Keep an object in the read cache when it fits and matches its id; the caller holds the lock.
+
+        Args:
+            run_id: The run that wrote or read the object.
+            object_id: The object's content hash.
+            data: The stored bytes.
+        """
+        key = (run_id, object_id)
+        size = len(data) + OBJECT_CACHE_ENTRY_OVERHEAD
+        # A full cache evicts nothing. Each read walks the whole tree, so with a repository above the cap an LRU
+        # would evict exactly the files that the next walk reads first.
+        if (
+            len(data) > OBJECT_CACHE_ENTRY_MAX
+            or self._object_cache_bytes + size > self._object_cache_max
+            or key in self._object_cache
+            # A damaged read must not stay: the next read of the object goes to the pack again.
+            or hashlib.sha256(data).hexdigest() != object_id
+        ):
+            return
+        self._object_cache[key] = data
+        self._object_cache_bytes += size
+
+    def get_objects(self, run_id: str, object_ids: Iterable[str]) -> Iterator[tuple[str, bytes | None]]:
+        """Yield many tree objects' stored bytes for a run, in the order of the ids, with few queries and GETs.
+
+        Each object follows the rules of :meth:`get_object`. The read goes in windows, and only one window
+        is in memory. Each window is located just before its GETs, so a slow reader does not use a location
+        that the compactor retired long ago.
+
+        Args:
+            run_id: The job that reads the objects; its owner must own each object.
+            object_ids: The objects' content hashes; an id can come more than once.
+
+        Yields:
+            Each id with its stored bytes, or with ``None`` when the run is unknown or its owner does not have
+            the object on any shard.
+
+        Raises:
+            Exception: The first shard's error, when an object is on no shard that answered.
+        """
+        ids = iter(object_ids)
+        waiting: list[str] = []
+        while True:
+            waiting.extend(islice(ids, READ_WINDOW_IDS - len(waiting)))
+            if not waiting:
+                return
+            count, stored = self._read_window(run_id, waiting)
+            last_use = {object_id: place for place, object_id in enumerate(waiting[:count])}
+            for place, object_id in enumerate(waiting[:count]):
+                # The store drops each object at its last use, so a large one is not in memory two times.
+                take = stored.pop if last_use[object_id] == place else stored.get
+                yield object_id, take(object_id, None)
+            del waiting[:count]
+
+    def _read_window(self, run_id: str, object_ids: list[str]) -> tuple[int, dict[str, bytes]]:
+        """Read the first ids that fit in ``READ_WINDOW_BYTES``, and always at least one.
+
+        Args:
+            run_id: The job that reads the objects.
+            object_ids: The ids to read, at most ``READ_WINDOW_IDS``.
+
+        Returns:
+            How many of the ids the window covers, and the stored bytes by id; a missing object has no entry.
+
+        Raises:
+            Exception: The first shard's error, when an object is on no shard that answered.
+            KeyError: When a pack is gone also after a second look at the locations.
+        """
+        with self._cond:
+            buffered = {
+                object_id: held[run_id, object_id]
+                for held in (self._object_cache, self._tree_objects)
+                for object_id in object_ids
+                if (run_id, object_id) in held
+            }
+        flushed = [object_id for object_id in dict.fromkeys(object_ids) if object_id not in buffered]
+        locations = self._object_locations(run_id, flushed) if flushed else {}
+        lengths = {object_id: location[2] for object_id, location in locations.items()}
+        lengths.update((object_id, len(data)) for object_id, data in buffered.items())
+        window: set[str] = set()
+        count = size = 0
+        for object_id in object_ids:
+            if object_id not in window:
+                size += lengths.get(object_id, 0)
+                if window and size > READ_WINDOW_BYTES:
+                    break
+                window.add(object_id)
+            count += 1
+        stored = {object_id: data for object_id, data in buffered.items() if object_id in window}
+        wanted = {object_id: location for object_id, location in locations.items() if object_id in window}
+        try:
+            stored.update(self._read_locations(wanted))
+        except KeyError:
+            # The compactor moved the rows and deleted the old pack after the query, so the rows name the new pack.
+            stored.update(self._read_locations(self._object_locations(run_id, list(wanted))))
+        with self._cond:
+            for object_id in wanted:
+                if object_id in stored:
+                    self._cache_object(run_id, object_id, stored[object_id])
+        return count, stored
+
+    def _read_locations(self, locations: dict[str, tuple[str, int, int]]) -> dict[str, bytes]:
+        """Read objects from their packs, with one GET for the near ranges of one pack.
+
+        Args:
+            locations: The pack key, offset and length of each object id.
+
+        Returns:
+            The stored bytes by id.
+
+        Raises:
+            KeyError: When a pack is gone.
+        """
+        ranges: list[tuple[str, int, int, list[str]]] = []
+        for object_id, (key, offset, length) in sorted(locations.items(), key=lambda item: item[1]):
+            end = offset + length
+            if ranges:
+                last_key, start, last_end, members = ranges[-1]
+                if key == last_key and offset - last_end <= READ_GAP_BYTES and end - start <= READ_WINDOW_BYTES:
+                    ranges[-1] = (key, start, max(end, last_end), members)
+                    members.append(object_id)
+                    continue
+            ranges.append((key, offset, end, [object_id]))
+        stored: dict[str, bytes] = {}
+        for key, start, end, members in ranges:
+            data = self._objects.get(key, start, end - start)
+            for object_id in members:
+                _, offset, length = locations[object_id]
+                stored[object_id] = data[offset - start : offset - start + length]
+            # Two ranges must not be in memory at the same time.
+            del data
+        return stored
 
     def _object_location(self, run_id: str, object_id: str) -> tuple[str, int, int] | None:
         """Return where a flushed tree object of the run's owner lies in its pack.
@@ -700,35 +893,59 @@ class StepLogStore:
         Raises:
             Exception: The first shard's error, when no shard that answered has the object.
         """
+        return self._object_locations(run_id, [object_id]).get(object_id)
+
+    def _object_locations(self, run_id: str, object_ids: list[str]) -> dict[str, tuple[str, int, int]]:
+        """Return where flushed tree objects of the run's owner lie in their packs.
+
+        Args:
+            run_id: The job that reads the objects.
+            object_ids: The objects' content hashes, each one time; the caller limits their number.
+
+        Returns:
+            The pack key, offset and length by id. An id has no entry when the run is unknown or its owner does
+            not have the object on any shard.
+
+        Raises:
+            Exception: The first shard's error, when no shard that answered has one of the objects.
+        """
         # The same ``or ""`` as the flush, so a job without a username reads what the flush stored for it.
         with Session(self._engine) as session:
             owner = session.scalar(
                 select(func.coalesce(JobModel.username, "")).where(JobModel.optimization_id == run_id)
             )
+            if owner is None and session.get(ChatWorkspaceModel, run_id) is not None:
+                owner = chat_owner(run_id)
         if owner is None:
-            return None
+            return {}
         # The run's own shard first; another run of the account can have stored the object on another shard.
         first = self._shards.shard_of(run_id)
         errors: list[Exception] = []
+        found: dict[str, tuple[str, int, int]] = {}
+        missing = object_ids
         for name in (first, *(name for name in self._shards.names() if name != first)):
             try:
                 with Session(self._shards.engine(name)) as session:
-                    row = session.scalars(
-                        select(TreeObjectModel).where(
-                            TreeObjectModel.object_id == object_id, TreeObjectModel.username == owner
-                        )
-                    ).first()
-                    location = None if row is None else (row.pack_key, row.pack_offset, row.pack_length)
+                    rows = session.execute(
+                        select(
+                            TreeObjectModel.object_id,
+                            TreeObjectModel.pack_key,
+                            TreeObjectModel.pack_offset,
+                            TreeObjectModel.pack_length,
+                        ).where(TreeObjectModel.object_id.in_(missing), TreeObjectModel.username == owner)
+                    ).all()
             except Exception as error:
-                # Another shard can still have the object, so a down shard does not stop the read.
+                # Another shard can still have the objects, so a down shard does not stop the read.
                 logger.warning("step log shard %s did not answer a tree object read", name, exc_info=True)
                 errors.append(error)
                 continue
-            if location is not None:
-                return location
+            found.update((object_id, (key, offset, length)) for object_id, key, offset, length in rows)
+            missing = [object_id for object_id in missing if object_id not in found]
+            if not missing:
+                return found
         if errors:
             raise errors[0]
-        return None
+        return found
 
     def flush(self) -> None:
         """Write the pending batch now: for each shard in it, one pack PUT, then one transaction.
@@ -791,6 +1008,13 @@ class StepLogStore:
                 # objects go into the next pack.
                 logger.exception("Flush pack %s was claimed by the sweep before it was recorded", key)
                 lost, stale = True, []
+            except MissingReferenceError:
+                # The bytes are still in the buffer: the new pack below holds the whole kept batch too.
+                self._recorded_objects.clear()
+                with self._cond:
+                    del self._unapplied[shard]
+                self._flush_shard(shard, batch + entries, first_at)
+                return
             except Exception:
                 # A new pack of the same batch on each retry makes the PUT bytes grow with each failed window.
                 self._requeue(entries, first_at)
@@ -814,7 +1038,7 @@ class StepLogStore:
         if not entries:
             return
         try:
-            pack, manifest = _build_pack(self._worker_id, shard, entries)
+            pack, manifest = _build_pack(self._worker_id, shard, entries, self._recorded_objects)
             key = f"{PACK_PREFIX}/{self._worker_id}/{time.time_ns():020d}-{uuid4().hex}.pack"
             self._objects.put(key, pack)
         except Exception:
@@ -822,6 +1046,11 @@ class StepLogStore:
             raise
         try:
             _, stale = self._apply(shard, key, len(pack), manifest)
+        except MissingReferenceError:
+            # With nothing recorded, the next pack has no reference, so this happens at most one time.
+            self._recorded_objects.clear()
+            self._flush_shard(shard, entries, first_at)
+            return
         except Exception:
             with self._cond:
                 self._unapplied[shard] = (key, len(pack), manifest, entries)
@@ -875,13 +1104,14 @@ class StepLogStore:
 
         Args:
             entries: The entries, in commit order.
-            first_at: When the oldest of them was buffered.
+            first_at: When the oldest of them was buffered; ``None`` starts a new window now.
         """
         with self._cond:
             if entries:
                 self._pending = entries + self._pending
                 self._pending_bytes += sum(len(data) for _, data in entries)
-                self._first_at = first_at
+                # A kept pack's batch has no buffer time. Without a deadline the flusher would never try it again.
+                self._first_at = time.monotonic() if first_at is None else first_at
             # An outside flush took the batch while the flusher slept on an empty buffer with no deadline.
             self._cond.notify_all()
 
@@ -946,7 +1176,9 @@ class StepLogStore:
                 if isinstance(item, _Object):
                     # A lost batch's objects are in the buffer again, so reads still find them there.
                     if not lost:
-                        self._tree_objects.pop((item.run_id, item.object_id), None)
+                        data = self._tree_objects.pop((item.run_id, item.object_id), None)
+                        if data is not None and error is None:
+                            self._cache_object(item.run_id, item.object_id, data)
                     continue
                 versions = self._steps.get(item.step_id)
                 if versions is not None:
@@ -1008,6 +1240,11 @@ class StepLogStore:
                     claimed, _ = self._apply(shard, key, len(pack), manifest)
                 except PackClaimedError:
                     # The sweep claimed the pack after the list; the claim row keeps its steps out.
+                    continue
+                except MissingReferenceError:
+                    # Its bytes died with the crashed process, as for a crash before the PUT: no step of the pack was
+                    # durable, so the run continues from its last committed step.
+                    logger.warning("Flush pack %s names an object that its owner does not have; it is skipped", key)
                     continue
                 except Exception as error:
                     failed[shard] = error
@@ -1082,13 +1319,16 @@ class StepLogStore:
                 applied the pack, or when no store applied the flush pack
                 before it came within ``SWEEP_AGE_MARGIN_SECONDS`` of
                 ``UNRECORDED_FLUSH_PACK_AGE_SECONDS``.
+            MissingReferenceError: When a run's current owner has no row on this
+                shard for an object that the pack leaves out.
         """
         engine = self._shards.engine(shard)
         steps, objects = manifest["steps"], manifest["objects"]
-        run_ids = sorted({entry["run_id"] for entry in steps + objects})
+        run_ids = sorted({entry["run_id"] for entry in steps + objects} | manifest.get("references", {}).keys())
         if engine is self._engine:
             with Session(self._engine) as session:
                 jobs = _fence_shard(session, _lock_jobs(session, run_ids), shard)
+                jobs |= _lock_chats(session, [run_id for run_id in run_ids if run_id not in jobs])
                 return self._record(session, jobs, pack_key, byte_size, manifest)
         with Session(engine) as shard_session:
             # The shard connection comes before the ``jobs`` locks: a shard that does not answer holds no lock.
@@ -1198,8 +1438,51 @@ class StepLogStore:
             session.execute(
                 update(StoragePackModel).where(StoragePackModel.pack_key == pack_key).values(needs_rewrite=True)
             )
+        if not self._has_references(session, jobs, manifest):
+            session.rollback()
+            raise MissingReferenceError(f"pack {pack_key} leaves out an object that its owner does not have")
         session.commit()
+        if self.skip_recorded_objects:
+            self._recorded_objects.update(
+                (entry["run_id"], entry["object_id"]) for entry in objects if entry["run_id"] in jobs
+            )
+            if len(self._recorded_objects) > RECORDED_OBJECTS_MAX:
+                self._recorded_objects.clear()
         return True, stale
+
+    @staticmethod
+    def _has_references(session: Session, jobs: dict[str, Any], manifest: dict[str, Any]) -> bool:
+        """Return whether each object that the pack leaves out has a row of its run's current owner, and lock the rows.
+
+        The ``jobs`` locks fix the owner until the commit. A run that is gone gets no object rows with its bytes
+        either, so its references do not count.
+
+        Args:
+            session: The apply's session on the pack's shard.
+            jobs: The locked ``jobs`` rows of the pack's runs, by run id.
+            manifest: The pack's manifest.
+
+        Returns:
+            Whether no row is missing.
+        """
+        owned: dict[str, set[str]] = {}
+        for run_id, object_ids in manifest.get("references", {}).items():
+            if run_id in jobs:
+                owned.setdefault(jobs[run_id].username or "", set()).update(object_ids)
+        for username, object_ids in owned.items():
+            for chunk in _bind_chunks(sorted(object_ids), 2):
+                # KEY SHARE stops a delete until the commit and lets the compactor move the row. A row that a purge
+                # deletes now is skipped and so counts as missing. The apply never waits here and takes no lock after
+                # it, so it cannot deadlock with the purge.
+                rows = (
+                    select(TreeObjectModel.object_id)
+                    .where(TreeObjectModel.username == username, TreeObjectModel.object_id.in_(chunk))
+                    .with_for_update(read=True, key_share=True, skip_locked=True)
+                    .subquery()
+                )
+                if session.scalar(select(func.count()).select_from(rows)) != len(chunk):
+                    return False
+        return True
 
     def _due(self) -> bool:
         """Return whether a flush must run now; the caller holds the lock."""
@@ -1282,6 +1565,34 @@ def _lock_jobs(session: Session, run_ids: list[str]) -> dict[str, Any]:
             .order_by(JobModel.optimization_id)
             .with_for_update()
         )
+    }
+
+
+def _lock_chats(session: Session, run_ids: list[str]) -> dict[str, Any]:
+    """Lock the chat workspaces among the ids, so their tree objects land under the chat's own owner (SKY-1403).
+
+    A chat has no steps: no step has the generation ``None``, so each step of these rows fails the fence.
+
+    Args:
+        session: A session on the main database, the one shard that holds chat workspaces.
+        run_ids: The ids that are not a job, sorted.
+
+    Returns:
+        A row like the ones of :func:`_lock_jobs` for each chat workspace, by id.
+    """
+    if not run_ids:
+        return {}
+    found = session.scalars(
+        select(ChatWorkspaceModel.id)
+        .where(ChatWorkspaceModel.id.in_(run_ids))
+        .order_by(ChatWorkspaceModel.id)
+        .with_for_update()
+    )
+    return {
+        workspace_id: SimpleNamespace(
+            optimization_id=workspace_id, execution_generation=None, username=chat_owner(workspace_id)
+        )
+        for workspace_id in found
     }
 
 

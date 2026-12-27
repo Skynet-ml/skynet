@@ -251,7 +251,7 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
       IS_REACT_ACT_ENVIRONMENT: true,
       fetch: async (url: string) => {
         reads.push(url);
-        return new Response(JSON.stringify({ status: "signed_in" }), { status: 200 });
+        return new Response(JSON.stringify({ clis: [] }), { status: 200 });
       },
     });
     const state = initialWizardV2State();
@@ -287,11 +287,10 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
     try {
       setClientLocale("en");
       await renderAs("local");
-      assert.deepEqual(reads, [
-        "https://api.example.test/local/cli-usage/antigravity/login-folder",
-        "https://api.example.test/local/cli-usage/claude/login-folder",
-        "https://api.example.test/local/cli-usage/codex/login-folder",
-      ]);
+      assert.deepEqual(reads, ["https://api.example.test/local/run-clis"]);
+      // A sign-out in the settings changes which CLIs can run.
+      await React.act(async () => void window.dispatchEvent(new window.Event("skynet:cli-accounts-changed")));
+      assert.equal(reads.length, 2);
 
       // Only the proposer runs on a subscription: a candidate box gets no CLI login.
       const task = await open(/task\.label/);
@@ -305,4 +304,3 @@ void describe("ModelsSection subscriptions (SKY-1217)", () => {
     }
   });
 });
-

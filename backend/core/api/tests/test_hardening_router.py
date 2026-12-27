@@ -55,6 +55,7 @@ _JOB_FIELDS = {
     "scorer",
     "parallel_sessions",
     "live_sessions",
+    "metric_model",
     "noise",
     "minimize",
     "artifact",

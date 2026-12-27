@@ -14,7 +14,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -92,11 +92,12 @@ from .protected_credentials import (
 from .provider_routing import provider_body
 from .remote_evaluator import RemoteEvaluatorBroker, RemoteEvaluatorTransportError
 from .runtime import BudgetRuntime, ProviderFailedError, UsagePendingError
-from .signals import BudgetReached
+from .signals import STOP_CAUSE, BudgetReached
 from .usage_tags import LANE_KEY, USAGE_TAGS_HEADERS, header_tags, usage_scope
 
 if TYPE_CHECKING:
     # Type-only: the worker relay imports billing modules, so a runtime import could cycle.
+    from ..local.cli_model_route import CliModelRoute
     from ..worker.scoped_relay import CallRecorder
 
 logger = logging.getLogger(__name__)
@@ -216,6 +217,26 @@ def _sandbox_failure_kind(error: BaseException) -> str:
             if isinstance(nested, BaseException)
         )
     return DETERMINISTIC_FAILURE
+
+
+def _sandbox_error_frame(error: BaseException) -> dict[str, Any]:
+    """Build the error frame that the sandbox child reads.
+
+    Args:
+        error: Exception raised by the parent-owned sandbox implementation.
+
+    Returns:
+        The frame. A budget stop with another true cause also names that cause.
+    """
+    frame = {
+        "type": "error",
+        "error_type": type(error).__name__,
+        "failure_kind": _sandbox_failure_kind(error),
+        "message": str(error),
+    }
+    if isinstance(error, BudgetReached) and error.stop_cause:
+        frame[STOP_CAUSE] = error.stop_cause
+    return frame
 
 
 def _model_attempt_key(headers: Mapping[str, str]) -> str | None:
@@ -338,7 +359,7 @@ def raise_gateway_stop(route: Mapping[str, Any]) -> None:
 
 
 class AccountConnector(NamedTuple):
-    """One of the account's MCP connections, as the run sees it: no token, no URL."""
+    """One of the account's MCP connections, as the run sees it: no token."""
 
     id: str
     enabled: bool
@@ -347,6 +368,8 @@ class AccountConnector(NamedTuple):
     title: str = ""
     kind: str = KIND_REMOTE
     preset: str | None = None
+    # Only tells which server of this Mac is the same one; the run never gets it.
+    server_url: str = ""
 
 
 # The hosted MCP proxy's reasons for a connection the user must sign in to again.
@@ -811,12 +834,7 @@ class ModelGateway:
                         value = gateway._sandbox.handle(action, payload)
                         self._reply(ModelHTTPResult(200, "application/json", json.dumps(value).encode()))
                 except BaseException as error:
-                    value = {
-                        "type": "error",
-                        "error_type": type(error).__name__,
-                        "failure_kind": _sandbox_failure_kind(error),
-                        "message": str(error),
-                    }
+                    value = _sandbox_error_frame(error)
                     if streaming:
                         frame(value)
                     else:
@@ -898,6 +916,22 @@ class ModelGateway:
         self._route_keys[token] = (api_key, *(candidate.api_key for candidate in fallbacks))
         return {"url": self.url, "token": token, "model": dispatcher.model, "role": role}
 
+    def register_cli_route(self, route: CliModelRoute) -> dict[str, str]:
+        """Register the route of a local run whose metric model is the user's own CLI.
+
+        Args:
+            route: Answers the calls. It needs no provider key and reserves no money.
+
+        Returns:
+            Scoped route for the parent's boxes. Readiness probes skip it, so a probe costs no CLI turn.
+        """
+        token = secrets.token_urlsafe(32)
+        # The gateway reads only the names that both classes have.
+        self._routes[token] = cast("OpenRouterDispatcher", route)
+        self._parent_only.add(token)
+        self._route_keys[token] = ()
+        return {"url": self.url, "token": token, "model": route.model, "role": route.role}
+
     def _dispatcher(
         self,
         *,
@@ -941,7 +975,7 @@ class ModelGateway:
         if upstream.slug == "custom":
             try:
                 validate_custom_base(upstream.base_url)
-                address = _pinned_address(upstream.base_url, False, label="custom provider endpoint")
+                address = _pinned_address(upstream.base_url, settings.local_mode, label="custom provider endpoint")
             except ValueError as error:
                 raise UnpricedOperationError(str(error)) from error
             client = httpx.Client(
@@ -1594,7 +1628,7 @@ class ModelGateway:
                 self._notify_run(
                     "connector.hosted_link_failed",
                     f"The run could not reach the connector {name} through your Skynet account: the account "
-                    "refused this Mac's link. Check the account link in Settings, then start the run again.",
+                    "refused this computer's link. Check the account link in Settings, then start the run again.",
                     {"connector": name, "reason": "hosted_link.refused"},
                 )
             elif isinstance(error, McpOAuthError) and error.code.startswith("hosted_link.") and name is not None:
@@ -1772,6 +1806,7 @@ class ModelGateway:
                     title=str(row.get("title") or ""),
                     kind=str(row.get("kind") or KIND_REMOTE),
                     preset=row["preset"] if isinstance(row.get("preset"), str) else None,
+                    server_url=str(row.get("server_url") or ""),
                 )
                 for row in rows
                 if isinstance(row.get("name"), str)
@@ -1805,8 +1840,10 @@ class ModelGateway:
             if record.enabled and record.status in (STATUS_CONNECTED, STATUS_NEEDS_AUTH)
         ]
         if settings.local_mode:
-            # An account connection keeps its name; a local server with the same name stays out.
-            names += [name for name in local_mcp.get_manager().run_server_names() if name not in account]
+            # An account connection wins over a local server with the same name or, once connected, the same URL.
+            urls = [record.server_url for record in account.values() if record.status == STATUS_CONNECTED]
+            local_names = local_mcp.get_manager().run_server_names(account_urls=urls)
+            names += [name for name in local_names if name not in account]
         return names
 
     def _approval_gate(
@@ -1970,6 +2007,7 @@ class ModelGateway:
                         # On the Mac every account connector goes through Skynet's
                         # hosted proxy, whose auth-failure result the Mac must read.
                         trust_codex_meta=settings.local_mode,
+                        hosted_proxy=settings.local_mode,
                         authorize_tool=gate,
                     )
                 broker: McpToolsBroker

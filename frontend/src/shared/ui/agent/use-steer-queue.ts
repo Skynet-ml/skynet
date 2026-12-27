@@ -5,6 +5,7 @@ import * as React from "react";
 import { postAgentSteer, withdrawAgentSteers } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 
+import type { Message } from "./model-parts";
 import { midTurnOf, SteerQueue, type MidTurnQueue, type SteerChannel } from "./steer-queue";
 
 export interface UseSteerQueueArgs {
@@ -14,8 +15,8 @@ export interface UseSteerQueueArgs {
   busy: boolean;
   /** The last turn ended in an error; queued input waits for the user. */
   failed?: boolean;
-  /** Start a new turn with `text`; called for each queued follow-up in turn. */
-  send: (text: string) => boolean | void;
+  /** Start a new turn with `message`; called for each queued follow-up in turn. */
+  send: (message: Message) => boolean | void;
   maxLength?: number;
 }
 
@@ -40,7 +41,7 @@ export function agentSteerChannel(
 ): SteerChannel {
   return {
     onApplied,
-    post: (text) => postAgentSteer(steerKey, text, source),
+    post: (message) => postAgentSteer(steerKey, message, source),
     withdraw: (ids) => withdrawAgentSteers(steerKey, ids, source),
   };
 }

@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { msg } from "@/shared/lib/messages";
+import { LoadingState } from "@/shared/ui/loading-state";
 
 import { originalFormat } from "./file-originals";
 import type { MediaAttachment } from "./media-attachments";
@@ -126,11 +127,7 @@ export function OriginalFile({
 
   if (shown.state === "failed") return <>{fallback}</>;
   if (shown.state === "loading")
-    return (
-      <p role="status" className="text-sm text-white/80">
-        {msg("shared.agent.media_loading_preview", { name })}
-      </p>
-    );
+    return <LoadingState srLabel={msg("shared.agent.media_loading_preview", { name })} className="[&_svg]:text-white" />;
   // Chrome's PDF viewer does not load in a sandboxed frame. A sent PDF's blob
   // holds the stored bytes, which the server checked are a PDF. A draft PDF's
   // blob is the local file typed as a PDF, so the browser only shows it as one.

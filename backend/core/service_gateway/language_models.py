@@ -4,19 +4,32 @@ Builds ``dspy.LM`` instances from ``ModelConfig`` while filtering out
 ``None`` optional fields so LiteLLM does not reject the call.
 """
 
+import asyncio
 import contextlib
+import copy
 import logging
 import threading
-from collections.abc import Mapping
+from collections.abc import Generator, Mapping
 from dataclasses import asdict, dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 import dspy
 import dspy.clients.lm as dspy_lm
 import httpx
 import litellm
+from anyio import from_thread
+from openai import AsyncOpenAI, Omit, OpenAI
+from pydantic import BaseModel
 
 from ..api.model_catalog import default_effort_for
+from ..billing.byok_upstreams import NO_KEY, validate_custom_base
+from ..billing.credential_safety import (
+    credential_fragments,
+    redact_secret_bytes,
+    redact_secret_text,
+    redact_secret_value,
+)
+from ..billing.mcp_broker import _pinned_address, _PinnedTransport
 from ..billing.model_gateway import ROUTE_KEY, raise_gateway_stop
 from ..billing.pricing import ModelUsage
 from ..billing.runtime import UsagePendingError
@@ -25,11 +38,17 @@ from ..config import app_env, settings
 from ..exceptions import InfrastructureInterruptionError, ServiceError
 from ..local.managed_models import HOSTED_INFERENCE_KEY
 from ..models import ModelConfig
+from ..storage.artifacts import HalfCharacterJoiner, make_well_formed
 
 try:
     from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
 except ImportError:  # pragma: no cover - depends on litellm internals
     CustomStreamWrapper = None
+
+try:
+    from litellm.llms.openrouter.chat.transformation import OpenRouterChatCompletionStreamingHandler
+except ImportError:  # pragma: no cover - depends on litellm internals
+    OpenRouterChatCompletionStreamingHandler = None
 
 logger = logging.getLogger("app.service_gateway.language_models")
 
@@ -41,6 +60,13 @@ parser rejects with a ValidationError."""
 _OPENAI_REASONING_MAX_TOKENS = 16000
 """Mandatory ``max_tokens`` floor for OpenAI reasoning models — dspy validates
 ``max_tokens >= 16000`` (and ``temperature == 1.0``) at ``dspy.LM`` init."""
+
+# ``ModelConfig.extra`` field that marks a call which the API process makes on a user's saved key (SKY-1708).
+OWN_KEY_CALL = "_skynet_own_key_call"
+# LiteLLM can use its own HTTP client in place of the pinned one, for example for its ``responses/`` models.
+# Such a call then gets this host, which no DNS server knows, so it fails and never reaches the user's endpoint
+# without the address check.
+_PINNED_ONLY_BASE = "https://own-endpoint.invalid/v1"
 
 _TRANSIENT_GATEWAY_CODES = frozenset({"provider_interrupted", "provider_transport_interruption"})
 
@@ -157,28 +183,6 @@ def apply_model_reasoning_config(config: ModelConfig) -> ModelConfig:
     )
 
 
-def apply_reasoning_effort(config: ModelConfig, effort: str | None) -> ModelConfig:
-    """Stamp a caller-chosen reasoning effort onto ``config``.
-
-    The effort lands in ``extra`` so it survives
-    :func:`apply_model_reasoning_config` — caller extras win over the
-    model-specific defaults there, so an explicit choice overrides the
-    ``"medium"`` default applied to OpenAI reasoning models.
-
-    Args:
-        config: The model configuration to annotate.
-        effort: LiteLLM ``reasoning_effort`` level chosen by the user, or
-            ``None``/empty to leave the model's default behaviour untouched.
-
-    Returns:
-        ``config`` unchanged when ``effort`` is falsy, else a copy with the
-        effort merged into ``extra``.
-    """
-    if not effort:
-        return config
-    return config.model_copy(update={"extra": {**config.extra, "reasoning_effort": effort}})
-
-
 def _apply_managed_gateway(lm_kwargs: dict[str, object]) -> None:
     """Route a managed call through the self-hosted LiteLLM proxy when configured.
 
@@ -286,14 +290,38 @@ class LmUsageTotals:
     cache_read_tokens: int = 0
     cache_write_tokens: int = 0
     reasoning_tokens: int = 0
+    reported_cache_read_tokens: int = 0
+    reported_cache_write_tokens: int = 0
+    reported_reasoning_tokens: int = 0
     model_ms: int = 0
+    # Calls whose provider left the value out. A sum over such calls is only a part of the total.
+    calls_without_cost: int = 0
+    calls_without_cache_read: int = 0
+    calls_without_reasoning: int = 0
+    # Whether the last call on a user's own key failed (see OwnKeyLM). The copies of an LM share it.
+    own_key_failed: bool = False
+
+    def note_missing(self, usage: object) -> None:
+        """Count the values that one call's provider did not report.
+
+        Args:
+            usage: The call's ``usage`` block, or ``None`` when it has no token counts.
+        """
+        prompt_details = _field(usage, "prompt_tokens_details")
+        completion_details = _field(usage, "completion_tokens_details")
+        self.calls_without_cost += _usage_reported_cost(usage) is None
+        self.calls_without_cache_read += (
+            _field(prompt_details, "cached_tokens") is None and _field(usage, "cache_read_input_tokens") is None
+        )
+        self.calls_without_reasoning += _field(completion_details, "reasoning_tokens") is None
 
     def add_split(self, usage: object, split: tuple[int, int]) -> None:
         """Fold one call's input/output split and its cost evidence into the totals.
 
         A call whose provider reported its own cost adds that cost and marks its
         tokens as covered; otherwise its cache and reasoning counts are kept so
-        the charge can price them at their own rates.
+        the charge can price them at their own rates. A covered call keeps its
+        cache and reasoning counts too, apart, so the Usage tab can show them.
 
         Args:
             usage: The call's ``usage`` block.
@@ -303,13 +331,17 @@ class LmUsageTotals:
         self.output_tokens += split[1]
         self.split_found = True
         self.model_ms += _count(_field(usage, "model_ms"))
+        self.note_missing(usage)
         cost = _usage_reported_cost(usage)
+        cache_read, cache_write, reasoning = _usage_token_details(usage)
         if cost is not None:
             self.reported_cost_usd += cost
             self.reported_input_tokens += split[0]
             self.reported_output_tokens += split[1]
+            self.reported_cache_read_tokens += cache_read
+            self.reported_cache_write_tokens += cache_write
+            self.reported_reasoning_tokens += reasoning
             return
-        cache_read, cache_write, reasoning = _usage_token_details(usage)
         self.cache_read_tokens += cache_read
         self.cache_write_tokens += cache_write
         self.reasoning_tokens += reasoning
@@ -333,6 +365,9 @@ class LmUsageTotals:
             cache_read_tokens=self.cache_read_tokens,
             cache_write_tokens=self.cache_write_tokens,
             reasoning_tokens=self.reasoning_tokens,
+            reported_cache_read_tokens=self.reported_cache_read_tokens,
+            reported_cache_write_tokens=self.reported_cache_write_tokens,
+            reported_reasoning_tokens=self.reported_reasoning_tokens,
         )
 
 
@@ -401,6 +436,107 @@ def job_usage_snapshot() -> list[dict[str, Any]]:
     return [asdict(usage) for usage in usages]
 
 
+class _WholeCharacterStream:
+    """A DSPy ``send_stream`` whose chunks hold no half character.
+
+    A provider can cut an emoji between two chunks, or send half of one. The
+    relay to Pi, LiteLLM's stream builder and the browser all fail on a half
+    (SM-i-1). DSPy sends the chunk objects that it builds the reply from, so a
+    change in place repairs both the stream and the reply.
+    """
+
+    def __init__(self, stream: Any) -> None:
+        """Wrap ``stream``.
+
+        Args:
+            stream: The caller's ``send_stream``.
+        """
+        self._stream = stream
+        self._joiner = HalfCharacterJoiner()
+        # The OpenRouter provider that serves the reply. LiteLLM drops it when it joins the chunks.
+        self.provider: str | None = None
+
+    async def send(self, item: Any) -> None:
+        """Repair a model chunk, and send the item.
+
+        Args:
+            item: A LiteLLM chunk, or another item of the stream.
+        """
+        provider = getattr(item, "provider", None)
+        if isinstance(provider, str):
+            self.provider = provider
+        for choice in getattr(item, "choices", None) or []:
+            self._repair(getattr(choice, "delta", None), (getattr(choice, "index", 0),))
+        await self._stream.send(item)
+
+    def _repair(self, value: Any, path: tuple[Any, ...]) -> Any:
+        """Repair each string of one delta in place.
+
+        Args:
+            value: The delta, or a value in it.
+            path: The value's place, which is the same in each chunk of one text.
+
+        Returns:
+            The repaired value.
+        """
+        if isinstance(value, str):
+            return self._joiner.join(path, value)
+        if isinstance(value, list):
+            for position, item in enumerate(value):
+                # Each tool call names its place in the reply, because a chunk can hold only the second one.
+                place = item.get("index") if isinstance(item, dict) else getattr(item, "index", None)
+                value[position] = self._repair(item, (*path, position if place is None else place))
+            return value
+        fields = [value] if isinstance(value, dict) else []
+        if isinstance(value, BaseModel):
+            fields = [value.__dict__, value.__pydantic_extra__ or {}]
+        for values in fields:
+            for name, item in values.items():
+                values[name] = self._repair(item, (*path, name))
+        return value
+
+
+@contextlib.contextmanager
+def _whole_character_stream(*, ask_usage: bool) -> Generator[_WholeCharacterStream | None]:
+    """Run a call in a context in which DSPy streams whole characters, when it streams.
+
+    The context also makes DSPy ask for the provider's token usage. A host such
+    as the LiteLLM proxy sends none in a stream unless asked, and LiteLLM then
+    counts the messages itself, without the tools, so the chat's context size
+    and its charge came out too low (SKY-1459).
+
+    Args:
+        ask_usage: Whether the host is known to accept the usage request.
+
+    Yields:
+        The stream, or ``None`` when DSPy does not stream.
+    """
+    stream = dspy.settings.send_stream
+    if stream is None:
+        yield None
+        return
+    whole = _WholeCharacterStream(stream)
+    with dspy.context(send_stream=whole, track_usage=ask_usage or dspy.settings.track_usage):
+        yield whole
+
+
+def _with_provider(response: Any, stream: _WholeCharacterStream | None) -> Any:
+    """Put the provider that the chunks named on the reply built from them.
+
+    A reply that did not stream already names it.
+
+    Args:
+        response: The LiteLLM response.
+        stream: The stream of the call, or ``None``.
+
+    Returns:
+        The response.
+    """
+    if stream is not None and stream.provider and isinstance(response, litellm.ModelResponse):
+        response.provider = stream.provider
+    return response
+
+
 class MeteredLM(dspy.LM):
     """``dspy.LM`` that aggregates usage instead of retaining call history.
 
@@ -423,8 +559,6 @@ class MeteredLM(dspy.LM):
         self.usage_totals = LmUsageTotals()
         self.last_request_model: str | None = None
         self.last_response_model: str | None = None
-        self.last_messages: object = None
-        self.last_finish_reason: str | None = None
         registry = _job_lm_registry
         if registry is not None:
             with _USAGE_LOCK:
@@ -444,6 +578,24 @@ class MeteredLM(dspy.LM):
         if isinstance(self.model, str) and self.model.startswith("litellm_proxy/"):
             return bool(litellm.supports_function_calling(model=f"openrouter/{canonical_model_id(self.model)}"))
         return super().supports_function_calling
+
+    @property
+    def _host_reports_stream_usage(self) -> bool:
+        """Report whether a streamed call may ask its host for token usage.
+
+        A user's own OpenAI-compatible endpoint can refuse the unknown
+        ``stream_options`` field, which would fail every chat turn. LiteLLM
+        decides for that route: it asks only the addresses OpenAI itself serves.
+        The budget relay can forward to such an endpoint, and it meters the
+        provider's reply itself, so a call through it does not ask either.
+
+        Returns:
+            Whether to ask.
+        """
+        if getattr(self, "budget_route", None):
+            return False
+        own_endpoint = self.kwargs.get("base_url") or self.kwargs.get("api_base")
+        return not (own_endpoint and self.model.startswith("openai/"))
 
     def _one_wire_effort(self, kwargs: dict[str, object]) -> dict[str, object]:
         """Drop a top-level ``max`` effort when ``reasoning.effort`` carries it.
@@ -468,6 +620,27 @@ class MeteredLM(dspy.LM):
             return {**kwargs, "reasoning_effort": None}
         return kwargs
 
+    def _wire_kwargs(self, kwargs: dict[str, Any]) -> dict[str, Any]:
+        """Prepare one call's arguments for the provider.
+
+        The provider's client cannot encode half a character, so one in a tool
+        result or in the history would end the turn.
+
+        Args:
+            kwargs: The per-call kwargs for ``dspy.LM.forward``.
+
+        Returns:
+            The kwargs with one effort and well-formed text, and no key for an
+            endpoint that has none.
+        """
+        if self.kwargs.get("api_key") == NO_KEY:
+            # The OpenAI client needs a key value, and an empty one makes LiteLLM read OPENAI_API_KEY.
+            # So the client keeps the placeholder, and this removes the header that would carry it.
+            extra = {**(self.kwargs.get("extra_headers") or {}), **(kwargs.get("extra_headers") or {})}
+            kwargs = {**kwargs, "extra_headers": {**extra, "Authorization": Omit()}}
+        text = {name: make_well_formed(kwargs[name]) for name in ("prompt", "messages", "tools") if name in kwargs}
+        return self._one_wire_effort({**kwargs, **text})
+
     def forward(self, *args: object, **kwargs: object) -> object:
         """Run the LM call, honouring the job-child LM concurrency budget.
 
@@ -478,13 +651,15 @@ class MeteredLM(dspy.LM):
         Returns:
             The upstream ``dspy.LM.forward`` result.
         """
-        kwargs = self._one_wire_effort(kwargs)
+        kwargs = self._wire_kwargs(kwargs)
         try:
             gate = _job_lm_gate
-            if gate is None:
-                return super().forward(*args, **kwargs)
-            with gate:
-                return super().forward(*args, **kwargs)
+            with (
+                gate or contextlib.nullcontext(),
+                _whole_character_stream(ask_usage=self._host_reports_stream_usage) as stream,
+            ):
+                resp = super().forward(*args, **kwargs)
+                return _with_provider(resp, stream)
         except Exception as error:
             route = getattr(self, "budget_route", None)
             if route:
@@ -499,7 +674,7 @@ class MeteredLM(dspy.LM):
             raise
 
     async def aforward(self, *args: Any, **kwargs: Any) -> object:
-        """Run the async LM call with one reasoning effort on the wire.
+        """Run the async LM call with the same wire arguments and stream as :meth:`forward`.
 
         Args:
             *args: Positional arguments forwarded to ``dspy.LM.aforward``.
@@ -508,14 +683,15 @@ class MeteredLM(dspy.LM):
         Returns:
             The upstream ``dspy.LM.aforward`` result.
         """
-        return await super().aforward(*args, **self._one_wire_effort(kwargs))
+        with _whole_character_stream(ask_usage=self._host_reports_stream_usage) as stream:
+            return _with_provider(await super().aforward(*args, **self._wire_kwargs(kwargs)), stream)
 
     def update_history(self, entry: object) -> None:
         """Fold one call's usage into the running totals and discard the entry.
 
         Args:
             entry: The history dict stock dspy would have appended; only its
-                ``usage`` block, model ids, messages and finish reason are read.
+                ``usage`` block and model ids are read.
         """
         # The served-model reveal reads just these two fields of the entry
         # this class otherwise drops (see served_model_from).
@@ -524,12 +700,6 @@ class MeteredLM(dspy.LM):
             response_model = entry.get("response_model")
             self.last_request_model = request_model if isinstance(request_model, str) else None
             self.last_response_model = response_model if isinstance(response_model, str) else None
-            # A cache hit streams no chunk, so the Pi relay reads the cut-off
-            # from here (SKY-1313). The messages let it match its own call.
-            choices = getattr(entry.get("response"), "choices", None) or []
-            reason = getattr(choices[0], "finish_reason", None) if choices else None
-            self.last_messages = entry.get("messages")
-            self.last_finish_reason = reason if isinstance(reason, str) else None
         usage = entry.get("usage") if isinstance(entry, dict) else None
         total = _usage_total_tokens(usage)
         split = _usage_in_out_tokens(usage)
@@ -541,6 +711,196 @@ class MeteredLM(dspy.LM):
                 totals.total_found = True
             if split is not None:
                 totals.add_split(usage, split)
+            else:
+                totals.note_missing(None)
+
+
+def _response_without_key(response: httpx.Response, fragments: tuple[str, ...]) -> httpx.Response:
+    """Copy a provider's error response without the request headers and without the key.
+
+    Args:
+        response: The response that an exception holds.
+        fragments: The exact texts to remove.
+
+    Returns:
+        The copy, with the status, the headers that a retry reads, and the body when it was read.
+    """
+    # The body is decoded already, so its old length and encoding do not fit.
+    headers = {
+        name: redact_secret_text(value, fragments)
+        for name, value in response.headers.items()
+        if name.lower() not in {"content-length", "content-encoding", "transfer-encoding"}
+    }
+    try:
+        content = redact_secret_bytes(response.content, fragments)
+    except httpx.StreamError:
+        content = b""
+    # The original request holds the key in its headers.
+    return httpx.Response(
+        response.status_code,
+        headers=headers,
+        content=content,
+        request=httpx.Request("POST", "https://provider.invalid"),
+    )
+
+
+def _without_key(error: BaseException, fragments: tuple[str, ...]) -> None:
+    """Remove a key from an exception and from every exception linked to it, in place.
+
+    The exceptions keep their types, because the agent reads them to choose a retry or an error code.
+
+    Args:
+        error: The exception of a model call.
+        fragments: The exact texts to remove.
+    """
+    pending: list[BaseException | None] = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        current.args = tuple(
+            redact_secret_bytes(arg, fragments) if isinstance(arg, bytes) else redact_secret_value(arg, fragments)
+            for arg in current.args
+        )
+        for name, value in list(vars(current).items()):
+            if isinstance(value, bytes):
+                setattr(current, name, redact_secret_bytes(value, fragments))
+            elif isinstance(value, str | list | dict):
+                setattr(current, name, redact_secret_value(value, fragments))
+            elif isinstance(value, httpx.Response):
+                setattr(current, name, _response_without_key(value, fragments))
+            elif isinstance(value, httpx.Request):
+                # Its headers hold the key.
+                setattr(current, name, httpx.Request(value.method, value.url))
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        pending += [current.__cause__, current.__context__]
+
+
+class OwnKeyLM(MeteredLM):
+    """A model that the hosted API process calls on a user's saved key (SKY-1708).
+
+    A run sends such a call through the model gateway. A chat turn has no
+    gateway, so this class gives the call the same two protections: a custom
+    endpoint gets one checked address and no redirect, and no error holds the key.
+    """
+
+    @property
+    def _host_reports_stream_usage(self) -> bool:
+        """Report whether a streamed call may ask its host for token usage.
+
+        Returns:
+            ``False`` for a custom endpoint, which can refuse the field.
+        """
+        return not self.kwargs.get("base_url")
+
+    def _caller(self) -> MeteredLM:
+        """Return the client that makes the call.
+
+        LiteLLM moves some OpenAI model names to the Responses API, which a custom endpoint does not have and
+        which leaves the pinned client. Its generic OpenAI-compatible provider always stays on chat completions.
+
+        Returns:
+            This client, or for a custom endpoint a copy with that provider. This client keeps the usage.
+        """
+        if not self.kwargs.get("base_url"):
+            return self
+        caller = copy.copy(self)
+        caller.model = f"custom_openai/{self.model.removeprefix('openai/')}"
+        return caller
+
+    @contextlib.contextmanager
+    def _safe_errors(self) -> Generator[None]:
+        """Remove the key from the error of a call, and note whether the call failed.
+
+        Yields:
+            Nothing.
+        """
+        try:
+            yield
+        except Exception as error:
+            self.usage_totals.own_key_failed = True
+            _without_key(error, credential_fragments(str(self.kwargs.get("api_key") or "")))
+            raise
+        self.usage_totals.own_key_failed = False
+
+    def _pinned_client(self, on_loop: bool) -> dict[str, Any]:
+        """Check the custom endpoint's address now, and build a client that connects only to it.
+
+        DNS can change after the key was saved, so each call checks again.
+
+        Args:
+            on_loop: Whether LiteLLM makes this call on an event loop, so it needs the async client.
+
+        Returns:
+            The call's arguments; empty for a provider's own endpoint.
+
+        Raises:
+            ValueError: When the endpoint is not safe or its name does not resolve.
+        """
+        base = self.kwargs.get("base_url")
+        if not base:
+            return {}
+        validate_custom_base(base)
+        transport = _PinnedTransport(base, _pinned_address(base, False, label="custom provider endpoint"))
+        key = self.kwargs.get("api_key")
+        client: OpenAI | AsyncOpenAI
+        if on_loop:
+            on_address = httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False)
+            client = AsyncOpenAI(api_key=key, base_url=base, http_client=on_address)
+        else:
+            client = OpenAI(
+                api_key=key,
+                base_url=base,
+                http_client=httpx.Client(transport=transport, follow_redirects=False, trust_env=False),
+            )
+        # LiteLLM's generic provider refuses an effort, but the saved endpoint can declare that it takes one.
+        return {"client": client, "base_url": _PINNED_ONLY_BASE, "allowed_openai_params": ["reasoning_effort"]}
+
+    def forward(self, *args: object, **kwargs: object) -> object:
+        """Run the call on the checked address.
+
+        Args:
+            *args: Positional arguments forwarded to :meth:`MeteredLM.forward`.
+            **kwargs: Keyword arguments forwarded to :meth:`MeteredLM.forward`.
+
+        Returns:
+            The upstream result.
+        """
+        # DSPy streams a synchronous call on the event loop of the thread that started this one.
+        streams = dspy.settings.send_stream is not None
+        with self._safe_errors():
+            pinned = self._pinned_client(on_loop=streams)
+            try:
+                return MeteredLM.forward(self._caller(), *args, **{**kwargs, **pinned})
+            finally:
+                if pinned:
+                    # A stopped turn closes its loop first, and the client then ends with it.
+                    with contextlib.suppress(Exception):
+                        if streams:
+                            from_thread.run(pinned["client"].close)
+                        else:
+                            pinned["client"].close()
+
+    async def aforward(self, *args: Any, **kwargs: Any) -> object:
+        """Run the async call on the checked address.
+
+        Args:
+            *args: Positional arguments forwarded to :meth:`MeteredLM.aforward`.
+            **kwargs: Keyword arguments forwarded to :meth:`MeteredLM.aforward`.
+
+        Returns:
+            The upstream result.
+        """
+        with self._safe_errors():
+            pinned = await asyncio.to_thread(self._pinned_client, on_loop=True)
+            try:
+                return await MeteredLM.aforward(self._caller(), *args, **{**kwargs, **pinned})
+            finally:
+                if pinned:
+                    await pinned["client"].close()
 
 
 def build_language_model(config: ModelConfig, *, disable_cache: bool = False) -> dspy.LM:
@@ -611,6 +971,7 @@ def build_language_model(config: ModelConfig, *, disable_cache: bool = False) ->
         if effort:
             lm_kwargs["reasoning_effort"] = effort
     budget_route = lm_kwargs.pop(ROUTE_KEY, None)
+    own_key_call = bool(lm_kwargs.pop(OWN_KEY_CALL, False)) and not budget_route
     _apply_managed_gateway(lm_kwargs)
     _translate_gateway_reasoning(lm_kwargs)
     if disable_cache:
@@ -640,7 +1001,7 @@ def build_language_model(config: ModelConfig, *, disable_cache: bool = False) ->
             reasoning = dspy_lm._is_openai_reasoning_model(lm_kwargs["model"])
             lm_kwargs["max_tokens"] = _OPENAI_REASONING_MAX_TOKENS if reasoning else _DEFAULT_REASONING_MAX_TOKENS
     try:
-        language_model = MeteredLM(**lm_kwargs)
+        language_model = (OwnKeyLM if own_key_call else MeteredLM)(**lm_kwargs)
     except ValueError as exc:
         raise ServiceError(f"Failed to build language model '{config.name}': {exc}") from exc
 
@@ -829,6 +1190,9 @@ _SUMMED_FIELDS = (
     "cache_read_tokens",
     "cache_write_tokens",
     "reasoning_tokens",
+    "reported_cache_read_tokens",
+    "reported_cache_write_tokens",
+    "reported_reasoning_tokens",
 )
 
 
@@ -875,6 +1239,53 @@ def model_usages_from_history(*language_models: object) -> list[ModelUsage] | No
     if not found:
         return None
     return [totals.model_usage(model) for model, totals in by_model.items()]
+
+
+class ReportedUsage(NamedTuple):
+    """What the providers reported for all calls of some LMs; ``None`` when one call left the value out."""
+
+    cached_input_tokens: int | None
+    reasoning_tokens: int | None
+    cost_usd: float | None
+
+
+def reported_usage(*language_models: object) -> ReportedUsage:
+    """Total the values that a provider may leave out, without ever showing a part as the total.
+
+    Args:
+        *language_models: LMs whose usage to total; LMs that made no call add nothing.
+
+    Returns:
+        The totals. Every value is ``None`` when no LM made a call.
+    """
+    all_totals: list[LmUsageTotals] = []
+    for language_model in language_models:
+        totals = getattr(language_model, "usage_totals", None)
+        if isinstance(totals, LmUsageTotals) and totals.calls:
+            all_totals.append(totals)
+            continue
+        history = getattr(language_model, "history", None)
+        for entry in history if isinstance(history, list) else ():
+            usage = entry.get("usage") if isinstance(entry, dict) else None
+            split = _usage_in_out_tokens(usage)
+            call = LmUsageTotals(calls=1)
+            if split is None:
+                call.note_missing(None)
+            else:
+                call.add_split(usage, split)
+            all_totals.append(call)
+    if not all_totals:
+        return ReportedUsage(None, None, None)
+    with _USAGE_LOCK:
+        return ReportedUsage(
+            None
+            if any(t.calls_without_cache_read for t in all_totals)
+            else sum(t.cache_read_tokens + t.reported_cache_read_tokens for t in all_totals),
+            None
+            if any(t.calls_without_reasoning for t in all_totals)
+            else sum(t.reasoning_tokens + t.reported_reasoning_tokens for t in all_totals),
+            None if any(t.calls_without_cost for t in all_totals) else sum(t.reported_cost_usd for t in all_totals),
+        )
 
 
 def usage_by_model_from_history(*language_models: object) -> dict[str, tuple[int, int]] | None:
@@ -930,6 +1341,7 @@ def usage_by_model_from_history(*language_models: object) -> dict[str, tuple[int
 
 # Shared with deploy/litellm/custom_callbacks.py, which patches the same handler.
 _SERVED_MODEL_PATCH_FLAG = "_skynet_served_model_patch"
+_PROVIDER_PATCH_FLAG = "_skynet_provider_patch"
 
 
 def canonical_model_id(model: str) -> str:
@@ -984,6 +1396,35 @@ def install_openrouter_served_model_patch() -> None:
 
     setattr(_adopting_handler, _SERVED_MODEL_PATCH_FLAG, True)
     CustomStreamWrapper.handle_openai_chat_completion_chunk = _adopting_handler
+
+
+def install_openrouter_provider_patch() -> None:
+    """Make LiteLLM streams keep the provider that OpenRouter names in each chunk.
+
+    LiteLLM's OpenRouter chunk parser drops the ``provider`` field, but keeps it
+    on a reply that did not stream. The exact context count reads it: a chat
+    goes to a vendor's count endpoint only when that vendor served the chat
+    (SKY-1333). The proxy has the same patch in
+    ``deploy/litellm/custom_callbacks.py``. Idempotent; called once from
+    ``create_app``.
+    """
+    if OpenRouterChatCompletionStreamingHandler is None:
+        logger.warning("litellm openrouter internals moved; exact context counts disabled")
+        return
+    parser = OpenRouterChatCompletionStreamingHandler.chunk_parser
+    if getattr(parser, _PROVIDER_PATCH_FLAG, False):
+        return
+
+    def _provider_keeping_parser(self, chunk):
+        """Parse the chunk, and copy its provider to the parsed chunk."""
+        parsed: Any = parser(self, chunk)
+        provider = chunk.get("provider")
+        if isinstance(provider, str):
+            parsed.provider = provider
+        return parsed
+
+    setattr(_provider_keeping_parser, _PROVIDER_PATCH_FLAG, True)
+    OpenRouterChatCompletionStreamingHandler.chunk_parser = _provider_keeping_parser
 
 
 def served_model_from(language_model: object) -> str | None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -211,3 +212,17 @@ def test_payload_falls_back_to_the_title_and_carries_the_detail() -> None:
     )
 
     assert payload == {"title": "News", "body": "Hi", "url": "/", "tag": "product_news:n1"}
+
+
+@pytest.mark.parametrize(
+    ("cause", "words"),
+    [("sandbox_traffic", "2 GB of network traffic"), ("sandbox_traffic_unmeasured", "could not measure")],
+)
+def test_a_traffic_stop_says_its_true_reason(cause: str, words: str) -> None:
+    """The body names the traffic of the sandbox in the reader's language, never a budget (SKY-1408)."""
+    delivery = _delivery(facts={"score": None, "stop_cause": cause})
+
+    english = push_payload(delivery, "en")["body"]
+    assert words in english
+    assert not re.search("budget|fund", english, re.IGNORECASE)
+    assert re.search("[\u05d0-\u05ea]", push_payload(delivery)["body"])

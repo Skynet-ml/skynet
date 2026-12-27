@@ -9,6 +9,7 @@ import math
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -33,6 +34,7 @@ from ..billing.protected_credentials import (
 )
 from ..billing.protected_execution import bind_protected_sandbox
 from ..billing.runtime import BudgetRuntime, UsagePendingError
+from ..billing.signals import STOP_CAUSE, BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import settings
 from ..constants import OPTIMIZATION_TYPE_BLACKBOX, TOKEN_SOURCE_MANAGED
@@ -42,7 +44,6 @@ from ..models.blackbox import STORED_PAYLOAD_CONTEXT
 from ..sandbox.image_registry import image_registry
 from ..service_gateway.optimization.blackbox.native_runtime import check_native_runtime
 from ..service_gateway.optimization.blackbox.preflight import judge_lifetime_seconds, preflight_lifetime_seconds
-from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..storage import get_job_store
 from ..storage.preflights import PreflightStore
 from ..worker.loop_host import provider_message
@@ -366,6 +367,7 @@ class _Events:
         self.result: dict[str, Any] | None = None
         self.error: str | None = None
         self.error_type: str | None = None
+        self.stop_cause: str | None = None
 
     def put(self, event: dict[str, Any]) -> None:
         """Preserve a real result or error without interpreting optimizer logs as checks."""
@@ -376,6 +378,13 @@ class _Events:
         elif event.get("type") == "error":
             self.error = str(event.get("error") or "Setup execution failed.")
             self.error_type = event.get("error_type")
+        elif event.get("type") == "terminal":
+            # A box that the watch stopped: only a stop with no other cause is the budget.
+            outcome = event["outcome"]
+            self.error = str(outcome.get("message") or "Setup execution failed.")
+            self.stop_cause = (outcome.get("evidence") or {}).get(STOP_CAUSE)
+            if self.stop_cause is None:
+                self.error_type = BudgetInsufficientError.__name__
 
     def evidence(self, gateway: ModelGateway) -> dict[str, Any]:
         """Return the runtime's setup evidence, or raise the failure it reported.
@@ -391,6 +400,9 @@ class _Events:
                 setup.
             ValueError: For any other runtime failure, or when no result came back.
         """
+        # A traffic stop is not about money, so no refusal may take its place.
+        if self.stop_cause is not None:
+            raise ValueError(self.error)
         # ``run_vercel_dspy`` turns every exception into an error event, so the
         # budget stop has to be rebuilt from its type name to reach the
         # ``budget`` check instead of the generic ``setup`` one. A guest model
@@ -443,6 +455,15 @@ def _run_preflight(request: WizardPreflightRequest, user: Any, job_store: Any) -
     evidence = PreflightStore(job_store.engine)
     if request.scope == "execution":
         request = request.model_copy(update={"payload": _canonical_execution_payload(request, user.username)})
+    elif not settings.local_mode:
+        # The evaluation scope skips the run request model, so the hosted refusal reads the raw fields.
+        proposer = request.payload.get("proposer")
+        cli = proposer.get("subscription_cli") if isinstance(proposer, dict) else None
+        check_subscription_clis(
+            SimpleNamespace(
+                proposer=SimpleNamespace(subscription_cli=cli), metric_model=request.payload.get("metric_model")
+            )
+        )
     try:
         snapshot = budgets.get(request.execution_budget_id, user.username)
         if snapshot.revision != request.execution_budget_revision:
@@ -598,7 +619,6 @@ def _perform_preflight(
             lifetime_seconds=lifetime_seconds,
             parent_hosts=PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload) else (),
             provider=payload.get("sandbox_provider"),
-            login_cli=login_cli(payload, local_mode=settings.local_mode),
         )
         protected = gateway.protect_payload(
             payload,
@@ -674,14 +694,18 @@ def _perform_preflight(
                 "Previous provider or sandbox usage is awaiting final confirmation.",
             ),
         )
-    except BudgetInsufficientError as error:
-        # Setup bills the balance only (SKY-925), so a guest that relays a plain budget stop still
-        # ran out of balance, never out of limit. A setup_in_total limit (continuous-plan cycles, or
-        # accounts that turn off wallet setup billing) still bounds setup, so its plain stop names
-        # the limit.
-        on_balance = isinstance(error, AccountFundsError) or not snapshot.setup_in_total
-        field = BALANCE_FIELD if on_balance else None
-        result = {"checks": [_check(BUDGET_CHECK_KEY, "failed", str(error), field)]}
+    except (BudgetInsufficientError, BudgetReached) as error:
+        if getattr(error, "stop_cause", None):
+            # The box stopped on its network traffic: more balance would not help.
+            result = {"checks": [_check("setup", "failed", str(error))]}
+        else:
+            # Setup bills the balance only (SKY-925), so a guest that relays a plain budget stop
+            # still ran out of balance, never out of limit. A setup_in_total limit (continuous-plan
+            # cycles, or accounts that turn off wallet setup billing) still bounds setup, so its
+            # plain stop names the limit.
+            on_balance = isinstance(error, AccountFundsError) or not snapshot.setup_in_total
+            field = BALANCE_FIELD if on_balance else None
+            result = {"checks": [_check(BUDGET_CHECK_KEY, "failed", str(error), field)]}
     except RepoGateError as error:
         result = {
             "checks": [
@@ -836,7 +860,6 @@ def judge_scorer(
             lifetime_seconds=math.ceil(judge_lifetime_seconds(source, case_count)),
             parent_hosts=PACKAGE_REGISTRY_HOSTS,
             provider=source.get("sandbox_provider"),
-            login_cli=login_cli(source, local_mode=settings.local_mode),
         )
         protected = gateway.protect_payload(
             source,

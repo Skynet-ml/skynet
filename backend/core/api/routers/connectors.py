@@ -24,13 +24,14 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Annotated, Any, Literal, TypeVar
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel, Field
 
 from ...billing.mcp_broker import McpEndpointAuthError, McpToolRefusalError, McpToolsBroker
@@ -58,11 +59,11 @@ from ...connectors.dataset_mcp import (
 from ...connectors.github_create_repo import CreatedRepository, RepoCreateError, create_repository_with_files
 from ...connectors.github_repo import RepoFetchError
 from ...connectors.pruning import browse_importable
-from ...connectors.transport import label
+from ...connectors.transport import SecondaryLimitError, label
 from ...connectors.vault import ConnectorSecret, ConnectorVault
 from ...local import git_access, hosted_link
-from ...local.folder_tree import FolderTreeError, folder_entries
-from ...local.picked_folders import is_picked
+from ...local.folder_tree import FolderTreeError, folder_entries, is_private_name
+from ...local.picked_folders import is_picked, picked_root
 from ...service_gateway.agents.repo_browser import folder_root, read_folder_bytes
 from ...storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -73,6 +74,8 @@ from .mcp_connections import end_sign_in
 
 SEARCH_LIMIT_MAX = 100
 GITHUB_FILE_MAX_BYTES = 1024 * 1024
+# A download or a file copy from a chat. FILE_BYTES_MAX in file-source.ts and COPY_FILE_MAX_BYTES in copy-file.ts match it.
+RAW_FILE_MAX_BYTES = 25 * 1024 * 1024
 # GitHub's own rule for a repository name: letters, digits, ``.``, ``-`` and ``_``, at most 100.
 # GitHub itself refuses ``.`` and ``..``; the route maps that refusal to 422.
 GITHUB_REPO_NAME_PATTERN = r"^[A-Za-z0-9._-]{1,100}$"
@@ -329,6 +332,39 @@ class GithubCreatedRepository(BaseModel):
     commit: str
 
 
+def _raw_file(provider: str, path: str, content: bytes | None, too_large: bool) -> Response:
+    """Answer one file's bytes as a plain download that no browser can run.
+
+    Args:
+        provider: Where the file came from, for the error message.
+        path: The file path; its last part names the download.
+        content: The file's bytes, or ``None`` when they were not read.
+        too_large: Whether the file is over ``RAW_FILE_MAX_BYTES``.
+
+    Returns:
+        The bytes, always as ``application/octet-stream``.
+
+    Raises:
+        DomainError: 413 for a file over the limit; 404 for a missing one.
+    """
+    if too_large:
+        raise DomainError(
+            "connectors.import_too_large", status=413, max_mb=round(RAW_FILE_MAX_BYTES / (1024 * 1024), 1)
+        )
+    if content is None:
+        raise DomainError("connectors.not_found", status=404, provider=label(provider))
+    return Response(
+        content=content,
+        media_type="application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(path.rsplit('/', 1)[-1], safe='')}",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Cache-Control": "private, no-store",
+        },
+    )
+
+
 def local_folder(path: str) -> Path:
     """Check that a local folder may be read, and resolve it, with the setup agent's rules (SKY-995).
 
@@ -352,6 +388,31 @@ def local_folder(path: str) -> Path:
     if not is_picked(root, settings.local_state_dir):
         raise DomainError("local.folder_not_picked", status=400)
     return root
+
+
+def _readable_folder(path: str) -> Path:
+    """Resolve a local folder whose files a page may read, as :func:`local_folder`.
+
+    The caller names the folder, so ``<picked>/.git`` as the folder would hide
+    that part from the file checks. The parts below the picked folder count too.
+    A folder that only a ``.gitignore`` above it leaves out stays readable: the
+    user can work in a build folder.
+
+    Args:
+        path: The folder's absolute path.
+
+    Returns:
+        The resolved folder.
+
+    Raises:
+        DomainError: As :func:`local_folder`; 400 ``connectors.invalid_ref`` for a
+            folder with a private part (:func:`is_private_name`) below the picked one.
+    """
+    base = local_folder(path)
+    root = picked_root(base, settings.local_state_dir)
+    if root is None or any(is_private_name(part) for part in base.relative_to(root).parts):
+        raise DomainError("connectors.invalid_ref", status=400)
+    return base
 
 
 def _serving_connection(engine: Any, username: str, provider: str) -> dict[str, Any]:
@@ -652,12 +713,13 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Returns:
             The list envelope; one entry per supported provider.
         """
+        views = vault.views(username)
         entries: list[ConnectorStatus] = []
         for provider, available in [(hf.PROVIDER, hf.oauth_available())] + [
             (name, registry.oauth_available(name)) for name in registry.PROVIDERS
         ]:
             # The Mac never uses an old repository host token, so it does not show it as linked.
-            view = None if settings.local_mode and provider in repo_hosts.HOSTS else vault.get(username, provider)
+            view = None if settings.local_mode and provider in repo_hosts.HOSTS else views.get(provider)
             entries.append(
                 ConnectorStatus(
                     provider=provider,
@@ -1125,6 +1187,38 @@ def create_connectors_router(*, job_store) -> APIRouter:
         """Load the caller's credential for a generic provider; see :func:`connector_secret`."""
         return connector_secret(vault, username, provider)
 
+    def _github_secret(username: str) -> ConnectorSecret:
+        """Load the caller's GitHub credential for the repository picker.
+
+        Args:
+            username: The caller.
+
+        Returns:
+            The credential.
+
+        Raises:
+            DomainError: As :func:`connector_secret`, or GitHub's own failure when it did not answer
+                the token refresh, because a reconnect does not help then.
+        """
+        try:
+            return _secret(username, github.PROVIDER)
+        except DomainError as error:
+            if (outage := generic_oauth.refresh_outage(error)) is not None:
+                raise outage from error
+            raise
+
+    @contextmanager
+    def _picker_limits() -> Generator[None]:
+        """Report GitHub's secondary rate limit to the picker as a limit, not as a refusal that blocks the repository.
+
+        Raises:
+            DomainError: 429 ``connectors.rate_limited`` for that limit; any other failure as it is.
+        """
+        try:
+            yield
+        except SecondaryLimitError as error:
+            raise DomainError("connectors.rate_limited", status=429, params=error.params) from error
+
     def _optional_github_token(username: str) -> str | None:
         """Load the caller's GitHub token, or ``None`` to read a public repository anonymously.
 
@@ -1136,12 +1230,12 @@ def create_connectors_router(*, job_store) -> APIRouter:
             always on the Mac, which uses no GitHub token.
 
         Raises:
-            DomainError: 409 ``connectors.expired`` when the link expired.
+            DomainError: 409 ``connectors.expired`` when the link expired, and as :func:`_github_secret`.
         """
         if settings.local_mode:
             return None
         try:
-            return _secret(username, github.PROVIDER).access_token
+            return _github_secret(username).access_token
         except DomainError as error:
             # An expired link still asks for a reconnect: an anonymous read would hide the user's private repositories.
             if error.code != "connectors.not_connected":
@@ -1167,10 +1261,10 @@ def create_connectors_router(*, job_store) -> APIRouter:
 
         Returns:
             The repositories with their visibility, description, language,
-            default branch and last push. On the Mac, the Mac's own git lists them.
+            default branch and last push. In the desktop app, the computer's own git lists them.
 
         Raises:
-            HTTPException: 502 on the Mac when its git or ``gh`` fails.
+            HTTPException: 502 in the desktop app when the computer's git or ``gh`` fails.
         """
         if method := git_access.method_for(github.PROVIDER):
             try:
@@ -1179,7 +1273,8 @@ def create_connectors_router(*, job_store) -> APIRouter:
                 raise HTTPException(status_code=502, detail=str(error)) from error
             # ``private`` is null for a typed repository that git reads, as the ``/local/git-access`` list sends it.
             return JSONResponse({"repositories": repos})
-        repos = github.list_repositories(_secret(user.username, github.PROVIDER), search)
+        with _picker_limits():
+            repos = github.list_repositories(_github_secret(user.username), search)
         return GithubRepositoriesResponse(repositories=[GithubRepository(**r) for r in repos])
 
     def _create_seeded(
@@ -1256,11 +1351,12 @@ def create_connectors_router(*, job_store) -> APIRouter:
             The new repository, its default branch and the first commit.
 
         Raises:
-            DomainError: 409 ``connectors.not_connected`` when GitHub is not linked.
+            DomainError: 409 ``connectors.not_connected`` when GitHub is not linked, and as :func:`_github_secret`.
             HTTPException: 409 for a taken name, 413 for oversized cases,
                 422 for a name GitHub refuses, 502 when GitHub refuses the request or the first push fails.
         """
-        token = _secret(user.username, github.PROVIDER).access_token
+        with _picker_limits():
+            token = _github_secret(user.username).access_token
         return _create_seeded(
             lambda files: create_repository_with_files(
                 token, body.name, files, private=body.private, description=body.description or None
@@ -1319,17 +1415,18 @@ def create_connectors_router(*, job_store) -> APIRouter:
             repo: The repository as ``owner/name``.
 
         Returns:
-            The default branch and up to 300 branch names. On the Mac, the Mac's own git lists them.
+            The default branch and up to 300 branch names. In the desktop app, the computer's own git lists them.
 
         Raises:
-            HTTPException: 502 on the Mac when its git cannot read the repository.
+            HTTPException: 502 in the desktop app when the computer's git cannot read the repository.
         """
         if method := git_access.method_for(github.PROVIDER):
             try:
                 return GithubBranchesResponse(**git_access.list_branches(method, repo))
             except RepoFetchError as error:
                 raise HTTPException(status_code=502, detail=str(error)) from error
-        return GithubBranchesResponse(**github.list_branches(_optional_github_token(user.username), repo))
+        with _picker_limits():
+            return GithubBranchesResponse(**github.list_branches(_optional_github_token(user.username), repo))
 
     @router.get(
         "/connectors/github/commits",
@@ -1405,6 +1502,35 @@ def create_connectors_router(*, job_store) -> APIRouter:
         token = _optional_github_token(user.username)
         return GithubFileResponse(**github.read_repo_file(token, repo, ref, path, GITHUB_FILE_MAX_BYTES))
 
+    @router.get(
+        "/connectors/github/raw",
+        response_class=Response,
+        summary="Download one file of a GitHub repository at a branch or commit",
+    )
+    def github_repository_raw_file(
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+        repo: str = Query(min_length=3, max_length=201),
+        path: str = Query(min_length=1, max_length=github.FILE_PATH_MAX),
+        ref: str = Query(default="", max_length=255),
+    ) -> Response:
+        """Send one repository file's bytes, for a download, a file copy or an image preview.
+
+        Args:
+            user: Authenticated caller.
+            repo: The repository as ``owner/name``.
+            path: File path inside the repository.
+            ref: Branch name or commit id; empty for the default branch.
+
+        Returns:
+            The file's bytes.
+
+        Raises:
+            DomainError: As :func:`github_repository_file` for a bad path; see also :func:`_raw_file`.
+        """
+        clean = github.clean_file_path(path)
+        found = github.file_at(_optional_github_token(user.username), repo, ref.strip(), clean, RAW_FILE_MAX_BYTES)
+        return _raw_file("github", clean, found["content"], found["too_large"])
+
     # Declared before the ``{provider}`` routes, so ``/connectors/local/...`` keeps its own handlers.
     @router.get(
         "/connectors/local/tree",
@@ -1427,7 +1553,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
         Raises:
             DomainError: See :func:`local_folder`.
         """
-        base = local_folder(path)
+        base = _readable_folder(path)
         try:
             entries, truncated = folder_entries(base)
         except (FolderTreeError, OSError):
@@ -1460,7 +1586,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
                 absolute, walks out with ``..``, names a ``.env*`` file or goes
                 through a link; see also :func:`local_folder`.
         """
-        base = local_folder(path)
+        base = _readable_folder(path)
         try:
             # The reader checks this one path against the run's copy filter, so a click never walks the whole folder.
             content, cut = read_folder_bytes(base, file, GITHUB_FILE_MAX_BYTES)
@@ -1480,6 +1606,40 @@ def create_connectors_router(*, job_store) -> APIRouter:
         except UnicodeDecodeError:
             return GithubFileResponse(path=file, binary=True)
         return GithubFileResponse(path=file, text=text)
+
+    @router.get(
+        "/connectors/local/raw",
+        response_class=Response,
+        summary="Download one file of a local folder (desktop app only)",
+    )
+    def local_folder_raw_file(
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+        path: str = Query(min_length=1, max_length=LOCAL_FOLDER_PATH_MAX),
+        file: str = Query(min_length=1, max_length=github.FILE_PATH_MAX),
+    ) -> Response:
+        """Send one local folder file's bytes, under the same rules as :func:`local_folder_file`.
+
+        Args:
+            user: Authenticated caller.
+            path: The folder's absolute path.
+            file: The file path from the folder root.
+
+        Returns:
+            The file's bytes.
+
+        Raises:
+            DomainError: As :func:`local_folder_file` for a refused path; see also :func:`_raw_file`.
+        """
+        base = _readable_folder(path)
+        try:
+            content, cut = read_folder_bytes(base, file, RAW_FILE_MAX_BYTES)
+        except DomainError as error:
+            if error.code != "connectors.not_found":
+                raise
+            return _raw_file("local", file, None, False)
+        except (FolderTreeError, OSError):
+            raise DomainError("connectors.invalid_ref", status=400) from None
+        return _raw_file("local", file, content, cut)
 
     # Declared after the GitHub routes, so ``/connectors/github/...`` keeps its own handlers.
     @router.get(
@@ -1613,6 +1773,38 @@ def create_connectors_router(*, job_store) -> APIRouter:
         secret = _secret(user.username, provider)
         return GithubFileResponse(**module.read_repo_file(secret.access_token, repo, ref, path, GITHUB_FILE_MAX_BYTES))
 
+    @router.get(
+        "/connectors/{provider}/raw",
+        response_class=Response,
+        summary="Download one file of a GitLab repository at a branch or commit",
+    )
+    def host_repository_raw_file(
+        provider: OtherRepoHost,
+        user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)],
+        repo: str = Query(min_length=3, max_length=REPO_PATH_MAX),
+        path: str = Query(min_length=1, max_length=github.FILE_PATH_MAX),
+        ref: str = Query(default="", max_length=255),
+    ) -> Response:
+        """Send one repository file's bytes, for a download, a file copy or an image preview.
+
+        Args:
+            provider: ``gitlab``.
+            user: Authenticated caller.
+            repo: The repository path.
+            path: File path inside the repository.
+            ref: Branch name or commit id; empty for the default branch.
+
+        Returns:
+            The file's bytes.
+
+        Raises:
+            DomainError: As :func:`host_repository_file` for a bad path; see also :func:`_raw_file`.
+        """
+        clean = github.clean_file_path(path)
+        token = _secret(user.username, provider).access_token
+        found = repo_hosts.host(provider).file_at(token, repo, ref.strip(), clean, RAW_FILE_MAX_BYTES)
+        return _raw_file(provider, clean, found["content"], found["too_large"])
+
     @router.put(
         "/connectors/{provider}/credentials",
         response_model=ConnectorListResponse,
@@ -1635,7 +1827,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 400 when the provider rejects the credentials; 409
-                for a repository host on the Mac; 503 when the vault key is unset.
+                for a repository host in the desktop app; 503 when the vault key is unset.
         """
         module = registry.get_provider(provider)
         refuse_mac_repo_host(provider)
@@ -1696,7 +1888,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
 
         Raises:
             DomainError: 404 when the provider has no OAuth flow; 409 for a
-                repository host on the Mac; 503 when its OAuth app or the vault
+                repository host in the desktop app; 503 when its OAuth app or the vault
                 is not configured.
         """
         module = registry.get_provider(provider)
@@ -1778,7 +1970,7 @@ def create_connectors_router(*, job_store) -> APIRouter:
             DomainError: 400 for a forged, expired or other-provider state, or
                 a refused code; 403 when another user started the sign-in;
                 404 when the provider has no OAuth flow; 409 for a repository
-                host on the Mac; 503 when its OAuth app or the vault is not configured.
+                host in the desktop app; 503 when its OAuth app or the vault is not configured.
         """
         module = registry.get_provider(provider)
         if provider not in registry.OAUTH_PROVIDERS:

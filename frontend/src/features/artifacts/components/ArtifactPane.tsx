@@ -2,8 +2,12 @@
 
 import * as React from "react";
 
+import { artifactEdits, type EditsInRows } from "@/shared/lib/list-edits";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { useAfterPaint } from "@/shared/lib/use-after-paint";
+import { cn } from "@/shared/lib/utils";
 import type { EdgeCaseNode } from "@/shared/types/hardening";
+import { fillWritten, type Message } from "@/shared/ui/agent/model-parts";
 import { Warning } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
@@ -13,14 +17,14 @@ import {
   deleteArtifact,
   getArtifact,
   getArtifactSetup,
-  listArtifactVersions,
+  getArtifactVersion,
   renameArtifact,
 } from "../lib/api";
 import type { BridgeApi } from "../lib/bridge-host";
-import type { Artifact, ArtifactSetup, ArtifactVersion } from "../lib/types";
+import type { Artifact, ArtifactSetup } from "../lib/types";
 import { ArtifactHeader, type ArtifactView } from "./ArtifactHeader";
 import { ArtifactFrame, FrameLoading } from "./ArtifactFrame";
-import { artifactInfo, saveForShare, useArtifactActions } from "./ArtifactActions";
+import { artifactInfo, renameTitle, saveForShare, useArtifactActions } from "./ArtifactActions";
 import { ArtifactCode, ArtifactPreview } from "./renderers";
 import { SetupStage } from "./SetupStage";
 import { VersionSwitcher } from "./VersionSwitcher";
@@ -38,7 +42,7 @@ function HeaderActions({ artifact, onChange }: { artifact: Artifact; onChange: (
       chat: artifact.conversation_id ? undefined : null,
     }),
     rename: async (title) => {
-      await renameArtifact(artifact.id, title);
+      await renameTitle(artifact.id, title, renameArtifact);
       onChange();
     },
     share: () => saveForShare(artifact.id),
@@ -58,12 +62,12 @@ function HeaderActions({ artifact, onChange }: { artifact: Artifact; onChange: (
 
 type Load =
   | { status: "loading" }
-  | { status: "ready"; artifact: Artifact; versions: readonly ArtifactVersion[]; setup: ArtifactSetup | null }
+  | { status: "ready"; artifact: Artifact; setup: ArtifactSetup | null }
   | { status: "error" }
   | { status: "deleted" };
 
 /**
- * Read an artifact and its versions each time its tab asks.
+ * Read an artifact, with its newest version, each time its tab asks.
  *
  * Args:
  *   id: The artifact, or null for a new one the agent still writes.
@@ -72,26 +76,34 @@ type Load =
  *     version, so it does not stay on screen.
  *
  * Returns:
- *   The load state and a retry.
+ *   The load state, a retry, and whether the state answers the newest read.
  */
-function useArtifact(id: string | null, reload: number, saved: number): [Load, () => void] {
+function useArtifact(id: string | null, reload: number, saved: number): [Load, () => void, boolean] {
   const [attempt, setAttempt] = React.useState(0);
-  const [load, setLoad] = React.useState<{ id: string; key: string; reload: number; load: Load } | null>(null);
+  const [load, setLoad] = React.useState<{
+    id: string;
+    key: string;
+    reload: number;
+    load: Load;
+    /** The renames that the read artifact already holds. */
+    edits: EditsInRows;
+  } | null>(null);
+  artifactEdits.useEdits();
   const key = `${id}:${reload}:${attempt}`;
   React.useEffect(() => {
     if (!id) return;
     let live = true;
-    // A failed versions read is a failed load: an old version needs the list to show.
-    // A failed setup read is one too, so a shared UI never renders before its setup (SKY-1057).
-    Promise.all([getArtifact(id), listArtifactVersions(id), getArtifactSetup(id)]).then(
-      ([artifact, versions, setup]) => {
+    const edits = artifactEdits.savedNow();
+    // A failed setup read is a failed load, so a shared UI never renders before its setup (SKY-1057).
+    Promise.all([getArtifact(id), getArtifactSetup(id)]).then(
+      ([artifact, setup]) => {
         const stage = setup?.state ? setup : null;
-        if (live) setLoad({ id, key, reload, load: { status: "ready", artifact, versions, setup: stage } });
+        if (live) setLoad({ id, key, reload, edits, load: { status: "ready", artifact, setup: stage } });
       },
       (error: unknown) => {
         if (!live) return;
         const gone = error instanceof ArtifactApiError && error.status === 404;
-        setLoad({ id, key, reload, load: { status: gone ? "deleted" : "error" } });
+        setLoad({ id, key, reload, edits, load: { status: gone ? "deleted" : "error" } });
       },
     );
     return () => {
@@ -103,7 +115,62 @@ function useArtifact(id: string | null, reload: number, saved: number): [Load, (
   const current =
     load &&
     (load.key === key || (load.id === id && load.reload >= saved && load.load.status === "ready"));
-  return [current ? load.load : { status: "loading" }, retry];
+  let shown: Load = current ? load.load : { status: "loading" };
+  if (load && shown.status === "ready") {
+    const [artifact] = artifactEdits.show([shown.artifact], load.edits, (row) => row.id);
+    shown = { ...shown, artifact: artifact! };
+  }
+  return [shown, retry, load?.key === key];
+}
+
+/**
+ * Read one old version of an artifact when the pane shows it.
+ *
+ * Args:
+ *   id: The artifact.
+ *   number: A version before the latest, or null when the pane shows the latest.
+ *   reload: Bumps when the tab opens again, so a failed read runs again.
+ *   onMissing: Called on a 404; every number up to the latest exists, so the artifact is probably deleted.
+ *
+ * Returns:
+ *   The version's `content`: undefined before the answer, null when the artifact
+ *   has no such version. `failed` tells that the read failed, and `retry` reads again.
+ */
+function useOldVersion(
+  id: string | null,
+  number: number | null,
+  reload: number,
+  onMissing: () => void,
+): { content: string | null | undefined; failed: boolean; retry: () => void } {
+  // Only the latest version can change, so an old one is read once.
+  const [read, setRead] = React.useState<Readonly<Record<string, string | null>>>({});
+  const [failed, setFailed] = React.useState<string | null>(null);
+  const [attempt, setAttempt] = React.useState(0);
+  const key = `${id}:${number}`;
+  const content = read[key];
+  const known = content !== undefined;
+  React.useEffect(() => {
+    if (!id || number === null || known) return;
+    let live = true;
+    // A late answer goes under its own key, so it never shows as another version.
+    const keep = (text: string | null) => setRead((all) => ({ ...all, [key]: text }));
+    getArtifactVersion(id, number).then(
+      (version) => keep(version.content),
+      (error: unknown) => {
+        if (!live) return;
+        if (error instanceof ArtifactApiError && error.status === 404) {
+          keep(null);
+          onMissing();
+        } else setFailed(key);
+      },
+    );
+    return () => {
+      live = false;
+      setFailed(null);
+    };
+  }, [attempt, id, key, known, number, onMissing, reload]);
+  const retry = React.useCallback(() => setAttempt((n) => n + 1), []);
+  return { content, failed: failed === key, retry };
 }
 
 function Notice({ children, action }: { children: React.ReactNode; action?: React.ReactNode }) {
@@ -116,7 +183,26 @@ function Notice({ children, action }: { children: React.ReactNode; action?: Reac
 }
 
 /**
- * One artifact's view: the header, the old-version and error notices, and
+ * One of the two stacked views. The change is a fade only, and `visibility`
+ * hides the covered one: `display: none` would resize a running page to zero.
+ */
+function Layer({ on, className, children }: { on: boolean; className?: string; children: React.ReactNode }) {
+  return (
+    <div
+      inert={!on}
+      className={cn(
+        "absolute inset-0 transition-[opacity,visibility] duration-150 ease-out",
+        !on && "invisible",
+        className,
+      )}
+    >
+      {children}
+    </div>
+  );
+}
+
+/**
+ * One artifact's view: the header, the error notice, and
  * the Preview or Code body. While the agent writes, Code shows the text so
  * far and Preview shows a loading cover of the same size.
  */
@@ -133,27 +219,28 @@ export function ArtifactPane({
   /** The loaded artifact's title, so the tab and the dialog name it. */
   onTitle?: (title: string) => void;
   /** Send a preview error to the agent; absent when the host has no chat. */
-  onSendError?: (prompt: string) => void;
+  onSendError?: (prompt: Message) => void;
   onBack?: () => void;
   /** Bring the chat on screen, then call `show`, when given, to scroll to the version's card. */
   onShowChat?: (show?: () => void) => void;
 }) {
-  const [load, retry] = useArtifact(tab.id, tab.reload, tab.saved);
+  const [load, retry, fresh] = useArtifact(tab.id, tab.reload, tab.saved);
   const [view, setView] = React.useState<ArtifactView>("preview");
   const [error, setError] = React.useState<{ content: string; message: string } | null>(null);
+  // The content whose other view stays mounted under this one, so going back is instant.
+  // Only a view the user opened is kept: a preview never runs before its first look.
+  const [kept, setKept] = React.useState<string | null>(null);
 
   const artifact = load.status === "ready" ? load.artifact : null;
-  const versions = load.status === "ready" ? load.versions : [];
   const setup = load.status === "ready" ? load.setup : null;
   const latest = artifact?.latest_version ?? 0;
-  // Only a loaded artifact knows its latest version, so no notice shows while it loads or fails.
-  // A version that the list does not have shows the latest.
-  const picked =
-    !tab.writing && artifact && tab.version !== null && tab.version < latest
-      ? versions.find((v) => v.number === tab.version)
-      : undefined;
-  const old = picked ? picked.number : null;
-  const saved = picked ? picked.content : (artifact?.content ?? null);
+  // Only a loaded artifact knows its latest version, so no old version shows while it loads or fails.
+  const asked = !tab.writing && artifact && tab.version !== null && tab.version < latest ? tab.version : null;
+  const version = useOldVersion(tab.id, asked, tab.reload, retry);
+  // A missing version waits for the artifact's own read, which tells a deleted artifact.
+  // An artifact that still exists shows its latest.
+  const old = version.content === null && fresh ? null : asked;
+  const saved = old === null ? (artifact?.content ?? null) : (version.content ?? null);
   // An edit by replacement sends no full text, so its draft keeps the saved text.
   const content = tab.writing ? (tab.draft ?? saved) : saved;
   const kind = artifact?.kind ?? tab.kind;
@@ -166,22 +253,32 @@ export function ArtifactPane({
   React.useEffect(() => {
     if (loadedTitle) onTitleRef.current?.(loadedTitle);
   }, [loadedTitle]);
+  // Another version leaves no kept view: both would draw again, one of them out of sight.
+  if (kept !== null && kept !== content) setKept(null);
+  // The header follows a version click at once; the body comes one paint later,
+  // because a page runs its script on the app's own thread.
+  const drawn = useAfterPaint(content);
+  // After a wait for content, `drawn` can still hold the version before it for one paint.
+  const [covered, setCovered] = React.useState(content === null);
+  if (covered ? content !== null && drawn === content : content === null) setCovered(!covered);
   const shownError = error && error.content === content ? error.message : null;
   const reportError = React.useCallback(
     (message: string) => {
-      if (content !== null) setError({ content, message });
+      if (drawn !== null) setError({ content: drawn, message });
     },
-    [content],
+    [drawn],
   );
 
-  let body: React.ReactNode;
+  const pending = setup?.state === "pending";
+  let body: React.ReactNode = null;
+  let preview: React.ReactNode = null;
+  let code: React.ReactNode = null;
   if (tab.writing) {
-    body =
-      view === "code" && content !== null ? (
-        <ArtifactCode content={content} kind={kind ?? "code"} title={title} />
-      ) : (
-        <FrameLoading label={msg("artifacts.writing")} />
-      );
+    if (view === "code" && content !== null) {
+      code = <ArtifactCode content={content} kind={kind ?? "code"} title={title} />;
+    } else {
+      body = <FrameLoading label={msg("artifacts.writing")} />;
+    }
   } else if (tab.failed) {
     body = (
       <p className="flex items-center gap-2 p-4 text-sm text-muted-foreground">
@@ -191,26 +288,28 @@ export function ArtifactPane({
     );
   } else if (load.status === "deleted") {
     body = <p className="p-4 text-sm text-muted-foreground">{msg("artifacts.deleted")}</p>;
-  } else if (load.status === "error") {
+  } else if (load.status === "error" || version.failed) {
     body = (
       <div className="flex flex-col items-start gap-2 p-4 text-sm text-muted-foreground">
         <p>{msg("artifacts.load_failed")}</p>
-        <Button variant="outline" size="xs" onClick={retry}>
+        <Button variant="outline" size="xs" onClick={version.failed ? version.retry : retry}>
           {msg("artifacts.retry")}
         </Button>
       </div>
     );
-  } else if (content === null || !kind) {
-    body = <FrameLoading label={msg("artifacts.loading")} />;
-  } else if (view === "code") {
-    body = <ArtifactCode content={content} kind={kind} title={title} />;
-  } else if (setup?.state === "pending") {
-    // The code view stays open, so the receiver can read the code before it runs.
-    body = <SetupStage setup={setup} onConfirmed={retry} />;
+  } else if (content === null || drawn === null || covered || !kind) {
+    body = <FrameLoading />;
   } else {
-    body = (
-      <ArtifactPreview content={content} kind={kind} title={title} onError={reportError} artifactId={tab.id} />
-    );
+    const both = kept === drawn;
+    if (view === "code" || both) code = <ArtifactCode content={drawn} kind={kind} title={title} />;
+    if (pending) {
+      // The code view stays open, so the receiver can read the code before it runs.
+      if (view === "preview") preview = <SetupStage setup={setup} onConfirmed={retry} />;
+    } else if (view === "preview" || both) {
+      preview = (
+        <ArtifactPreview content={drawn} kind={kind} title={title} onError={reportError} artifactId={tab.id} />
+      );
+    }
   }
 
   return (
@@ -221,22 +320,27 @@ export function ArtifactPane({
         content={content}
         view={view}
         onView={(next) => {
-          // A preview that mounts again reports its own errors again.
-          if (next !== view) setError(null);
+          if (next === view) return;
+          if (next === "code" && shownError) {
+            // A preview that failed mounts again on return, and reports its own errors again.
+            setError(null);
+            setKept(null);
+          } else {
+            setKept(pending || tab.writing ? null : content);
+          }
           setView(next);
         }}
         onBack={onBack}
         actions={
           // A shared UI waiting for its setup stage is not the receiver's yet, so it has no Share.
-          artifact && !tab.writing && setup?.state !== "pending" ? (
+          artifact && !tab.writing && !pending ? (
             <HeaderActions artifact={artifact} onChange={retry} />
           ) : null
         }
         versions={
-          artifact && versions.length > 0 && !tab.writing ? (
+          artifact && latest > 0 && !tab.writing ? (
             <VersionSwitcher
               artifactId={artifact.id}
-              versions={versions}
               shown={old ?? latest}
               latest={latest}
               onPick={onVersion}
@@ -244,17 +348,6 @@ export function ArtifactPane({
           ) : null
         }
       />
-      {old !== null && (
-        <Notice
-          action={
-            <Button variant="outline" size="xs" onClick={() => onVersion(null)}>
-              {msg("artifacts.show_latest")}
-            </Button>
-          }
-        >
-          {formatMsg("artifacts.old_version", { n: old, latest })}
-        </Notice>
-      )}
       {shownError && (
         <Notice
           action={
@@ -263,7 +356,9 @@ export function ArtifactPane({
                 variant="outline"
                 size="xs"
                 onClick={() => {
-                  onSendError(formatMsg("artifacts.fix_prompt", { title, error: shownError }));
+                  onSendError(
+                    fillWritten({ title, error: shownError }, (values) => formatMsg("artifacts.fix_prompt", values)),
+                  );
                   // The sent message shows in the chat, so the send brings the chat on screen as "Show in chat" does.
                   onShowChat?.();
                 }}
@@ -284,7 +379,18 @@ export function ArtifactPane({
           </span>
         </Notice>
       )}
-      <div className="relative min-h-0 flex-1">{body}</div>
+      <div className="relative min-h-0 flex-1">
+        {body}
+        {preview && <Layer on={view === "preview"}>{preview}</Layer>}
+        {code && (
+          <Layer
+            on={view === "code"}
+            className={cn("bg-background", view === "code" ? "starting:opacity-0" : "opacity-0")}
+          >
+            {code}
+          </Layer>
+        )}
+      </div>
     </div>
   );
 }

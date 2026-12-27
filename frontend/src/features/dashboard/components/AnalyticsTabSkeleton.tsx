@@ -9,7 +9,13 @@ import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import type { DashboardAnalyticsJob } from "@/shared/lib/api";
 import { AnalyticsSection } from "./AnalyticsSection";
-import { KpiCard, kpiLabels, RangeControl } from "./AnalyticsParts";
+import {
+  heightWithLegend,
+  KPI_PANEL_CLASS,
+  KpiCard,
+  kpiLabels,
+  RangeControl,
+} from "./AnalyticsParts";
 import { Leaderboard, OptimizerTable } from "./AnalyticsTables";
 import { ANALYTICS_LAYOUT_KEY, type AnalyticsShape } from "../lib/analytics-shape";
 import type { OptimizerRow } from "../lib/transform-chart-data";
@@ -176,8 +182,8 @@ export function AnalyticsTabSkeleton() {
       <div>
         <div className="pointer-events-none space-y-6">
           {shape.kpis && (
-            <div>
-              <div className="grid auto-rows-fr grid-cols-2 gap-3 sm:grid-cols-3 sm:gap-4 xl:grid-cols-5">
+            <div className={KPI_PANEL_CLASS}>
+              <div className="grid auto-rows-fr">
                 {kpiLabels().map((label, i) => (
                   <KpiCard
                     key={i}
@@ -191,8 +197,8 @@ export function AnalyticsTabSkeleton() {
           )}
 
           <div>
-            <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-              <div className="grid gap-6 md:grid-cols-2">
+            <AnalyticsSection title={<SectionTitle />} className="@container border-border/60">
+              <div className="grid gap-6 @min-[48rem]:grid-cols-2">
                 <ChartPanel height={240} />
                 <ChartPanel height={240} />
               </div>
@@ -201,7 +207,11 @@ export function AnalyticsTabSkeleton() {
 
           <div>
             <AnalyticsSection title={<SectionTitle />} className="border-border/60">
-              <Skeleton height={220} borderRadius={10} containerClassName="block leading-none" />
+              <Skeleton
+                height={heightWithLegend(220)}
+                borderRadius={10}
+                containerClassName="block leading-none"
+              />
             </AnalyticsSection>
           </div>
 

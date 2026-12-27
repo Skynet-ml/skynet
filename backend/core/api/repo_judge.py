@@ -42,9 +42,10 @@ from ..billing.budgets import (
     BudgetService,
     BudgetSnapshot,
 )
+from ..billing.operation_pricing import UnpricedOperationError
 from ..billing.protected_execution import protected_image
 from ..billing.runtime import UsagePendingError
-from ..billing.signals import BudgetReached
+from ..billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from ..config import settings
 from ..connectors import repo_hosts
 from ..connectors.github_repo import RepoFetchError, commit_diff
@@ -105,6 +106,7 @@ from .routers.submissions import (
     _persistable_payload,
     run_budget_uncapped,
 )
+from .run_refusal import failure_reason, run_refused
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +122,17 @@ _MESSAGE_CHARS = 2000
 ENDED_DETAIL = "This judge session ended. Call get_run with session_id for its final score."
 _END_MESSAGE = "The judge session ended and scored its best version once."
 _NO_FINAL_MESSAGE = "The budget ran out before the final score, so the session has no held-out score."
+# More budget does not prevent these stops, so the message must not name the budget.
+_NO_FINAL_TRAFFIC_MESSAGES = {
+    TRAFFIC_USED: (
+        "The sandbox of the final score used the network traffic that was reserved for it, "
+        "so the session has no held-out score."
+    ),
+    TRAFFIC_UNMEASURED: (
+        "The sandbox of the final score stopped because Skynet could not measure its network traffic, "
+        "so the session has no held-out score."
+    ),
+}
 # A retry can succeed after these failures, so a call does not store them as its result.
 _TRANSIENT_ERRORS = (RepoFetchError, InfrastructureInterruptionError, SandboxTransientError)
 _API_CODE_CHARS = 64
@@ -294,6 +307,7 @@ def open_session(
         DomainError: 402 without balance, 404 when the caller cannot read the
             library dataset, 409 for a quota or budget conflict, 422 when that
             dataset has no rows.
+        JudgeError: When Docker cannot get the desktop app's sandbox image.
         JudgePendingError: When a concurrent call opens the same session.
     """
     payload = request
@@ -318,7 +332,7 @@ def open_session(
         _enforce_balance(job_store, username, payload.token_source)
     repo = payload.target.repo
     if repo is None:
-        raise DomainError("submission.validation_failed", status=400)
+        raise run_refused([failure_reason("The run has no repository.")], status=400)
     if not repo.commit:
         # Every call diffs and stages against this one tree, so a branch is pinned once.
         provider = repo_hosts.provider_of(repo.model_dump())
@@ -329,6 +343,11 @@ def open_session(
             repo.commit = git_access.resolve_commit(mac_git, repo.repository, repo.branch)
         else:
             repo.commit = repo_hosts.resolve_commit(provider, token, repo.repository, repo.branch)
+    # Before the budget and the row: getting the image can fail, and a retry then opens the session (SKY-1472).
+    try:
+        image = protected_image(settings)
+    except UnpricedOperationError as error:
+        raise JudgeError("judge.sandbox_unavailable", str(error)[:_MESSAGE_CHARS]) from error
     budgets = BudgetService(engine=job_store.engine)
     try:
         budget = budgets.find_by_creation_key(username, budget_key) if budget_key else None
@@ -411,7 +430,6 @@ def open_session(
         except BudgetError:
             logger.warning("judge session %s: the budget did not close", session_id)
         return session_id
-    image = protected_image(settings)
     if image is not None:
         job_store.pin_sandbox_image(session_id, image)
     logger.info("Opened judge session %s for draft %s", session_id, draft_id)
@@ -928,7 +946,7 @@ def judge_call(
         if problems:
             raise _RefusedError(" ".join(problems))
 
-    budget_ended = False
+    ended_by: str | None = None
     transient = False
     error: JudgeError | None = None
     try:
@@ -988,7 +1006,7 @@ def judge_call(
                     },
                 )
             except (BudgetReached, BudgetInsufficientError) as exc:
-                budget_ended = True
+                ended_by = "traffic" if getattr(exc, "stop_cause", None) else "budget"
                 document = store.finish(
                     identity, claim_token=token_, status="failed", result=_failure("judge.session_ended", str(exc))
                 )
@@ -1029,8 +1047,8 @@ def judge_call(
         raise JudgePendingError(
             "A temporary repository or sandbox failure stopped the call. Call again with the same arguments."
         )
-    if budget_ended:
-        ended = end_session(job_store, job_store.get_job(session_id), ended_by="budget")
+    if ended_by is not None:
+        ended = end_session(job_store, job_store.get_job(session_id), ended_by=ended_by)
         return _ended_answer(session_id, ended.status)
     if error is not None:
         raise JudgeError(error.code, error.detail[:_MESSAGE_CHARS])
@@ -1309,7 +1327,7 @@ def _final_result(
         seed: The session's seed.
         split: The session's stored ``split``, or ``None`` for the default.
         held_out: Whether ``final`` used only held-out cases.
-        ended_by: ``budget`` or ``stop_run``.
+        ended_by: ``budget``, ``traffic`` or ``stop_run``.
         calls: How many calls the session scored.
         started: ``time.perf_counter()`` when the end started.
         image: The pinned sandbox image, or ``None``.
@@ -1422,7 +1440,7 @@ def end_session(job_store: Any, job: dict[str, Any], *, ended_by: str) -> JobCan
     Args:
         job_store: Store that holds the session, its budget and its evidence.
         job: The session's job record, with its payload.
-        ended_by: ``budget`` or ``stop_run``; an earlier end's value wins.
+        ended_by: ``budget``, ``traffic`` or ``stop_run``; an earlier end's value wins.
 
     Returns:
         The session id and its stored status, also when another writer
@@ -1528,8 +1546,9 @@ def end_session(job_store: Any, job: dict[str, Any], *, ended_by: str) -> JobCan
                 # A fenced owner must not end the session: its finish fails, and the retry checks the budget again.
                 store.finish(identity, claim_token=token, status="pending", result=waiting)
                 raise DomainError("budget.pending", status=409) from error
-            except (BudgetReached, BudgetInsufficientError):
-                _stop(job_store, job, "stopped", _NO_FINAL_MESSAGE)
+            except (BudgetReached, BudgetInsufficientError) as error:
+                cause = getattr(error, "stop_cause", None)
+                _stop(job_store, job, "stopped", _NO_FINAL_TRAFFIC_MESSAGES.get(cause, _NO_FINAL_MESSAGE))
             except Exception as error:
                 temporary = _temporary(error) and failures + 1 < _TEMPORARY_FAILURE_LIMIT
                 _log_api_failure(session_id, error, temporary=temporary, what="The final score")

@@ -86,30 +86,30 @@ function ResultRow({
       onClick={onOpen}
       aria-label={formatMsg("explore.row.open_aria", { name: title })}
       data-active={active || undefined}
-      className={`group relative flex flex-col gap-2 rounded-lg px-3 py-4 transition-[background-color,transform] duration-150 ease-out cursor-pointer hover:bg-accent/30 focus-visible:outline-none focus-visible:bg-accent/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45 ${
+      className={`group relative flex flex-col gap-2 rounded-lg px-3 py-4 transition-[background-color,transform] duration-150 ease-out cursor-pointer hover:bg-accent/30 focus-visible:outline-none focus-visible:bg-accent/40 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${
         active ? "bg-accent/40 ring-2 ring-inset ring-primary/45" : ""
       }`}
     >
       <div className="flex items-baseline justify-between gap-4">
-        <h3 className="min-w-0 flex-1 text-start text-[15.5px] font-medium leading-snug tracking-tight text-foreground/90 transition-colors group-hover:text-foreground">
+        <h3 className="min-w-0 flex-1 text-start text-[15.5px]! font-medium! leading-snug! tracking-tight text-foreground/90 transition-colors group-hover:text-foreground">
           <Highlighted text={title} tokens={tokens} />
         </h3>
       </div>
 
       {summary && (
-        <p className="line-clamp-2 max-w-[72ch] text-start text-[13.5px] leading-relaxed text-foreground/55">
+        <p className="line-clamp-2 max-w-[72ch] text-start text-[13.5px] leading-relaxed text-muted-foreground">
           <Highlighted text={summary} tokens={tokens} />
         </p>
       )}
 
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-foreground/50">
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-muted-foreground">
         {searchType === "semantic" && row.relevance != null && (
           <RelevanceBadge relevance={row.relevance} />
         )}
         <time
           dateTime={row.created_at ?? undefined}
           title={row.created_at ?? undefined}
-          className="ms-auto text-foreground/45 tabular-nums"
+          className="ms-auto tabular-nums"
         >
           {dateText}
         </time>

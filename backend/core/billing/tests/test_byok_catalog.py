@@ -9,16 +9,21 @@ the account holds no verified key for.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from cryptography.fernet import Fernet
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from core.api.auth import AuthenticatedUser, get_authenticated_user
 from core.api.model_catalog import CatalogModel, CatalogProvider, ModelCatalogResponse
-from core.api.routers.billing import _byok_catalog_for_user, _invalidate_byok_user_catalog
+from core.api.routers.billing import _invalidate_byok_user_catalog, byok_catalog_for_user, create_billing_router
 from core.api.routers.models import DiscoverModelsResponse
 from core.billing.byok_vault import ProviderKeyVault
 from core.config import settings
@@ -84,13 +89,25 @@ def _save_verified(
     label: str | None = None,
     api_base: str | None = None,
 ) -> None:
-    """Save a key that verifies without touching the network."""
+    """Save a key that verifies without touching the network.
+
+    Args:
+        vault: The vault that stores the key.
+        provider: The provider slug.
+        secret: The API key.
+        label: Optional connection label.
+        api_base: Optional custom endpoint URL.
+    """
     with patch.object(ProviderKeyVault, "_probe", return_value="verified"):
         vault.save_key(ALICE, provider, secret, label=label, api_base=api_base)
 
 
 def test_custom_catalog_fetches_models_with_stored_secret(vault: ProviderKeyVault) -> None:
-    """A verified custom connection discovers models without exposing its key."""
+    """A verified custom connection discovers models without exposing its key.
+
+    Args:
+        vault: Isolated provider-key vault.
+    """
     _save_verified(
         vault,
         "custom",
@@ -112,7 +129,7 @@ def test_custom_catalog_fetches_models_with_stored_secret(vault: ProviderKeyVaul
             return_value=discovered,
         ) as discover,
     ):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     discover.assert_called_once_with("https://inference.example/v1", "private-secret", limit=None)
     assert catalog.providers == []
@@ -136,7 +153,7 @@ def test_mac_app_catalog_keeps_custom_endpoint_models(vault: ProviderKeyVault, m
         patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
         patch("core.api.routers.billing.probe_byok_provider_models", return_value=None),
     ):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     custom = [model for model in catalog.models if model.byok_provider == "silk"]
     assert [(m.value, m.reasoning_efforts, m.supports_thinking) for m in custom] == [
@@ -187,7 +204,7 @@ def test_mac_app_custom_endpoint_model_shows_a_slider_only_when_declared(
         ),
         patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
     ):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     rows = {m.value: (m.supports_thinking, m.reasoning_efforts) for m in catalog.models}
     assert rows == {
@@ -221,7 +238,7 @@ def test_mac_app_catalog_lists_only_endpoints_a_run_can_use(
             side_effect=lambda base, *_, **__: DiscoverModelsResponse(models=served[base], base_url=base),
         ),
     ):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     assert [(m.value, m.byok_provider) for m in catalog.models] == [("openai::openai/a-model", "openai")]
     assert [p.slug for p in catalog.providers] == ["openai"]
@@ -244,8 +261,8 @@ def test_mac_app_catalog_adds_nothing_while_a_custom_endpoint_is_down(
         patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
         patch("core.api.routers.billing.discover_models_at_endpoint", side_effect=[down, discovered]),
     ):
-        outage = _byok_catalog_for_user(vault, ALICE)
-        recovered = _byok_catalog_for_user(vault, ALICE)
+        outage = byok_catalog_for_user(vault, ALICE)
+        recovered = byok_catalog_for_user(vault, ALICE)
 
     assert (outage.models, outage.providers) == ([], [])
     assert [model.value for model in recovered.models] == ["openai::openai/silk"]
@@ -273,7 +290,7 @@ def test_mac_app_catalog_ignores_a_stored_allowed_models_list(
         patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
         patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
     ):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     assert [model.value for model in catalog.models] == ["openai::openai/ok", "openai::openai/no"]
 
@@ -299,7 +316,7 @@ def test_mac_app_catalog_keeps_one_row_for_each_key_that_lists_a_model(
         ),
         patch("core.api.routers.billing.probe_byok_provider_models", return_value=None),
     ):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     assert sorted((m.value, m.byok_provider) for m in catalog.models) == [
         ("custom::openai/gpt-4o", "custom"),
@@ -312,26 +329,34 @@ def test_mac_app_catalog_keeps_one_row_for_each_key_that_lists_a_model(
 def test_custom_catalog_is_scoped_to_the_authenticated_account(
     vault: ProviderKeyVault,
 ) -> None:
-    """Another account cannot see models discovered through someone else's connection."""
+    """Another account cannot see models discovered through someone else's connection.
+
+    Args:
+        vault: Isolated provider-key vault.
+    """
     _save_verified(vault, "custom", "private-secret", api_base="https://inference.example/v1")
     with patch(
         "core.api.routers.billing.get_byok_catalog_cached",
         return_value=ModelCatalogResponse(providers=[], models=[]),
     ):
-        catalog = _byok_catalog_for_user(vault, "bob@example.com")
+        catalog = byok_catalog_for_user(vault, "bob@example.com")
 
     assert catalog.providers == []
     assert catalog.models == []
 
 
 def test_only_providers_with_a_verified_key_are_listed(vault: ProviderKeyVault) -> None:
-    """A direct OpenAI key surfaces OpenAI models only — never OpenRouter's."""
+    """A direct OpenAI key surfaces OpenAI models only — never OpenRouter's.
+
+    Args:
+        vault: Isolated provider-key vault.
+    """
     _save_verified(vault, "openai", "sk-openai")
     with (
         patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
         patch("core.api.routers.billing.probe_byok_provider_models", return_value=None),
     ):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     assert [provider.slug for provider in catalog.providers] == ["openai"]
     assert {model.value for model in catalog.models} == {"openai/gpt-4o", "openai/gpt-4.1"}
@@ -339,20 +364,28 @@ def test_only_providers_with_a_verified_key_are_listed(vault: ProviderKeyVault) 
 
 
 def test_unverified_key_contributes_nothing(vault: ProviderKeyVault) -> None:
-    """A legacy key stored as invalid does not unlock its provider's models."""
+    """A legacy key stored as invalid does not unlock its provider's models.
+
+    Args:
+        vault: Isolated provider-key vault.
+    """
     _save_verified(vault, "openai", "sk-bad")
     with Session(vault._engine) as session:
         session.query(BillingProviderKeyModel).filter_by(username=ALICE).update({"status": "invalid"})
         session.commit()
     with patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     assert catalog.providers == []
     assert catalog.models == []
 
 
 def test_live_listing_narrows_static_models_and_adds_declared_chat_models(vault: ProviderKeyVault) -> None:
-    """Only models the key's ``/models`` listing reports survive; new chat models join."""
+    """Only models the key's ``/models`` listing reports survive; new chat models join.
+
+    Args:
+        vault: Isolated provider-key vault.
+    """
     _save_verified(vault, "openrouter", "sk-or")
     deployed = {
         "anthropic/claude-3-haiku": {"architecture": {"output_modalities": ["text"]}},
@@ -369,7 +402,7 @@ def test_live_listing_narrows_static_models_and_adds_declared_chat_models(vault:
         patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
         patch("core.api.routers.billing.probe_byok_provider_models", return_value=deployed) as probe,
     ):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     probe.assert_called_once_with("openrouter", "sk-or")
     assert [provider.slug for provider in catalog.providers] == ["openrouter"]
@@ -382,19 +415,27 @@ def test_live_listing_narrows_static_models_and_adds_declared_chat_models(vault:
 
 
 def test_probe_failure_falls_back_to_static_models(vault: ProviderKeyVault) -> None:
-    """When the provider cannot be listed, its static registry models stand in."""
+    """When the provider cannot be listed, its static registry models stand in.
+
+    Args:
+        vault: Isolated provider-key vault.
+    """
     _save_verified(vault, "openrouter", "sk-or")
     with (
         patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
         patch("core.api.routers.billing.probe_byok_provider_models", return_value=None),
     ):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     assert {model.value for model in catalog.models} == {"openrouter/anthropic/claude-3-haiku"}
 
 
 def test_custom_endpoint_replaces_the_provider_static_models(vault: ProviderKeyVault) -> None:
-    """An OpenAI key pointed at a custom gateway lists that gateway's models, not the registry."""
+    """An OpenAI key pointed at a custom gateway lists that gateway's models, not the registry.
+
+    Args:
+        vault: Isolated provider-key vault.
+    """
     _save_verified(vault, "openai", "sk-gw", api_base="https://gateway.example/v1")
     discovered = DiscoverModelsResponse(models=["gateway-chat"], base_url="https://gateway.example/v1")
     with (
@@ -402,7 +443,7 @@ def test_custom_endpoint_replaces_the_provider_static_models(vault: ProviderKeyV
         patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered),
         patch("core.api.routers.billing.probe_byok_provider_models") as probe,
     ):
-        catalog = _byok_catalog_for_user(vault, ALICE)
+        catalog = byok_catalog_for_user(vault, ALICE)
 
     probe.assert_not_called()
     assert catalog.providers == []
@@ -410,19 +451,71 @@ def test_custom_endpoint_replaces_the_provider_static_models(vault: ProviderKeyV
 
 
 def test_catalog_is_cached_per_account_until_keys_change(vault: ProviderKeyVault) -> None:
-    """Repeated reads reuse the live listing; a key change refetches."""
+    """Repeated reads reuse the live listing; a key change refetches.
+
+    Args:
+        vault: Isolated provider-key vault.
+    """
     _save_verified(vault, "openai", "sk-openai")
     with (
         patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
         patch("core.api.routers.billing.probe_byok_provider_models", return_value=None) as probe,
     ):
-        first = _byok_catalog_for_user(vault, ALICE)
-        second = _byok_catalog_for_user(vault, ALICE)
+        first = byok_catalog_for_user(vault, ALICE)
+        second = byok_catalog_for_user(vault, ALICE)
         assert second is first
         assert probe.call_count == 1
 
         _save_verified(vault, "openrouter", "sk-or")
-        third = _byok_catalog_for_user(vault, ALICE)
+        third = byok_catalog_for_user(vault, ALICE)
 
     assert probe.call_count == 3
     assert [provider.slug for provider in third.providers] == ["openai", "openrouter"]
+
+
+def test_only_the_chat_menu_lists_a_custom_endpoints_models(
+    vault: ProviderKeyVault, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The run picker keeps its list whichever menu asks first, and a deleted key leaves both lists (SKY-1708).
+
+    Args:
+        vault: Isolated provider-key vault.
+        monkeypatch: Turns off local mode.
+    """
+    monkeypatch.setattr(settings, "local_mode", False)
+    # The route reads the keys in another thread than the test.
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    vault = ProviderKeyVault(engine=engine)
+    _save_verified(vault, "openai", "sk-openai")
+    _save_verified(vault, "silk", "private-secret", label="Silk", api_base="https://inference.example/v1")
+    discovered = DiscoverModelsResponse(models=["silk-large"], base_url="https://inference.example/v1")
+    app = FastAPI()
+    app.include_router(create_billing_router(job_store=SimpleNamespace(engine=engine)))
+    app.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(ALICE, "user", ())
+    client = TestClient(app)
+
+    def values(query: str) -> set[str]:
+        """Return the listed model ids of one request.
+
+        Args:
+            query: The query string.
+        """
+        body = client.get(f"/billing/byok/models{query}").json()
+        assert "private-secret" not in str(body)
+        return {model["value"] for model in body["models"]}
+
+    run_models = {"openai/gpt-4o", "openai/gpt-4.1"}
+    with (
+        patch("core.api.routers.billing.get_byok_catalog_cached", return_value=_static_catalog()),
+        patch("core.api.routers.billing.discover_models_at_endpoint", return_value=discovered) as discover,
+        patch("core.api.routers.billing.probe_byok_provider_models", return_value=None),
+    ):
+        for _ in range(2):
+            assert values("?chat=true") == {*run_models, "silk::openai/silk-large"}
+            assert values("") == run_models
+        # Each list has its own cache entry.
+        assert discover.call_count == 2
+        [silk] = [key.id for key in vault.list_keys(ALICE).keys if key.provider == "silk"]
+        assert client.delete(f"/billing/byok/keys/{silk}").status_code in (200, 204)
+        assert values("?chat=true") == values("") == run_models

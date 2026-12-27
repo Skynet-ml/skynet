@@ -14,7 +14,7 @@ import httpx
 import pytest
 from vercel.sandbox import SandboxApiError
 
-from core.billing.model_gateway import _sandbox_failure_kind
+from core.billing.model_gateway import _sandbox_error_frame
 from core.billing.signals import BudgetReached
 from core.billing.vercel_usage import proposer_hosts
 from core.exceptions import DETERMINISTIC_FAILURE, INFRASTRUCTURE_INTERRUPTION, ServiceError
@@ -700,14 +700,8 @@ class BudgetStoppedSession(FakeSession):
             )
         except BudgetReached as error:
             stop = error
-        remote_sandbox._raise_remote_error(
-            {
-                "type": "error",
-                "error_type": type(stop).__name__,
-                "failure_kind": _sandbox_failure_kind(stop),
-                "message": str(stop),
-            }
-        )
+            stop.evidence["stop_cause"] = "sandbox_traffic"
+        remote_sandbox._raise_remote_error(_sandbox_error_frame(stop))
         raise AssertionError("unreachable")
 
 
@@ -740,6 +734,12 @@ def test_a_guest_box_that_stops_for_budget_ends_the_run_budget_reached(monkeypat
     assert event["outcome"]["status"] == "stopped"
     assert event["outcome"]["stop_reason"] == "budget_reached"
     assert event["outcome"]["message"] == "budget gone"
+    assert event["outcome"]["evidence"] == {
+        "candidate_origin": None,
+        "final_evaluation_completed": False,
+        "final_evaluation_reason": "budget_reached",
+        "stop_cause": "sandbox_traffic",
+    }
 
 
 class ProbedSession(FakeSession):

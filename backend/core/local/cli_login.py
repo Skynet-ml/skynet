@@ -1,6 +1,7 @@
 """Start a vendor CLI's sign-in or sign-out from the Skynet app.
 
-Every vendor CLI runs in a VM, never on the host (SKY-1219). When the Mac app
+This sign-in runs the CLI in a VM, not on the host (SKY-1219). Chats and local
+optimization runs use the user's own CLI on the Mac instead. When the Mac app
 runs its boxes as Apple container VMs and the CLI is installed in its own
 login folder, ``cli_login_folders`` does the work (SKY-1215). Sign-in runs
 ``claude setup-token``, ``codex login --device-auth`` or ``agy login
@@ -16,6 +17,7 @@ sign-out answer ``error``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from ..config import Settings
@@ -24,7 +26,11 @@ from .cli_catalog import CliProvider
 
 
 def start_cli_login(
-    cli: CliProvider, settings: Settings, *, url_wait: float = cli_login_folders.URL_WAIT_SECONDS
+    cli: CliProvider,
+    settings: Settings,
+    *,
+    url_wait: float = cli_login_folders.URL_WAIT_SECONDS,
+    on_signed_in: Callable[[], object] | None = None,
 ) -> dict[str, Any]:
     """Start the CLI's sign-in in a helper VM, or return the one that already runs.
 
@@ -32,6 +38,7 @@ def start_cli_login(
         cli: The CLI to sign in.
         settings: Settings with the sandbox provider and the state folder.
         url_wait: How long to wait for the CLI to print its URL.
+        on_signed_in: Called when the sign-in worked; see ``cli_login_folders.start_login``.
 
     Returns:
         The answer of ``cli_login_folders.start_login``: ``{status, url,
@@ -40,7 +47,7 @@ def start_cli_login(
     """
     if not cli_login_folders.uses_login_folder(cli, settings):
         return {"status": "error", "url": None, "seconds_left": None}
-    return cli_login_folders.start_login(cli, settings, url_wait=url_wait)
+    return cli_login_folders.start_login(cli, settings, url_wait=url_wait, on_signed_in=on_signed_in)
 
 
 def sign_out_cli(cli: CliProvider, settings: Settings) -> dict[str, str]:

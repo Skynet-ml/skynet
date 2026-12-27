@@ -8,7 +8,6 @@ import { NumberInput } from "@/shared/ui/number-input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Segmented } from "@/shared/ui/segmented";
-import { SUBSCRIPTION_MAX_PARALLEL_SESSIONS, type SubscriptionCli } from "@/shared/lib/cli-providers";
 import { msg } from "@/shared/lib/messages";
 import { tip, type TooltipKey } from "@/shared/lib/tooltips";
 import type { MessageKey } from "@/shared/lib/generated/ui-catalog";
@@ -17,12 +16,13 @@ import type {
   BlackboxShinkaSettings,
 } from "@/shared/types/api";
 
+import { sessionCap } from "../../lib/run-cli";
 import {
   PARENT_SELECTION_FIELDS,
   SHINKA_LIMITS,
   type ShinkaStepperField,
 } from "../../lib/shinka-settings";
-import { Disclosure } from "../Disclosure";
+import { Disclosure } from "@/shared/ui/disclosure";
 import { Field } from "./shared";
 
 const PARENT_SELECTIONS: ReadonlyArray<{
@@ -80,7 +80,7 @@ export function ShinkaSettingsPanel({
   /** Overrides the disclosure title, e.g. with plainer guided copy. */
   label?: string;
   /** The proposer's CLI subscription; it caps the parallel proposals (SKY-1248). */
-  subscriptionCli?: SubscriptionCli | null;
+  subscriptionCli?: string | null;
 }) {
   const updateShinka = (patch: Partial<BlackboxShinkaSettings>) => onChange({ ...s, ...patch });
 
@@ -88,7 +88,7 @@ export function ShinkaSettingsPanel({
     const { min, step } = SHINKA_LIMITS[field];
     const max =
       field === "max_parallel_proposals" && subscriptionCli
-        ? Math.min(SHINKA_LIMITS[field].max, SUBSCRIPTION_MAX_PARALLEL_SESSIONS[subscriptionCli])
+        ? Math.min(SHINKA_LIMITS[field].max, sessionCap(subscriptionCli))
         : SHINKA_LIMITS[field].max;
     const id = `bb-shinka-${field}`;
     return (

@@ -14,11 +14,12 @@ directly.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -258,6 +259,66 @@ def _client(store: _MemStore, username: str) -> TestClient:
     app.include_router(create_optimizations_router(job_store=store, get_worker_ref=lambda: None))
     app.dependency_overrides[get_authenticated_user] = lambda: _user(username)
     return TestClient(app, raise_server_exceptions=False)
+
+
+def _get_with_statements(store: _MemStore, username: str, path: str) -> tuple[dict[str, Any], str]:
+    """Read one route and return its body with the SQL it sent.
+
+    Args:
+        store: The seeded store.
+        username: Caller identity.
+        path: Route path and query.
+
+    Returns:
+        The JSON body and every statement, joined.
+    """
+    statements: list[str] = []
+    client = _client(store, username)
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql))
+    response = client.get(path)
+    assert response.status_code == 200, response.text
+    return response.json(), "\n".join(statements)
+
+
+@pytest.mark.parametrize(
+    ("username", "path"), [("alice", "/optimizations/sidebar"), ("bob", "/optimizations/shared-with-me")]
+)
+def test_sidebar_lists_read_the_repository_but_no_result_or_counts(username: str, path: str) -> None:
+    """Both sidebar lists name the run's repository and skip the reads that they never show.
+
+    Args:
+        username: The owner, or the member who was invited.
+        path: The sidebar list of that caller.
+    """
+    store = _store_with_grant("viewer")
+    repo = {"provider": "github", "repository": "acme/ranker"}
+    store.update_job("opt-1", payload={"username": "alice", "target": {"kind": "repo", "repo": repo}})
+
+    body, sql = _get_with_statements(store, username, path)
+
+    [item] = body["items"]
+    assert (item["repo_provider"], item["repository"], item["repo_path"]) == ("github", "acme/ranker", None)
+    assert "jobs.payload" in sql
+    assert "jobs.result" not in sql.replace("jobs.result_availability", "")
+    assert "job_logs" not in sql
+    assert "job_progress_events" not in sql
+
+
+@pytest.mark.parametrize("query", ["", "?include_shared=true"])
+def test_runs_list_reads_the_result_scores_but_no_payload(query: str) -> None:
+    """The runs list shows the scores and never reads the payload.
+
+    Args:
+        query: The owner list, or the union with the shared runs.
+    """
+    store = _store_with_grant("viewer")
+    store.update_job("opt-1", result={"baseline_score": 0.25, "best_score": 0.75})
+
+    body, sql = _get_with_statements(store, "bob" if query else "alice", f"/optimizations{query}")
+
+    [item] = body["items"]
+    assert (item["baseline_test_metric"], item["optimized_test_metric"]) == (0.25, 0.75)
+    assert "jobs.payload" not in sql.replace("jobs.payload_overview", "")
 
 
 def test_shared_with_me_endpoint_lists_with_role() -> None:

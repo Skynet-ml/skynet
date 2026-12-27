@@ -373,30 +373,19 @@ def test_a_command_time_limit_replaces_the_layer_limit_for_that_command(
     assert (kept.timed_out, longer.timed_out, shorter.timed_out) == (True, False, True)
 
 
-def test_only_a_login_run_opens_a_box_with_the_login_and_keeps_the_command_lifetime(
+def test_a_command_with_its_own_limit_opens_a_box_that_lives_long_enough(
     trees: TreeStore, step_log: StepLogStore
 ) -> None:
-    """A plain command box gets no login mount; a ``login`` command box gets it and its own lifetime (SKY-1246)."""
+    """A call's limit sets the lifetime of its box; a call with no limit keeps the layer's lifetime (SKY-1246)."""
     runtime: Any = _Runtime()
     candidates = RuntimeBoxSource(runtime, _SPEC, command_lifetime=lambda timeout: timeout + 60)
     sandbox = TreeSandbox(trees, step_log, candidates, _Source(runtime))
     start = _tree(trees, {})
 
     sandbox.run(_step(1), start, "true", [])
-    sandbox.run(_step(2), start, "true", [], timeout_seconds=30, login=True)
-    sandbox.run(_step(3), start, "true", [], timeout_seconds=30)
+    sandbox.run(_step(2), start, "true", [], timeout_seconds=30)
 
-    assert [spec.login for spec in runtime.specs] == [False, True, False]
-    assert [spec.lifetime_seconds for spec in runtime.specs[1:]] == [90, 90]
-
-
-def test_a_login_run_on_a_source_that_keeps_boxes_is_refused(trees: TreeStore, step_log: StepLogStore) -> None:
-    """Only a fresh-box source can mount the login, so a leased box never carries a login copy to a next step."""
-    lease: Any = object()
-    sandbox = TreeSandbox(trees, step_log, lease, _Source(_Runtime()))
-
-    with pytest.raises(ValueError, match="CLI login"):
-        sandbox.run(_step(), _tree(trees, {}), "true", [], login=True)
+    assert [spec.lifetime_seconds for spec in runtime.specs] == [_SPEC.lifetime_seconds, 90]
 
 
 def test_each_run_gets_a_fresh_box(trees: TreeStore, step_log: StepLogStore) -> None:

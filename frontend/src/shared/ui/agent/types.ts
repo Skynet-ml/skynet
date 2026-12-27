@@ -1,5 +1,7 @@
+import type { NarrationPart } from "@/shared/lib/narration";
 import type { ThinkingSegment } from "@/shared/lib/thinking-segments";
 import type { MediaAttachment } from "./media-attachments";
+import type { ModelParts } from "./model-parts";
 
 export type AgentStatus = "idle" | "streaming" | "queued" | "done" | "error";
 
@@ -25,6 +27,22 @@ export interface AgentToolCall {
   userDeclined?: boolean;
 }
 
+export type StartStepId =
+  "repository" | "setup" | "sandbox" | "agent" | "traffic" | "traffic_unknown";
+export type StartStepState = "waiting" | "active" | "done" | "skipped" | "failed";
+
+/** One step of the first start of a web chat's sandbox. */
+export interface StartStep {
+  id: StartStepId;
+  state: StartStepState;
+  /** The setup script really runs now, so this start is a slow one. */
+  fresh?: boolean;
+  /** The sandbox starts from the files that an earlier setup saved. */
+  savedCopy?: boolean;
+  /** Why the step failed; a setup script's output. */
+  problem?: string;
+}
+
 export interface AgentMessage {
   role: "assistant" | "user";
   content: string;
@@ -35,8 +53,20 @@ export interface AgentMessage {
   stats?: TurnStats | null;
   /** A user turn the app sent on the user's behalf: the transcript shows no bubble for it. */
   hidden?: boolean;
+  /** A user message sent into a running turn: it starts no turn of its own. */
+  steer?: boolean;
+  /** A user turn that a loop or a schedule started: the transcript labels it, and it is not the user's message. */
+  scheduled?: { title: string };
+  /** A user turn that the server refused for a scheduled run. It is the last message, and it goes before any later one. */
+  unsent?: boolean;
+  /** The saved message that an unsent edit replaces: its text, and how many earlier user messages have that text. */
+  editOf?: { text: string; occurrence: number };
   /** Images, video and audio sent with a user turn; each id is the stored file's id. */
   media?: readonly MediaAttachment[];
+  /** The models a user turn tags, as picked in the "@" menu. */
+  modelTags?: readonly ModelTag[];
+  /** The places in a user turn's `content` that the user did not write; no name in them acts. */
+  modelParts?: ModelParts;
   /**
    * The turn's reasoning, one segment per stretch between tool calls or
    * prose, kept on the message so it streams live and earlier turns still show it.
@@ -44,6 +74,8 @@ export interface AgentMessage {
   thinkingSegments?: readonly ThinkingSegment[];
   /** What the agent said it would do this turn, shown above its activity. */
   plan?: string | null;
+  /** How the start of the chat's sandbox goes. Only the chat's owner gets it from a saved chat. */
+  startSteps?: readonly StartStep[];
   /** When the message was sent, in epoch ms. Older saved messages have none. */
   createdAt?: number;
   /**
@@ -57,24 +89,60 @@ export interface AgentMessage {
   sideCents?: number;
   /** A local CLI's progress text in the turn; it is not the reply. */
   commentary?: string;
+  /** The same progress text cut at the tool calls, so each part heads the steps after it. */
+  narration?: readonly NarrationPart[];
   /** The local CLI's latest to-do list in the turn. */
   todos?: TodoList;
   /** The local CLI's retry, rate-limit and other notices in the turn, oldest first. */
   notices?: readonly ProviderNotice[];
   /** `plan` is a plan-mode turn's proposed plan, which the user can run. */
   proposedPlan?: boolean;
+  /**
+   * The mode a user message was sent in, only on this screen: `plan`, or either mode on a message
+   * that the server refused. A retry after an error keeps it.
+   */
+  interactionMode?: "default" | "plan";
+}
+
+/** A model or CLI that a message tags, so the chat's agent gives it a part of the work. */
+export interface ModelTag {
+  /** The model id a request sends. */
+  value: string;
+  /** The model's name, with its CLI or key when it has one. */
+  label: string;
+  /** The reasoning effort the user chose; without it the chat's agent chooses. */
+  effort?: string;
+  /**
+   * Where the tag stands in the message's Markdown text: the start and the end of each place. The
+   * user's pick or typing makes it. Without it, as in an older message, the text shows no tag.
+   */
+  at?: ReadonlyArray<readonly [number, number]>;
 }
 
 /** One step of a local CLI's to-do list. */
 export interface TodoStep {
   step: string;
   status: "pending" | "in_progress" | "completed";
+  /** The text shown while the step runs (Claude's `activeForm`), for example "Running tests". */
+  activeForm?: string;
 }
 
 /** A local CLI's whole to-do list; each update replaces the last one. */
 export interface TodoList {
   explanation: string;
   steps: TodoStep[];
+  /** The turn was stopped or failed, so its open steps stay on screen. */
+  cutShort?: boolean;
+}
+
+/** The CLI account that reached its usage limit, and the accounts that can continue the chat. */
+export interface AccountLimit {
+  /** The CLI's provider id. */
+  provider: string;
+  account: { id: string; name: string };
+  others: Array<{ id: string; name: string }>;
+  /** When the limit resets (ms), or null when the CLI does not say. */
+  resetsAt: number | null;
 }
 
 /** A local CLI's notice in the turn, for example a retry or a rate limit. */
@@ -83,6 +151,8 @@ export interface ProviderNotice {
   kind: string;
   message: string;
   retryInS: number | null;
+  /** Set for a usage limit when another account of the CLI can continue; the notice then has no message. */
+  limit?: AccountLimit;
   /** When the notice arrived (ms); it places the notice among the turn's calls. */
   at?: number;
 }
@@ -100,14 +170,42 @@ export interface ChatCompaction {
   createdAt: string;
 }
 
+/** Who paid for a turn: Skynet credits, the user's own provider key, or a CLI's account. */
+export interface TurnAccount {
+  kind: "managed" | "own_key" | "cli";
+  /** The key's provider, or the CLI's provider id. */
+  provider?: string | null;
+  /** The user's name for the key. */
+  label?: string | null;
+  /** The CLI account's id. A stored turn names the account only by it. */
+  id?: string | null;
+  /** The user's name for the CLI account, from an older version. */
+  name?: string | null;
+  /** Only in a live turn, or in one that an older version stored. */
+  email?: string | null;
+  plan?: string | null;
+}
+
 /** Token usage, cost and timing of one agent turn, as the backend measured it. */
 export interface TurnStats {
   inputTokens: number | null;
+  /** The part of `inputTokens` read from the prompt cache. */
+  cachedInputTokens?: number | null;
   outputTokens: number | null;
+  /** The part of `outputTokens` the model spent on reasoning. */
+  reasoningTokens?: number | null;
   /** Output tokens of the reply alone, without side calls such as thinking labels. */
   replyOutputTokens?: number | null;
   /** Billed cost in US cents. */
   cents: number | null;
+  /** What providers reported for calls on the user's own keys, in dollars. Skynet does not charge it. */
+  ownKeyUsd?: number | null;
+  /** A call reported no cost, so the known cost is only a part. Unset on a turn from before this field. */
+  costPartial?: boolean;
+  /** Null when the turn's payer is not known. */
+  account?: TurnAccount | null;
+  /** The reader is not the payer, so the backend left out the account and the cost. */
+  private?: boolean;
   /** The part of `cents` that the turn's chat compaction took. */
   compactionCents?: number | null;
   durationMs: number | null;
@@ -151,12 +249,26 @@ export interface AskedQuestion {
   multiSelect: boolean;
 }
 
+/** One answered question, as the transcript's answered card shows it. */
+export interface AnsweredItem {
+  question: string;
+  /** The answer as sent: the picked labels, then the typed text, joined by ", ". */
+  answer: string;
+  /** The question's options, so the card shows them all with the picked ones marked. */
+  options: QuestionChoice[];
+  picks: string[];
+  /** Text the user gave that is not an option; empty when unused. */
+  other: string;
+}
+
 /** The user's answer to one asked question so far. */
 export interface AskAnswer {
   /** Picked option labels. */
   picks: string[];
   /** Text typed in the question's "Other" row; empty when unused. */
   other: string;
+  /** The places in `other` that the user did not write, such as text of a recalled message. */
+  otherParts?: ModelParts;
 }
 
 // The answer picker's rules: pure, so ask-user.test.ts covers them without a DOM.
@@ -188,14 +300,27 @@ export function unansweredCount(questions: readonly AskedQuestion[], answers: re
   return questions.filter((q, i) => answerValues(q, answers[i]).length === 0).length;
 }
 
-/** The picker's steps: each question, then a review step when there are several. */
-export function stepCount(questionCount: number): number {
-  return questionCount > 1 ? questionCount + 1 : questionCount;
+/** Move `delta` questions, held inside the questions; the picker has no review step. */
+export function moveStep(step: number, delta: number, questionCount: number): number {
+  return Math.min(Math.max(step + delta, 0), questionCount - 1);
 }
 
-/** Move `delta` steps, held inside the picker's steps. */
-export function moveStep(step: number, delta: number, questionCount: number): number {
-  return Math.min(Math.max(step + delta, 0), stepCount(questionCount) - 1);
+/**
+ * The first unanswered question after `from`, wrapping around.
+ *
+ * Returns:
+ *   Its index, or null when every question has an answer and the picker sends.
+ */
+export function nextUnanswered(
+  questions: readonly AskedQuestion[],
+  answers: readonly AskAnswer[],
+  from: number,
+): number | null {
+  for (let k = 1; k <= questions.length; k++) {
+    const index = (from + k) % questions.length;
+    if (answerValues(questions[index]!, answers[index]).length === 0) return index;
+  }
+  return null;
 }
 
 /** The step move of a Left or Right arrow key; the arrows swap in a right-to-left layout. */

@@ -273,7 +273,7 @@ def test_run_all_leaves_the_swarm_out_by_default(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(sys, "argv", ["run_all"])
     names = run_all._parse_args().scenarios.split(",")
     assert "swarm_10k" not in names
-    assert {"reference_shapes", "chaos_gate", "mixed_realistic"} <= set(names)
+    assert {"reference_shapes", "chaos_gate"} <= set(names)
 
 
 def test_run_all_reports_a_scenario_that_raises_as_failed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -284,12 +284,8 @@ def test_run_all_reports_a_scenario_that_raises_as_failed(monkeypatch: pytest.Mo
         tmp_path: Holds the reports.
     """
 
-    async def first(api_url: str, mock_lm_url: str) -> Any:
+    async def first() -> Any:
         """Return a passed result.
-
-        Args:
-            api_url: Not used.
-            mock_lm_url: Not used.
 
         Returns:
             A result whose gate passed.
@@ -298,12 +294,8 @@ def test_run_all_reports_a_scenario_that_raises_as_failed(monkeypatch: pytest.Mo
         result.slo_passed = True
         return result
 
-    async def second(api_url: str, mock_lm_url: str) -> Any:
+    async def second() -> Any:
         """Fail as a scenario does with a bad knob value.
-
-        Args:
-            api_url: Not used.
-            mock_lm_url: Not used.
 
         Raises:
             ValueError: Always.
@@ -311,7 +303,6 @@ def test_run_all_reports_a_scenario_that_raises_as_failed(monkeypatch: pytest.Mo
         raise ValueError("bad knob: 10k")
 
     monkeypatch.setattr(run_all, "_SCENARIOS", {"first": first, "second": second})
-    monkeypatch.setattr(run_all, "_IN_PROCESS_SCENARIOS", frozenset({"first", "second"}))
     monkeypatch.setattr(run_all, "_ensure_env", lambda args: None)
     monkeypatch.setattr(sys, "argv", ["run_all", "--scenarios=first,second", f"--results-dir={tmp_path}"])
     assert run_all.main() == 1
@@ -2905,106 +2896,18 @@ def test_swarm_pack_cleanup_fails_on_a_key_that_s3_did_not_delete(
     assert s3.deleted == ["packs/w/0", "packs/w/1"]
 
 
-def test_run_all_starts_no_stack_for_in_process_scenarios(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Check that ``run_all`` with only in-process scenarios starts, waits for and warms no stack.
-
-    Args:
-        monkeypatch: Sets the command line, and makes each stack step fail the test.
-        tmp_path: The report folder.
-    """
-    monkeypatch.setattr(
-        sys, "argv", ["run_all", "--scenarios=reference_shapes,chaos_gate,swarm_10k", f"--results-dir={tmp_path}"]
-    )
-    monkeypatch.setattr(run_all, "_ensure_env", lambda args: None)
-    for name in ("_bring_up", "_wait_for_http", "warm_validation_cache", "_bring_down"):
-        monkeypatch.setattr(run_all, name, _no_start)
-    ran: list[str] = []
-    result = ScenarioMetrics("reference_shapes").finish()
-    result.slo_passed = True
-
-    async def run_scenarios(names: list[str], api_url: str, mock_lm_url: str) -> list[Any]:
-        """Record the scenario names and return one passed result.
-
-        Args:
-            names: The scenario names.
-            api_url: Not used.
-            mock_lm_url: Not used.
-
-        Returns:
-            The passed result.
-        """
-        ran.extend(names)
-        return [result]
-
-    monkeypatch.setattr(run_all, "_run_scenarios", run_scenarios)
-    assert asyncio.run(run_all._async_main()) == 0
-    assert ran == ["reference_shapes", "chaos_gate", "swarm_10k"]
-
-
-def test_run_all_starts_the_stack_once_for_a_mixed_scenario_list(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Check that ``run_all`` starts, waits for, warms and stops the stack once when one scenario needs it.
-
-    Args:
-        monkeypatch: Sets the command line, and counts each stack step.
-        tmp_path: The report folder.
-    """
-    monkeypatch.setattr(
-        sys, "argv", ["run_all", "--scenarios=submission_burst,chaos_gate", f"--results-dir={tmp_path}"]
-    )
-    monkeypatch.setattr(run_all, "_ensure_env", lambda args: None)
-    calls: list[str] = []
-    monkeypatch.setattr(run_all, "_bring_up", lambda args: calls.append("up"))
-    monkeypatch.setattr(run_all, "_wait_for_http", lambda url: calls.append(f"wait {url.rsplit('/', 1)[-1]}"))
-    monkeypatch.setattr(run_all, "_bring_down", lambda args: calls.append("down"))
-
-    async def warm(api_url: str) -> dict[str, Any]:
-        """Record the warm-up and return empty figures.
-
-        Args:
-            api_url: Not used.
-
-        Returns:
-            Figures with no calls.
-        """
-        calls.append("warm")
-        return {"calls": 0, "failures": 0, "elapsed_seconds": 0.0, "latencies_ms": []}
-
-    async def run_scenarios(names: list[str], api_url: str, mock_lm_url: str) -> list[Any]:
-        """Return one passed result.
-
-        Args:
-            names: Not used.
-            api_url: Not used.
-            mock_lm_url: Not used.
-
-        Returns:
-            The passed result.
-        """
-        result = ScenarioMetrics("chaos_gate").finish()
-        result.slo_passed = True
-        return [result]
-
-    monkeypatch.setattr(run_all, "warm_validation_cache", warm)
-    monkeypatch.setattr(run_all, "_run_scenarios", run_scenarios)
-    assert asyncio.run(run_all._async_main()) == 0
-    assert calls == ["up", "wait health", "wait login", "warm", "down"]
-
-
-def test_run_all_refuses_an_unknown_scenario_before_the_stack(
+def test_run_all_refuses_an_unknown_scenario_before_it_runs_any(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Check that ``run_all`` stops on an unknown scenario name before it starts the stack or any scenario.
+    """Check that ``run_all`` stops on an unknown scenario name before it runs any scenario.
 
     Args:
-        monkeypatch: Sets the command line with a typo, and makes each stack step and scenario fail the test.
+        monkeypatch: Sets the command line with a typo, and makes a scenario run fail the test.
         capsys: Reads the error message.
     """
     monkeypatch.setattr(sys, "argv", ["run_all", "--scenarios=reference_shapes,chaos_gat"])
     monkeypatch.setattr(run_all, "_ensure_env", lambda args: None)
-    for name in ("_bring_up", "_wait_for_http", "warm_validation_cache", "_bring_down", "_run_scenarios"):
-        monkeypatch.setattr(run_all, name, _no_start)
+    monkeypatch.setattr(run_all, "_run_scenarios", _no_start)
     assert asyncio.run(run_all._async_main()) == 2
     assert "unknown scenario(s): chaos_gat" in capsys.readouterr().err
 
@@ -3323,17 +3226,8 @@ def test_run_all_sets_each_scenario_knob_from_its_flag(monkeypatch: pytest.Monke
     Args:
         monkeypatch: Sets the command line and the environment.
     """
-    defaults = [
-        "BACKEND_AUTH_SECRET",
-        "LOAD_TEST_DB_URL",
-        "LOAD_TEST_API_URL",
-        "LOAD_TEST_FRONTEND_URL",
-        "LOAD_TEST_MOCK_LM_URL",
-        "LOAD_TEST_COMPOSE_FILE",
-        "LOAD_TEST_COMPOSE_PROJECT",
-    ]
-    for name in defaults + [env_name for _, env_name, _ in run_all._SCENARIO_KNOBS]:
-        monkeypatch.delenv(name, raising=False)
+    for _, env_name, _ in run_all._SCENARIO_KNOBS:
+        monkeypatch.delenv(env_name, raising=False)
     monkeypatch.setenv("LOAD_TEST_CHAOS_RUNS_PER_SHAPE", "7")
     # The flag must replace a value that the environment already holds.
     monkeypatch.setenv("LOAD_TEST_CHAOS_SEED", "1")

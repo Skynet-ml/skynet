@@ -18,6 +18,8 @@ from typing import Any
 
 import pytest
 
+from core.config import settings
+from core.local import cli_accounts
 from core.local import cli_token_pricing as pricing
 from core.local import cli_token_usage as usage
 
@@ -107,6 +109,16 @@ def test_claude_streamed_copies_count_once_with_the_largest_output(tmp_path: Pat
     assert bucket["sessions"] == 1
     claude = next(s for s in report["sources"] if s["provider"] == "claude")
     assert claude == {"provider": "claude", "status": "ok", "scanned_files": 2, "malformed_records": 0}
+
+
+def test_the_counts_add_up_every_account_of_a_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The transcripts of an added account count with those of the first account."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.folder("claude-code", cli_accounts.add("claude-code").id)
+    _write_jsonl(tmp_path / ".claude" / "projects" / "a.jsonl", [_claude_line("m1", 5)])
+    _write_jsonl(work / "projects" / "b.jsonl", [_claude_line("m2", 9)])
+    [bucket] = _report(tmp_path)["buckets"]
+    assert bucket["totals"]["output_tokens"] == 14
 
 
 def test_claude_skips_synthetic_and_reads_config_dir(tmp_path: Path) -> None:
@@ -266,6 +278,44 @@ def test_opencode_adds_reasoning_to_output(tmp_path: Path) -> None:
     assert bucket["totals"]["cache_creation_tokens"] == 2
     assert bucket["cost_usd"] == pytest.approx(0.25)
     assert bucket["cost_source"] == "providerReported"
+
+
+def test_opencode_counts_a_copied_session_once(tmp_path: Path) -> None:
+    """A fork copies each message with new ids and the same time and cost, but the user paid once."""
+    created = _NOW - 3600 * 1000
+
+    def reply(at: int, output: int) -> dict[str, Any]:
+        """Return an assistant message.
+
+        Args:
+            at: When OpenCode created it.
+            output: Its output tokens.
+
+        Returns:
+            The message.
+        """
+        return {
+            "role": "assistant",
+            "modelID": "model-x",
+            "providerID": "acme",
+            "time": {"created": at},
+            "cost": 0.25,
+            "tokens": {"input": 10, "output": output, "reasoning": 0, "cache": {"read": 0, "write": 0}},
+        }
+
+    _opencode_db(
+        tmp_path / ".local" / "share" / "opencode" / "opencode.db",
+        [
+            ("a1", "s1", created, reply(created, 20)),
+            ("a2", "s1", created + 1, reply(created + 1, 20)),
+            ("b1", "s2", created, reply(created, 20)),
+            ("b2", "s2", created + 1, reply(created + 1, 20)),
+            ("b3", "s2", created + 2, reply(created + 2, 7)),
+        ],
+    )
+    [bucket] = _report(tmp_path)["buckets"]
+    assert bucket["totals"]["output_tokens"] == 47
+    assert bucket["cost_usd"] == pytest.approx(0.75)
 
 
 def test_price_formula_with_cache_read_and_one_hour_write() -> None:
@@ -433,7 +483,7 @@ def test_out_of_range_numbers_do_not_stop_the_report(tmp_path: Path) -> None:
         assert bucket["totals"]["output_tokens"] == 3
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads every folder")
 @pytest.mark.parametrize("locked", [".local/share/opencode", ".local/share", ".claude"])
 def test_an_unreadable_folder_does_not_stop_the_report(tmp_path: Path, locked: str) -> None:
     """A folder with no read permission loses only its own CLI."""
@@ -526,7 +576,7 @@ def test_a_past_day_reuses_one_opencode_read_within_the_hour(tmp_path: Path, mon
     assert sum(bucket["totals"]["output_tokens"] for bucket in _report(tmp_path)["buckets"]) == 11111
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+@pytest.mark.skipif(getattr(os, "geteuid", lambda: 1)() == 0, reason="root reads every file")
 def test_an_unreadable_transcript_is_read_again_after_a_permission_change(tmp_path: Path) -> None:
     """A failed file read is not cached, because a permission change does not change the stamp."""
     path = tmp_path / ".claude" / "projects" / "p" / "a.jsonl"
@@ -803,3 +853,123 @@ def test_a_request_during_warm_up_does_not_parse_again(
     assert sum(parsed) == 2
     assert len(reports) == 1
     assert reports[0]["sources"][0]["scanned_files"] == 1
+
+
+def _varint(value: int) -> bytes:
+    """Encode a protobuf varint.
+
+    Args:
+        value: A non-negative integer.
+
+    Returns:
+        The encoded bytes.
+    """
+    out = bytearray()
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        out.append(byte | (0x80 if value else 0))
+        if not value:
+            return bytes(out)
+
+
+def _message(*fields: tuple[int, int | bytes]) -> bytes:
+    """Encode protobuf fields: an int is a varint, bytes are length-delimited.
+
+    Args:
+        fields: ``(field number, value)`` pairs.
+
+    Returns:
+        The encoded message.
+    """
+    out = b""
+    for number, value in fields:
+        if isinstance(value, bytes):
+            out += _varint(number << 3 | 2) + _varint(len(value)) + value
+        else:
+            out += _varint(number << 3) + _varint(value)
+    return out
+
+
+def _antigravity_db(path: Path, steps: list[tuple[int, bytes]], model: bytes | None = b"gemini-test") -> None:
+    """Create an Antigravity conversation database.
+
+    Args:
+        path: The database file.
+        steps: ``(idx, metadata)`` rows.
+        model: The model name gen_metadata records, or ``None`` for no row.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    connection = sqlite3.connect(path)
+    connection.execute("CREATE TABLE steps (idx INTEGER, step_type INTEGER, metadata BLOB)")
+    connection.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB, size INTEGER)")
+    connection.executemany("INSERT INTO steps VALUES (?, 15, ?)", steps)
+    if model is not None:
+        connection.execute("INSERT INTO gen_metadata VALUES (0, ?, 0)", (_message((1, _message((19, model)))),))
+    connection.commit()
+    connection.close()
+
+
+def _antigravity_step(at_ms: int, uncached: int, output: int, cached: int | None = None) -> bytes:
+    """Encode one Antigravity model-call step's metadata.
+
+    Args:
+        at_ms: The start time.
+        uncached: New input tokens.
+        output: Output tokens.
+        cached: Cache-read tokens, or ``None`` when the field is absent.
+
+    Returns:
+        The metadata blob.
+    """
+    counts: list[tuple[int, int | bytes]] = [(1, 1535), (2, uncached), (3, output), (6, 24)]
+    if cached is not None:
+        counts.append((5, cached))
+    clock = _message((1, at_ms // 1000), (2, at_ms % 1000 * 1_000_000))
+    return _message((1, clock), (9, _message(*counts)))
+
+
+def test_antigravity_reads_model_calls_from_both_folders(tmp_path: Path) -> None:
+    """App and CLI conversations both count; steps with no usage and zero-token calls do not."""
+    at = _NOW - 3600 * 1000
+    _antigravity_db(
+        tmp_path / ".gemini" / "antigravity-cli" / "conversations" / "c1.db",
+        [(1, _antigravity_step(at, 100, 40)), (2, _antigravity_step(at, 10, 5, cached=90)), (3, _message((1, b"")))],
+    )
+    _antigravity_db(
+        tmp_path / ".gemini" / "antigravity" / "conversations" / "c2.db",
+        [(1, _antigravity_step(at, 7, 3)), (2, _antigravity_step(at, 0, 0))],
+        model=None,
+    )
+    report = _report(tmp_path)
+    buckets = {bucket["model"]: bucket for bucket in report["buckets"] if bucket["provider"] == "antigravity"}
+    assert set(buckets) == {"gemini-test", "antigravity"}
+    totals = buckets["gemini-test"]["totals"]
+    assert totals["output_tokens"] == 45
+    assert totals["cached_input_tokens"] == 90
+    assert buckets["gemini-test"]["records"] == 2
+    assert buckets["gemini-test"]["sessions"] == 1
+    assert buckets["antigravity"]["totals"]["output_tokens"] == 3
+    [source] = [source for source in report["sources"] if source["provider"] == "antigravity"]
+    assert source == {"provider": "antigravity", "status": "ok", "scanned_files": 2, "malformed_records": 0}
+
+
+def test_antigravity_counts_a_corrupt_step_as_malformed(tmp_path: Path) -> None:
+    """A step whose bytes do not decode is skipped and reported; the good step still counts."""
+    at = _NOW - 3600 * 1000
+    _antigravity_db(
+        tmp_path / ".gemini" / "antigravity" / "conversations" / "c.db",
+        [(1, _antigravity_step(at, 4, 6)), (2, b"\x0a\xff")],
+    )
+    report = _report(tmp_path)
+    [bucket] = [bucket for bucket in report["buckets"] if bucket["provider"] == "antigravity"]
+    assert bucket["totals"]["output_tokens"] == 6
+    [source] = [source for source in report["sources"] if source["provider"] == "antigravity"]
+    assert source["status"] == "partial"
+    assert source["malformed_records"] == 1
+
+
+def test_antigravity_without_conversations_is_missing(tmp_path: Path) -> None:
+    """No Antigravity folder reports the source as missing, so the panel shows its empty state."""
+    [source] = [source for source in _report(tmp_path)["sources"] if source["provider"] == "antigravity"]
+    assert source["status"] == "missing"

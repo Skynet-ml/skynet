@@ -8,21 +8,27 @@
 
 import {
   Bell,
+  BookOpenText,
   BracketsCurly,
   ChartBar,
+  ChatText,
   Code,
   CreditCard,
   HardDrive,
   HardDrives,
   Key,
   Lock,
+  Palette,
   Plug,
   Shapes,
   ShieldCheck,
+  Terminal,
   User,
+  Package,
 } from "@/shared/ui/icons";
 import type { Icon } from "@/shared/ui/icons";
-import type { msg } from "@/shared/lib/messages";
+import { splitKeywords } from "@/shared/lib/app-pages";
+import { msg } from "@/shared/lib/messages";
 import { withoutHostedOnlyTabs } from "@/shared/lib/hosted-features";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 
@@ -35,8 +41,13 @@ const SETTINGS_TAB_ORDER = [
   "security",
   "privacy",
   "notifications",
+  "mods",
   "wizard",
+  "chat",
   "code",
+  "skills",
+  "plugins",
+  "clis",
   "providers",
   "connectors",
   "secrets",
@@ -53,6 +64,16 @@ export type SettingsTabMeta = {
   labelKey: MessageKey;
   /** Space/comma separated terms for what the tab contains, localized. */
   keywordsKey: MessageKey;
+  /** Titles of the rows in the tab. The search lists each one. */
+  rowKeys?: readonly MessageKey[];
+  /** The same, for the rows that only the Mac app shows. */
+  macRowKeys?: readonly MessageKey[];
+  /** The same, for the rows that only the web shows. */
+  webRowKeys?: readonly MessageKey[];
+  /** The same, for the rows that the Mac app shows only while a hosted account is linked. */
+  linkedRowKeys?: readonly MessageKey[];
+  /** Titles that show only in some states, or that name data. The search finds the tab by them. */
+  wordKeys?: readonly MessageKey[];
   group: "account" | "workflows" | "integrations" | "billing" | "system";
   adminOnly?: boolean;
 };
@@ -62,78 +83,226 @@ export const SETTINGS_TABS: Record<SettingsTab, SettingsTabMeta> = {
     icon: Shapes,
     labelKey: "settings.tab.wizard",
     keywordsKey: "app.shell.search.kw.wizard",
+    rowKeys: [
+      "settings.optimization.title",
+      "settings.optimization.engine.label",
+      "settings.optimization.task_model.label",
+      "settings.optimization.reflection_model.label",
+    ],
+    webRowKeys: ["settings.setup_billing.label"],
     group: "workflows",
   },
   account: {
     icon: User,
     labelKey: "settings.tab.account",
     keywordsKey: "app.shell.search.kw.account",
+    rowKeys: [
+      "settings.account.role.label",
+      "shared.language.switch_aria",
+      "settings.account.theme.title",
+      "settings.motion.label",
+      "experience.level.title",
+      "experience.rerun.label",
+      "app.shell.account.docs",
+      "legal.source_link",
+    ],
+    linkedRowKeys: ["settings.account.username.label"],
+    wordKeys: ["settings.account.custom_theme.title"],
     group: "account",
   },
   notifications: {
     icon: Bell,
     labelKey: "settings.tab.notifications",
     keywordsKey: "app.shell.search.kw.notifications",
+    rowKeys: [
+      "settings.notifications.chat",
+      "settings.notifications.sound",
+      "settings.notifications.hold.label",
+      "settings.notifications.hold.channels",
+      "notifications.event.budget_near",
+      "notifications.event.failed",
+      "notifications.event.finished",
+      "notifications.event.new_best",
+      "notifications.event.stuck",
+      "notifications.event.shared",
+      "notifications.event.product_news",
+    ],
+    wordKeys: ["notifications.channel.slack", "settings.notifications.grid.label"],
     group: "account",
+  },
+  chat: {
+    icon: ChatText,
+    labelKey: "settings.tab.chat",
+    keywordsKey: "app.shell.search.kw.chat",
+    rowKeys: [
+      "settings.chat.send_key",
+      "settings.chat.follow_up",
+      "settings.chat.suggestions",
+      "settings.chat.microphone",
+      "settings.chat.size",
+      "settings.chat.steps",
+      "settings.chat.thinking",
+      "settings.agent.code_mode.label",
+      "settings.chat.file_links",
+      "settings.chat.inline_code",
+      "settings.chat.instructions",
+    ],
+    macRowKeys: [
+      "settings.chat.links",
+      "settings.chat.browser_home",
+      "settings.agent.command_sandbox.label",
+    ],
+    group: "workflows",
   },
   code: {
     icon: BracketsCurly,
     labelKey: "settings.tab.code",
     keywordsKey: "app.shell.search.kw.code",
+    rowKeys: [
+      "settings.code.font",
+      "settings.code.size",
+      "settings.code.wrap",
+      "settings.code.markers",
+    ],
+    macRowKeys: [
+      "settings.terminal.title",
+      "settings.terminal.cursor",
+      "settings.terminal.blink",
+      "settings.terminal.scrollback",
+      "settings.terminal.copy",
+    ],
     group: "workflows",
+  },
+  skills: {
+    icon: BookOpenText,
+    labelKey: "settings.tab.skills",
+    keywordsKey: "app.shell.search.kw.skills",
+    rowKeys: [],
+    webRowKeys: ["settings.skills.title"],
+    macRowKeys: [
+      "settings.skills.sync.label",
+      "settings.skills.sync.copies",
+      "settings.skills.installed.title",
+    ],
+    group: "workflows",
+  },
+  plugins: {
+    icon: Package,
+    labelKey: "settings.tab.plugins",
+    keywordsKey: "app.shell.search.kw.plugins",
+    rowKeys: [],
+    macRowKeys: ["settings.plugins.title", "settings.plugins.directory"],
+    group: "workflows",
+  },
+  mods: {
+    icon: Palette,
+    labelKey: "settings.tab.mods",
+    keywordsKey: "app.shell.search.kw.mods",
+    rowKeys: ["settings.mods.title"],
+    group: "account",
   },
   security: {
     icon: Lock,
     labelKey: "settings.tab.security",
     keywordsKey: "app.shell.search.kw.security",
+    rowKeys: [
+      "settings.security.totp.label",
+      "settings.security.passkeys.label",
+      "settings.security.connected.label",
+      "settings.security.macs.label",
+    ],
     group: "account",
   },
   privacy: {
     icon: ShieldCheck,
     labelKey: "settings.tab.privacy",
     keywordsKey: "app.shell.search.kw.privacy",
+    rowKeys: [
+      "settings.privacy.analytics.label",
+      "settings.model_privacy.label",
+      "settings.privacy.clear_cache.label",
+      "settings.privacy.export.label",
+      "settings.privacy.delete.label",
+      "legal.terms_link",
+      "legal.privacy_link",
+    ],
+    linkedRowKeys: ["settings.privacy.copy_username.label", "settings.privacy.copy_email.label"],
     group: "account",
   },
   billing: {
     icon: CreditCard,
     labelKey: "settings.tab.billing",
     keywordsKey: "app.shell.search.kw.billing",
+    rowKeys: [
+      "billing.popover.title",
+      "billing.action.add_funds",
+      "billing.transactions.title",
+      "billing.profile.title",
+      "billing.payment_methods.title",
+    ],
     group: "billing",
   },
   usage: {
     icon: ChartBar,
     labelKey: "settings.tab.usage",
     keywordsKey: "app.shell.search.kw.usage",
+    wordKeys: [
+      "localUsage.cost",
+      "localUsage.tokens",
+      "localUsage.totals",
+      "localUsage.totals.cached",
+      "localUsage.totals.uncached",
+      "localUsage.totals.output",
+      "localUsage.totals.savings",
+      "localUsage.share.costByType",
+      "localUsage.share.tokensByType",
+      "localUsage.breakdown.models",
+      "localUsage.extras",
+      "localUsage.creditsLeft",
+    ],
     group: "billing",
+  },
+  clis: {
+    icon: Terminal,
+    labelKey: "settings.tab.clis",
+    keywordsKey: "app.shell.search.kw.clis",
+    rowKeys: ["cli_settings.program.title", "cli_settings.env.title"],
+    wordKeys: ["cli_accounts.title"],
+    group: "integrations",
   },
   providers: {
     icon: Plug,
     labelKey: "settings.tab.providers",
     keywordsKey: "app.shell.search.kw.providers",
+    rowKeys: ["settings.keys.json_title"],
     group: "integrations",
   },
   connectors: {
     icon: HardDrives,
     labelKey: "settings.tab.connectors",
     keywordsKey: "app.shell.search.kw.connectors",
+    rowKeys: ["connectors.mcp.heading"],
     group: "integrations",
   },
   secrets: {
     icon: Key,
     labelKey: "settings.tab.secrets",
     keywordsKey: "app.shell.search.kw.secrets",
+    rowKeys: ["settings.secrets.title"],
     group: "integrations",
   },
   api: {
     icon: Code,
     labelKey: "settings.tab.api",
     keywordsKey: "app.shell.search.kw.api",
+    rowKeys: ["settings.api.title", "settings.api.docs_label", "settings.api.guide_label"],
     group: "integrations",
   },
   admin: {
     icon: HardDrive,
     labelKey: "settings.tab.admin",
     keywordsKey: "app.shell.search.kw.admin",
+    rowKeys: ["settings.admin.storage.title", "settings.admin.activity.title"],
     group: "system",
     adminOnly: true,
   },
@@ -150,6 +319,48 @@ export function visibleSettingsTabs(isAdmin: boolean, hostedAvailable = true): S
     isLocalMode(),
     hostedAvailable,
   );
+}
+
+export type SettingsSearchEntry = {
+  id: string;
+  tab: SettingsTab;
+  label: string;
+  description: string;
+  keywords: string[];
+};
+
+/** What the global search lists for Settings: each tab this user may open, then the rows in it. */
+export function settingsSearchEntries(
+  isAdmin: boolean,
+  hostedAvailable: boolean,
+): SettingsSearchEntry[] {
+  return visibleSettingsTabs(isAdmin, hostedAvailable).flatMap((tab) => {
+    const meta = SETTINGS_TABS[tab];
+    const label = msg(meta.labelKey);
+    const rowKeys = [
+      ...(meta.rowKeys ?? []),
+      ...((isLocalMode() ? meta.macRowKeys : meta.webRowKeys) ?? []),
+      ...((hostedAvailable ? meta.linkedRowKeys : undefined) ?? []),
+    ];
+    return [
+      {
+        id: tab,
+        tab,
+        label,
+        description: msg("app.shell.search.settings_description"),
+        keywords: [meta.keywordsKey, ...(meta.wordKeys ?? [])].flatMap((key) =>
+          splitKeywords(msg(key)),
+        ),
+      },
+      ...rowKeys.map((key) => ({
+        id: `${tab}-${key.replaceAll(".", "-")}`,
+        tab,
+        label: msg(key),
+        description: label,
+        keywords: [],
+      })),
+    ];
+  });
 }
 
 /**

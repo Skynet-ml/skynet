@@ -37,7 +37,7 @@ function clip(text: string, limit: number, keepTail = false): string {
  * agent reply with text.
  */
 export function buildSuggestPayload(messages: readonly AgentMessage[]): SuggestPayload | null {
-  const visible = messages.filter((m) => !m.hidden && m.content.trim());
+  const visible = messages.filter((m) => !m.hidden && !m.scheduled && m.content.trim());
   const last = visible[visible.length - 1];
   if (!last || last.role !== "assistant") return null;
   if (last.toolCalls?.some((call) => call.status === "running")) return null;
@@ -55,7 +55,9 @@ export function buildSuggestPayload(messages: readonly AgentMessage[]): SuggestP
   });
   const actions: string[] = [];
   for (const m of messages.slice(-RECENT_HIDDEN_WINDOW)) {
-    if (m.hidden && m.role === "user" && m.content.trim()) {
+    if (m.scheduled && m.role === "user" && m.content.trim()) {
+      actions.push(clip(`A schedule of the user sent: ${m.content.trim()}`, ACTION_CHARS));
+    } else if (m.hidden && m.role === "user" && m.content.trim()) {
       actions.push(clip(`The app sent for the user: ${m.content.trim()}`, ACTION_CHARS));
     }
   }

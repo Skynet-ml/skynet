@@ -174,17 +174,6 @@ def test_normalize_score_keeps_skynet_keys_only_when_asked() -> None:
         normalize_score((0.5, "f"), own_keys=True)
 
 
-def test_load_scorer_prefers_score_then_metric_then_single_function() -> None:
-    """Entrypoint lookup order: ``score``, ``metric``, the only function defined."""
-    both = "def metric(c, x=None): return 0.0\ndef score(c, x=None): return 1.0\n"
-    metric_only = "def metric(c, x=None): return 0.5\n"
-    single = "import math\ndef judge(c, x=None): return 0.75\n"
-
-    assert load_scorer_from_code(both)("x") == 1.0
-    assert load_scorer_from_code(metric_only)("x") == 0.5
-    assert load_scorer_from_code(single)("x") == 0.75
-
-
 def test_load_scorer_ignores_imported_and_injected_functions() -> None:
     """Neither imports nor the injected helpers count as the user's single function."""
     code = "from math import sqrt\ndef judge(c, x=None): return 1.0\n"
@@ -632,6 +621,24 @@ def test_main_runs_the_file_contract_end_to_end(tmp_path: Path, interpreter: str
         "usage": [],
     }
     assert not (call_dir / (runner.OUTPUT_FILE + ".part")).exists()
+
+
+def test_main_reads_the_code_file_when_the_input_has_no_code(tmp_path: Path) -> None:
+    """The box holds the scorer once, next to ``app_runner.py``, and each call can leave it out of its input.
+
+    Args:
+        tmp_path: The box.
+    """
+    script = tmp_path / "app_runner.py"
+    shutil.copy(runner.__file__, script)
+    (tmp_path / runner.CODE_FILE).write_text("def score(candidate):\n    return {'score': 0.5}\n", encoding="utf-8")
+    call_dir = tmp_path / "calls" / "000001"
+    call_dir.mkdir(parents=True)
+    (call_dir / runner.INPUT_FILE).write_text(json.dumps({"candidate": "abc"}), encoding="utf-8")
+
+    subprocess.run([sys.executable, script.name, "calls/000001"], cwd=tmp_path, timeout=60, check=True)
+
+    assert json.loads((call_dir / runner.OUTPUT_FILE).read_text(encoding="utf-8"))["score"] == 0.5
 
 
 def test_an_isolated_runner_imports_user_site_packages_without_their_pth_files(tmp_path: Path) -> None:

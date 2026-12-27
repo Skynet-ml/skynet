@@ -20,7 +20,7 @@ import {
  * The nearest scrolling ancestor, so scroll-back works inside a chat pane as
  * well as on the page. `null` means the page itself scrolls.
  */
-function scrollPane(el: HTMLElement): HTMLElement | null {
+export function scrollPane(el: HTMLElement): HTMLElement | null {
   for (let node = el.parentElement; node; node = node.parentElement) {
     const { overflowY } = getComputedStyle(node);
     if (overflowY === "auto" || overflowY === "scroll") return node;
@@ -138,7 +138,7 @@ export function CollapsibleMessage({
           aria-expanded={expanded}
           className={cn(
             "mt-1 inline-flex items-center gap-1 rounded-sm text-[0.8125rem] font-medium",
-            "text-current opacity-75 hover:opacity-100 transition-opacity cursor-pointer",
+            "text-current underline-offset-2 hover:underline cursor-pointer",
             "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current/40",
           )}
         >

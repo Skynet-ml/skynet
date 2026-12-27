@@ -54,6 +54,7 @@ Object.assign(dom.window, { matchMedia });
   buildActiveCatalog("en");
 
 const { createRoot } = await import("react-dom/client");
+const { renderToString } = await import("react-dom/server");
 const { RunPlaceCard } = await import("./RunPlaceCard");
 
 after(() => dom.window.close());
@@ -64,6 +65,11 @@ function useShell(): Shell {
   return { hostedChoice: true, runOn, setRunOn, submitting: false };
 }
 (globalThis as { __runPlaceShell?: () => Shell }).__runPlaceShell = useShell;
+
+// The server cannot see the account link, so its HTML must not hold the choice.
+void test("the server renders no run place", () => {
+  assert.equal(renderToString(<RunPlaceCard />), "");
+});
 
 // SKY-1016: the wizard preselects a run place, so its tile must not animate at mount.
 void test("a preselected run place does not animate, and a new pick sends one ring", async () => {

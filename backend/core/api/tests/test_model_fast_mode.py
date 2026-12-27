@@ -227,6 +227,7 @@ def test_capability_route(monkeypatch: pytest.MonkeyPatch) -> None:
         providers=[], models=[CatalogModel(value=MODEL, label="Opus", provider="openrouter", supports_thinking=True)]
     )
     monkeypatch.setattr(fast, "_fetch_tier_providers", fetch)
+    monkeypatch.setattr(models_router, "tier_price_ranges", lambda model: {"fast": (2.0, 2.0), "ultrafast": None})
     monkeypatch.setattr(models_router, "get_catalog_cached", lambda: catalog)
     monkeypatch.setattr(models_router, "get_byok_catalog_cached", lambda: ModelCatalogResponse(providers=[], models=[]))
     app = FastAPI()
@@ -237,8 +238,48 @@ def test_capability_route(monkeypatch: pytest.MonkeyPatch) -> None:
     assert client.get("/models/fast-mode", params={"model": MODEL}).json() == {
         "supports_fast": True,
         "supports_ultrafast": False,
+        "fast_price_range": [2.0, 2.0],
+        "ultrafast_price_range": None,
     }
-    unsupported = {"supports_fast": False, "supports_ultrafast": False}
+    unsupported = {
+        "supports_fast": False,
+        "supports_ultrafast": False,
+        "fast_price_range": None,
+        "ultrafast_price_range": None,
+    }
     assert client.get("/models/fast-mode", params={"model": "openrouter/vendor/not-listed"}).json() == unsupported
     assert client.get("/models/fast-mode", params={"model": "anthropic/claude-opus-5.5"}).json() == unsupported
     assert fetched == [MODEL, MODEL]
+
+
+def test_tier_price_ranges_compare_working_tiers_with_the_cheapest_standard_price(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each tier reports its lowest and highest blended price as a multiple of the cheapest standard endpoint.
+
+    Args:
+        monkeypatch: Replace the endpoint lookup with fixed prices.
+    """
+
+    def endpoint(tag: str, prompt: float, completion: float, tier: str | None = None, status: int = 0) -> dict:
+        """Build one priced endpoint entry."""
+        return {
+            "tag": tag,
+            "service_tier": tier,
+            "status": status,
+            "pricing": {"prompt": str(prompt), "completion": str(completion)},
+        }
+
+    endpoints = (
+        endpoint("a", 1, 4),
+        endpoint("b", 2, 8),
+        endpoint("a/flex", 0.5, 2, "flex"),
+        endpoint("a/fast", 2, 8, "priority"),
+        endpoint("c/fast", 3, 12, "priority"),
+        endpoint("d/fast", 0.1, 0.4, "priority", status=-5),
+        endpoint("a/ultrafast", 3, 12, "ultrafast"),
+    )
+    monkeypatch.setattr(fast, "openrouter_endpoints", lambda model: endpoints)
+    assert fast.tier_price_ranges(MODEL) == {"fast": (2.0, 3.0), "ultrafast": (3.0, 3.0)}
+    monkeypatch.setattr(fast, "openrouter_endpoints", lambda model: endpoints[2:])
+    assert fast.tier_price_ranges(MODEL) == {"fast": None, "ultrafast": None}

@@ -1,11 +1,14 @@
 import type {
   AgentMessage,
+  AnsweredItem,
   AskAnswer,
   AskedQuestion,
   QuestionChoice,
 } from "@/shared/ui/agent/types";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 import { answerValues, unansweredCount } from "../../../shared/ui/agent/types.ts";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { asMessage, byModel, joinWritten, type Message } from "../../../shared/ui/agent/model-parts.ts";
 
 // The picker's own rules live beside its types, where the shared picker reads them.
 export {
@@ -13,8 +16,8 @@ export {
   arrowStep,
   emptyAnswers,
   moveStep,
+  nextUnanswered,
   pickOption,
-  stepCount,
   unansweredCount,
   // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
 } from "../../../shared/ui/agent/types.ts";
@@ -32,11 +35,7 @@ export interface AskedSet {
   questions: AskedQuestion[];
 }
 
-/** One answered question, as the transcript shows it. */
-export interface AnsweredItem {
-  question: string;
-  answer: string;
-}
+export type { AnsweredItem };
 
 /** Read the labelled options of one question; a label is required, the rest is optional. */
 function readOptions(raw: unknown): QuestionChoice[] {
@@ -96,22 +95,71 @@ export function askedQuestions(messages: readonly AgentMessage[]): AskedSet | nu
  * The message the agent gets, in Claude Code's format. Unanswered questions
  * are left out; with no answer at all the user declined.
  */
-export function answersMessage(questions: readonly AskedQuestion[], answers: readonly AskAnswer[]): string {
+export function answersMessage(questions: readonly AskedQuestion[], answers: readonly AskAnswer[]): Message {
   const pairs = questions.flatMap((q, i) => {
-    const values = answerValues(q, answers[i]);
-    return values.length ? [`"${q.question}"="${values.join(", ")}"`] : [];
+    const values = answerValues(q, answers[i]).map((v) => (q.options.some((o) => o.label === v) ? byModel(v) : v));
+    return values.length ? [joinWritten(['"', byModel(q.question), '"="', joinWritten(values, ", "), '"'])] : [];
   });
-  return pairs.length ? `${ANSWERS_HEAD}${pairs.join(", ")}${ANSWERS_TAIL}` : DECLINED_ANSWER;
+  return pairs.length ? asMessage(joinWritten([ANSWERS_HEAD, joinWritten(pairs, ", "), ANSWERS_TAIL])) : DECLINED_ANSWER;
 }
 
 /** A message typed in the composer while questions show: the answers so far, then the text. */
 export function withAnswersSoFar(
   questions: readonly AskedQuestion[],
   answers: readonly AskAnswer[],
-  typed: string,
-): string {
+  typed: Message,
+): Message {
   if (unansweredCount(questions, answers) === questions.length) return typed;
-  return `${answersMessage(questions, answers)}\n\n${typed}`;
+  return asMessage(joinWritten([answersMessage(questions, answers), typed], "\n\n"));
+}
+
+/**
+ * One answered question with its options, the picked labels and the typed
+ * rest, split from the sent text as `answerValues` joined it.
+ */
+function answeredItem(question: AskedQuestion, answer: string): AnsweredItem {
+  const { picks, other } = splitAnswer(
+    question.options.map((o) => o.label),
+    answer,
+    0,
+  );
+  return { question: question.question, answer, options: question.options, picks, other };
+}
+
+/**
+ * Split `text` into labels from `labels[from:]`, in option order, and the
+ * typed rest. A split that uses all the text wins, since one label plus ", "
+ * can start another ("Yes" and "Yes, add tests too"); else the shortest rest.
+ */
+function splitAnswer(
+  labels: readonly string[],
+  text: string,
+  from: number,
+  // The model writes the labels, so many can share a start. Each (from, rest) pair is
+  // split once, which keeps the search polynomial.
+  seen = new Map<string, { picks: string[]; other: string }>(),
+): { picks: string[]; other: string } {
+  const key = `${from}:${text.length}`;
+  const known = seen.get(key);
+  if (known) return known;
+  let best = { picks: [] as string[], other: text };
+  for (let i = from; i < labels.length; i++) {
+    const label = labels[i]!;
+    if (text === label) {
+      best = { picks: [label], other: "" };
+      break;
+    }
+    if (!text.startsWith(`${label}, `)) continue;
+    const tail = splitAnswer(labels, text.slice(label.length + 2), i + 1, seen);
+    const found = { picks: [label, ...tail.picks], other: tail.other };
+    if (!found.other) {
+      best = found;
+      break;
+    }
+    if (found.other.length < best.other.length) best = found;
+  }
+  seen.set(key, best);
+  return best;
 }
 
 /** Read the answers out of a message built by `answersMessage`, or null when it is not one. */
@@ -134,7 +182,7 @@ function parseAnswers(
     ].filter((end) => end.at >= 0);
     if (!ends.length) return null;
     const end = ends.reduce((a, b) => (b.at < a.at ? b : a));
-    answers.push({ question: questions[index]!.question, answer: rest.slice(0, end.at) });
+    answers.push(answeredItem(questions[index]!, rest.slice(0, end.at)));
     const last = end.skip !== 3;
     rest = rest.slice(end.at + end.skip);
     if (last) break;
@@ -168,5 +216,100 @@ export function answeredQuestion(
   const [only] = shown.questions;
   if (shown.questions.length !== 1 || !only?.question) return null;
   if (!only.options.some((o) => o.label === text)) return null;
-  return { answers: [{ question: only.question, answer: text }], note: "" };
+  return { answers: [answeredItem(only, text)], note: "" };
+}
+
+/** The answer to one question out of an `answers` record: a text, a list, or Codex's `{answers: [...]}`. */
+function recordedAnswer(answers: unknown, keys: readonly unknown[]): string {
+  if (!answers || typeof answers !== "object") return "";
+  for (const key of keys) {
+    if (typeof key !== "string" || !Object.hasOwn(answers, key)) continue;
+    const value = (answers as Record<string, unknown>)[key];
+    const list = value && typeof value === "object" && "answers" in value ? value.answers : value;
+    if (typeof list === "string") return list.trim();
+    if (Array.isArray(list)) return list.filter((v) => typeof v === "string").join(", ");
+  }
+  return "";
+}
+
+/**
+ * Claude Code's result for a questions call that got no answers (read in 2.1.332 to 2.1.353). The
+ * CLI gives no other sign of it. A typed answer always stands after its question, so the same words
+ * from the user stay an answer.
+ */
+const NO_ANSWERS = "The user did not answer the questions.";
+
+/** Claude Code's text after a question that got notes and no picked option. The notes come after it. */
+const NOTHING_PICKED = "=(no option selected)";
+
+/** The answer to one question out of a CLI's `"question"="answer"` text. */
+function writtenAnswer(body: string, question: string, others: readonly string[]): string {
+  const start = body.indexOf(`"${question}"="`);
+  if (start < 0) return "";
+  const rest = body.slice(start + question.length + 4);
+  // An answer ends at the next question, at the notes Claude Code adds, or at the closing sentence.
+  const ends = [
+    ...others.flatMap((q) => [`", "${q}"="`, `", "${q}"${NOTHING_PICKED}`].map((next) => rest.indexOf(next))),
+    rest.indexOf('" selected preview:'),
+    rest.indexOf('" user notes:'),
+    rest.indexOf('". You can now continue'),
+    rest.indexOf('". Read the answers carefully'),
+  ].filter((at) => at >= 0);
+  return rest.slice(0, ends.length ? Math.min(...ends) : Math.max(rest.lastIndexOf('"'), 0)).trim();
+}
+
+/**
+ * Read a CLI's own question call with the answers it got.
+ *
+ * Args:
+ *   args: The call's arguments: `questions`, or one `question` with its `options`.
+ *   result: The call's result: Claude Code's answer text, or a record with `answers`.
+ *
+ * Returns:
+ *   Each question with its answer ("" for none), whether the user declined, and any
+ *   result text that gives no answer; null when the call asks no question.
+ */
+export function endedQuestions(
+  args: Record<string, unknown>,
+  result: unknown,
+): { items: AnsweredItem[]; declined: boolean; note: string } | null {
+  const raw: unknown[] = Array.isArray(args.questions) ? args.questions : [args];
+  const asked = raw.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const { question, options, id, header } = item as Record<string, unknown>;
+    if (typeof question !== "string" || !question.trim()) return [];
+    // Some CLIs give an option as its bare label.
+    const labelled = Array.isArray(options)
+      ? options.map((o: unknown) => (typeof o === "string" ? { label: o } : o))
+      : [];
+    return [{ raw: question, options: readOptions(labelled), keys: [question, id, header] }];
+  });
+  if (!asked.length) return null;
+  const body = typeof result === "string" ? result.trim() : "";
+  const record = result && typeof result === "object" ? (result as Record<string, unknown>).answers : undefined;
+  const items = asked.map(({ raw: question, options, keys }) => {
+    const answer =
+      recordedAnswer(record, keys) ||
+      recordedAnswer(args.answers, keys) ||
+      writtenAnswer(
+        body,
+        question,
+        asked.map((q) => q.raw).filter((q) => q !== question),
+      );
+    return answeredItem({ question: question.trim(), header: "", options, multiSelect: false }, answer);
+  });
+  const declined = body.startsWith(DECLINED_ANSWER);
+  const answered = items.some((item) => item.answer);
+  // The plain result of a call that takes one question is its answer. A call that takes a list pairs
+  // each answer with its question, so its plain result is a message.
+  if (!answered && !declined && body && !Array.isArray(args.questions)) {
+    const only = asked[0]!;
+    return {
+      items: [answeredItem({ question: only.raw.trim(), header: "", options: only.options, multiSelect: false }, body)],
+      declined,
+      note: "",
+    };
+  }
+  // The row's "No answer" already says `NO_ANSWERS`.
+  return { items, declined, note: answered || declined || body === NO_ANSWERS ? "" : body };
 }

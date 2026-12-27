@@ -1,6 +1,8 @@
 "use client";
 
 import { useParams } from "next/navigation";
+import { ChartLineUp } from "@/shared/ui/icons";
+import { Button } from "@/shared/ui/primitives/button";
 import { AppSkeletonTheme, Skeleton } from "@/shared/ui/skeleton";
 import {
   Table,
@@ -11,15 +13,40 @@ import {
   TableRow,
 } from "@/shared/ui/primitives/table";
 import { hintedCount, useLayoutHint } from "@/shared/lib/layout-hint";
+import { msg } from "@/shared/lib/messages";
 
 /** Rows the editor shows per page. */
 export const EDITOR_PAGE_SIZE = 100;
 
-/** What the editor last rendered for a dataset: its columns, rows on the page, and pager. */
-interface EditorLayout {
+/** The line of the back link and the autosave state. It is higher than each of its texts. */
+export const EDITOR_BACK_CLASS =
+  "flex min-h-8 items-center justify-between gap-2 any-pointer-coarse:min-h-[44px]";
+
+/**
+ * The title row of the editor and of its skeleton. The width of the page decides if the actions go
+ * below the title, not the width of the actions, which are wider on touch.
+ */
+export const EDITOR_HEADER_CLASS =
+  "flex flex-wrap items-center gap-2 lg:gap-3 not-any-pointer-coarse:@min-[500px]:flex-nowrap any-pointer-coarse:@min-[580px]:flex-nowrap";
+export const EDITOR_TITLE_CLASS =
+  "min-w-0 basis-full not-any-pointer-coarse:@min-[500px]:flex-1 any-pointer-coarse:@min-[580px]:flex-1";
+// The 44px touch boxes already hold the icons apart; without a gap the line fits a 320px phone.
+export const EDITOR_ACTIONS_CLASS =
+  "flex flex-wrap items-center gap-2 lg:gap-3 any-pointer-coarse:@max-[280px]:gap-x-0";
+/**
+ * Undo and redo. On the narrowest touch phones they have their own line. A wider page keeps one
+ * line of actions; in languages with a long usage label the usage count can still wrap it.
+ */
+export const EDITOR_HISTORY_CLASS =
+  "flex items-center gap-0.5 any-pointer-coarse:@max-[310px]:basis-full";
+
+/** What the editor last rendered for a dataset: its columns, rows on the page, pager, and role. */
+export interface EditorLayout {
   cols: number;
   rows: number;
   pager: boolean;
+  /** True when the user can only read the dataset, so the page has no undo, redo or share. */
+  viewer?: boolean;
 }
 
 export function editorLayoutKey(id: string): string {
@@ -29,6 +56,15 @@ export function editorLayoutKey(id: string): string {
 // Touch targets (links, icon buttons, inputs) grow to 44px under a coarse
 // pointer through the global rule, so the matching bones grow with them.
 const COARSE_44 = "any-pointer-coarse:h-[44px]";
+
+/** An icon button's box with its icon. */
+function IconBone() {
+  return (
+    <div className="flex size-8 items-center justify-center any-pointer-coarse:size-[44px]">
+      <Skeleton width={16} height={16} borderRadius={4} containerClassName="flex leading-none" />
+    </div>
+  );
+}
 
 /**
  * Loading silhouette for /datasets/[id]/edit, in DatasetEditorView's order: the
@@ -48,13 +84,13 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
   const ROWS = hintedCount(layout?.rows, 8, EDITOR_PAGE_SIZE);
   return (
     <AppSkeletonTheme>
-      <div className="flex flex-col gap-4 pb-12" aria-hidden="true">
-        <div className={`flex h-7 items-center self-start ${COARSE_44}`}>
+      <div className="@container flex flex-col gap-4 pb-12" aria-hidden="true">
+        <div className={EDITOR_BACK_CLASS}>
           <Skeleton width={110} height={12} containerClassName="flex leading-none" />
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 lg:gap-3">
-          <div className="min-w-0 flex-1">
+        <div className={EDITOR_HEADER_CLASS}>
+          <div className={EDITOR_TITLE_CLASS}>
             {/* The real tags: the global h2 size wins over the text-* classes. */}
             <h2 className="truncate text-lg sm:text-xl font-bold tracking-tight">
               <Skeleton width="40%" />
@@ -63,19 +99,32 @@ export function DatasetEditorSkeleton({ datasetId }: { datasetId?: string } = {}
               <Skeleton width={120} />
             </p>
           </div>
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div
-              key={i}
-              className="flex size-8 items-center justify-center any-pointer-coarse:size-[44px]"
-            >
+          <div className={EDITOR_ACTIONS_CLASS}>
+            {!layout?.viewer && (
+              <div className={EDITOR_HISTORY_CLASS}>
+                <IconBone />
+                <IconBone />
+              </div>
+            )}
+            <div className="relative flex">
+              {/* The usage button's own label, not visible, gives the bone its width in each language. */}
+              <Button variant="ghost" size="sm" className="invisible gap-1.5">
+                <ChartLineUp className="size-4" />
+                {msg("datasets.detail.tab.usage")}
+              </Button>
               <Skeleton
-                width={16}
-                height={16}
-                borderRadius={4}
-                containerClassName="flex leading-none"
+                height={12}
+                containerClassName="absolute inset-x-2.5 inset-y-0 flex items-center leading-none"
+                className="flex-1"
               />
             </div>
-          ))}
+            {!layout?.viewer && (
+              <>
+                <IconBone />
+                <IconBone />
+              </>
+            )}
+          </div>
         </div>
 
         <div className="overflow-hidden rounded-2xl border border-border/40 bg-card/60">

@@ -35,6 +35,7 @@ import contextlib
 import logging
 import math
 import os
+import posixpath
 import re
 import shlex
 import uuid
@@ -91,6 +92,10 @@ REFUSAL_STATUSES = frozenset({400, 401, 403, 404, 422, 429})
 _REFUSAL_ERRORS = frozenset({"AuthenticationException", "RateLimitException"})
 _STATUS_PREFIX = re.compile(r"^(\d{3}):")
 TIMEOUT_EXIT_CODE = 124
+# Skynet's own model proxy runs as root and keeps its files in this folder. A
+# file that the box user owns there would let it change what root runs. Keep it
+# equal to ROOT_MAILBOX_PREFIX in core/billing/model_mailbox.py.
+_ROOT_MODEL_PREFIX = "/tmp/.app-root-model-"
 LEGACY_DOMAIN_MESSAGE = (
     "The Novita domain in NOVITA_DOMAIN is a legacy domain, which cannot size a sandbox. Use a current domain."
 )
@@ -694,7 +699,8 @@ class NovitaEnvironment(SandboxEnvironment):
         box = self._require_box()
         for path, text in files.items():
             try:
-                await box.files.write(path, text.encode("utf-8"))
+                owner = "root" if posixpath.normpath(path).startswith(_ROOT_MODEL_PREFIX) else None
+                await box.files.write(path, text.encode("utf-8"), user=owner)
             except Exception as error:
                 raise SandboxInfraError(f"Novita could not write a file: {type(error).__name__}") from error
 

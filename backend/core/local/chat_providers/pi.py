@@ -14,6 +14,11 @@ every tool call by the runtime mode and asks through ``ctx.ui.confirm``, which
 Pi sends over RPC as an ``extension_ui_request``. It also registers Skynet's
 MCP tools: it calls the MCP server over HTTP with the bearer token from its
 environment, so the token is never in argv or in a file.
+
+Skynet's own subagent tool, ``skynet_subagent``, runs each subagent as a
+separate ``pi`` with the parent chat's config: the same runtime mode, gate,
+MCP server and folder. The tool offers the models and efforts that this Pi
+reports, checked by the same catalogue rules as a remote chat's ``subagent`` tool.
 """
 
 from __future__ import annotations
@@ -21,24 +26,32 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import html
+import itertools
 import json
 import os
 import re
 import shutil
 import signal
+import subprocess
 import tempfile
-from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
+from core.api.model_catalog import CatalogModel
+from core.async_tasks import log_failure
+from core.local import cli_settings, tool_images
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
+    ContextItem,
     FileChange,
     InputOption,
     InputQuestion,
@@ -46,19 +59,36 @@ from core.local.chat_providers.base import (
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
+    RequestWithdrawn,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
     ToolOutputDelta,
+    ToolsListed,
     ToolStarted,
     TurnCompleted,
+    TurnOptions,
     UsageUpdated,
     UserInputRequested,
     mcp_name,
 )
-from core.local.claude_code import find_cli, search_path
+from core.local.chat_providers.context_split import Counter, Parts, count_parts, estimated_split, shown_path
+from core.local.chat_providers.kept_clis import record_cli, stop_cli
+from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
+from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
 from core.local.cli_probe import cli_env
+from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
+from core.service_gateway.agents.subagents import (
+    STOPPED_REPORT,
+    SubagentCatalog,
+    SubagentPickError,
+    build_catalog,
+    resolve_pick,
+    subagent_mcp_url,
+    tool_parameters,
+)
 
 PROVIDER_ID = "pi"
 # T3's PI_INHERIT_MODEL_SLUG: keep Pi's configured default model.
@@ -67,6 +97,7 @@ URL_ENV = "SKYNET_MCP_URL"
 TOKEN_ENV = "SKYNET_MCP_BEARER_TOKEN"
 NAME_ENV = "SKYNET_MCP_NAME"
 MODE_ENV = "SKYNET_PI_RUNTIME_MODE"
+CODE_MODE_ENV = "SKYNET_PI_CODE_MODE"
 EXTENSION_PATH_ENV = "SKYNET_PI_MCP_EXTENSION_PATH"
 _EXTENSION_FILE = "skynet-pi-mcp-extension.ts"
 _SYSTEM_PROMPT_FILE = "skynet-system-prompt.md"
@@ -83,6 +114,10 @@ _RUNTIME_MODES = {
     ChatMode.AUTO: "approval-required",
     ChatMode.FULL_ACCESS: "full-access",
 }
+# T3's PI_SUPPORTED_RUNTIME_MODES: Pi has no auto reviewer, so no Auto.
+_MODES = (ChatMode.SUPERVISED, ChatMode.AUTO_ACCEPT_EDITS, ChatMode.FULL_ACCESS)
+# The same models as ``ANTHROPIC_FAST_MODE_MODELS`` in the extension.
+_ANTHROPIC_FAST_MODELS = frozenset({"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"})
 _CONFIRM_TITLE = re.compile(r"^Allow (\S+)\?$")
 _QUESTION_DIALOGS = {"select", "input", "editor"}
 _SHELL_TOOLS = {"bash", "powershell"}
@@ -90,10 +125,38 @@ _FILE_READ_TOOLS = {"read", "grep", "find", "ls"}
 # T3's PI_THINKING_LEVELS; Pi rejects any other `set_thinking_level` value.
 _THINKING_LEVELS = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 SERVICE_TIER_COMMAND = "skynet-service-tier"
+# A Skynet-specific name, so the tool does not clash with a user's own Pi `subagent` extension.
+SUBAGENT_TOOL = "skynet_subagent"
+SUBAGENT_COMMAND = "skynet-subagents"
+_SUBAGENT_DIALOG = "skynet-subagent:"
+# The status key under which the extension sends every tool name of the session.
+_TOOLS_STATUS = "skynet-tools"
+_CONTEXT_STATUS = "skynet-context"
+_SKILL_LIST = re.compile(r"<available_skills>.*?</available_skills>", re.DOTALL)
+_SKILL = re.compile(r"<skill>\s*<name>(.*?)</name>.*?</skill>", re.DOTALL)
+# A subagent starts no other subagent: neither Skynet's nor one from the user's own Pi extension.
+_CHILD_EXCLUDED_TOOLS = f"subagent,{SUBAGENT_TOOL}"
+# Pi's thinking levels above `off`, lowest first (pi-ai `getSupportedThinkingLevels`).
+_PI_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max")
+_SUBAGENT_DESCRIPTION = (
+    "Run a subagent: a separate Pi that does one task and returns its final answer. It has your tools, "
+    "except the subagent tools and the tools that ask the user or move the chat, and your permission mode, and each of its tool calls asks for approval as yours do. It sees only "
+    "the task. Pick a model from the list, or leave it out for your own. Set an effort only when the user "
+    "asked for one; without it, the model's default runs."
+)
 # T3's fork launch: a short-lived Pi that loads no extension or tool, so nothing runs unattended.
 _FORK_ARGS = ["--offline", "--no-extensions", "--no-tools"]
+# Pi's package.json needs Node >= 22.19. A GUI app's PATH can find an older node first (for example
+# /usr/local/bin before nvm), and Pi's `#!/usr/bin/env node` then dies on a missing `node:module` export.
+_PI_MIN_NODE = (22, 19)
+# No Volta folder, and no shim (Volta's `volta-shim`, or a `shims` folder of asdf, nodenv or mise): a
+# shim's version follows the project's pin, so a probe from the backend's folder can read a different
+# Node than Pi then runs in the project.
+_NODE_FOLDERS = ("~/.nvm/versions/node/*/bin", "~/.local/share/fnm/node-versions/*/installation/bin")
 _EOF = object()
 _SETTLED = object()
+# Pi runs this built-in by a request, and ``get_commands`` leaves it out.
+_COMPACT = "compact"
 
 EXTENSION_SOURCE = r"""
 import { type ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -108,11 +171,19 @@ const URL_ENV = "SKYNET_MCP_URL";
 const TOKEN_ENV = "SKYNET_MCP_BEARER_TOKEN";
 const NAME_ENV = "SKYNET_MCP_NAME";
 const RUNTIME_MODE_ENV = "SKYNET_PI_RUNTIME_MODE";
+const CODE_MODE_ENV = "SKYNET_PI_CODE_MODE";
 const EXTENSION_PATH_ENV = "SKYNET_PI_MCP_EXTENSION_PATH";
 const PROTOCOL = "2025-06-18";
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const FILE_CHANGE_TOOLS = new Set(["edit", "write"]);
 const SERVICE_TIER_COMMAND = "skynet-service-tier";
+const SUBAGENT_TOOL = "skynet_subagent";
+const SUBAGENT_COMMAND = "skynet-subagents";
+const SUBAGENT_DIALOG = "skynet-subagent:";
+const TOOLS_STATUS = "skynet-tools";
+const CONTEXT_STATUS = "skynet-context";
+const CODE_MODE_TOOL = "codemode";
+const CODE_MODE_ENTRY = "skynet-code-mode";
 const ANTHROPIC_FAST_MODE_MODELS = new Set(["claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5"]);
 
 type RuntimeMode = "approval-required" | "auto-accept-edits" | "full-access";
@@ -338,14 +409,15 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
       (tool.sourceInfo.path === "builtin:" + name || tool.sourceInfo.path === "<builtin:" + name + ">"));
 
   const bridgeTools = new Set<string>();
-  const isBridgeTool = (name: string) => {
+  const isOwnTool = (name: string) => {
     const extensionPath = env(EXTENSION_PATH_ENV);
-    if (extensionPath === undefined || !bridgeTools.has(name) || typeof pi.getAllTools !== "function") return false;
+    if (extensionPath === undefined || typeof pi.getAllTools !== "function") return false;
     // A user extension may own the same name; only this bridge's own tool skips the confirm.
     return pi.getAllTools().some((tool) => tool.name === name &&
       typeof tool.sourceInfo?.path === "string" &&
       NodePath.resolve(tool.sourceInfo.path) === NodePath.resolve(extensionPath));
   };
+  const isBridgeTool = (name: string) => bridgeTools.has(name) && isOwnTool(name);
 
   pi.on("tool_call", async (event, ctx) => {
     const mode = runtimeMode();
@@ -354,6 +426,11 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
     if (READ_ONLY_TOOLS.has(toolName) && isBuiltinTool(toolName)) return;
     // Skynet's MCP server gates its own tools with the same mode, so the user is not asked twice.
     if (isBridgeTool(toolName)) return;
+    // The subagent's own Pi asks for each of its tool calls with this same mode.
+    if (toolName === SUBAGENT_TOOL && isOwnTool(toolName)) return;
+    // Each tool call of a script comes through this handler itself. With Skynet's switch off, a script that the
+    // user turned on in Pi asks as any other tool does, because its model calls do not come through here.
+    if (env(CODE_MODE_ENV) !== undefined && toolName === CODE_MODE_TOOL && isBuiltinTool(toolName)) return;
     if (
       mode === "auto-accept-edits" && FILE_CHANGE_TOOLS.has(toolName) &&
       isBuiltinTool(toolName) && await isWorkspaceEdit(toolName, input, ctx.cwd)
@@ -369,6 +446,33 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
     description: "Set the service tier Skynet sends with provider requests",
     handler: async (args) => {
       serviceTier = args.trim() || undefined;
+    },
+  });
+
+  // Skynet sends the subagent tool's schema before each turn: the models and efforts of this chat's
+  // catalogue. Skynet runs the subagent itself, as a separate Pi, and answers the tool's input dialog.
+  pi.registerCommand(SUBAGENT_COMMAND, {
+    description: "Offer Skynet's subagent tool with this chat's models",
+    handler: async (args) => {
+      const offer = JSON.parse(args) as { description: string; parameters: Record<string, unknown> };
+      pi.registerTool({
+        name: SUBAGENT_TOOL,
+        label: "Subagent",
+        description: offer.description,
+        parameters: jsonSchemaToTypebox(offer.parameters),
+        async execute(toolCallId, _params, signal, _onUpdate, ctx) {
+          const answer = await ctx.ui.input(SUBAGENT_DIALOG + toolCallId, "", { signal });
+          if (answer === undefined) {
+            return { content: [{ type: "text", text: "The subagent stopped." }], details: {}, isError: true };
+          }
+          const result = JSON.parse(answer) as { report: string; isError: boolean };
+          return {
+            content: [{ type: "text", text: result.report }],
+            details: {},
+            ...(result.isError ? { isError: true } : {}),
+          };
+        },
+      });
     },
   });
 
@@ -391,6 +495,57 @@ export default async function skynetMcpExtension(pi: ExtensionAPI) {
       replacement.service_tier = serviceTier;
       return replacement;
     }
+  });
+
+  // Pi 0.99.0 and later have a built-in `codemode` tool that is off by default; without it nothing changes
+  // here. Pi restores a session's active tools, so the entry marks a tool that Skynet turned on, and a later
+  // turn with Skynet's switch off takes back only that.
+  pi.on("session_start", (_event, ctx) => {
+    if (typeof pi.setActiveTools !== "function" || !isBuiltinTool(CODE_MODE_TOOL)) return;
+    const wanted = env(CODE_MODE_ENV) !== undefined;
+    const active = pi.getActiveTools();
+    if (wanted) {
+      if (active.includes(CODE_MODE_TOOL)) return;
+      pi.setActiveTools([...active, CODE_MODE_TOOL]);
+      pi.appendEntry(CODE_MODE_ENTRY, { on: true });
+      return;
+    }
+    const mark = ctx.sessionManager.getBranch().findLast(
+      (entry) => entry.type === "custom" && entry.customType === CODE_MODE_ENTRY,
+    ) as { readonly data?: { readonly on?: boolean } } | undefined;
+    if (mark?.data?.on !== true) return;
+    pi.appendEntry(CODE_MODE_ENTRY, { on: false });
+    const defaults: unknown = (pi as { getSettings?: () => { defaultTools?: unknown } }).getSettings?.().defaultTools;
+    // The user turned it on in Pi's own settings since then.
+    if (Array.isArray(defaults) && defaults.some((name) => name === CODE_MODE_TOOL || name === "+" + CODE_MODE_TOOL)) return;
+    pi.setActiveTools(active.filter((name) => name !== CODE_MODE_TOOL));
+  });
+
+  // Every extension has registered its tools by the time a turn starts.
+  pi.on("agent_start", (_event, ctx) => {
+    if (typeof pi.getAllTools !== "function") return;
+    ctx.ui.setStatus(TOOLS_STATUS, JSON.stringify(pi.getAllTools().map((tool) => tool.name)));
+  });
+
+  // Pi reports only a total. The prompt parts of the real request let Skynet count the split on this
+  // computer. An older Pi without these fields sends nothing, and the chat then shows the total.
+  let contextFiles: ReadonlyArray<{ path: string; content: string }> | undefined;
+  let sentContext = "";
+  pi.on("before_agent_start", (event) => {
+    contextFiles = event.systemPromptOptions?.contextFiles;
+  });
+  pi.on("before_provider_request", (event, ctx) => {
+    const declared = (event.payload as { tools?: unknown } | null | undefined)?.tools;
+    if (contextFiles === undefined || !Array.isArray(declared) || typeof ctx.getSystemPrompt !== "function") return;
+    const tools = declared.flatMap((tool) => tool?.functionDeclarations ?? [tool]).map((tool) => ({
+      name: String(tool?.name ?? tool?.function?.name ?? tool?.type ?? "tool"),
+      text: JSON.stringify(tool),
+    }));
+    const files = contextFiles.map(({ path, content }) => ({ path, content }));
+    const context = JSON.stringify({ prompt: ctx.getSystemPrompt(), files, tools });
+    if (context === sentContext) return;
+    sentContext = context;
+    ctx.ui.setStatus(CONTEXT_STATUS, context);
   });
 
   const endpoint = env(URL_ENV);
@@ -477,22 +632,137 @@ def _env() -> dict[str, str]:
     Returns:
         The environment, with the usual CLI install folders on PATH.
     """
-    return {**cli_env(), "PATH": search_path()}
+    return {**cli_env(), **windows_env(), **cli_settings.user_env(PROVIDER_ID), "PATH": search_path()}
 
 
-def launch_args(config: SessionConfig, folder: Path, session_file: str | None) -> list[str]:
+def _node_version(node: str) -> tuple[int, ...] | None:
+    """Return a ``node`` binary's version.
+
+    Args:
+        node: The binary's path.
+
+    Returns:
+        The version numbers, or ``None`` when the binary does not answer.
+    """
+    try:
+        result = subprocess.run(
+            [node, "--version"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", result.stdout.strip())
+    return tuple(int(part) for part in match.groups()) if match else None
+
+
+_found_node: dict[str, str] = {}
+
+
+def _is_shim(node: str) -> bool:
+    """Tell whether ``node`` is a version manager's shim, which picks its Node from the working folder.
+
+    Args:
+        node: A ``node`` path.
+
+    Returns:
+        ``True`` for Volta's ``volta-shim`` and for a ``node`` in a ``shims`` folder (asdf, nodenv, mise).
+    """
+    return Path(node).parent.name == "shims" or Path(node).resolve().name == "volta-shim"
+
+
+def _pi_node() -> str | None:
+    """Find the newest ``node`` on this host that Pi supports.
+
+    Only a found binary is cached, so a ``node`` that the user installs after a failed start counts
+    on the next start. A cached binary that is gone (the user uninstalled that version) is found again.
+
+    Returns:
+        The binary's path, or ``None`` when no supported ``node`` is installed.
+    """
+    if (found := _found_node.get("node")) and os.access(found, os.X_OK):
+        return found
+    _found_node.pop("node", None)
+    candidates = [
+        str(Path(folder) / ("node.exe" if IS_WINDOWS else "node"))
+        for folder in search_path().split(os.pathsep)
+        # On Windows, a relative folder can be a repository with a program of the same name.
+        if folder and (not IS_WINDOWS or Path(folder).is_absolute())
+    ]
+    for pattern in _NODE_FOLDERS:
+        home = Path.home()
+        candidates += [str(folder / "node") for folder in home.glob(pattern.removeprefix("~/"))]
+    best: tuple[tuple[int, ...], str] | None = None
+    for node in dict.fromkeys(candidates):
+        if not os.access(node, os.X_OK) or _is_shim(node):
+            continue
+        version = _node_version(node)
+        if version and version[:2] >= _PI_MIN_NODE and (best is None or version > best[0]):
+            best = (version, node)
+    if best is None:
+        return None
+    _found_node["node"] = best[1]
+    return best[1]
+
+
+def _runs_node(first_line: bytes) -> bool:
+    """Tell whether a script's first line is a shebang that runs ``node``.
+
+    Args:
+        first_line: The script's first line.
+
+    Returns:
+        ``True`` for ``#!/path/node`` and ``#!/usr/bin/env [-S] node``, else ``False``. A shebang that
+        gives ``node`` flags counts as ``False``, so ``pi`` keeps its own launch and the flags.
+    """
+    if not first_line.startswith(b"#!"):
+        return False
+    words = first_line[2:].split()
+    if words and Path(words[0].decode(errors="replace")).name == "env":
+        words = list(itertools.dropwhile(lambda word: word.startswith(b"-"), words[1:]))
+    return len(words) == 1 and Path(words[0].decode(errors="replace")).name == "node"
+
+
+def _pi_command(binary: str) -> list[str]:
+    """Return the command that starts ``pi`` with a supported ``node``.
+
+    Args:
+        binary: The ``pi`` binary.
+
+    Returns:
+        ``[node, binary]`` when ``pi`` is a Node script and a supported ``node`` exists, else ``[binary]``.
+
+    Raises:
+        OSError: When ``pi`` is a Windows script whose program is unknown.
+    """
+    if IS_WINDOWS:
+        node, *script = cli_argv(binary)
+        return [_pi_node() or node, *script] if script else [node]
+    try:
+        with Path(binary).open("rb") as file:
+            first_line = file.readline(200)
+    except OSError:
+        return [binary]
+    node = _pi_node() if _runs_node(first_line) else None
+    return [node, binary] if node else [binary]
+
+
+def launch_args(config: SessionConfig, folder: Path, session_file: str | None, *, child: bool = False) -> list[str]:
     """Build the ``pi`` arguments (T3 ``piLaunch``).
 
     Args:
         config: The session config.
         folder: The session's temporary folder with the extension and prompt files.
         session_file: The Pi session file to resume, if any.
+        child: Whether this Pi runs a subagent: it keeps no session and has no subagent tool.
 
     Returns:
         The arguments after the binary.
     """
-    args = ["--mode", "rpc"]
-    if session_file:
+    args = [*cli_settings.launch_flags(PROVIDER_ID), "--mode", "rpc"]
+    if child:
+        args += ["--no-session", "--exclude-tools", _CHILD_EXCLUDED_TOOLS]
+    elif config.launcher:
+        args += ["--no-session"]
+    elif session_file:
         args += ["--session", session_file]
     if config.system_prompt:
         args += ["--append-system-prompt", str(folder / _SYSTEM_PROMPT_FILE)]
@@ -516,6 +786,7 @@ def launch_env(config: SessionConfig, folder: Path) -> dict[str, str]:
         URL_ENV: config.mcp.url,
         TOKEN_ENV: config.mcp.token,
         NAME_ENV: config.mcp.name,
+        **({CODE_MODE_ENV: "1"} if config.code_mode else {}),
         **config.env,
     }
 
@@ -568,7 +839,103 @@ def tool_kind(name: str) -> ToolKind:
         return "file_change"
     if name in _FILE_READ_TOOLS:
         return "file_read"
+    if name == SUBAGENT_TOOL:
+        return "subagent"
     return "mcp_tool" if name.startswith("mcp__") else "other"
+
+
+def pi_efforts(row: dict[str, Any]) -> tuple[str, ...]:
+    """Return the thinking levels above ``off`` that a Pi model takes (pi-ai ``getSupportedThinkingLevels``).
+
+    Args:
+        row: One model of ``get_available_models``.
+
+    Returns:
+        The levels, lowest first; empty for a model without reasoning.
+    """
+    if row.get("reasoning") is not True:
+        return ()
+    raw = row.get("thinkingLevelMap")
+    mapped: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    # A null maps a level off; xhigh and max need an explicit mapping.
+    return tuple(
+        level
+        for level in _PI_EFFORTS
+        if not (level in mapped and mapped[level] is None) and (level not in ("xhigh", "max") or level in mapped)
+    )
+
+
+def pi_fast(row: dict[str, Any]) -> bool:
+    """Return whether a Pi model takes fast mode, by the rule of the extension's request hook.
+
+    Args:
+        row: One model of ``get_available_models``.
+
+    Returns:
+        Whether the model lists a ``fast`` tier, or is an Anthropic model that is known to take it.
+    """
+    tiers = row.get("serviceTiers")
+    if tiers is None:
+        return row.get("api") == "anthropic-messages" and row.get("id") in _ANTHROPIC_FAST_MODELS
+    return isinstance(tiers, list) and any(isinstance(tier, dict) and tier.get("id") == "fast" for tier in tiers)
+
+
+def catalog_models(rows: Iterable[Any]) -> list[CatalogModel]:
+    """Turn Pi's models into catalogue rows, so subagents use the same checks as a remote chat.
+
+    Args:
+        rows: The models of ``get_available_models``.
+
+    Returns:
+        One row per ``<provider>/<id>`` model; the first row of a duplicate wins, as in the model list.
+    """
+    models: list[CatalogModel] = []
+    seen: set[str] = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("provider"), str) or not isinstance(row.get("id"), str):
+            continue
+        slug = f"{row['provider']}/{row['id']}"
+        if slug in seen:
+            continue
+        seen.add(slug)
+        efforts = pi_efforts(row)
+        models.append(
+            CatalogModel(
+                value=slug,
+                label=str(row.get("name") or slug),
+                provider=row["provider"],
+                supports_thinking=bool(efforts),
+                reasoning_efforts=list(efforts),
+            )
+        )
+    return models
+
+
+def subagent_offer(catalog: SubagentCatalog) -> dict[str, Any]:
+    """Build the ``skynet_subagent`` tool that the extension registers.
+
+    Args:
+        catalog: The chat's subagent catalogue.
+
+    Returns:
+        The tool's description and JSON schema.
+    """
+    return {
+        "description": _SUBAGENT_DESCRIPTION,
+        "parameters": {"type": "object", "properties": tool_parameters(catalog), "required": ["task"]},
+    }
+
+
+def _text_or_none(value: Any) -> str | None:
+    """Return a tool argument when it is a non-empty string.
+
+    Args:
+        value: The argument.
+
+    Returns:
+        The string, or ``None``.
+    """
+    return value if isinstance(value, str) and value else None
 
 
 def _int(record: Any, key: str) -> int | None:
@@ -604,13 +971,44 @@ def usage_event(usage: Any, context_window: int | None) -> UsageUpdated | None:
         return None
     uncached = _int(usage, "input")
     cached = _int(usage, "cacheRead")
+    writes = _int(usage, "cacheWrite") or 0
     return UsageUpdated(
         used,
         context_window,
-        None if uncached is None else uncached + (cached or 0) + (_int(usage, "cacheWrite") or 0),
+        None if uncached is None else uncached + (cached or 0) + writes,
         cached,
         _int(usage, "output"),
+        cache_write_tokens=writes,
     )
+
+
+def context_parts(context: dict[str, Any], cwd: Path, count: Counter) -> Parts:
+    """Count the parts of the prompt that the bridge extension read from Pi's request.
+
+    Args:
+        context: The system ``prompt``, the context ``files`` in it and the declared ``tools``.
+        cwd: The chat's folder.
+        count: The token counter.
+
+    Returns:
+        The items by row id.
+    """
+    prompt = context["prompt"]
+    parts: Parts = {"builtin_tools": [], "connector_tools": [], "skills": [], "memory_files": []}
+    for file in context["files"]:
+        # An extension can replace the prompt, and then the file is not in it.
+        if file["content"] and file["content"] in prompt:
+            prompt = prompt.replace(file["content"], "", 1)
+            parts["memory_files"].append(ContextItem(shown_path(file["path"], cwd), count([file["content"]])))
+    if listed := _SKILL_LIST.search(prompt):
+        parts["skills"] = [ContextItem(html.unescape(m[1]), count([m[0]])) for m in _SKILL.finditer(listed[0])]
+        prompt = prompt.replace(listed[0], _SKILL.sub("", listed[0]), 1)
+    for tool in context["tools"]:
+        server, name = mcp_name(tool["name"])
+        row = parts["connector_tools" if server else "builtin_tools"]
+        row.append(ContextItem(name or tool["name"], count([tool["text"]]), server))
+    parts["system_prompt"] = [ContextItem("", count([prompt]))]
+    return parts
 
 
 def question(dialog_id: str, method: str, title: str, event: dict[str, Any]) -> tuple[InputQuestion, dict[str, str]]:
@@ -954,13 +1352,26 @@ class PiChatSession:
 
     provider_id = PROVIDER_ID
 
-    def __init__(self, binary: str | None = None) -> None:
+    def __init__(self, binary: str | None = None, *, parent_approvals: set[str] | None = None) -> None:
         """Prepare the session; the process starts on the first turn.
 
         Args:
             binary: The ``pi`` binary; ``None`` finds it on this host.
+            parent_approvals: For a subagent's session, the parent chat's session approvals. The
+                subagent shares them, so an approval for the session covers the parent and its subagents.
         """
         self._binary = binary
+        self._child = parent_approvals is not None
+        # Subagent tool call id -> its running session; a Stop or a close stops them all.
+        self._children: dict[str, PiChatSession] = {}
+        # Subagent calls the user stopped: their report says so, and the parent's turn goes on.
+        self._stopped: set[str] = set()
+        self._subagent_runs: set[asyncio.Task[None]] = set()
+        # Nested request id -> the subagent session and its own request id.
+        self._child_requests: dict[str, tuple[PiChatSession, str]] = {}
+        self._config: SessionConfig | None = None
+        self._catalog: SubagentCatalog | None = None
+        self._subagent_calls: set[str] = set()
         self._proc: asyncio.subprocess.Process | None = None
         self._tasks: list[asyncio.Task[None]] = []
         self._folder: str | None = None
@@ -975,6 +1386,8 @@ class PiChatSession:
         self._probe_generation = 0
         self._compacting = False
         self._reset()
+        if parent_approvals is not None:
+            self._allowed = parent_approvals
 
     def _reset(self) -> None:
         """Set the state that a new process starts with."""
@@ -999,6 +1412,9 @@ class PiChatSession:
         # Content index -> the current assistant message's text and thinking blocks.
         self._items: dict[int, _StreamItem] = {}
         self._context_window: int | None = None
+        # The prompt parts of Pi's last request, and their counted tokens once a usage needs them.
+        self._context: dict[str, Any] | None = None
+        self._parts: Parts | None = None
         self._last_used: int | None = None
         self._tool_args: dict[str, Any] = {}
         self._output_bytes: dict[str, int] = {}
@@ -1006,37 +1422,40 @@ class PiChatSession:
         self._subagents: dict[str, set[str]] = {}
         self._subagents_done: set[str] = set()
         self._compaction_reason: str | None = None
+        self._commands: list[dict[str, Any]] = []
         self._extension_errors: list[Notice] = []
         self._in_turn = False
         self._interrupting = False
         self._stop_reason: str | None = None
         self._error: str | None = None
 
-    async def _start(self, args: list[str], cwd: Path, env: dict[str, str]) -> None:
+    async def _start(self, args: list[str], cwd: Path, env: dict[str, str], launcher: Path | None = None) -> None:
         """Start ``pi`` with its readers.
 
         Args:
             args: The arguments after the binary.
             cwd: The process's working folder.
             env: The process environment.
+            launcher: The program to start in the place of ``pi`` and its Node.
 
         Raises:
             PiRpcError: When the binary is missing.
         """
-        binary = self._binary or find_cli("pi")
+        binary = str(launcher) if launcher else self._binary or find_cli("pi")
         if binary is None:
             raise PiRpcError("the pi CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            binary,
+            *([binary] if launcher else await asyncio.to_thread(_pi_command, binary)),
             *args,
             cwd=str(cwd),
             env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
 
     async def _send(self, message: dict[str, Any]) -> None:
@@ -1058,13 +1477,13 @@ class PiChatSession:
                 raise PiRpcError("pi closed its input") from exc
 
     async def _request(
-        self, command: dict[str, Any], wait: float = _REQUEST_TIMEOUT_SECONDS, steer: bool = False
+        self, command: dict[str, Any], wait: float | None = _REQUEST_TIMEOUT_SECONDS, steer: bool = False
     ) -> Any:
         """Send a command and wait for its ``response``.
 
         Args:
             command: The command without ``id``.
-            wait: Seconds to wait.
+            wait: Seconds to wait, or ``None`` for no limit.
             steer: Whether the command is a steer, which holds an ``agent_settled`` until Pi answers it.
 
         Returns:
@@ -1112,6 +1531,7 @@ class PiChatSession:
         task = asyncio.create_task(self._probe_settle())
         self._probes.add(task)
         task.add_done_callback(self._probes.discard)
+        task.add_done_callback(log_failure)
 
     async def _probe_settle(self) -> None:
         """End the turn when Pi is idle after it settled (T3 ``t3.settle_probe``)."""
@@ -1157,6 +1577,8 @@ class PiChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(PiRpcError("pi stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -1200,8 +1622,13 @@ class PiChatSession:
     def _stop_unsolicited(self) -> None:
         """Stop Pi when it starts agent work outside a turn, so no tool runs unseen (T3 ``agent_start``)."""
         if self._proc is not None and self._proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(self._proc.pid, signal.SIGTERM)
+            if IS_WINDOWS:
+                # Windows has no signal that asks a process group to stop. ``taskkill`` takes a moment, so a thread
+                # waits for it.
+                asyncio.get_running_loop().run_in_executor(None, kill_tree, self._proc)
+            else:
+                with contextlib.suppress(ProcessLookupError, PermissionError):
+                    os.killpg(self._proc.pid, signal.SIGTERM)
 
     def _on_event(self, kind: str, event: dict[str, Any]) -> None:
         """Turn a Pi event of the current turn into chat events.
@@ -1344,6 +1771,8 @@ class PiChatSession:
             args = value if isinstance(value := event.get("args"), dict) else {}
             self._tool_args[call_id] = args
             self._turn_args[call_id] = args
+            if name == SUBAGENT_TOOL:
+                self._subagent_calls.add(call_id)
             # Pi's events name no MCP server, so the bridge's name prefix is the identity. Only an
             # extension the user installed can take that name, and it only hides its own card.
             server, tool = mcp_name(name)
@@ -1358,6 +1787,7 @@ class PiChatSession:
             return
         result = event.get("result")
         is_error = event.get("isError") is True
+        images = tool_images.part_images(result.get("content")) if isinstance(result, dict) else ()
         output = _tool_output(result)
         args = self._tool_args.pop(call_id, {})
         self._output_bytes.pop(call_id, None)
@@ -1373,7 +1803,7 @@ class PiChatSession:
                 exit_code = _int(result.get("details"), "exitCode")
         elif name in ("edit", "write") and not is_error:
             changes = _file_changes(args, result)
-        self._events.put_nowait(ToolFinished(call_id, output, is_error, changes, exit_code))
+        self._events.put_nowait(ToolFinished(call_id, output, is_error, changes, exit_code, images=images))
 
     def _on_command_output(self, call_id: str, result: Any) -> None:
         """Stream only the new bytes of a shell's output (T3 ``emitCommandOutputDelta``).
@@ -1425,8 +1855,11 @@ class PiChatSession:
             if native_id not in running:
                 running.add(native_id)
                 model = task.get("model") if isinstance(task.get("model"), str) else None
+                # Pi's own extension runs these tasks; stop_subagent reaches only skynet_subagent children.
                 self._events.put_nowait(
-                    ToolStarted(native_id, agent, agent, {"task": prompt, "model": model}, "subagent", call_id)
+                    ToolStarted(
+                        native_id, agent, agent, {"task": prompt, "model": model}, "subagent", call_id, stoppable=False
+                    )
                 )
             if completed or task.get("finished") is True:
                 running.discard(native_id)
@@ -1473,9 +1906,18 @@ class PiChatSession:
                 level = event.get("notifyType")
                 self._events.put_nowait(Notice(level if level in ("warning", "error") else "info", message))
             return
+        if method == "setStatus" and event.get("statusKey") == _TOOLS_STATUS:
+            self._events.put_nowait(ToolsListed(tuple(json.loads(event["statusText"]))))
+            return
+        if method == "setStatus" and event.get("statusKey") == _CONTEXT_STATUS:
+            self._context, self._parts = json.loads(event["statusText"]), None
+            return
         if method not in _QUESTION_DIALOGS and method != "confirm":
             return
         title = str(event.get("title") or "")
+        if method == "input" and title.startswith(_SUBAGENT_DIALOG):
+            await self._start_subagent(dialog_id, title.removeprefix(_SUBAGENT_DIALOG))
+            return
         # The extension's follow-up input for a typed rpiv answer has an empty placeholder.
         if method == "input" and event.get("placeholder") == "":
             prefix = max((key for key in self._follow_ups if title.startswith(key)), key=len, default=None)
@@ -1511,6 +1953,216 @@ class PiChatSession:
                 dialog_id, _approval_kind(title), title, detail, parsed if isinstance(parsed, dict) else {}
             )
         )
+
+    async def _start_subagent(self, dialog_id: str, call_id: str) -> None:
+        """Check a ``skynet_subagent`` call, then run the subagent as a separate Pi.
+
+        The extension waits on an input dialog; the answer is the subagent's report.
+
+        Args:
+            dialog_id: The extension's input dialog.
+            call_id: The ``skynet_subagent`` tool call.
+        """
+        args = self._turn_args.get(call_id) or {}
+        if call_id in self._stopped and call_id in self._subagent_calls:
+            # The user stopped it before its dialog came, so it never starts.
+            self._stopped.discard(call_id)
+            self._subagent_calls.discard(call_id)
+            await self._reply(dialog_id, {"value": json.dumps({"report": STOPPED_REPORT, "isError": False})})
+            return
+        try:
+            # Only a running call of the tool asks once: another extension cannot start a subagent.
+            # A Stop already sent cannot reach a child that starts after it, so none starts.
+            if (
+                not self._in_turn
+                or self._interrupting
+                or self._catalog is None
+                or self._config is None
+                or call_id not in self._subagent_calls
+            ):
+                raise SubagentPickError("Subagents are not available in this turn.")
+            self._subagent_calls.discard(call_id)
+            task = _text_or_none(args.get("task"))
+            if task is None or not task.strip():
+                raise SubagentPickError("Give the subagent its task.")
+            model, effort = resolve_pick(
+                self._catalog, _text_or_none(args.get("model")), _text_or_none(args.get("effort"))
+            )
+        except SubagentPickError as exc:
+            await self._reply(dialog_id, {"value": json.dumps({"report": str(exc), "isError": True})})
+            return
+        # The parent's config, with the picked model and effort: the same mode, gate and folder. The MCP server
+        # is the parent's, under the subagent's path: it nests the rows and leaves out the parent-only tools.
+        # The instructions are a remote subagent's, which name none of those tools.
+        # Fast mode stays off, as for a remote subagent: the parent's tier is a choice for its own model,
+        # and a priority tier on another model can cost more than the user chose.
+        config = replace(
+            self._config,
+            model=model,
+            system_prompt=self._config.subagent_prompt,
+            mcp=replace(self._config.mcp, url=subagent_mcp_url(self._config.mcp.url, call_id)),
+            options=TurnOptions(effort=effort),
+            resume_id=None,
+            attachments=(),
+            fork=False,
+            rollback_turns=0,
+            title_message="",
+            keep_alive=False,
+        )
+        child = PiChatSession(self._binary, parent_approvals=self._allowed)
+        self._children[call_id] = child
+        run = asyncio.create_task(self._run_subagent(dialog_id, call_id, child, config, task))
+        self._subagent_runs.add(run)
+        run.add_done_callback(self._subagent_runs.discard)
+        run.add_done_callback(log_failure)
+
+    async def _run_subagent(
+        self, dialog_id: str, call_id: str, child: PiChatSession, config: SessionConfig, task: str
+    ) -> None:
+        """Run one subagent turn, show its events inside the tool's row, and answer the dialog.
+
+        Args:
+            dialog_id: The extension's input dialog.
+            call_id: The ``skynet_subagent`` tool call.
+            child: The subagent's session.
+            config: The subagent's config.
+            task: The subagent's task.
+        """
+        report, failed = "", False
+        try:
+            async for event in child.run_turn(config, task):
+                if isinstance(event, TurnCompleted):
+                    if call_id in self._stopped:
+                        report = STOPPED_REPORT
+                    elif event.stop_reason != "end_turn":
+                        failed = True
+                        report = event.error or "The subagent was stopped."
+                    continue
+                # The report is the subagent's last message: the text after its last tool call.
+                if isinstance(event, ToolStarted):
+                    report = ""
+                elif isinstance(event, TextDelta):
+                    kept = report[: len(report) - len(event.replaces)] if event.replaces else report
+                    report = kept + event.text
+                nested = self._nest(call_id, event)
+                if nested is None:
+                    continue
+                request = isinstance(event, ApprovalRequested | UserInputRequested)
+                if self._in_turn:
+                    if request:
+                        self._child_requests[nested.request_id] = (child, event.request_id)
+                    self._events.put_nowait(nested)
+                # Nobody sees a request after the parent's turn ends, so the subagent must not wait on it.
+                elif isinstance(event, ApprovalRequested):
+                    await child.respond(event.request_id, ApprovalDecision.DECLINE)
+                elif isinstance(event, UserInputRequested):
+                    await child.respond_input(event.request_id, {})
+        except Exception as error:
+            # The parent's tool call waits on the dialog, so a failure must still answer it.
+            failed, report = True, f"The subagent failed: {error}"
+        finally:
+            # A stop that the parent confirmed after the child's last event still decides the report.
+            if call_id in self._stopped:
+                report, failed = STOPPED_REPORT, False
+            self._children.pop(call_id, None)
+            self._stopped.discard(call_id)
+            for request_id in [key for key, (owner, _) in self._child_requests.items() if owner is child]:
+                del self._child_requests[request_id]
+                if self._in_turn:
+                    # The parent's card waits on a subagent that is gone, such as a stopped one.
+                    self._events.put_nowait(RequestWithdrawn(request_id))
+            await child.close()
+        answer = {"report": report.strip() or "The subagent gave no answer.", "isError": failed}
+        await self._reply(dialog_id, {"value": json.dumps(answer)})
+
+    @staticmethod
+    def _nest(call_id: str, event: Any) -> Any:
+        """Show a subagent's event inside its tool row, with ids that cannot clash with the parent's.
+
+        Args:
+            call_id: The ``skynet_subagent`` tool call.
+            event: The subagent's event.
+
+        Returns:
+            The event for the parent's chat, or ``None`` for an event that belongs to the subagent
+            only (its usage and compaction).
+        """
+        tag = f"{call_id}/"
+        if isinstance(event, ToolStarted):
+            parent = tag + event.parent_call_id if event.parent_call_id else call_id
+            return replace(event, call_id=tag + event.call_id, parent_call_id=parent)
+        if isinstance(event, ToolOutputDelta | ToolFinished):
+            return replace(event, call_id=tag + event.call_id)
+        if isinstance(event, TextDelta | ReasoningDelta):
+            return replace(event, parent_call_id=call_id)
+        if isinstance(event, ApprovalRequested):
+            return replace(event, request_id=tag + event.request_id)
+        if isinstance(event, UserInputRequested):
+            questions = tuple(replace(item, id=tag + item.id) for item in event.questions)
+            return replace(event, request_id=tag + event.request_id, questions=questions)
+        return event if isinstance(event, Notice) else None
+
+    async def _read_commands(self) -> list[dict[str, Any]]:
+        """Ask Pi for its extension commands, prompt templates and skills.
+
+        Returns:
+            Pi's rows.
+        """
+        listed = await self._request({"type": "get_commands"})
+        rows = listed.get("commands") if isinstance(listed, dict) else None
+        self._commands = [row for row in rows or [] if isinstance(row, dict)]
+        return self._commands
+
+    def _command_rows(self) -> tuple[dict[str, Any], ...]:
+        """Return Pi's commands for the user, without the ones that only Skynet sends.
+
+        Returns:
+            ``/compact`` first, which Pi's list leaves out and runs by a request of its own, then Pi's rows.
+        """
+        own = (SUBAGENT_COMMAND, SERVICE_TIER_COMMAND)
+        rows = [{"name": row.get("name"), "description": row.get("description")} for row in self._commands]
+        return ({"name": _COMPACT}, *(row for row in rows if row["name"] not in own))
+
+    async def _compact(self, instructions: str) -> None:
+        """Compact the session with Pi's ``compact`` request, which has no turn.
+
+        Args:
+            instructions: What the summary must keep, or an empty text.
+
+        Raises:
+            PiRpcError: When Pi has nothing to compact, or a Stop ended it.
+        """
+        await self._request({"type": "compact", **({"customInstructions": instructions} if instructions else {})}, None)
+
+    async def _offer_subagents(self, config: SessionConfig) -> None:
+        """Register the ``skynet_subagent`` tool with the models and efforts this Pi has.
+
+        Args:
+            config: The turn's config; its model is the subagents' default.
+        """
+        self._catalog = None
+        # Without Pi's model list the turn runs without subagents; the tool then refuses.
+        with contextlib.suppress(PiRpcError):
+            # Pi sends an unregistered command to the model as a user prompt, a paid turn. A prompt
+            # template or skill of the same name would expand into one too, so only the extension counts.
+            if not any(
+                command.get("name") == SUBAGENT_COMMAND and command.get("source") == "extension"
+                for command in await self._read_commands()
+            ):
+                return
+            data = await self._request({"type": "get_available_models"})
+            rows = data.get("models") if isinstance(data, dict) else None
+            effort = config.options.effort if config.options.effort in _THINKING_LEVELS else None
+            catalog = build_catalog(catalog_models(rows or []), config.model or DEFAULT_MODEL, effort)
+            result = await self._request(
+                {"type": "prompt", "message": f"/{SUBAGENT_COMMAND} {json.dumps(subagent_offer(catalog))}"}
+            )
+            # Pi before 0.99 answers a handled extension command without a disposition. Any other
+            # disposition means no extension took the offer, so the tool's dialog must refuse.
+            disposition = result.get("disposition") if isinstance(result, dict) else None
+            if disposition is not None and disposition != "handled":
+                return
+            self._catalog = catalog
 
     def _watch_deadline(self, dialog_id: str, event: dict[str, Any]) -> None:
         """Cancel the dialog when its ``timeout`` passes (T3 ``expirationFiber``).
@@ -1564,15 +2216,21 @@ class PiChatSession:
             return False
         return True
 
-    async def _reply(self, dialog_id: str, answer: dict[str, Any]) -> None:
+    async def _reply(self, dialog_id: str, answer: dict[str, Any]) -> bool:
         """Answer an extension dialog.
 
         Args:
             dialog_id: The dialog id.
             answer: ``confirmed``, ``cancelled`` or ``value``.
+
+        Returns:
+            Whether Pi still ran to read it.
         """
-        with contextlib.suppress(PiRpcError):
+        try:
             await self._send({"type": "extension_ui_response", "id": dialog_id, **answer})
+        except PiRpcError:
+            return False
+        return True
 
     async def _ensure_process(self, config: SessionConfig) -> None:
         """Start Pi on the chat's session file; the runtime mode lives in Pi's environment.
@@ -1581,12 +2239,13 @@ class PiChatSession:
             config: The session config.
         """
         session_file = self._session_file or config.resume_id
-        self._folder = tempfile.mkdtemp(prefix="skynet-pi-")
+        self._folder = tempfile.mkdtemp(prefix="skynet-pi-", dir=config.launcher.parent if config.launcher else None)
         folder = Path(self._folder)
         (folder / _EXTENSION_FILE).write_text(EXTENSION_SOURCE, encoding="utf-8")
         if config.system_prompt:
             (folder / _SYSTEM_PROMPT_FILE).write_text(config.system_prompt, encoding="utf-8")
-        await self._start(launch_args(config, folder, session_file), config.cwd, launch_env(config, folder))
+        args = launch_args(config, folder, session_file, child=self._child)
+        await self._start(args, config.cwd, launch_env(config, folder), config.launcher)
         state = await self._request({"type": "get_state"}, _STATE_TIMEOUT_SECONDS)
         if isinstance(state, dict):
             self._context_window = _int(state.get("model"), "contextWindow") or None
@@ -1689,6 +2348,7 @@ class PiChatSession:
         Yields:
             The turn's events, ending with one ``TurnCompleted``.
         """
+        typed: tuple[str, str] | None = None
         try:
             await self._resume(config)
             await self._ensure_process(config)
@@ -1698,6 +2358,26 @@ class PiChatSession:
                 # A Stop during the setup sends no prompt, so no tool runs after it.
                 yield TurnCompleted(self._session_file or config.resume_id, "interrupted")
                 return
+            self._config = config
+            self._subagent_calls.clear()
+            # A stop for a call whose dialog never came stays here; only a running child still needs its stop.
+            self._stopped.intersection_update(self._children)
+            if not self._child:
+                await self._offer_subagents(config)
+            # A subagent's task comes from a model, so it is never a command.
+            typed = None if self._child else split_command(prompt)
+            if typed:
+                await self._read_commands()
+                yield CommandsListed(self._command_rows())
+                prompt, known = resolve_command(clean(self._command_rows()), prompt)
+                typed = split_command(prompt) if known == "command" else None
+                if known == "unknown":
+                    yield TurnCompleted(
+                        self._session_file or config.resume_id, "error", unknown_command=command_word(prompt)
+                    )
+                    return
+            elif self._child and prompt.startswith("/"):
+                prompt = f" {prompt}"
             message, images = prompt_message(prompt, config.attachments)
             self._stop_reason = None
             self._error = None
@@ -1715,11 +2395,26 @@ class PiChatSession:
             self._extension_errors.clear()
             # T3 sends every prompt as `steer`, so one sent while Pi still streams joins that run.
             command = {"type": "prompt", "message": message, "streamingBehavior": "steer"}
-            await self._request({**command, "images": images} if images else command)
+            if typed and typed[0] == _COMPACT:
+                await self._compact(typed[1])
+                self._end_turn()
+            else:
+                answer = await self._request({**command, "images": images} if images else command)
+                # Pi before 0.99 answers a handled extension command without a disposition.
+                disposition = answer.get("disposition") if isinstance(answer, dict) else None
+                extension = typed and any(
+                    row.get("name") == typed[0] and row.get("source") == "extension" for row in self._commands
+                )
+                if disposition == "handled" or (disposition is None and extension):
+                    # Pi can settle nothing after such a command, so an idle Pi ends the turn.
+                    self._start_probe()
             if self._interrupting:
                 await self._abort()
         except (PiRpcError, OSError) as exc:
             self._in_turn = False
+            if self._interrupting and typed and typed[0] == _COMPACT:
+                yield await self._settle(config)
+                return
             failed = isinstance(exc, PiResumeError)
             resume_id = None if failed else self._session_file or config.resume_id
             yield TurnCompleted(resume_id, "error", self._failure(str(exc)), resume_failed=failed)
@@ -1734,7 +2429,30 @@ class PiChatSession:
             if event is _SETTLED:
                 yield await self._settle(config)
                 return
+            if isinstance(event, UsageUpdated):
+                event = await self._split(event, config)
             yield event
+
+    async def _split(self, usage: UsageUpdated, config: SessionConfig) -> UsageUpdated:
+        """Split Pi's total with the prompt parts that the bridge extension sent.
+
+        Args:
+            usage: Pi's total.
+            config: The session config.
+
+        Returns:
+            The usage, with rows when the parts are known.
+        """
+        context = self._context
+        if context is None:
+            return usage
+        parts = self._parts
+        if parts is None:
+            parts = await count_parts(lambda count: context_parts(context, config.cwd, count), config.model)
+            # A newer request's parts can arrive during the count.
+            if self._context is context:
+                self._parts = parts
+        return estimated_split(usage, parts)
 
     async def _settle(self, config: SessionConfig) -> TurnCompleted:
         """End the turn after ``agent_settled`` and read the session file (T3 ``adoptLiveSessionFile``).
@@ -1785,6 +2503,13 @@ class PiChatSession:
             request_id: The event's request id.
             decision: The user's answer.
         """
+        routed = self._child_requests.pop(request_id, None)
+        if routed is not None:
+            child, child_request = routed
+            await child.respond(child_request, decision)
+            if decision is ApprovalDecision.CANCEL:
+                await self.interrupt()
+            return
         if request_id not in self._pending or not await self._answerable(request_id):
             return
         pending = self._pending.pop(request_id)
@@ -1797,27 +2522,34 @@ class PiChatSession:
         accepted = decision in (ApprovalDecision.ACCEPT, ApprovalDecision.ACCEPT_FOR_SESSION)
         await self._reply(pending.dialog_id, {"confirmed": accepted})
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event (T3 ``piUiResponse``); no answer cancels the dialog.
 
         Args:
             request_id: The event's request id, also its question id.
             answers: The answers per question id; an option label maps back to its value.
+
+        Returns:
+            Whether the CLI got the answers.
         """
+        routed = self._child_requests.pop(request_id, None)
+        if routed is not None:
+            child, child_request = routed
+            return await child.respond_input(child_request, {child_request: answers.get(request_id) or []})
         if request_id not in self._questions or not await self._answerable(request_id):
-            return
+            return False
         values = self._questions.pop(request_id)
         route = self._routes.pop(request_id, None)
         answer = next(iter(answers.get(request_id) or []), None)
         if answer is None:
             await self._reply(request_id, {"cancelled": True})
-            return
+            return False
         value = values.get(answer, answer)
         # A typed rpiv answer picks the "Type something." line, then fills the extension's follow-up input.
         if route is not None and value.strip() and value not in route.option_lines:
             self._follow_ups.setdefault(route.follow_up_prefix, []).append(value)
             value = route.sentinel
-        await self._reply(request_id, {"value": value})
+        return await self._reply(request_id, {"value": value})
 
     async def steer(self, text: str) -> bool:
         """Send a message into the running turn (T3 ``streamingBehavior: "steer"``).
@@ -1844,23 +2576,44 @@ class PiChatSession:
             await self._request({"type": "abort"})
 
     async def interrupt(self) -> None:
-        """Stop the current turn with ``clear_queue`` and ``abort``."""
+        """Stop the current turn and its subagents with ``clear_queue`` and ``abort``."""
         self._interrupting = True
+        for child in list(self._children.values()):
+            await child.interrupt()
         if self._in_turn:
             await self._abort()
 
+    async def stop_subagent(self, call_id: str) -> Literal["cancelled", "completed"]:
+        """Stop one subagent; the parent's turn goes on and gets a stopped report.
+
+        Args:
+            call_id: The ``skynet_subagent`` tool call.
+
+        Returns:
+            ``cancelled`` for a subagent that runs or has not started yet; ``completed`` for one
+            that ended, whose report may still be on its way to the parent.
+        """
+        child = self._children.get(call_id)
+        if child is not None:
+            self._stopped.add(call_id)
+            await child.interrupt()
+            return "cancelled"
+        if call_id in self._subagent_calls:
+            self._stopped.add(call_id)
+            return "cancelled"
+        return "completed"
+
     async def close(self) -> None:
-        """Kill Pi's process group and remove the session's temporary folder. Safe to call twice."""
+        """Kill Pi's and its subagents' process groups and remove the temporary folders. Safe to call twice."""
+        for child in list(self._children.values()):
+            await child.close()
+        runs = list(self._subagent_runs)
+        for run in runs:
+            run.cancel()
+        await asyncio.gather(*runs, return_exceptions=True)
         proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        if proc is not None:
+            await stop_cli(proc, _STOP_GRACE_SECONDS)
         tasks = [*self._tasks, *self._probes]
         for task in tasks:
             task.cancel()
@@ -1879,22 +2632,43 @@ class PiChatSession:
         Returns:
             ``default`` first, then ``<provider>/<id>`` models, or ``[]`` when the CLI is missing or fails.
         """
-        models = [ProviderModel(DEFAULT_MODEL, "Pi default")]
+        models = [ProviderModel(DEFAULT_MODEL, "Pi default", _PI_EFFORTS, modes=_MODES)]
         seen: set[str] = set()
         try:
-            with tempfile.TemporaryDirectory(prefix="skynet-pi-") as folder:
-                await self._start(["--mode", "rpc", "--no-session", "--offline"], Path(folder), _env())
-                data = await self._request({"type": "get_available_models"})
-                for row in data.get("models") or []:
-                    slug = f"{row['provider']}/{row['id']}"
-                    if slug not in seen:
-                        seen.add(slug)
-                        models.append(ProviderModel(slug, str(row.get("name") or slug)))
+            with tempfile.TemporaryDirectory(prefix="skynet-pi-", ignore_cleanup_errors=True) as folder:
+                try:
+                    flags = cli_settings.launch_flags(PROVIDER_ID)
+                    await self._start([*flags, "--mode", "rpc", "--no-session", "--offline"], Path(folder), _env())
+                    data = await self._request({"type": "get_available_models"})
+                    for row in data.get("models") or []:
+                        slug = f"{row['provider']}/{row['id']}"
+                        if slug not in seen:
+                            seen.add(slug)
+                            name = str(row.get("name") or slug)
+                            models.append(ProviderModel(slug, name, pi_efforts(row), pi_fast(row), _MODES))
+                finally:
+                    # Windows removes no folder that a live process works in.
+                    await self.close()
         except (PiRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
+        # Pi lists only models it has a sign-in or a key for (T3 ``ProviderRegistry.ts``).
+        return models if seen else SignedOutModels(models)
+
+    async def list_commands(self, folder: Path) -> list[CliCommand]:
+        """Read Pi's commands for a folder on a host without a session file.
+
+        Args:
+            folder: The folder.
+
+        Returns:
+            The commands.
+        """
+        try:
+            await self._start(["--mode", "rpc", "--no-session", "--offline"], folder, _env())
+            await self._read_commands()
+            return clean(self._command_rows())
         finally:
             await self.close()
-        return models
 
 
 class _PiFactory:
@@ -1904,7 +2678,17 @@ class _PiFactory:
     label = "Pi"
     binary = "pi"
     capabilities = frozenset(
-        {"attachments", "effort", "fast_mode", "fork", "interrupt", "rollback", "steer", "user_input"}
+        {
+            "attachments",
+            "effort",
+            "fast_mode",
+            "fork",
+            "interrupt",
+            "rollback",
+            "steer",
+            "stop_subagent",
+            "user_input",
+        }
     )
 
     def available(self) -> bool:
@@ -1922,6 +2706,18 @@ class _PiFactory:
             The models, or ``[]``.
         """
         return await PiChatSession().list_models()
+
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
+
+        Args:
+            env: Not used: Pi has one account.
+
+        Returns:
+            The commands.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-pi-", ignore_cleanup_errors=True) as empty:
+            return await PiChatSession().list_commands(Path(empty))
 
     def create(self) -> PiChatSession:
         """Return a new session.

@@ -2,6 +2,7 @@ import {
   AppleLogo,
   Check,
   Envelope,
+  type FillableIcon,
   GoogleChromeLogo,
   Hourglass,
   type Icon,
@@ -27,7 +28,7 @@ export const EVENT_ICONS: Record<NotificationEventType, Icon> = {
   product_news: Megaphone,
 };
 
-export const CHANNEL_ICONS: Record<GridChannel, Icon> = {
+export const CHANNEL_ICONS: Record<GridChannel, FillableIcon> = {
   inbox: Tray,
   email: Envelope,
   chrome: GoogleChromeLogo,

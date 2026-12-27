@@ -50,9 +50,9 @@ def ensure_account(name: str) -> None:
     """Create the ``users`` row for ``name`` if it does not exist.
 
     The backend refuses a session JWT whose account row does not exist
-    (SKY-150), so the forged identity needs one. The row matches
-    ``load_tests.lib.db.ensure_test_accounts``: an empty password hash that can
-    never verify, flagged internal so product metrics skip it.
+    (SKY-150), so the forged identity needs one. The row has an
+    empty password hash that can never verify, and is flagged internal so
+    product metrics skip it.
 
     Args:
         name: The username/email the driver mints a token for.

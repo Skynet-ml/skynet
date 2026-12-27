@@ -88,6 +88,19 @@ def test_endpoint_speed_reports_the_fastest_healthy_endpoint() -> None:
     assert interview_model.endpoint_speed([]) is None
 
 
+def test_endpoint_speed_counts_only_standard_endpoints() -> None:
+    """Priority, fast, ultrafast and flex endpoints have other prices, so their speed never stands beside the listed one."""
+    endpoints = [
+        {**_endpoint(100, 400), "tag": "openai/fast", "service_tier": "priority"},
+        {**_endpoint(80, 500), "tag": "openai/ultrafast", "service_tier": "ultrafast"},
+        {**_endpoint(90, 450), "tag": "google-ai-studio/priority", "service_tier": "priority"},
+        {**_endpoint(95, 420), "tag": "openai/flex", "service_tier": "flex"},
+        {**_endpoint(85, 480), "tag": "other/fast"},
+        {**_endpoint(900, 90), "tag": "openai"},
+    ]
+    assert interview_model.endpoint_speed(endpoints) == (90.0, 900.0)
+
+
 def test_choose_picks_the_fastest_frontier_model(scores: dict[str, float]) -> None:
     """A dominated model drops out; the fastest survivor wins."""
     fast = _model("openrouter/fast", 1.0)

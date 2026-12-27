@@ -2,7 +2,7 @@
 
 import { InlineWarningRow } from "@/shared/ui/inline-warning-row";
 import * as React from "react";
-import { Copy, Database, PencilSimple, Trash } from "@/shared/ui/icons";
+import { CopySimple, Database, PencilSimple, Trash } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
 import { Badge } from "@/shared/ui/primitives/badge";
@@ -33,6 +33,7 @@ import { formatBytes, formatRelativeTime } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
 import { DatasetRenameDialog } from "./DatasetRenameDialog";
 import { DatasetShareDialog } from "./DatasetShareDialog";
+import { formatCount } from "./dataset-cells";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { SharedItemMenu } from "@/shared/ui/shared-item-menu";
 
@@ -128,6 +129,8 @@ export function DatasetCard({
         tabIndex={0}
         onClick={() => onOpen(dataset)}
         onKeyDown={(e) => {
+          // A key on a button of the row, or in the share dialog it opens, is not for the row.
+          if (e.target !== e.currentTarget) return;
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onOpen(dataset);
@@ -168,8 +171,8 @@ export function DatasetCard({
           </div>
           <p className={LIST_ROW_META_CLASS}>
             {[
-              formatMsg("datasets.count.rows", { count: dataset.row_count }),
-              formatMsg("datasets.count.columns", { count: dataset.column_count }),
+              formatMsg("datasets.count.rows", { count: formatCount(dataset.row_count) }),
+              formatMsg("datasets.count.columns", { count: formatCount(dataset.column_count) }),
               formatBytes(dataset.byte_size),
               formatRelativeTime(dataset.updated_at),
             ].map((part, i) => (
@@ -206,7 +209,6 @@ export function DatasetCard({
                 size="icon-sm"
                 className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                 onClick={() => setDeleteOpen(true)}
-                autoTooltip={false}
                 aria-label={msg("datasets.action.delete")}
               >
                 <Trash className="size-4" />
@@ -226,7 +228,7 @@ export function DatasetCard({
                   {cloning ? (
                     <Spinner />
                   ) : (
-                    <Copy className="size-4" />
+                    <CopySimple className="size-4" />
                   )}
                 </Button>
               </TooltipButton>

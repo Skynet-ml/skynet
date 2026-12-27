@@ -2,37 +2,99 @@
 
 import * as React from "react";
 
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { ContextMeter } from "@/shared/ui/agent/context-meter";
-import type { AgentMessage } from "@/shared/ui/agent/types";
+import { contextPanel, type ContextReport } from "@/shared/ui/agent/context-usage";
+import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { TooltipBody } from "@/shared/ui/tooltip-button";
 
-import { DEFAULT_CONTEXT_WINDOW, contextTokens, meterUsage } from "../lib/session-stats";
-import type { ContextUsage } from "../lib/types";
+import { ChatContextPopover, type ContextCompactControls } from "./ChatContextPopover";
 
 /**
- * The composer's context usage: about how many tokens the next turn sends,
- * against the model's window. The window is the catalog's `max_input_tokens`
- * for the chat's model, or the backend's default without it. A local CLI's
- * own report, when it gives one, replaces the estimate.
+ * The composer's context square. It shows the chat's latest `context_usage`
+ * report: the route's exact total against the route's own window. A click
+ * opens the context popover with the same numbers. A report without a total
+ * gives an empty ring, and the popover shows the counts it has. Without a
+ * report the square renders nothing.
  */
 export function ChatContextUsage({
-  messages,
-  contextWindow,
-  streaming = false,
-  cliUsage = null,
+  usage,
+  compact = null,
 }: {
-  messages: readonly AgentMessage[];
-  contextWindow: number | null;
-  streaming?: boolean;
-  cliUsage?: ContextUsage | null;
+  usage: ContextReport | null;
+  compact?: ContextCompactControls | null;
 }) {
-  const window = contextWindow && contextWindow > 0 ? contextWindow : DEFAULT_CONTEXT_WINDOW;
-  // Each streamed token makes a new `messages`, and the count stringifies every
-  // tool result. Hold the count of the last settled list until the turn ends.
-  const [settled, setSettled] = React.useState(messages);
-  if (!streaming && settled !== messages) setSettled(messages);
-  const meter = React.useMemo(
-    () => meterUsage(() => contextTokens(settled, window), window, cliUsage),
-    [settled, window, cliUsage],
+  const [open, setOpen] = React.useState(false);
+  const panel = React.useMemo(() => contextPanel(usage), [usage]);
+  // With no report (another chat, or a reset) the popover closes, so it does not reopen by itself later.
+  if (!usage && open) setOpen(false);
+  if (!usage) return null;
+  const percent = panel?.percent ?? null;
+  const label =
+    panel == null
+      ? msg("shared.agent.context_label")
+      : percent == null
+        ? formatMsg("agent.context.aria_tokens", {
+            tokens: panel.used.toLocaleString(getActiveIntlLocale()),
+          })
+        : formatMsg("shared.agent.context_aria", { percent });
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <Tooltip open={open ? false : undefined}>
+        <TooltipTrigger asChild>
+          <PopoverTrigger asChild>
+            <ContextMeter percent={percent} level={panel?.level ?? "normal"} aria-label={label} />
+          </PopoverTrigger>
+        </TooltipTrigger>
+        <TooltipContent side="top">
+          <TooltipBody
+            centered
+            title={
+              panel?.window == null
+                ? label
+                : formatMsg("agent.context.tooltip_used", {
+                    used: compactCount(panel.used),
+                    window: compactCount(panel.window),
+                  })
+            }
+            detail={
+              percent == null
+                ? null
+                : formatMsg("agent.context.tooltip_left", { percent: 100 - percent })
+            }
+          />
+        </TooltipContent>
+      </Tooltip>
+      <PopoverContent
+        side="top"
+        align="end"
+        className="w-auto p-0"
+        aria-label={msg("shared.agent.context_label")}
+      >
+        <ChatContextPopover
+          panel={panel}
+          breakdown={usage}
+          compact={
+            compact && {
+              ...compact,
+              onCompact: () => {
+                setOpen(false);
+                compact.onCompact();
+              },
+            }
+          }
+        />
+      </PopoverContent>
+    </Popover>
   );
-  return <ContextMeter used={meter.used} window={meter.window} breakdown={cliUsage} />;
+}
+
+/** A token count in the viewer's locale, compact ("84.4K"). */
+function compactCount(tokens: number): string {
+  return new Intl.NumberFormat(getActiveIntlLocale(), {
+    notation: "compact",
+    maximumFractionDigits: 1,
+  }).format(tokens);
 }

@@ -1042,11 +1042,13 @@ def test_a_link_that_comes_back_after_the_unlink_stops_the_answer_write(
         finally:
             Path(path).symlink_to(target)
 
-    monkeypatch.setattr(os, "unlink", unlink_then_plant)
     monkeypatch.setattr(sys, "argv", ["-c", str(answer)])
     monkeypatch.setenv("APP_ANSWER", '{"output": 1}')
-    with pytest.raises(FileExistsError):
-        exec(compile(repo_workspace._WRITE_ANSWER, "<write>", "exec"), {"__builtins__": builtins})
+    # pytest deletes ``tmp_path`` with ``os.unlink``, so the patch must end first.
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "unlink", unlink_then_plant)
+        with pytest.raises(FileExistsError):
+            exec(compile(repo_workspace._WRITE_ANSWER, "<write>", "exec"), {"__builtins__": builtins})
     assert target.read_text() == "secret\n"
     assert not answer.exists()
 
@@ -2350,7 +2352,18 @@ def test_a_metric_setup_command_that_runs_out_of_time_fails_setup(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The build has the setup time limit (SKY-740)."""
-    monkeypatch.setattr(repo_workspace, "_SETUP_TIMEOUT_SECONDS", 1.0)
+    install = repo_workspace._install_metric_files
+
+    def install_then_shorten(*args: Any) -> None:
+        """Install the files, then shorten the limit, so that only the build can reach it.
+
+        Args:
+            *args: The arguments of the real install.
+        """
+        install(*args)
+        monkeypatch.setattr(repo_workspace, "_SETUP_TIMEOUT_SECONDS", 1.0)
+
+    monkeypatch.setattr(repo_workspace, "_install_metric_files", install_then_shorten)
     space = _build_space(tmp_path, _Runtime(), "sleep 5")
     try:
         with pytest.raises(RepoSetupError, match="ran out of time"):

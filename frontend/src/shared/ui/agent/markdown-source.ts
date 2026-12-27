@@ -47,7 +47,9 @@ function splitFences(text: string): Array<{ code: boolean; text: string; open?: 
 }
 
 // Code spans come first in the alternation so math inside them stays code.
-const MATH = /(`+)[\s\S]*?\1|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g;
+// The second branch skips a `C:\` link target, where `\(` starts a folder name.
+const MATH =
+  /(`+)[\s\S]*?\1|\](?:\(|: *)(?:<[A-Za-z]:\\[^\n>]*>|[A-Za-z]:\\[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)|\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g;
 
 /**
  * Turn `$$…$$`, `\[…\]` and `\(…\)` into nodes the renderer draws as math:
@@ -65,7 +67,7 @@ export function prepareMath(text: string): string {
             MATH,
             (match, ticks, dollars, bracket, paren, offset: number, all: string) => {
               if (ticks) return match;
-              const tex = String(dollars ?? bracket ?? paren).trim();
+              const tex = String(dollars ?? bracket ?? paren ?? "").trim();
               if (!tex) return match;
               const before = all.slice(0, offset);
               const after = all.slice(offset + match.length);
@@ -154,9 +156,10 @@ export function repairStreamingMarkdown(text: string): string {
   return head + tail;
 }
 
-/** Whether the text ends inside a code fence that is not closed yet. */
-export function endsInOpenFence(text: string): boolean {
-  return splitFences(text).at(-1)?.open === true;
+/** Where the code fence that the text ends in starts, or null when no fence is open. */
+export function openFenceStart(text: string): number | null {
+  const last = splitFences(text).at(-1);
+  return last?.open ? text.length - last.text.length : null;
 }
 
 // Display names for fence languages, as the Codex app shows them in a code block header.
@@ -220,9 +223,11 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   rs: "rust",
   sh: "bash",
   tex: "latex",
+  plain: "plaintext",
   text: "plaintext",
   ts: "typescript",
   tsx: "typescript",
+  txt: "plaintext",
   vb: "vbnet",
   yml: "yaml",
   zsh: "bash",
@@ -238,6 +243,35 @@ export function codeBlockLabel(language: string): string {
   if (key === "html") return "HTML";
   const name = LANGUAGE_NAMES[LANGUAGE_ALIASES[key] ?? key];
   return name ?? language;
+}
+
+// A language's usual file extension, where it differs from its name, so the
+// code block shows the Files tab's icon for that language.
+const LANGUAGE_EXTENSIONS: Record<string, string> = {
+  bash: "sh",
+  csharp: "cs",
+  javascript: "js",
+  kotlin: "kt",
+  markdown: "md",
+  plaintext: "txt",
+  python: "py",
+  ruby: "rb",
+  rust: "rs",
+  shell: "sh",
+  typescript: "ts",
+};
+
+/** A file name whose Files-tab icon fits a fence's language: the fence word first ("tsx"), then its language's extension. */
+export function codeBlockFileNames(language: string): string[] {
+  const key = language.trim().toLowerCase();
+  const canonical = LANGUAGE_ALIASES[key] ?? key;
+  return [`code.${key}`, `code.${LANGUAGE_EXTENSIONS[canonical] ?? canonical}`];
+}
+
+/** Whether a fence is plain text, such as ASCII art: no colours and no wrap, as in ChatGPT. */
+export function isPlainLanguage(language: string): boolean {
+  const key = language.trim().toLowerCase();
+  return (LANGUAGE_ALIASES[key] ?? key) === "plaintext";
 }
 
 const DATA_IMAGE = /^data:image\/(png|jpeg|jpg|webp|gif|avif);base64,/i;
@@ -414,9 +448,14 @@ export function isHexColor(text: string): boolean {
 const FILE_PATH =
   /^((?:~?\/)?(?:[\w@~+%.()[\]-]+\/)+[\w@~+%.()[\]-]*\.\w[\w.-]*)(?::(\d+)(?:-\d+|:\d+)?)?$/;
 
+// The same for a Windows drive path, whose names can hold any letter and whose folders can hold spaces.
+// `x://` is a web address. A space in the file name, a flag, or a space after a file ending is a command.
+const DRIVE_FILE_PATH =
+  /^(?!.*(?:\.[a-z]\w*[,;]?\s|\s--?\w)|[a-z]:\\.*\s[^\\]*\/)([a-z]:(?:\\+|\/(?!\/))(?:[^\\/:*?"<>|\n]+[\\/]+)*[^\\/:*?"<>|\s]*\.\w[\w.-]*)(?::(\d+)(?:-\d+|:\d+)?)?$/i;
+
 /** Read inline code as a file path with an optional line, or null when it is not one. */
 export function parseFilePath(text: string): { path: string; line: number | null } | null {
-  const m = FILE_PATH.exec(text);
+  const m = FILE_PATH.exec(text) ?? DRIVE_FILE_PATH.exec(text);
   if (!m?.[1]) return null;
   return { path: m[1], line: m[2] ? Number(m[2]) : null };
 }

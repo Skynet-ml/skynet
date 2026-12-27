@@ -9,8 +9,10 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 
 import type { CliProvider } from "@/shared/lib/cli-providers";
+import { setCodeAppearance } from "@/shared/lib/code-appearance";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
 import { SETUP_POLL_MS, resetSetupsForTests } from "../hooks/use-local-cli-usage";
+import type { CliUpdate } from "../lib/cli-update";
 
 (globalThis as { React?: typeof React }).React = React;
 setClientLocale("en");
@@ -28,8 +30,8 @@ interface Backend {
   codes: string[];
   /** The pages the terminal opened in the browser, in order. */
   opened: string[];
-  /** How many times the usage panel read `/local/cli-usage`. */
-  usageReads: number;
+  /** How many times the page heard that a CLI account changed. */
+  accountEvents: number;
   /** While set, login-folder reads wait here, each answering with the state at its start. */
   heldFolders: Array<() => void> | null;
   /** The CLIs whose login folder the backend read, in order. */
@@ -42,8 +44,13 @@ interface Backend {
   lateUrls: number;
   /** Codex sign-in answers that have the URL but not yet the code. */
   lateCodes: number;
-  /** The usage status of a signed-in CLI. */
-  signedInQuota: "ok" | "unknown" | "unavailable";
+  /** The version checks, and how many times the app read them. */
+  updates: CliUpdate[];
+  updateReads: number;
+  /** While true, a version check gets no answer. */
+  updatesFail: boolean;
+  /** While set, version checks wait here, each answering with the versions at its start. */
+  heldUpdates: Array<() => void> | null;
 }
 
 interface Page {
@@ -82,14 +89,17 @@ async function withSetup(
     calls: [],
     codes: [],
     opened: [],
-    usageReads: 0,
+    accountEvents: 0,
     heldFolders: null,
     folderReads: [],
     installHangs: false,
     folderErrors: {},
     lateUrls: 0,
     lateCodes: 0,
-    signedInQuota: "ok",
+    updates: [],
+    updateReads: 0,
+    updatesFail: false,
+    heldUpdates: null,
   };
   before?.(backend);
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
@@ -99,6 +109,9 @@ async function withSetup(
     backend.opened.push(String(url));
     return null;
   };
+  dom.window.addEventListener(ACCOUNTS_CHANGED_EVENT, () => {
+    backend.accountEvents += 1;
+  });
   resetOpenedPagesForTests();
   Object.assign(dom.window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
   const globals = {
@@ -129,7 +142,6 @@ async function withSetup(
   globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/local/cli-usage")) {
-      backend.usageReads += 1;
       return json({
         generated_at: "2026-12-14T12:00:00+00:00",
         windows: [],
@@ -139,10 +151,21 @@ async function withSetup(
           windows: {},
           quota:
             backend.folders[id] === "signed_in"
-              ? { status: backend.signedInQuota, windows: [{ window: "5h", used_percent: 40, resets_at: null }] }
+              ? { status: "ok", windows: [{ window: "5h", used_percent: 40, resets_at: null }] }
               : { status: "reconnect", windows: [] },
         })),
       });
+    }
+    if (url.endsWith("/local/cli-usage/updates")) {
+      backend.updateReads += 1;
+      if (backend.updatesFail) return Promise.resolve(new Response("", { status: 500 }));
+      const answer = json({ updates: backend.updates });
+      const held = backend.heldUpdates;
+      if (held === null) return answer;
+      return new Promise<Response>((resolve) => held.push(() => void answer.then(resolve)));
+    }
+    if (url.endsWith("/providers/codex-cli/update")) {
+      return json({ status: "updated", bytes: null, total: null, version: "1.1.0", reason: null });
     }
     // The panel's cost and token read: no report, so the page shows only the limits.
     if (url.includes("/local/cli-usage/tokens")) {
@@ -265,6 +288,7 @@ async function withSetup(
     mock.timers.reset();
     globalThis.fetch = realFetch;
     resetSetupsForTests();
+    resetUpdatesForTests();
     for (const [name, descriptor] of Object.entries(saved)) {
       if (descriptor) Object.defineProperty(globalThis, name, descriptor);
       else delete (globalThis as Record<string, unknown>)[name];
@@ -272,9 +296,156 @@ async function withSetup(
   }
 }
 
+// Radix picks its layout effect when it loads: with no document, a tooltip could never open here.
+(globalThis as { document?: unknown }).document = new JSDOM("").window.document;
+const { ACCOUNTS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { CliTerminal, resetOpenedPagesForTests, setupStatusKey } = await import("./CliTerminal");
-const { LocalCliUsagePanel } = await import("./LocalCliUsagePanel");
-const { loadLoginFolders, readSetups, setUpClis } = await import("../hooks/use-local-cli-usage");
+const { getLoginFolder, loadLoginFolders, readSetups, setUpClis } = await import("../hooks/use-local-cli-usage");
+const { AccountInfo } = await import("./AccountInfo");
+const { useCliSignOut } = await import("../hooks/use-cli-sign-out");
+const { resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
+delete (globalThis as { document?: unknown }).document;
+
+void describe("version checks", () => {
+  const codex = (current: string): CliUpdate => ({
+    id: "codex-cli",
+    current,
+    latest: current,
+    status: "current",
+    automatic: true,
+    manual: null,
+  });
+  interface Steps extends Page {
+    visit: (tab: string) => Promise<void>;
+    /** Run a change outside React and let its reads answer. */
+    run: (change: () => unknown) => Promise<void>;
+  }
+  const signIn = async ({ backend, poll }: Steps) => {
+    backend.folders.codex = "signed_in";
+    await poll();
+  };
+  const cases: Array<{
+    name: string;
+    folder?: Folder;
+    before?: (backend: Backend) => void;
+    steps?: (page: Steps) => Promise<void>;
+    reads: number;
+    version: string | null;
+  }> = [
+    { name: "a first visit checks once, and no version is an answer", reads: 1, version: null },
+    {
+      name: "repeat visits do not check again",
+      steps: async ({ visit }) => {
+        for (const tab of ["claude", "codex", "claude", "codex"]) await visit(tab);
+      },
+      reads: 1,
+      version: null,
+    },
+    {
+      name: "an install and its sign-in check once",
+      folder: "not_installed",
+      steps: async (page) => {
+        page.backend.updates = [codex("1.0.0")];
+        await page.run(() => void setUpClis(["codex"]));
+        assert.equal(page.backend.updateReads, 2, "the end of the install checks");
+        await signIn(page);
+      },
+      reads: 2,
+      version: "1.0.0",
+    },
+    {
+      name: "a sign-in to a CLI that the answer missed checks once",
+      steps: async (page) => {
+        await page.run(() => void setUpClis(["codex"]));
+        assert.equal(page.backend.updateReads, 1);
+        page.backend.updates = [codex("1.0.0")];
+        await signIn(page);
+      },
+      reads: 2,
+      version: "1.0.0",
+    },
+    {
+      name: "a sign-in to a CLI with a known version does not check",
+      before: (backend) => (backend.updates = [codex("1.0.0")]),
+      steps: async (page) => {
+        await page.run(() => void setUpClis(["codex"]));
+        await signIn(page);
+      },
+      reads: 1,
+      version: "1.0.0",
+    },
+    {
+      name: "an update checks once",
+      before: (backend) => (backend.updates = [codex("1.0.0")]),
+      steps: async ({ backend, run }) => {
+        backend.updates = [codex("1.1.0")];
+        await run(() => runUpdate("codex-cli"));
+      },
+      reads: 2,
+      version: "1.1.0",
+    },
+    {
+      name: "a failed check is no answer, so the next visit checks",
+      before: (backend) => (backend.updatesFail = true),
+      steps: async ({ backend, visit }) => {
+        Object.assign(backend, { updatesFail: false, updates: [codex("1.0.0")] });
+        await visit("claude");
+      },
+      reads: 2,
+      version: "1.0.0",
+    },
+    {
+      name: "a late answer from before the install does not count",
+      folder: "not_installed",
+      before: (backend) => (backend.heldUpdates = []),
+      steps: async (page) => {
+        const { backend, run } = page;
+        const old = backend.heldUpdates!;
+        Object.assign(backend, { heldUpdates: null, updates: [codex("1.0.0")] });
+        await run(() => void setUpClis(["codex"]));
+        await run(() => old.forEach((release) => release()));
+        await signIn(page);
+      },
+      reads: 2,
+      version: "1.0.0",
+    },
+  ];
+  for (const { name, folder = "signed_out", before, steps, reads, version } of cases) {
+    void it(name, async () => {
+      let show: (tab: string) => void = () => {};
+      function Card() {
+        const [tab, setTab] = React.useState("codex");
+        show = setTab;
+        return <AccountInfo tab={tab} account={null} />;
+      }
+      await withSetup(
+        <Card />,
+        { codex: folder },
+        async (page) => {
+          const { act } = await import("react");
+          const { backend, container } = page;
+          const run = async (change: () => unknown) => {
+            await act(async () => void (await change()));
+            await act(async () => {});
+          };
+          const visit = (tab: string) => run(() => show(tab));
+          await steps?.({ ...page, run, visit });
+          // The card shows the version with no visit after the change. "grok" never has one.
+          await visit("codex");
+          const icon = container.querySelector<HTMLElement>('[aria-label="localUsage.accountInfo"]')!;
+          await act(async () => icon.focus());
+          const values = [...document.querySelectorAll('[role="tooltip"] dd')].map((value) => value.textContent);
+          assert.equal(values[2], version ?? "localUsage.valueUnknown");
+          await visit("grok");
+          await visit("codex");
+          await visit("grok");
+          assert.equal(backend.updateReads, reads);
+        },
+        before,
+      );
+    });
+  }
+});
 
 void describe("CliTerminal menu", () => {
   void it("lists every CLI with its state, and starts no install or sign-in before a pick", async () => {
@@ -288,6 +459,34 @@ void describe("CliTerminal menu", () => {
           "localUsage.setup.status.signed_in",
         ]);
         assert.deepEqual(backend.calls, []);
+      },
+    );
+  });
+
+  void it("loads the versions for the info cards itself, with one read for all rows", async () => {
+    const entry = (id: string, current: string): CliUpdate => ({
+      id,
+      current,
+      latest: current,
+      status: "current",
+      automatic: true,
+      manual: null,
+    });
+    await withSetup(
+      <CliTerminal />,
+      { claude: "signed_in", codex: "signed_in" },
+      async ({ backend, container }) => {
+        assert.equal(backend.updateReads, 1);
+        const { act } = await import("react");
+        const icon = container.querySelector<HTMLElement>(
+          '#cli-terminal-claude [aria-label="localUsage.accountInfo"]',
+        )!;
+        await act(async () => icon.focus());
+        const values = [...document.querySelectorAll('[role="tooltip"] dd')].map((value) => value.textContent);
+        assert.equal(values[2], "2.1.0");
+      },
+      (backend) => {
+        backend.updates = [entry("claude-code", "2.1.0"), entry("codex-cli", "0.180.0")];
       },
     );
   });
@@ -322,7 +521,8 @@ void describe("CliTerminal menu", () => {
   });
 
   void it("shows only the picked CLI while it signs in, and Escape brings the menu back", async () => {
-    await withSetup(<CliTerminal autoConnect />, {}, async ({ backend, container, poll, key }) => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, container, pick, poll, key }) => {
+      await pick("claude");
       for (let turn = 0; turn < 5 && !container.querySelector("input"); turn += 1) await poll();
       assert.ok(container.querySelector("[role=listbox]") === null);
       assert.deepEqual(
@@ -380,13 +580,6 @@ void describe("CliTerminal menu", () => {
       const { act } = await import("react");
       await act(async () => container.querySelector<HTMLElement>("#cli-terminal-codex")?.click());
       assert.deepEqual(backend.calls, []);
-    });
-  });
-
-  void it("starts the sign-in of a signed-out CLI at once when asked to", async () => {
-    await withSetup(<CliTerminal clis={["claude"]} autoConnect />, {}, async ({ container, poll }) => {
-      for (let turn = 0; turn < 5 && !container.querySelector("input"); turn += 1) await poll();
-      assert.ok(container.querySelector("input"), "the sign-in did not start on its own");
     });
   });
 
@@ -460,15 +653,6 @@ void describe("CliTerminal menu", () => {
         assert.ok(!backend.calls.some((call) => call.endsWith("antigravity")));
       },
     );
-  });
-
-  void it("shows no Done button after a CLI signed in", async () => {
-    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll, container }) => {
-      await pick("codex");
-      backend.folders.codex = "signed_in";
-      await poll();
-      assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.done/);
-    });
   });
 
   void it("goes on to the next CLI when one fails, and tries the failed one again", async () => {
@@ -716,6 +900,130 @@ void describe("loadLoginFolders", () => {
   });
 });
 
+/** The sign-out of the CLI settings, then the terminal that connects a CLI again. */
+function SignOutThenConnect() {
+  const { signOut } = useCliSignOut("claude");
+  const [connect, setConnect] = React.useState(false);
+  return connect ? (
+    <CliTerminal />
+  ) : (
+    <button aria-label="localUsage.signOut" onClick={() => void signOut().then(() => setConnect(true))} />
+  );
+}
+
+// The limit card in an open chat offers accounts by their sign-in state, and only this event makes it ask again.
+void describe("The account event of the CLI's own account", () => {
+  void it("goes out once when a sign-in ends, and not for a CLI that was signed in already", async () => {
+    await withSetup(<CliTerminal clis={["claude"]} />, {}, async ({ backend, click, poll }) => {
+      await click("localUsage.terminal.connect");
+      await poll();
+      assert.equal(backend.accountEvents, 0, "the sign-in still runs");
+      backend.folders.claude = "signed_in";
+      for (let turn = 0; turn < 3; turn += 1) await poll();
+      assert.equal(readSetups().claude.step, "done");
+      assert.equal(backend.accountEvents, 1);
+      const { act } = await import("react");
+      await act(async () => {
+        await setUpClis(["claude"]);
+        await loadLoginFolders();
+      });
+      assert.equal(backend.accountEvents, 1, "no new sign-in");
+    });
+  });
+
+  void it("goes out once when a sign-in from before a page reload ends", async () => {
+    await withSetup(<CliTerminal />, { claude: "signing_in", codex: "signed_in" }, async ({ backend, poll }) => {
+      await poll();
+      assert.equal(backend.accountEvents, 0);
+      backend.folders.claude = "signed_in";
+      for (let turn = 0; turn < 3; turn += 1) await poll();
+      assert.equal(readSetups().claude.folder, "signed_in");
+      assert.equal(backend.accountEvents, 1);
+    });
+  });
+
+  void it("goes out once when a sign-in ended between a page reload and the first read", async () => {
+    await withSetup(<CliTerminal clis={["claude"]} />, { codex: "signed_in" }, async ({ backend, click, poll }) => {
+      await click("localUsage.terminal.connect");
+      await poll();
+      const { act } = await import("react");
+      const reloadPage = () =>
+        act(async () => {
+          resetSetupsForTests();
+          await loadLoginFolders();
+        });
+      backend.folders.claude = "signed_in";
+      await reloadPage();
+      assert.equal(readSetups().claude.folder, "signed_in");
+      assert.equal(backend.accountEvents, 1);
+      await reloadPage();
+      assert.equal(backend.accountEvents, 1, "the next page load has no open sign-in");
+    });
+  });
+
+  void it("goes out for a sign-in that a folder read is the first to see, and not for a failed read", async () => {
+    await withSetup(null, {}, async ({ backend }) => {
+      const events: number[] = [];
+      for (const state of ["signed_out", "signed_in", "error", "signed_in"] as const) {
+        backend.folders.claude = state;
+        await getLoginFolder("claude");
+        events.push(backend.accountEvents);
+      }
+      assert.deepEqual(events, [0, 1, 1, 1], "a failed read is not a sign-out");
+    });
+  });
+
+  void it("does not go out on the first load of accounts that were signed in already", async () => {
+    const folders = { claude: "signed_in", codex: "signed_in", antigravity: "signed_in" } as const;
+    await withSetup(null, folders, async ({ backend, poll }) => {
+      for (let turn = 0; turn < 2; turn += 1) await poll();
+      await loadLoginFolders();
+      assert.deepEqual(CLIS.map((cli) => readSetups()[cli].folder), ["signed_in", "signed_in", "signed_in"]);
+      assert.equal(backend.accountEvents, 0);
+    });
+  });
+
+  void it("does not go out when the user leaves a sign-in", async () => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll }) => {
+      await pick("claude");
+      await poll();
+      const { act } = await import("react");
+      await act(async () => {
+        window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      });
+      for (let turn = 0; turn < 2; turn += 1) await poll();
+      assert.deepEqual(backend.calls, ["login claude", "logout claude"]);
+      assert.equal(backend.accountEvents, 0);
+    });
+  });
+
+  void it("goes out when the user leaves a sign-in that another screen already read as signed in", async () => {
+    await withSetup(<CliTerminal />, {}, async ({ backend, pick, poll }) => {
+      await pick("claude");
+      await poll();
+      const { act } = await import("react");
+      backend.folders.claude = "signed_in";
+      await act(async () => void (await getLoginFolder("claude")));
+      assert.equal(backend.accountEvents, 1);
+      await act(async () => {
+        window.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", cancelable: true }));
+      });
+      assert.deepEqual(backend.calls, ["login claude", "logout claude"]);
+      assert.equal(backend.accountEvents, 2);
+    });
+  });
+
+  void it("goes out once when the settings sign the CLI out", async () => {
+    await withSetup(<SignOutThenConnect />, { claude: "signed_in" }, async ({ backend, click, poll }) => {
+      assert.equal(backend.accountEvents, 0);
+      await click("localUsage.signOut");
+      for (let turn = 0; turn < 3; turn += 1) await poll();
+      assert.deepEqual(backend.calls, ["logout claude"]);
+      assert.equal(backend.accountEvents, 1);
+    });
+  });
+});
+
 void describe("CliTerminal for one CLI", () => {
   void it("says what the folder shows, and connects on the click", async () => {
     await withSetup(
@@ -751,51 +1059,9 @@ void describe("CliTerminal for one CLI", () => {
   });
 });
 
-void describe("CliTerminal in the Usage panel", () => {
-  const progressbars = (container: HTMLElement) =>
-    container.querySelectorAll('[role="progressbar"]').length;
-  const terminal = (container: HTMLElement) =>
-    container.querySelector('[aria-label="localUsage.terminal.label"]');
-
-  void it("hides the usage while a CLI connects, and shows it once the CLI is done", async () => {
-    await withSetup(
-      <LocalCliUsagePanel />,
-      { claude: "signed_in", antigravity: "signed_in" },
-      async ({ backend, container, poll }) => {
-        assert.ok(container.querySelector('[data-setup="cli-subscriptions"]'), "no tour anchor");
-        // Claude Code is signed in, so its tab shows usage.
-        assert.equal(progressbars(container), 1);
-        assert.equal(terminal(container), null);
-        // A connect that starts elsewhere (the first-start question) brings Codex's tab to the front.
-        const { act } = await import("react");
-        await act(async () => {
-          void setUpClis(["codex"]);
-        });
-        await act(async () => {});
-        assert.equal(
-          container
-            .querySelector('[role="radio"][aria-checked="true"]')
-            ?.getAttribute("aria-label")
-            ?.startsWith("subscription.cli.codex"),
-          true,
-        );
-        assert.ok(terminal(container), "the terminal shows while Codex connects");
-        assert.equal(progressbars(container), 0, "no usage shows while Codex connects");
-        assert.match(container.innerHTML, /ABCD-1234/);
-        const before = backend.usageReads;
-        backend.folders.codex = "signed_in";
-        await poll();
-        await act(async () => {});
-        assert.ok(backend.usageReads > before, "no usage read after the sign-in");
-        assert.equal(terminal(container), null);
-        assert.equal(progressbars(container), 1, "Codex's usage shows once it is done");
-      },
-    );
-  });
-
-  void it("shows the menu after a sign-out, and starts no other CLI on its own", async () => {
-    await withSetup(<LocalCliUsagePanel />, { claude: "signed_in" }, async ({ backend, container, click, poll }) => {
-      assert.equal(progressbars(container), 1);
+void describe("CliTerminal after a sign-out", () => {
+  void it("shows the menu, and starts no CLI on its own", async () => {
+    await withSetup(<SignOutThenConnect />, { claude: "signed_in" }, async ({ backend, container, click, poll }) => {
       await click("localUsage.signOut");
       for (let turn = 0; turn < 3; turn += 1) await poll();
       assert.ok(container.querySelector("[role=listbox]"), "the menu does not show");
@@ -803,70 +1069,20 @@ void describe("CliTerminal in the Usage panel", () => {
       assert.deepEqual(backend.calls, ["logout claude"], "no sign-in starts on its own");
     });
   });
+});
 
-  for (const status of ["unknown", "unavailable"] as const) {
-    void it(`leaves the terminal after a sign-in whose usage read is ${status}`, async () => {
-      await withSetup(
-        <LocalCliUsagePanel />,
-        { claude: "signed_in", antigravity: "signed_in" },
-        async ({ backend, container, poll }) => {
-          const { act } = await import("react");
-          await act(async () => {
-            void setUpClis(["codex"]);
-          });
-          await act(async () => {});
-          assert.ok(terminal(container));
-          backend.signedInQuota = status;
-          backend.folders.codex = "signed_in";
-          await poll();
-          await act(async () => {});
-          assert.equal(terminal(container), null);
-          assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.reading/);
-          assert.match(container.innerHTML, new RegExp(`localUsage\\.${status}`));
-        },
-      );
-    });
-  }
-
-  void it("does not queue a tab's sign-in behind another tab's sign-in, and a connect leaves that one", async () => {
-    await withSetup(
-      <LocalCliUsagePanel />,
-      { claude: "signed_in" },
-      async ({ backend, container, click, poll }) => {
-        const { act } = await import("react");
-        const tab = (cli: CliProvider) =>
-          act(async () =>
-            container
-              .querySelector<HTMLElement>(`[role="radio"][aria-label^="subscription.cli.${cli}"]`)
-              ?.click(),
-          );
-        await tab("codex");
-        await poll();
-        assert.deepEqual(backend.calls, ["login codex"]);
-        await tab("antigravity");
-        for (let turn = 0; turn < 3; turn += 1) await poll();
-        assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.waiting/);
-        assert.deepEqual(
-          backend.calls,
-          ["login codex"],
-          "the tab does not start its own sign-in behind Codex's",
-        );
-        await click("localUsage.terminal.connect");
-        for (let turn = 0; turn < 2; turn += 1) await poll();
-        assert.deepEqual(backend.calls, ["login codex", "logout codex", "login antigravity"]);
-        assert.doesNotMatch(container.innerHTML, /localUsage\.terminal\.waiting/);
-        assert.equal(readSetups().antigravity.step, "signing_in");
-      },
-    );
-  });
-
-  void it("shows only a terminal, with no tabs, and starts the first sign-in at once when no CLI is connected", async () => {
-    await withSetup(<LocalCliUsagePanel />, {}, async ({ backend, container, poll }) => {
-      for (let turn = 0; turn < 5 && backend.calls.length === 0; turn += 1) await poll();
-      assert.ok(terminal(container));
-      assert.equal(container.querySelector('[role="radiogroup"]'), null);
-      assert.equal(progressbars(container), 0);
-      assert.deepEqual(backend.calls, ["login claude"]);
+void describe("CliTerminal font", () => {
+  void it("keeps a monospace font with the default code font and with a picked one", async () => {
+    await withSetup(<CliTerminal />, {}, async ({ container }) => {
+      const frame = container.querySelector<HTMLElement>('[aria-label="localUsage.terminal.label"]')!;
+      assert.ok(frame.classList.contains("font-mono"));
+      assert.equal(frame.style.fontFamily, "", "an empty setting leaves the class in charge");
+      try {
+        await React.act(async () => setCodeAppearance({ font: "Fira Code" }));
+        assert.match(frame.style.fontFamily, /Fira Code.*, var\(--font-mono\)$/);
+      } finally {
+        await React.act(async () => setCodeAppearance({ font: "" }));
+      }
     });
   });
 });

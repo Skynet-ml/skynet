@@ -1,7 +1,8 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { Terminal } from "@/shared/ui/icons";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { getAgentRun } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
 import { detectRenderKind, isDrawable } from "@/shared/lib/candidate-render";
@@ -203,7 +204,7 @@ function RunBody({
             value={formatDuration(record?.elapsed_seconds ?? run.elapsed_seconds)}
           />
           {tokens !== null ? (
-            <Stat label={msg("agent_run.stat.tokens")} value={tokens.toLocaleString()} />
+            <Stat label={msg("agent_run.stat.tokens")} value={<AnimatedNumber value={tokens} />} />
           ) : null}
           {record?.model ? (
             <Stat label={msg("agent_run.stat.model")} value={record.model} dir="ltr" />
@@ -300,9 +301,19 @@ export function AgentRunViewer({
   source,
 }: AgentRunViewerProps) {
   const isRtl = getActiveDir() === "rtl";
+  // The viewer has no trigger element, so it returns the focus to the button that opened it.
+  const openerRef = useRef<Element | null>(null);
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent
+        onOpenAutoFocus={() => {
+          openerRef.current = document.activeElement;
+        }}
+        onCloseAutoFocus={(event) => {
+          event.preventDefault();
+          if (openerRef.current instanceof HTMLElement)
+            openerRef.current.focus({ preventScroll: true });
+        }}
         side={isRtl ? "left" : "right"}
         className="flex w-full flex-col overflow-hidden sm:max-w-md md:max-w-[min(640px,92vw)]"
       >

@@ -54,7 +54,7 @@ export function OptimizerSourceLinks({
                   )}
                   onClick={keepSelection}
                   onKeyDown={keepSelection}
-                  className="grid size-7 place-items-center rounded-md border border-border/60 bg-background/80 text-muted-foreground transition-colors hover:border-foreground/25 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 grid size-7 place-items-center rounded-md border border-border/60 bg-background/80 text-muted-foreground transition-colors hover:border-foreground/25 hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <Icon className="size-3.5" aria-hidden="true" />
                 </a>

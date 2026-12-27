@@ -62,3 +62,13 @@ test("failure rows carry a share of all listed failures", () => {
     ],
   );
 });
+
+test("failureRows exports a whole percent and keeps the exact one for the screen", () => {
+  const [most, few] = failureRows([
+    { stage: "worker", error_class: "TimeoutError", count: 996 },
+    { stage: "validation", error_class: null, count: 4 },
+  ]);
+  assert.deepEqual([most!.share, few!.share], [100, 0]);
+  assert.deepEqual([most!.exactShare, few!.exactShare], [99.6, 0.4]);
+  assert.equal(failureRows([{ stage: "worker", error_class: null, count: 0 }])[0]!.share, 0);
+});

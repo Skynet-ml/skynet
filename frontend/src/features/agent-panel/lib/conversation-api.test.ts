@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
-// toSummary needs only sourceKey; the other `@/` imports are stubbed so the module loads.
+// The stubs replace the `@/` modules that need a browser or the API; the rest load as they are.
 const stubs: Record<string, string> = {
   "@/shared/ui/agent/message-time": "export const parseMessageTime = () => undefined;",
   "@/shared/ui/agent/turn-stats": "export const parseTurnStats = () => undefined;",
@@ -21,6 +21,9 @@ registerHooks({
     if (stubs[specifier]) {
       return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(stubs[specifier])}` };
     }
+    if (specifier.startsWith("@/")) {
+      return nextResolve(new URL(`../../../${specifier.slice(2)}.ts`, import.meta.url).href, context);
+    }
     if (specifier.startsWith("./") && !specifier.endsWith(".ts")) {
       return nextResolve(`${specifier}.ts`, context);
     }
@@ -28,7 +31,11 @@ registerHooks({
   },
 });
 
-const { toSummary } = await import("./conversation-api.ts");
+const { deleteConversation, getSharedChat, isChatDeleting, listConversations, toSummary } = await import("./conversation-api.ts");
+
+const { isGuestChat, watchGuestChats } = await import("./guest-chats.ts");
+
+const { BACKGROUND_WAKE } = await import("./screen-agent.ts");
 
 const ROW = {
   id: "c1",
@@ -57,6 +64,46 @@ test("toSummary reads a GitHub repository and a local folder as the chat's works
       .workspace,
     { provider: "local", repository: null, path: "/Users/me/ranker", branch: null },
   );
+});
+
+test("toSummary reads the repositories that the user added, only next to a GitHub repository (SKY-1409)", () => {
+  const extra_repositories = [
+    { repository: "acme/site", repo_branch: "dev" },
+    { repository: "Acme/Ranker", repo_branch: null },
+    { repository: " " },
+    null,
+  ];
+  const github = { repo_provider: "github", repository: "acme/ranker", repo_path: null };
+  assert.deepEqual(toSummary({ ...ROW, workspace: github, extra_repositories }).workspace?.extras, [
+    { repository: "acme/site", branch: "dev" },
+  ]);
+  const local = { repo_provider: "local", repository: null, repo_path: "/Users/me/ranker" };
+  assert.equal(toSummary({ ...ROW, workspace: local, extra_repositories }).workspace?.extras, undefined);
+  assert.equal(toSummary({ ...ROW, workspace: null, extra_repositories }).workspace, null);
+});
+
+test("toSummary reads the mark of a sandbox start, and an older server's row has none", () => {
+  assert.equal(toSummary({ ...ROW, start_mark: "7:ab" }).startMark, "7:ab");
+  assert.equal(toSummary({ ...ROW, start_mark: null }).startMark, null);
+  assert.equal(toSummary(ROW).startMark, null);
+});
+
+test("a chat list without previews asks the server to skip them, and a search still gets them", async () => {
+  const asked: string[] = [];
+  const { fetch } = globalThis;
+  globalThis.fetch = async (url) => {
+    asked.push(new URL(String(url), "http://api.test").search);
+    return Response.json([]);
+  };
+  try {
+    await listConversations({ previews: false });
+    await listConversations({ q: "a b", previews: false });
+    await listConversations({ q: "a b" });
+    await listConversations();
+  } finally {
+    globalThis.fetch = fetch;
+  }
+  assert.deepEqual(asked, ["?previews=false", "?q=a+b&previews=false", "?q=a+b", ""]);
 });
 
 test("toSummary reads a missing, null or malformed workspace as no workspace", () => {
@@ -197,10 +244,189 @@ test("a load that read before a save answers after it does not undo the save", a
   });
 });
 
+test("a load tells when its answer starts, before the whole chat is there", async (t) => {
+  let send!: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({ start: (c) => void (send = c) });
+  t.mock.method(globalThis, "fetch", async () => new Response(body));
+  let started!: () => void;
+  const start = new Promise<void>((resolve) => (started = resolve));
+  let done = false;
+  const load = loadConversation("c-slow", undefined, started).finally(() => (done = true));
+  await start;
+  assert.equal(done, false);
+  send.enqueue(new TextEncoder().encode(JSON.stringify(loaded(OLD))));
+  send.close();
+  assert.equal((await load).missing, false);
+  assert.ok((await load).detail);
+});
+
 test("an adoption holds until the pane takes it", () => {
   adoptPaneTabs("c-new");
   assert.equal(readPaneTabs().adopted, "c-new");
   assert.equal(readPaneTabs().tabs.has("c-new"), true);
   takeAdopted();
   assert.equal(readPaneTabs().adopted, null);
+});
+
+test("a deleted chat ends its computer access and drops its draft, and a failed delete does not", async () => {
+  const ended: string[] = [];
+  const forgotten: string[] = [];
+  const realFetch = globalThis.fetch;
+  let status = 500;
+  Object.assign(globalThis, {
+    fetch: async () => new Response(null, { status }),
+    window: {
+      skynetDesktop: { computer: { chatEnded: async (chat: string) => ended.push(chat) } },
+      dispatchEvent: (e: CustomEvent<string>) => forgotten.push(`${e.type} ${e.detail}`),
+    },
+  });
+  try {
+    assert.equal(await deleteConversation("c1"), false);
+    assert.deepEqual(ended, []);
+    assert.deepEqual(forgotten, [], "a failed delete keeps the draft");
+    status = 204;
+    const deleting = deleteConversation("c1");
+    assert.equal(isChatDeleting("c1"), true);
+    assert.equal(await deleting, true);
+    assert.equal(isChatDeleting("c1"), false);
+    assert.deepEqual(ended, ["c1"]);
+    assert.deepEqual(forgotten, ["composer-draft:deleted c1"]);
+    // A list read from before the delete answers after it.
+    const raw = (id: string) => ({ id, title: id, pinned: false, created_at: "", updated_at: "" });
+    Object.assign(globalThis, { fetch: async () => Response.json([raw("c1"), raw("c2")]) });
+    assert.deepEqual((await listConversations())?.map((row) => row.id), ["c2"]);
+  } finally {
+    globalThis.fetch = realFetch;
+    Reflect.deleteProperty(globalThis, "window");
+  }
+});
+
+test("a shared chat hides the turn that the app started when background work ended", async () => {
+  const realFetch = globalThis.fetch;
+  const turn = (role: string, content: string) => ({ role, content, created_at: ROW.created_at });
+  const messages = [turn("user", "hi"), turn("user", BACKGROUND_WAKE), turn("assistant", "done")];
+  globalThis.fetch = async () =>
+    Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
+  try {
+    const shared = await getSharedChat("t");
+    assert.deepEqual(
+      shared?.conversation.messages.map((m) => !!m.hidden),
+      [false, true, false],
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("an old stored tag loads with its place when that is certain, and else not at all", async () => {
+  const realFetch = globalThis.fetch;
+  const tag = { value: "codex-cli/gpt", label: "GPT-6 · Codex" };
+  const turn = (content: string) => ({
+    role: "user",
+    content,
+    created_at: ROW.created_at,
+    model_tags: [tag],
+  });
+  const messages = [turn("ask @GPT-6 now"), turn("ask GPT-6 now")];
+  globalThis.fetch = async () =>
+    Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
+  try {
+    const shared = await getSharedChat("t");
+    assert.deepEqual(
+      shared?.conversation.messages.map((m) => m.modelTags),
+      [[{ ...tag, at: [[4, 10]] }], undefined],
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("toSummary counts background work only when some runs", () => {
+  assert.equal(toSummary({ ...ROW, background_running: 2 }).backgroundRunning, 2);
+  assert.equal("backgroundRunning" in toSummary({ ...ROW, background_running: 0 }), false);
+});
+
+test("a loaded or shared chat notes its tool names under its own id only", async (t) => {
+  const { knownTools } = await import("./known-tools.ts");
+  const chat = (id: string, tool: string) => ({
+    ...ROW,
+    id,
+    messages: [
+      { role: "assistant", content: "x", tool_calls: [{ id: "t", tool: `old_${id}`, status: "done" }], created_at: ROW.created_at },
+    ],
+    tool_names: [tool],
+  });
+  const replies = [chat("tools-a", "tool_a"), { role: "viewer", owner: "bob", conversation: chat("tools-b", "tool_b") }];
+  t.mock.method(globalThis, "fetch", async () => Response.json(replies.shift()));
+  const { detail } = await loadConversation("tools-a");
+  const shared = await getSharedChat("token");
+  assert.deepEqual([...knownTools("tools-a").keys()], ["tool_a"]);
+  assert.deepEqual([...knownTools("tools-b").keys()], ["tool_b"]);
+  // An old chat's stored calls stay in its messages, where the panel reads their tools.
+  assert.equal(detail?.messages[0]?.toolCalls?.[0]?.tool, "old_tools-a");
+  assert.equal(shared?.conversation.messages[0]?.toolCalls?.[0]?.tool, "old_tools-b");
+});
+
+test("the saved start of a sandbox shows on the turn's reply, also when the turn has none", async () => {
+  const realFetch = globalThis.fetch;
+  const steps = [
+    { id: "repository", state: "done" },
+    { id: "setup", state: "failed", problem: "no such package" },
+  ];
+  const user = (content: string, start_steps: unknown = null) => ({
+    role: "user",
+    content,
+    start_steps,
+  });
+  const reply = { role: "assistant", content: "done" };
+  const shown = async (messages: unknown[]) => {
+    globalThis.fetch = async () => Response.json({ ...ROW, messages });
+    const { detail } = await loadConversation("c-steps");
+    return detail?.messages.map((m) => [m.role, m.content, m.startSteps]);
+  };
+  try {
+    assert.deepEqual(await shown([user("a", steps), reply]), [
+      ["user", "a", undefined],
+      ["assistant", "done", steps],
+    ]);
+    assert.deepEqual(await shown([user("a", steps)]), [
+      ["user", "a", undefined],
+      ["assistant", "", steps],
+    ]);
+    assert.deepEqual(await shown([user("a", steps), user("b"), reply]), [
+      ["user", "a", undefined],
+      ["assistant", "", steps],
+      ["user", "b", undefined],
+      ["assistant", "done", undefined],
+    ]);
+    for (const none of [null, [], "bad"]) {
+      assert.deepEqual(await shown([user("a", none)]), [["user", "a", undefined]]);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a load tells a guest's chat from the reader's own", async () => {
+  const realFetch = globalThis.fetch;
+  let told = 0;
+  const stop = watchGuestChats(() => (told += 1));
+  const load = async (id: string, more: Record<string, unknown>) => {
+    globalThis.fetch = async () => Response.json({ ...ROW, messages: [], ...more });
+    await loadConversation(id);
+    return isGuestChat(id);
+  };
+  try {
+    assert.equal(isGuestChat("c-shared"), false);
+    assert.equal(await load("c-shared", { owned: false }), true);
+    assert.equal(told, 1);
+    assert.equal(await load("c-own", { owned: true }), false);
+    // An older server does not send the field.
+    assert.equal(await load("c-old", {}), false);
+    assert.equal(isGuestChat("c-shared"), true);
+    assert.equal(isGuestChat(null), false);
+  } finally {
+    stop();
+    globalThis.fetch = realFetch;
+  }
 });

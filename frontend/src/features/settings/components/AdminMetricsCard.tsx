@@ -10,8 +10,8 @@ import { EmptyState } from "@/shared/ui/empty-state";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { TrendUp } from "@/shared/ui/icons";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
-import { LoadingState } from "@/shared/ui/loading-state";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
+import { Skeleton } from "@/shared/ui/skeleton";
 import {
   METRIC_WEEKS,
   activityWeekRows,
@@ -152,7 +152,14 @@ export function AdminMetricsView({
         </div>
       </header>
 
-      {state.kind === "loading" && <LoadingState className="py-6" />}
+      {state.kind === "loading" && (
+        <div role="status">
+          <span className="sr-only">{msg("share.loading")}</span>
+          <div aria-hidden="true">
+            <Skeleton height={120} />
+          </div>
+        </div>
+      )}
 
       {state.kind === "error" && (
         <InlineErrorRow
@@ -169,6 +176,7 @@ export function AdminMetricsView({
         <EmptyState
           variant="compact"
           icon={TrendUp}
+          iconWrap="tile"
           title={msg("settings.admin.activity.empty")}
           description={msg("settings.admin.activity.empty_description")}
         />

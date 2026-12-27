@@ -54,7 +54,6 @@ def test_swe_agent_is_registered_after_mini_swe_agent_with_its_pin() -> None:
     """List swe_agent in the registry and the request model, pinned to the probe and release."""
     spec = REGISTRY[BLACKBOX_HARNESS_SWE_AGENT]
 
-    assert BLACKBOX_HARNESS_SWE_AGENT == "swe_agent"
     assert BLACKBOX_HARNESS_SWE_AGENT in BLACKBOX_HARNESSES
     ids = list(REGISTRY)
     assert ids.index("mini_swe_agent") + 1 == ids.index("swe_agent")

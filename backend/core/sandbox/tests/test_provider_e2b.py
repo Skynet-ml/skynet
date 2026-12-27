@@ -188,14 +188,16 @@ class FakeFiles:
         """
         self.box = box
 
-    async def write(self, path: str, data: str) -> None:
+    async def write(self, path: str, data: str, user: str | None = None) -> None:
         """Store one file.
 
         Args:
             path: The path.
             data: The text.
+            user: The writer; ``None`` is the box user.
         """
         self.box.stored[path] = data
+        self.box.writers[path] = user
 
     async def read(self, path: str, format: str = "text") -> str:
         """Return one file.
@@ -281,6 +283,7 @@ class FakeBox:
         self.metadata = dict(metadata)
         self.envs = dict(envs)
         self.stored: dict[str, str] = {}
+        self.writers: dict[str, str | None] = {}
         self.files = FakeFiles(self)
         self.commands = FakeCommands(self)
         self.timeouts: list[int] = []
@@ -727,6 +730,15 @@ async def test_exec_runs_as_root_with_sudo() -> None:
     assert first["cwd"] == "/work"
     assert first["envs"] == {"X": "1"}
     assert second["user"] is None
+
+
+async def test_only_a_root_mailbox_file_is_written_as_root() -> None:
+    """Write into the root model mailbox as root, so the box user cannot change a file that root runs."""
+    mailbox, plain = "/tmp/.app-root-model-1/proxy.py", "/tmp/.app-root-model-1/../a.txt"
+    async with e2b.E2BEnvironment(_spec()) as env:
+        await env.upload_files({mailbox: "x", plain: "y"})
+        writers = _the_box().writers
+    assert writers == {mailbox: "root", plain: None}
 
 
 async def test_short_lifetime_does_not_start_the_renew_loop() -> None:

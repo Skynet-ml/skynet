@@ -109,6 +109,29 @@ def _save(client: TestClient, *, name: str = "Math", rows=_ROWS) -> dict:
     return resp.json()
 
 
+def test_list_without_usage_skips_the_storage_total(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``include_usage=false`` keeps the entries and reads no total and no quota."""
+    client, store = _make_client(_ALICE)
+    _save(client)
+    full = client.get("/datasets/library").json()
+    assert set(full) == {"datasets", "usage"}
+    assert full["usage"]["used_bytes"] > 0
+
+    def _fail(_username: str) -> None:
+        """Fail when the route asks for storage figures.
+
+        Args:
+            _username: Account the route asked for.
+        """
+        raise AssertionError("the lean list must not read storage figures")
+
+    monkeypatch.setattr(store, "compute_user_storage", _fail)
+    monkeypatch.setattr(store, "get_effective_user_storage_quota", _fail)
+    lean = client.get("/datasets/library", params={"include_usage": "false"})
+    assert lean.status_code == 200, lean.text
+    assert lean.json() == {"datasets": full["datasets"], "usage": None}
+
+
 def test_save_then_read_round_trip() -> None:
     """A saved dataset lists, fetches, and returns its rows with saved columns."""
     client, _ = _make_client(_ALICE)

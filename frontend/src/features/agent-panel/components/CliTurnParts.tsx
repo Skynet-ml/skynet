@@ -1,18 +1,28 @@
 "use client";
 
 import * as React from "react";
-import { CaretDown, Check, CheckCircle, Info, ListChecks, Play, Target, Warning, WarningCircle } from "@/shared/ui/icons";
+import {
+  ACCOUNTS_CHANGED_EVENT,
+  cliAccountName,
+  cliAccountSignedIn,
+  HOST_CLI_PROVIDERS,
+} from "@/features/local-runtime";
+import { formatReset } from "@/features/local-usage";
+import { CaretRight, CheckCircle, Info, Play, Target, Warning, WarningCircle } from "@/shared/ui/icons";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
-import type { AgentMessage, ProviderNotice, TodoList } from "@/shared/ui/agent/types";
+import { Reveal } from "@/shared/ui/agent/reveal";
+import { Button } from "@/shared/ui/primitives/button";
+import type { AccountLimit, AgentMessage, ProviderNotice } from "@/shared/ui/agent/types";
 
 import { noticeRecovered, trailingNotices } from "../lib/notice-order";
 import { diffLineKinds } from "../lib/tool-row-stats";
 import type { FileChange, GoalUpdate } from "../lib/types";
 
 // The parts of a local CLI's turn that T3 Code shows and the agent's own turns
-// lack: progress text, the to-do list, notices, file diffs, the goal and plan
-// mode.
+// lack: progress text, notices, file diffs, the goal and plan mode. The to-do
+// list shows only above the composer (TodoProgressPanel).
 
 const CHANGE_KEYS = {
   add: "agent.cli.change.add",
@@ -41,20 +51,33 @@ export function fileChangesOf(payload: Record<string, unknown> | undefined): Fil
   });
 }
 
-/** Each changed file with its kind of change and its unified diff, as T3 Code's file-change item. */
-export function FileChangesList({ changes }: { changes: readonly FileChange[] }) {
+/**
+ * Each changed file with its kind of change and its unified diff, as T3 Code's file-change item.
+ * With `pathShown` the line above names the file, so a plain change shows its diff only.
+ */
+export function FileChangesList({
+  changes,
+  pathShown = false,
+}: {
+  changes: readonly FileChange[];
+  pathShown?: boolean;
+}) {
   return (
     <ul className="flex min-w-0 flex-col gap-2" data-testid="cli-file-changes">
       {changes.map((c, i) => (
         <li key={`${c.path}:${i}`} className="min-w-0">
-          <div className="flex min-w-0 items-baseline gap-2 text-[0.75rem]">
-            <span className="shrink-0 text-muted-foreground/80">
-              {c.change in CHANGE_KEYS ? msg(CHANGE_KEYS[c.change as keyof typeof CHANGE_KEYS]) : null}
-            </span>
-            <bdi dir="ltr" className="min-w-0 truncate font-mono text-foreground/90" title={c.path}>
-              {c.oldPath ? `${c.oldPath} → ${c.path}` : c.path}
-            </bdi>
-          </div>
+          {!(pathShown && c.change === "modify") && (
+            <div className="flex min-w-0 items-baseline gap-2 text-[0.75rem]">
+              <span className="shrink-0 text-muted-foreground/80">
+                {c.change in CHANGE_KEYS ? msg(CHANGE_KEYS[c.change as keyof typeof CHANGE_KEYS]) : null}
+              </span>
+              {!pathShown && (
+                <bdi dir="ltr" className="min-w-0 truncate font-mono text-foreground/90" title={c.path}>
+                  {c.oldPath ? `${c.oldPath} → ${c.path}` : c.path}
+                </bdi>
+              )}
+            </div>
+          )}
           {c.diff.trim() && <UnifiedDiff diff={c.diff} />}
         </li>
       ))}
@@ -95,14 +118,38 @@ function UnifiedDiff({ diff }: { diff: string }) {
 
 /** Whether a turn has CLI parts to show, so an empty turn adds no wrapper and no gap. */
 export function hasCliTurnParts(message: AgentMessage): boolean {
-  return Boolean(message.commentary?.trim() || message.todos?.steps.length || trailingNotices(message).length);
+  return Boolean(commentaryOf(message) || trailingNotices(message).length);
 }
 
-/** A local CLI turn's progress text, to-do list and notices, shown before its answer. */
-export function CliTurnParts({ message, streaming = false }: { message: AgentMessage; streaming?: boolean }) {
-  const commentary = message.commentary?.trim();
+/**
+ * The turn's progress text as one block, for a turn saved before narration.
+ * With narration, each part heads its own steps in the history instead.
+ */
+function commentaryOf(message: AgentMessage): string | undefined {
+  return message.narration?.length ? undefined : message.commentary?.trim();
+}
+
+/** A local CLI turn's progress text and notices, shown before its answer. */
+export function CliTurnParts({
+  message,
+  streaming = false,
+  accounts,
+  onContinueWith,
+}: {
+  message: AgentMessage;
+  streaming?: boolean;
+  /** The CLI's accounts as they are now; the message keeps the ones of its own time. */
+  accounts?: readonly AccountChoice[];
+  /** Continues the chat on another account; absent when the limit is not the chat's latest state. */
+  onContinueWith?: (limit: AccountLimit, account: string) => void;
+}) {
+  const commentary = commentaryOf(message);
   // A notice with a later call shows before that call; the rest show here.
-  const notices = trailingNotices(message);
+  const trailing = trailingNotices(message);
+  // Several start-up warnings of one CLI (old settings, MCP servers that failed) fold into one row.
+  const foldable = trailing.filter(isPlainWarning);
+  const folded = foldable.length > 1 ? foldable : [];
+  const notices = folded.length ? trailing.filter((n) => !isPlainWarning(n)) : trailing;
   if (!hasCliTurnParts(message)) return null;
   return (
     <div className="flex w-full min-w-0 flex-col gap-2">
@@ -115,108 +162,168 @@ export function CliTurnParts({ message, streaming = false }: { message: AgentMes
           {commentary}
         </p>
       )}
-      {message.todos && message.todos.steps.length > 0 && <TodoListCard todos={message.todos} />}
-      {notices.map((n, i) => (
-        <NoticeRow key={i} notice={n} recovered={noticeRecovered(n, message, streaming)} />
-      ))}
+      {folded.length > 0 && <WarningsRow notices={folded} />}
+      {notices.map((n, i) =>
+        n.limit ? (
+          <AccountLimitRow key={i} limit={n.limit} accounts={accounts} onContinueWith={onContinueWith} />
+        ) : (
+          <NoticeRow key={i} notice={n} recovered={noticeRecovered(n, message, streaming)} />
+        ),
+      )}
     </div>
   );
 }
 
-const TODO_STATUS_KEYS = {
-  pending: "agent.cli.todo_status.pending",
-  in_progress: "agent.cli.todo_status.in_progress",
-  completed: "agent.cli.todo_status.completed",
-} as const;
+/** An account to choose; a disabled one cannot take this chat. */
+interface AccountChoice {
+  id: string;
+  name: string;
+  disabled: boolean;
+}
 
-/**
- * The CLI's to-do list, as T3 Code's task list: a "done/total" count, and only
- * the current step (or "All done") until the user expands it.
- */
-function TodoListCard({ todos }: { todos: TodoList }) {
-  const [expanded, setExpanded] = React.useState(false);
-  const total = todos.steps.length;
-  const done = todos.steps.filter((s) => s.status === "completed").length;
-  const current =
-    todos.steps.find((s) => s.status === "in_progress") ?? todos.steps.find((s) => s.status === "pending");
-  const shown = expanded ? todos.steps : current ? [current] : [];
+/** Whether an account can take a message now. A CLI that gives no answer can still be signed in. */
+const canContinue = (provider: string, id: string) =>
+  cliAccountSignedIn(provider, id).then(
+    (signedIn) => signedIn !== false,
+    () => false,
+  );
+
+/** A CLI account at its usage limit. The user waits or picks another account; Skynet never switches by itself. */
+function AccountLimitRow({
+  limit,
+  accounts = [],
+  onContinueWith,
+}: {
+  limit: AccountLimit;
+  accounts?: readonly AccountChoice[];
+  onContinueWith?: (limit: AccountLimit, account: string) => void;
+}) {
+  const [waits, setWaits] = React.useState(false);
+  // The accounts that answered that they can take the chat; the others are not offered.
+  const [ready, setReady] = React.useState<readonly string[]>([]);
+  const others = accounts.filter((row) => !row.disabled && limit.others.some((other) => other.id === row.id));
+  const offers = others.filter((row) => ready.includes(row.id));
+  const open = Boolean(onContinueWith) && !waits;
+  const ids = others.map((row) => row.id).join(" ");
+  const { provider } = limit;
+  const [changes, setChanges] = React.useState(0);
+  React.useEffect(() => {
+    const bump = () => setChanges((n) => n + 1);
+    window.addEventListener(ACCOUNTS_CHANGED_EVENT, bump);
+    return () => window.removeEventListener(ACCOUNTS_CHANGED_EVENT, bump);
+  }, []);
+  React.useEffect(() => {
+    if (!open || !ids) return;
+    let active = true;
+    for (const id of ids.split(" ")) {
+      void canContinue(provider, id).then((can) => {
+        if (active) setReady((now) => [...now.filter((other) => other !== id), ...(can ? [id] : [])]);
+      });
+    }
+    return () => {
+      active = false;
+    };
+  }, [open, ids, provider, changes]);
+  // Empty when the chat moved on while a click asked the account again.
+  const continueRef = React.useRef<typeof onContinueWith>(undefined);
+  React.useEffect(() => {
+    continueRef.current = onContinueWith;
+    return () => {
+      continueRef.current = undefined;
+    };
+  }, [onContinueWith]);
+  const asking = React.useRef(false);
+  const continueWith = async (id: string) => {
+    if (asking.current) return;
+    asking.current = true;
+    const can = await canContinue(provider, id);
+    asking.current = false;
+    if (can) continueRef.current?.(limit, id);
+    else setReady((now) => now.filter((other) => other !== id));
+  };
+  const cli = HOST_CLI_PROVIDERS[limit.provider] ?? limit.provider;
+  // The chat stores only the ids. A notice of an older version can still hold a name.
+  const reached = accounts.find((row) => row.id === limit.account.id)?.name || limit.account.name;
+  const time =
+    limit.resetsAt === null ? null : formatReset(new Date(limit.resetsAt).toISOString(), getActiveIntlLocale());
   return (
-    <section
-      aria-label={msg("agent.cli.todos")}
-      className="w-full min-w-0 rounded-lg border border-border/60 py-1.5"
-    >
-      <div className="flex items-center gap-2 px-2.5 text-xs text-muted-foreground">
-        <ListChecks className="size-3.5 shrink-0" aria-hidden="true" />
-        <span className="font-medium text-foreground/80">{msg("agent.cli.todos")}</span>
-        <button
-          type="button"
-          aria-expanded={expanded}
-          aria-label={`${msg(expanded ? "agent.cli.todos_collapse" : "agent.cli.todos_expand")}, ${formatMsg("agent.cli.todos_progress", { done, total })}`}
-          onClick={() => setExpanded((v) => !v)}
-          className="ms-auto flex cursor-pointer items-center gap-1 rounded px-1 hover:bg-muted/50"
-        >
-          <span
-            className={cn(
-              "text-[0.6875rem] font-medium tabular-nums",
-              done === total ? "text-[var(--success)]" : "text-muted-foreground",
+    <div role="status" data-kind="account_limit" className="flex min-w-0 items-start gap-2 text-[0.8125rem]">
+      <Warning className="mt-[0.2rem] size-3.5 shrink-0 text-amber-700 dark:text-amber-300" aria-hidden="true" />
+      <div className="flex min-w-0 flex-col gap-1.5">
+        <p dir="auto" className="font-medium text-amber-700 dark:text-amber-300">
+          {reached
+            ? msg("cli_accounts.limit.reached", { name: reached, cli })
+            : msg("cli_accounts.limit.reached_unknown", { cli })}
+          {time && ` ${msg("cli_accounts.limit.resets", { time })}`}
+        </p>
+        {open && (
+          <>
+            {offers.length > 0 && (
+              <p dir="auto" className="text-muted-foreground">
+                {msg("cli_accounts.limit.note")}
+              </p>
             )}
-          >
-            {done}/{total}
-          </span>
-          <CaretDown
-            aria-hidden="true"
-            className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90 rtl:rotate-90")}
-          />
-        </button>
+            <div className="flex min-w-0 flex-wrap gap-2">
+              <Button variant="outline" size="xs" onClick={() => setWaits(true)}>
+                {msg("cli_accounts.limit.wait")}
+              </Button>
+              {offers.map((other) => (
+                <Button
+                  key={other.id}
+                  variant="outline"
+                  size="xs"
+                  className="max-w-full"
+                  onClick={() => void continueWith(other.id)}
+                >
+                  <span className="truncate" dir="auto">
+                    {msg("cli_accounts.limit.continue", { name: cliAccountName(other, accounts) })}
+                  </span>
+                </Button>
+              ))}
+            </div>
+          </>
+        )}
       </div>
-      {expanded && todos.explanation.trim() && (
-        <p dir="auto" className="px-2.5 pt-1 text-xs text-muted-foreground">{todos.explanation}</p>
-      )}
-      <ol className="flex max-h-48 flex-col overflow-y-auto text-xs">
-        {!expanded && !current && <li className="px-2.5 py-1 text-muted-foreground/60">{msg("agent.cli.todos_all_done")}</li>}
-        {shown.map((s) => (
-          <li
-            key={todos.steps.indexOf(s)}
-            className="flex min-w-0 items-start gap-2 px-2.5 py-1"
-            data-status={s.status}
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "flex h-4 shrink-0 items-center",
-                s.status === "completed"
-                  ? "text-[var(--success)]"
-                  : s.status === "in_progress"
-                    ? "text-primary"
-                    : "text-muted-foreground/40",
-              )}
-            >
-              {s.status === "completed" ? (
-                <Check className="size-3.5" />
-              ) : (
-                <span className="flex size-3.5 items-center justify-center rounded-full border-[1.5px] border-current">
-                  {s.status === "in_progress" && <span className="size-1.5 rounded-full bg-current" />}
-                </span>
-              )}
-            </span>
-            <span
-              dir="auto"
-              className={cn(
-                "min-w-0 flex-1 wrap-anywhere",
-                s.status === "completed"
-                  ? "text-muted-foreground/60"
-                  : s.status === "in_progress"
-                    ? "text-foreground/90"
-                    : "text-muted-foreground",
-              )}
-            >
-              <span className="sr-only">{msg(TODO_STATUS_KEYS[s.status])}: </span>
-              {s.step}
-            </span>
-          </li>
-        ))}
-      </ol>
-    </section>
+    </div>
+  );
+}
+
+/** A warning that only informs: no retry, no limit, nothing to act on in the chat. */
+function isPlainWarning(notice: ProviderNotice): boolean {
+  return (
+    notice.level === "warning" && !notice.limit && (notice.kind === "other" || notice.kind === "deprecation")
+  );
+}
+
+/** Several plain warnings as one closed row; a click shows each one. */
+function WarningsRow({ notices }: { notices: readonly ProviderNotice[] }) {
+  const [open, setOpen] = React.useState(false);
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((o) => !o)}
+        className="flex max-w-full cursor-pointer items-center gap-2 rounded-sm text-[0.8125rem] font-medium text-amber-700 outline-none focus-visible:ring-2 focus-visible:ring-ring dark:text-amber-300"
+      >
+        <Warning className="size-3.5 shrink-0" aria-hidden="true" />
+        <span>{formatMsg("agent.cli.notice_warnings", { count: notices.length })}</span>
+        <CaretRight
+          className={cn(
+            "size-3 shrink-0 transition-transform duration-150",
+            open ? "rotate-90" : "rtl:-scale-x-100",
+          )}
+          aria-hidden="true"
+        />
+      </button>
+      <Reveal open={open}>
+        <div className="flex min-w-0 flex-col gap-2 pt-2">
+          {notices.map((n, i) => (
+            <NoticeRow key={i} notice={n} />
+          ))}
+        </div>
+      </Reveal>
+    </div>
   );
 }
 
@@ -245,10 +352,10 @@ export function NoticeRow({ notice, recovered = false }: { notice: ProviderNotic
       )}
     >
       <Icon className="mt-[0.2rem] size-3.5 shrink-0" aria-hidden="true" />
-      <span className="min-w-0">
+      <span className="min-w-0 [overflow-wrap:anywhere]">
         {recovered && <span className="me-1.5 font-medium">{msg("agent.cli.notice_recovered")}</span>}
         <span dir="auto" className={cn(notice.level !== "info" && !recovered && "font-medium")}>
-          {notice.message}
+          {notice.kind === "code" ? msg("agent.code_run.unavailable") : notice.message}
         </span>
         {!recovered && notice.retryInS !== null && notice.retryInS > 0 && (
           <span className="ms-1.5 text-muted-foreground/80">
@@ -282,7 +389,7 @@ export function GoalLine({ goal, working }: { goal: GoalUpdate; working: boolean
   return (
     <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground" data-status={goal.status}>
       {complete ? (
-        <CheckCircle className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+        <CheckCircle className="size-3.5 shrink-0 text-[var(--status-success)]" aria-hidden="true" />
       ) : (
         <Target className="size-3.5 shrink-0" aria-hidden="true" />
       )}
@@ -301,7 +408,7 @@ export function RunPlanButton({ onRun, disabled }: { onRun: () => void; disabled
       type="button"
       onClick={onRun}
       disabled={disabled}
-      className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 text-[0.8125rem] font-medium text-primary-foreground transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer disabled:cursor-default"
+      className="inline-flex items-center gap-1.5 rounded-lg bg-ink-fill px-3 py-1.5 text-[0.8125rem] font-medium text-on-ink-fill transition-colors hover:bg-ink-fill-hover disabled:opacity-50 cursor-pointer disabled:cursor-default"
     >
       <Play className="size-3.5" aria-hidden="true" />
       {msg("agent.plan.run")}

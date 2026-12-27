@@ -18,6 +18,7 @@ import signal
 import stat
 import sys
 import textwrap
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -1404,6 +1405,41 @@ def _idle_limits(monkeypatch: pytest.MonkeyPatch, start: float, after: list[floa
     return handled
 
 
+def _record_timers(monkeypatch: pytest.MonkeyPatch, started: Path | None = None) -> list[threading.Timer]:
+    """Record the timers the engine starts, and let each one count only once the child runs.
+
+    A loaded host can start the child slowly. A limit that counts from the
+    child's own first step can be short and still never end before that step.
+
+    Args:
+        monkeypatch: Replaces ``threading.Timer``.
+        started: The file the child writes first, or None to count at once.
+
+    Returns:
+        The timers, in order; the list grows as the engine arms them.
+    """
+    timers: list[threading.Timer] = []
+
+    class RecordedTimer(threading.Timer):
+        """Run as the real timer does, after the child's first step."""
+
+        def start(self) -> None:
+            """Record the timer in the engine's own thread, then start it."""
+            timers.append(self)
+            super().start()
+
+        def run(self) -> None:
+            """Wait for the child's file, at most ten seconds, then count the real interval."""
+            deadline = time.monotonic() + 10
+            while started is not None and time.monotonic() < deadline:
+                if (started.exists() and started.read_text()) or self.finished.wait(0.02):
+                    break
+            super().run()
+
+    monkeypatch.setattr(threading, "Timer", RecordedTimer)
+    return timers
+
+
 def test_the_child_gets_the_memory_and_cpu_limits(monkeypatch: pytest.MonkeyPatch) -> None:
     """Set the address-space and CPU limits, since the child parses untrusted model replies.
 
@@ -1502,8 +1538,7 @@ def test_a_child_past_its_cpu_limit_is_killed(tmp_path: Path, monkeypatch: pytes
 @pytest.mark.parametrize(
     ("before", "start", "after"),
     [
-        # The start limit is the one under test, so it is long enough for a loaded host to start the child.
-        ("", 5.0, []),
+        ("", 0.5, []),
         (
             """
         emit("APP_NATIVE_RPC ", {"kind": "evaluate", "id": "0", "candidate": "x"})
@@ -1534,10 +1569,10 @@ def test_a_child_that_goes_quiet_is_killed(
 
     Args:
         before: What the child does before it goes quiet.
-        start: The idle limit before the child's first line.
+        start: The idle limit before the child's first line, counted from the child's own start.
         after: The idle limit after each line.
         tmp_path: Pytest's temporary folder.
-        monkeypatch: Sets the idle limits.
+        monkeypatch: Sets the idle limits and the timer.
     """
     child_pid = tmp_path / "child.pid"
     python = _scripted_child(
@@ -1553,6 +1588,7 @@ def test_a_child_that_goes_quiet_is_killed(
         time.sleep(30)
         """,
     )
+    _record_timers(monkeypatch, started=child_pid)
     handled = _idle_limits(monkeypatch, start, after)
     started = time.monotonic()
 
@@ -1587,9 +1623,10 @@ def test_the_idle_limit_does_not_run_while_the_worker_answers(tmp_path: Path, mo
     # The short limit runs from the ready line to the request: it is the limit
     # that a timer left running while the worker answers would hit.
     handled = _idle_limits(monkeypatch, 30.0, [1.5, 30.0])
+    timers = _record_timers(monkeypatch)
 
     def slow(candidate: object, case: object) -> tuple[float, dict[str, object]]:
-        """Score after a delay longer than the idle limit.
+        """Score once no idle limit runs; one left running ends here, and it kills the child.
 
         Args:
             candidate: The version, ignored.
@@ -1598,7 +1635,11 @@ def test_the_idle_limit_does_not_run_while_the_worker_answers(tmp_path: Path, mo
         Returns:
             A score of one and no side information.
         """
-        time.sleep(4.0)
+        # The start and the ready line each armed a limit.
+        assert len(timers) == 2
+        for timer in timers:
+            timer.join(20.0)
+            assert not timer.is_alive()
         return 1.0, {}
 
     result = ShinkaEvolveEngine(python).run(Task("seed"), EvalServer(slow, max_evals=5), _context(tmp_path))

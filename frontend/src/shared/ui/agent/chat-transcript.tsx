@@ -4,31 +4,42 @@ import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 
 import type { ActivityKind } from "@/shared/lib/activity-summary";
-
+import { sameData } from "@/shared/lib/same-data";
+import { useStableHandlers } from "@/shared/lib/use-stable-handlers";
 
 import { AgentBubble } from "./agent-bubble";
-import { compactionSlots, placeSlots, type SlotPlace } from "./compaction-slots";
-import { MessageActions } from "./message-actions";
+import { compactionSlots, placeSlots, type CompactionSlot, type SlotPlace } from "./compaction-slots";
+import { CliAccountTextContext, MessageActions, storedAccountText } from "./message-actions";
 import { minuteClockNow, separatorTimes, subscribeMinuteClock } from "./message-time";
 import { pairMessages, type Pair as TranscriptPair } from "./transcript-pairs";
 import { TimestampSeparator } from "./timestamp-separator";
+import { ToolNamesContext, type ToolNameLookup } from "./tool-names";
 import { TtftIndicator } from "./ttft-indicator";
-import { UserBubble, UserBubbleEditor } from "./user-bubble";
+import { UserBubble } from "./user-bubble";
 import { AnsweredQuestion } from "./answered-question";
-import type { AgentMessage, AgentThinking, AgentToolCall, ChatCompaction } from "./types";
+import { asMessage, NO_PARTS, type Message } from "./model-parts";
+import type {
+  AgentMessage,
+  AgentThinking,
+  AgentToolCall,
+  AnsweredItem,
+  ChatCompaction,
+  ModelTag,
+  TurnAccount,
+} from "./types";
 
 type Pair = TranscriptPair<AgentMessage>;
 
-interface ChatTranscriptState {
-  isEditingAny: boolean;
-  editingIndex: number | null;
-}
-
+// A finished turn draws again only when a prop of it changes. So a function here that
+// draws or labels something must be a new one when its output changes, and only then.
 interface ChatTranscriptProps {
   messages: readonly AgentMessage[];
   streaming: boolean;
-  /** Returns false when the edit was refused; the editor then stays open. */
-  editAndResend: (index: number, content: string) => boolean | void;
+  editAndResend: (
+    index: number,
+    content: Message,
+    modelTags?: readonly ModelTag[],
+  ) => boolean | void;
   thinking?: AgentThinking;
   renderToolCall?: (call: AgentToolCall, ctx: { isRetry: boolean }) => React.ReactNode;
   isStepCall?: (call: AgentToolCall) => boolean;
@@ -36,19 +47,24 @@ interface ChatTranscriptProps {
   /** The running step's line for its group's header, as Codex shows "Running npm test". */
   stepLabel?: (call: AgentToolCall) => string | null;
   toolCallsBeforeContent?: boolean;
+  /** Keeps the to-do list's calls as rows: a subagent's list shows nowhere else. */
+  showTodoCalls?: boolean;
   /** Which links in agent answers stay links; the rest render as plain text. */
   allowLink?: (href: string) => boolean;
-  /** What an agent message shows after its text once its turn ends, such as the files it edited. */
-  renderAfterContent?: (msg: AgentMessage) => React.ReactNode;
+  /**
+   * What an agent message shows after its text once its turn ends, such as the files it edited.
+   * `last` is true for the last of `messages`.
+   */
+  renderAfterContent?: (msg: AgentMessage, last: boolean) => React.ReactNode;
   /** What an agent message shows before its answer, while it streams too. */
-  renderBeforeAnswer?: (msg: AgentMessage) => React.ReactNode;
+  renderBeforeAnswer?: (msg: AgentMessage, last: boolean) => React.ReactNode;
   animatePairs?: boolean;
-  trailing?: (state: ChatTranscriptState) => React.ReactNode;
-  /** Told when an edit of an earlier message opens or closes, for UI outside the transcript. */
-  onEditingChange?: (editing: boolean) => void;
+  trailing?: React.ReactNode;
+  /** Put the message at `index` back in the composer; no rewind button without it. */
+  onRewind?: (index: number) => void;
   /** Start a new chat from the message at `index`; no fork button without it. */
   onFork?: (index: number) => void;
-  /** False hides the edit button of every user message, as T3 does for a CLI with no rollback. */
+  /** False hides Regenerate, as T3 does for a CLI with no rollback. */
   editable?: boolean;
   /** The row of a compaction, drawn where it ran: after its turn's user message, or after the chat's last message. */
   renderCompaction?: (entry: ChatCompaction) => React.ReactNode;
@@ -59,50 +75,71 @@ interface ChatTranscriptProps {
   /** The questions a user message answers through the picker; that message then shows as the answered card. */
   answeredQuestion?: (
     userIndex: number,
-  ) => { answers: Array<{ question: string; answer: string }>; note: string; declined?: boolean } | null;
+  ) => { answers: AnsweredItem[]; note: string; declined?: boolean } | null;
+  /** The tools that show with their icon and readable name where the agent's text names one. */
+  toolNames?: ToolNameLookup;
+  /** What the message details show for a turn's CLI account; see `CliAccountTextContext`. */
+  cliAccountText?: (account: TurnAccount) => string | null;
 }
 
 // The server and the hydrating client both see a time of 0, so no
 // separator depends on a clock; the client's real time follows at once.
 const serverNow = () => 0;
 
-// Owns the "messages → user/agent pairs → bubbles + edit-and-resend wiring"
-// glue that was duplicated between the generalist and code-agent panels.
-// The trailing slot keeps panel-specific UI (approval cards, breadcrumb,
-// error rows) composable and aware of the editing state for gating.
+// Owns the "messages → user/agent pairs → bubbles" glue that was duplicated
+// between the generalist and code-agent panels. The trailing slot keeps
+// panel-specific UI (approval cards, breadcrumb, error rows) composable.
 export function ChatTranscript({
+  trailing,
+  toolNames,
+  cliAccountText = storedAccountText,
+  editAndResend,
+  onRewind,
+  onFork,
+  ...turns
+}: ChatTranscriptProps) {
+  const { messages, streaming } = turns;
+  const handlers = useStableHandlers({
+    rewind: (index: number) => onRewind?.(index),
+    fork: (index: number) => onFork?.(index),
+    regenerate: (index: number) => {
+      const sent = messages[index];
+      if (streaming || !sent) return;
+      editAndResend(
+        index,
+        asMessage({ text: sent.content, modelParts: sent.modelParts ?? NO_PARTS }),
+        sent.modelTags,
+      );
+    },
+  });
+  return (
+    <ToolNamesContext.Provider value={toolNames ?? null}>
+      <CliAccountTextContext.Provider value={cliAccountText}>
+        <Turns
+          {...turns}
+          onRegenerate={handlers.regenerate}
+          onRewind={onRewind && !streaming ? handlers.rewind : undefined}
+          onFork={onFork && handlers.fork}
+        />
+      </CliAccountTextContext.Provider>
+      {trailing}
+    </ToolNamesContext.Provider>
+  );
+}
+
+type TurnsProps = Omit<ChatTranscriptProps, "trailing" | "toolNames" | "cliAccountText" | "editAndResend"> & {
+  onRegenerate: (index: number) => void;
+};
+
+// Apart from the trailing slot, which is new on each render of the host, so a
+// key press in the host's composer draws no turn.
+const Turns = React.memo(function Turns({
   messages,
   streaming,
-  editAndResend,
   thinking,
-  renderToolCall,
-  isStepCall,
-  stepKind,
-  stepLabel,
-  toolCallsBeforeContent,
-  allowLink,
-  renderAfterContent,
-  renderBeforeAnswer,
-  animatePairs,
-  trailing,
-  onEditingChange,
-  onFork,
-  editable = true,
-  renderCompaction,
   compacting,
-  renderBeforeUser,
-  answeredQuestion,
-}: ChatTranscriptProps) {
-  const [editingIndex, setEditingIndex] = React.useState<number | null>(null);
-  const [editDraft, setEditDraft] = React.useState("");
-  const isEditingAny = editingIndex !== null;
-
-  React.useEffect(() => {
-    if (!isEditingAny || !onEditingChange) return;
-    onEditingChange(true);
-    return () => onEditingChange(false);
-  }, [isEditingAny, onEditingChange]);
-
+  ...shared
+}: TurnsProps) {
   const pairs = React.useMemo(() => pairMessages(messages), [messages]);
 
   const compactionsByPair = React.useMemo(
@@ -142,205 +179,209 @@ export function ChatTranscript({
     return null;
   }, [pairs]);
 
-  // Reset editing state if the message we were editing falls off the array
-  // (e.g. agent reset). Without this, a stale editingIndex would gate the
-  // pair filter against a no-longer-existing index.
-  React.useEffect(() => {
-    if (editingIndex === null) return;
-    if (editingIndex >= messages.length || messages[editingIndex]?.role !== "user") {
-      setEditingIndex(null);
-      setEditDraft("");
-    }
-  }, [editingIndex, messages]);
-
-  const startEdit = React.useCallback((index: number, content: string) => {
-    setEditingIndex(index);
-    setEditDraft(content);
-  }, []);
-
-  const cancelEdit = React.useCallback(() => {
-    setEditingIndex(null);
-    setEditDraft("");
-  }, []);
-
-  const submitEdit = React.useCallback(() => {
-    if (editingIndex === null) return;
-    const trimmed = editDraft.trim();
-    if (!trimmed) return;
-    if (editAndResend(editingIndex, trimmed) === false) return;
-    setEditingIndex(null);
-    setEditDraft("");
-  }, [editingIndex, editDraft, editAndResend]);
-
-  const handleRegenerate = React.useCallback(
-    (userIndex: number, userContent: string) => {
-      if (streaming) return;
-      editAndResend(userIndex, userContent);
-    },
-    [streaming, editAndResend],
-  );
-
-  const renderPairBody = (pair: Pair) => {
-    const isEditing = pair.user !== null && editingIndex === pair.user.index;
-    const agentMsg = pair.agent;
-    const agentText = agentMsg?.content.trim() ?? "";
-    const isStreamingThisPair = streaming && pair.key === latestAgentKey;
-    const showActions =
-      !isEditing &&
-      agentMsg !== null &&
-      !isStreamingThisPair &&
-      (agentText.length > 0 || Boolean(agentMsg.model));
-
-    // The send → first-token gap: mirrors exactly when AgentBubble collapses to
-    // null (no text, tools, or reasoning yet). The ember stands in for that
-    // empty placeholder and is unmounted the moment any of those signals lands.
-    const pairThinking = pair.key === latestAgentKey ? thinking : undefined;
-    const hasThinking = agentMsg?.thinkingSegments
-      ? agentMsg.thinkingSegments.some(
-          (s) => s.reasoning || (isStreamingThisPair && s.startedAt),
-        )
-      : Boolean(
-          pairThinking &&
-            (pairThinking.reasoning || (pairThinking.streaming && pairThinking.startedAt)),
-        );
-    // A turn with a history shows Codex's own "Thinking" line from the start.
-    const compactingHere = isStreamingThisPair ? compacting : undefined;
-    const isWaitingFirstToken =
-      !compactingHere &&
-      !(renderToolCall && isStepCall) &&
-      isStreamingThisPair &&
-      agentText.length === 0 &&
-      !(agentMsg?.toolCalls?.length ?? 0) &&
-      !hasThinking;
-
-    const agentIndex = agentMsg ? messages.indexOf(agentMsg) : -1;
-    const rows = (place: SlotPlace) =>
-      renderCompaction &&
-      compactionsByPair
-        .get(pair.key)
-        ?.filter((row) => row.place === place)
-        .map(({ slot }) => (
-          <React.Fragment key={slot.anchor}>{renderCompaction(slot.entry)}</React.Fragment>
-        ));
-
-    const answered = pair.user && !isEditing ? answeredQuestion?.(pair.user.index) : null;
+  const rows = pairs.map((pair) => {
+    const latest = pair.key === latestAgentKey;
     const separatorAt = separators.get(pair.key) ?? null;
     return (
-      <>
-        {separatorAt !== null && <TimestampSeparator at={separatorAt} now={now} />}
-        {rows("before")}
-        {pair.user && renderBeforeUser?.(pair.user.index)}
-        {pair.user &&
-          (isEditing ? (
-            <UserBubbleEditor
-              value={editDraft}
-              onChange={setEditDraft}
-              onSubmit={submitEdit}
-              onCancel={cancelEdit}
-              disabled={streaming}
-            />
-          ) : answered ? (
-            <AnsweredQuestion
-              answers={answered.answers}
-              note={answered.note}
-              declined={answered.declined}
-              text={pair.user.msg.content}
-              editable={editable && !streaming}
-              onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
-              onFork={onFork && (() => pair.user && onFork(pair.user.index))}
-              createdAt={pair.user.msg.createdAt}
-            />
-          ) : (
-            <UserBubble
-              content={pair.user.msg.content}
-              createdAt={pair.user.msg.createdAt}
-              media={pair.user.msg.media}
-              editable={editable && !streaming}
-              onEdit={() => pair.user && startEdit(pair.user.index, pair.user.msg.content)}
-              onFork={onFork && (() => pair.user && onFork(pair.user.index))}
-            />
-          ))}
-        {rows("afterUser")}
-        {compactingHere}
-
-        {agentMsg && !isEditing && (
-          <div className="flex">
-            <div className="flex w-full min-w-0 flex-col items-start gap-1.5 pt-1">
-              {isWaitingFirstToken && <TtftIndicator />}
-              <AgentBubble
-                msg={agentMsg}
-                earlier={pair.earlier}
-                thinking={pair.key === latestAgentKey ? thinking : undefined}
-                streaming={isStreamingThisPair}
-                renderToolCall={renderToolCall}
-                isStepCall={isStepCall}
-                stepKind={stepKind}
-                stepLabel={stepLabel}
-                toolCallsBeforeContent={toolCallsBeforeContent}
-                allowLink={allowLink}
-                afterContent={isStreamingThisPair ? undefined : renderAfterContent?.(agentMsg)}
-                beforeAnswer={renderBeforeAnswer?.(agentMsg)}
-                className="max-w-full"
-              />
-              {showActions && (
-                <MessageActions
-                  text={agentMsg.content}
-                  model={agentMsg.model}
-                  servedModel={agentMsg.servedModel}
-                  stats={agentMsg.stats}
-                  createdAt={agentMsg.createdAt}
-                  // A CLI that cannot take back turns (T3's Muse) offers no regenerate.
-                  onRegenerate={
-                    pair.user && editable
-                      ? () =>
-                          pair.user &&
-                          handleRegenerate(pair.user.index, pair.user.msg.content)
-                      : undefined
-                  }
-                  onFork={onFork && agentIndex >= 0 ? () => onFork(agentIndex) : undefined}
-                />
-              )}
-            </div>
-          </div>
-        )}
-        {rows("after")}
-      </>
+      <Turn
+        key={pair.key}
+        {...shared}
+        pair={pair}
+        agentIndex={pair.agent ? messages.indexOf(pair.agent) : -1}
+        last={pair.agent !== null && pair.agent === messages.at(-1)}
+        streaming={streaming && latest}
+        thinking={latest ? thinking : undefined}
+        compacting={streaming && latest ? compacting : undefined}
+        compactions={compactionsByPair.get(pair.key)}
+        separatorAt={separatorAt}
+        // Only a separator reads the clock, so a tick draws no other turn.
+        now={separatorAt === null ? 0 : now}
+      />
     );
-  };
-
-  const visiblePairs = pairs.filter((pair) => {
-    if (!isEditingAny || editingIndex === null) return true;
-    if (pair.user === null) return true;
-    return pair.user.index <= editingIndex;
   });
-
-  const pairsNode = animatePairs ? (
-    <AnimatePresence initial={false}>
-      {visiblePairs.map((pair) => (
-        <motion.div
-          key={pair.key}
-          data-user-message={pair.user?.index}
-          initial={{ opacity: 0, y: 4 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
-          className="space-y-3"
-        >
-          {renderPairBody(pair)}
-        </motion.div>
-      ))}
+  // A turn has no exit motion and moves no other turn. The default gives every
+  // turn a new presence context on each render, which draws them all again.
+  return shared.animatePairs ? (
+    <AnimatePresence initial={false} presenceAffectsLayout={false}>
+      {rows}
     </AnimatePresence>
   ) : (
-    visiblePairs.map((pair) => (
-      <div key={pair.key} data-user-message={pair.user?.index} className="space-y-3">
-        {renderPairBody(pair)}
-      </div>
-    ))
+    rows
+  );
+});
+
+type TurnProps = Omit<TurnsProps, "messages"> & {
+  pair: Pair;
+  agentIndex: number;
+  /** The pair's reply is the chat's last message. */
+  last: boolean;
+  compactions?: ReadonlyArray<{ slot: CompactionSlot; place: SlotPlace }>;
+  separatorAt: number | null;
+  now: number;
+};
+
+// Each new `messages` array builds the pairs and the compaction rows again.
+const sameTurn = (a: TurnProps, b: TurnProps) =>
+  Object.keys(a).length === Object.keys(b).length &&
+  (Object.keys(b) as Array<keyof TurnProps>).every((name) =>
+    name === "pair" || name === "compactions"
+      ? sameData(a[name], b[name])
+      : Object.is(a[name], b[name]),
   );
 
-  return (
+// One turn. A reply that streams changes only the last one.
+const Turn = React.memo(function Turn({
+  pair,
+  agentIndex,
+  last,
+  streaming,
+  thinking,
+  renderToolCall,
+  isStepCall,
+  stepKind,
+  stepLabel,
+  toolCallsBeforeContent,
+  showTodoCalls,
+  allowLink,
+  renderAfterContent,
+  renderBeforeAnswer,
+  animatePairs,
+  onRegenerate,
+  onRewind,
+  onFork,
+  editable = true,
+  compactions,
+  renderCompaction,
+  compacting,
+  renderBeforeUser,
+  answeredQuestion,
+  separatorAt,
+  now,
+}: TurnProps) {
+  const agentMsg = pair.agent;
+  const agentText = agentMsg?.content.trim() ?? "";
+  const showActions =
+    agentMsg !== null &&
+    !streaming &&
+    (agentText.length > 0 || Boolean(agentMsg.model));
+
+  // The send → first-token gap: mirrors exactly when AgentBubble collapses to
+  // null (no text, tools, or reasoning yet). The ember stands in for that
+  // empty placeholder and is unmounted the moment any of those signals lands.
+  const hasThinking = agentMsg?.thinkingSegments
+    ? agentMsg.thinkingSegments.some(
+        (s) => s.reasoning || (streaming && s.startedAt),
+      )
+    : Boolean(
+        thinking &&
+          (thinking.reasoning || (thinking.streaming && thinking.startedAt)),
+      );
+  // A turn with a history shows Codex's own "Thinking" line from the start.
+  const isWaitingFirstToken =
+    !compacting &&
+    !(renderToolCall && isStepCall) &&
+    streaming &&
+    agentText.length === 0 &&
+    !(agentMsg?.toolCalls?.length ?? 0) &&
+    !hasThinking;
+
+  const rows = (place: SlotPlace) =>
+    renderCompaction &&
+    compactions
+      ?.filter((row) => row.place === place)
+      .map(({ slot }) => (
+        <React.Fragment key={slot.anchor}>{renderCompaction(slot.entry)}</React.Fragment>
+      ));
+
+  const answered = pair.user ? answeredQuestion?.(pair.user.index) : null;
+  const rewind = onRewind && (() => pair.user && onRewind(pair.user.index));
+  const body = (
     <>
-      {pairsNode}
-      {trailing?.({ isEditingAny, editingIndex })}
+      {separatorAt !== null && <TimestampSeparator at={separatorAt} now={now} />}
+      {rows("before")}
+      {pair.user && renderBeforeUser?.(pair.user.index)}
+      {pair.user &&
+        (answered ? (
+          <AnsweredQuestion
+            answers={answered.answers}
+            note={answered.note}
+            modelTags={pair.user.msg.modelTags}
+            declined={answered.declined}
+            text={pair.user.msg.content}
+            onRewind={rewind}
+            onFork={onFork && (() => pair.user && onFork(pair.user.index))}
+            createdAt={pair.user.msg.createdAt}
+          />
+        ) : (
+          <UserBubble
+            content={pair.user.msg.content}
+            createdAt={pair.user.msg.createdAt}
+            media={pair.user.msg.media}
+            modelTags={pair.user.msg.modelTags}
+            scheduled={pair.user.msg.scheduled}
+            onRewind={rewind}
+            onFork={onFork && (() => pair.user && onFork(pair.user.index))}
+          />
+        ))}
+      {rows("afterUser")}
+      {compacting}
+
+      {agentMsg && (
+        <div className="flex">
+          <div className="flex w-full min-w-0 flex-col items-start gap-1.5 pt-1">
+            {isWaitingFirstToken && <TtftIndicator />}
+            <AgentBubble
+              msg={agentMsg}
+              earlier={pair.earlier}
+              thinking={thinking}
+              streaming={streaming}
+              renderToolCall={renderToolCall}
+              isStepCall={isStepCall}
+              stepKind={stepKind}
+              stepLabel={stepLabel}
+              toolCallsBeforeContent={toolCallsBeforeContent}
+              showTodoCalls={showTodoCalls}
+              allowLink={allowLink}
+              afterContent={streaming ? undefined : renderAfterContent?.(agentMsg, last)}
+              beforeAnswer={renderBeforeAnswer?.(agentMsg, last)}
+              className="max-w-full"
+            />
+            {showActions && (
+              <MessageActions
+                text={agentMsg.content}
+                model={agentMsg.model}
+                servedModel={agentMsg.servedModel}
+                stats={agentMsg.stats}
+                createdAt={agentMsg.createdAt}
+                // A CLI that cannot take back turns (T3's Muse) offers no regenerate.
+                // A schedule's turn has none: a new run would make its prompt the user's own message.
+                onRegenerate={
+                  pair.user && !pair.user.msg.scheduled && editable
+                    ? () => pair.user && onRegenerate(pair.user.index)
+                    : undefined
+                }
+                onFork={onFork && agentIndex >= 0 ? () => onFork(agentIndex) : undefined}
+              />
+            )}
+          </div>
+        </div>
+      )}
+      {rows("after")}
     </>
   );
-}
+  return animatePairs ? (
+    <motion.div
+      data-user-message={pair.user?.index}
+      initial={{ opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
+      className="space-y-3"
+    >
+      {body}
+    </motion.div>
+  ) : (
+    <div data-user-message={pair.user?.index} className="space-y-3">
+      {body}
+    </div>
+  );
+}, sameTurn);

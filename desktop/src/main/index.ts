@@ -1,13 +1,20 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, screen, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
-import { appScheme, appUrlFromArgv, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, parseConnectorsCallback, parseLinkCallback, hostedDocsUrl, useAppScheme } from "./app-url";
-import { createFolderIn, isAppPageSender, openPickedFile, rememberPickedFolder } from "./folders";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
+import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
+import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
+import { createFolderIn, isAppPageSender, openPickedFile, pickSettingsPath, rememberPickedFolder, revealPickedFolder } from "./folders";
+import { setupUsercontent } from "./usercontent";
+import { setupAgentBrowser } from "./agent-browser-electron";
+import { setupAgentComputer } from "./agent-computer-electron";
 import { type EmailResult, HostedLinkClient, type SignInProvider, type LinkCheck, parseEmailVerify, watchLink } from "./hosted-link";
-import { isOpenAppUrl, parseTheme, pickTheme, type Theme } from "./theme";
+import { parseTheme, pickTheme, type Theme, titleBarOptions, titleBarOverlay } from "./theme";
 import { childPath, containerBin, probeDocker, searchDirs, type DockerStatus } from "./cli-detect";
 import { bundledContainerBin, ensureRuntime, removeSandboxes, type RuntimeCtx } from "./container-runtime";
-import { allocatePorts, type PortPlan } from "./ports";
+import { allocatePorts, canBind, type PortPlan } from "./ports";
+import { installPiLauncher, piEnv } from "./pi";
+import { installSandboxLauncher } from "./sandbox-runtime";
 import { buildLogReport } from "./log-report";
 import { holdQuitUntilStopped, stopServices } from "./quit";
 import {
@@ -23,8 +30,13 @@ import {
   usePostgresNames,
   type CopyChoice,
 } from "./postgres";
+import { setupMicrophone } from "./microphone";
+import { NativePostgres, postgresBinDir, runPostgresProgram, windowsProcessInfo } from "./postgres-native";
+import { executableName, installedNames, isWindows } from "./platform";
+import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
+import { killTree, pythonCommand } from "./platform/process-control";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
-import { ensurePrivateDir, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
+import { ensurePrivateDir, loadDevSecrets, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { queuesRecheck, rerunStep } from "../shared/timeline";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
@@ -44,15 +56,20 @@ import {
   onUpdateStatus,
   readStamp,
   removeUpdateDownload,
+  openMenuOnAlt,
   startUpdater,
 } from "./updater";
+import { closeAbout, readBuildInfo, showAbout } from "./about";
 
-const dataDir = process.env.SKYNET_DESKTOP_DATA_DIR || app.getPath("userData");
+const dataDir = dataFolder(app.getPath("userData"));
+const runtimeDir = runtimeFolder(dataDir);
 const logsDir = path.join(dataDir, "logs");
 const localStateDir = path.join(dataDir, "local");
+const copiedFilesDir = path.join(dataDir, "copied-files");
 ensurePrivateDir(dataDir);
 // Before the secrets step creates secrets.json, which would make a failed first start look like an earlier (Docker) install.
-settleFirstInstall(dataDir);
+// Windows never had a Docker install.
+if (!isWindows()) settleFirstInstall(dataDir);
 fs.mkdirSync(logsDir, { recursive: true });
 fs.mkdirSync(localStateDir, { recursive: true });
 const desktopLog = fs.createWriteStream(path.join(logsDir, "desktop.log"), { flags: "a" });
@@ -69,7 +86,8 @@ const resourcesDir = app.isPackaged ? process.resourcesPath : path.join(__dirnam
 const buildStamp = readStamp(resourcesDir);
 usePostgresNames(buildStamp?.trim().toLowerCase() === "staging");
 useAppScheme(buildStamp);
-const uvBin = path.join(resourcesDir, "uv", "uv");
+if (isWindows()) app.setAppUserModelId(appUserModelId());
+const uvBin = path.join(resourcesDir, "uv", executableName("uv"));
 
 if (process.env.SKYNET_DESKTOP_THEME === "light" || process.env.SKYNET_DESKTOP_THEME === "dark") {
   nativeTheme.themeSource = process.env.SKYNET_DESKTOP_THEME;
@@ -89,14 +107,17 @@ let recheckQueued = false;
 // The finished startup timeline. It stays on the state while the stack runs, so a later screen does not show the steps as not started.
 let stackTimeline: Timeline | null = null;
 let quitting = false;
-let relaunchAfterQuit = false;
+const launchesInQuit: (readonly string[])[] = [];
 let runtimeCtx: RuntimeCtx | null = null;
 // Docker is only for the one-time copy of the database of earlier versions.
 let dockerStatus: DockerStatus = { path: null, running: false, error: null };
 const copyChoice = new OneTryChoice();
 let api: ManagedProcess | null = null;
 let frontend: ManagedProcess | null = null;
+let usercontentHost: ManagedProcess | null = null;
 let postgresStarted = false;
+// Only on Windows, where Postgres is a normal program and not a container.
+let nativePostgres: NativePostgres | null = null;
 let frontendUrl: string | null = null;
 // The hosted app for this build; replaced from the stamp when the stack starts.
 let hostedOrigin: string = HOSTED_APP_ORIGINS.production;
@@ -231,7 +252,7 @@ let reportedTheme: Theme | null = null;
 const currentTheme = () => pickTheme(reportedTheme, nativeTheme.shouldUseDarkColors);
 
 // Matches --bg in onboarding.css and the web app, so no light flash shows in dark mode.
-const windowBackground = () => (currentTheme() === "dark" ? "#1c1814" : "#f5f0ea");
+const windowBackground = () => (currentTheme() === "dark" ? "#1d1b1b" : "#ffffff");
 
 /**
  * The Helper binary runs Node without a Dock icon (its bundle sets LSUIElement);
@@ -247,6 +268,7 @@ function nodeBinary(): string {
 function applyTheme(): void {
   app.dock?.setIcon(path.join(__dirname, "..", "icons", currentTheme() === "dark" ? "dock-dark.png" : "dock-light.png"));
   win?.setBackgroundColor(windowBackground());
+  if (isWindows()) win?.setTitleBarOverlay(titleBarOverlay(currentTheme()));
 }
 
 /** `npm run dev`: reload the onboarding page or relaunch on a rebuild of out/. */
@@ -289,7 +311,7 @@ function showOnboarding(next?: OnboardingState): void {
  */
 function stageRuntime(): { backendDir: string; frontendDir: string; bundleId: string } {
   const bundleId = fs.readFileSync(path.join(resourcesDir, "bundle-id.txt"), "utf8").trim();
-  const runtimeRoot = path.join(dataDir, "runtime");
+  const runtimeRoot = path.join(runtimeDir, "runtime");
   const target = path.join(runtimeRoot, bundleId);
   const marker = path.join(target, ".complete");
   if (!fs.existsSync(marker)) {
@@ -316,7 +338,7 @@ async function check(): Promise<void> {
       sweptOrphans = true;
       await sweepOrphans(dataDir, {
         startOf: psStartOf,
-        kill: (target, sig) => process.kill(target, sig),
+        kill: killTree,
         sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
         log,
       });
@@ -325,7 +347,15 @@ async function check(): Promise<void> {
     recheckQueued = false;
     setState({ kind: "checking", runtime: null });
     const login = await loginShellPath();
-    const loginPath = childPath(login.path);
+    // Python packages come from Git, and a Windows computer can have none. The user's own Git stays first.
+    const loginPath = isWindows() ? `${childPath(login.path)}${path.delimiter}${path.join(resourcesDir, "git", "cmd")}` : childPath(login.path);
+    if (isWindows()) {
+      // Only a run needs Docker, so the app opens without it. The API checks Docker when a run starts.
+      const next = computeOnboardingState({ runtime: null });
+      setState(next);
+      await startStack(next, loginPath, choice);
+      return;
+    }
     const env = buildChildEnv(process.env, { PATH: loginPath });
     const dirs = searchDirs(login.path);
     const bin = containerBin(bundledContainerBin(resourcesDir));
@@ -362,18 +392,16 @@ async function check(): Promise<void> {
 
 async function startStack(base: OnboardingState, loginPath: string, choice: CopyChoice | null): Promise<void> {
   let timeline: Timeline = newTimeline(loadStepTimes(dataDir));
+  if (isWindows()) timeline = { ...timeline, steps: timeline.steps.filter((s) => s.name !== "sandbox") };
   const step = (name: string) => {
     // A quit during first-launch setup must not start the next service after shutdown ran.
     if (quitting) throw new Error("Skynet is quitting");
     timeline = startStep(timeline, name, Date.now());
     setState({ ...base, kind: "starting", step: name, timeline });
   };
-  const ctx = runtimeCtx as RuntimeCtx;
-  // The CLIs run only in helper and run VMs from their login folders (SKY-1219), so no host CLI path goes to the backend.
-  const binEnv: Record<string, string> = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin };
 
   step("secrets");
-  const { secrets, created, replacedLegacy } = loadOrCreateSecrets(dataDir);
+  const { secrets, created, replacedLegacy } = loadOrCreateSecrets(dataDir, isWindows() ? safeStorage : null);
   log(created ? "created new local secrets" : "reused local secrets");
   if (replacedLegacy) log("replaced the keychain-encrypted secrets.bin; Postgres gets the new password");
   const ports: PortPlan = await allocatePorts();
@@ -403,26 +431,58 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   log(`hosted app ${hostedOrigin}`);
 
   step("postgres");
-  const socketDir = pgSocketDir(dataDir);
-  ensurePrivateDir(socketDir);
-  postgresStarted = true;
-  await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, socketDir, secrets.pgPassword, choice);
+  let dbUrl: string;
+  // The backend finds the user's own CLIs itself, so no CLI path goes to it.
+  let sandboxEnv: Record<string, string>;
+  if (isWindows()) {
+    nativePostgres = new NativePostgres(
+      {
+        binDir: postgresBinDir(resourcesDir, app.isPackaged, process.env),
+        env: buildChildEnv(process.env, { PATH: loginPath }),
+        logFile: path.join(logsDir, "postgres.log"),
+        run: runPostgresProgram,
+        processInfo: windowsProcessInfo,
+        log,
+      },
+      // Not the roaming profile: Windows could copy the database there while the server changes it.
+      runtimeDir,
+    );
+    dbUrl = await nativePostgres.start(secrets.pgPassword);
+    sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "docker", APP_LOCAL_SANDBOX_IMAGE_DIR: sandboxImageDir(resourcesDir) };
+  } else {
+    const ctx = runtimeCtx as RuntimeCtx;
+    const socketDir = pgSocketDir(dataDir);
+    ensurePrivateDir(socketDir);
+    postgresStarted = true;
+    await startPostgresWithMigration(ctx, { status: dockerStatus, env: ctx.env }, dataDir, socketDir, secrets.pgPassword, choice);
+    dbUrl = databaseUrl(secrets.pgPassword, socketDir);
 
-  step("sandbox");
-  const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));
+    step("sandbox");
+    const sandboxImage = await ensureSandboxImage(ctx, sandboxImageDir(resourcesDir), path.join(logsDir, "sandbox-build.log"));
+    sandboxEnv = { APP_LOCAL_SANDBOX_PROVIDER: "apple_container", APP_CONTAINER_BIN: ctx.bin, APP_LOCAL_SANDBOX_IMAGE: sandboxImage };
+  }
 
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
-  const secretsFile = writeStackSecrets(dataDir, {
-    REMOTE_DB_URL: databaseUrl(secrets.pgPassword, socketDir),
+  agentBrowserBlocked = [feOrigin, apiOrigin];
+  const secretsFile = writeStackSecrets(runtimeDir, {
+    REMOTE_DB_URL: dbUrl,
     BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
     AUTH_SECRET: secrets.authSecret,
+    ...(sourceMode ? loadDevSecrets(dataDir) : {}),
   });
+  const piBin = installPiLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
+  log(piBin ? `bundled pi ${piBin}` : "no bundled pi; the API looks up pi on PATH");
+  const sandboxBin = installSandboxLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
+  log(sandboxBin ? `bundled sandbox runtime ${sandboxBin}` : "no bundled sandbox runtime; sandboxed commands are refused");
   const uvEnv = buildChildEnv(process.env, {
-    PATH: loginPath,
-    UV_PROJECT_ENVIRONMENT: path.join(dataDir, "venv"),
+    ...piEnv(piBin, loginPath),
+    APP_SANDBOX_RUNTIME: sandboxBin ?? undefined,
+    UV_PROJECT_ENVIRONMENT: path.join(runtimeDir, "venv"),
     UV_NO_PROGRESS: "1",
-    PYTHONPYCACHEPREFIX: path.join(dataDir, "pycache"),
+    // The version of the server image and CI. Without it uv takes the newest Python, and some packages have no build for it.
+    UV_PYTHON: "3.12",
+    PYTHONPYCACHEPREFIX: path.join(runtimeDir, "pycache"),
     APP_LOCAL_MODE: "1",
     // The checkout has no stamp of its own, so in dev mode the API gets the
     // same hosted target as the desktop.
@@ -440,8 +500,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     // /mcp/authorize consent page, so outside agents connect as on the web.
     APP_PUBLIC_URL: feOrigin,
     APP_LOCAL_STATE_DIR: localStateDir,
-    APP_LOCAL_SANDBOX_IMAGE: sandboxImage,
-    ...binEnv,
+    ...sandboxEnv,
   });
 
   step("python");
@@ -463,8 +522,9 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
 
   step("api");
   const apiArgs = sourceMode
-    ? ["run", "--frozen", "uvicorn", "main:app", "--reload", "--host", "127.0.0.1", "--port", String(ports.api)]
-    : ["run", "--frozen", "python", "main.py"];
+    ? // A reload drops every open chat stream, so test edits must not trigger one.
+      ["run", "--frozen", "uvicorn", "main:app", "--reload", "--reload-exclude", "tests/*", "--reload-exclude", "test_*.py", "--host", "127.0.0.1", "--port", String(ports.api)]
+    : ["run", "--frozen", ...pythonCommand("main.py")];
   api = new ManagedProcess("api", uvBin, apiArgs, {
     env: uvEnv,
     cwd: backendDir,
@@ -504,6 +564,18 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   });
   frontend.start();
   recordStarted("frontend", frontend.pid);
+  // Charts load from the sandbox host page. A packaged build uses the hosted
+  // domain; dev mode has no NEXT_PUBLIC_USERCONTENT_BASE, so the web app points
+  // at the local host page server, which nothing else starts.
+  if (sourceMode && (await canBind(3100, "127.0.0.1"))) {
+    usercontentHost = new ManagedProcess("usercontent", nodeBinary(), [path.join(repoRoot, "usercontent", "serve.mjs"), "3100"], {
+      env: buildChildEnv(process.env, { PATH: loginPath, ELECTRON_RUN_AS_NODE: "1" }),
+      cwd: repoRoot,
+      logFile: path.join(logsDir, "usercontent.log"),
+    });
+    usercontentHost.start();
+    recordStarted("usercontent", usercontentHost.pid);
+  }
   const feProc = frontend;
   await waitFor("The web app", async () => (await httpStatus(`${feOrigin}/api/auth/session`)) === 200, {
     timeoutMs: 120_000,
@@ -642,7 +714,7 @@ async function linkLost(result: Exclude<LinkCheck, "linked">): Promise<void> {
 /**
  * Open the hosted sign-in (skynetml.com) in the default browser. The page
  * links the account and opens <scheme>://link/callback, which brings the result
- * back to handleAppUrl. Without a hosted link (or on an error) the onboarding
+ * back to handleAppLink. Without a hosted link (or on an error) the onboarding
  * card offers a retry.
  */
 async function signIn(provider?: SignInProvider): Promise<void> {
@@ -658,7 +730,9 @@ async function signIn(provider?: SignInProvider): Promise<void> {
   try {
     result = await hostedLink.start(provider);
   } catch (err) {
-    result = { ok: false as const, reason: "failed" as const, detail: err instanceof Error ? err.message : String(err) };
+    log(`sign-in start failed: ${err instanceof Error ? err.message : String(err)}`);
+    if (state.kind === "sign_in") setState({ ...state, signIn: "failed", error: undefined });
+    return;
   }
   if (state.kind !== "sign_in") return;
   if (!result.ok) {
@@ -678,7 +752,8 @@ async function openSignInPage(): Promise<void> {
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     log(`could not open the browser: ${detail}`);
-    if (state.kind === "sign_in") setState({ ...state, signIn: "failed", error: detail });
+    // Without an error text the card shows its own message, and not the system's.
+    if (state.kind === "sign_in") setState({ ...state, signIn: "failed", error: undefined });
   }
 }
 
@@ -704,63 +779,50 @@ function sendConnectorsChanged(): void {
  * The browser opened a URL of this app's scheme: finish the account link, show the
  * window, or tell the web app that a connector sign-in ended.
  */
-async function handleAppUrl(raw: string): Promise<void> {
-  const connectors = parseConnectorsCallback(raw);
-  if (connectors) {
-    if (win?.isMinimized()) win.restore();
-    win?.focus();
-    log(`connector sign-in ended: ${connectors.status}`);
-    pendingConnectorsChange = { status: connectors.status, connection: connectors.connection, handle: connectors.handle, error: connectors.error };
+async function handleAppLink(link: AppLink): Promise<void> {
+  if (link.kind === "connectors-callback") {
+    log(`connector sign-in ended: ${link.status}`);
+    pendingConnectorsChange = { status: link.status, connection: link.connection, handle: link.handle, error: link.error };
     return sendConnectorsChanged();
   }
-  const callback = parseLinkCallback(raw);
-  if (!callback) {
+  if (link.kind === "open") {
     // skynet://open only asks to show the window. No Skynet page sends it
     // since the local callback page went away (SKY-1193); a typed URL still works.
-    if (isOpenAppUrl(raw)) {
-      if (win?.isMinimized()) win.restore();
-      win?.focus();
-      // A sign-in started in the web app ends on that page, not on
-      // skynet://link/callback, so the sign-in step checks the link here.
-      // A slow check must not open the app after a later link loss.
-      const epoch = linkEpoch;
-      if (state.kind === "sign_in" && hostedLink && !finishingSignIn && (await hostedLink.verified().catch(() => "unreachable")) === "linked" && epoch === linkEpoch) {
-        await openApp();
-      }
-      return;
+    // A sign-in started in the web app ends on that page, not on
+    // skynet://link/callback, so the sign-in step checks the link here.
+    // A slow check must not open the app after a later link loss.
+    const epoch = linkEpoch;
+    if (state.kind === "sign_in" && hostedLink && !finishingSignIn && (await hostedLink.verified().catch(() => "unreachable")) === "linked" && epoch === linkEpoch) {
+      await openApp();
     }
-    return log(`ignored an unknown ${appScheme()}:// URL`);
+    return;
   }
-  if (win?.isMinimized()) win.restore();
-  // The browser is in front; macOS keeps a plain focus() behind it.
-  app.focus({ steal: true });
-  win?.focus();
   if (state.kind !== "sign_in" || state.signIn !== "waiting" || !hostedLink || finishingSignIn) {
     return log(`ignored a sign-in callback (state ${state.kind})`);
   }
   // Only the browser tab this sign-in opened may end it; a stale or forged
   // callback would otherwise leave "waiting" and drop the real one.
-  if (!signInUrl || callback.state !== new URL(signInUrl).searchParams.get("state")) {
+  if (!signInUrl || link.state !== new URL(signInUrl).searchParams.get("state")) {
     return log("ignored a sign-in callback for another sign-in");
   }
-  if (callback.kind === "denied") {
+  if (link.kind === "denied") {
     log("sign-in declined in the browser");
     return setState({ ...state, signIn: "declined", error: undefined });
   }
-  if (callback.kind === "error") {
-    log(`sign-in failed in the browser: ${callback.error}`);
+  if (link.kind === "error") {
+    log(`sign-in failed in the browser: ${link.error}`);
     return setState({ ...state, signIn: "failed", error: undefined });
   }
   finishingSignIn = true;
   try {
-    const result = await hostedLink.finish(callback.code, callback.state);
+    const result = await hostedLink.finish(link.code, link.state);
     if (result.ok) return void (await openApp());
     log(`sign-in finish failed: ${result.detail}`);
     if (state.kind === "sign_in") setState({ ...state, signIn: result.reason, error: result.reason === "failed" ? result.detail : undefined });
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     log(`sign-in finish failed: ${detail}`);
-    if (state.kind === "sign_in") setState({ ...state, signIn: "failed", error: detail });
+    if (state.kind === "sign_in") setState({ ...state, signIn: "failed", error: undefined });
   } finally {
     finishingSignIn = false;
   }
@@ -779,13 +841,19 @@ function watchForCrash(proc: ManagedProcess, label: string, step: string): void 
   }, 1_000);
 }
 
-function recordStarted(role: string, pid: number | undefined): void {
-  const started = pid ? psStartOf(pid) : null;
-  if (pid && started) recordPid(dataDir, { role, pgid: pid, started });
+async function recordStarted(role: string, pid: number | undefined): Promise<void> {
+  const started = pid ? await psStartOf(pid) : null;
+  // stopStack can run during the wait, and it clears the pid file.
+  if (!pid || !started || ![api, frontend, usercontentHost].some((proc) => proc?.pid === pid && !proc.exited)) return;
+  try {
+    recordPid(dataDir, { role, pgid: pid, started });
+  } catch (err) {
+    log(`could not record the ${role} process: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
-// The web server keeps no state, so it gets a short grace period.
-const FRONTEND_STOP_GRACE_MS = 2_000;
+// The web server keeps no state, so it gets a short grace period. On Windows it cannot see the stop request.
+const FRONTEND_STOP_GRACE_MS = isWindows() ? 0 : 2_000;
 
 /** Stop the web server and the API, then Postgres and the sandbox VMs. The container system keeps running. */
 async function stopStack(): Promise<void> {
@@ -797,15 +865,23 @@ async function stopStack(): Promise<void> {
   signInUrl = null;
   const fe = frontend;
   const be = api;
+  const host = usercontentHost;
+  usercontentHost = null;
   const ctx = postgresStarted ? runtimeCtx : null;
+  const native = nativePostgres;
+  nativePostgres = null;
   frontend = null;
   api = null;
   frontendUrl = null;
   await stopServices({
-    frontend: async () => fe?.stop(FRONTEND_STOP_GRACE_MS),
+    frontend: async () => {
+      await Promise.all([fe?.stop(FRONTEND_STOP_GRACE_MS), host?.stop(FRONTEND_STOP_GRACE_MS)]);
+    },
     api: async () => be?.stop(),
     postgres: async () => {
       if (ctx) await stopPostgres(ctx);
+      // A server that stays is stopped by the next start, so the quit goes on.
+      await native?.stop().catch((err: unknown) => log(`could not stop Postgres: ${err instanceof Error ? err.message : String(err)}`));
     },
     sandboxes: async () => {
       if (ctx) await removeSandboxes(ctx);
@@ -820,7 +896,10 @@ async function stopStack(): Promise<void> {
  * ends its open requests, so the web server does not wait for them to stop.
  */
 function hideForQuit(): void {
-  for (const w of BrowserWindow.getAllWindows()) w.destroy();
+  for (const w of BrowserWindow.getAllWindows()) {
+    // The main window takes the About window with it, and a second destroy() throws.
+    if (!w.isDestroyed()) w.destroy();
+  }
   win = null;
   app.dock?.hide();
 }
@@ -859,6 +938,11 @@ async function loadAppUrl(url: string): Promise<void> {
   }
 }
 
+// The agent browser may not open the app's own web app or API.
+let agentBrowserBlocked: string[] = [];
+let stopAgentBrowser: (() => Promise<void>) | null = null;
+let stopAgentComputer: (() => Promise<void>) | null = null;
+
 function createWindow(): void {
   win = new BrowserWindow({
     ...SETUP_SIZE,
@@ -868,9 +952,9 @@ function createWindow(): void {
     fullscreenable: false,
     show: false,
     title: "Skynet",
-    // No native title bar: the traffic lights sit inside the page, and the
+    // No native title bar: the window buttons sit inside the page, and the
     // page marks its own drag regions.
-    titleBarStyle: "hiddenInset",
+    ...titleBarOptions(currentTheme()),
     trafficLightPosition: { x: 18, y: 20 },
     backgroundColor: windowBackground(),
     webPreferences: {
@@ -878,8 +962,11 @@ function createWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      // Charts run in a <webview>; setupUsercontent decides which ones attach.
+      webviewTag: true,
     },
   });
+  if (isWindows()) openMenuOnAlt(win);
   win.once("ready-to-show", () => win?.show());
   // Full screen hides the traffic lights, so the page needs no room for them.
   const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
@@ -907,6 +994,8 @@ function createWindow(): void {
   });
   win.on("closed", () => {
     win = null;
+    // An open About window would keep the app running without its main window.
+    closeAbout();
   });
   showOnboarding();
 }
@@ -996,7 +1085,7 @@ function fromOnboardingPage(event: IpcMainInvokeEvent): boolean {
 }
 
 /** True when a folder call comes from the local web app page in the app window. */
-function fromAppPage(event: IpcMainInvokeEvent): boolean {
+function fromAppPage(event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">): boolean {
   const frame = event.senderFrame;
   return isAppPageSender(
     {
@@ -1018,10 +1107,10 @@ ipcMain.handle("account:signed-out", async (event) => {
 // Only whether each binary exists, so the sign-in can say the user has the CLI. Nothing runs and no login is read.
 ipcMain.handle("clis:on-host", (event) => {
   if (!fromAppPage(event)) return [];
-  const dirs = [path.join(app.getPath("home"), ".local", "bin"), "/opt/homebrew/bin", "/usr/local/bin"];
+  const dirs = cliFolders(app.getPath("home"));
   const binaries = { claude: "claude", codex: "codex", antigravity: "agy" };
   return Object.entries(binaries)
-    .filter(([, binary]) => dirs.some((dir) => fs.existsSync(path.join(dir, binary))))
+    .filter(([, binary]) => installedNames(binary).some((name) => dirs.some((dir) => fs.existsSync(path.join(dir, name)))))
     .map(([cli]) => cli);
 });
 handleUpdateIpc(ipcMain, fromAppPage);
@@ -1036,6 +1125,11 @@ ipcMain.handle("folders:pick", async (event) => {
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
   return rememberPickedFolder(localStateDir, result.canceled ? null : (result.filePaths[0] ?? null));
 });
+ipcMain.handle("paths:pick", (event, kind: unknown) => {
+  const parent = win;
+  if (!parent) return null;
+  return pickSettingsPath(fromAppPage(event), kind, (options) => dialog.showOpenDialog(parent, options));
+});
 ipcMain.handle("folders:create", (event, name: unknown) => {
   if (!fromAppPage(event)) return null;
   return rememberPickedFolder(localStateDir, createFolderIn(path.join(app.getPath("documents"), "Skynet"), name));
@@ -1044,6 +1138,17 @@ ipcMain.handle("folders:create", (event, name: unknown) => {
 ipcMain.handle("files:open", (event, folder: unknown, file: unknown, reveal: unknown) => {
   if (!fromAppPage(event)) return false;
   return openPickedFile(localStateDir, folder, file, reveal, shell);
+});
+// "Copy file" on a chat file link.
+const stopCopies = handleCopyIpc(ipcMain, fromAppPage, {
+  stateDir: localStateDir,
+  dir: copiedFilesDir,
+  copy: (file) => clipboard.write([new ClipboardItem(fileClipboardData(file))]),
+});
+// A chat's "Open in > Finder": only a folder the user picked opens.
+ipcMain.handle("folders:reveal", (event, folder: unknown) => {
+  if (!fromAppPage(event)) return false;
+  return revealPickedFolder(localStateDir, folder, shell);
 });
 
 /**
@@ -1064,35 +1169,60 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   // Registered before ready: macOS sends the URL of a cold launch early.
-  app.on("open-url", (event, url) => {
-    event.preventDefault();
-    void handleAppUrl(url);
-  });
-  app.on("second-instance", (_event, argv) => {
-    // The window is already gone while the stack stops. Open a new app after
-    // the exit instead of dropping the launch.
-    if (quitting) {
-      if (!relaunchAfterQuit) app.relaunch();
-      relaunchAfterQuit = true;
-      return;
-    }
-    if (win?.isMinimized()) win.restore();
-    win?.focus();
-    const url = appUrlFromArgv(argv);
-    if (url) void handleAppUrl(url);
+  receiveAppLinks({
+    app,
+    appWindow: () => win,
+    onLink: (link) => void handleAppLink(link),
+    onSecondLaunch: (secondArgv) => {
+      // The window is already gone while the stack stops. Open a new app after
+      // the exit instead of dropping the launch.
+      if (!quitting) return false;
+      launchesInQuit.push(secondArgv);
+      return true;
+    },
+    log,
   });
   app.whenReady().then(() => {
     log(`Skynet desktop ${app.getVersion()} starting`);
     registerAppScheme();
+    clearCopiedFiles(copiedFilesDir);
     // Secure DNS first, the system resolver as fallback: some networks fail to
     // resolve the hosted sign-in page through the system resolver.
     app.configureHostResolver({ secureDnsMode: "automatic", secureDnsServers: ["https://cloudflare-dns.com/dns-query"] });
+    setupUsercontent({
+      appWindow: () => win?.webContents ?? null,
+      isAppSender: fromAppPage,
+      preload: path.join(__dirname, "..", "preload", "usercontent.js"),
+      dev: !app.isPackaged,
+    });
+    setupAgentBrowser({
+      appWindow: () => win,
+      isAppSender: fromAppPage,
+      localStateDir,
+      blockedOrigins: () => agentBrowserBlocked,
+      log,
+    }).then(
+      (stop) => (stopAgentBrowser = stop),
+      (err: Error) => log(`agent browser did not start: ${err.message}`),
+    );
+    setupAgentComputer({ appWindow: () => win, isAppSender: fromAppPage, localStateDir, log }).then(
+      (stop) => (stopAgentComputer = stop),
+      (err: Error) => log(`computer use did not start: ${err.message}`),
+    );
+    if (process.platform === "darwin") {
+      const access = {
+        status: () => systemPreferences.getMediaAccessStatus("microphone"),
+        ask: () => systemPreferences.askForMediaAccess("microphone"),
+      };
+      setupMicrophone(session.defaultSession, access, log);
+    }
     createWindow();
     applyTheme();
     nativeTheme.on("updated", applyTheme);
     if (process.env.SKYNET_DESKTOP_DEV === "1" && !app.isPackaged) watchOwnBuild();
     win?.webContents.once("did-finish-load", () => void check());
-    void startUpdater(log, resourcesDir);
+    const build = readBuildInfo(path.join(resourcesDir, "bundle-id.txt"), app.getVersion());
+    void startUpdater(log, resourcesDir, () => showAbout(build, `${hostedAppOrigin(buildStamp)}/docs`));
   });
   app.on("window-all-closed", () => app.quit());
   app.on(
@@ -1101,13 +1231,24 @@ if (!app.requestSingleInstanceLock()) {
       () => {
         quitting = true;
         setShuttingDown(true);
+        void stopAgentBrowser?.().catch((err: Error) => log(`agent browser stop error: ${err.message}`));
+        void stopAgentComputer?.().catch((err: Error) => log(`computer use stop error: ${err.message}`));
         removeUpdateDownload();
+        const copiesStopped = stopCopies();
         const started = Date.now();
         stopStack()
           .catch((err: Error) => log(`shutdown error: ${err.message}`))
+          .then(() => copiesStopped)
           .finally(() => {
             log(`stopped in ${Date.now() - started} ms`);
-            desktopLog.end(() => app.exit(0));
+            desktopLog.end(() => {
+              // As late as possible: a link can come after a launch without one.
+              if (launchesInQuit.length > 0) {
+                if (isWindows()) app.relaunch({ args: relaunchArgs(process.argv, launchesInQuit) });
+                else app.relaunch();
+              }
+              app.exit(0);
+            });
           });
       },
       hideForQuit,

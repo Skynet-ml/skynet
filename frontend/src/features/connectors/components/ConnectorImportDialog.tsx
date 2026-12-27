@@ -1,7 +1,10 @@
 "use client";
 
 import { EmptyState } from "@/shared/ui/empty-state";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
+import { useStepSlide } from "@/shared/ui/use-step-slide";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { toast } from "react-toastify";
 import {
@@ -46,12 +49,14 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
 import { importFailure, type ImportFailure } from "./import-failure";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { DatasetPreviewPanel } from "@/features/datasets";
 import { BROWSE_CARET_CLASS, BROWSE_LIST_CLASS, BROWSE_ROW_CLASS } from "./browse-list";
 import { providerMeta } from "./providers";
+import { ReconnectIcon } from "@/shared/ui/reconnect-icon";
 import { SearchInput } from "@/shared/ui/search-input";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 /** Props for {@link ConnectorImportDialog}. */
 export interface ConnectorImportDialogProps {
@@ -138,6 +143,7 @@ export function ImportFailureNotice({
       <span className="min-w-0 flex-1">{failure.message}</span>
       {failure.reconnect && (
         <Button size="sm" variant="outline" onClick={onReconnect}>
+          <ReconnectIcon />
           {msg("connector_import.reconnect")}
         </Button>
       )}
@@ -160,7 +166,7 @@ export function ConnectorImportDialog({
   onPick,
 }: ConnectorImportDialogProps) {
   const meta = providerMeta(provider);
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   // Checked fresh on every open (null until then), so a link made in Settings
   // since the last open is seen and a stale "unlinked" never bounces the user.
   const [connected, setConnected] = React.useState<boolean | null>(null);
@@ -202,6 +208,7 @@ export function ConnectorImportDialog({
   const [attempt, setAttempt] = React.useState(0);
 
   const [selected, setSelected] = React.useState<ConnectorEntry | null>(null);
+  const slide = useStepSlide(selected === null ? 0 : 1, open);
   const [preview, setPreview] = React.useState<HubPreview | null>(null);
   const [previewLoading, setPreviewLoading] = React.useState(false);
   const [previewExpanded, setPreviewExpanded] = React.useState(false);
@@ -347,6 +354,18 @@ export function ConnectorImportDialog({
     };
   }, [provider, selected]);
 
+  const boneRows = Math.min(useSkeletonRows("connector-browse", 48, 6), 8);
+  useRememberedCount("connector-browse", entries.length > 0 ? entries.length : null);
+  const listBones = (
+    <RowsSkeleton
+      rows={boneRows}
+      className={BROWSE_LIST_CLASS}
+      rowClassName="min-h-[48px] px-3.5 py-2.5"
+      icon={16}
+      end={48}
+    />
+  );
+
   const visibleEntries = React.useMemo(() => {
     const needle = trimmedQuery.toLowerCase();
     const matches =
@@ -413,7 +432,7 @@ export function ConnectorImportDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={cn(
-          "flex flex-col gap-0 overflow-hidden p-0 transition-[max-width,width] duration-200 ease-out motion-reduce:transition-none",
+          "flex flex-col gap-0 overflow-hidden p-0 [--dialog-close-y:1.967rem] transition-[max-width,width] duration-200 ease-out motion-reduce:transition-none",
           previewExpanded
             ? "max-h-[85dvh] w-[96vw] max-w-[96vw] sm:max-w-[96vw]"
             : "max-h-[85dvh] w-[min(72rem,94vw)] max-w-[min(72rem,94vw)] sm:max-w-[min(72rem,94vw)]",
@@ -436,16 +455,21 @@ export function ConnectorImportDialog({
         </DialogHeader>
 
         {!connected ? (
-          <LoadingState className="py-14" />
-        ) : selected === null ? (
           <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4">
+            <div className="mb-3 flex h-8 items-center ps-2 text-xs" aria-hidden="true">
+              <Skeleton width={110} containerClassName="leading-none" />
+            </div>
+            <Skeleton height={36} borderRadius={10} containerClassName="block leading-none" />
+            <div className="mt-3 max-h-[min(24rem,55vh)] overflow-hidden">{listBones}</div>
+          </div>
+        ) : selected === null ? (
+          <div key="list" className={cn("flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4", slide)}>
             <div className="mb-3 flex min-w-0 items-center gap-1.5">
               <Button
                 variant="ghost"
                 size="icon-sm"
                 onClick={goUp}
                 disabled={path.length === 0}
-                autoTooltip={false}
                 aria-label={msg("connector_import.up")}
                 className="shrink-0 text-muted-foreground hover:text-foreground"
               >
@@ -468,15 +492,17 @@ export function ConnectorImportDialog({
                   <>
                     <CaretRight className="size-3 shrink-0 rtl:-scale-x-100" />
                     <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label={msg("connector_import.more_folders")}
-                          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md hover:bg-accent hover:text-foreground"
-                        >
-                          <DotsThree className="size-4" />
-                        </button>
-                      </DropdownMenuTrigger>
+                      <TooltipButton tooltip={msg("connector_import.more_folders")}>
+                        <DropdownMenuTrigger asChild>
+                          <button
+                            type="button"
+                            aria-label={msg("connector_import.more_folders")}
+                            className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
+                          >
+                            <DotsThree className="size-4" />
+                          </button>
+                        </DropdownMenuTrigger>
+                      </TooltipButton>
                       <DropdownMenuContent align="start" className="max-w-[18rem]">
                         {hiddenCrumbs.map((crumb, index) => (
                           <DropdownMenuItem
@@ -520,20 +546,20 @@ export function ConnectorImportDialog({
                   asChild
                   variant="ghost"
                   size="icon-sm"
-                  autoTooltip={false}
                   aria-label={formatMsg("connector_import.open_location", {
                     provider: meta.name,
                   })}
                   className="shrink-0 text-muted-foreground hover:text-foreground"
                 >
                   <a href={locationUrl} target="_blank" rel="noopener noreferrer">
-                    <ArrowSquareOut className="size-4" />
+                    <ArrowSquareOut className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
                   </a>
                 </Button>
               )}
             </div>
 
             <SearchInput
+              onClear={() => setQuery("")}
               dir="ltr"
               autoFocus
               placeholder={msg("connector_import.search_placeholder")}
@@ -602,11 +628,13 @@ export function ConnectorImportDialog({
                     );
                   })}
                 </ul>
-              ) : null}
+              ) : (
+                listBones
+              )}
             </div>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div key="preview" className={cn("flex min-h-0 flex-1 flex-col", slide)}>
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4 pt-4">
               <div className="flex items-center gap-2">
                 <Button

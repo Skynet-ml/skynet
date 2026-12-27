@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
+import { cn } from "@/shared/lib/utils";
 import { Warning } from "@/shared/ui/icons";
 
 import { useWizardV2 } from "../../hooks/use-unified-wizard";
@@ -20,6 +21,8 @@ import { WizardScreen } from "./WizardScreen";
 const OPTIMIZER_FIELDS = ["optimizer_choice"] as const;
 const MODEL_FIELDS = ["model_config", "reflection_model_config"] as const;
 const BUDGET_FIELDS = ["max_cost_cents"] as const;
+// A screen scrolls, so it cuts what its fields paint outside it. This keeps 4px for their focus ring.
+const RING_ROOM = "-m-1 p-1";
 
 /**
  * Step 3, Optimizer: which optimizer runs (Auto unless the user picks
@@ -32,7 +35,7 @@ const BUDGET_FIELDS = ["max_cost_cents"] as const;
  */
 export function OptimizerStep({ page }: { page: number }) {
   const { state, guided } = useWizardV2();
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const t = (key: string) => v2Msg(key, guided);
   const mode = state.inputs.mode;
   const choice = state.optimizer.choice;
@@ -49,7 +52,7 @@ export function OptimizerStep({ page }: { page: number }) {
         {mode ? (
           <>
             {pages.includes("plan") ? (
-              <WizardScreen active={shown === "plan"} className="flex flex-col gap-5">
+              <WizardScreen active={shown === "plan"} className={cn(RING_ROOM, "flex flex-col gap-5")}>
                 <AgentFieldLock fields={OPTIMIZER_FIELDS}>
                   <OptimizerPicker mode={mode} plain />
                 </AgentFieldLock>
@@ -61,26 +64,26 @@ export function OptimizerStep({ page }: { page: number }) {
                 <button
                   type="button"
                   onClick={() => openTo("wizard")}
-                  className="self-start rounded-sm text-sm font-medium text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
+                  className="self-start rounded-sm text-sm font-medium text-muted-foreground underline decoration-border underline-offset-2 hover:text-foreground hover:decoration-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {t("submit.v2.optimizer.plan.settings")}
                 </button>
               </WizardScreen>
             ) : (
               <>
-                <WizardScreen active={shown === "optimizer"}>
+                <WizardScreen active={shown === "optimizer"} className={RING_ROOM}>
                   <AgentFieldLock fields={OPTIMIZER_FIELDS}>
                     <OptimizerPicker mode={mode} />
                   </AgentFieldLock>
                 </WizardScreen>
-                <WizardScreen active={shown === "models"}>
+                <WizardScreen active={shown === "models"} className={RING_ROOM}>
                   <AgentFieldLock fields={MODEL_FIELDS}>
                     <ModelsSection choice={choice} />
                   </AgentFieldLock>
                 </WizardScreen>
               </>
             )}
-            <WizardScreen active={shown === "budget"}>
+            <WizardScreen active={shown === "budget"} className={RING_ROOM}>
               <AgentFieldLock fields={BUDGET_FIELDS}>
                 <BudgetSection choice={choice} />
               </AgentFieldLock>

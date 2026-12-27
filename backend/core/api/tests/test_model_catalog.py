@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import threading
 import time
 from unittest.mock import patch
 
@@ -10,11 +9,11 @@ import litellm
 import pytest
 
 from ...config import settings
+from ...service_gateway.agents import stored_tokenizers
 from .. import model_catalog as mc
 from ..errors import DomainError
 from ..model_catalog import (  # type: ignore[attr-defined]
     CatalogModel,
-    CatalogProvider,
     ModelCatalogResponse,
     _make_label,
     _provider_data_centers,
@@ -40,79 +39,6 @@ def test_make_label_strips_provider_prefix(model_id: str, expected: str) -> None
 def test_make_label_leaves_id_without_slash_untouched() -> None:
     """An id with no provider prefix is returned unchanged."""
     assert _make_label("gpt-4o") == "gpt-4o"
-
-
-def test_catalog_model_defaults() -> None:
-    """Optional fields default to ``False`` / ``None`` on ``CatalogModel``."""
-    m = CatalogModel(value="openai/gpt-4o", label="gpt-4o", provider="openai")
-    assert m.supports_thinking is False
-    assert m.supports_vision is False
-    assert m.available is False
-    assert m.max_input_tokens is None
-    assert m.data_center is None
-    assert m.input_cost_per_token is None
-    assert m.output_cost_per_token is None
-
-
-def test_catalog_model_stores_all_fields() -> None:
-    """Explicitly-supplied fields are preserved on ``CatalogModel``."""
-    m = CatalogModel(
-        value="openai/gpt-4o",
-        label="gpt-4o",
-        provider="openai",
-        supports_thinking=True,
-        available=True,
-        max_input_tokens=128000,
-    )
-    assert m.supports_thinking is True
-    assert m.available is True
-    assert m.max_input_tokens == 128000
-
-
-def test_catalog_provider_has_env_key_defaults_false() -> None:
-    """``has_env_key`` defaults to ``False`` and ``data_center`` to ``None``."""
-    p = CatalogProvider(slug="openai", label="OpenAI")
-    assert p.has_env_key is False
-    assert p.data_center is None
-
-
-def test_catalog_provider_stores_env_var_and_url() -> None:
-    """Provider env vars, base URLs and data center round-trip."""
-    p = CatalogProvider(
-        slug="openai",
-        label="OpenAI",
-        data_center="EU",
-        env_var="OPENAI_API_KEY",
-        default_base_url="https://api.openai.com/v1",
-        has_env_key=True,
-    )
-    assert p.env_var == "OPENAI_API_KEY"
-    assert p.default_base_url == "https://api.openai.com/v1"
-    assert p.has_env_key is True
-    assert p.data_center == "EU"
-
-
-def test_model_catalog_response_empty_lists() -> None:
-    """An empty response carries empty ``providers`` and ``models`` lists."""
-    resp = ModelCatalogResponse(providers=[], models=[])
-    assert resp.providers == []
-    assert resp.models == []
-
-
-def test_model_catalog_response_preserves_order() -> None:
-    """Model insertion order is preserved on the response."""
-    models = [
-        CatalogModel(value="openai/gpt-4o-mini", label="gpt-4o-mini", provider="openai", available=True),
-        CatalogModel(
-            value="anthropic/claude-3-5-haiku-20241022",
-            label="claude-3-5-haiku-20241022",
-            provider="anthropic",
-            available=True,
-        ),
-    ]
-    resp = ModelCatalogResponse(providers=[], models=models)
-    assert resp.models[0].value == "openai/gpt-4o-mini"
-    assert resp.models[1].provider == "anthropic"
 
 
 def test_get_catalog_returns_correct_types(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -354,7 +280,7 @@ def test_platform_catalog_is_openrouter_only(monkeypatch: pytest.MonkeyPatch) ->
     Whisper dictation) and agent or embedding gateways may be configured —
     none may leak chat models into the platform-billed menu.
     """
-    monkeypatch.setattr(settings, "code_agent_base_url", "https://llm.internal/v1")
+    monkeypatch.setattr(settings, "generalist_agent_base_url", "https://llm.internal/v1")
     monkeypatch.setattr(settings, "embeddings_base_url", "https://embed.internal/v1")
 
     fake_cost: dict = {
@@ -399,7 +325,7 @@ def test_platform_catalog_is_openrouter_only(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_configured_gateways_add_no_data_center(monkeypatch: pytest.MonkeyPatch) -> None:
     """Agent and embedding base URLs never surface as an extra provider endpoint."""
-    monkeypatch.setattr(settings, "code_agent_base_url", "https://llm.internal/v1")
+    monkeypatch.setattr(settings, "generalist_agent_base_url", "https://llm.internal/v1")
     monkeypatch.setattr(settings, "embeddings_base_url", "https://embed.internal/v1")
 
     centers = _provider_data_centers("openai")
@@ -667,6 +593,7 @@ def test_background_refresh_clears_flag_on_failure(monkeypatch: pytest.MonkeyPat
     """
 
     def boom() -> mc.ModelCatalogResponse:
+        """Fail as an unreachable catalog source does."""
         raise RuntimeError("catalog source unreachable")
 
     monkeypatch.setattr(mc, "get_catalog", boom)
@@ -846,34 +773,6 @@ def test_byok_models_borrow_reasoning_from_their_openrouter_twin(monkeypatch: py
     assert untouched is unknown
 
 
-def test_get_catalog_hides_removed_models(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Withdrawn models and OpenRouter routers never reach the menu, even when OpenRouter lists them."""
-    entry = {
-        "mode": "chat",
-        "litellm_provider": "openrouter",
-        "supports_reasoning": True,
-        "max_input_tokens": 4096,
-        "input_cost_per_token": 0,
-        "output_cost_per_token": 0,
-    }
-    ids = [
-        "openrouter/openai/gpt-5.6-terra",
-        "openrouter/~openai/gpt-terra-latest",
-        "openrouter/x-ai/grok-build-0.1",
-        "openrouter/auto",
-        "openrouter/openrouter/free",
-        "openrouter/typesafe/jev-router",
-        "openrouter/fake/kept-model",
-    ]
-    monkeypatch.setattr(litellm, "model_cost", {mid: dict(entry) for mid in ids})
-    monkeypatch.setattr(litellm, "get_valid_models", lambda: list(ids))
-    monkeypatch.setattr(mc, "_probe_all_providers", dict)
-
-    values = [m.value for m in get_catalog().models]
-
-    assert values == ["openrouter/fake/kept-model"]
-
-
 def test_featured_drops_models_beaten_on_score_and_price() -> None:
     """A lab's model that another of its models beats on score and price is redundant."""
     listing = {
@@ -1027,8 +926,8 @@ def test_get_catalog_flags_one_strongest_and_carries_indexes(monkeypatch: pytest
     assert all(m.artificial_analysis_url is None for m in by_value.values())
 
 
-def test_practical_keeps_benchmarked_models_and_newest_of_each_line() -> None:
-    """Benchmarked models and a line's unbenchmarked newest release stay; the tail drops."""
+def test_practical_keeps_recent_usable_models_with_or_without_a_benchmark() -> None:
+    """Recent usable chat models stay, benchmarked or not; old, tool-less, media and free twins drop."""
     listing = {
         "acme/opus-5.5": _listed(_NOW, score=60),
         "acme/opus-5.6": _listed(_NOW),
@@ -1039,22 +938,23 @@ def test_practical_keeps_benchmarked_models_and_newest_of_each_line() -> None:
         "acme/ancient-1": _listed(_NOW - 800 * _DAY, score=40),
         "acme/opus-5.5:free": _listed(_NOW, score=60),
     }
-    assert mc._practical_probe_ids(listing) == {"acme/opus-5.5", "acme/opus-5.6"}
+    assert mc._practical_probe_ids(listing) == {"acme/opus-5.5", "acme/opus-5.6", "acme/opus-5", "hobby/finetune-7"}
 
 
-def test_practical_keeps_everything_without_benchmarks() -> None:
-    """A gateway listing that carries no benchmarks is not filtered at all."""
-    assert mc._practical_probe_ids({"gw/model": _listed(_NOW)}) is None
+def test_practical_keeps_everything_without_release_dates() -> None:
+    """A gateway listing that carries no release dates is not filtered at all."""
+    undated = {key: value for key, value in _listed(_NOW).items() if key != "created"}
+    assert mc._practical_probe_ids({"gw/model": undated}) is None
 
 
-def test_get_catalog_treats_impractical_models_without_effort_as_withdrawn(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep an old hidden pick without effort controls valid, but route it as withdrawn."""
+def test_get_catalog_hides_impractical_models_but_keeps_listed_ones_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Hide an old listed model from the menus, but keep a stored pick of it valid."""
     monkeypatch.setattr(litellm, "model_cost", {})
     monkeypatch.setattr(litellm, "get_valid_models", list)
     probe = {
         ("openrouter", None): {
             "acme/opus-5.5": _listed(_NOW, score=60),
-            "hobby/finetune-7": _listed(_NOW),
+            "hobby/finetune-7": _listed(_NOW - 800 * _DAY),
         }
     }
     monkeypatch.setattr(mc, "_probe_all_providers", lambda: probe)
@@ -1063,16 +963,13 @@ def test_get_catalog_treats_impractical_models_without_effort_as_withdrawn(monke
     monkeypatch.setattr(mc, "get_catalog_cached", lambda: catalog)
 
     assert [m.value for m in catalog.models] == ["openrouter/acme/opus-5.5"]
-    assert not mc.is_hidden_model("openrouter/hobby/finetune-7")
-    assert mc.is_effortless_model("openrouter/hobby/finetune-7")
-    assert mc.is_removed_model("openrouter/hobby/finetune-7")
     mc.require_known_model("openrouter/hobby/finetune-7")
     with pytest.raises(DomainError):
         mc.require_known_model("openrouter/hobby/never-listed")
 
 
-def test_a_stored_pick_without_effort_control_still_validates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A listed model without an effort control leaves the menus but passes validation."""
+def test_a_model_without_effort_control_stays_in_the_menus(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A listed model without an effort control stays in the menus and passes validation."""
     plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="openrouter", available=True)
     thinker = CatalogModel(
         value="openrouter/vendor/thinker",
@@ -1084,121 +981,9 @@ def test_a_stored_pick_without_effort_control_still_validates(monkeypatch: pytes
     monkeypatch.setattr(mc, "_cached_response", ModelCatalogResponse(providers=[], models=[plain, thinker]))
     monkeypatch.setattr(mc, "_cached_at_monotonic", float("inf"))
 
-    assert [m.value for m in mc.get_catalog_cached().models] == ["openrouter/vendor/thinker"]
-    assert mc.is_effortless_model("openrouter/vendor/plain")
-    assert not mc.is_effortless_model("openrouter/vendor/thinker")
+    assert [m.value for m in mc.get_catalog_cached().models] == ["openrouter/vendor/plain", "openrouter/vendor/thinker"]
     mc.require_known_model("openrouter/vendor/plain")
     mc.require_known_model("openrouter/vendor/plain", role="judge")
-
-
-def test_a_stored_effortless_pick_validates_before_the_first_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    """On a cold start the effort check builds the catalog, so the pick gets no 422."""
-    plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="openrouter", available=True)
-    monkeypatch.setattr(mc, "_cached_response", None)
-    monkeypatch.setattr(mc, "get_catalog", lambda: ModelCatalogResponse(providers=[], models=[plain]))
-
-    assert mc.is_effortless_model("openrouter/vendor/plain")
-    mc.require_known_model("openrouter/vendor/plain")
-
-
-def test_a_cold_effort_check_during_the_prewarm_waits_for_its_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cold check while the boot prewarm builds joins that build instead of starting a second one."""
-    plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="openrouter", available=True)
-    started = threading.Event()
-    release = threading.Event()
-    builds: list[int] = []
-
-    def slow_build() -> ModelCatalogResponse:
-        """Count the build and hold it until the test releases it.
-
-        Returns:
-            A catalog with one model without an effort control.
-        """
-        builds.append(1)
-        started.set()
-        release.wait(5)
-        return ModelCatalogResponse(providers=[], models=[plain])
-
-    monkeypatch.setattr(mc, "_cached_response", None)
-    monkeypatch.setattr(mc, "_refresh_in_flight", False)
-    monkeypatch.setattr(mc, "_refresh_thread", None)
-    monkeypatch.setattr(mc, "get_catalog", slow_build)
-    monkeypatch.setattr(mc, "zero_retention_models", set)
-
-    mc.prewarm_catalog()
-    assert started.wait(5)
-    answers: list[bool] = []
-    checker = threading.Thread(target=lambda: answers.append(mc.is_effortless_model("openrouter/vendor/plain")))
-    checker.start()
-    release.set()
-    checker.join(5)
-
-    assert answers == [True]
-    assert len(builds) == 1
-
-
-def test_two_cold_effort_checks_at_once_share_one_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A second cold check never joins the refresh thread before it starts."""
-    plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="openrouter", available=True)
-    starting = threading.Event()
-    builds: list[int] = []
-
-    class SlowStartThread(threading.Thread):
-        """Widen the gap between storing the refresh thread and starting it."""
-
-        def start(self) -> None:
-            """Signal the test, wait, then start the thread."""
-            starting.set()
-            time.sleep(0.2)
-            super().start()
-
-    def build() -> ModelCatalogResponse:
-        """Count the build.
-
-        Returns:
-            A catalog with one model without an effort control.
-        """
-        builds.append(1)
-        return ModelCatalogResponse(providers=[], models=[plain])
-
-    monkeypatch.setattr(mc, "_cached_response", None)
-    monkeypatch.setattr(mc, "_refresh_in_flight", False)
-    monkeypatch.setattr(mc, "_refresh_thread", None)
-    monkeypatch.setattr(mc, "get_catalog", build)
-    monkeypatch.setattr(mc, "zero_retention_models", set)
-    monkeypatch.setattr(mc, "Thread", SlowStartThread)
-
-    answers: list[bool] = []
-    errors: list[BaseException] = []
-
-    def check() -> None:
-        """Run one cold effort check and record its answer or error."""
-        try:
-            answers.append(mc.is_effortless_model("openrouter/vendor/plain"))
-        except BaseException as exc:
-            errors.append(exc)
-
-    first = threading.Thread(target=check)
-    second = threading.Thread(target=check)
-    first.start()
-    assert starting.wait(5)
-    second.start()
-    first.join(5)
-    second.join(5)
-
-    assert errors == []
-    assert answers == [True, True]
-    assert len(builds) == 1
-
-
-def test_a_cold_kick_after_a_landed_refresh_starts_no_build(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cold check that read an empty cache just before a refresh landed starts no second build."""
-    monkeypatch.setattr(mc, "_cached_response", ModelCatalogResponse(providers=[], models=[]))
-    monkeypatch.setattr(mc, "_refresh_in_flight", False)
-    monkeypatch.setattr(mc, "_refresh_thread", None)
-
-    assert mc._kick_background_refresh(only_when_cold=True) is None
-    assert mc._refresh_in_flight is False
 
 
 def test_the_lowest_effort_from_low_is_shared_by_the_unpicked_effort() -> None:
@@ -1239,8 +1024,6 @@ def test_jev_is_selectable_for_the_classifier_roles(monkeypatch: pytest.MonkeyPa
 
     mc.require_known_model(_JEV, role=role)
 
-    assert mc.is_removed_model(_JEV)
-
 
 @pytest.mark.parametrize("role", [None, "agent", "optimizer", "metric"])
 def test_jev_stays_hidden_for_every_other_role(monkeypatch: pytest.MonkeyPatch, role: str | None) -> None:
@@ -1277,29 +1060,163 @@ def test_classifier_roles_do_not_unlock_other_routers(monkeypatch: pytest.Monkey
         mc.require_known_model("openrouter/other/some-router", role="judge")
 
 
-def test_cold_effort_check_joins_the_thread_the_kick_returns(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A cold check joins the started thread from the kick, not a later global value."""
-    plain = CatalogModel(value="openrouter/vendor/plain", label="plain", provider="openrouter", available=True)
-    real_kick = mc._kick_background_refresh
+def test_unpriced_routers_never_reach_the_menu_or_validation(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Routers that list no price stay out of the menu and fail validation for normal roles."""
+    monkeypatch.setattr(litellm, "model_cost", {})
+    monkeypatch.setattr(litellm, "get_valid_models", list)
+    probe = {
+        ("openrouter", None): {
+            "acme/opus-5.5": _listed(_NOW, score=60),
+            "openrouter/auto": _listed(_NOW, pricing={"prompt": "-1", "completion": "-1"}),
+            "typesafe/jev-router": _listed(_NOW, pricing={"prompt": "0", "completion": "0"}),
+        }
+    }
+    monkeypatch.setattr(mc, "_probe_all_providers", lambda: probe)
 
-    def kick_then_replace(*, only_when_cold: bool = False) -> threading.Thread | None:
-        """Start the refresh, then store an unstarted thread, as a racing new refresh can.
+    catalog = get_catalog()
+    monkeypatch.setattr(mc, "get_catalog_cached", lambda: catalog)
+
+    assert [m.value for m in catalog.models] == ["openrouter/acme/opus-5.5"]
+    for router in ("openrouter/openrouter/auto", _JEV):
+        assert not mc.is_hidden_model(router)
+        with pytest.raises(DomainError):
+            mc.require_known_model(router)
+    mc.require_known_model(_JEV, role="judge")
+
+
+def test_free_list_holds_runnable_openrouter_free_models_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The free list names usable :free models, never runs them on the platform, and skips the rest."""
+    monkeypatch.setattr(litellm, "model_cost", {})
+    monkeypatch.setattr(litellm, "get_valid_models", list)
+    probe = {
+        ("openrouter", None): {
+            "acme/opus-5.5": _listed(_NOW, score=60),
+            "acme/opus-5.5:free": _listed(_NOW, score=60, name="Acme: Opus 5.5 (free)"),
+            "acme/chat-1:free": _listed(_NOW, supported_parameters=["tools"]),
+            "acme/notools:free": _listed(_NOW, supported_parameters=["reasoning"]),
+            "acme/painter:free": _listed(_NOW, architecture={"output_modalities": ["image", "text"]}),
+            "~acme/opus-latest:free": _listed(_NOW),
+        }
+    }
+    monkeypatch.setattr(mc, "_probe_all_providers", lambda: probe)
+
+    catalog = get_catalog()
+
+    # chat-1 has no effort control; it still lists, after the scored model.
+    assert [m.value for m in catalog.free] == ["openrouter/acme/opus-5.5:free", "openrouter/acme/chat-1:free"]
+    assert catalog.free[0].available is False
+    assert catalog.free[0].byok_provider == "openrouter"
+    assert catalog.free[0].intelligence_index == 60
+    assert [m.value for m in catalog.models] == ["openrouter/acme/opus-5.5"]
+
+
+_REGISTRY_ENTRY = {
+    "mode": "chat",
+    "litellm_provider": "openrouter",
+    "max_input_tokens": 8192,
+    "input_cost_per_token": 1e-6,
+    "output_cost_per_token": 1e-6,
+}
+
+
+@pytest.fixture
+def listed_models(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict]:
+    """Serve one live OpenRouter listing, with ``maker/gone`` also in LiteLLM's registry.
+
+    Returns:
+        The listing, for the test to change.
+    """
+    listing = {
+        "maker/gone": _listed(_NOW, score=60, hugging_face_id="Maker/Gone"),
+        "maker/gone:free": _listed(_NOW, hugging_face_id="Maker/Gone"),
+        "maker/open": _listed(_NOW, score=60, hugging_face_id="Maker/Open"),
+        "maker/closed": _listed(_NOW, score=60, hugging_face_id=""),
+    }
+    monkeypatch.setattr(litellm, "model_cost", {"openrouter/maker/gone": _REGISTRY_ENTRY})
+    monkeypatch.setattr(litellm, "get_valid_models", lambda: ["openrouter/maker/gone"])
+    monkeypatch.setattr(mc, "_probe_all_providers", lambda: {("openrouter", None): dict(listing)})
+    monkeypatch.setattr(mc, "_cached_response", None)
+    monkeypatch.setattr(mc, "_byok_cached", None)
+    monkeypatch.setattr(mc, "_byok_enriched", None)
+    monkeypatch.setattr(stored_tokenizers, "_hidden", {})
+    return listing
+
+
+def test_a_model_with_no_usable_tokenizer_is_in_no_list(
+    listed_models: dict[str, dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The picker, the own-key lists and the check of a request all leave it out, and it comes back by itself."""
+    own_key = patch.object(mc, "_fetch_models_index", side_effect=lambda *_args: dict(listed_models))
+    stored_tokenizers.hide_models({"maker/gone": "Maker/Gone", "maker/closed": "Maker/Closed"})
+    hidden = get_catalog()
+    assert {model.value for model in hidden.models} == {"openrouter/maker/open", "openrouter/maker/closed"}
+    assert hidden.free == []
+    with own_key:
+        assert set(mc.probe_byok_provider_models("openrouter", "sk-user") or {}) == {"maker/open", "maker/closed"}
+    assert mc.get_byok_catalog_cached().models == []
+    monkeypatch.setattr(mc, "_cached_response", hidden)
+    monkeypatch.setattr(mc, "_cached_at_monotonic", time.monotonic())
+    with pytest.raises(DomainError) as refused:
+        mc.require_known_model("openrouter/maker/gone")
+    assert (refused.value.code, refused.value.status_code) == ("models.unknown_model", 422)
+
+    stored_tokenizers.hide_models({})
+    refreshes: list[bool] = []
+    monkeypatch.setattr(mc, "_refresh_in_flight", False)
+    monkeypatch.setattr(mc, "_refresh_catalog_in_background", lambda: refreshes.append(True))
+    mc.get_catalog_cached()
+    for _ in range(100):
+        if refreshes:
+            break
+        time.sleep(0.01)
+    assert refreshes == [True]
+    assert "openrouter/maker/gone" in {model.value for model in get_catalog().models}
+    with own_key:
+        assert "maker/gone" in (mc.probe_byok_provider_models("openrouter", "sk-user") or {})
+    assert [model.value for model in mc.get_byok_catalog_cached().models] == ["openrouter/maker/gone"]
+
+
+def test_a_hidden_model_stays_out_while_openrouter_does_not_answer(
+    listed_models: dict[str, dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a live listing the registry fills the list, and it holds the model too."""
+    monkeypatch.setattr(mc, "_probe_all_providers", lambda: {("openrouter", None): None})
+    assert [model.value for model in get_catalog().models] == ["openrouter/maker/gone"]
+    stored_tokenizers.hide_models({"maker/gone": "Maker/Gone"})
+    assert get_catalog().models == []
+
+
+def test_a_model_that_moved_to_another_repository_is_listed(listed_models: dict[str, dict]) -> None:
+    """Nobody looked at the new repository yet."""
+    stored_tokenizers.hide_models({"maker/gone": "Maker/Gone"})
+    listed_models["maker/gone"]["hugging_face_id"] = "Maker/New"
+    assert "openrouter/maker/gone" in {model.value for model in get_catalog().models}
+
+
+def test_the_mac_app_takes_the_hidden_models_of_the_hosted_app(
+    listed_models: dict[str, dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Mac app has no table of its own. A hosted app that does not answer changes nothing."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "hosted_api_url", "https://api.example.test")
+    monkeypatch.setattr(mc, "_fetch_models_index", lambda *_args: dict(listed_models))
+    answers = iter([{"without_tokenizer": {"maker/gone": "Maker/Gone"}}, None, {"models": []}])
+    asked: list[tuple] = []
+
+    def answer(*args: object) -> object:
+        """Give the hosted app's next answer.
 
         Args:
-            only_when_cold: Passed on to the real kick.
+            *args: The request.
 
         Returns:
-            The thread the real kick returned.
+            The answer.
         """
-        thread = real_kick(only_when_cold=only_when_cold)
-        mc._refresh_thread = threading.Thread(target=lambda: None)
-        return thread
+        asked.append(args)
+        return next(answers)
 
-    monkeypatch.setattr(mc, "_cached_response", None)
-    monkeypatch.setattr(mc, "_refresh_in_flight", False)
-    monkeypatch.setattr(mc, "_refresh_thread", None)
-    monkeypatch.setattr(mc, "get_catalog", lambda: ModelCatalogResponse(providers=[], models=[plain]))
-    monkeypatch.setattr(mc, "zero_retention_models", set)
-    monkeypatch.setattr(mc, "_kick_background_refresh", kick_then_replace)
-
-    assert mc.is_effortless_model("openrouter/vendor/plain") is True
+    monkeypatch.setattr(mc, "_fetch_json", answer)
+    for _ in range(3):
+        assert set(mc.probe_byok_provider_models("openrouter", "sk-user") or {}) == {"maker/open", "maker/closed"}
+    # The user's key never goes to the hosted app.
+    assert asked == [("skynet", "https://api.example.test/models", {})] * 3

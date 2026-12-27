@@ -26,6 +26,9 @@ Children inherit only an allow-list from the app's environment, so the CLIs run 
 All other variables (API keys, base URLs, profiles, `CLAUDE_CODE_USE_*`, `NODE_OPTIONS`, ...) are dropped.
 The CLI checks add only `PATH`. The API, worker and web server get their settings (`APP_*`, the database URL, ports, secrets) as explicit values from the app, never from your shell.
 The API gets `APP_LOCAL_SANDBOX_PROVIDER=apple_container`, `APP_CONTAINER_BIN` (the bundled CLI) and `APP_LOCAL_SANDBOX_IMAGE`.
+The app bundles the Pi agent harness. It writes the launcher `bin/pi` in the app data folder, which runs Pi with the app's own Node.
+The API gets `PI_BINARY` (that launcher) and finds the same `pi` first on its `PATH`, so chats need no `pi` of your own. Pi keeps its sign-in in `~/.pi`.
+Without a bundled Pi (a dev run before `npm run bundle:pi`), the API looks up `pi` on `PATH`.
 Quitting stops the web server, the API, Postgres and every `skynet.job` sandbox VM. The `container` system service keeps running, so the next launch is fast.
 
 ## Requirements
@@ -75,8 +78,13 @@ npm run build:mac
 
 `build:mac` compiles the shell, builds the frontend (`next build`, standalone output) when
 `frontend/.next/standalone` is missing, stages the tracked backend files, downloads the pinned
-`uv` and `container` releases and checks their SHA-256, then writes `dist/Skynet-arm64.dmg` and
-`dist/mac-arm64/Skynet.app`. Set `SKYNET_DESKTOP_REBUILD_FRONTEND=1` to force a fresh frontend build.
+`uv` and `container` releases and checks their SHA-256, then writes
+`dist/Skynet-<version>-mac-arm64.dmg` and `dist/mac-arm64/Skynet.app`. Set `SKYNET_DESKTOP_REBUILD_FRONTEND=1` to force a fresh frontend build.
+
+The pinned Pi version is in `pi/package.json`. `npm ci` installs it into `Contents/Resources/pi/` from
+`pi/package-lock.json`, which pins every package and its integrity hash. Install scripts do not run.
+To move to a new Pi, change the version and run `npm install --package-lock-only --ignore-scripts` in `pi/`.
+Move `backend/sandbox-runtime/package.json` to the same version.
 
 The `container` installer package installs as root, so the build does not run it. It expands the
 package with `pkgutil --expand-full` and bundles `container`, `container-apiserver` and the plugins
@@ -133,6 +141,44 @@ Some limits:
   folder. A branch migration can leave a database that the installed app does
   not know. Reset the local data in that case (see below).
 
+## Windows
+
+The Windows app is for x64 Windows 11. The installer is not signed, so Windows
+SmartScreen shows a warning. There are no automatic updates yet.
+
+- The installer `Skynet-<version>-win-x64.exe` installs for the current user, in
+  `%LOCALAPPDATA%\Programs`. It does not ask for an admin.
+- The app has its own Postgres 16, Git and `uv`. It opens without Docker. Only
+  optimization runs need Docker.
+- The first start needs a network connection to download Python and the packages.
+- The database (`postgres`), the Python environment and the unpacked runtime are in
+  `%LOCALAPPDATA%\Skynet`. The other user data is in `%APPDATA%\Skynet`. The uninstaller keeps both folders and
+  shows where they are. With `/S` it shows no message. To delete the data too, delete them after the uninstall.
+- The app uses the Git of the computer. When there is none, it uses the included Git.
+
+Build the installer on an x64 Windows computer with Node 22 and git. Turn on
+Developer Mode in the Windows settings first, because the build makes symbolic links:
+
+```sh
+cd desktop
+npm ci
+npm run build:win
+```
+
+The result is `dist/Skynet-<version>-win-x64.exe`. `build:win` downloads each Windows program at
+a fixed version and checks its SHA-256 (`scripts/bundle-resources.mjs`). Without a sandbox
+image, the app opens but cannot run optimizations. To include the image, build it on an
+x64 Linux computer with `node scripts/build-sandbox-image.mjs <dir> --arch amd64`. This
+writes `<dir>/amd64/image.tar` and `<dir>/amd64/image.json`. Set `SKYNET_SANDBOX_IMAGE_DIR`
+to `<dir>` before `build:win`. `--arch arm64` writes `<dir>/arm64`, and `build:win` also
+includes that folder when it exists. CI builds only amd64: the app is for x64
+computers, and an NSIS installer has a limit of about 2 GB. One image is about 1.2 GB (an
+estimate), so two images do not fit.
+
+`SKYNET_POSTGRES_BIN_DIR` names the folder of `initdb.exe`, `pg_ctl.exe` and `postgres.exe`.
+The test with a real Postgres runs only when it is set. A development app uses it in place
+of `stage\postgres\bin`, and the installed app ignores it.
+
 ## Where things live
 
 | Path | Contents |
@@ -173,7 +219,23 @@ These variables are for development and tests:
 
 ## Releases
 
-Push a `desktop-v<version>` tag. `.github/workflows/desktop.yml` builds and publishes a draft GitHub release.
+Every version is one GitHub release, and it holds the files of all platforms. The names are strict:
+
+| Part | Rule | Example |
+| --- | --- | --- |
+| Version | `MAJOR.MINOR.PATCH`, the same for all platforms | `0.2.0` |
+| Tag | `<app>-v<version>` | `desktop-v0.2.0` |
+| Title | `Skynet <version>` | `Skynet 0.2.0` |
+| File | `Skynet-<version>-<os>-<arch>.<ext>` | `Skynet-0.2.0-mac-arm64.dmg`, `Skynet-0.2.0-win-x64.exe` |
+
+`<os>` is `mac` or `win`. `<arch>` is `arm64` or `x64`. `artifactName` in `electron-builder.yml` sets the
+file names. A new platform or app uses the same rule.
+
+The Downloads page reads the latest GitHub release and finds each file by the end of its name, for
+example `-arm64.dmg`. A new release needs no change in the page. When a file is not in the latest
+release, its button opens the releases page. So publish a release only when it has all the files.
+
+Push a `desktop-v<version>` tag. `.github/workflows/desktop.yml` builds the files and creates a draft GitHub release.
 It notarizes only when the `APPLE_ID`, `APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID` and `CSC_LINK`
 (Developer ID certificate) secrets exist. Installed apps do not update from GitHub releases.
 

@@ -61,16 +61,16 @@ Skynet has two charges on top of the provider cost.
 
 | Charge                        | Current default                      | Applies to                                        |
 | ----------------------------- | ------------------------------------ | ------------------------------------------------- |
-| Top-up fee                    | 12.5% of the amount, plus $0.35      | Each top-up                                       |
-| Usage markup                  | Provider cost × 1.15 (cost plus 15%) | Model calls on Skynet's keys, and sandbox compute |
+| Top-up fee                    | 5.4% of the amount, plus $0.30       | Each top-up                                       |
+| Usage markup                  | Provider cost × 1.055 (cost plus 5.5%) | Model calls on Skynet's keys                      |
 
 ### Top-up fee
 
-Skynet rounds the percentage part up to the next cent and then adds $0.35. For example, a $20 top-up has a fee of $2.85. The top-up screen shows the fee before you pay.
+Skynet rounds the percentage part up to the next cent and then adds $0.30. For example, a $20 top-up has a fee of $1.38. The top-up screen shows the fee before you pay.
 
 ### Usage markup
 
-Skynet multiplies the provider cost by the usage markup. The markup applies to model calls that Skynet pays for, and to sandbox compute. Reservations, the amount needed to start, and the model prices in the app already include the markup.
+Skynet multiplies the provider cost by the usage markup. The markup applies to model calls that Skynet pays for. Sandbox compute is billed at the provider cost, with no markup. Reservations, the amount needed to start, and the model prices in the app already include the markup.
 
 Skynet finds the provider cost of a model call in this order:
 
@@ -104,7 +104,7 @@ Your repository code and your scorer run in a sandbox. Skynet meters sandbox com
 
 1. Before a sandbox starts, Skynet reserves an amount from the run's limit.
 2. When the sandbox finishes, Skynet charges the final usage that the sandbox provider reports.
-3. The usage markup applies to sandbox compute.
+3. Skynet adds no markup to sandbox compute.
 
 Sandbox compute is part of the run's spending limit, also when the model calls use your own key. Sandbox use in setup checks is paid from your balance, unless setup counts in the limit.
 

@@ -5,8 +5,10 @@ import { CaretDown } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 
 import { cn } from "@/shared/lib/utils";
+import { scrollPane } from "@/shared/ui/agent/collapsible-message";
 
-import { EntryRow } from "./EntryRow";
+import { ExactRow } from "./ExactRow";
+import { visibleText } from "../lib/exact-value";
 import type { ApprovalSeverity } from "../lib/tool-meta";
 
 export interface ApprovalStyles {
@@ -53,6 +55,36 @@ export const SEVERITY_STYLES: Record<ApprovalSeverity, ApprovalStyles> = {
   },
 };
 
+// The space kept under a card that grew.
+const EDGE_GAP_PX = 8;
+
+/**
+ * Keep the end of a card on view while the card grows (its details or its note field open).
+ * It follows only a card whose end was on view, so it never pulls back a reader who scrolled away.
+ */
+function useEndInView(ref: React.RefObject<HTMLDivElement | null>) {
+  React.useEffect(() => {
+    const card = ref.current;
+    if (!card || typeof ResizeObserver !== "function") return;
+    let height = card.offsetHeight;
+    const observer = new ResizeObserver(() => {
+      const grown = card.offsetHeight - height;
+      height = card.offsetHeight;
+      const pane = grown > 0 ? scrollPane(card) : null;
+      if (!pane) return;
+      const box = card.getBoundingClientRect();
+      const view = pane.getBoundingClientRect();
+      const end = box.bottom - grown;
+      if (end <= view.top || end > view.bottom) return;
+      // A card taller than the pane keeps its title on view.
+      const hidden = Math.min(box.bottom + EDGE_GAP_PX - view.bottom, box.top - view.top);
+      if (hidden > 0) pane.scrollTop += hidden;
+    });
+    observer.observe(card);
+    return () => observer.disconnect();
+  }, [ref]);
+}
+
 interface ApprovalShellProps {
   icon: React.ComponentType<{ className?: string; "aria-hidden"?: boolean | "true" | "false" }>;
   title: string;
@@ -82,6 +114,8 @@ interface ApprovalShellProps {
 export function ApprovalShell({ icon: Icon, title, entries, styles, className, children }: ApprovalShellProps) {
   const [open, setOpen] = React.useState(false);
   const panelId = React.useId();
+  const cardRef = React.useRef<HTMLDivElement>(null);
+  useEndInView(cardRef);
   const hasArgs = entries.length > 0;
   const head = (
     <>
@@ -96,16 +130,16 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
       </span>
       <span
         dir="auto"
-        className={cn("min-w-0 flex-1 truncate text-[0.875rem] font-semibold leading-tight", styles.titleText)}
+        className={cn("min-w-0 flex-1 break-words text-[0.875rem] font-semibold leading-tight", styles.titleText)}
       >
-        {title}
+        {visibleText(title)}
       </span>
     </>
   );
   const headClass = cn("flex w-full items-center gap-2.5 px-4 py-2.5 border-b", styles.headerBorder);
 
   return (
-    <div data-approval-card="" className={cn("rounded-md border overflow-hidden", styles.border, styles.bg, className)}>
+    <div ref={cardRef} data-approval-card="" className={cn("app-own-colors rounded-md border overflow-hidden", styles.border, styles.bg, className)}>
       {hasArgs ? (
         <button
           type="button"
@@ -118,7 +152,7 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
           <span className={cn("inline-flex shrink-0 items-center gap-1 text-[0.6875rem]", styles.descText)}>
             {msg("agent.approval.details")}
             <CaretDown
-              className={cn("size-3 transition-transform motion-reduce:transition-none", open && "rotate-180")}
+              className={cn("size-3 transition-transform duration-200 ease-out motion-reduce:transition-none", open && "rotate-180")}
               aria-hidden="true"
             />
           </span>
@@ -137,7 +171,7 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
           )}
         >
           <div className="overflow-hidden">
-            {/* Every EntryRow root becomes a two-column row, so the labels line up. */}
+            {/* Every ExactRow root becomes a two-column row, so the labels line up. */}
             <dl
               className={cn(
                 "space-y-2 border-b bg-muted/40 px-4 py-3 text-[0.75rem]",
@@ -146,7 +180,7 @@ export function ApprovalShell({ icon: Icon, title, entries, styles, className, c
               )}
             >
               {entries.map(([key, value]) => (
-                <EntryRow key={key} argKey={key} value={value} labelClassName={styles.descText} />
+                <ExactRow key={key} argKey={key} value={value} labelClassName={styles.descText} />
               ))}
             </dl>
           </div>

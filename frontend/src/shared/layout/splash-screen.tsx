@@ -15,31 +15,28 @@ import {
   splashExit,
   useExperienceOptional,
 } from "@/features/experience";
-import { AnimatedWordmark } from "@/shared/ui/animated-wordmark";
 import { EvolutionMorph } from "@/shared/ui/evolution-morph";
+import { STORY_MS } from "@/shared/ui/evolution-stories";
+import { SplashFrame } from "@/shared/ui/splash-frame";
+import { SplashWordmark } from "@/shared/ui/splash-wordmark";
 
-// 3 s in all: the journey takes 2.56 s, long enough to see each animal swim or
-// walk and the human run and slow to a stand. The human stands for 0.14 s, the
-// figure and letters fade out over 0.12 s, then the backdrop over 0.18 s. The
-// backdrop fades at an even rate: a steep curve shows an empty screen, then
-// the page all at once.
-const JOURNEY_MS = 2560;
-const REST_MS = 140;
-const MORPH_MS = JOURNEY_MS + REST_MS;
-const CONTENT_FADE_MS = 120;
-const BACKDROP_FADE_MS = 180;
-// The letters morph through the whole journey, with the animal. They need about 150 ms
-// at the end to settle, so they stop that long before the human stands.
-const LETTERS_MORPH_MS = JOURNEY_MS - 150;
+// 4.06 s in all: a story of two animals, then the splash fades out over 0.28 s: the figure and
+// letters first, then the backdrop. The second animal moves on through the fade. The backdrop
+// eases out only a little: a steep curve shows an empty screen, then the page all at once.
+const CONTENT_FADE_MS = 110;
+const BACKDROP_FADE_MS = 170;
+// The letters morph through the whole story. They need 300 ms to settle, so the solid name
+// stands just as the exit starts.
+const LETTERS_MORPH_MS = STORY_MS - 300;
 // With reduced motion the still human stands this long before the fades. With no
 // hold the splash is on screen for a few frames only, and that reads as a flash.
 const REDUCED_HOLD_MS = 800;
 
 /**
  * App-load splash: the wordmark letters morphing at the centre of the screen, with
- * the evolution journey playing just above them: a fish swims in the sea, climbs
- * the beach as its legs form, and walks on over the land until it runs as the
- * human, who slows down and stands. The splash holds until the human stands. The content fades before the
+ * a short evolution story playing just above them: two animals that swim or walk, the first
+ * becoming the second. The story is another one at each app start. The splash holds until
+ * the story is over, and the second animal is still on its way. The content fades before the
  * backdrop so the page's own title never shows through next to the splash
  * letters. Reduced motion shows the still human on the land and the letters
  * for a short hold, and keeps the two short fades.
@@ -87,7 +84,7 @@ export function SplashScreen() {
       return;
     }
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    const timer = setTimeout(() => setPhase("landed"), reduceMotion ? REDUCED_HOLD_MS : MORPH_MS);
+    const timer = setTimeout(() => setPhase("landed"), reduceMotion ? REDUCED_HOLD_MS : STORY_MS);
     return () => clearTimeout(timer);
   }, [skip]);
 
@@ -127,44 +124,28 @@ export function SplashScreen() {
         ...(phase === "revealing"
           ? {
               opacity: 0,
-              transition: `opacity ${BACKDROP_FADE_MS}ms linear`,
+              transition: `opacity ${BACKDROP_FADE_MS}ms ease-out`,
               pointerEvents: "none" as const,
             }
           : {}),
       }}
     >
-      {/* The letters own the centre; the figure hangs above them so its changing
-          silhouette never shifts the letters off centre. */}
-      <div
-        className="relative flex"
+      <SplashFrame
         style={
           phase === "active" || phase === "landed"
             ? undefined
             : { opacity: 0, transition: `opacity ${CONTENT_FADE_MS}ms ease-out` }
         }
-      >
-        <div className="absolute bottom-full left-1/2 mb-3 flex w-max -translate-x-1/2 flex-col items-center">
-          <EvolutionMorph
-            scene
-            durationMs={JOURNEY_MS}
-            width={300}
-            className="motion-reduce:hidden"
-          />
-          {/* The server can't know the motion preference, so the still human is
-              swapped in by CSS; otherwise the fish shows until hydration. */}
-          <EvolutionMorph scene still width={300} className="hidden motion-reduce:block" />
-        </div>
-        {/* 72px-tall letters, narrowed on phones so the six-letter name never
-            touches the screen edges. */}
-        <div className="w-[min(86vw,372px)]">
-          <AnimatedWordmark
-            fluid
-            autoMorph
-            autoMorphDuration={LETTERS_MORPH_MS}
-            morphSpeed={120}
-          />
-        </div>
-      </div>
+        figure={
+          <>
+            <EvolutionMorph scene width={300} className="motion-reduce:hidden" />
+            {/* The server can't know the motion preference, so the still human is
+                swapped in by CSS; otherwise an empty place shows until hydration. */}
+            <EvolutionMorph scene still width={300} className="hidden motion-reduce:block" />
+          </>
+        }
+        wordmark={<SplashWordmark morphMs={LETTERS_MORPH_MS} />}
+      />
     </div>
   );
 }

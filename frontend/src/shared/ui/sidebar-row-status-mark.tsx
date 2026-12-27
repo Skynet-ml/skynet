@@ -14,8 +14,8 @@ interface SidebarRowStatusMarkProps {
 
 /**
  * The live mark in the trailing slot of a sidebar row, for optimization rows and chat rows.
- * Working is the shared spinner (a static arc with reduced motion). Unread is a filled blue
- * dot. A question is an amber ring around a dot, so it differs from unread in shape and color.
+ * Working is the shared spinner (a static arc with reduced motion). Unread is a filled dot in
+ * the running color, as are working and done. A question is an amber ring around a dot, so it differs from unread in shape and color.
  * Every mark is static except the working arc: nothing pulses.
  *
  * Args:
@@ -50,7 +50,7 @@ export function SidebarRowStatusMark({
   return (
     <span role="img" aria-label={label} className={base}>
       {status === "unread" ? (
-        <span className="size-2 rounded-full bg-info" />
+        <span className="size-2 rounded-full bg-[var(--status-running)]" />
       ) : (
         <span className="size-2 rounded-full" style={{ backgroundColor: color }} />
       )}

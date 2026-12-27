@@ -292,10 +292,10 @@ def test_start_reads_a_non_ascii_computer_name_under_an_ascii_locale(
     assert _consent_device_name(client) == "Gilad’s MacBook Pro"
 
 
-def test_start_falls_back_to_the_host_name_then_mac(
+def test_start_falls_back_to_the_host_name_then_computer(
     client: TestClient, hosted: FakeHosted, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Without ``scutil``, the host name without ``.local`` is used, then ``Mac``.
+    """Without ``scutil``, the host name without ``.local`` is used, then ``Computer``.
 
     Args:
         client: The test client.
@@ -320,7 +320,7 @@ def test_start_falls_back_to_the_host_name_then_mac(
     assert _consent_device_name(client) == "build-host"
 
     monkeypatch.setattr(local_hosted_link.platform, "node", lambda: "")
-    assert _consent_device_name(client) == "Mac"
+    assert _consent_device_name(client) == "Computer"
 
 
 _PLATFORM_UUID = "0A1B2C3D-4E5F-6071-8293-A4B5C6D7E8F9"

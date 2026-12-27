@@ -37,9 +37,19 @@ export function randomOtherVariant(current: VariantName): VariantName {
   return others[Math.floor(Math.random() * others.length)]!;
 }
 
+const FADE = "300ms cubic-bezier(0.215, 0.610, 0.355, 1.000)";
 // Only the outgoing variant fades. When both sides of a swap faded, ticks faster
 // than the fade (120-250 ms) left letters fully blank for hundreds of ms.
-const FADE_OUT = "opacity 300ms cubic-bezier(0.215, 0.610, 0.355, 1.000)";
+const FADE_OUT = `opacity ${FADE}`;
+/** A letter changes colour at the same speed as its shape. */
+export const COLOR_FADE = `color ${FADE}`;
+
+/** Return `prev` with the letters at `indices` flipped between the rest and the accent colour. */
+export function flipAt(prev: boolean[], indices: number[]): boolean[] {
+  const next = [...prev];
+  for (const i of indices) next[i] = !next[i];
+  return next;
+}
 
 export function VariantGroup({
   variant,
@@ -74,8 +84,9 @@ export function VariantGroup({
  *
  * Each letter is a <g> with 4 variant sub-groups (default, glyph, serif, sans).
  * On hover a rapid interval (250ms) randomly picks 2-3 letters each tick and
- * switches each to a random variant via opacity. On mouse leave everything
- * resets to the default variant.
+ * switches each to a random variant via opacity. The same letters flip between
+ * the text colour and the theme accent in the same tick. On mouse leave everything
+ * resets to the default variant and colour.
  */
 export function AnimatedWordmark({
   size = 28,
@@ -106,6 +117,8 @@ export function AnimatedWordmark({
   const [activeVariants, setActiveVariants] = useState<VariantName[]>(() =>
     LETTERS.map(() => "default"),
   );
+  // True marks a letter that shows the other colour of the theme for now.
+  const [flipped, setFlipped] = useState<boolean[]>(() => LETTERS.map(() => false));
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const stopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reducedMotionRef = useRef(false);
@@ -137,6 +150,7 @@ export function AnimatedWordmark({
         }
         return next;
       });
+      setFlipped((prev) => flipAt(prev, indices));
     }, morphSpeed);
   }, [morphSpeed]);
 
@@ -146,6 +160,7 @@ export function AnimatedWordmark({
       intervalRef.current = null;
     }
     setActiveVariants(LETTERS.map(() => "default"));
+    setFlipped(LETTERS.map(() => false));
   }, []);
 
   const handleMouseEnter = useCallback(() => {
@@ -226,7 +241,11 @@ export function AnimatedWordmark({
           />
         )}
         {LETTERS.map((letter, li) => (
-          <g key={li} transform={`translate(${letter.offset + (withMark ? MARK_SHIFT : 0)}, 0)`}>
+          <g
+            key={li}
+            transform={`translate(${letter.offset + (withMark ? MARK_SHIFT : 0)}, 0)`}
+            style={{ color: flipped[li] ? "var(--primary)" : undefined, transition: COLOR_FADE }}
+          >
             {VARIANT_NAMES.map((name) => (
               <VariantGroup
                 key={name}

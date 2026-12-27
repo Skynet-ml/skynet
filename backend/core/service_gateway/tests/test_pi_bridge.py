@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 import os
+import re
 import shutil
 import stat
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import anyio
@@ -17,7 +21,11 @@ import pytest
 from starlette.requests import Request
 
 from core.api.routers.artifacts import ArtifactCreateRequest, ArtifactRewriteRequest, ArtifactUpdateRequest
-from core.service_gateway.agents import generalist, pi_bridge
+from core.api.tests.turn_ends import quiet_background
+from core.billing.signals import TRAFFIC_USED, BudgetReached
+from core.platform_compat import IS_WINDOWS, lock_file
+from core.service_gateway.agents import code, generalist, pi_bridge
+from core.service_gateway.agents.command_groups import Job
 from core.service_gateway.agents.pi_bridge import (
     ALLOWED_EXTENSIONS,
     TOOL_BRIDGE_EXTENSION,
@@ -42,13 +50,15 @@ class _BudgetStopError(Exception):
 class _Handlers:
     """Scripted turn handlers that record what Pi asked for."""
 
-    def __init__(self, *, fail: Exception | None = None) -> None:
+    def __init__(self, *, fail: BaseException | None = None, tool_fail: BaseException | None = None) -> None:
         """Set up the script.
 
         Args:
             fail: An error the model relay raises, or ``None``.
+            tool_fail: An error each tool call raises, or ``None``.
         """
         self.fail = fail
+        self.tool_fail = tool_fail
         self.calls: list[tuple[str, dict[str, Any]]] = []
         self.bodies: list[dict[str, Any]] = []
 
@@ -69,8 +79,13 @@ class _Handlers:
 
         Returns:
             An error for ``broken``, a terminal result for ``submit``, else text.
+
+        Raises:
+            BaseException: The scripted failure.
         """
         self.calls.append((name, args))
+        if self.tool_fail is not None:
+            raise self.tool_fail
         if name == "broken":
             return ToolOutcome("Execution error in broken: boom", is_error=True)
         return ToolOutcome(f"x={args.get('q')}", terminate=name == "submit")
@@ -146,6 +161,23 @@ def test_pi_environment_carries_no_backend_secrets(tmp_path: Path, monkeypatch: 
     pi_settings = json.loads((agent_dir / "settings.json").read_text())
     assert pi_settings["retry"]["enabled"] is False
     assert pi_settings["compaction"]["enabled"] is False
+
+
+def test_pi_environment_on_windows_has_the_system_and_only_private_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Node does not start without SYSTEMROOT, and Windows programs do not look at HOME."""
+    user = {"USERPROFILE": "me", "APPDATA": "me", "LOCALAPPDATA": "me", "TEMP": "me", "TMP": "me", "USERNAME": "me"}
+    system = {"SystemRoot": "win", "WINDIR": "win", "SYSTEMDRIVE": "C:", "ComSpec": "cmd.exe", "PATHEXT": ".EXE"}
+    ours = {"PATH": "bin", "OPENAI_API_KEY": "sk-should-not-leak", "DATABASE_URL": "should-not-leak"}
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi_bridge, "os", SimpleNamespace(environ=user | system | ours))
+
+    env = _pi_env(tmp_path, tmp_path / "agent", "http://127.0.0.1:1", _TOKEN)
+
+    folders = dict.fromkeys(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"], str(tmp_path))
+    bridge = {name for name in env if name.startswith(("PI_", "SKYNET_BRIDGE_"))}
+    assert {name: value for name, value in env.items() if name not in bridge} == system | folders | {"PATH": "bin"}
 
 
 async def test_endpoints_refuse_a_wrong_token() -> None:
@@ -336,11 +368,12 @@ async def test_a_stream_dropped_between_chunks_closes_the_model_call() -> None:
     assert closed.is_set()
 
 
-def _complete_stream(handlers: Any) -> Any:
+def _complete_stream(handlers: Any, app: _BridgeApp | None = None) -> Any:
     """Open the model relay's response stream for one request, with no server.
 
     Args:
         handlers: The turn handlers.
+        app: The turn's endpoints, or None for new ones.
 
     Returns:
         The response body iterator.
@@ -367,7 +400,7 @@ def _complete_stream(handlers: Any) -> Any:
         Returns:
             The body iterator.
         """
-        response = await _BridgeApp(handlers, _TOKEN)._complete(Request(scope, receive))
+        response = await (app or _BridgeApp(handlers, _TOKEN))._complete(Request(scope, receive))
         return cast(Any, response).body_iterator
 
     return open_stream()
@@ -675,6 +708,187 @@ def test_translator_maps_thinking_tools_and_submit_reply() -> None:
     assert translator.settled
 
 
+def _submit_deltas(raw: str, size: int) -> list[dict[str, Any]]:
+    """Return the updates of one streamed ``submit`` call.
+
+    Args:
+        raw: The call's JSON arguments, whole or cut off.
+        size: Characters in each streamed delta.
+
+    Returns:
+        The start of the call and its deltas.
+    """
+    return [
+        {"type": "toolcall_start", "contentIndex": 0, "id": "c", "toolName": "submit"},
+        *(
+            {"type": "toolcall_delta", "contentIndex": 0, "delta": raw[at : at + size]}
+            for at in range(0, len(raw), size)
+        ),
+    ]
+
+
+def _chunks(events: list[dict]) -> str:
+    """Return the reply text that the events stream.
+
+    Args:
+        events: The emitted events.
+
+    Returns:
+        The joined text.
+    """
+    return "".join(event["data"]["chunk"] for event in events if event["event"] == "message_patch")
+
+
+@pytest.mark.parametrize("size", [1, 3, 7, 10_000])
+@pytest.mark.parametrize("ascii_only", [True, False])
+@pytest.mark.parametrize("reply_at", [0, 1, 4])
+def test_submit_reply_streams_whole_at_any_chunk_size(size: int, ascii_only: bool, reply_at: int) -> None:
+    """Escapes, emoji and look-alike keys split across deltas still give the exact reply, in any key order.
+
+    Args:
+        size: Characters in each streamed delta.
+        ascii_only: Whether the JSON escapes text outside ASCII.
+        reply_at: The reply's place among the arguments.
+    """
+    reply = 'שלום 😀 "assistant_message": "no" \\ \\u00e9 \t\n{"a": 1}'
+    arguments: list[tuple[str, Any]] = [
+        ("note", 'x "assistant_message": "decoy" \\'),
+        ("inner", {"assistant_message": "nested", "list": [1, {"assistant_message": "deep"}, "]}"]}),
+        ('a "quoted" key 😀', "assistant_message"),
+        ("last", None),
+    ]
+    arguments.insert(reply_at, ("assistant_message", reply))
+    events: list[dict] = []
+    _feed(_translator(events), *_submit_deltas(json.dumps(dict(arguments), ensure_ascii=ascii_only), size))
+    assert _chunks(events) == reply
+
+
+@pytest.mark.parametrize("size", [1, 5])
+@pytest.mark.parametrize(
+    ("raw", "streamed"),
+    [
+        (r'{"note": 1 "assistant_message": "hi"}', ""),
+        (r'{"note": nope, "assistant_message": "hi"}', ""),
+        (r'{"note": "\x", "assistant_message": "hi"}', ""),
+        (r'{} {"assistant_message": "hi"}', ""),
+        (r'[{"assistant_message": "hi"}]', ""),
+        (r'{"assistant_message": null, "note": "hi"}', ""),
+        (r'{"assistant\u005fmessage": "hi"}', "hi"),
+        (r'{"assistant_message": "good 1234\ud83d and more text after it"}', "good 1234"),
+        (r'{"assistant_message": "good 1234\u12 and more text after it"}', "good 1234"),
+    ],
+)
+def test_submit_reply_stops_at_damaged_json(raw: str, streamed: str, size: int) -> None:
+    """Damaged arguments stream only the text before the damage, and never another value.
+
+    Args:
+        raw: The call's JSON arguments.
+        streamed: The text that may stream.
+        size: Characters in each streamed delta.
+    """
+    events: list[dict] = []
+    _feed(_translator(events), *_submit_deltas(raw, size))
+    assert _chunks(events) == streamed
+
+
+@pytest.mark.parametrize("cut", [r'{"note": "half ', r'{"note": 1, "assis', r'{"assistant_message": "Half \ud83d\ud'])
+def test_submit_reply_restarts_clean_after_a_dropped_stream(cut: str) -> None:
+    """A stream that drops inside a key, a value or an escape leaves nothing behind for the next one.
+
+    Args:
+        cut: The arguments received before the drop.
+    """
+    events: list[dict] = []
+    translator = _translator(events)
+    _feed(translator, *_submit_deltas(cut, 4))
+    dropped = _chunks(events)
+    assert dropped == ("Half " if "Half" in cut else "")
+    events.clear()
+    translator.feed({"type": "turn_start"})
+    _feed(translator, *_submit_deltas(json.dumps({"note": "n", "assistant_message": "Whole 😀"}), 4))
+    assert _chunks(events) == "Whole 😀"
+    assert [event["event"] for event in events].count("message_reset") == bool(dropped)
+
+
+@pytest.mark.parametrize(
+    ("raw", "reply"),
+    [
+        (json.dumps({"assistant_message": "word " * 4000}), "word " * 4000),
+        (json.dumps({"note": "word " * 4000, "assistant_message": "hi"}), "hi"),
+        (json.dumps({"note": '"assistant_message": "' * 800, "assistant_message": "hi"}), "hi"),
+        (json.dumps({"rows": [{"assistant_message": "x"}] * 600, "assistant_message": "hi"}), "hi"),
+        (json.dumps({"word " * 4000: 1, "assistant_message": "hi"}), "hi"),
+        ('{"assistant_message: ' + "word " * 4000, ""),
+        ('{"assistant_message: ' + r"a\n\u00e9" * 2000, ""),
+    ],
+    ids=["reply", "argument", "decoys", "rows", "long key", "open key", "open key with escapes"],
+)
+def test_submit_arguments_are_not_read_again_from_their_start(
+    monkeypatch: pytest.MonkeyPatch, raw: str, reply: str
+) -> None:
+    """The extractor reads each part of long arguments once, so the cost stays linear.
+
+    Args:
+        monkeypatch: Counts the text that reaches the JSON parser and the patterns.
+        raw: The call's JSON arguments.
+        reply: The text that streams.
+    """
+    parsed_bytes = 0
+    scanned = 0
+    parse = code.jiter.from_json
+
+    def counted(data: bytes, **options: Any) -> Any:
+        """Count one parse.
+
+        Args:
+            data: The JSON bytes.
+            **options: The parser options.
+
+        Returns:
+            The parsed value.
+        """
+        nonlocal parsed_bytes
+        parsed_bytes += len(data)
+        return parse(data, **options)
+
+    def counting(find: Callable[..., re.Match[str] | None]) -> Callable[..., re.Match[str] | None]:
+        """Wrap a pattern's method so that it counts the characters it reads.
+
+        Args:
+            find: The pattern's ``match`` or ``search``.
+
+        Returns:
+            The counted method.
+        """
+
+        def run(text: str, at: int = 0) -> re.Match[str] | None:
+            """Count one scan.
+
+            Args:
+                text: The text to scan.
+                at: Where the scan starts.
+
+            Returns:
+                The match.
+            """
+            nonlocal scanned
+            found = find(text, at)
+            scanned += (found.end() if found else len(text)) - at
+            return found
+
+        return run
+
+    monkeypatch.setattr(code, "jiter", SimpleNamespace(from_json=counted))
+    for name in ("_JSON_STRING_BODY", "_JSON_STRING_SKIP", "_JSON_MARK"):
+        pattern = getattr(code, name)
+        monkeypatch.setattr(code, name, SimpleNamespace(match=counting(pattern.match), search=counting(pattern.search)))
+    events: list[dict] = []
+    _feed(_translator(events), *_submit_deltas(raw, 4))
+    assert _chunks(events) == reply
+    assert parsed_bytes < 3 * len(raw)
+    assert scanned <= len(raw)
+
+
 def test_translator_takes_back_text_written_beside_a_tool_call() -> None:
     """Text that turns out to precede a tool call is reset; a final text answer is kept as the reply."""
     events: list[dict] = []
@@ -944,6 +1158,267 @@ async def test_run_turn_drives_pi_and_stops_it(tmp_path: Path) -> None:
     assert not await anyio.Path(seen["env"]["HOME"]).exists()
 
 
+# The lock shows whether this process still runs, and Windows does not delete a folder that a process works in.
+_HOLD_A_LOCK = """
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, __BACKEND__)
+from core.platform_compat import lock_file
+held = open(__LOCK__, "a")
+lock_file(held)
+"""
+
+
+def _launched_pi(tmp_path: Path) -> tuple[str, Path, Path]:
+    """Write a launcher that starts the scripted Pi as its child, as ``pi.cmd`` of the Windows app does.
+
+    Args:
+        tmp_path: Directory for the scripts.
+
+    Returns:
+        The launcher, the file that Pi records its env in, and the file that Pi locks while it runs.
+    """
+    script, record = _fake_pi(tmp_path)
+    lock = tmp_path / "lock"
+    hold = _HOLD_A_LOCK.replace("__BACKEND__", repr(str(Path(__file__).parents[3]))).replace(
+        "__LOCK__", repr(str(lock))
+    )
+    child = tmp_path / "child.py"
+    # Pi on Windows does not end with its launcher, so this one does not end with its input.
+    child.write_text(hold + Path(script).read_text().replace("sys.stdin.read()", "import time; time.sleep(60)"))
+    if IS_WINDOWS:
+        launcher = tmp_path / "launcher.cmd"
+        chcp = r"%SystemRoot%\System32\chcp.com"
+        launcher.write_text(f'@echo off\n"{chcp}" 65001 >nul\n"{sys.executable}" "{child}" %*\nexit /b %errorlevel%\n')
+    else:
+        launcher = tmp_path / "launcher"
+        launcher.write_text(f'#!/bin/sh\n"{sys.executable}" "{child}" "$@"\nexit $?\n')
+        launcher.chmod(0o755)
+    return str(launcher), record, lock
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(
+            "windows", marks=[pytest.mark.windows, pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")]
+        ),
+        pytest.param("patched", marks=pytest.mark.skipif(IS_WINDOWS, reason="needs real Unix")),
+    ]
+)
+def windows_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take the Windows path of the bridge, on real Windows and on Unix.
+
+    Args:
+        monkeypatch: Sets the platform flag.
+    """
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+
+
+@pytest.mark.usefixtures("windows_bridge")
+@pytest.mark.parametrize("end", ["settled", "error", "client left", "task cancelled"])
+async def test_a_windows_turn_ends_the_launcher_and_pi(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, end: str
+) -> None:
+    """No process and no folder stays after a turn, whatever ends it, and the turn's own result reaches the caller."""
+    binary, record, lock = _launched_pi(tmp_path)
+    in_tool = asyncio.Event()
+
+    class _Waiting(_Handlers):
+        """Handlers whose tool runs until the turn stops."""
+
+        async def call_tool(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+            """Wait for the stop.
+
+            Args:
+                name: The tool name.
+                args: The call's arguments.
+
+            Returns:
+                Never.
+            """
+            in_tool.set()
+            await anyio.sleep(60)
+            raise AssertionError("the turn did not stop")
+
+    stop = _BudgetStopError("budget reached")
+    handlers = _Handlers(fail=stop if end == "error" else None) if end in {"settled", "error"} else _Waiting()
+    turn = run_pi_turn(binary=binary, handlers=handlers, translator=_translator([]), prompt="q")
+    if end == "settled":
+        await turn
+    elif end == "error":
+        with pytest.raises(_BudgetStopError):
+            await turn
+    elif end == "client left":
+        async with anyio.create_task_group() as group:
+            group.start_soon(lambda: turn)
+            await in_tool.wait()
+            group.cancel_scope.cancel()
+    else:
+        task = asyncio.ensure_future(turn)
+        await in_tool.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with lock.open("a") as file:
+        lock_file(file, blocking=False)
+    folder = Path(json.loads(record.read_text())["env"]["HOME"])
+    assert not folder.exists()  # noqa: ASYNC240 - one stat of a local folder
+    assert "Pi" not in caplog.text
+
+
+async def test_a_launcher_that_ended_first_still_ends_its_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pi can outlive its launcher on Windows, and then only the job leads to it."""
+    job = Job(7)
+    calls: list[tuple] = []
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi_bridge, "remember", lambda _pid: job)
+    monkeypatch.setattr(pi_bridge, "end_session", lambda pid, **kwargs: calls.append((pid, kwargs)))
+    monkeypatch.setattr(pi_bridge, "forget", lambda pid: calls.append((pid, "forget")))
+    launcher = await pi_bridge._PiProcess.start([sys.executable, "-c", ""], dict(os.environ), tmp_path)
+    await launcher._proc.wait()
+
+    await launcher.stop()
+
+    pid = launcher._proc.pid
+    assert calls == [(pid, {"leader_reaped": True, "job": job}), (pid, "forget")]
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+async def test_pi_ends_when_only_its_launcher_was_killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another program can end ``pi.cmd`` alone, and the turn still leaves no process and no folder."""
+    binary, record, lock = _launched_pi(tmp_path)
+    in_tool = asyncio.Event()
+    started: list[asyncio.subprocess.Process] = []
+    start = asyncio.create_subprocess_exec
+
+    async def kept_start(*argv: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        """Start the process and keep it for the test.
+
+        Args:
+            *argv: The command line.
+            **kwargs: The options.
+
+        Returns:
+            The process.
+        """
+        started.append(await start(*argv, **kwargs))
+        return started[-1]
+
+    class _Waiting(_Handlers):
+        """Handlers whose tool runs until the turn stops."""
+
+        async def call_tool(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+            """Wait for the stop.
+
+            Args:
+                name: The tool name.
+                args: The call's arguments.
+
+            Returns:
+                Never.
+            """
+            in_tool.set()
+            await anyio.sleep(60)
+            raise AssertionError("the turn did not stop")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", kept_start)
+    turn = run_pi_turn(binary=binary, handlers=_Waiting(), translator=_translator([]), prompt="q")
+    task = asyncio.ensure_future(turn)
+    await in_tool.wait()
+    started[0].kill()
+    with anyio.fail_after(10):
+        # Some Python versions end wait() only when Pi, too, closes the pipes.
+        while started[0].returncode is None:  # noqa: ASYNC110 - see above
+            await anyio.sleep(0.05)
+    with lock.open("a") as file, pytest.raises(OSError):
+        lock_file(file, blocking=False)
+
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, PiBridgeError):
+        await task
+
+    with lock.open("a") as file:
+        lock_file(file, blocking=False)
+    folder = Path(json.loads(record.read_text())["env"]["HOME"])
+    assert not folder.exists()  # noqa: ASYNC240 - one stat of a local folder
+
+
+async def test_a_folder_that_windows_still_holds_is_deleted_a_moment_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A killed process can hold its files for a moment."""
+    tries: list[Path] = []
+
+    def held_twice(folder: Path) -> None:
+        """Delete the folder on the third try only.
+
+        Args:
+            folder: The folder.
+        """
+        tries.append(folder)
+        if len(tries) == 3:
+            shutil.rmtree(folder)
+
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi_bridge, "remove_tree", held_twice)
+    async with pi_bridge._turn_folder() as root:
+        pass
+    assert not root.exists()
+    assert tries == [root] * 3
+
+
+async def test_a_client_that_leaves_does_not_stop_the_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The folder still goes when the cancel of the turn lands in the wait between two tries."""
+    ready = asyncio.Event()
+
+    def held_until_ready(folder: Path) -> None:
+        """Delete the folder only after the cancel.
+
+        Args:
+            folder: The folder.
+        """
+        if ready.is_set():
+            shutil.rmtree(folder)
+
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi_bridge, "remove_tree", held_until_ready)
+    with anyio.CancelScope() as client:
+        async with pi_bridge._turn_folder() as root:
+            client.cancel()
+            asyncio.get_running_loop().call_soon(ready.set)
+    gone = not root.exists()
+    shutil.rmtree(root, ignore_errors=True)
+    assert gone
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="needs real Unix")
+async def test_a_read_only_subfolder_goes_with_the_turn_on_unix() -> None:
+    """The delete on Mac and Linux opens a folder that forbids changes."""
+    async with pi_bridge._turn_folder() as root:
+        locked = root / "locked"
+        locked.mkdir()
+        (locked / "file").touch()
+        locked.chmod(0o500)
+    gone = not root.exists()
+    if not gone:
+        locked.chmod(0o700)
+        shutil.rmtree(root)
+    assert gone
+
+
+async def test_a_folder_that_stays_goes_to_the_log_and_not_to_the_chat(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The turn ended well, so a cleanup failure on Windows must not turn it into an error."""
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi_bridge, "_FOLDER_REMOVE_SECONDS", 0.2)
+    monkeypatch.setattr(pi_bridge, "remove_tree", lambda _folder: None)
+    async with pi_bridge._turn_folder() as root:
+        pass
+    shutil.rmtree(root)
+    assert str(root) in caplog.text
+
+
 async def test_run_turn_re_raises_a_relay_failure_as_itself(tmp_path: Path) -> None:
     """A budget stop in the model relay ends the turn with that same exception."""
     binary, _ = _fake_pi(tmp_path)
@@ -951,6 +1426,105 @@ async def test_run_turn_re_raises_a_relay_failure_as_itself(tmp_path: Path) -> N
     with pytest.raises(_BudgetStopError) as caught:
         await run_pi_turn(binary=binary, handlers=_Handlers(fail=stop), translator=_translator([]), prompt="q")
     assert caught.value is stop
+
+
+@pytest.mark.parametrize("cause", [TRAFFIC_USED, None])
+@pytest.mark.parametrize("place", ["model", "tool"])
+async def test_run_turn_re_raises_a_stop_and_does_no_more_work(tmp_path: Path, place: str, cause: str | None) -> None:
+    """A stop is no ``Exception``, and it must still end the turn with its cause."""
+    binary, _ = _fake_pi(tmp_path)
+    stop = BudgetReached("stopped", cause)
+    handlers = _Handlers(fail=stop) if place == "model" else _Handlers(tool_fail=stop)
+    with pytest.raises(BudgetReached) as caught:
+        await run_pi_turn(binary=binary, handlers=handlers, translator=_translator([]), prompt="q")
+    assert caught.value is stop
+    assert (len(handlers.bodies), len(handlers.calls)) in ({(1, 0), (1, 1)} if place == "model" else {(1, 1)})
+
+
+async def test_a_stop_goes_before_an_earlier_failure() -> None:
+    """The caller must hear the stop, because an ordinary failure lets it go on with paid work."""
+    app = _BridgeApp(_Handlers(fail=RuntimeError("provider down")), _TOKEN)
+    stop = BudgetReached("stopped", TRAFFIC_USED)
+    async with _client(app) as client:
+        await client.post("/v1/chat/completions", json={})
+        app._handlers = _Handlers(tool_fail=stop)
+        reply = await client.post("/call", json={"tool": "get_x", "args": {}})
+        app._handlers = _Handlers(tool_fail=RuntimeError("boom"))
+        await client.post("/call", json={"tool": "get_x", "args": {}})
+    assert reply.json()["ok"] is False
+    assert app.failure is stop
+
+
+def _leave_during_the_call(script: Path) -> None:
+    """Make the scripted Pi exit one second after it starts its tool call.
+
+    Args:
+        script: The scripted Pi.
+    """
+    leave = 'import threading; threading.Timer(1.0, os._exit, (3,)).start()\ncall("/call"'
+    script.write_text(script.read_text().replace('call("/call"', leave))
+
+
+async def test_a_stop_of_a_tool_that_the_turn_leaves_is_kept(tmp_path: Path) -> None:
+    """Pi can exit while a tool runs, and the stop that the tool raises then still ends the turn."""
+    binary, _ = _fake_pi(tmp_path)
+    _leave_during_the_call(Path(binary))
+    stop = BudgetReached("stopped", TRAFFIC_USED)
+
+    class _Slow(_Handlers):
+        """Handlers whose tool stops only when the turn cancels it."""
+
+        async def call_tool(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+            """Wait for the cancel, then stop.
+
+            Args:
+                name: The tool name.
+                args: The call's arguments.
+
+            Raises:
+                BudgetReached: Always.
+            """
+            try:
+                await anyio.sleep(60)
+            finally:
+                raise stop
+
+    with pytest.raises(BudgetReached) as caught:
+        await run_pi_turn(binary=binary, handlers=_Slow(), translator=_translator([]), prompt="q")
+    assert caught.value is stop
+
+
+async def test_a_dropped_model_stream_keeps_a_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A read that stops on its cancel ends the turn, although nobody reads the stream any more."""
+    monkeypatch.setattr(pi_bridge, "_KEEPALIVE_SECONDS", 0.01)
+    stop = BudgetReached("stopped", TRAFFIC_USED)
+
+    class _Stopping(_Handlers):
+        """Handlers whose model call stops only when it is cancelled."""
+
+        async def complete(self, body: dict[str, Any]) -> AsyncIterator[str]:
+            """Wait for the cancel, then stop.
+
+            Args:
+                body: Pi's request.
+
+            Yields:
+                Nothing.
+
+            Raises:
+                BudgetReached: Always.
+            """
+            try:
+                await anyio.sleep(60)
+                yield ""
+            finally:
+                raise stop
+
+    app = _BridgeApp(_Stopping(), _TOKEN)
+    stream = await _complete_stream(app._handlers, app)
+    assert await anext(stream) == b": keepalive\n\n"
+    await stream.aclose()
+    assert app.failure is stop
 
 
 async def test_run_turn_reports_a_rejected_prompt_and_an_early_exit(tmp_path: Path) -> None:
@@ -975,7 +1549,7 @@ def test_pi_available_checks_the_path(tmp_path: Path) -> None:
 async def test_run_turn_without_pi_fails_with_a_clear_error(tmp_path: Path) -> None:
     """A missing ``pi`` executable fails the turn before any model call; there is no other harness."""
     handlers = _Handlers()
-    with pytest.raises(PiBridgeError, match=r"install Pi 0\.87\.1"):
+    with pytest.raises(PiBridgeError, match=r"install Pi 1\.10\.0"):
         await run_pi_turn(
             binary=str(tmp_path / "missing-pi"), handlers=handlers, translator=_translator([]), prompt="q"
         )
@@ -1020,3 +1594,103 @@ async def test_real_pi_loads_the_tool_bridge_and_calls_a_tool() -> None:
     tools = {tool["function"]["name"] for tool in handlers.bodies[0]["tools"]}
     assert tools == {"get_x", "submit"}
     assert handlers.bodies[1]["messages"][-1] == {"role": "tool", "content": "x=a", "tool_call_id": "c1"}
+
+
+async def test_a_script_step_past_the_body_limit_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bridge stops reading a too large body, says why, and never runs the step.
+
+    Args:
+        monkeypatch: Lowers the limit.
+    """
+    steps: list[dict[str, Any]] = []
+
+    class _Scripts(_Handlers):
+        """Handlers of a turn with code mode."""
+
+        async def code_step(self, body: dict[str, Any]) -> dict[str, Any]:
+            """Note the step.
+
+            Args:
+                body: The step.
+
+            Returns:
+                An empty answer.
+            """
+            steps.append(body)
+            return {"ok": True}
+
+    monkeypatch.setattr(pi_bridge, "MAX_CODE_BODY_BYTES", 100)
+    async with _client(_BridgeApp(_Scripts(), _TOKEN)) as client:
+        assert (await client.post("/code", json={"step": "a"})).json() == {"ok": True}
+        refused = await client.post("/code", json={"step": "b", "text": "x" * 200})
+    assert refused.status_code == 413
+    assert "too much data" in refused.json()["error"]
+    assert steps == [{"step": "a"}]
+
+
+async def test_a_tool_call_whose_reply_stream_was_dropped_is_not_lost(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The server drops the reply stream at a stop, so nobody reads a tool that fails after it."""
+    monkeypatch.setattr(pi_bridge, "_KEEPALIVE_SECONDS", 0.01)
+    release = asyncio.Event()
+
+    async def tool(_name: str, _args: dict[str, Any]) -> ToolOutcome:
+        """Fail after the stop."""
+        await release.wait()
+        raise RuntimeError("the tool failed")
+
+    app = _BridgeApp(cast(Any, _Handlers()), _TOKEN)
+    monkeypatch.setattr(app, "_run_tool", tool)
+
+    async def body() -> dict[str, Any]:
+        """Return the call."""
+        return {"tool": "get_x", "args": {}}
+
+    request: Any = SimpleNamespace(headers={"authorization": f"Bearer {_TOKEN}"}, json=body)
+    async with quiet_background(caplog):
+        response: Any = await app._call(request)
+        assert await anext(response.body_iterator) == b" "
+        await response.body_iterator.aclose()
+        release.set()
+    assert [record.levelname for record in caplog.records] == ["WARNING"]
+
+
+async def test_a_turn_waits_for_its_last_read_of_pi_to_stop(caplog: pytest.LogCaptureFixture) -> None:
+    """A tool failure ends the turn while a read of Pi waits; a read that fails on its cancel is logged once."""
+    app = _BridgeApp(cast(Any, _Handlers()), _TOKEN)
+    stopped: list[bool] = []
+
+    async def records() -> AsyncIterator[dict[str, Any]]:
+        """Wait for a record, and fail slowly on the cancel."""
+        try:
+            app.failed.set()
+            await asyncio.Event().wait()
+            yield {}
+        finally:
+            await asyncio.sleep(0.02)
+            stopped.append(True)
+            raise RuntimeError("the read broke")
+
+    async def send(_record: dict[str, Any]) -> None:
+        """Take a command.
+
+        Args:
+            _record: Unused.
+        """
+
+    pi: Any = SimpleNamespace(send=send, records=records, stderr_tail=lambda: "")
+    async with quiet_background(caplog) as expected:
+        await pi_bridge._drive(pi, app, _translator([]), "go")
+        assert stopped == [True]
+        expected.append("A task that nobody waits for any more failed")
+
+
+async def test_a_tool_gets_no_half_character_from_the_model() -> None:
+    """Pi sends half a character of the model's arguments as an ASCII escape, which reads back as a half (SM-i-2)."""
+    handlers = _Handlers()
+    args = {"q": "a \ud83d", "k\ud83d": ["\ud83d\ude00"]}
+    async with _client(_BridgeApp(handlers, _TOKEN)) as client:
+        body = json.dumps({"tool": "get_x", "args": args})
+        assert (await client.post("/call", content=body)).status_code == 200
+    assert handlers.calls == [("get_x", {"q": "a ?", "k?": ["😀"]})]

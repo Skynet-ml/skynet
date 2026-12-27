@@ -3,8 +3,9 @@ import { Module } from "node:module";
 import path from "node:path";
 import { test } from "node:test";
 import * as React from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToStaticMarkup, renderToString } from "react-dom/server";
 import { createJiti } from "jiti";
+import { JSDOM } from "jsdom";
 
 (globalThis as { React?: typeof React }).React = React;
 const jiti = createJiti(import.meta.url, {
@@ -22,19 +23,21 @@ function stub(id: string, exports: Record<string, unknown>) {
 
 stub("next/navigation", { useRouter: () => ({ push: () => {} }) });
 stub("next-auth/react", { useSession: () => ({ data: null }) });
+let search: (query?: { q: string }) => Promise<unknown[]> = () => Promise.resolve([]);
 stub("@/features/agent-panel", {
-  listConversations: () => Promise.resolve([]),
+  listConversations: (query?: { q: string }) => search(query),
   queueAgentPrompt: () => {},
   useGeneralistPanelStateOptional: () => null,
 });
 stub("@/features/settings", {
   SETTINGS_TABS: {},
-  useSettingsModal: () => ({ open: false, openTo: () => {} }),
-  visibleSettingsTabs: () => [],
+  settingsSearchEntries: () => [],
+  useSettingsModal: () => ({ open: false, setOpen: () => {}, openTo: () => {}, guided: false }),
 });
 stub("@/shared/providers", { useLocale: () => ({ locale: "en" }) });
 stub("@/shared/hooks/use-linked-account", {
   useLinkedAccount: () => undefined,
+  onLinkChange: () => () => {},
   unlinkHostedAccount: () => Promise.resolve(),
 });
 
@@ -48,12 +51,28 @@ stub("@/shared/ui/primitives/dialog", {
   DialogHeader: inline,
   DialogTitle: inline,
 });
+// The docs agent is not part of the shortcut label.
+stub("@/features/docs/components/docs-agent-panel", { DocsAgentPanel: () => null });
 
 type Row = { id: string; title: string; pinned: boolean; updatedAt: string; preview: string | null };
 const { GlobalSearch, mergeChatRows } = await jiti.import<{
   GlobalSearch: React.ComponentType;
   mergeChatRows: (local: Row[], server: Row[]) => Row[];
 }>("./global-search");
+const { DocsSearch } = await jiti.import<{
+  DocsSearch: React.ComponentType<{ locale: string; dir: "ltr"; labels: Record<string, string> }>;
+}>("@/features/docs/components/docs-search");
+const { TooltipProvider } = await jiti.import<{ TooltipProvider: React.ComponentType }>(
+  "@/shared/ui/primitives/tooltip",
+);
+const { buildActiveCatalog } = await jiti.import<{
+  buildActiveCatalog: (locale: string) => Record<string, string>;
+}>("@/shared/lib/messages.server");
+const { setServerMessages } = await jiti.import<{
+  setServerMessages: (messages: Record<string, string>, locale: string) => void;
+}>("@/shared/lib/runtime-messages");
+const messages = buildActiveCatalog("en");
+setServerMessages(messages, "en");
 const { APP_PAGES } = await jiti.import<{ APP_PAGES: { id: string }[] }>("@/shared/lib/app-pages");
 
 void test("Downloads and Storage stay searchable on the web but not in the desktop app", () => {
@@ -83,4 +102,105 @@ void test("mergeChatRows adds the server hits after the loaded chats, each chat 
   const merged = mergeChatRows([row("a"), row("b")], [row("b"), row("c")]);
   assert.deepEqual(merged.map((r) => r.id), ["a", "b", "c"]);
   assert.deepEqual(mergeChatRows([], []), []);
+});
+
+const USER_AGENTS = {
+  Mac: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+  Windows: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36",
+};
+
+for (const [name, element] of [
+  ["global search", React.createElement(GlobalSearch)],
+  ["docs search", React.createElement(DocsSearch, { locale: "en", dir: "ltr", labels: {} })],
+] as const) {
+  for (const [system, key] of [["Mac", "⌘"], ["Windows", "Ctrl"]] as const) {
+    void test(`the ${name} shortcut shows ${key} on ${system}, after a clean hydration`, async (t) => {
+      const app = React.createElement(TooltipProvider, null, element);
+      const html = renderToString(app);
+      const dom = new JSDOM(`<div id="root">${html}</div>`, { url: "https://example.test/" });
+      dom.window.HTMLElement.prototype.scrollIntoView = () => {};
+      dom.window.HTMLElement.prototype.scrollTo = () => {};
+      const globals = {
+        window: Object.assign(dom.window, { __APP_MESSAGES__: messages }),
+        document: dom.window.document,
+        navigator: { userAgent: USER_AGENTS[system] },
+        MutationObserver: dom.window.MutationObserver,
+        IS_REACT_ACT_ENVIRONMENT: true,
+      };
+      const before = Object.keys(globals).map(
+        (id) => [id, Object.getOwnPropertyDescriptor(globalThis, id)] as const,
+      );
+      t.after(() => {
+        dom.window.close();
+        for (const [id, descriptor] of before) {
+          if (descriptor) Object.defineProperty(globalThis, id, descriptor);
+          else Reflect.deleteProperty(globalThis, id);
+        }
+      });
+      for (const [id, value] of Object.entries(globals)) {
+        Object.defineProperty(globalThis, id, { configurable: true, writable: true, value });
+      }
+      const label = () =>
+        [...dom.window.document.querySelectorAll("button kbd")].slice(0, 2).map((k) => k.textContent);
+      assert.deepEqual(label(), ["⌘", "K"], "the server render");
+
+      const { hydrateRoot } = await import("react-dom/client");
+      const errors: unknown[] = [];
+      const container = dom.window.document.getElementById("root")!;
+      const root = await React.act(async () =>
+        hydrateRoot(container, app, { onRecoverableError: (error) => errors.push(error) }),
+      );
+      assert.deepEqual(label(), [key, "K"]);
+      assert.deepEqual(errors, []);
+      await React.act(async () => root.unmount());
+    });
+  }
+}
+void test("a new text scrolls the results to the top, a late chat answer does not", async () => {
+  const dom = new JSDOM("<!doctype html><html><body></body></html>", { pretendToBeVisual: true });
+  const { window } = dom;
+  const scrolls: number[] = [];
+  window.Element.prototype.scrollIntoView = () => {};
+  window.Element.prototype.scrollTo = ((_x: number, y: number) =>
+    void scrolls.push(y)) as typeof window.Element.prototype.scrollTo;
+  Object.assign(globalThis, {
+    window,
+    document: window.document,
+    HTMLElement: window.HTMLElement,
+    MutationObserver: window.MutationObserver,
+    requestAnimationFrame: window.requestAnimationFrame.bind(window),
+    cancelAnimationFrame: window.cancelAnimationFrame.bind(window),
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+  let answer: (rows: unknown[]) => void = () => {};
+  search = (query) =>
+    query ? new Promise((resolve) => (answer = resolve)) : Promise.resolve([]);
+  const { createRoot } = await import("react-dom/client");
+  const container = window.document.createElement("div");
+  window.document.body.append(container);
+  const root = createRoot(container);
+  try {
+    await React.act(async () => root.render(React.createElement(GlobalSearch)));
+    await React.act(async () => container.querySelector("button")!.click());
+    const input = container.querySelector("input")!;
+    scrolls.length = 0;
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "o",
+      );
+      input.dispatchEvent(new window.Event("input", { bubbles: true }));
+    });
+    assert.deepEqual(scrolls, [0]);
+    await React.act(async () => new Promise((resolve) => setTimeout(resolve, 450)));
+    const before = container.querySelectorAll('[role="option"]').length;
+    await React.act(async () =>
+      answer([{ id: "late", title: "other", pinned: false, updatedAt: "", preview: null }]),
+    );
+    assert.equal(container.querySelectorAll('[role="option"]').length, before + 1);
+    assert.deepEqual(scrolls, [0]);
+  } finally {
+    await React.act(async () => root.unmount());
+    window.close();
+  }
 });

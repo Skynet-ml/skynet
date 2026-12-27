@@ -4,19 +4,21 @@ import { AnimatePresence, motion } from "motion/react";
 import { DetachedFiles, FileTabsContext, type FileTabs } from "@/shared/lib/file-tabs";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { MessageMarkdown } from "@/shared/ui/agent/message-markdown";
+import { IconSwap } from "@/shared/ui/icon-swap";
+import type { FileTarget } from "@/shared/ui/agent/file-actions";
 import {
+  ArrowsOutLineVertical,
   ArrowSquareOut,
   ArrowsIn,
   ArrowsInLineVertical,
   ArrowsOut,
-  BracketsCurly,
   CaretDown,
   CaretLeft,
   CaretRight,
   CaretUp,
   ChatText,
   Check,
+  Code,
   Columns,
   DotsThree,
   Eye,
@@ -27,12 +29,10 @@ import {
   Highlighter,
   Info,
   ListBullets,
-  MagnifyingGlass,
   Paragraph,
   Robot,
   Rows,
   TextAlignLeft,
-  X,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import {
@@ -46,6 +46,16 @@ import type { TurnChange } from "../draft-changes";
 
 import { CodeAppearanceStyle } from "./code-style";
 import { CodeEditor, type ChangeNav, type ChangeNavHandle } from "./editor";
+import {
+  FileActionRows,
+  FileBody,
+  FileNotice,
+  isMarkdown,
+  MenuButton,
+  MenuRow,
+  RichPreview,
+  ToolButton,
+} from "./file-view";
 import {
   baseName,
   buildTree,
@@ -71,6 +81,7 @@ import {
   type DiffOptions,
   type PaneComment,
 } from "./parts";
+import { SearchInput } from "@/shared/ui/search-input";
 
 // Codex's motion tokens: 150ms for small state changes, 250ms for the file list.
 const LIST_EASE = [0.25, 1, 0.5, 1] as const;
@@ -91,6 +102,9 @@ const modeLabel = (mode: "unified" | "split") =>
  * `comment`, when given, is the id of a comment to scroll to in the diff.
  */
 type PaneRequest = { path: string; paths?: readonly string[]; comment?: string };
+
+/** A line that a chat link names in a file. */
+export type FileMark = { path: string; line: number };
 
 type Props = {
   /** The draft's files and the repository's other files. */
@@ -114,6 +128,10 @@ type Props = {
   /** The pane takes the full width; absent where no full view exists. */
   full?: boolean;
   onFull?: () => void;
+  /** The file behind a path, for its actions and its image or PDF view. */
+  target?: (path: string) => FileTarget;
+  /** A chat link's line to show in a file's tab; a new object shows it again. */
+  mark?: FileMark | null;
   /** The files the agent's last turn changed, with their texts. Absent until a turn ran. */
   turn?: ReadonlyMap<string, TurnChange> | null;
 };
@@ -123,96 +141,6 @@ const COMMENT_FLASH: Keyframe[] = [
   { boxShadow: "0 0 0 2px var(--primary)" },
   { boxShadow: "0 0 0 2px transparent" },
 ];
-
-const iconButton =
-  "flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 hover:bg-accent hover:text-foreground data-[state=open]:bg-accent data-[state=open]:text-foreground";
-
-/**
- * An icon button with a tooltip. `pressed` is a
- * toggle with a fixed label; `active` only marks a button whose label already
- * says its state.
- */
-function ToolButton({
-  label,
-  pressed,
-  active,
-  disabled,
-  onClick,
-  children,
-}: {
-  label: string;
-  pressed?: boolean;
-  active?: boolean;
-  disabled?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <TooltipButton tooltip={label}>
-      <button
-        type="button"
-        aria-label={label}
-        aria-pressed={pressed}
-        disabled={disabled}
-        onClick={onClick}
-        className={cn(
-          iconButton,
-          (pressed || active) && "bg-accent text-foreground",
-          "disabled:pointer-events-none disabled:opacity-40",
-        )}
-      >
-        {children}
-      </button>
-    </TooltipButton>
-  );
-}
-
-/** A menu trigger with a tooltip; Radix needs the trigger inside the tooltip. */
-function MenuButton({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <TooltipButton tooltip={label}>
-      <DropdownMenuTrigger asChild>
-        <button type="button" aria-label={label} className={iconButton}>
-          {children}
-        </button>
-      </DropdownMenuTrigger>
-    </TooltipButton>
-  );
-}
-
-/** A menu row with an icon at the start and, for a setting, a switch at the end. */
-function MenuRow({
-  icon,
-  label,
-  checked,
-  keepOpen,
-  onSelect,
-}: {
-  icon?: React.ReactNode;
-  label: string;
-  checked?: boolean;
-  keepOpen?: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <DropdownMenuItem
-      onSelect={(e) => {
-        // Settings stay open, so the reader can flip several in a row.
-        if (keepOpen) e.preventDefault();
-        onSelect();
-      }}
-      role={checked === undefined ? "menuitem" : "menuitemcheckbox"}
-      aria-checked={checked}
-      className={MENU_ROW}
-    >
-      <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1 truncate">{label}</span>
-      {checked !== undefined && <MiniSwitch on={checked} />}
-    </DropdownMenuItem>
-  );
-}
 
 const sourceName = (source: DiffSource) =>
   source === "turn"
@@ -268,7 +196,7 @@ function SourceMenu({
             onSelect={() => onSource(s)}
             className={MENU_ROW}
           >
-            <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-3.5">
+            <span className="flex size-4 shrink-0 items-center justify-center text-muted-foreground [&>svg]:size-4">
               {s === "turn" ? <Robot /> : <GitDiff />}
             </span>
             <span className="min-w-0 flex-1 truncate">{sourceName(s)}</span>
@@ -346,15 +274,6 @@ function Section({
   );
 }
 
-/** A Markdown file as the reader will see it, for "Rich preview". */
-function RichPreview({ file }: { file: RepoFile }) {
-  return (
-    <div className="border-s-[3px] border-[var(--success)] px-6 py-4 text-[13.5px]">
-      <MessageMarkdown content={file.after} />
-    </div>
-  );
-}
-
 const LARGE_DIFF_FILES = 128;
 const LARGE_DIFF_LINES = 9_000;
 
@@ -399,25 +318,6 @@ function LargeDiffBanner({
   );
 }
 
-const isMarkdown = (path: string) => /\.mdx?$/i.test(path);
-
-/** A file the repository cannot give as text, or one still on its way. */
-function FileNotice({ file }: { file: RepoFile }) {
-  if (file.loading)
-    return (
-      <p className="flex items-center gap-2 p-6 text-[13px] text-muted-foreground" role="status">
-        <Spinner className="size-3.5" />
-        {msg("submit.agentic_ide.loading_file")}
-      </p>
-    );
-  if (!file.issue) return null;
-  return (
-    <p className="p-6 text-[13px] text-muted-foreground">
-      {msg(`submit.agentic_ide.review.issue.${file.issue}`)}
-    </p>
-  );
-}
-
 /**
  * The Changes pane: every changed file's diff, a tab per opened file with the
  * editor, and the file list with the whole repository tree.
@@ -436,6 +336,8 @@ export function ReviewPane({
   onEditComment,
   full,
   onFull,
+  target,
+  mark = null,
   turn,
 }: Props) {
   const [chosenSource, setSource] = React.useState<DiffSource>("draft");
@@ -487,6 +389,10 @@ export function ReviewPane({
   const [diffMode, setDiffMode] = React.useState<"unified" | "split">("unified");
   const [fullFiles, setFullFiles] = React.useState(true);
   const [rich, setRich] = React.useState(false);
+  // A link with a line shows the source: rendered Markdown has no lines.
+  React.useEffect(() => {
+    if (mark) setRich(false);
+  }, [mark]);
   const [wordDiffs, setWordDiffs] = React.useState(true);
   const [ignoreSpace, setIgnoreSpace] = React.useState(false);
   const [hideImports, setHideImports] = React.useState(false);
@@ -592,6 +498,7 @@ export function ReviewPane({
   const allCollapsed = changed.length > 0 && changed.every((f) => collapsed.has(f.path));
   const collapseAll = () =>
     setCollapsed(allCollapsed ? new Set() : new Set(changed.map((f) => f.path)));
+  const CollapseIcon = allCollapsed ? ArrowsOutLineVertical : ArrowsInLineVertical;
   const collapseLabel = allCollapsed
     ? msg("submit.agentic_ide.review.expand_all")
     : msg("submit.agentic_ide.review.collapse_all");
@@ -718,28 +625,29 @@ export function ReviewPane({
   };
 
   const tabView = (f: RepoFile) => {
-    if (f.loading || f.issue) return <FileNotice file={f} />;
-    if (rich && isMarkdown(f.path) && f.after !== "") return <RichPreview file={f} />;
     const edited = editorFile(f, draftByPath.get(f.path), source === "turn" ? turn : null);
     // A file tab is the editor, as in Codex; the draft's changes show inline until hidden.
     return (
-      <CodeEditor
-        key={f.path}
-        path={f.path}
-        base={edited.before}
-        value={edited.after}
-        // Under "Last turn" a file the turn changed shows the turn's end text,
-        // not the draft now, so it takes no edits there.
-        readOnly={readOnly || (source === "turn" && !!turn?.has(f.path))}
-        onChange={(text) => {
-          shell.keep(f.path);
-          onEdit(f.path, text);
-        }}
-        review={statusOf(f) !== "unchanged" && !hideChanges.has(f.path)}
-        wrap={wrap}
-        onNav={setNav}
-        navRef={navRef}
-      />
+      <FileBody file={f} target={target?.(f.path) ?? null} rich={rich}>
+        <CodeEditor
+          key={f.path}
+          path={f.path}
+          base={edited.before}
+          value={edited.after}
+          // Under "Last turn" a file the turn changed shows the turn's end text,
+          // not the draft now, so it takes no edits there.
+          readOnly={readOnly || (source === "turn" && !!turn?.has(f.path))}
+          onChange={(text) => {
+            shell.keep(f.path);
+            onEdit(f.path, text);
+          }}
+          review={statusOf(f) !== "unchanged" && !hideChanges.has(f.path)}
+          wrap={wrap}
+          onNav={setNav}
+          navRef={navRef}
+          mark={mark?.path === f.path ? mark : null}
+        />
+      </FileBody>
     );
   };
 
@@ -839,6 +747,12 @@ export function ReviewPane({
                       onSelect={() => setRich((r) => !r)}
                     />
                   )}
+                  {target && (
+                    <>
+                      <PaneSeparator />
+                      <FileActionRows target={target(tabFile.path)} />
+                    </>
+                  )}
                 </PaneMenuContent>
               </DropdownMenu>
               {listToggle}
@@ -865,7 +779,7 @@ export function ReviewPane({
                     <TextAlignLeft className="size-4" />
                   </ToolButton>
                   <ToolButton label={collapseLabel} onClick={collapseAll}>
-                    <ArrowsInLineVertical className="size-4" />
+                    <CollapseIcon className="size-4" />
                   </ToolButton>
                   <ToolButton label={modeLabel(nextMode)} onClick={() => setDiffMode(nextMode)}>
                     <ModeIcon className="size-4" />
@@ -894,7 +808,7 @@ export function ReviewPane({
                         onSelect={() => setDiffMode(nextMode)}
                       />
                       <MenuRow
-                        icon={<ArrowsInLineVertical />}
+                        icon={<CollapseIcon />}
                         label={collapseLabel}
                         onSelect={collapseAll}
                       />
@@ -933,7 +847,7 @@ export function ReviewPane({
                     onSelect={() => setIgnoreSpace((v) => !v)}
                   />
                   <MenuRow
-                    icon={<BracketsCurly />}
+                    icon={<Code />}
                     label={msg("submit.agentic_ide.review.hide_imports")}
                     checked={hideImports}
                     keepOpen
@@ -955,7 +869,9 @@ export function ReviewPane({
             }
             onClick={onFull}
           >
-            {full ? <ArrowsIn className="size-4" /> : <ArrowsOut className="size-4" />}
+            <IconSwap id={full ? "exit" : "enter"}>
+              {full ? <ArrowsIn className="size-4" /> : <ArrowsOut className="size-4" />}
+            </IconSwap>
           </ToolButton>
         )}
       </div>
@@ -984,7 +900,7 @@ export function ReviewPane({
               tabView(tabFile)
             ) : !changed.length && !draftDeleted.length ? (
               <div className="flex h-full flex-col items-center justify-center gap-1.5 px-6 pb-16 text-center">
-                <h2 className="text-[14px] font-medium text-foreground">
+                <h2 className="text-[14px]! font-medium! text-foreground">
                   {msg("submit.agentic_ide.review.turn_empty")}
                 </h2>
                 <button
@@ -1038,7 +954,7 @@ export function ReviewPane({
                         </span>
                         <Caret
                           open={!shut}
-                          className="text-muted-foreground opacity-0 transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-focus-within/diff-header:opacity-100 group-hover/diff-header:opacity-100"
+                          className="text-muted-foreground opacity-0 transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] group-focus-within/diff-header:opacity-100 group-hover/diff-header:opacity-100 any-pointer-coarse:opacity-100"
                         />
                       </button>
                       <FileCounts file={f} />
@@ -1115,27 +1031,16 @@ export function ReviewPane({
                 className="ide-scroll flex h-full flex-col gap-0.5 overflow-y-auto p-2"
                 style={{ width: LIST_WIDTH }}
               >
-                <label className="mb-1.5 flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-3 text-muted-foreground transition-colors focus-within:border-foreground/30">
-                  <MagnifyingGlass className="size-3.5 shrink-0" aria-hidden />
-                  <input
-                    value={filter}
-                    onChange={(e) => setFilter(e.target.value)}
-                    onKeyDown={(e) => e.key === "Escape" && setFilter("")}
-                    placeholder={msg("submit.agentic_ide.review.filter_placeholder")}
-                    aria-label={msg("submit.agentic_ide.review.filter_label")}
-                    className="min-w-0 flex-1 bg-transparent text-[12.5px] text-foreground outline-none placeholder:text-muted-foreground"
-                  />
-                  {filter && (
-                    <button
-                      type="button"
-                      onClick={() => setFilter("")}
-                      aria-label={msg("submit.agentic_ide.review.clear_filter")}
-                      className="rounded p-0.5 hover:text-foreground"
-                    >
-                      <X className="size-3" />
-                    </button>
-                  )}
-                </label>
+                <SearchInput
+                  size="sm"
+                  className="mb-1.5"
+                  onClear={() => setFilter("")}
+                  value={filter}
+                  onChange={(e) => setFilter(e.target.value)}
+                  onKeyDown={(e) => e.key === "Escape" && setFilter("")}
+                  placeholder={msg("submit.agentic_ide.review.filter_placeholder")}
+                  aria-label={msg("submit.agentic_ide.review.filter_label")}
+                />
                 {/* An unchanged file shows nothing about changes: only the repository tree. */}
                 {!plainFile && tabFile && (
                   <button
@@ -1190,7 +1095,7 @@ function NewTabPage({ showList, onShowList }: { showList: boolean; onShowList: (
   return (
     <div className="flex h-full min-h-72 flex-col items-center justify-center gap-1.5 px-6 pb-16 text-center">
       <Folders className="mb-2 size-7 text-muted-foreground/70" />
-      <h2 className="text-[14px] font-medium text-foreground">
+      <h2 className="text-[14px]! font-medium! text-foreground">
         {msg("submit.agentic_ide.review.open_file")}
       </h2>
       <p className="text-[13px] text-muted-foreground">

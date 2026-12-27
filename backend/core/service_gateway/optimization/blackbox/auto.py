@@ -36,7 +36,7 @@ from .protocol import (
     engine_score,
 )
 from .registry import NO_CAPABILITIES, EngineCapabilities, get_engine
-from .upstream import AUTO_ENGINES, GEPA_SOURCE, local_result
+from .upstream import GEPA_SOURCE, auto_engines, local_result
 
 
 @dataclass
@@ -370,7 +370,7 @@ def run_strategy(
         raise ServiceError("The upstream Auto recipe requires a text starting point; use GEPA for named parts.")
     # Auto makes no agent calls of its own: each lane's context keeps the run's native options, so every lane
     # runs the run's harness and effort (SKY-1097).
-    engines = AUTO_ENGINES
+    engines = auto_engines(api_models=ctx.native_options is None or ctx.native_options.api_models)
     for name in engines:
         get_engine(name, caps)
     lane_count = len(engines)

@@ -29,6 +29,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from ...storage.models import AgentSteerMessageModel, AgentSteerTurnModel
+from .model_text import split_model_text
 
 logger = logging.getLogger(__name__)
 
@@ -528,6 +529,20 @@ async def open_steer_inbox(
         logger.exception("Failed to open a steerable turn; the turn runs without steering")
         return None
     return inbox
+
+
+def steer_applied(taken: list[tuple[str, str]]) -> dict[str, Any]:
+    """Write the event of the steer messages that the agent got.
+
+    Args:
+        taken: The ``(id, text)`` pairs taken from the store. The texts have the app's marks.
+
+    Returns:
+        The ``steer_applied`` event, with the clean text and the parts of it that the user did not write.
+    """
+    clean, parts = split_model_text("\n\n".join(message for _, message in taken))
+    data = {"ids": [message_id for message_id, _ in taken], "text": clean}
+    return {"event": STEER_APPLIED_EVENT, "data": data | ({"model_parts": parts} if parts else {})}
 
 
 def claim_delivery(inbox: SteerInbox, taken: list[tuple[str, str]]) -> bool:

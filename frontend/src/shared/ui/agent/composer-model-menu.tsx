@@ -5,35 +5,48 @@ import { Collapsible } from "radix-ui";
 import {
   MENU_GROUP_LABELS,
   isHostCliModelId,
-  menuListable,
   menuModelGroup,
   menuPickState,
+  ownKeyName,
   RETIRED_AUTO_MODEL,
+  type CliListState,
   type MenuSide,
 } from "@/features/local-runtime";
 import {
+  ArrowClockwise,
   Check,
   CaretUp,
+  Coins,
+  Gift,
   Key,
-  Lightning,
-  MagnifyingGlass,
   Plus,
-  RocketLaunch,
   SealCheck,
+  SignIn,
   SquaresFour,
   TerminalWindow,
+  UserCircle,
   X,
 } from "@/shared/ui/icons";
-import { EffortSlider, effortHint } from "@/shared/ui/agent/effort-slider";
+import { EffortSlider, SpeedBolts, effortHint } from "@/shared/ui/agent/effort-slider";
 
-import { cachedCatalog, getModelCatalog, getModelFastMode } from "@/shared/lib/model-catalog";
+import { toast } from "react-toastify";
+import { startOpenRouterOAuth } from "@/shared/lib/api";
+import { userErrorMessage } from "@/shared/lib/user-error";
+import { Spinner } from "@/shared/ui/spinner";
+import {
+  cachedCatalog,
+  getModelCatalog,
+  getModelFastMode,
+  isSavedKeyPick,
+  type ModelFastMode,
+} from "@/shared/lib/model-catalog";
 import { liveEffort } from "@/shared/lib/effort-slider";
-import { effortLabel, effortsFor } from "@/shared/lib/model-efforts";
+import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
-import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { ModelDetailsTip } from "@/shared/ui/model-details-tip";
 import {
   catalogFallbackModel,
   modelDisplayName,
@@ -50,6 +63,7 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "@/shared/ui/primitives/dropdown-menu";
+import { SearchInput } from "@/shared/ui/search-input";
 
 interface ComposerModelMenuProps {
   /** LiteLLM id of the chosen model; ``null`` runs the catalog's default. */
@@ -78,6 +92,11 @@ interface ComposerModelMenuProps {
   /** Full side-scoped catalog for search and resolving saved selections. */
   allModels?: CatalogModel[];
   /**
+   * The models of the account's saved keys, which a hosted chat lists next to
+   * the catalog. Each row's id names its key. Empty or absent with no key.
+   */
+  keyModels?: readonly CatalogModel[];
+  /**
    * The Mac app side the given list belongs to. A saved pick from the other
    * side is hidden, not cleared, so it comes back when the user switches.
    */
@@ -86,6 +105,36 @@ interface ComposerModelMenuProps {
   openRef?: React.Ref<ModelMenuHandle>;
   /** The Mac app's "Add provider" item under the model list; absent elsewhere. */
   onAddProvider?: () => void;
+  /** The accounts of the running model's CLI; absent when there is nothing to choose. */
+  accounts?: ModelMenuAccounts;
+  /** The state of the CLI models of the chat's accounts; absent where no CLI runs. */
+  cliModels?: ModelMenuCliModels;
+}
+
+/** Whether the list has the CLI models of the chat's accounts yet. */
+export interface ModelMenuCliModels {
+  state: CliListState;
+  onRetry: () => void;
+  /** The name of a CLI pick that the list does not have. */
+  pickName?: string;
+  /** Stops the Antigravity sign-in that a pick started; present only while it runs. */
+  onCancelAntigravity?: () => void;
+  /** Lists Antigravity's models again; present only after that failed. */
+  onRetryAntigravity?: () => void;
+}
+
+/** The accounts a chat can use for the CLI that runs its model. */
+export interface ModelMenuAccounts {
+  rows: Array<{ id: string; name: string; paused: boolean; disabled: boolean }>;
+  /** The account of the next message; null when the user removed it. */
+  current: string | null;
+  /** What a switch does, or why the user must choose. */
+  note: string | null;
+  onPick: (id: string) => void;
+  /** Loads the accounts again; present only when they did not load. */
+  onRetry?: () => void;
+  /** Opens the place that adds and changes accounts. */
+  onManage: () => void;
 }
 
 /** Opens the model menu from outside, as the slash commands do. */
@@ -93,14 +142,17 @@ export interface ModelMenuHandle {
   open: (view: "models" | "effort") => void;
 }
 
-type ModelView = "suggested" | "all";
-/** The Local menu's two model sources: signed-in CLIs, or the user's own keys. */
-type ModelSource = "cli" | "byok";
+/** Where a row runs: a signed-in CLI, the user's own key, or Skynet credits. */
+type ModelSource = "cli" | "byok" | "managed";
+/**
+ * The menu's sections (SKY-1361). The Local side lists one per source; the
+ * Web side lists Suggested, All and the account's own keys.
+ */
+type ModelSection = "suggested" | "all" | "free" | ModelSource;
 
-/** A row's source; a credit row is neither, so it never counts as an own-key row. */
-function modelSource(model: CatalogModel): ModelSource | null {
+function modelSource(model: CatalogModel): ModelSource {
   if (isHostCliModelId(model.value)) return "cli";
-  return menuModelGroup(model) === "byok" ? "byok" : null;
+  return menuModelGroup(model) === "byok" ? "byok" : "managed";
 }
 
 // Caps the fallback list when the catalog flags no featured models (a
@@ -133,8 +185,26 @@ export function hiddenPickEffortStale(
   return !current?.supports_thinking || !efforts.includes(effort);
 }
 
-/** Open the effort slider first; the model name unfolds the list above it. */
-export function ComposerModelMenu({
+/**
+ * The model that runs with no pick, as the chip names it: a given list's first
+ * listed row, else the first of `available` (the full side list or catalog);
+ * with no list, the catalog's flagged default. The slash commands use it too,
+ * so /model checks the model the chip names.
+ */
+export function menuDefaultModel(
+  models: readonly CatalogModel[] | undefined,
+  available: readonly CatalogModel[],
+  defaultFlag: DefaultModelFlag = "is_default",
+): CatalogModel | null {
+  if (!models) return catalogFallbackModel(available, defaultFlag);
+  return models.find((m) => m.available !== false) ?? available[0] ?? null;
+}
+
+/**
+ * Open the effort slider first; the model name unfolds the list above it. The
+ * whole catalog goes through it, so it draws again only when its props change.
+ */
+export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   value: rawValue,
   onChange,
   effort: savedEffort,
@@ -147,9 +217,12 @@ export function ComposerModelMenu({
   defaultFlag = "is_default",
   models,
   allModels,
+  keyModels,
   side,
   openRef,
   onAddProvider,
+  accounts,
+  cliModels,
 }: ComposerModelMenuProps) {
   const savedValue = rawValue === RETIRED_AUTO_MODEL ? null : rawValue;
   // A saved "ultra" or "ultracode" runs at Max, so the menu shows and keeps Max.
@@ -159,11 +232,10 @@ export function ComposerModelMenu({
   }, [savedEffort, onEffortChange]);
   const [open, setOpen] = React.useState(false);
   const [search, setSearch] = React.useState("");
-  const [tab, setTab] = React.useState<ModelView>("suggested");
-  // Null follows the current pick, so the menu opens on the pick's source.
-  const [source, setSource] = React.useState<ModelSource | null>(null);
-  // The view the list last switched to; it slides in from that tab's side.
-  const [slide, setSlide] = React.useState<ModelView | null>(null);
+  // Null follows the current pick, so the menu opens on the pick's section.
+  const [section, setSection] = React.useState<ModelSection | null>(null);
+  // The side the list last slid in from: "all" from the end, "suggested" from the start.
+  const [slide, setSlide] = React.useState<"suggested" | "all" | null>(null);
   const searchRef = React.useRef<HTMLInputElement>(null);
   // Starts empty on server and client alike: the cache lives in localStorage,
   // so seeding the first render from it would not match the SSR markup.
@@ -184,39 +256,42 @@ export function ComposerModelMenu({
     };
   }, []);
 
-  const available = React.useMemo(
-    () => (allModels ?? models)?.filter((m) => m.available !== false && menuListable(m)) ??
-      (catalog?.models ?? []).filter((m) => m.available && menuListable(m)),
+  const catalogRows = React.useMemo(
+    () => (allModels ?? models)?.filter((m) => m.available !== false) ??
+      (catalog?.models ?? []).filter((m) => m.available),
     [allModels, models, catalog],
   );
+  const available = React.useMemo(
+    () => (keyModels?.length ? [...catalogRows, ...keyModels] : catalogRows),
+    [catalogRows, keyModels],
+  );
   const sourceModels = allModels ?? models ?? catalog?.models;
-  const listed = sourceModels?.filter(menuListable);
-  const savedModel = sourceModels?.find((m) => m.value === savedValue);
-  const unsupported = !!savedModel && !menuListable(savedModel);
   // A saved pick the live catalog no longer lists (a withdrawn model) would
   // name a dead id on the chip. Only judged against a loaded, non-empty
   // catalog so a gateway outage never wipes a valid pick. A pick from the
   // other side is no pick here, but it stays saved for that side.
-  const { unlisted, stale } = menuPickState(savedValue, listed, side);
-  const value = savedValue && !unlisted && !unsupported ? savedValue : null;
+  // A hosted pick of a saved key stays also when no key lists it now: without it
+  // the next message would run on credit. The server then names the missing key.
+  const { unlisted, stale } =
+    !side && isSavedKeyPick(savedValue)
+      ? { unlisted: false, stale: false }
+      : menuPickState(savedValue, sourceModels, side);
+  const value = savedValue && !unlisted ? savedValue : null;
   React.useEffect(() => {
-    if (stale || unsupported) {
+    if (stale) {
       onChange(null);
       onEffortChange(null);
     }
-  }, [stale, unsupported, onChange, onEffortChange]);
+  }, [stale, onChange, onEffortChange]);
 
   // The backend flags each leading lab's newest models from provider
   // metadata. A gateway that flags none falls back to the plain list rather
   // than an empty menu.
   const featured = React.useMemo(() => {
-    if (models) return models.filter((m) => m.available !== false && menuListable(m));
-    const rows = available.filter((m) => m.featured);
-    return rows.length ? rows : available.slice(0, FALLBACK_LIST_CAP);
-  }, [models, available]);
-  // A list that mixes credits and a key names the key rows, since both can
-  // list the same model.
-  const mixedBilling = new Set(available.map(menuModelGroup)).size > 1;
+    if (models) return models.filter((m) => m.available !== false);
+    const rows = catalogRows.filter((m) => m.featured);
+    return rows.length ? rows : catalogRows.slice(0, FALLBACK_LIST_CAP);
+  }, [models, catalogRows]);
   // A previously chosen model outside the shortlist keeps its checkmarked
   // row next time the menu opens.
   const currentExtra =
@@ -226,17 +301,20 @@ export function ComposerModelMenu({
 
   // No pick runs the catalog's flagged default, so the chip names it and its
   // efforts apply.
-  const catalogDefault = models
-    ? (featured[0] ?? available[0] ?? null)
-    : catalogFallbackModel(available, defaultFlag);
+  // Until the CLI models are known, the first row is not what a turn with no pick runs.
+  const cliKnown = !cliModels || cliModels.state === "ready";
+  const catalogDefault = cliKnown ? menuDefaultModel(models, catalogRows, defaultFlag) : null;
   const effective = value ?? catalogDefault?.value ?? null;
-  const displayName = effective
-    ? modelDisplayName(effective, available)
-    : msg("agent.model_menu.effort_default");
   const current = available.find((m) => m.value === effective);
-  const efforts = effortsFor(effective, available).filter(
-    (level) => level !== "none",
-  );
+  const displayName = effective
+    ? ((!current && cliModels?.pickName) || modelDisplayName(effective, available))
+    : msg("agent.model_menu.effort_default");
+  const ownKey = !!current && modelSource(current) === "byok";
+  // A model with no effort control gets no slider track, only its name line.
+  const efforts =
+    current && !supportsEffortSlider(current)
+      ? []
+      : effortsFor(effective, available).filter((level) => level !== "none");
   const effortStale = hiddenPickEffortStale(
     !!savedValue && unlisted && !stale,
     effort,
@@ -245,7 +323,7 @@ export function ComposerModelMenu({
   );
   const shownEffort = effortStale ? null : effort;
   const [fastCheck, setFastCheck] = React.useState<
-    { model: string; supported: boolean; ultrafast: boolean } | null
+    ({ model: string } & ModelFastMode) | null
   >(null);
   const hasFastControl = !!onFastChange || !!onUltrafastChange;
   React.useEffect(() => {
@@ -253,11 +331,11 @@ export function ComposerModelMenu({
     let cancelled = false;
     getModelFastMode(effective)
       .then((tiers) => {
-        if (!cancelled)
-          setFastCheck({ model: effective, supported: tiers.fast, ultrafast: tiers.ultrafast });
+        if (!cancelled) setFastCheck({ model: effective, ...tiers });
       })
       .catch(() => {
-        if (!cancelled) setFastCheck({ model: effective, supported: false, ultrafast: false });
+        if (!cancelled)
+          setFastCheck({ model: effective, fast: false, ultrafast: false, fastPrice: null, ultrafastPrice: null });
       });
     return () => {
       cancelled = true;
@@ -267,9 +345,9 @@ export function ComposerModelMenu({
   const fastShown =
     !!onFastChange &&
     ((isHostCliModelId(effective) && current?.supports_fast === true) ||
-      (fastCheck?.model === effective && fastCheck.supported));
+      (fastCheck?.model === effective && fastCheck.fast));
   // OpenRouter rows carry no fast flag; the async check decides once it answers for this model.
-  const fastRefused = fastCheck?.model === effective && !fastCheck.supported;
+  const fastRefused = fastCheck?.model === effective && !fastCheck.fast;
   React.useEffect(() => {
     if (fast && fastRefused) onFastChange?.(false);
   }, [fast, fastRefused, onFastChange]);
@@ -288,9 +366,14 @@ export function ComposerModelMenu({
     searchRef.current?.focus({ preventScroll: true });
   }, [modelsOpen]);
 
-  // With no models, the list still opens when it can offer "Add provider".
+  // With no models, the list still opens when it can offer "Add provider", Retry or Cancel.
   const noModels = available.length === 0;
-  const blocked = disabled || (noModels && !onAddProvider);
+  const offersAction =
+    !!onAddProvider ||
+    cliModels?.state === "failed" ||
+    !!cliModels?.onCancelAntigravity ||
+    !!cliModels?.onRetryAntigravity;
+  const blocked = disabled || (noModels && !offersAction);
 
   React.useImperativeHandle(
     openRef,
@@ -298,8 +381,7 @@ export function ComposerModelMenu({
       open: (view) => {
         if (blocked) return;
         setSearch("");
-        setTab("suggested");
-        setSource(null);
+        setSection(null);
         setSlide(null);
         setModelsOpen(view === "models" || noModels);
         setOpen(true);
@@ -314,14 +396,15 @@ export function ComposerModelMenu({
     // provider speaks its own vocabulary — carrying a level the new model
     // doesn't support would send a dead or rejected parameter.
     const target = model ?? catalogDefault?.value ?? null;
+    const targetRow = available.find((m) => m.value === target);
     if (
       !target ||
-      !available.find((m) => m.value === target)?.supports_thinking ||
+      !targetRow ||
+      !supportsEffortSlider(targetRow) ||
       (effort !== null && !effortsFor(target, available).includes(effort))
     ) {
       onEffortChange(null);
     }
-    const targetRow = available.find((m) => m.value === target);
     const keepsFast =
       isHostCliModelId(target) && targetRow?.supports_fast === true;
     if (fast && !target?.startsWith("openrouter/") && !keepsFast)
@@ -343,57 +426,160 @@ export function ComposerModelMenu({
     [available],
   );
   const query = search.trim().toLocaleLowerCase();
+  const ownFree = available.filter((m) => modelSource(m) === "byok" && m.value.endsWith(":free"));
+  const [connecting, setConnecting] = React.useState(false);
+  const connectOpenRouter = async () => {
+    setConnecting(true);
+    try {
+      const { authorize_url } = await startOpenRouterOAuth();
+      window.location.assign(authorize_url);
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("agent.model_menu.free_connect_failed")));
+      setConnecting(false);
+    }
+  };
   const terms = query.split(/\s+/);
-  // Search always covers every model, so the All tab lights up while a query is typed.
-  // The Local menu splits CLI models from own-key models when it lists both.
-  const splitSources =
-    side === "local" &&
-    available.some((m) => modelSource(m) === "cli") &&
-    available.some((m) => modelSource(m) === "byok");
-  const activeSource = source ?? (current && modelSource(current)) ?? "cli";
-  // A credit row has no source; a split list shows it once, under CLI.
-  const inSource = (m: CatalogModel) => !splitSources || (modelSource(m) ?? "cli") === activeSource;
-  const sourceAvailable = available.filter(inSource);
-  const sourceFeatured = featured.filter(inSource);
-  // A source with no suggested rows shows only All, never an empty Suggested tab.
-  const hasTabs = sourceFeatured.length > 0 && sourceAvailable.length > sourceFeatured.length;
-  const view = query || !hasTabs ? "all" : tab;
-  // With no tabs, the longer list shows, so a menu whose suggested list holds every model keeps its order.
+  // Each row shows in one section, so Managed and a key can list one model
+  // under two ids. An empty section does not show.
+  const sectionRows: Partial<Record<ModelSection, CatalogModel[]>> = {};
+  if (side === "local") {
+    for (const key of ["cli", "byok", "managed"] as const) {
+      sectionRows[key] = available.filter((m) => modelSource(m) === key);
+    }
+  } else {
+    const hosted = available.filter((m) => modelSource(m) !== "byok");
+    const suggested = featured.filter((m) => modelSource(m) !== "byok");
+    // A suggested list that holds every model shows once, as All.
+    if (suggested.length && suggested.length < hosted.length) sectionRows.suggested = suggested;
+    sectionRows.all = hosted;
+    // OpenRouter limits free use per account, so free models run only on the user's own key.
+    if (!models) sectionRows.free = ownFree.length ? ownFree : (catalog?.free ?? []);
+    sectionRows.byok = available.filter((m) => modelSource(m) === "byok");
+  }
+  const sectionKeys = (Object.keys(sectionRows) as ModelSection[]).filter(
+    (key) => sectionRows[key]!.length > 0,
+  );
+  const pickSection: ModelSection | undefined =
+    current && (side === "local" || modelSource(current) === "byok")
+      ? modelSource(current)
+      : undefined;
+  const activeSection =
+    [section, pickSection].find((key) => key && sectionKeys.includes(key)) ?? sectionKeys[0];
+  // Search always covers every model.
   const visibleModels = query
     ? searchableModels.filter(({ text }) => terms.every((term) => text.includes(term))).map(({ model }) => model)
-    : view === "all" && (hasTabs || sourceAvailable.length > sourceFeatured.length)
-      ? sourceAvailable
-      : sourceFeatured;
+    : (activeSection && sectionRows[activeSection]) || [];
+  // Own-key rows group under one header per key, the other rows per lab.
   const sections = modelSections(visibleModels);
-  const visibleExtra =
-    query || view === "all" || (currentExtra && !inSource(currentExtra)) ? null : currentExtra;
+  // Without an OpenRouter key the Free tab only names the models; a pick connects OpenRouter first.
+  const freeConnect = !query && activeSection === "free" && !ownFree.length;
+  // A pick outside the shortlist keeps its checkmarked row atop Suggested.
+  const visibleExtra = !query && activeSection === "suggested" ? currentExtra : null;
   const resultsRef = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
     if (resultsRef.current) resultsRef.current.scrollTop = 0;
-  }, [query, view, activeSource]);
-  const slideTo = (next: ModelView) => {
-    if (next !== view) setSlide(next);
-  };
+  }, [query, activeSection]);
   const clearSearch = () => {
-    slideTo(tab);
+    setSlide(null);
     setSearch("");
     searchRef.current?.focus({ preventScroll: true });
   };
-  const pickTab = (next: ModelView) => {
-    slideTo(next);
-    setTab(next);
-    if (next === "suggested") setSearch("");
+  const pickSectionKey = (next: ModelSection) => {
+    if (activeSection && next !== activeSection) {
+      setSlide(sectionKeys.indexOf(next) > sectionKeys.indexOf(activeSection) ? "all" : "suggested");
+    }
+    setSection(next);
   };
+  // Two payers in one list, so each row names its own.
+  const twoPayers = !side && !!keyModels?.length;
+  const payerOf = (m: CatalogModel): string | undefined => {
+    if (!twoPayers || freeConnect) return undefined;
+    return modelSource(m) === "byok"
+      ? msg("agent.model_menu.pays_key", { provider: ownKeyName(m) })
+      : msg("agent.model_menu.pays_credit");
+  };
+  const sectionOptions: Record<ModelSection, { label: string; icon: React.ReactNode; tip: string }> = {
+    suggested: {
+      label: msg("agent.model_menu.tab_suggested"),
+      icon: <SealCheck aria-hidden className="size-4 shrink-0" />,
+      tip: msg("agent.model_menu.tab_suggested_tip"),
+    },
+    all: twoPayers
+      ? {
+          label: msg(MENU_GROUP_LABELS.credits),
+          icon: <Coins aria-hidden className="size-4 shrink-0" />,
+          tip: msg("agent.model_menu.source_managed_tip"),
+        }
+      : {
+          label: msg("agent.model_menu.tab_all"),
+          icon: <SquaresFour aria-hidden className="size-4 shrink-0" />,
+          tip: msg("agent.model_menu.tab_all_tip"),
+        },
+    cli: {
+      label: msg("agent.model_menu.source_cli"),
+      icon: <TerminalWindow aria-hidden className="size-4 shrink-0" />,
+      tip: msg("agent.model_menu.source_cli_tip"),
+    },
+    byok: {
+      label: msg(twoPayers ? "agent.model_menu.tab_own_keys" : MENU_GROUP_LABELS.byok),
+      icon: <Key aria-hidden className="size-4 shrink-0" />,
+      tip: msg("agent.model_menu.source_byok_tip"),
+    },
+    free: {
+      label: msg("agent.model_menu.tab_free"),
+      icon: <Gift aria-hidden className="size-4 shrink-0" />,
+      tip: msg("agent.model_menu.tab_free_tip"),
+    },
+    managed: {
+      label: msg("agent.model_menu.source_managed"),
+      icon: <Coins aria-hidden className="size-4 shrink-0" />,
+      tip: msg("agent.model_menu.source_managed_tip"),
+    },
+  };
+  const retryIcon = <ArrowClockwise aria-hidden className="size-3.5 shrink-0" />;
+  // Antigravity lists its models apart from the other CLIs, so its notice shows next to theirs.
+  const cliNotices: Array<{
+    text: string;
+    busy: boolean;
+    action?: { label: string; icon: React.ReactNode; run: () => void };
+  }> = [];
+  if (cliModels?.state === "failed") {
+    cliNotices.push({
+      text: msg("cli_models.load_failed"),
+      busy: false,
+      action: { label: msg("local_providers.retry"), icon: retryIcon, run: cliModels.onRetry },
+    });
+  } else if (cliModels?.state === "loading") {
+    cliNotices.push({ text: msg("cli_models.loading"), busy: true });
+  }
+  if (cliModels?.onCancelAntigravity) {
+    cliNotices.push({
+      text: msg("cli_models.antigravity"),
+      busy: true,
+      action: {
+        label: msg("shared.agent.cancel"),
+        icon: <X aria-hidden className="size-3.5 shrink-0" />,
+        run: cliModels.onCancelAntigravity,
+      },
+    });
+  } else if (cliModels?.onRetryAntigravity) {
+    cliNotices.push({
+      text: msg("cli_models.antigravity_failed"),
+      busy: false,
+      action: { label: msg("local_providers.retry"), icon: retryIcon, run: cliModels.onRetryAntigravity },
+    });
+  }
   const modelRows = (
     <div
       ref={listRef}
       className="model-search-list flex min-h-0 flex-col overflow-hidden"
       onPointerMoveCapture={(e) => {
-        // Hovering a result must not steal focus while the user types.
-        if (document.activeElement === searchRef.current) e.stopPropagation();
+        // Hovering a result must not steal focus while the user types. A row's info tips still get
+        // the move, since their tooltips open on it; the tip wrapper stops it before the row.
+        if (document.activeElement === searchRef.current && !isRowTip(e.target)) e.stopPropagation();
       }}
       onPointerOutCapture={(e) => {
-        if (document.activeElement === searchRef.current) e.stopPropagation();
+        if (document.activeElement === searchRef.current && !isRowTip(e.target)) e.stopPropagation();
       }}
       onKeyDownCapture={(e) => {
         const first = listRef.current?.querySelector('[role="menuitem"]');
@@ -404,162 +590,134 @@ export function ComposerModelMenu({
         }
       }}
     >
-      <div className="shrink-0 bg-card p-2">
-        <div className="flex items-center gap-2 rounded-lg border border-border/60 bg-accent/40 ps-2.5 pe-1 transition-colors duration-150 focus-within:border-primary/60 focus-within:bg-accent/60 motion-reduce:transition-none">
-          <MagnifyingGlass aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
-          <input
-            ref={searchRef}
-            type="text"
-            value={search}
-            aria-label={msg("agent.model_menu.search")}
-            placeholder={msg("agent.model_menu.search_placeholder")}
-            autoComplete="off"
-            spellCheck={false}
-            dir="auto"
-            className="h-9 min-w-0 flex-1 bg-transparent text-sm text-foreground caret-primary outline-none placeholder:text-muted-foreground"
-            onChange={(e) => {
-              slideTo(e.target.value.trim() || !hasTabs ? "all" : tab);
-              setSearch(e.target.value);
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Escape") return;
-              // Keep typing and caret movement out of Radix's menu typeahead.
-              e.stopPropagation();
-              if (e.nativeEvent.isComposing) return;
-              if (e.key === "Enter") {
-                e.preventDefault();
-                const first = visibleExtra ?? visibleModels[0];
-                if (first) choose(first.value);
-              }
-              if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-                e.preventDefault();
-                const rows = listRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
-                const row = e.key === "ArrowDown" ? rows?.[0] : rows?.[rows.length - 1];
-                row?.focus();
-              }
-            }}
-          />
-          <TooltipButton tooltip={msg("agent.model_menu.clear_search")}>
-            <button
-              type="button"
-              aria-label={msg("agent.model_menu.clear_search")}
-              disabled={!search}
-              aria-hidden={!search}
-              tabIndex={search ? 0 : -1}
-              onClick={clearSearch}
-              onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
-              className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-[opacity,background-color] duration-150 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-0 motion-reduce:transition-none"
-            >
-              <X aria-hidden className="size-3.5" />
-            </button>
-          </TooltipButton>
-        </div>
-        {splitSources && !query && (
-          <div
-            className="model-view-toggle mt-2"
-            onKeyDown={(e) => {
-              if (e.key === "Tab") e.stopPropagation();
-            }}
-          >
-            <Segmented
-              size="sm"
-              iconOnly
-              className="grid w-full"
-              value={activeSource}
-              onChange={(next) => {
-                setSource(next);
-                setTab("suggested");
-                setSlide(null);
-              }}
-              label={msg("agent.model_menu.sources")}
-              options={[
-                {
-                  value: "cli",
-                  label: msg("agent.model_menu.source_cli"),
-                  icon: <TerminalWindow aria-hidden className="size-4 shrink-0" />,
-                  tip: (
-                    <ViewTip
-                      name={msg("agent.model_menu.source_cli")}
-                      text={msg("agent.model_menu.source_cli_tip")}
-                    />
-                  ),
-                },
-                {
-                  value: "byok",
-                  label: msg("agent.model_menu.source_byok"),
-                  icon: <Key aria-hidden className="size-4 shrink-0" />,
-                  tip: (
-                    <ViewTip
-                      name={msg("agent.model_menu.source_byok")}
-                      text={msg("agent.model_menu.source_byok_tip")}
-                    />
-                  ),
-                },
-              ]}
-            />
-          </div>
-        )}
-        {hasTabs && (
-          // Radix menus trap Tab; the tabs pass it on like the search field does.
+      <div
+        className="shrink-0 bg-card p-2"
+        // Radix menus trap Tab; the search bar's buttons pass it on.
+        onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
+      >
+        <SearchInput
+          onClear={clearSearch}
+          ref={searchRef}
+          type="text"
+          value={search}
+          aria-label={msg("agent.model_menu.search")}
+          placeholder={msg("agent.model_menu.search_placeholder")}
+          onChange={(e) => {
+            setSlide(null);
+            setSearch(e.target.value);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") return;
+            // Keep typing and caret movement out of Radix's menu typeahead.
+            e.stopPropagation();
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") {
+              e.preventDefault();
+              const first = visibleExtra ?? visibleModels[0];
+              if (first) choose(first.value);
+            }
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              const rows = listRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]');
+              const row = e.key === "ArrowDown" ? rows?.[0] : rows?.[rows.length - 1];
+              row?.focus();
+            }
+          }}
+        />
+        {sectionKeys.length > 1 && !query && (
+          // Radix menus trap Tab; the switch passes it on like the search field does.
           <div className="model-view-toggle mt-2" onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}>
             <Segmented
               size="sm"
               iconOnly
               className="grid w-full"
-              value={view}
-              onChange={pickTab}
-              label={msg("agent.model_menu.tabs")}
-              options={[
-                {
-                  value: "suggested",
-                  label: msg("agent.model_menu.tab_suggested"),
-                  icon: <SealCheck aria-hidden className="size-4 shrink-0" />,
-                  tip: <ViewTip name={msg("agent.model_menu.tab_suggested")} text={msg("agent.model_menu.tab_suggested_tip")} />,
-                },
-                {
-                  value: "all",
-                  label: `${msg("agent.model_menu.tab_all")} (${sourceAvailable.length})`,
-                  icon: <SquaresFour aria-hidden className="size-4 shrink-0" />,
-                  tip: <ViewTip name={`${msg("agent.model_menu.tab_all")} · ${sourceAvailable.length}`} text={msg("agent.model_menu.tab_all_tip")} />,
-                },
-              ]}
+              value={activeSection ?? null}
+              onChange={pickSectionKey}
+              label={msg("agent.model_menu.sources")}
+              options={sectionKeys.map((key) => {
+                const { label, icon, tip } = sectionOptions[key];
+                const count = sectionRows[key]!.length;
+                return {
+                  value: key,
+                  label: key === "all" ? `${label} (${count})` : label,
+                  icon,
+                  tip: <ViewTip name={key === "all" ? `${label} · ${count}` : label} text={tip} />,
+                };
+              })}
             />
           </div>
         )}
       </div>
-      <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain pb-1">
-        <div key={view} className="model-view" data-slide={slide ?? undefined}>
+      {cliNotices.map((cliNotice) => (
+        <div key={cliNotice.text} className="flex shrink-0 items-center gap-2 px-3 pb-2 text-xs text-muted-foreground">
+          {cliNotice.busy && <Spinner className="size-3.5 shrink-0" />}
+          <p role="status" className="min-w-0 flex-1">
+            {cliNotice.text}
+          </p>
+          {cliNotice.action && (
+            <DropdownMenuItem
+              className="shrink-0 gap-1.5 text-xs text-foreground"
+              onSelect={(event) => {
+                // The menu stays open to show the models.
+                event.preventDefault();
+                cliNotice.action!.run();
+              }}
+            >
+              {cliNotice.action.icon}
+              {cliNotice.action.label}
+            </DropdownMenuItem>
+          )}
+        </div>
+      ))}
+      <div ref={resultsRef} className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain edge-fade-y [--edge-fade-start:0px] pb-1">
+        <div key={query ? "" : activeSection} className="model-view" data-slide={slide ?? undefined}>
         <div key={query} className="model-search-results">
           {visibleExtra && (
             <MenuItem
               selected
               label={modelDisplayName(visibleExtra.value, available)}
+              payer={payerOf(visibleExtra)}
               icon={<ProviderLogo slug={modelLogoSlug(visibleExtra.value)} size={24} />}
               keepOpen
               onSelect={() => choose(visibleExtra.value)}
             />
           )}
+          {freeConnect && (
+            <div className="mx-2 mb-1 flex items-center gap-2 rounded-lg bg-accent/40 px-3 py-2 text-xs text-muted-foreground">
+              <span className="min-w-0 flex-1">{msg("agent.model_menu.free_connect_hint")}</span>
+              <button
+                type="button"
+                disabled={connecting}
+                aria-busy={connecting}
+                onClick={() => void connectOpenRouter()}
+                onKeyDown={(e) => { if (e.key === "Tab") e.stopPropagation(); }}
+                className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 font-medium text-primary press duration-150 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60 motion-reduce:transition-none"
+              >
+                {connecting ? <Spinner className="size-3.5" /> : <SignIn aria-hidden className="size-3.5" />}
+                {msg("agent.model_menu.free_connect")}
+              </button>
+            </div>
+          )}
           {sections.map(({ key, rows }) => {
-            const header = sections.length > 1 ? sectionHeader(rows[0]!) : null;
+            const ownKey = modelSource(rows[0]!) === "byok";
+            // A key's header names the key, so it shows even alone.
+            const header = sections.length > 1 || ownKey ? sectionHeader(rows[0]!) : null;
             const items = rows.map((m) => (
               <MenuItem
                 key={m.value}
                 selected={effective === m.value}
                 label={modelDisplayName(m.value, available)}
-                description={
-                  // The source switch already names the own-key rows of a split list.
-                  !splitSources && mixedBilling && menuModelGroup(m) === "byok"
-                    ? msg(MENU_GROUP_LABELS.byok)
-                    : undefined
-                }
+                payer={payerOf(m)}
                 icon={
-                  // Own-key sections group by host, so each row also shows its model's lab.
-                  header && !(side === "local" && modelSource(m) === "byok") ? undefined : (
+                  // Own-key sections group by key, so each row also shows its model's lab.
+                  header && !ownKey ? undefined : (
                     <ProviderLogo slug={modelLogoSlug(m.value)} size={24} />
                   )
                 }
+                // Only a managed row has catalog stats and an Artificial Analysis page.
+                details={modelSource(m) === "managed" ? m : undefined}
                 keepOpen
-                onSelect={() => choose(m.value)}
+                onSelect={() => (freeConnect ? void connectOpenRouter() : choose(m.value))}
               />
             ));
             if (!header) return <React.Fragment key={key}>{items}</React.Fragment>;
@@ -573,7 +731,7 @@ export function ComposerModelMenu({
               </div>
             );
           })}
-          {!visibleExtra && visibleModels.length === 0 && (
+          {!visibleExtra && visibleModels.length === 0 && (cliKnown || query) && (
             <div role="status" className="px-3 py-6 text-center text-sm">
               <p className="text-foreground">{msg("agent.model_menu.no_results")}</p>
               <p className="mt-1 text-xs text-muted-foreground">{msg("agent.model_menu.no_results_hint")}</p>
@@ -586,16 +744,13 @@ export function ComposerModelMenu({
         <DropdownMenuItem
           // An action, not a model: it lights up in the brand color, unlike the grey model rows. The list
           // stops pointer moves while the search has focus, so Radix never highlights it then: hover styles too.
-          className="group/add justify-center gap-2 rounded-none border-t border-border/60 text-sm duration-150 motion-reduce:transition-none hover:bg-primary/10 hover:text-primary data-[highlighted]:bg-primary/10 data-[highlighted]:text-primary"
+          className="justify-center gap-2 rounded-none border-t border-border/60 text-sm duration-150 motion-reduce:transition-none hover:bg-primary/10 hover:text-primary data-[highlighted]:bg-primary/10 data-[highlighted]:text-primary"
           onSelect={() => {
             setOpen(false);
             onAddProvider();
           }}
         >
-          <Plus
-            aria-hidden
-            className="size-4 shrink-0 motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out group-hover/add:rotate-90 group-data-[highlighted]/add:rotate-90"
-          />
+          <Plus aria-hidden className="size-4 shrink-0" />
           {msg("local_providers.add")}
         </DropdownMenuItem>
       )}
@@ -612,19 +767,21 @@ export function ComposerModelMenu({
       onPickModel={() => {
         if (!modelsOpen) {
           setSearch("");
-          setTab("suggested");
-          setSource(null);
+          setSection(null);
           setSlide(null);
         }
         setModelsOpen((was) => !was);
       }}
       modelsOpen={modelsOpen}
       hintFor={effortHint}
+      // An own-key model has no Skynet default effort to go back to.
+      showReset={!ownKey}
       // Fast and Ultrafast are two speed tiers of one request, so choosing one clears the other.
       fast={
         fastShown
           ? {
               on: fast,
+              price: fastCheck?.model === effective ? fastCheck.fastPrice : null,
               onChange: (on) => {
                 onFastChange!(on);
                 if (on && ultrafast) onUltrafastChange?.(false);
@@ -636,6 +793,7 @@ export function ComposerModelMenu({
         ultrafastShown
           ? {
               on: ultrafast,
+              price: fastCheck?.model === effective ? fastCheck.ultrafastPrice : null,
               onChange: (on) => {
                 onUltrafastChange!(on);
                 if (on && fast) onFastChange?.(false);
@@ -652,10 +810,9 @@ export function ComposerModelMenu({
       onOpenChange={(next) => {
         setOpen(next);
         if (next) {
-          setModelsOpen(noModels);
+          setModelsOpen(noModels || cliNotices.length > 0);
           setSearch("");
-          setTab("suggested");
-          setSource(null);
+          setSection(null);
           setSlide(null);
         }
       }}
@@ -666,36 +823,32 @@ export function ComposerModelMenu({
           disabled={blocked}
           aria-label={msg("agent.model_menu.label")}
           className={cn(
-            "flex h-[44px] max-w-[110px] min-w-0 items-center gap-1.5 rounded-lg px-3 text-xs text-foreground sm:h-9 sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
+            "flex h-7 max-w-[110px] min-w-0 items-center gap-1 rounded-lg px-2 text-xs text-foreground sm:max-w-none [@media(hover:none)_and_(pointer:coarse)]:h-11",
             "cursor-pointer transition-colors hover:bg-accent/60",
-            "focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/40",
+            "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             "disabled:pointer-events-none disabled:opacity-50",
             open && "bg-accent/60",
           )}
         >
-          {effective && <ProviderLogo slug={modelLogoSlug(effective)} size={16} />}
+          {effective && <ProviderLogo slug={modelLogoSlug(effective)} size={14} />}
           <span className="min-w-0 max-w-20 truncate font-medium sm:max-w-40" dir="ltr">
             {displayName}
           </span>
           {/* Codex-style chip: the effort reads as a lighter suffix after the
               model name ("gpt-5 High"), not a separated fragment. */}
-          {/* With no model shown the request still sends the effort, so the chip names it too. */}
-          {shownEffort && (
+          {/* With no model shown the request still sends the effort, so the chip names it too.
+              A shown model with no effort control names none. */}
+          {shownEffort && !(current && !supportsEffortSlider(current)) && (
             <span className="shrink-0 text-muted-foreground">{effortLabel(shownEffort)}</span>
           )}
-          {ultrafastShown && ultrafast && (
-            <RocketLaunch
+          {((ultrafastShown && ultrafast) || (fastShown && fast)) && (
+            <span
               role="img"
-              aria-label={msg("agent.model_menu.ultrafast_on")}
-              className="size-4 shrink-0 text-primary"
-            />
-          )}
-          {fastShown && fast && (
-            <Lightning
-              role="img"
-              aria-label={msg("agent.model_menu.fast_on")}
-              className="size-4 shrink-0 text-primary"
-            />
+              aria-label={msg(ultrafast ? "agent.model_menu.ultrafast_on" : "agent.model_menu.fast_on")}
+              className="shrink-0 text-primary"
+            >
+              <SpeedBolts ultrafast={ultrafastShown && ultrafast} filled />
+            </span>
           )}
           <CaretUp
             className={cn(
@@ -710,6 +863,7 @@ export function ComposerModelMenu({
         align="end"
         side="top"
         sideOffset={6}
+        classic
         className="model-panel w-80 gap-0 overflow-visible p-0"
         onEscapeKeyDown={(e) => {
           if (!modelsOpen) return;
@@ -734,43 +888,114 @@ export function ComposerModelMenu({
           </Collapsible.Content>
         </Collapsible.Root>
         {slider}
+        {accounts && (
+          <div role="group" aria-label={msg("localUsage.account")} className="border-t border-border/60 py-1">
+            <p aria-hidden className="px-3 pt-1 text-xs text-muted-foreground">
+              {msg("localUsage.account")}
+            </p>
+            <div className="max-h-40 overflow-y-auto">
+              {accounts.rows.map((row) => (
+                <MenuItem
+                  key={row.id}
+                  selected={row.id === accounts.current}
+                  label={row.paused ? `${row.name} · ${msg("cli_accounts.paused")}` : row.name}
+                  // The switch note shows under the rows, so the menu stays open to say it.
+                  keepOpen
+                  dir="auto"
+                  disabled={row.disabled}
+                  onSelect={() => accounts.onPick(row.id)}
+                />
+              ))}
+            </div>
+            {accounts.note && (
+              <p role="status" className="px-3 py-1 text-xs text-muted-foreground">
+                {accounts.note}
+              </p>
+            )}
+            {accounts.onRetry && (
+              <DropdownMenuItem
+                className="rounded-none px-3 text-sm"
+                onSelect={(event) => {
+                  // The menu stays open to show the accounts.
+                  event.preventDefault();
+                  accounts.onRetry?.();
+                }}
+              >
+                <ArrowClockwise aria-hidden className="size-4 shrink-0" />
+                {msg("local_providers.retry")}
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuItem
+              className="rounded-none px-3 text-sm"
+              onSelect={() => {
+                setOpen(false);
+                accounts.onManage();
+              }}
+            >
+              <UserCircle aria-hidden className="size-4 shrink-0" />
+              {msg("cli_accounts.menu.manage")}
+            </DropdownMenuItem>
+          </div>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );
-}
+});
 
 /**
- * Split rows into sections in first-seen order, one per lab. The order keeps
- * the default model's section first.
+ * Split rows into sections in first-seen order: one per saved key for
+ * own-key rows, one per lab for the rest. The order keeps the default
+ * model's section first.
  */
 export function modelSections(rows: readonly CatalogModel[]): Array<{ key: string; rows: CatalogModel[] }> {
   const sections = new Map<string, CatalogModel[]>();
   for (const row of rows) {
-    const key = `lab:${modelProviderSlug(row.value)}`;
+    const key =
+      modelSource(row) === "byok"
+        ? `key:${row.byok_provider}`
+        : `lab:${modelProviderSlug(row.value)}`;
     sections.set(key, [...(sections.get(key) ?? []), row]);
   }
   return [...sections].map(([key, rows]) => ({ key, rows }));
 }
 
 function sectionHeader(first: CatalogModel): { label: string; slug: string } {
+  if (modelSource(first) === "byok") {
+    return {
+      label: msg("agent.model_menu.key_group", { provider: ownKeyName(first) }),
+      slug: first.byok_provider ?? first.provider,
+    };
+  }
   const slug = modelProviderSlug(first.value);
   return { label: modelLabName(slug), slug };
 }
 
+// A click or key on the row's stats must not pick the row or close the menu.
+const isRowTip = (target: EventTarget) =>
+  target instanceof Element && target.closest("[data-row-tip]") !== null;
+
+const stopRowEvent = (e: React.SyntheticEvent) => e.stopPropagation();
+
 function MenuItem({
   selected,
   label,
-  description,
+  payer,
   icon,
+  details,
   onSelect,
+  disabled = false,
   keepOpen = false,
   dir = "ltr",
 }: {
   selected: boolean;
   label: string;
-  description?: string;
+  /** Who pays for the model, as a second line; absent where one payer is clear. */
+  payer?: string;
   icon?: React.ReactNode;
+  /** A managed row's catalog entry: the row shows its stats tip and Artificial Analysis link. */
+  details?: CatalogModel;
   onSelect: () => void;
+  disabled?: boolean;
   /** Keeps the menu open after the pick. */
   keepOpen?: boolean;
   /** Model ids are latin so rows default LTR; localized rows pass ``auto``. */
@@ -778,12 +1003,13 @@ function MenuItem({
 }) {
   return (
     <DropdownMenuItem
+      disabled={disabled}
       onSelect={(e) => {
         if (keepOpen) e.preventDefault();
         onSelect();
       }}
       data-current={selected || undefined}
-      className="rounded-none px-3 hover:bg-accent duration-150 motion-reduce:transition-none"
+      className="rounded-none px-3 transition-colors hover:bg-accent data-[highlighted]:bg-accent duration-150 motion-reduce:transition-none"
     >
       {icon}
       <span className="flex min-w-0 flex-1 flex-col">
@@ -793,12 +1019,26 @@ function MenuItem({
         >
           {label}
         </span>
-        {description && (
-          <span className="truncate text-xs text-muted-foreground" dir="auto">
-            {description}
+        {payer && (
+          <span className="truncate text-start text-xs text-muted-foreground" dir="auto">
+            {payer}
           </span>
         )}
       </span>
+      {details && (
+        <span
+          className="flex shrink-0 items-center gap-0.5"
+          onClick={stopRowEvent}
+          onPointerDown={stopRowEvent}
+          onPointerUp={stopRowEvent}
+          onPointerMove={stopRowEvent}
+          onPointerOut={stopRowEvent}
+          onKeyDown={stopRowEvent}
+          data-row-tip=""
+        >
+          <ModelDetailsTip model={details} />
+        </span>
+      )}
       <Check className={cn("size-4 shrink-0 text-primary", !selected && "invisible")} />
     </DropdownMenuItem>
   );

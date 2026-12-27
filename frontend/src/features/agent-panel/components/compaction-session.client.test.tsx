@@ -45,6 +45,12 @@ dom.window.matchMedia = (query: string) =>
 (dom.window as unknown as { __APP_MESSAGES__: unknown }).__APP_MESSAGES__ =
   buildActiveCatalog("en");
 
+// The provider-logo styles read these from the global scope when they load.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  customElements: dom.window.customElements,
+});
+
 const { createRoot } = await import("react-dom/client");
 const { CompactionHold, CompactionMarker, CompactionStatus } = await import("./CompactionRow");
 const { SessionStatsCard, useSessionCard } = await import("./SessionStatsCard");
@@ -272,8 +278,12 @@ void test("the message actions row under an answer is always visible, with no ho
   const copy = [...view.container.querySelectorAll('[aria-label="Copy"]')].at(-1);
   assert.ok(copy, view.container.innerHTML);
   for (let el: Element | null = copy ?? null; el && el !== view.container; el = el.parentElement) {
-    const classes = el.getAttribute("class") ?? "";
-    assert.doesNotMatch(classes, /(^|\s)opacity-0(\s|$)|group-hover/, classes);
+    const classes: string = el.getAttribute("class") ?? "";
+    // Variant prefixes such as `md:` or `sm:` must not hide the row either.
+    const hidden: string[] = classes
+      .split(/\s+/)
+      .filter((token: string) => /(^|:)opacity-0$/.test(token) || /(^|:)group-hover(\/[\w-]+)?:/.test(token));
+    assert.deepEqual(hidden, [], classes);
   }
   await view.unmount();
 });

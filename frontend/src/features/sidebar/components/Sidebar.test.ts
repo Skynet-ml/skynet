@@ -17,7 +17,11 @@ registerHooks({
 (globalThis as { React?: typeof React }).React = React;
 const jiti = createJiti(import.meta.url, {
   jsx: true,
-  alias: { "@/": `${path.join(process.cwd(), "src")}/` },
+  alias: {
+    // The bundled packages of scripts/test-preload.cjs.
+    ...JSON.parse(process.env.SKYNET_TEST_ALIASES ?? "{}"),
+    "@/": `${path.join(process.cwd(), "src")}/`,
+  },
 });
 
 const { canCancelRun, canPauseRun } = await jiti.import<{
@@ -41,7 +45,7 @@ void it("offers Cancel on an active or paused run the user can edit (SKY-827)", 
 });
 
 void it("the row menu gates its Cancel item on canCancelRun (SKY-827)", () => {
-  // JobRow is not exported and needs the whole sidebar context, so check the call site.
+  // JobRow needs the whole sidebar context, so check the call site.
   const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8").replace(
     /\s+/g,
     " ",
@@ -82,9 +86,36 @@ void it("the row menu gates its Pause item on canPauseRun (SKY-827)", () => {
   assert.deepEqual(guards, ["canPauseRun(canEdit, job.status, job.pausable)"]);
 });
 
-void it("the collapsed rail shows its new-run button in every agent flag state", () => {
+void it("the New row follows the collapsed state", () => {
   const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8");
-  // The rail entry decides by the collapsed state alone; the button picks its own label.
-  assert.match(source, /\n\s*<RailNewChatButton collapsed=\{isCollapsed\} \/>\n/);
-  assert.doesNotMatch(source, /chatsEnabled && \(?\s*<RailNewChatButton/);
+  // The row decides by the collapsed state alone; it picks its own label.
+  assert.match(source, /\n\s*<NewChatNavItem\s+collapsed=\{isCollapsed\}/);
+});
+
+void it("an empty Optimizations list shows only the shared empty state, with no heading or filter", () => {
+  const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8").replace(
+    /\s+/g,
+    " ",
+  );
+  // The heading, and so its filter and sort button, shows only with runs, while runs load, or
+  // with an owner filter that can hide them all.
+  assert.match(source, /\{hasRuns && \( <RunsSectionHeader /);
+  assert.match(
+    source,
+    /const hasRuns = jobs\.length > 0 \|\| !loadedAll \|\| swapping \|\| view\.owner !== "all";/,
+  );
+  // Both empty lines use the component the Chats list uses, with the mode's icon.
+  assert.equal([...source.matchAll(/<SidebarListEmpty icon=\{ChartLineUp\}/g)].length, 2);
+  assert.doesNotMatch(source, /<EmptyState/);
+});
+
+void it("a closed Optimizations section shows no loading rows, and loads more again after it opens", () => {
+  const source = readFileSync(new URL("./Sidebar.tsx", import.meta.url), "utf8").replace(
+    /\s+/g,
+    " ",
+  );
+  // The section unmounts the scroll sentinel, so the observer must follow it.
+  assert.match(source, /\[loadedAll, loadMore, jobs\.length, swapping, runsOpen\]/);
+  assert.match(source, /\{runsOpen && \(swapping \|\| [^{}]*&& \( <SidebarRunsSkeleton /);
+  assert.match(source, /\{runsOpen && loadingMore && jobs\.length > 0 && \(/);
 });

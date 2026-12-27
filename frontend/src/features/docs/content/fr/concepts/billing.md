@@ -61,16 +61,16 @@ Skynet applique deux frais en plus du coût du fournisseur.
 
 | Frais                                  | Valeur par défaut actuelle                    | S'applique à                                                  |
 | -------------------------------------- | --------------------------------------------- | ------------------------------------------------------------- |
-| Frais de recharge                      | 12,5 % du montant, plus 0,35 $                | Chaque recharge                                               |
-| Majoration d'utilisation               | Coût du fournisseur × 1,15 (coût plus 15 %)   | Appels de modèle sur les clés de Skynet, et calcul en sandbox |
+| Frais de recharge                      | 5,4 % du montant, plus 0,30 $                 | Chaque recharge                                               |
+| Majoration d'utilisation               | Coût du fournisseur × 1,055 (coût plus 5,5 %) | Appels de modèle sur les clés de Skynet                       |
 
 ### Frais de recharge
 
-Skynet arrondit la partie en pourcentage au cent supérieur, puis ajoute 0,35 $. Par exemple, une recharge de 20 $ entraîne des frais de 2,85 $. L'écran de recharge affiche les frais avant le paiement.
+Skynet arrondit la partie en pourcentage au cent supérieur, puis ajoute 0,30 $. Par exemple, une recharge de 20 $ entraîne des frais de 1,38 $. L'écran de recharge affiche les frais avant le paiement.
 
 ### Majoration d'utilisation
 
-Skynet multiplie le coût du fournisseur par la majoration d'utilisation. La majoration s'applique aux appels de modèle que Skynet paie et au calcul en sandbox. Les réservations, le montant nécessaire pour démarrer et les prix des modèles dans l'application incluent déjà la majoration.
+Skynet multiplie le coût du fournisseur par la majoration d'utilisation. La majoration s'applique aux appels de modèle que Skynet paie. Le calcul en sandbox est facturé au coût du fournisseur, sans majoration. Les réservations, le montant nécessaire pour démarrer et les prix des modèles dans l'application incluent déjà la majoration.
 
 Skynet détermine le coût fournisseur d'un appel de modèle dans cet ordre :
 
@@ -104,7 +104,7 @@ Le code de votre dépôt et votre évaluateur s'exécutent dans une sandbox. Sky
 
 1. Avant le démarrage d'une sandbox, Skynet réserve un montant sur le plafond de l'exécution.
 2. Quand la sandbox se termine, Skynet facture l'utilisation finale indiquée par le fournisseur de la sandbox.
-3. La majoration d'utilisation s'applique au calcul en sandbox.
+3. Skynet n'ajoute aucune majoration au calcul en sandbox.
 
 Le calcul en sandbox fait partie du plafond de dépenses de l'exécution, y compris quand les appels de modèle utilisent votre propre clé. L'utilisation de la sandbox pendant les vérifications de configuration est payée par votre solde, sauf si la configuration compte dans le plafond.
 

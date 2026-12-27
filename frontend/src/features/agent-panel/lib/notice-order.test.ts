@@ -55,6 +55,20 @@ test("a notice skips an error call that a later run of its tool replaced", () =>
   assert.deepEqual(trailingNotices(message), []);
 });
 
+test("a notice skips a to-do list call, which the chat does not draw", () => {
+  const compacted = notice("compaction", 150, "info");
+  const todo = { ...call("todo", 200), tool: "TodoWrite" };
+  const message: AgentMessage = {
+    role: "assistant",
+    content: "",
+    toolCalls: [todo, call("next", 300)],
+    notices: [compacted],
+  };
+  assert.deepEqual([...noticesBeforeCalls([message]).keys()], ["next"]);
+  // With no later call it stays at the turn's end.
+  assert.deepEqual(trailingNotices({ ...message, toolCalls: [todo] }), [compacted]);
+});
+
 test("a retry reads as recovered once the turn goes on, but not after a later error", () => {
   const retry = notice("retry", 100);
   const base: AgentMessage = { role: "assistant", content: "", notices: [retry] };

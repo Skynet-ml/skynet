@@ -9,7 +9,7 @@ import { datasetHref } from "@/features/artifacts";
 import { claimSharedDataset, setApiAuthToken } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
 import { Button } from "@/shared/ui/primitives/button";
-import { Spinner } from "@/shared/ui/spinner";
+import { LoadingState } from "@/shared/ui/loading-state";
 
 /**
  * Dataset share-link redeemer (Google-Drive semantics). The route is login-gated,
@@ -58,9 +58,5 @@ export default function DatasetSharePage() {
     );
   }
 
-  return (
-    <div className="flex min-h-dvh items-center justify-center">
-      <Spinner className="size-8 text-primary" />
-    </div>
-  );
+  return <LoadingState fullPage className="min-h-dvh" />;
 }

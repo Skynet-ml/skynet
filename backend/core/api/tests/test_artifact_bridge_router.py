@@ -200,6 +200,51 @@ def test_data_read_pages_rows_with_the_columns(harness: _Harness) -> None:
     assert (body["offset"], body["limit"], body["dataset_id"]) == (5, 3, harness.ds_alice)
 
 
+def test_data_read_does_not_read_the_artifact_content(harness: _Harness) -> None:
+    """A bridge data read takes one artifact query and never reads the versions, which can hold 1 MiB each."""
+    artifact_id = harness.artifact(harness.ds_alice)
+    statements: list[str] = []
+
+    def keep(_conn, _cursor, statement: str, _parameters, _context, _executemany) -> None:
+        """Keep the SQL of each statement."""
+        statements.append(statement)
+
+    event.listen(harness.store.engine, "before_cursor_execute", keep)
+    try:
+        response = harness.client.post(f"/artifacts/{artifact_id}/bridge/data/read", json={})
+    finally:
+        event.remove(harness.store.engine, "before_cursor_execute", keep)
+    assert response.status_code == 200, response.text
+    assert sum("FROM artifacts" in statement for statement in statements) == 1
+    assert not any("artifact_versions" in statement for statement in statements)
+
+
+def test_storage_read_and_dataset_binding_do_not_read_the_artifact_content(harness: _Harness) -> None:
+    """A storage read takes two queries, and neither call reads the versions, which can hold 1 MiB each."""
+    artifact_id = harness.artifact()
+    storage = f"/artifacts/{artifact_id}/bridge/storage"
+    assert harness.client.put(storage, json={"key": "k", "value": [1]}).status_code == 200
+    statements: list[str] = []
+
+    def keep(_conn, _cursor, statement: str, _parameters, _context, _executemany) -> None:
+        """Keep the SQL of each statement."""
+        statements.append(statement)
+
+    event.listen(harness.store.engine, "before_cursor_execute", keep)
+    try:
+        read = harness.client.get(storage, params={"key": "k"})
+        read_count = len(statements)
+        bound = harness.client.put(f"/artifacts/{artifact_id}/bridge/dataset", json={"dataset_id": harness.ds_alice})
+    finally:
+        event.remove(harness.store.engine, "before_cursor_execute", keep)
+    assert read.json() == {"key": "k", "found": True, "value": [1]}
+    assert read_count == 2
+    assert (bound.status_code, bound.json()) == (200, {"dataset_id": harness.ds_alice})
+    assert not any("artifact_versions" in statement for statement in statements)
+    page = harness.client.post(f"/artifacts/{artifact_id}/bridge/data/read", json={})
+    assert page.json()["dataset_id"] == harness.ds_alice
+
+
 @pytest.mark.parametrize(
     "body",
     [{"limit": 501}, {"limit": 0}, {"offset": -1}, {"limit": "many"}, {"extra": 1}],
@@ -489,6 +534,7 @@ class _Provider:
         self.posts: list[httpx.Request] = []
         self.timeouts: list[float | None] = []
         self.catalog: httpx.Response | None = None
+        self.content = "spam"
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         """Answer one request.
@@ -504,12 +550,16 @@ class _Provider:
         self.posts.append(request)
         return httpx.Response(
             200,
-            json={
-                "id": "gen-synthetic",
-                "model": "fixture/text",
-                "choices": [{"message": {"role": "assistant", "content": "spam"}}],
-                "usage": {"prompt_tokens": 8, "completion_tokens": 2, "cost": "0.004"},
-            },
+            # ``json=`` refuses half a character; a real provider sends the escape.
+            content=json.dumps(
+                {
+                    "id": "gen-synthetic",
+                    "model": "fixture/text",
+                    "choices": [{"message": {"role": "assistant", "content": self.content}}],
+                    "usage": {"prompt_tokens": 8, "completion_tokens": 2, "cost": "0.004"},
+                }
+            ),
+            headers={"Content-Type": "application/json"},
         )
 
 
@@ -610,6 +660,23 @@ def test_after_the_cap_is_set_the_call_runs_and_its_cost_is_metered(harness: _Ha
     assert response.json() == {"text": "spam", "spent_cents": 1, "cap_cents": 500}
     assert len(model.posts) == 1
     assert model.posts[0].headers["authorization"] == "Bearer synthetic-platform-key"
+
+
+@pytest.mark.parametrize(
+    ("answer", "text"),
+    [("ok 😀\ud83d.", "ok 😀?."), ("ok\x00.", "ok."), ("שלום 😀", "שלום 😀")],
+    ids=["half", "nul", "good"],
+)
+def test_a_paid_answer_with_broken_text_still_reaches_the_app(
+    harness: _Harness, model: _Provider, answer: str, text: str
+) -> None:
+    """The user paid for the answer, so half a character in it must not turn it into an error (SM-g-1)."""
+    model.content = answer
+    artifact_id = harness.artifact()
+    harness.client.put(f"/artifacts/{artifact_id}/bridge/budget", json={"cap_cents": 500})
+    response = harness.client.post(f"/artifacts/{artifact_id}/bridge/model/call", json=_CALL)
+    assert (response.status_code, response.json()) == (200, {"text": text, "spent_cents": 1, "cap_cents": 500})
+    assert len(model.posts) == 1
 
 
 def test_the_cap_stops_the_call_and_a_raise_lets_it_run(harness: _Harness, model: _Provider) -> None:

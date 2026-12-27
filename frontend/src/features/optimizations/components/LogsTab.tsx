@@ -1,9 +1,11 @@
 "use client";
 
+import { cn } from "@/shared/lib/utils";
 import { clipText } from "@/shared/lib/clip-text";
 import { notifyCopied } from "@/shared/lib/notify";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
+import { PulseOnChange } from "@/shared/ui/count-badge";
 import { ArrowDown, CaretRight, Scroll } from "@/shared/ui/icons";
 import { Card, CardContent } from "@/shared/ui/primitives/card";
 import { EmptyState } from "@/shared/ui/empty-state";
@@ -23,6 +25,7 @@ import {
   ResetColumnsButton,
 } from "@/shared/ui/excel-filter";
 import { ExportTableMenu } from "@/shared/ui/export-table-menu";
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { FadeIn } from "@/shared/ui/motion";
 import { Segmented } from "@/shared/ui/segmented";
 import { formatMsg, msg } from "@/shared/lib/messages";
@@ -31,6 +34,7 @@ import type { RunLogStreamStatus } from "../hooks/use-run-log-stream";
 import { formatLogTimestamp, logTimeBucket } from "@/shared/lib";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { defaultOpen, useExperienceLevel } from "@/features/experience";
+import { displayCandidateLog } from "@/features/trajectory";
 
 type Verbosity = "quiet" | "normal" | "verbose";
 
@@ -119,12 +123,13 @@ function VerbosityControl({
 }
 
 export function LogsTab({
-  logs,
+  logs: rawLogs,
   liveStatus = "idle",
 }: {
   logs: OptimizationLogEntry[];
   liveStatus?: RunLogStreamStatus;
 }) {
+  const logs = useMemo(() => rawLogs.map(displayCandidateLog), [rawLogs]);
   const showSourceCol = useMemo(() => logs.some((l) => !!l.source), [logs]);
   const showCandidateCol = useMemo(() => logs.some((l) => !!l.candidate), [logs]);
   const showCaseCol = useMemo(() => logs.some((l) => !!l.case), [logs]);
@@ -251,7 +256,7 @@ export function LogsTab({
     <div className="mt-4">
       <FadeIn>
         <div className="mb-4 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-center gap-3 overflow-x-auto pb-0.5 no-scrollbar sm:overflow-visible sm:pb-0">
+          <div className="flex min-w-0 items-center gap-3 overflow-x-auto pb-0.5 no-scrollbar max-sm:edge-fade-x sm:overflow-visible sm:pb-0">
             <div className="shrink-0">
               <VerbosityControl active={activeVerbosity} onChange={setVerbosity} />
             </div>
@@ -260,7 +265,7 @@ export function LogsTab({
           </div>
           <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
             <span className="text-xs text-muted-foreground">
-              {filtered.length}
+              <PulseOnChange className="tabular-nums">{filtered.length}</PulseOnChange>
               {msg("auto.features.optimizations.components.logstab.1")}
             </span>
             <ExportTableMenu
@@ -299,8 +304,9 @@ export function LogsTab({
       </FadeIn>
       {filtered.length === 0 ? (
         <EmptyState
-          variant="list"
+          variant={logs.length === 0 ? "page" : "list"}
           icon={Scroll}
+          iconWrap={logs.length === 0 ? "tile" : "none"}
           title={
             logs.length === 0
               ? msg("auto.features.optimizations.components.logstab.2")
@@ -310,6 +316,7 @@ export function LogsTab({
                 ? msg("optimizations.logs.verbosity.empty_quiet")
                 : msg("optimizations.logs.verbosity.empty_filtered")
           }
+          description={logs.length === 0 ? msg("optimizations.logs.empty_body") : undefined}
         />
       ) : (
         <Card>
@@ -341,17 +348,22 @@ export function LogsTab({
               >
                 <Table className="w-full table-fixed">
                   <colgroup>
+                    {/* A share of the table (cqw), but never less than the header with its buttons needs. */}
                     <col
                       data-collapse="md"
                       style={{
                         width: logResize.widths["timestamp"] ?? "15%",
                       }}
                     />
-                    <col data-collapse="sm" style={{ width: logResize.widths["level"] ?? "12%" }} />
+                    <col
+                      data-collapse="sm"
+                      style={{ width: logResize.widths["level"] ?? "max(12cqw, 7.1rem)" }}
+                    />
                     {showSourceCol && (
                       <col
+                        className={cn(!logResize.widths["source"] && "w-[max(9cqw,7.3rem)]!")}
                         data-collapse="md"
-                        style={{ width: logResize.widths["source"] ?? "9%" }}
+                        style={{ width: logResize.widths["source"] ?? "11%" }}
                       />
                     )}
                     <col
@@ -361,11 +373,14 @@ export function LogsTab({
                     {showCandidateCol && (
                       <col
                         data-collapse="lg"
-                        style={{ width: logResize.widths["candidate"] ?? "9%" }}
+                        style={{ width: logResize.widths["candidate"] ?? "max(9cqw, 8.4rem)" }}
                       />
                     )}
                     {showCaseCol && (
-                      <col data-collapse="lg" style={{ width: logResize.widths["case"] ?? "7%" }} />
+                      <col
+                        data-collapse="lg"
+                        style={{ width: logResize.widths["case"] ?? "max(7cqw, 6.8rem)" }}
+                      />
                     )}
                     <col />
                   </colgroup>
@@ -385,6 +400,7 @@ export function LogsTab({
                         setOpenFilter={logFilters.setOpenFilter}
                         width={logResize.widths["timestamp"]}
                         onResize={logResize.setColumnWidth}
+                        align="start"
                         collapse="md"
                       />
                       <ColumnHeader
@@ -401,6 +417,7 @@ export function LogsTab({
                         setOpenFilter={logFilters.setOpenFilter}
                         width={logResize.widths["level"]}
                         onResize={logResize.setColumnWidth}
+                        align="start"
                         collapse="sm"
                       />
                       {showSourceCol && (
@@ -418,6 +435,7 @@ export function LogsTab({
                           setOpenFilter={logFilters.setOpenFilter}
                           width={logResize.widths["source"]}
                           onResize={logResize.setColumnWidth}
+                          align="start"
                           collapse="md"
                         />
                       )}
@@ -435,6 +453,7 @@ export function LogsTab({
                         setOpenFilter={logFilters.setOpenFilter}
                         width={logResize.widths["logger"]}
                         onResize={logResize.setColumnWidth}
+                        align="start"
                         collapse="lg"
                       />
                       {showCandidateCol && (
@@ -452,6 +471,7 @@ export function LogsTab({
                           setOpenFilter={logFilters.setOpenFilter}
                           width={logResize.widths["candidate"]}
                           onResize={logResize.setColumnWidth}
+                          align="start"
                           collapse="lg"
                         />
                       )}
@@ -470,6 +490,7 @@ export function LogsTab({
                           setOpenFilter={logFilters.setOpenFilter}
                           width={logResize.widths["case"]}
                           onResize={logResize.setColumnWidth}
+                          align="start"
                           collapse="lg"
                         />
                       )}
@@ -481,6 +502,7 @@ export function LogsTab({
                         onSort={toggleSort}
                         width={logResize.widths["message"]}
                         onResize={logResize.setColumnWidth}
+                        align="start"
                       />
                     </TableRow>
                   </TableHeader>
@@ -510,7 +532,7 @@ export function LogsTab({
                           >
                             <TableCell
                               collapse="md"
-                              className="text-xs font-mono text-muted-foreground truncate overflow-hidden"
+                              className="text-xs font-mono text-muted-foreground truncate overflow-hidden rtl:text-right"
                               style={
                                 logResize.widths["timestamp"]
                                   ? {
@@ -609,7 +631,7 @@ export function LogsTab({
                               </TableCell>
                             )}
                             <TableCell
-                              className="text-xs font-mono whitespace-pre-wrap break-all overflow-hidden hover:underline"
+                              className="text-xs font-mono whitespace-pre-wrap wrap-anywhere overflow-hidden hover:underline"
                               style={
                                 logResize.widths["message"]
                                   ? {
@@ -657,6 +679,13 @@ export function LogsTab({
                               </div>
                               <span data-log-message>{log.message}</span>
                               {hasFields && (
+                                <TooltipButton
+                                  tooltip={
+                                    fieldsOpen
+                                      ? msg("optimizations.logs.fields.hide")
+                                      : msg("optimizations.logs.fields.show")
+                                  }
+                                >
                                 <button
                                   type="button"
                                   aria-expanded={fieldsOpen}
@@ -669,13 +698,14 @@ export function LogsTab({
                                     e.stopPropagation();
                                     toggleFields(rowKey);
                                   }}
-                                  className="ms-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded align-middle text-muted-foreground transition-colors duration-150 hover:bg-muted hover:text-foreground"
+                                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 ms-1.5 inline-flex size-5 cursor-pointer items-center justify-center rounded align-middle text-muted-foreground transition-colors duration-150 ease-out hover:bg-muted hover:text-foreground motion-reduce:transition-none"
                                 >
                                   <CaretRight
-                                    className={`size-3 transition-transform duration-150 rtl:-scale-x-100 ${fieldsOpen ? "rotate-90 rtl:-rotate-90" : ""}`}
+                                    className={`size-3 transition-transform duration-150 rtl:-scale-x-100 ${fieldsOpen ? "rotate-90 rtl:-rotate-90" : "group-hover/btn:translate-x-0.5 rtl:group-hover/btn:-translate-x-0.5"}`}
                                     aria-hidden="true"
                                   />
                                 </button>
+                                </TooltipButton>
                               )}
                             </TableCell>
                           </TableRow>
@@ -684,7 +714,7 @@ export function LogsTab({
                               <TableCell colSpan={columnCount} className="bg-muted/30 py-2">
                                 <pre
                                   dir="ltr"
-                                  className="max-h-64 overflow-auto whitespace-pre-wrap break-all text-start text-[0.6875rem] font-mono text-muted-foreground"
+                                  className="max-h-64 overflow-auto whitespace-pre-wrap wrap-anywhere text-start text-[0.6875rem] font-mono text-muted-foreground"
                                 >
                                   {JSON.stringify(log.fields, null, 2)}
                                 </pre>

@@ -47,7 +47,7 @@ Le azioni distruttive includono:
 - Inviare, annullare, clonare, riprovare, riprendere o riavviare un'esecuzione, e annullare molte esecuzioni.
 
 > [!NOTE]
-> L'agente legge il web solo tramite un server MCP di ricerca web che colleghi in **Impostazioni → Connettori**, ad esempio Exa, Tavily, Parallel o Firecrawl. Senza un server di questo tipo, l'agente ti chiede di incollare il contenuto.
+> L'agente legge il web solo tramite un server MCP di ricerca web che colleghi in **Impostazioni → Connettori**, ad esempio Exa, Tavily o Firecrawl. Senza un server di questo tipo, l'agente ti chiede di incollare il contenuto.
 
 ## Modalità di fiducia
 

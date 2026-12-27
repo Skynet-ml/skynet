@@ -15,6 +15,7 @@ from typing import get_args
 from ..billing.byok_bridge import byok_prefix_routable, provider_slug_for_model, resolve_byok_model_config
 from ..billing.byok_upstreams import resolve_upstream
 from ..billing.byok_vault import ProviderKeyVault, ProviderKeyView
+from ..billing.mcp_broker import EndpointResolutionError, _pinned_address
 from ..billing.operation_pricing import UnpricedOperationError
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
@@ -22,14 +23,14 @@ from ..local.cli_catalog import RetiredEffort
 from ..local.managed_models import hosted_model_config
 from ..models import ModelConfig
 from ..models.common import is_subscription_model_id
+from ..provider_registry import BYOK_TO_LITELLM_PROVIDER
+from ..service_gateway.language_models import OWN_KEY_CALL
 from .errors import DomainError
-from .interview_model import interview_model_id
 from .model_catalog import (
     REASONING_EFFORTS,
     agent_model_id,
     get_byok_catalog_cached,
     get_catalog_cached,
-    is_removed_model,
     narrow_models_to_served,
     probe_byok_provider_models,
     require_known_model,
@@ -54,6 +55,25 @@ _RETIRED_AUTO_ID = "auto:intelligent"
 _OPENROUTER_MODEL_ID = re.compile(r"openrouter/[^/\s]+/[^/\s]+")
 # Splits a keyed menu id into its key provider and its LiteLLM id.
 _KEYED_PICK_SEPARATOR = "::"
+# The stored reply keeps the pick in a column of this size (``AgentMessageModel.model``).
+_KEYED_PICK_MAX_CHARS = 128
+# The saved connection settings that a hosted chat sends to the provider. The hosted API process makes the
+# call with LiteLLM, which also reads settings that change the destination, the payer or the callbacks.
+_HOSTED_CONNECTION_PARAMS = frozenset(
+    {
+        "extra_body",
+        "extra_headers",
+        "frequency_penalty",
+        "max_completion_tokens",
+        "max_tokens",
+        "presence_penalty",
+        "reasoning_effort",
+        "seed",
+        "stop",
+        "temperature",
+        "top_p",
+    }
+)
 
 
 def default_model_id() -> str | None:
@@ -128,6 +148,9 @@ def effective_reasoning_effort(model: str | None, requested: str | None) -> str 
     entry = next((m for m in models if m.value == model), None)
     if entry is None:
         return requested
+    if not supports_effort_control(entry):
+        # A model without an effort control shows no slider, so a stale pick must not reach it.
+        return None
     if requested:
         return _nearest_effort(requested, entry.reasoning_efforts)
     return unpicked_effort(entry)
@@ -158,8 +181,8 @@ def _nearest_effort(requested: str, ladder: list[str] | None) -> str:
 def _refuse_subscription_model(name: str) -> None:
     """Refuse a removed ``subscription/<cli>/<model>`` id with a 422 (SKY-1208).
 
-    The removed-model pattern also matches valid slugs such as gpt-5.6-terra,
-    so without this check a subscription id would quietly run the default.
+    The check runs before the catalog checks, so a subscription id never
+    quietly runs the default.
 
     Args:
         name: The stripped model name.
@@ -191,32 +214,91 @@ def route_menu_model(model: str | None) -> str | None:
     _refuse_local_managed()
     # Saved prefs and stored conversations may still name a withdrawn model;
     # run the default instead of failing every turn with a 422.
-    if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
+    if name and name != _RETIRED_AUTO_ID:
         require_known_model(name)
         return name
     return default_model_id()
 
 
-def route_interview_model(model: str | None) -> str | None:
-    """Resolve an agent interview's model field, defaulting to the interview pick.
+def is_hosted_key_pick(model: str | None) -> bool:
+    """Tell whether a hosted chat's model runs on a saved key of the person who sends the message.
 
     Args:
-        model: Raw ``model`` value from the request.
+        model: The composer's raw model pick.
 
     Returns:
-        The validated catalog id when one was picked, else the measured
-        interview model (see :mod:`core.api.interview_model`).
+        ``True`` for a ``<provider>::<model>`` pick outside local mode.
+    """
+    return not settings.local_mode and _KEYED_PICK_SEPARATOR in str(model or "")
+
+
+def _route_hosted_key(model: str | None, *, job_store: object | None, username: str) -> ModelConfig:
+    """Route a hosted chat's keyed pick onto the caller's own verified key (SKY-1708).
+
+    It never gives a managed config: a pick that the key cannot run is an error, so no credit pays for it.
+
+    Args:
+        model: The ``<provider>::<model>`` pick.
+        job_store: Job store whose engine backs the encrypted key vault.
+        username: The person who sends the message, who must own the key.
+
+    Returns:
+        A BYOK config with the key and endpoint injected.
 
     Raises:
-        DomainError: 422 when an explicit id is not a catalog model; 422
-            ``models.managed_unavailable_local`` in local mode for any pick.
+        DomainError: 422 ``models.unknown_model`` for a pick with no valid model id; 400
+            ``billing.byok_missing_connection`` when the caller has no verified key of that provider; 400
+            ``billing.byok_model_not_served`` when the model is not one of that provider; 400
+            ``billing.byok_invalid_endpoint`` for a private, local or metadata address; 502
+            ``billing.byok_key_unverifiable`` when the endpoint's name does not resolve; 409
+            ``billing.byok_key_undecryptable``; 503 ``billing.byok_not_configured``.
     """
-    name = str(model or "").strip()
-    _refuse_subscription_model(name)
-    if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
-        return route_menu_model(name)
-    _refuse_local_managed()
-    return interview_model_id()
+    pick = str(model or "").strip()
+    slug, _, name = pick.partition(_KEYED_PICK_SEPARATOR)
+    engine = getattr(job_store, "engine", None)
+    if len(pick) > _KEYED_PICK_MAX_CHARS or engine is None or not username:
+        raise DomainError("models.unknown_model", status=422)
+    vault = ProviderKeyVault(engine=engine)
+    # A provider slug may hold any text, so the pick is matched against the saved slugs.
+    view = next(
+        (
+            key
+            for key in vault.run_keys(username, verified_only=True)
+            if pick.startswith(f"{key.provider}{_KEYED_PICK_SEPARATOR}")
+        ),
+        None,
+    )
+    if view is None:
+        raise DomainError("billing.byok_missing_connection", status=400, provider=slug)
+    name = pick.removeprefix(f"{view.provider}{_KEYED_PICK_SEPARATOR}")
+    custom = serves_custom_endpoint(view)
+    prefix = "openai" if custom else BYOK_TO_LITELLM_PROVIDER.get(view.provider, view.provider)
+    # LiteLLM chooses the destination and, for some providers, the server's own credentials by this prefix.
+    if provider_slug_for_model(name) != prefix:
+        raise DomainError("billing.byok_model_not_served", status=400, model=name, provider=view.provider)
+    if any(not part or part != part.strip() for part in name.split("/")) or (
+        view.provider == _LOCAL_BYOK_PROVIDER and not _OPENROUTER_MODEL_ID.fullmatch(name)
+    ):
+        raise DomainError("models.unknown_model", status=422)
+    config = ModelConfig(name=name, token_source=TOKEN_SOURCE_BYOK, byok_provider=view.provider)
+    try:
+        resolved = resolve_byok_model_config(config, username=username, vault=vault)
+        if resolved.base_url != (view.api_base or None):
+            raise ValueError(view.provider)
+    except ValueError as exc:
+        # The key was deleted, changed or failed a new check after the read above.
+        raise DomainError("billing.byok_missing_connection", status=400, provider=view.provider) from exc
+    if custom:
+        try:
+            _pinned_address(str(resolved.base_url), False, label="custom provider endpoint")
+        except EndpointResolutionError as exc:
+            raise DomainError("billing.byok_key_unverifiable", status=502, provider=view.provider) from exc
+        except ValueError as exc:
+            raise DomainError("billing.byok_invalid_endpoint", status=400, provider=view.provider) from exc
+    extra = {name: value for name, value in resolved.extra.items() if name in _HOSTED_CONNECTION_PARAMS}
+    extra |= {"api_key": resolved.extra["api_key"], OWN_KEY_CALL: True}
+    # A saved canonical URL is the provider's own endpoint, which LiteLLM knows.
+    return resolved.model_copy(update={"extra": extra, "base_url": resolved.base_url if custom else None})
 
 
 def route_local_byok_model(
@@ -224,38 +306,39 @@ def route_local_byok_model(
     *,
     job_store: object | None,
     username: str,
-    interview: bool = False,
 ) -> ModelConfig | None:
-    """Route a Mac composer through its saved key or its signed-in Skynet account.
+    """Route a Mac composer through its saved key or its signed-in Skynet account, and a hosted chat's keyed pick.
 
-    A verified saved key takes precedence. An explicit pick that is not an
-    OpenRouter id runs on the saved custom-endpoint key that serves it.
-    Without a key, model inference runs on hosted using the linked account;
-    platform credentials never reach the Mac.
+    A hosted keyed pick runs only on the caller's own key: see :func:`_route_hosted_key`.
+
+    An explicit pick that is not an OpenRouter id runs on the saved
+    custom-endpoint key that serves it. A keyed ``openrouter::<id>`` pick runs
+    on the saved OpenRouter key. A plain OpenRouter id runs on hosted using the
+    linked account, and on the saved key only when no account is linked. An
+    empty pick runs on the saved key when one is verified, else on hosted.
+    Platform credentials never reach the Mac.
 
     Args:
         model: The pick after the agent engine filled an empty one.
         job_store: Job store whose engine backs the encrypted key vault.
         username: The caller, who owns the key.
-        interview: Whether an empty pick runs the interview default instead
-            of the composer default.
 
     Returns:
-        A BYOK config, or a scoped hosted config when no verified key exists.
-        None outside local mode, with no store, or without a saved key or
-        account link.
+        A BYOK config, or a scoped hosted config. None for any other hosted
+        pick, with no store, or without a saved key or account link.
 
     Raises:
         DomainError: 422 ``models.unknown_model`` when an explicit id is not
             an OpenRouter model id and no saved custom endpoint serves it; 400 ``billing.byok_missing_connection``
-            when the key is deleted after the verified-key check; 400
+            for a keyed pick with no verified key, or when the key is deleted
+            after the verified-key check; 400
             ``billing.byok_model_not_served`` when the saved connection cannot
             route the model; 409 ``billing.byok_key_undecryptable`` when the
             saved key cannot be decrypted; 503 ``billing.byok_not_configured``
             when the vault key is unconfigured.
     """
     if not settings.local_mode:
-        return None
+        return _route_hosted_key(model, job_store=job_store, username=username) if is_hosted_key_pick(model) else None
     name = str(model or "").strip()
     _refuse_subscription_model(name)
     engine = getattr(job_store, "engine", None)
@@ -266,18 +349,25 @@ def route_local_byok_model(
         custom = _route_custom_endpoint(name, username=username, vault=vault)
         if custom is not None:
             return custom
-    if not vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER):
-        if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
-            if not _OPENROUTER_MODEL_ID.fullmatch(name):
-                raise DomainError("models.unknown_model", status=422)
-        else:
-            name = ""
-        return hosted_model_config(engine, username, name or None)
-    if name and name != _RETIRED_AUTO_ID and not is_removed_model(name):
-        if not _OPENROUTER_MODEL_ID.fullmatch(name):
-            raise DomainError("models.unknown_model", status=422)
-    else:
-        name = (interview_model_id() if interview else default_model_id()) or agent_model_id()
+    # The menu lists one OpenRouter model twice: under Managed with its plain id
+    # and under the saved key with a keyed id (SKY-1361), so the id says where it runs.
+    plain = name.removeprefix(f"{_LOCAL_BYOK_PROVIDER}{_KEYED_PICK_SEPARATOR}")
+    on_key = plain != name
+    name = plain
+    explicit = bool(name) and name != _RETIRED_AUTO_ID
+    if explicit and not _OPENROUTER_MODEL_ID.fullmatch(name):
+        raise DomainError("models.unknown_model", status=422)
+    verified = vault.has_verified_connection(username, _LOCAL_BYOK_PROVIDER)
+    if on_key and not verified:
+        raise DomainError("billing.byok_missing_connection", status=400, provider=_LOCAL_BYOK_PROVIDER)
+    if not on_key and (explicit or not verified):
+        # A plain id saved before SKY-1361 also lands here: it runs managed when
+        # the account is linked, else on the saved key as before.
+        hosted = hosted_model_config(engine, username, name if explicit else None)
+        if hosted is not None or not verified:
+            return hosted
+    if not explicit:
+        name = default_model_id() or agent_model_id()
     config = ModelConfig(name=name, token_source=TOKEN_SOURCE_BYOK, byok_provider=_LOCAL_BYOK_PROVIDER)
     try:
         resolved = resolve_byok_model_config(config, username=username, vault=vault)
@@ -285,7 +375,7 @@ def route_local_byok_model(
         # The key was deleted or failed a new check after the check above.
         raise DomainError("billing.byok_missing_connection", status=400, provider=_LOCAL_BYOK_PROVIDER) from exc
     known = get_byok_catalog_cached().models
-    if not any(entry.value == name and supports_effort_control(entry) for entry in known):
+    if not any(entry.value == name for entry in known):
         # A provider may list a new model before LiteLLM's registry includes it.
         listing = probe_byok_provider_models(_LOCAL_BYOK_PROVIDER, str(resolved.extra.get("api_key") or ""))
         served = narrow_models_to_served(_LOCAL_BYOK_PROVIDER, known, listing or {}, byok_provider=_LOCAL_BYOK_PROVIDER)
@@ -458,7 +548,7 @@ def metering_token_source(model_config: ModelConfig | None) -> str:
 def _refuse_local_managed() -> None:
     """Refuse a managed model in local mode.
 
-    Catalog ids and the catalog, interview and server defaults all run on
+    Catalog ids and the catalog and server defaults all run on
     managed OpenRouter, and the Mac app has no managed key, so a turn sent
     there fails with a 401. A saved OpenRouter key takes the BYOK route
     instead (see :func:`route_local_byok_model`).

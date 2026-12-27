@@ -848,6 +848,7 @@ class DatasetToolsBroker(McpToolsBroker):
         self.reconnect_errors = reconnect_errors
         self.whole_reads = whole_reads
         self.url = remote.url if remote is not None else f"skynet-dataset://{provider}"
+        self.hosted_proxy = False
         self.address = remote.address if remote is not None else ""
         self.headers = remote.headers if remote is not None else None
         self._redactions = remote._redactions if remote is not None else ()
@@ -896,7 +897,7 @@ class DatasetToolsBroker(McpToolsBroker):
             # started cannot be cut, so the deadline only stops a late start;
             # each provider client has its own HTTP timeouts.
             if expires is not None and time.monotonic() >= expires:
-                raise ValueError("The selected MCP endpoint could not complete the tool request.")
+                raise ValueError("The request took too long before the dataset tool started.")
             arguments = dict(params.get("arguments") or {})
             return call_tool(
                 self.engine,

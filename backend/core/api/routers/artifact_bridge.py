@@ -58,15 +58,16 @@ from ...connectors.vault import ConnectorVault
 from ...storage.artifacts import (
     JOB_TOKEN_PREFIX,
     MAX_STORAGE_KEY_CHARS,
+    ArtifactBindingRecord,
     ArtifactJobStore,
     ArtifactNotFoundError,
-    ArtifactRecord,
     ArtifactStorageLimitError,
     ArtifactStore,
     ArtifactTextUnstorableError,
     is_json_storable,
     is_storable,
     job_view,
+    make_storable,
 )
 from ...storage.dataset_library import (
     DatasetBusyError,
@@ -411,23 +412,22 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
     datasets = DatasetLibraryStore(job_store.engine, PostgresDatasetBlobStore(job_store.engine))
     vault = ConnectorVault(job_store.engine)
 
-    def _artifact(user: AuthenticatedUser, artifact_id: str) -> ArtifactRecord:
-        """Load the caller's artifact once its setup stage, if any, is confirmed.
+    def _artifact(user: AuthenticatedUser, artifact_id: str) -> ArtifactBindingRecord:
+        """Load what the caller's artifact binds to once its setup stage, if any, is confirmed.
 
         Args:
             user: The caller.
             artifact_id: The artifact.
 
         Returns:
-            The artifact.
+            The dataset and the budget of the artifact.
 
         Raises:
             DomainError: 404 when it does not exist for the caller, or while
                 the setup stage of a shared UI is pending.
         """
         try:
-            artifacts.require_setup_done(user.username, artifact_id)
-            return artifacts.get(user.username, artifact_id)
+            return artifacts.bindings_after_setup(user.username, artifact_id)
         except ArtifactNotFoundError:
             raise _not_found() from None
 
@@ -602,7 +602,6 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
                 its setup stage is pending.
         """
         try:
-            artifacts.require_setup_done(user.username, artifact_id)
             found, value = artifacts.storage_get(user.username, artifact_id, key)
         except ArtifactNotFoundError:
             raise _not_found() from None
@@ -785,7 +784,7 @@ def create_artifact_bridge_router(*, job_store: Any) -> APIRouter:
         if answer.result.status >= 400:
             raise DomainError("artifacts.bridge.model_failed", status=502)
         return BridgeModelCallResponse(
-            text=answer.text, spent_cents=answer.state.spent_cents, cap_cents=answer.state.cap_cents
+            text=make_storable(answer.text), spent_cents=answer.state.spent_cents, cap_cents=answer.state.cap_cents
         )
 
     @router.post(

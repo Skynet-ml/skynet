@@ -7,9 +7,10 @@ import { discardStaleDocsResponse, docsAskFailure } from "../../../features/docs
 import { askBody, isQuestionTooLong, trimHistory, MAX_QUESTION_CHARS } from "../../../features/docs/lib/docs-answer.ts";
 import { handleComposerEscape } from "./composer-keys.ts";
 import { midTurnOf, SteerQueue } from "./steer-queue.ts";
-import { visibleSuggestion } from "./next-prompt.ts";
+import { asWritten, changed, partsToWire } from "./model-parts.ts";
 import { dispatchGeneralistEvent } from "../../../features/agent-panel/lib/stream-events.ts";
-import { editMode, retryMode } from "../../../features/agent-panel/lib/edit-turn.ts";
+import { editMode } from "../../../features/agent-panel/lib/edit-turn.ts";
+import { carriesPicks } from "../../../features/agent-panel/lib/user-input.ts";
 import { closeThinking } from "../../lib/thinking-segments.ts";
 
 const docs = "src/features/docs/components/docs-agent-panel.tsx";
@@ -162,6 +163,8 @@ function expression(file: string, name: string, context: Record<string, unknown>
     if (name === "useSteerQueue" && ts.isCallExpression(node) && node.expression.getText(source) === name) {
       found = node.arguments[0];
     }
+    if (name === "noPlanMode" && ts.isJsxAttribute(node) && node.name.getText(source) === name &&
+      node.initializer && ts.isJsxExpression(node.initializer)) found = node.initializer.expression;
     ts.forEachChild(node, visit);
   };
   visit(source);
@@ -236,37 +239,25 @@ test("withdraw API accepts an older backend response without delivered", async (
   assert.equal(result.delivered, undefined);
 });
 
-test("R2 an idle next-prompt hint cannot block streaming Escape", () => {
-  let stops = 0;
-  const callback = expression("src/shared/ui/agent/composer.tsx", "keyDown", {
-    streaming: true, suggestion: visibleSuggestion({ signature: "same", text: "hint", dismissed: false }, { signature: "same", draft: "", streaming: true, disabled: false }), handleComposerEscape, onStop: () => { stops++; },
-    suggestKeyAction: () => null, value: "", midTurn: null,
-  });
-  callback({ key: "Escape", keyCode: 27, isComposing: false, preventDefault: () => {} },
-    { dom: { getAttribute: () => null, ownerDocument: { getElementById: () => null } } });
-  assert.equal(stops, 1);
-});
-
 {
   const file = "src/features/agent-panel/hooks/use-generalist-agent.ts";
-  for (const action of ["editAndResend", "retry"]) {
-  test(`R2 ${file} pauses unread input before ${action}`, () => {
+  test(`R2 ${file} pauses unread input before editAndResend`, () => {
     const queue = new SteerQueue();
     queue.setBusy(true);
     queue.enqueue("keep after replacement");
     const messages = [{ role: "user", content: "previous" }];
-    const callback = expression(file, action, {
+    const callback = expression(file, "editAndResend", {
+      moveTags: () => [],
       activeKeyRef: { current: "chat" }, sessionsRef: { current: new Map([["chat", { messages }]]) },
-      runtimesRef: { current: new Map() }, editMode, retryMode,
-      steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {},
+      runtimesRef: { current: new Map() }, getRuntime: () => ({}), editMode, carriesPicks, asWritten, changed,
+      steerQueueFor: () => queue, steerStore: queue, messages, setMessages: () => {}, patchSession: () => {}, dropLateInputs: () => {},
       autoFixAttemptsRef: { current: 0 }, requestRun: () => {}, runAgent: () => {},
       rollbackRefused: () => false, hostCliCapabilities: () => null, modelRef: { current: null },
-      hostCliTurnModel: (pick: string | null) => pick, webPicked: () => false, parseSourceKey: () => null,
+      hostCliTurnModel: (pick: string | null) => pick, onWebSide: () => false,
     });
     callback(0, "replacement");
     assert.equal(queue.getSnapshot().paused, true);
   });
-  }
 }
 
 for (const name of ["postAgentSteer", "withdrawAgentSteers"]) {
@@ -274,6 +265,7 @@ for (const name of ["postAgentSteer", "withdrawAgentSteers"]) {
     const controller = new AbortController();
     let signal: AbortSignal | undefined;
     const callback = expression("src/shared/lib/api.ts", name, {
+      asWritten, partsToWire,
       AbortSignal: { timeout: () => controller.signal },
       request: (_path: string, init: RequestInit) => {
         signal = init.signal ?? undefined;
@@ -302,9 +294,22 @@ test("R2 Composer retains an over-limit mid-turn draft", () => {
 
 test("R2 a missing generalist session preserves queued input", () => {
   const source = readFileSync(new URL("../../../features/agent-panel/hooks/use-generalist-agent.ts", import.meta.url), "utf8");
-  const callbackBody = /queue\.setSend\(\(text\) => \{([\s\S]*?)\}\);/.exec(source)![1]!;
-  const send = new Function("sessionsRef", "requestRun", "key", `return (text) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
+  const callbackBody = /queue\.setSend\(\(message, turn, mode, withoutPlan\) => \{([\s\S]*?)\}, readMode\);/.exec(source)![1]!;
+  const send = new Function("sessionsRef", "sendTurn", "key", `return (message, turn, mode) => {${callbackBody}}`)({ current: new Map() }, () => assert.fail("started without session"), "chat");
   assert.equal(send("keep"), false);
+});
+
+test("the tray marks the plan messages exactly when the chat has no plan mode", () => {
+  const marked = (webChat: boolean, cliModel?: string, caps?: string[]) =>
+    expression("src/features/agent-panel/components/GeneralistPanel.tsx", "noPlanMode", {
+      webChat, cliModel, cliCaps: caps && new Set(caps), isHostCliModelId: (model: string) => model.startsWith("cli/"),
+    });
+  assert.equal(marked(false, "cli/one", ["plan_mode"]), false);
+  assert.equal(marked(false, "cli/one", ["rollback"]), true);
+  assert.equal(marked(false, "cli/one"), false, "the features still load");
+  assert.equal(marked(false, "other"), true);
+  assert.equal(marked(false), false, "the models still load");
+  assert.equal(marked(true, "cli/one", ["plan_mode"]), true, "a chat of the web account");
 });
 
 test("R3 a changed draft does not retain the old length alert", () => {
@@ -347,7 +352,7 @@ for (const owner of ["generalist"] as const) {
 
 test("R2 docs refuses an over-length queued question without losing it", () => {
   const callback = expression(docs, "sendQueued", {
-    askLatestRef: { current: () => assert.fail("started over-length ask") }, isQuestionTooLong,
+    askLatestRef: { current: () => assert.fail("started over-length ask") }, isQuestionTooLong, asWritten,
   });
   assert.equal(callback("x".repeat(8001)), false);
 });

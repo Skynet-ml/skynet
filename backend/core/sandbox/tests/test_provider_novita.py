@@ -177,16 +177,19 @@ class FakeFiles:
     def __init__(self) -> None:
         """Start with no files."""
         self.data: dict[str, bytes] = {}
+        self.writers: dict[str, str | None] = {}
         self.read_error: BaseException | None = None
 
-    async def write(self, path: str, data: bytes) -> None:
+    async def write(self, path: str, data: bytes, user: str | None = None) -> None:
         """Store one file.
 
         Args:
             path: The sandbox path.
             data: The content.
+            user: The writer; ``None`` is the box user.
         """
         self.data[path] = data
+        self.writers[path] = user
 
     async def read(self, path: str, format: str = "text") -> Any:
         """Return one file.
@@ -831,6 +834,17 @@ async def test_files_round_trip_and_missing_file_is_none() -> None:
     await env.upload_files({"/tmp/a.txt": "héllo"})
     assert await env.download_file("/tmp/a.txt") == "héllo"
     assert await env.download_file("/tmp/missing") is None
+    await env.stop()
+
+
+async def test_only_a_root_mailbox_file_is_written_as_root() -> None:
+    """Write into the root model mailbox as root, so the box user cannot change a file that root runs."""
+    mailbox, plain = "/tmp/.app-root-model-1/proxy.py", "/tmp/.app-root-model-1/../a.txt"
+    env = novita.NovitaEnvironment(_spec(operation_key=None), clock=FakeClock())
+    await env.start()
+    await env.upload_files({mailbox: "x", plain: "y"})
+    box = next(iter(FakeSandbox.live.values()))
+    assert box.files.writers == {mailbox: "root", plain: None}
     await env.stop()
 
 

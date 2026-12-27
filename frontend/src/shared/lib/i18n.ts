@@ -1,9 +1,7 @@
-import {
-  I18N_MESSAGES_BY_LOCALE,
-  TERMS_BY_LOCALE,
-} from "@/shared/lib/generated/i18n-catalog";
-import { dirForLocale, fallbackChain, type Locale } from "@/shared/lib/locale";
+import { TERMS_BY_LOCALE } from "@/shared/lib/generated/i18n-catalog";
+import { dirForLocale, fallbackChain, intlLocaleTag, type Locale } from "@/shared/lib/locale";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
+import { CODE_MESSAGE_PREFIX, getActiveMessages } from "@/shared/lib/runtime-messages";
 
 export { I18N_KEY } from "@/shared/lib/generated/i18n-catalog";
 
@@ -28,6 +26,28 @@ function isolate(value: unknown, locale: Locale): string {
   if (LATIN_LIKE.test(str)) return `${FSI}${str}${PDI}`;
   return str;
 }
+
+/** Keep a value such as "67.2 MB" in its own order in a right-to-left locale. */
+export function isolateValue(value: string): string {
+  return isolate(value, getActiveLocale());
+}
+
+// A number under one of these names is an amount. Other names can hold a year, a line or an id,
+// where a separator is wrong.
+const AMOUNT_NAMES = new Set(
+  "count n total train_count val_count test_count index current shown max chars rows added removed additions deletions done failed selected skipped deleted tokens".split(
+    " ",
+  ),
+);
+
+/** Add digit groups: 12345 reads "12,345", as in the other numbers of the locale. */
+function groupDigits(value: number, locale: Locale): string {
+  if (!Number.isInteger(value)) return String(value);
+  return new Intl.NumberFormat(intlLocaleTag(locale), { numberingSystem: "latn" }).format(value);
+}
+
+// The unit goes into the isolate of its number, or right-to-left text shows "MB 67.2" and "%30".
+const UNIT_AFTER = /^(?:%| [KMGT]B\b)/;
 
 // Glossary catalogs keyed by locale (generated registry: Hebrew base + every
 // per-locale overlay). Walked via the registry fallback chain, so a locale
@@ -122,7 +142,7 @@ function resolveSubstitutions(
           branches.other ??
           "";
         out += resolveSubstitutions(
-          body.replace(/#/g, isolate(count, locale)),
+          body.replace(/#/g, isolate(groupDigits(count, locale), locale)),
           params,
           locale,
         );
@@ -130,7 +150,18 @@ function resolveSubstitutions(
     } else if (/^[A-Za-z0-9_]+$/.test(inner)) {
       if (inner in params) {
         const value = params[inner];
-        out += value == null ? template.slice(i, close + 1) : isolate(value, locale);
+        if (value == null) {
+          out += template.slice(i, close + 1);
+        } else {
+          const grouped =
+            typeof value === "number" && AMOUNT_NAMES.has(inner)
+              ? groupDigits(value, locale)
+              : String(value);
+          const unit = UNIT_AFTER.exec(template.slice(close + 1))?.[0] ?? "";
+          out += isolate(grouped + unit, locale);
+          i = close + 1 + unit.length;
+          continue;
+        }
       } else {
         out += template.slice(i, close + 1);
       }
@@ -159,36 +190,21 @@ export function formatTemplate(
   return resolveSubstitutions(resolved, params, locale);
 }
 
-// Backend-code catalogs keyed by locale (generated registry: Hebrew base + every
-// per-locale overlay), walked via the registry fallback chain.
-const I18N_CATALOGS: Record<string, Record<string, string>> = I18N_MESSAGES_BY_LOCALE;
-
 /**
  * Resolve a backend i18n code into the active locale, with `{term.x}` term
  * lookups, ICU plural support (`{count, plural, one {} two {} other {}}`), and
  * locale-aware BiDi isolation around every interpolated value.
  *
- * Walks the locale's fallback chain over the per-locale code catalogs, so a
- * code with no translation for the active locale degrades to its fallback.
- * Returns the code unchanged when no template exists at all, so drift is
- * dev-visible.
+ * Reads the active catalog, which the server merged down the locale's fallback
+ * chain, so a code with no translation for the active locale degrades to its
+ * fallback. Returns the code unchanged when no template exists at all, so drift
+ * is dev-visible.
  */
-export function tI18n(
-  code: string,
-  params?: Record<string, unknown>,
-  locale: Locale = getActiveLocale(),
-): string {
-  let template: string | undefined;
-  for (const loc of fallbackChain(locale)) {
-    const value = I18N_CATALOGS[loc]?.[code];
-    if (value !== undefined) {
-      template = value;
-      break;
-    }
-  }
+export function tI18n(code: string, params?: Record<string, unknown>): string {
+  const template = getActiveMessages()[CODE_MESSAGE_PREFIX + code];
   if (template === undefined) {
     reportMissingKey(code);
     return code;
   }
-  return formatTemplate(template, params, locale);
+  return formatTemplate(template, params);
 }

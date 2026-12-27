@@ -8,7 +8,7 @@ import {
   ChatText,
   Trash,
   ArrowSquareOut,
-  RocketLaunch,
+  ChartLineUp,
   type Icon,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -19,6 +19,7 @@ import {
   LIST_ROW_TITLE_CLASS,
 } from "@/shared/ui/list-row";
 import { SelectCheckbox } from "@/shared/ui/select-checkbox";
+import { RemovableRow } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 import { formatStorageSize } from "@/shared/lib/formatters";
 import { msg, type MessageKey } from "@/shared/lib/messages";
@@ -31,7 +32,7 @@ const TYPE_META: Record<
   { icon: Icon; label: MessageKey; href: (id: string) => string | null }
 > = {
   optimization: {
-    icon: RocketLaunch,
+    icon: ChartLineUp,
     label: "storage.type.optimization",
     href: (id) => `/optimizations/${id}`,
   },
@@ -85,7 +86,7 @@ export function StorageItemRow({
   const href = meta.href(item.id);
 
   return (
-    <li
+    <RemovableRow
       className={cn(
         "group flex items-center gap-3 rounded-lg px-2 py-2.5 transition-colors duration-150",
         selected ? "bg-primary-fill/[0.08] hover:bg-primary-fill/[0.12]" : "hover:bg-muted/50",
@@ -100,8 +101,9 @@ export function StorageItemRow({
         <Icon className="size-4" />
       </span>
       <div className="min-w-0 flex-1">
-        <p className={LIST_ROW_TITLE_CLASS}>
-          <bdi>{item.name}</bdi>
+        {/* The name's own direction puts the ellipsis at its end; the fit width keeps it by the icon. */}
+        <p dir="auto" className={cn(LIST_ROW_TITLE_CLASS, "w-fit max-w-full")}>
+          {item.name}
         </p>
         <p className={LIST_ROW_META_CLASS}>
           <span className="truncate">{msg(meta.label)}</span>
@@ -130,7 +132,7 @@ export function StorageItemRow({
                 onNavigate?.();
               }}
             >
-              <ArrowSquareOut className="size-4" />
+              <ArrowSquareOut className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
             </Link>
           </Button>
         )}
@@ -144,6 +146,6 @@ export function StorageItemRow({
           <Trash className="size-4" />
         </Button>
       </div>
-    </li>
+    </RemovableRow>
   );
 }

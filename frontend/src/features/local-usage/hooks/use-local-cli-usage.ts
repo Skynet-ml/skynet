@@ -4,13 +4,14 @@ import * as React from "react";
 import { fetchWithAuthRetry } from "@/shared/lib/api";
 import { getRuntimeEnv, isLocalMode } from "@/shared/lib/runtime-env";
 import type { CliProvider } from "@/features/billing";
+import { ACCOUNT_NAMES_CHANGED_EVENT, ACCOUNTS_CHANGED_EVENT, noteSignIn } from "@/features/local-runtime";
 import type {
   CliLoginResult,
   CliLogoutStatus,
   CliUsageReport,
   CliResetOutcome,
 } from "../lib/cli-usage";
-import { mergeLoadingQuotas } from "../lib/cli-usage";
+import { isRefreshing, mergeLoadingQuotas } from "../lib/cli-usage";
 
 // The backend caches the Claude read for 180 s and each other CLI read for 30 s,
 // so a faster poll only reads the cache.
@@ -23,6 +24,7 @@ const STORED_REPORT_KEY = "skynet.localCliUsage";
 // The last report, kept across mounts and app starts, so a panel that opens
 // shows it at once while the next read runs.
 let lastReport: CliUsageReport | null = null;
+const reportListeners = new Set<() => void>();
 
 function readStoredReport(): CliUsageReport | null {
   try {
@@ -35,6 +37,7 @@ function readStoredReport(): CliUsageReport | null {
 
 function remember(report: CliUsageReport | null): void {
   lastReport = report;
+  reportListeners.forEach((listener) => listener());
   try {
     // The account holds the user's email, so it stays in memory only.
     if (report) window.localStorage.setItem(STORED_REPORT_KEY, JSON.stringify(report, (key, value) => (key === "account" ? undefined : value)));
@@ -52,6 +55,25 @@ async function fetchCliUsage(): Promise<CliUsageReport> {
   return (await res.json()) as CliUsageReport;
 }
 
+function subscribeReport(listener: () => void): () => void {
+  if (isLocalMode()) lastReport ??= readStoredReport();
+  reportListeners.add(listener);
+  return () => reportListeners.delete(listener);
+}
+
+/**
+ * The last CLI usage report that the app read, or null. It starts no read:
+ * a read of Claude's limits runs a real Claude turn, so only the Usage tab
+ * starts one.
+ */
+export function useLastCliUsage(): CliUsageReport | null {
+  return React.useSyncExternalStore(
+    subscribeReport,
+    () => lastReport,
+    () => null,
+  );
+}
+
 /** Use one of the user's free limit resets of `cli`; only Codex has them. */
 export async function postCliReset(cli: CliProvider): Promise<CliResetOutcome> {
   const res = await fetchWithAuthRetry(`${getRuntimeEnv().apiUrl}/local/cli-usage/${cli}/reset`, {
@@ -60,6 +82,15 @@ export async function postCliReset(cli: CliProvider): Promise<CliResetOutcome> {
   if (!res.ok) return "error";
   const body = (await res.json()) as { outcome?: CliResetOutcome };
   return body.outcome ?? "error";
+}
+
+/** Let the app read a provider's stored key for its plan use; true when the backend stored the allow. */
+export async function postProviderAllow(id: string): Promise<boolean> {
+  const res = await fetchWithAuthRetry(
+    `${getRuntimeEnv().apiUrl}/local/cli-usage/providers/${encodeURIComponent(id)}/allow`,
+    { method: "POST" },
+  );
+  return res.ok;
 }
 
 /** A sign-in answer, with the Codex device code that the login-folder sign-in adds. */
@@ -90,12 +121,11 @@ export async function postCliLogout(cli: CliProvider): Promise<CliLogoutStatus> 
 
 /**
  * The local CLI usage report, read again every 30 s while the page is
- * visible, and at once when it becomes visible or the window gets focus. A
+ * visible, and at once when it becomes visible, the window gets focus or an account changes. A
  * Mac app window behind another window stays "visible", so focus matters there. Hosted builds never call the
  * route: it exists only in local mode and answers 404 elsewhere. `reload`
- * reads it again at once, for example after a limit reset. `patch` changes
- * the shown report at once, before the next read. The backend answers at once
- * while a CLI read runs, so the hook reads again each second until it ends.
+ * reads it again at once, for example after a limit reset. The backend answers
+ * at once while a CLI read runs, so the hook reads again each second until it ends.
  */
 export function useLocalCliUsage(): {
   report: CliUsageReport | null;
@@ -104,7 +134,6 @@ export function useLocalCliUsage(): {
   fresh: boolean;
   failed: boolean;
   reload: () => void;
-  patch: (change: (current: CliUsageReport | null) => CliUsageReport | null) => void;
 } {
   const enabled = isLocalMode();
   const [report, setReport] = React.useState<CliUsageReport | null>(lastReport);
@@ -141,7 +170,7 @@ export function useLocalCliUsage(): {
     setLoading(false);
   }, [enabled]);
 
-  const refreshing = report?.clis.some((entry) => entry.quota.refreshing) ?? false;
+  const refreshing = isRefreshing(report);
   React.useEffect(() => {
     if (!refreshing) return;
     const timer = window.setTimeout(load, CLI_USAGE_REFRESH_MS);
@@ -159,26 +188,21 @@ export function useLocalCliUsage(): {
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);
+    // An added, renamed, removed or signed-in account changes the list of limits.
+    window.addEventListener(ACCOUNTS_CHANGED_EVENT, load);
+    window.addEventListener(ACCOUNT_NAMES_CHANGED_EVENT, load);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener("focus", onVisible);
+      window.removeEventListener(ACCOUNTS_CHANGED_EVENT, load);
+      window.removeEventListener(ACCOUNT_NAMES_CHANGED_EVENT, load);
       // Drop an answer that arrives after unmount.
       request.current += 1;
     };
   }, [enabled, load]);
 
-  // A local change wins over a read that started before it: that read can hold the old state.
-  const patch = React.useCallback(
-    (change: (current: CliUsageReport | null) => CliUsageReport | null) => {
-      request.current += 1;
-      remember(change(lastReport));
-      setReport(lastReport);
-    },
-    [],
-  );
-
-  return { report, loading, fresh, failed, reload: load, patch };
+  return { report, loading, fresh, failed, reload: load };
 }
 
 /** What `GET /local/cli-usage/{cli}/login-folder` answers about the CLI in its Mac login folder. */
@@ -193,10 +217,20 @@ async function requestStatus(path: string, init: RequestInit = { method: "POST" 
   return typeof body.status === "string" ? body.status : "error";
 }
 
-/** Read whether the CLI is installed in its login folder, and signed in. */
-export async function getLoginFolder(cli: CliProvider): Promise<LoginFolderStatus> {
+async function readLoginFolder(cli: CliProvider): Promise<LoginFolderStatus> {
   const status = await requestStatus(`${cli}/login-folder`, { method: "GET" });
   return FOLDER_STATUSES.find((item) => item === status) ?? "error";
+}
+
+/**
+ * Read whether the CLI is installed in its login folder, and signed in. Every screen reads the
+ * folder here, so a changed sign-in reaches every open list.
+ */
+export async function getLoginFolder(cli: CliProvider): Promise<LoginFolderStatus> {
+  const folder = await readLoginFolder(cli);
+  // A failed read does not say that the CLI is signed out.
+  if (folder !== "error") noteSignIn(cli, folder === "signed_in");
+  return folder;
 }
 
 /** Install the CLI into its login folder. True when the install worked. */
@@ -272,22 +306,8 @@ function setSetup(cli: CliProvider, change: Partial<CliSetup>) {
   setupListeners.forEach((listener) => listener());
 }
 
-/** CLIs that already had their one automatic sign-in, or that the user signed out of. */
-const autoConnectHolds = new Set<CliProvider>();
-
-/** Keep a CLI from signing in on its own, so a sign-out by the user stays a sign-out. */
-export function holdAutoConnect(cli: CliProvider) {
-  autoConnectHolds.add(cli);
-}
-
-export function autoConnectHeld(cli: CliProvider): boolean {
-  return autoConnectHolds.has(cli);
-}
-
-
 /** Empty the store. Each test starts with an empty store, because the store outlives one mounted view. */
 export function resetSetupsForTests() {
-  autoConnectHolds.clear();
   cancelled.clear();
   setups = { claude: IDLE, codex: IDLE, antigravity: IDLE };
   queue = [];
@@ -370,10 +390,10 @@ const cancelled = new Set<CliProvider>();
 export async function cancelSetup(cli: CliProvider): Promise<void> {
   if (setups[cli].step !== "signing_in") return;
   cancelled.add(cli);
-  // The user chose to pick by hand, so no other CLI may start on its own now.
-  SETUP_CLIS.forEach(holdAutoConnect);
   setSetup(cli, { step: "idle", folder: "signed_out", url: null, userCode: null });
-  await postCliLogout(cli).catch(() => null);
+  const status = await postCliLogout(cli).catch(() => null);
+  // A folder read during the cancel can have seen the sign-in that this logout ended.
+  if (status === "signed_out") noteSignIn(cli, false);
 }
 
 async function setUpOne(cli: CliProvider): Promise<void> {

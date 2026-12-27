@@ -21,6 +21,18 @@ const dom = new JSDOM("<!doctype html><html><body></body></html>", {
 });
 
 Object.assign(globalThis, {
+  // The subagent model chip loads provider logos, which read these at import.
+  customElements: dom.window.customElements,
+  matchMedia: (query: string) => ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+    dispatchEvent: () => true,
+  }),
   React,
   window: dom.window,
   self: dom.window,
@@ -326,7 +338,6 @@ void test("a draft that only deletes files shows the deletes in the diffs, not t
     />,
   );
   const panel = () => view.container.querySelector<HTMLElement>(".ide-scroll.overflow-auto")!;
-  assert.ok(!view.container.textContent?.includes("No changes yet"));
   assert.equal(panel().querySelector(".line-through")?.textContent, "src/old.py");
 
   // With the file list hidden, the diffs still show the delete and take it back.

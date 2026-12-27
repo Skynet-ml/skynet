@@ -431,6 +431,7 @@ def create_analytics_router(*, job_store) -> APIRouter:
                 # progress/log count-folding, whose IN(...) aggregate scans
                 # cost real time at the 10k-row cap.
                 with_counts=False,
+                with_repo=False,
             )
 
         return cached_scan(("list", username, status), run)
@@ -828,6 +829,7 @@ def create_analytics_router(*, job_store) -> APIRouter:
                     limit=_ANALYTICS_JOB_HARD_CAP,
                     offset=0,
                     with_counts=False,
+                    with_repo=False,
                 ),
             )
         else:
@@ -839,6 +841,7 @@ def create_analytics_router(*, job_store) -> APIRouter:
                     limit=_ANALYTICS_JOB_HARD_CAP,
                     offset=0,
                     with_counts=False,
+                    with_repo=False,
                 ),
             )
         truncated = len(all_jobs_raw) >= _ANALYTICS_JOB_HARD_CAP

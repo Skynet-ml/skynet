@@ -36,7 +36,7 @@ after(() => dom.window.close());
 const { createRoot } = await import("react-dom/client");
 const { RetryCountdownButton } = await import("./retry-countdown-button");
 
-void it("counts down each second and retries by itself at zero", async () => {
+void it("counts down each second, retries by itself at zero, and tells a click from that retry", async () => {
   mock.timers.enable({ apis: ["setInterval", "Date"], now: 1_000_000 });
   // The button uses window timers; jsdom has its own, so route them to the mocked ones.
   Object.assign(dom.window, {
@@ -45,10 +45,10 @@ void it("counts down each second and retries by itself at zero", async () => {
   });
   const host = document.getElementById("root")!;
   const root = createRoot(host);
-  let retries = 0;
+  const retries: boolean[] = [];
   try {
     await React.act(async () =>
-      root.render(<RetryCountdownButton seconds={3} onRetry={() => retries++} />),
+      root.render(<RetryCountdownButton seconds={3} onRetry={(automatic) => retries.push(automatic)} />),
     );
     assert.match(host.textContent ?? "", /Retry in 3s/);
     const button = host.querySelector("button")!;
@@ -56,14 +56,16 @@ void it("counts down each second and retries by itself at zero", async () => {
 
     await React.act(async () => mock.timers.tick(1000));
     assert.match(host.textContent ?? "", /Retry in 2s/);
-    assert.equal(retries, 0);
+    assert.deepEqual(retries, []);
+    await React.act(async () => button.click());
+    assert.deepEqual(retries, [false]);
 
     await React.act(async () => mock.timers.tick(2000));
     assert.match(host.textContent ?? "", /Retry in 0s/);
-    assert.equal(retries, 1);
+    assert.deepEqual(retries, [false, true]);
 
     await React.act(async () => mock.timers.tick(5000));
-    assert.equal(retries, 1);
+    assert.deepEqual(retries, [false, true]);
   } finally {
     await React.act(async () => root.unmount());
     mock.timers.reset();

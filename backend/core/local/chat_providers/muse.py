@@ -23,21 +23,22 @@ import contextlib
 import json
 import os
 import re
-import signal
 import tempfile
 import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from core.local import cli_settings
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -58,9 +59,13 @@ from core.local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
     mcp_name,
+    unsent_text,
 )
-from core.local.claude_code import find_cli, search_path
+from core.local.chat_providers.kept_clis import record_cli, stop_cli
+from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
+from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
 from core.local.cli_probe import cli_env
+from core.platform_compat import new_group_kwargs
 
 PROVIDER_ID = "muse"
 # T3 sends Muse's own default by omitting ``modelId``.
@@ -72,16 +77,41 @@ _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 _CLIENT_INFO = {"name": "skynet", "title": "Skynet", "version": "1"}
 _EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"})
+# T3's FALLBACK_EFFORTS, for a model whose levels Muse does not know.
+_FALLBACK_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+# T3's Muse modes: Muse has no edits-only policy.
+_MODES = (ChatMode.SUPERVISED, ChatMode.AUTO, ChatMode.FULL_ACCESS)
 # T3 draws these tools as their own rows (to-do list, question, workflow), not as tool items.
 _TOOLS_WITH_NATIVE_ROWS = frozenset({"write_todos", "request_user_input", "workflow"})
 # Muse's skill-reminder child runs on every model step; T3 treats it as housekeeping.
 _HIDDEN_KINDS = frozenset({"userMessage", "reminderChild"})
 _MAX_FREE_TEXT = 500
 _EOF = object()
+# Muse pushes its plan limits in ``usage/changed``; it has no pull call. The Usage tab reads the last push.
+_last_usage: dict[str, Any] | None = None
+
+
+def last_usage() -> dict[str, Any] | None:
+    """Return the last ``usage/changed`` payload that Muse pushed in this backend process.
+
+    Returns:
+        The payload, or ``None`` before the first push.
+    """
+    return _last_usage
+
+
+# Muse runs this built-in by a request, and ``skill/list`` leaves it out.
+_COMPACT = "compact"
+# The error code of ``turn/start`` for a skill that Muse does not have (``skillNotFound``).
+_NO_SKILL = -32032
 
 
 class MuseRpcError(RuntimeError):
     """Muse answered with a JSON-RPC error, or went away."""
+
+
+class MuseSkillError(MuseRpcError):
+    """Muse does not know the skill of ``turn/start``."""
 
 
 class MuseResumeError(MuseRpcError):
@@ -94,7 +124,13 @@ def _env() -> dict[str, str]:
     Returns:
         The environment, with the usual CLI install folders on PATH and auto-update off.
     """
-    return {**cli_env(), "PATH": search_path(), "MUSE_NO_AUTO_UPDATE": "1"}
+    return {
+        **cli_env(),
+        **windows_env(),
+        **cli_settings.user_env("muse"),
+        "PATH": search_path(),
+        "MUSE_NO_AUTO_UPDATE": "1",
+    }
 
 
 def command_id() -> str:
@@ -515,7 +551,9 @@ class MuseChatSession:
         self._context: tuple[int, int | None] | None = None
         self._tokens: tuple[int | None, int | None, int | None, int | None] = (None, None, None, None)
 
-    async def _start(self, args: list[str], cwd: Path, env: dict[str, str], capabilities: list[str]) -> None:
+    async def _start(
+        self, args: list[str], cwd: Path, env: dict[str, str], capabilities: list[str], launcher: Path | None = None
+    ) -> None:
         """Start ``muse serve`` and run the MSP handshake.
 
         Args:
@@ -523,24 +561,26 @@ class MuseChatSession:
             cwd: The process's working folder.
             env: The process environment.
             capabilities: The capabilities to request in ``initialize``.
+            launcher: The program to start in the place of ``muse``.
 
         Raises:
             MuseRpcError: When the binary is missing or the handshake fails.
         """
-        binary = self._binary or find_cli("muse")
+        binary = str(launcher) if launcher else self._binary or find_cli("muse")
         if binary is None:
             raise MuseRpcError("the muse CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             *args,
             cwd=str(cwd),
             env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
         result = await self._request(
             "initialize",
@@ -624,6 +664,8 @@ class MuseChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(MuseRpcError("muse stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -646,7 +688,8 @@ class MuseChatSession:
             if future is not None and not future.done():
                 error = message.get("error")
                 if error is not None:
-                    future.set_exception(MuseRpcError(str((error or {}).get("message") or error)))
+                    failure = MuseSkillError if error.get("code") == _NO_SKILL else MuseRpcError
+                    future.set_exception(failure(str(error.get("message") or error)))
                 else:
                     future.set_result(message.get("result"))
             return
@@ -660,6 +703,12 @@ class MuseChatSession:
                 await self._send({"jsonrpc": "2.0", "id": message["id"], **reply})
             return
         params = message.get("params") or {}
+        if method == "usage/changed":
+            # The limits belong to the account, not the session, and can arrive between turns.
+            global _last_usage
+            if isinstance(params, dict):
+                _last_usage = params
+            return
         if params.get("sessionId") != self._session_id:
             return
         if method == "session/contextUsage":
@@ -860,6 +909,10 @@ class MuseChatSession:
             # A subagent or workflow outlives a turn that ends well; T3 leaves it running.
             if seen.kind in ("subagent", "workflow") and status == "completed":
                 continue
+            # Unlike T3: without an exit code nothing proves that the command finished, so the turn shows it as lost.
+            unproven = tool_presentation(seen.item)[0] == "command" and not isinstance(seen.item.get("exitCode"), int)
+            if unproven and status == "completed":
+                continue
             self._on_tool(item_id, seen.item, seen, status)
         self._turn_id = None
         self._compacting = False
@@ -948,8 +1001,8 @@ class MuseChatSession:
             text: The item's full text so far.
             event: The event type to send.
         """
-        if len(text) > len(seen.text) and text.startswith(seen.text):
-            self._events.put_nowait(event(text[len(seen.text) :]))
+        if rest := unsent_text(text, seen.text):
+            self._events.put_nowait(event(rest))
             seen.text = text
 
     def _on_delta(self, params: dict[str, Any]) -> None:
@@ -1046,7 +1099,8 @@ class MuseChatSession:
         """
         resume_id = config.resume_id
         self._mode = config.mode
-        await self._start(launch_args(config.mode), config.cwd, {**_env(), **config.env}, ["sessionMcp"])
+        env = {**_env(), **config.env}
+        await self._start(launch_args(config.mode), config.cwd, env, ["sessionMcp"], config.launcher)
         mcp = config.mcp
         session_config = {
             "mcpServers": {
@@ -1076,7 +1130,8 @@ class MuseChatSession:
                 **({"modelId": model} if model else {}),
                 "providerId": _META,
                 "approvalMode": approval_mode(config.mode),
-                "permissionProfile": profile,
+                # A run's host keeps no session log, and Muse refuses a profile there: its launch flags decide.
+                **({} if config.launcher else {"permissionProfile": profile}),
             },
         )
         self._model = model
@@ -1091,6 +1146,28 @@ class MuseChatSession:
             return
         await self._command("session/setModel", {"model": {"modelId": model, "providerId": _META}})
         self._model = model
+
+    async def _command_rows(self) -> tuple[dict[str, Any], ...]:
+        """Read the skills of the open session, and add ``/compact``, which has a request of its own.
+
+        Returns:
+            The command rows; a skill's name is its selector.
+        """
+        result = await self._request("skill/list", {"sessionId": self._session_id})
+        listed = result.get("skills") if isinstance(result, dict) else None
+        rows = [skill for skill in listed or [] if isinstance(skill, dict)]
+        return (
+            {"name": _COMPACT},
+            *(
+                {
+                    "name": skill.get("selector"),
+                    "description": skill.get("description"),
+                    "hint": skill.get("argumentHint"),
+                    "aliases": skill.get("aliases"),
+                }
+                for skill in rows
+            ),
+        )
 
     async def run_turn(self, config: SessionConfig, prompt: str) -> AsyncIterator[ProviderEvent]:
         """Send one user message and stream the turn's events.
@@ -1114,7 +1191,8 @@ class MuseChatSession:
             yield TurnCompleted(self._session_id or config.resume_id, "error", unsupported)
             return
         effort = config.options.effort if config.options.effort in _EFFORTS else None
-        compact = not config.attachments and prompt.strip().lower() == "/compact"
+        typed = split_command(prompt.strip())
+        compact = not config.attachments and typed is not None and typed[0].lower() == _COMPACT
         try:
             # T3 puts its runtime instructions in each turn's input, before the user's text.
             parts = [
@@ -1123,12 +1201,27 @@ class MuseChatSession:
             ]
             await self._ensure_session(config)
             await self._select_model(config.model)
+            if typed and not compact:
+                rows = await self._command_rows()
+                yield CommandsListed(rows)
+                text, known = resolve_command(clean(rows), prompt.strip())
+                skill = split_command(text) if known == "command" else None
+                if known == "unknown":
+                    yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt.strip()))
+                    return
+                if skill:
+                    # Muse reads a skill only from its own input part; as text it is a paid question to the model.
+                    part = {"type": "skill", "selector": skill[0], **({"arguments": skill[1]} if skill[1] else {})}
+                    parts = [*parts[: -len(prompt_parts(prompt, config.attachments))], part]
+                    parts += prompt_parts("", config.attachments)
             if self._stop_requested:
                 # A Stop during the setup sends no prompt, so no tool runs after it.
                 yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
                 return
             self._items = {}
             self._joined = set()
+            # A context fill before this turn's first token report must not resend the last turn's counts (SKY-1353).
+            self._tokens = (None, None, None, None)
             self._turn_id = turn_id
             self._compacting = compact
             if compact:
@@ -1163,7 +1256,9 @@ class MuseChatSession:
             self._turn_id = None
             self._compacting = False
             failed = isinstance(exc, MuseResumeError)
-            if stopped:
+            if isinstance(exc, MuseSkillError):
+                yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt.strip()))
+            elif stopped:
                 yield TurnCompleted(self._session_id, "interrupted")
             elif failed:
                 # Like codex: a failed resume lets the caller run the turn again in a new session.
@@ -1239,7 +1334,7 @@ class MuseChatSession:
             },
         )
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event with ``userInput/answer``.
 
         An empty or invalid answer, which Muse would reject, cancels the question instead.
@@ -1247,18 +1342,25 @@ class MuseChatSession:
         Args:
             request_id: The event's request id, the ``userInputId``.
             answers: The picked labels or typed text per question id.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         questions = self._questions.pop(request_id, None)
         if questions is None:
-            return
+            return False
         entries = [answer(raw, answers.get(str(raw.get("id"))) or []) for raw in questions]
-        with contextlib.suppress(MuseRpcError):
-            if all(entry is not None for entry in entries):
+        valid = all(entry is not None for entry in entries)
+        try:
+            if valid:
                 await self._command("userInput/answer", {"userInputId": request_id, "answers": entries})
             else:
                 await self._command(
                     "userInput/cancel", {"userInputId": request_id, "reason": "The user did not answer."}
                 )
+        except MuseRpcError:
+            return False
+        return valid
 
     async def steer(self, text: str) -> bool:
         """Add a message to the running turn with ``turn/steer`` (T3 ``steerTurn``).
@@ -1297,15 +1399,8 @@ class MuseChatSession:
     async def close(self) -> None:
         """Kill Muse's process group. Safe to call twice."""
         proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        if proc is not None:
+            await stop_cli(proc, _STOP_GRACE_SECONDS)
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -1320,24 +1415,47 @@ class MuseChatSession:
         models: list[ProviderModel] = []
         seen: set[str] = set()
         try:
-            with tempfile.TemporaryDirectory(prefix="skynet-muse-") as folder:
-                args = ["serve", "--disable-shell", "--disable-write", "--no-session-log"]
-                await self._start(args, Path(folder), _env(), [])
-                result = await self._request("model/list", {})
-                for row in result.get("models") or []:
-                    model_id = str(row["modelId"])
-                    if row.get("providerId") != _META or model_id in seen:
-                        continue
-                    seen.add(model_id)
-                    label = str(row.get("displayLabel") or "").strip() or model_id
-                    if label == model_id and label.startswith("muse-"):
-                        label = " ".join(word[:1].upper() + word[1:] for word in label.split("-"))
-                    models.append(ProviderModel(model_id, label))
+            with tempfile.TemporaryDirectory(prefix="skynet-muse-", ignore_cleanup_errors=True) as folder:
+                try:
+                    args = ["serve", "--disable-shell", "--disable-write", "--no-session-log"]
+                    await self._start(args, Path(folder), _env(), [])
+                    result = await self._request("model/list", {})
+                    for row in result.get("models") or []:
+                        model_id = str(row["modelId"])
+                        if row.get("providerId") != _META or model_id in seen:
+                            continue
+                        seen.add(model_id)
+                        label = str(row.get("displayLabel") or "").strip() or model_id
+                        if label == model_id and label.startswith("muse-"):
+                            label = " ".join(word[:1].upper() + word[1:] for word in label.split("-"))
+                        variants = row.get("variants")
+                        reported = variants if isinstance(variants, list) else _FALLBACK_EFFORTS
+                        efforts = tuple(level for level in reported if level in _EFFORTS)
+                        models.append(ProviderModel(model_id, label, efforts, modes=_MODES))
+                finally:
+                    # Windows removes no folder that a live process works in.
+                    await self.close()
         except (MuseRpcError, OSError, KeyError, TypeError, AttributeError):
             return []
+        return models
+
+    async def list_commands(self, folder: Path) -> list[CliCommand]:
+        """Read Muse's skills for a folder on a read-only host that keeps no session log.
+
+        Args:
+            folder: The folder.
+
+        Returns:
+            The commands.
+        """
+        try:
+            args = ["serve", "--disable-shell", "--disable-write", "--no-session-log"]
+            await self._start(args, folder, _env(), [])
+            self._session_id = command_id()
+            await self._command("session/start", {"workspaceRoot": str(folder), "providerId": _META})
+            return clean(await self._command_rows())
         finally:
             await self.close()
-        return models
 
 
 class _MuseFactory:
@@ -1347,7 +1465,7 @@ class _MuseFactory:
     label = "Muse"
     binary = "muse"
     # No rollback: T3's Muse declares canRollbackThread false (provider-muse capabilities.ts).
-    capabilities = frozenset({"attachments", "effort", "interrupt", "steer", "user_input"})
+    capabilities = frozenset({"attachments", "auto_review", "effort", "interrupt", "steer", "user_input", "todo_list"})
 
     def available(self) -> bool:
         """Return whether ``muse`` is on this host.
@@ -1364,6 +1482,18 @@ class _MuseFactory:
             The models, or ``[]``.
         """
         return await MuseChatSession().list_models()
+
+    async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
+        """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
+
+        Args:
+            env: Not used: Muse has one account.
+
+        Returns:
+            The commands.
+        """
+        with tempfile.TemporaryDirectory(prefix="skynet-muse-", ignore_cleanup_errors=True) as empty:
+            return await MuseChatSession().list_commands(Path(empty))
 
     def create(self) -> MuseChatSession:
         """Return a new session.

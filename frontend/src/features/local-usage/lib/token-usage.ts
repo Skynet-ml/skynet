@@ -144,7 +144,6 @@ export interface ProviderUsage {
     output: number;
     other: number;
   };
-  costBySpeed: { standard: number; fast: number; ultrafast: number; premium: number };
   models: ModelRow[];
   /** One point for each day or hour of the period, oldest first, with zeros where nothing ran. */
   series: PeriodPoint[];
@@ -214,7 +213,6 @@ export function providerUsage(report: TokenReport, provider: string): ProviderUs
     records: 0,
     unpricedShare: 0,
     costByType: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0, other: 0 },
-    costBySpeed: { standard: 0, fast: 0, ultrafast: 0, premium: 0 },
     models: [],
     series: [],
   };
@@ -240,9 +238,6 @@ export function providerUsage(report: TokenReport, provider: string): ProviderUs
       usage.costByType.output += bucket.category_cost_usd.output;
     }
     usage.costByType.other += unsplitCost(bucket);
-    usage.costBySpeed.fast += bucket.fast_cost_usd;
-    usage.costBySpeed.ultrafast += bucket.ultrafast_cost_usd;
-    usage.costBySpeed.premium += bucket.speed_premium_usd;
     const row = models.get(bucket.model) ?? {
       model: bucket.model,
       cost: 0,
@@ -262,10 +257,6 @@ export function providerUsage(report: TokenReport, provider: string): ProviderUs
     point.tokens += tokens;
     series.set(key, point);
   }
-  usage.costBySpeed.standard = Math.max(
-    0,
-    usage.cost - usage.costBySpeed.fast - usage.costBySpeed.ultrafast,
-  );
   usage.unpricedShare = usage.tokens > 0 ? unpricedTokens / usage.tokens : 0;
   usage.models = [...models.values()]
     .map((row) => ({ ...row, unpriced: row.records > 0 && row.unpricedRecords >= row.records }))

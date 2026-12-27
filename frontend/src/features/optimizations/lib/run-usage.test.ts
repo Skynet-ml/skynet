@@ -4,7 +4,6 @@ import {
   availableGroupings,
   formatCachedInput,
   groupUsage,
-  hasProviderSpend,
   showsCache,
   UNATTRIBUTED,
   usageTotal,
@@ -18,13 +17,11 @@ const row = (over: Partial<RunUsageRow>): RunUsageRow => ({
   candidate: null,
   billing: "skynet",
   charged_cents: 0,
-  provider_cents: null,
   calls: 0,
   input_tokens: 0,
   output_tokens: 0,
   latency_ms_total: 0,
   latency_calls: 0,
-  unpriced_calls: 0,
   pending_calls: 0,
   ...over,
 });
@@ -84,23 +81,6 @@ describe("groupUsage", () => {
     assert.equal(proposer.avgLatencyMs, 150);
     const scorer = groupUsage(rows, "role").find((g) => g.key === "scorer");
     assert.equal(scorer?.avgLatencyMs, null);
-  });
-
-  it("marks a group unpriced only when every call lacked a price", () => {
-    const groups = groupUsage(
-      [row({ calls: 2, unpriced_calls: 2 }), row({ model: "x/y", calls: 2, unpriced_calls: 1 })],
-      "model",
-    );
-    assert.equal(groups.find((g) => g.key === "openai/gpt-5")?.unpriced, true);
-    assert.equal(groups.find((g) => g.key === "x/y")?.unpriced, false);
-  });
-
-  it("sums provider charges and leaves them null when no row has one", () => {
-    const withByok = [row({ billing: "byok", provider_cents: 3 }), row({ billing: "byok", provider_cents: 4 })];
-    assert.equal(groupUsage(withByok, "role")[0].providerCents, 7);
-    assert.equal(groupUsage(rows, "role")[0].providerCents, null);
-    assert.equal(hasProviderSpend(withByok), true);
-    assert.equal(hasProviderSpend(rows), false);
   });
 });
 
@@ -185,5 +165,33 @@ describe("showsCache", () => {
       showsCache(usageTotal([row({ cache_write_tokens: 400, cache_savings_cents: -0.1 })])),
       true,
     );
+  });
+});
+
+describe("own-key rows", () => {
+  const own = (over: Partial<RunUsageRow>) => row({ billing: "own_key", calls: 1, ...over });
+
+  it("sums the reported cost apart from what Skynet charged", () => {
+    const total = usageTotal([
+      row({ charged_cents: 4, calls: 2 }),
+      own({ own_key_cost_cents: 30, input_tokens: 10 }),
+      own({ own_key_cost_cents: 12 }),
+    ]);
+    assert.equal(total.chargedCents, 4);
+    assert.equal(total.ownKeyCents, 42);
+    assert.equal(total.ownKeyCalls, 2);
+    assert.equal(total.callsWithoutUsage, 0);
+  });
+
+  it("has no cost for a group when one of its calls reported none, in any order", () => {
+    const known = own({ own_key_cost_cents: 30 });
+    const unknown = own({ own_key_cost_cents: null, calls_without_usage: 1 });
+    for (const pair of [
+      [known, unknown],
+      [unknown, known],
+    ]) {
+      assert.equal(usageTotal(pair).ownKeyCents, null);
+      assert.equal(usageTotal(pair).callsWithoutUsage, 1);
+    }
   });
 });

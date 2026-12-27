@@ -5,6 +5,7 @@ from __future__ import annotations
 import gzip
 import io
 import json
+import random
 import tarfile
 from collections.abc import Iterator
 from pathlib import Path
@@ -103,6 +104,31 @@ def test_a_tree_turns_into_an_archive_and_back_to_the_same_id(trees: TreeStore) 
     assert tar_to_tree(trees, RUN, data) == root
 
 
+def test_the_gzip_level_changes_no_content_and_an_archive_of_another_level_unpacks(
+    trees: TreeStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tar bytes are the same at the old level 9, and the archives of both levels give the same tree id."""
+    text = b"".join(b"line %d of a text that packs well\n" % n for n in range(5000))
+    root = trees.put_tree(
+        RUN,
+        [
+            TreeEntry("empty", "file", trees.put_blob(RUN, b"")),
+            TreeEntry("link", "symlink", trees.put_blob(RUN, b"text.txt")),
+            TreeEntry("raw.bin", "file", trees.put_blob(RUN, random.Random(1).randbytes(200_000))),
+            TreeEntry("run.sh", "exec", trees.put_blob(RUN, b"#!/bin/sh\n")),
+            TreeEntry("text.txt", "file", trees.put_blob(RUN, text)),
+        ],
+    )
+
+    now = tree_to_tar(trees, RUN, root)
+    monkeypatch.setattr(tree_helpers, "ARCHIVE_GZIP_LEVEL", 9)
+    before = tree_to_tar(trees, RUN, root)
+
+    assert len(before) < len(now) < len(before) * 1.1
+    assert gzip.decompress(now) == gzip.decompress(before)
+    assert tar_to_tree(trees, RUN, now) == tar_to_tree(trees, RUN, before) == root
+
+
 def test_an_archive_from_tar_with_a_dot_root_gives_the_same_tree(trees: TreeStore, tmp_path: Path) -> None:
     """A ``tar -C dir .`` archive names its members ``./name``; the tree has no ``.`` entry."""
     folder = tmp_path / "box"
@@ -134,6 +160,46 @@ def test_a_tree_the_run_cannot_see_is_a_lookup_error(trees: TreeStore) -> None:
     """An unknown tree id gives no archive."""
     with pytest.raises(LookupError):
         tree_to_tar(trees, RUN, "0" * 64)
+
+
+@pytest.mark.parametrize("mode", ["file", "exec", "symlink", "tree"])
+def test_a_missing_object_anywhere_in_the_tree_is_a_lookup_error(trees: TreeStore, mode: str) -> None:
+    """One entry that the run cannot see stops the archive, among entries that it can see."""
+    blob = trees.put_blob(RUN, b"x\n")
+    sub = trees.put_tree(RUN, [TreeEntry("a", "file", blob), TreeEntry("b", mode, "0" * 64)])
+    root = trees.put_tree(RUN, [TreeEntry("sub", "tree", sub), TreeEntry("z", "file", blob)])
+    trees._step_log.flush()
+
+    with pytest.raises(LookupError, match="0" * 64):
+        tree_to_tar(trees, RUN, root)
+
+
+def test_an_archive_keeps_the_entry_order_with_few_reads(trees: TreeStore, monkeypatch) -> None:
+    """A folder comes just before its content, each name in tree order, and equal files each get their bytes."""
+    shared = trees.put_tree(RUN, [TreeEntry("same", "exec", trees.put_blob(RUN, b"same"))])
+    folders = []
+    for n in range(20):
+        files = [TreeEntry(f"f{i}", "file", trees.put_blob(RUN, f"{n} {i}".encode())) for i in range(20)]
+        folder = trees.put_tree(RUN, [*files, TreeEntry("m", "tree", shared)])
+        folders.append(TreeEntry(f"d{n:02}", "tree", folder))
+    link = TreeEntry("link", "symlink", trees.put_blob(RUN, b"d00/f0"))
+    root = trees.put_tree(RUN, [*folders, link, TreeEntry("empty", "file", trees.put_blob(RUN, b""))])
+    trees._step_log.flush()
+    reads = []
+    get = LocalObjectStore.get
+    monkeypatch.setattr(LocalObjectStore, "get", lambda *args: reads.append(args) or get(*args))
+
+    members = _members(tree_to_tar(trees, RUN, root))
+
+    expected: list[tuple[str, tuple[str, bytes | str]]] = []
+    for n in range(20):
+        expected.append((f"d{n:02}", ("dir", "")))
+        expected += [(f"d{n:02}/f{i}", ("file", f"{n} {i}".encode())) for i in sorted(range(20), key=str)]
+        expected += [(f"d{n:02}/m", ("dir", "")), (f"d{n:02}/m/same", ("exec", b"same"))]
+    expected += [("empty", ("file", b"")), ("link", ("link", "d00/f0"))]
+    assert list(members.items()) == expected
+    # One GET for each of the three folder levels and one for all the files.
+    assert len(reads) == 4
 
 
 @pytest.mark.parametrize("error_type", [FenceLostError, GrantDeniedError, BoxFailureError])
@@ -271,7 +337,7 @@ def test_a_refused_archive_stores_no_blob(trees: TreeStore, monkeypatch: pytest.
     assert stored == []
 
 
-@pytest.mark.parametrize("name", [".git/config", "sub/.GIT/x", ".Git"])
+@pytest.mark.parametrize("name", [".git/config", "sub/.GIT/x", ".Git", ".git./config", "GIT~1/config"])
 def test_a_git_path_part_in_any_letter_case_is_a_bad_archive(trees: TreeStore, name: str) -> None:
     """A member with a ``.git`` part in any letter case is refused with a clear reason (SKY-810).
 

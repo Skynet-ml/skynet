@@ -7,7 +7,8 @@
 
 import * as React from "react";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { dirForLocale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
@@ -79,7 +80,20 @@ export function LegalDialog({
               {msg("legal.load_failed")}
             </p>
           ) : kind ? (
-            <LoadingState className="h-full" />
+            <SkeletonStatus>
+              <Skeleton height={260} borderRadius={16} containerClassName="block leading-none" />
+              {Array.from({ length: 3 }, (_, section) => (
+                <div key={section} className="mx-auto max-w-4xl pt-10">
+                  <div className="mb-3 text-lg">
+                    <Skeleton width="38%" />
+                  </div>
+                  <div className="text-base leading-7">
+                    <Skeleton count={3} />
+                    <Skeleton width="64%" />
+                  </div>
+                </div>
+              ))}
+            </SkeletonStatus>
           ) : null}
         </div>
       </DialogContent>

@@ -18,17 +18,18 @@ import {
   type SharedItemKind,
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { canLowerToViewer } from "@/shared/lib/shared-with-me";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { DotsThree, Eye, MinusCircle, SignOut } from "@/shared/ui/icons";
+import { DotsThree, Eye, EyeSlash, UserMinus } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 
 export interface SharedItemRef {
@@ -149,12 +150,11 @@ export function useSharedItemActions(
 
 /** The menu entries for a shared item, for use inside a compact popover. */
 export function SharedItemMenuItems({ actions }: { actions: SharedItemActions }) {
-  const isRtl = getActiveDir() === "rtl";
   return (
     <>
       <PopoverPrimitive.Close asChild>
         <button type="button" onClick={actions.hide} className={COMPACT_POPOVER_ITEM_CLASS}>
-          <MinusCircle className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+          <EyeSlash className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
           <span className="flex-1 text-start">{msg("shared_with_me.hide")}</span>
         </button>
       </PopoverPrimitive.Close>
@@ -179,8 +179,8 @@ export function SharedItemMenuItems({ actions }: { actions: SharedItemActions })
             "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
           )}
         >
-          <SignOut
-            className={cn(COMPACT_POPOVER_ICON_CLASS, "text-destructive", isRtl && "-scale-x-100")}
+          <UserMinus
+            className={cn(COMPACT_POPOVER_ICON_CLASS, "text-destructive")}
             aria-hidden="true"
           />
           <span className="flex-1 text-start">{msg("shared_with_me.remove")}</span>
@@ -208,7 +208,6 @@ export function SharedItemMenu({
             variant="ghost"
             size="icon-sm"
             className="text-muted-foreground hover:text-foreground"
-            autoTooltip={false}
             aria-label={formatMsg("shared_with_me.menu", { name: item.name })}
           >
             <DotsThree className="size-4" aria-hidden="true" />
@@ -221,8 +220,10 @@ export function SharedItemMenu({
             sideOffset={6}
             collisionPadding={8}
             className={COMPACT_POPOVER_PANEL_CLASS}
+            onKeyDown={moveByMenuKeys}
             onClick={(e) => e.stopPropagation()}
           >
+            <SlidingHighlight />
             <SharedItemMenuItems actions={actions} />
           </PopoverPrimitive.Content>
         </PopoverPrimitive.Portal>

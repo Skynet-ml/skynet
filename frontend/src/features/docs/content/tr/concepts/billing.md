@@ -61,16 +61,16 @@ Skynet, sağlayıcı maliyetinin üzerine iki ücret uygular.
 
 | Ücret                             | Geçerli varsayılan                          | Neye uygulanır                                              |
 | --------------------------------- | ------------------------------------------- | ----------------------------------------------------------- |
-| Bakiye yükleme ücreti             | Tutarın %12,5'i, artı 0,35 $                | Her bakiye yükleme                                          |
-| Kullanım marjı                    | Sağlayıcı maliyeti × 1,15 (maliyet artı %15) | Skynet'in anahtarlarıyla yapılan model çağrıları ve sandbox işlem gücü |
+| Bakiye yükleme ücreti             | Tutarın %5,4'ü, artı 0,30 $                 | Her bakiye yükleme                                          |
+| Kullanım marjı                    | Sağlayıcı maliyeti × 1,055 (maliyet artı %5,5) | Skynet'in anahtarlarıyla yapılan model çağrıları                       |
 
 ### Bakiye yükleme ücreti
 
-Skynet yüzde kısmını bir sonraki sente yukarı yuvarlar ve ardından 0,35 $ ekler. Örneğin 20 $'lık bir bakiye yüklemenin ücreti 2,85 $'dır. Bakiye yükleme ekranı, ödeme yapmadan önce ücreti gösterir.
+Skynet yüzde kısmını bir sonraki sente yukarı yuvarlar ve ardından 0,30 $ ekler. Örneğin 20 $'lık bir bakiye yüklemenin ücreti 1,38 $'dır. Bakiye yükleme ekranı, ödeme yapmadan önce ücreti gösterir.
 
 ### Kullanım marjı
 
-Skynet sağlayıcı maliyetini kullanım marjıyla çarpar. Marj, Skynet'in ödediği model çağrılarına ve sandbox işlem gücüne uygulanır. Rezervasyonlar, başlamak için gereken tutar ve uygulamadaki model fiyatları marjı zaten içerir.
+Skynet sağlayıcı maliyetini kullanım marjıyla çarpar. Marj, Skynet'in ödediği model çağrılarına uygulanır. Sandbox işlem gücü, marj eklenmeden sağlayıcı maliyetinden ücretlendirilir. Rezervasyonlar, başlamak için gereken tutar ve uygulamadaki model fiyatları marjı zaten içerir.
 
 Skynet bir model çağrısının sağlayıcı maliyetini şu sırayla bulur:
 
@@ -104,7 +104,7 @@ Depo kodunuz ve puanlayıcınız bir sandbox içinde çalışır. Skynet sandbox
 
 1. Bir sandbox başlamadan önce Skynet, çalıştırmanın limitinden bir tutar ayırır.
 2. Sandbox bittiğinde Skynet, sandbox sağlayıcısının bildirdiği nihai kullanımı tahsil eder.
-3. Kullanım marjı sandbox işlem gücüne uygulanır.
+3. Skynet, sandbox işlem gücüne marj eklemez.
 
 Sandbox işlem gücü, model çağrıları kendi anahtarınızı kullandığında da çalıştırmanın harcama limitine dahildir. Kurulum kontrollerindeki sandbox kullanımı, kurulum limite dahil edilmedikçe bakiyenizden ödenir.
 

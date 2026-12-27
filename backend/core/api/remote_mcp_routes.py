@@ -28,7 +28,7 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.providers.openapi.routing import MCPType, RouteMap
 
 from ..config import settings
-from .mcp_mount import AGENT_TAG, _trim_tool_spec
+from .mcp_mount import AGENT_TAG, _trim_tool_spec, agent_openapi
 from .mcp_oauth import SCOPE_READ, SCOPE_WRITE
 from .remote_mcp import McpExtension, _principal
 
@@ -70,7 +70,14 @@ def _b64url(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def session_token(username: str, secret: str, now: int | None = None) -> str:
+def session_token(
+    username: str,
+    secret: str,
+    now: int | None = None,
+    seconds: int = _SESSION_TOKEN_SECONDS,
+    *,
+    link_id: str | None = None,
+) -> str:
     """Sign a short-lived backend session token for ``username``.
 
     The token has the shape that ``get_authenticated_user`` accepts from the
@@ -80,6 +87,8 @@ def session_token(username: str, secret: str, now: int | None = None) -> str:
         username: The account the token acts for.
         secret: The backend auth secret.
         now: The issue time in Unix seconds; the current time when omitted.
+        seconds: How long the token is valid.
+        link_id: The Mac link that the token acts for, so a write names that Mac and not the web session.
 
     Returns:
         The signed HS256 token.
@@ -94,7 +103,8 @@ def session_token(username: str, secret: str, now: int | None = None) -> str:
                 "name": username,
                 "role": "user",
                 "iat": issued,
-                "exp": issued + _SESSION_TOKEN_SECONDS,
+                "exp": issued + seconds,
+                **({"link": link_id} if link_id else {}),
             },
             separators=(",", ":"),
         ).encode()
@@ -150,8 +160,14 @@ def build_route_server(app: FastAPI) -> FastMCP:
     excluded = [
         RouteMap(methods=[method], pattern=pattern, mcp_type=MCPType.EXCLUDE) for method, pattern in _EXCLUDED_ROUTES
     ]
-    return FastMCP.from_fastapi(
-        app=app,
+    return FastMCP.from_openapi(
+        openapi_spec=agent_openapi(app),
+        client=httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            # The base URL host must pass the local-mode TrustedHostMiddleware.
+            base_url="http://127.0.0.1",
+            auth=_PrincipalSessionAuth(),
+        ),
         name="Skynet platform",
         route_maps=[
             *excluded,
@@ -159,8 +175,6 @@ def build_route_server(app: FastAPI) -> FastMCP:
             RouteMap(mcp_type=MCPType.EXCLUDE),
         ],
         mcp_component_fn=_trim_tool_spec,
-        # The base URL host must pass the local-mode TrustedHostMiddleware.
-        httpx_client_kwargs={"base_url": "http://127.0.0.1", "auth": _PrincipalSessionAuth()},
     )
 
 

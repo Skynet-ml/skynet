@@ -1,7 +1,8 @@
 "use client";
 
 import { EmptyState } from "@/shared/ui/empty-state";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { Database } from "@/shared/ui/icons";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
@@ -19,6 +20,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { formatBytes, formatRelativeTime } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
 import { useDatasets } from "../hooks/use-datasets";
+import { formatCount } from "./dataset-cells";
 import { SearchInput } from "@/shared/ui/search-input";
 
 /**
@@ -38,6 +40,9 @@ export function DatasetPickerDialog({
 }) {
   const { datasets, loading, error } = useDatasets(open);
   const [search, setSearch] = React.useState("");
+
+  const boneRows = useSkeletonRows("dataset-picker", 62, 4);
+  useRememberedCount("dataset-picker", datasets.length > 0 ? datasets.length : null);
 
   const query = search.trim().toLowerCase();
   const filtered = query ? datasets.filter((d) => d.name.toLowerCase().includes(query)) : datasets;
@@ -71,6 +76,7 @@ export function DatasetPickerDialog({
         <DialogTitleRow title={msg("submit.dataset.library_picker_title")} />
 
         <SearchInput
+          onClear={() => setSearch("")}
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder={msg("submit.dataset.library_search")}
@@ -84,7 +90,13 @@ export function DatasetPickerDialog({
             className="max-h-[min(24rem,55dvh)] space-y-1.5 overflow-y-auto px-0.5 py-1"
           >
             {loading ? (
-              <LoadingState />
+              <RowsSkeleton
+                rows={boneRows}
+                className="space-y-1.5"
+                rowClassName={cn(LIST_ROW_CLASS, "w-full")}
+                icon={36}
+                meta
+              />
             ) : error ? (
               <p className="py-10 text-center text-sm text-muted-foreground">
                 {msg("submit.dataset.library_error")}
@@ -121,8 +133,12 @@ export function DatasetPickerDialog({
                       </div>
                       <p className={LIST_ROW_META_CLASS}>
                         {[
-                          formatMsg("datasets.count.rows", { count: dataset.row_count }),
-                          formatMsg("datasets.count.columns", { count: dataset.column_count }),
+                          formatMsg("datasets.count.rows", {
+                            count: formatCount(dataset.row_count),
+                          }),
+                          formatMsg("datasets.count.columns", {
+                            count: formatCount(dataset.column_count),
+                          }),
                           formatBytes(dataset.byte_size),
                           formatRelativeTime(dataset.updated_at),
                         ].map((part, i) => (

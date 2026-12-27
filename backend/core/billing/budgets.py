@@ -10,11 +10,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import uuid4
@@ -24,6 +24,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
+from ..storage.artifacts import make_storable
 from ..storage.models import (
     BillingCustomerModel,
     ExecutionBudgetModel,
@@ -57,6 +58,17 @@ CHUNK_CENTS = 100
 AGENT_LEASE_COST_KIND = "agent_lease"
 # The creation key prefix of an artifact's budget (core/billing/artifact_budget.py).
 ARTIFACT_KEY_PREFIX = "artifact:"
+# The creation key prefix of a chat sandbox's budget (core/service_gateway/agents/chat_box_hold.py).
+CHAT_BOX_KEY_PREFIX = "chat-box:"
+# The creation key prefix of an account's monthly budget for the images of closed chat sandboxes
+# (core/service_gateway/agents/chat_storage_hold.py).
+CHAT_STORAGE_KEY_PREFIX = "chat-storage:"
+# The creation key prefix of the budget of one image build or copy for a chat sandbox
+# (core/service_gateway/agents/chat_box_image.py).
+CHAT_IMAGE_KEY_PREFIX = "chat-image:"
+# An image build or copy never moves its hold, and each ends within an hour. An older open one belongs
+# to a backend process that is gone.
+CHAT_IMAGE_LOST_AFTER = timedelta(hours=2)
 # The wallet text of every model call of an artifact; AI help and the judge share it (SKY-1073).
 ARTIFACT_LEDGER_DESCRIPTION = "Artifact: AI help"
 # A context variable, not a service field: concurrent calls on one service each see only their own settles.
@@ -85,6 +97,12 @@ def _ledger_description(budget: ExecutionBudgetModel, operation: ExecutionOperat
         and budget.job_id is None
     ):
         return ARTIFACT_LEDGER_DESCRIPTION
+    if budget.creation_key.startswith(CHAT_BOX_KEY_PREFIX):
+        return "Agent chat file workspace"
+    if budget.creation_key.startswith(CHAT_STORAGE_KEY_PREFIX):
+        return "Agent chat saved sandbox storage"
+    if budget.creation_key.startswith(CHAT_IMAGE_KEY_PREFIX):
+        return "Agent chat sandbox image"
     return f"Optimization {operation.phase}: {operation.cost_kind}"
 
 
@@ -246,6 +264,9 @@ class OperationSnapshot:
     provider_request_id: str | None
     budget: BudgetSnapshot
     dispatch_claimed: bool = False
+    # The whole cents that the evidence of a settle took from the wallet; a repeat of the same settle tells the same.
+    # Only a settle knows them, so they do not make its snapshot differ from a later read of the same operation.
+    billed_cents: int = field(default=0, compare=False)
 
 
 @dataclass(frozen=True)
@@ -255,6 +276,7 @@ class ReconciliationSnapshot:
     operation: OperationSnapshot
     price_snapshot: dict[str, Any]
     evidence: tuple[dict[str, Any], ...]
+    created_at: datetime
 
 
 def _fingerprint(value: Any) -> str:
@@ -407,6 +429,23 @@ def _admit(
                 funds=True,
             )
         raise AccountFundsError("The account cannot fund the next operation.")
+
+
+def _free_units(session: Session, wallet: BillingCustomerModel, budget: ExecutionBudgetModel, username: str) -> int:
+    """Count the wallet units that a budget can still add to its coverage.
+
+    Args:
+        session: Transaction holding the account and budget locks.
+        wallet: Locked account wallet.
+        budget: Locked execution budget.
+        username: Authenticated owner.
+
+    Returns:
+        The largest charge that the funds check of :func:`_admit` accepts; 0 or less when it accepts none.
+    """
+    free = int(wallet.balance_cents) + int(wallet.grant_remaining or 0) - account_committed_cents(session, username)
+    covered = budget.wallet_settled_units + budget.wallet_reserved_units
+    return (free + budget.billed_cents + budget_wallet_hold(budget)) * CENT_SCALE - covered
 
 
 def _admission(
@@ -836,6 +875,8 @@ class BudgetService:
                 self._operation_snapshot(session, operation, budget, wallet),
                 json.loads(json.dumps(operation.price_snapshot)),
                 tuple(json.loads(json.dumps(document)) for document in evidence),
+                # SQLite returns naive datetimes; every stored time is UTC.
+                operation.created_at if operation.created_at.tzinfo else operation.created_at.replace(tzinfo=UTC),
             )
 
     def unsettled_operations(
@@ -1280,7 +1321,7 @@ class BudgetService:
         """
         if (evidence_key is None) != (evidence is None):
             raise ValueError("Pending evidence requires both an identity and a document.")
-        document = dict(evidence) if evidence is not None else None
+        document = make_storable(dict(evidence)) if evidence is not None else None
         key = _identifier(evidence_key) if evidence_key is not None else None
         fingerprint = _fingerprint({"pending_evidence": document}) if document is not None else None
         with self._transaction() as session:
@@ -1405,7 +1446,7 @@ class BudgetService:
                 it may have reached the provider.
         """
         key = _identifier(evidence_key)
-        document = dict(evidence)
+        document = make_storable(dict(evidence))
         with self._transaction() as session:
             wallet, budget, operation = self._operation(session, operation_id, username)
             if operation.state == "released":
@@ -1510,7 +1551,7 @@ class BudgetService:
             ):
                 return self._operation_snapshot(session, operation, budget, wallet)
             now = datetime.now(UTC)
-            document = {"reason": reason[:500], "dispatched_at": started.isoformat()}
+            document = {"reason": make_storable(reason[:500]), "dispatched_at": started.isoformat()}
             session.add(
                 ExecutionUsageEvidenceModel(
                     id=str(uuid4()),
@@ -1543,6 +1584,7 @@ class BudgetService:
         evidence: Mapping[str, Any],
         keep_cents: int = 0,
         keep_funds: bool = True,
+        up_to_funds: bool = False,
     ) -> OperationSnapshot:
         """Grow a running sandbox's coverage before the provider is asked to keep it alive longer.
 
@@ -1563,6 +1605,9 @@ class BudgetService:
                 (continuous-plan cycles, or accounts that turn off wallet setup billing) keeps them,
                 for the run's first lease (SKY-923).
             keep_funds: Whether ``keep_cents`` also applies to the account's funds.
+            up_to_funds: Grow only as far as the account's free funds go, for use that already happened.
+                The operation's ``max_cents`` then tells the coverage, and an account with no free funds
+                still refuses.
 
         Returns:
             The operation with its grown coverage and the budget totals.
@@ -1578,7 +1623,7 @@ class BudgetService:
         charge = cent_units(max_wallet_cents)
         if charge > scope:
             raise ValueError("Wallet coverage cannot exceed the combined scope coverage.")
-        document = dict(evidence)
+        document = make_storable(dict(evidence))
         fingerprint = _fingerprint({"extension": document, "scope": scope, "wallet": charge})
         with self._transaction() as session:
             wallet, budget, operation = self._operation(session, operation_id, username)
@@ -1600,6 +1645,12 @@ class BudgetService:
                 raise BudgetConflictError("This budget is not admitting new work.")
             if scope <= operation.max_units or charge < operation.max_wallet_units:
                 raise BudgetConflictError("A coverage extension must grow the operation's bound.")
+            if up_to_funds:
+                # Under the wallet's lock, so no other work can take the same funds between the look and the hold.
+                room = _free_units(session, wallet, budget, username)
+                if room > 0:
+                    cut = max(charge - operation.max_wallet_units - room, 0)
+                    scope, charge = scope - cut, charge - cut
             _admit(
                 session,
                 wallet,
@@ -1693,6 +1744,7 @@ class BudgetService:
         *,
         generation: int,
         settled_after: datetime | None,
+        kept_steps: Collection[str] = (),
     ) -> BudgetSnapshot:
         """Stop charging the work an infrastructure interruption makes a resumed run repeat.
 
@@ -1700,7 +1752,8 @@ class BudgetService:
         checkpoint is lost, and the resumed run pays for it again. Its wallet
         charge is credited back, and its usage stops counting against the run's
         limit. The operations keep their evidence, so the provider cost stays
-        auditable.
+        auditable. An agent's lease does not follow the time: it keeps the usage
+        of the steps in ``kept_steps`` and loses the rest.
 
         Args:
             budget_id: Envelope of the interrupted run.
@@ -1708,6 +1761,7 @@ class BudgetService:
             generation: Budget generation the interruption ended.
             settled_after: Save time of the checkpoint the run resumes from, or
                 ``None`` when the run starts again and loses all of that work.
+            kept_steps: Ids of the run's stored steps, which the resume replays.
 
         Returns:
             Budget after the waiver.
@@ -1735,31 +1789,36 @@ class BudgetService:
                 func.coalesce(func.sum(ExecutionOperationModel.actual_wallet_units), 0),
             ).where(ExecutionOperationModel.id.in_(lost_operations))
             scope, charge = (int(value) for value in session.execute(lost).one())
-            # One lease slice pays for many steps, and its last settle can come after the steps that the resume
-            # keeps. So only a lease's usage that settled after the bound is lost: each settle is cumulative.
-            leases = select(ExecutionOperationModel.id).where(
-                *interrupted, ExecutionOperationModel.cost_kind == AGENT_LEASE_COST_KIND
-            )
-            lost_evidence = ExecutionUsageEvidenceModel.operation_id.in_(leases)
-            if settled_after is not None:
-                lost_evidence = lost_evidence & (ExecutionUsageEvidenceModel.created_at > settled_after)
-            for lease in session.scalars(select(ExecutionOperationModel).where(ExecutionOperationModel.id.in_(leases))):
-                kept = None
-                if settled_after is not None:
-                    kept = session.execute(
-                        select(
-                            ExecutionUsageEvidenceModel.actual_units, ExecutionUsageEvidenceModel.actual_wallet_units
-                        )
-                        .where(
-                            ExecutionUsageEvidenceModel.operation_id == lease.id,
-                            ExecutionUsageEvidenceModel.created_at <= settled_after,
-                            ExecutionUsageEvidenceModel.issue.is_(None),
-                        )
-                        .order_by(ExecutionUsageEvidenceModel.actual_units.desc())
-                        .limit(1)
-                    ).first()
-                scope += lease.actual_units - (kept.actual_units if kept else 0)
-                charge += lease.actual_wallet_units - (kept.actual_wallet_units if kept else 0)
+            # One lease slice pays for many steps, and each settle is cumulative under its step id. A step is stored
+            # on another thread than its settle, so their times do not tell which steps the resume keeps (SKY-1427).
+            leases: dict[str, list[Any]] = {}
+            for settle in session.execute(
+                select(
+                    ExecutionUsageEvidenceModel.operation_id,
+                    ExecutionUsageEvidenceModel.evidence_key,
+                    ExecutionUsageEvidenceModel.actual_units,
+                    ExecutionUsageEvidenceModel.actual_wallet_units,
+                    ExecutionUsageEvidenceModel.issue,
+                    ExecutionOperationModel.actual_units.label("lease_units"),
+                    ExecutionOperationModel.actual_wallet_units.label("lease_wallet_units"),
+                    WalletLedgerModel.from_grant_cents,
+                )
+                .join(ExecutionOperationModel, ExecutionOperationModel.id == ExecutionUsageEvidenceModel.operation_id)
+                .outerjoin(WalletLedgerModel, WalletLedgerModel.settlement_key == ExecutionUsageEvidenceModel.id)
+                .where(*interrupted, ExecutionOperationModel.cost_kind == AGENT_LEASE_COST_KIND)
+            ):
+                leases.setdefault(settle.operation_id, []).append(settle)
+            lost_lease_grant = 0
+            for settles in leases.values():
+                kept = [settle for settle in settles if settle.issue is None and settle.evidence_key in kept_steps]
+                kept_units = max((settle.actual_units for settle in kept), default=0)
+                kept_wallet_units = max((settle.actual_wallet_units for settle in kept), default=0)
+                # A settle after the fence is evidence only, so it can be above what the lease charged.
+                scope += max(0, settles[0].lease_units - kept_units)
+                charge += max(0, settles[0].lease_wallet_units - kept_wallet_units)
+                lost_lease_grant += sum(
+                    settle.from_grant_cents or 0 for settle in settles if settle.actual_units > kept_units
+                )
             if not scope:
                 return self._snapshot(session, budget, wallet)
             budget.settled_units -= scope
@@ -1778,7 +1837,7 @@ class BudgetService:
                     WalletLedgerModel.delta_cents < 0,
                     WalletLedgerModel.settlement_key.in_(
                         select(ExecutionUsageEvidenceModel.id).where(
-                            ExecutionUsageEvidenceModel.operation_id.in_(lost_operations) | lost_evidence
+                            ExecutionUsageEvidenceModel.operation_id.in_(lost_operations)
                         )
                     ),
                 )
@@ -1791,7 +1850,8 @@ class BudgetService:
                         0,
                     )
                 ).where(*run_rows)
-                to_grant = max(0, min(refund, int(session.scalar(lost_grant)), int(session.scalar(net_grant))))
+                lost_grant_cents = lost_lease_grant + int(session.scalar(lost_grant) or 0)
+                to_grant = max(0, min(refund, lost_grant_cents, int(session.scalar(net_grant) or 0)))
                 wallet.grant_remaining = int(wallet.grant_remaining or 0) + to_grant
                 wallet.balance_cents += refund - to_grant
                 wallet.updated_at = datetime.now(UTC)
@@ -1883,6 +1943,33 @@ class BudgetService:
             budget.job_id = None
             budget.updated_at = now
         return len(owned)
+
+    def chat_image_active(self, username: str, *, session: Session) -> bool:
+        """Tell if an image build or copy of the account's chats still runs, or its record is not stored yet.
+
+        The budget of each one is committed before the work and closes after its record is stored, so it is
+        the durable sign of the work.
+
+        Args:
+            username: Account being deleted in ``session``.
+            session: The caller's delete transaction, which holds the lock of the user row.
+
+        Returns:
+            True when a build or copy can still store an image.
+        """
+        return (
+            session.scalar(
+                select(ExecutionBudgetModel.id)
+                .where(
+                    ExecutionBudgetModel.username == username,
+                    ExecutionBudgetModel.creation_key.startswith(CHAT_IMAGE_KEY_PREFIX, autoescape=True),
+                    ExecutionBudgetModel.state != "closed",
+                    ExecutionBudgetModel.created_at > datetime.now(UTC) - CHAT_IMAGE_LOST_AFTER,
+                )
+                .limit(1)
+            )
+            is not None
+        )
 
     def close_for_deleted_account(self, username: str, *, session: Session) -> int:
         """Close every budget of an account being deleted and release all of its open holds.
@@ -2087,7 +2174,7 @@ class BudgetService:
         charge = cent_units(actual_cents if actual_wallet_cents is None else actual_wallet_cents)
         if charge > scope:
             raise ValueError("Wallet usage cannot exceed combined scope usage.")
-        document = dict(evidence)
+        document = make_storable(dict(evidence))
         fingerprint = _fingerprint({"scope": scope, "wallet": charge, "final": final, "evidence": document})
         issue: str | None = None
         with self._transaction() as session:
@@ -2103,7 +2190,7 @@ class BudgetService:
                     raise BudgetConflictError(
                         "Usage evidence is immutable; this identity already has different evidence."
                     )
-                issue = prior.issue
+                issue, billed = prior.issue, prior.billed_cents
             else:
                 # The fence settles a lease slice while its old worker can still be alive. That worker's
                 # in-flight call can still report usage, but recovery already settled and waived the slice, and
@@ -2192,7 +2279,7 @@ class BudgetService:
                         )
                         wallet.updated_at = datetime.now(UTC)
                 operation.updated_at = budget.updated_at = datetime.now(UTC)
-            snapshot = self._operation_snapshot(session, operation, budget, wallet)
+            snapshot = replace(self._operation_snapshot(session, operation, budget, wallet), billed_cents=billed)
         charges = _SETTLED_CENTS.get()
         if charges is not None and issue is None:
             charges[operation_id] = snapshot.actual_cents

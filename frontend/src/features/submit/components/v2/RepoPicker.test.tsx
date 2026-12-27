@@ -12,6 +12,7 @@ import { JSDOM } from "jsdom";
 import { ApiError } from "@/shared/lib/api";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setClientLocale } from "@/shared/lib/runtime-locale";
+import { setServerMessages } from "@/shared/lib/runtime-messages";
 
 // The picker's skeleton imports a stylesheet, which Node cannot load.
 registerHooks({
@@ -38,6 +39,7 @@ console.error = () => {};
 void describe("RepoLookupError", () => {
   void it("names the other host in English", () => {
     setClientLocale("en");
+    setServerMessages(buildActiveCatalog("en"), "en");
     const html = renderToStaticMarkup(<RepoLookupError error={otherHost} />);
     assert.match(html, /role="alert"/);
     assert.match(html, /gitlab\.example\.com is not gitlab\.com/);
@@ -47,6 +49,7 @@ void describe("RepoLookupError", () => {
 
   void it("names the other host in Hebrew, in a dir=auto block", () => {
     setClientLocale("he");
+    setServerMessages(buildActiveCatalog("he"), "he");
     const html = renderToStaticMarkup(<RepoLookupError error={otherHost} />);
     assert.match(html, HEBREW);
     assert.match(html, /<div class="break-words" dir="auto">[֐-׿]/);
@@ -291,6 +294,31 @@ void describe("RepoPicker in a DOM", () => {
     assert.doesNotMatch(text, /reconnect/i);
     assert.doesNotMatch(text, /connectors\.expired/);
   });
+
+  // An outage or a limit during the token refresh reaches the picker with these codes, not as "expired".
+  for (const [status, code] of [
+    [502, "connectors.unreachable"],
+    [429, "connectors.rate_limited"],
+  ] as const) {
+    void it(`asks GitHub once and offers no reconnect after ${code}`, async () => {
+      answer = () => ({ status, body: { detail: code, code, params: { provider: "GitHub" } } });
+      calls.length = 0;
+      const { container, unmount } = await mountPicker("github", "");
+      try {
+        // Long enough for a retry on a timer to show.
+        await React.act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+        });
+        const text = container.textContent ?? "";
+        assert.deepEqual(calls, ["/connectors/github/repos?"]);
+        assert.match(text, /Couldn't load your repositories\./);
+        assert.match(text, /Try again/);
+        assert.doesNotMatch(text, /reconnect|expired/i);
+      } finally {
+        await unmount();
+      }
+    });
+  }
 
   void it("offers the repository of a pasted gitlab.com URL", async () => {
     answer = (_path, search) => ({ status: 200, body: { repositories: search ? [BOT] : [] } });

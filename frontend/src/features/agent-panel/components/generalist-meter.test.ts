@@ -47,70 +47,80 @@ function composerAttribute(name: string): ts.Expression {
   return found;
 }
 
-// Each `cond && name` in an attribute whose right side is a plain name, such as a menu node.
-function guardedNames(attribute: ts.Expression): Array<{ cond: string; name: string }> {
-  const found: Array<{ cond: string; name: string }> = [];
-  const visit = (node: ts.Node) => {
-    if (
-      ts.isBinaryExpression(node) &&
-      node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken &&
-      ts.isIdentifier(node.right)
-    )
-      found.push({ cond: node.left.getText(tree), name: node.right.text });
-    ts.forEachChild(node, visit);
-  };
-  visit(attribute);
-  return found;
-}
-
-// The slot's one guarded name is the model menu, hidden by `!<setup flag>`.
-const slotGuards = guardedNames(composerAttribute("modelMenu"));
-assert.equal(slotGuards.length, 1, "one guarded node in the slot");
-const [{ cond: slotCond, name: menuName }] = slotGuards;
-assert.match(slotCond, /^![A-Za-z_]\w*$/, "the slot hides the menu under a negated flag");
-const setupFlag = slotCond.slice(1);
-
-const messages = [{ role: "user", content: "hi" }];
-const cliUsage = { usedTokens: 1_200, contextWindow: 200_000 };
+const usage = { usedTokens: 1_200, contextWindow: 200_000 };
+const contextCompact = {
+  onCompact: () => {},
+  blocked: null,
+  compacting: false,
+  lastCompactedAt: null,
+};
 const meterProps: unknown[] = [];
 
-// The panel's `modelMenu` slot, run without mounting the panel around it.
-function modelMenuSlot(inSetup: boolean): string {
-  const code = ts.transpileModule(`(${composerAttribute("modelMenu").getText(tree)})`, {
+test("the bar under the box shows context, permissions and the model, in the setup chat too (SKY-736)", () => {
+  meterProps.length = 0;
+  const code = ts.transpileModule(`(${composerAttribute("barEnd").getText(tree)})`, {
     compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
   }).outputText;
+  // `setupChat` is not in this context, so a slot that depends on it throws.
   const context: Record<string, unknown> = {
     React,
-    [setupFlag]: inSetup,
-    agent: { messages, contextUsage: cliUsage },
-    contextWindow: 100_000,
-    streaming: true,
+    agent: { contextUsage: usage },
+    contextCompact,
+    inPlanMode: false,
+    trustMode: "auto",
+    chatModes: [],
+    setTrustMode: () => {},
+    autoReview: true,
+    availableChatModes: () => [],
     ChatContextUsage: (props: unknown) => {
       meterProps.push(props);
       return React.createElement("span", { "data-meter": "" });
     },
-    [menuName]: React.createElement("span", { "data-model-menu": "" }),
+    ChatModeControl: () => React.createElement("span", { "data-mode": "" }),
+    modelMenuNode: React.createElement("span", { "data-model-menu": "" }),
   };
   const slot = new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
-  return renderToStaticMarkup(slot as React.ReactElement);
-}
-
-test("a chat outside the setup shows the context meter next to the model menu (SKY-736)", () => {
-  meterProps.length = 0;
-  assert.equal(modelMenuSlot(false), '<span data-meter=""></span><span data-model-menu=""></span>');
-  assert.deepEqual(meterProps, [{ messages, contextWindow: 100_000, streaming: true, cliUsage }]);
-  assert.equal((meterProps[0] as { messages: unknown }).messages, messages, "the chat's own list");
+  assert.equal(
+    renderToStaticMarkup(slot as React.ReactElement),
+    '<span data-meter=""></span><span data-mode=""></span><span data-model-menu=""></span>',
+  );
+  assert.deepEqual(meterProps, [{ usage, compact: contextCompact }]);
+  assert.equal((meterProps[0] as { usage: unknown }).usage, usage, "the chat's own report");
 });
 
-test("the setup chat keeps only the meter in the slot; its model menu sits in leadingControls", () => {
-  meterProps.length = 0;
-  assert.equal(modelMenuSlot(true), '<span data-meter=""></span>');
-  assert.deepEqual(meterProps, [{ messages, contextWindow: 100_000, streaming: true, cliUsage }]);
-  // The same menu shows on the start side under the opposite condition.
-  const start = guardedNames(composerAttribute("leadingControls")).filter(
-    (g) => g.name === menuName,
-  );
-  assert.deepEqual(start, [{ cond: setupFlag, name: menuName }]);
+test("the plain web chat, and no other chat, shows the cloud cost notice for its own workspace", () => {
+  const found: ts.JsxExpression[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isJsxExpression(node) && node.getText(tree).includes("<CloudCostNotice")) found.push(node);
+    else ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  assert.equal(found.length, 1, "one cost notice");
+  const code = ts.transpileModule(`(${found[0].expression?.getText(tree)})`, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
+  }).outputText;
+  const shownWorkspace = { repository: "acme/shop" };
+  const render = (webChat: boolean, setupChat: boolean) => {
+    const given: unknown[] = [];
+    const context: Record<string, unknown> = {
+      React,
+      webChat,
+      setupChat,
+      CHAT_COLUMN: "column",
+      agentConversationId: "chat-1",
+      shownWorkspace,
+      CloudCostNotice: (props: unknown) => {
+        given.push(props);
+        return null;
+      },
+    };
+    const slot = new Function(...Object.keys(context), `return ${code}`)(...Object.values(context));
+    renderToStaticMarkup(React.createElement(React.Fragment, null, slot));
+    return given;
+  };
+  assert.deepEqual(render(true, false), [{ chatId: "chat-1", workspace: shownWorkspace }]);
+  assert.deepEqual(render(true, true), []);
+  assert.deepEqual(render(false, false), []);
 });
 
 test("the composer gets the draft originals that Send sends, and none in a web chat", () => {

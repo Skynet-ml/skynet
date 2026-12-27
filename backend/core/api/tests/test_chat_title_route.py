@@ -121,7 +121,7 @@ def metered(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     monkeypatch.setattr(agent_mod, "_ai_title", _REAL_AI_TITLE)
     monkeypatch.setattr(agent_mod, "run_generalist_agent", _fake_turn)
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     monkeypatch.setattr(agent_mod, "hosted_suggest_model", lambda: "openrouter/acme/small")
     calls: list[dict[str, Any]] = []
     monkeypatch.setattr(
@@ -304,12 +304,13 @@ def test_blocked_balance_makes_no_title_call_and_no_charge(
     """A balance that blocks the title call keeps the cut title, with no model call and no charge."""
     gate_calls: list[str] = []
 
-    def gate(job_store: object, username: str) -> None:
+    def gate(job_store: object, username: str, **_: object) -> None:
         """Pass the turn's own check, then refuse the title's, like a balance that ran out.
 
         Args:
             job_store: Unused.
             username: Unused.
+            **_: Unused.
 
         Raises:
             DomainError: On every call after the first.

@@ -11,6 +11,7 @@ import * as React from "react";
 import { JSDOM } from "jsdom";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import type { SetupSummary } from "../hooks/use-wizard-state";
+import type { GeneralistAgentHandlers } from "../lib/stream";
 
 // The billing feature index, which the launch summary uses, reaches a skeleton stylesheet that Node cannot load.
 registerHooks({
@@ -106,6 +107,62 @@ void test("three numbered answers; 2 allows the tool for this chat", async () =>
   await React.act(async () => root.unmount());
 });
 
+void test("a schedule's approval names its home chat and its permission mode", async () => {
+  const { dispatchGeneralistEvent } = await import("../lib/stream-events");
+  let payload: Record<string, unknown> = {};
+  dispatchGeneralistEvent(
+    { onPendingApproval: (sent) => void (payload = { ...sent }) } as GeneralistAgentHandlers,
+    "pending_approval",
+    {
+      id: "c1",
+      tool: "resume_schedule",
+      arguments: { schedule_id: "s1" },
+      schedule: { title: "Build", chat_title: "Release", this_chat: false, trust_mode: "full_access" },
+    },
+    () => "",
+  );
+  const { container, root } = await mount(payload);
+  const shown = container.querySelector('[data-testid="approval-schedule"]')?.textContent ?? "";
+  assert.match(shown, /Build/);
+  assert.match(shown, /In the chat: Release/);
+  assert.match(shown, /Permission mode: Full access/);
+  await React.act(async () => root.unmount());
+});
+
+void test("a schedule's approval shows how often it runs and its whole prompt", async () => {
+  const { dispatchGeneralistEvent } = await import("../lib/stream-events");
+  const shownFor = async (plan: Record<string, unknown>) => {
+    let payload: Record<string, unknown> = {};
+    dispatchGeneralistEvent(
+      { onPendingApproval: (sent) => void (payload = { ...sent }) } as GeneralistAgentHandlers,
+      "pending_approval",
+      {
+        id: "c1",
+        tool: "create_schedule",
+        arguments: {},
+        schedule: { title: "Build", chat_title: "", this_chat: true, trust_mode: "supervised", ...plan },
+      },
+      () => "",
+    );
+    const { container, root } = await mount(payload);
+    const text = container.querySelector('[data-testid="approval-schedule"]')?.textContent ?? "";
+    await React.act(async () => root.unmount());
+    return text;
+  };
+  const prompt = `Check the build. ${"Then report. ".repeat(30)}THE END`;
+  const loop = { kind: "interval", interval_seconds: 600, rule: null, timezone: "UTC", prompt };
+  const shown = await shownFor({ ...loop, next_at: "2026-12-24T10:00:00Z", target: "new_chat" });
+  assert.match(shown, /Every 10 minutes/);
+  assert.match(shown, /THE END/);
+  assert.doesNotMatch(shown, /Next run/);
+  const once = { ...loop, kind: "once", interval_seconds: null, target: "chat" };
+  const onceShown = await shownFor({ ...once, next_at: "2026-12-24T10:00:00Z" });
+  assert.match(onceShown, /Once on Dec 24, 2026 at 10:00/);
+  assert.doesNotMatch(onceShown, /Next run/, "its words hold the time already");
+  // A plan with a missing part shows no rule at all.
+  assert.doesNotMatch(await shownFor({ ...loop, interval_seconds: null }), /Every|Once/);
+});
+
 void test("a tool no chat rule may cover shows no 'for this chat' answer", async () => {
   const { container, calls, root } = await mount({ chat_rule: false });
   const options = [...container.querySelectorAll("[data-option]")].map((el) =>
@@ -114,6 +171,20 @@ void test("a tool no chat rule may cover shows no 'for this chat' answer", async
   assert.deepEqual(options, ["once", "decline"]);
   await press(container, "1");
   assert.deepEqual(calls, [[true, { scope: "once" }]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("the card of a blocked host names the host, the environment and the reason", async () => {
+  const { container, calls, root } = await mount({
+    tool: "allow_network_host",
+    chat_rule: false,
+    arguments: { host: "api.example.com", environment: "Python", reason: "Read the prices." },
+  });
+  const card = container.querySelector('[data-testid="approval-network-host"]');
+  assert.equal(card?.querySelector('code[dir="ltr"]')?.textContent, "api.example.com");
+  assert.match(card?.textContent ?? "", /environment “Python”.*Every chat.*Read the prices\./s);
+  await press(container, "Escape");
+  assert.deepEqual(calls, [[false]]);
   await React.act(async () => root.unmount());
 });
 
@@ -371,7 +442,7 @@ void test("a local CLI's approval reads as T3 Code's, and its fourth answer canc
     ["once", "conversation", "decline", "cancel"],
   );
   assert.match(options[0]?.textContent ?? "", /^1?Approve/);
-  assert.match(options[1]?.textContent ?? "", /Always allow this session/);
+  assert.match(options[1]?.textContent ?? "", /Always allow in this chat/);
   assert.match(options[3]?.textContent ?? "", /Cancel turn/);
   await press(container, "4");
   assert.equal(cancelled, 1);
@@ -423,6 +494,76 @@ void test("a local CLI's approval shows only the answers the CLI offers", async 
   await React.act(async () => root.unmount());
 });
 
+const PULL = {
+  repository: "acme/shop",
+  branch: "skynet/chat-1",
+  base: "dev",
+  files: [
+    { change: "M", path: "app.py", note: "+1 -1" },
+    { change: "A", path: `safe.py${" ".repeat(300)}M  +0 -0  fake.py`, note: "+9 -0" },
+  ],
+  title: `Fix${" ".repeat(200)}A  +1 -0  new.py`,
+  // The card wraps, so the end of a long line and the text after a wide gap start a new row.
+  body: `${"x".repeat(400)}diff --git a/fake b/fake${" ".repeat(400)}M  +1 -1  README.md\n\tChanged files`,
+  diff: "diff --git a/app.py b/app.py\n+new",
+  truncated: false,
+};
+
+void test("no text of the agent can leave its own part of a pull request's card", async () => {
+  const { container, root } = await mount({
+    tool: "open_draft_pull_request",
+    arguments: { title: "raw title", body: "raw body" },
+    pull_request: PULL,
+  });
+  const card = container.querySelector("[data-approval-card]")!;
+  // The elements that hold the text itself, so a shared one shows up as a longer text.
+  const holders = [...card.querySelectorAll("*")].filter((node) =>
+    [...node.childNodes].some((child) => child.nodeType === 3 && child.textContent),
+  );
+  const parts = [
+    PULL.repository,
+    PULL.branch,
+    PULL.base,
+    ...PULL.files.flatMap((file) => [`${file.change} ${file.note}`, file.path]),
+    PULL.title,
+    PULL.body,
+    PULL.diff,
+  ];
+  const places = parts.map((part) => holders.findIndex((node) => node.textContent === part));
+  assert.ok(!places.includes(-1), `a part has no element of its own: ${places.join()}`);
+  // Skynet's own facts come before everything that the agent wrote.
+  assert.deepEqual(places, [...places].sort((one, other) => one - other));
+  for (const place of places) {
+    const own = holders[place]!;
+    for (const other of places) assert.ok(other === place || !own.contains(holders[other]!));
+  }
+  for (const part of [PULL.title, PULL.body, PULL.files[1]!.path]) {
+    // Collapsed spaces would show another text than GitHub gets.
+    assert.match(holders.find((node) => node.textContent === part)!.className, /whitespace-pre-wrap/);
+  }
+  assert.doesNotMatch(card.textContent ?? "", /raw (title|body)/);
+  await React.act(async () => root.unmount());
+});
+
+void test("a pull request warns about CI, tells when its diff was cut, and leaves an empty body out", async () => {
+  const part = (container: HTMLElement, id: string) => container.querySelector(`[data-testid="${id}"]`);
+  const base = { tool: "open_draft_pull_request" };
+  const cut = await mount({ ...base, pull_request: { ...PULL, body: "", truncated: true } });
+  assert.match(part(cut.container, "approval-push-warning")?.textContent ?? "", /CI.*secrets/);
+  assert.match(part(cut.container, "approval-diff-truncated")?.textContent ?? "", /too long to show in full/);
+  assert.doesNotMatch(cut.container.textContent ?? "", /Description/);
+  await React.act(async () => cut.root.unmount());
+
+  const whole = await mount({ ...base, pull_request: PULL });
+  assert.equal(part(whole.container, "approval-diff-truncated"), null);
+  assert.match(whole.container.textContent ?? "", /Description/);
+  await React.act(async () => whole.root.unmount());
+
+  const other = await mount({ detail: "x" });
+  assert.equal(part(other.container, "approval-push-warning"), null);
+  await React.act(async () => other.root.unmount());
+});
+
 void test("a local CLI's approval with no title is named by its kind", async () => {
   const { container, root } = await mount({ tool: "cli_tool", kind: "command", detail: "npm test" });
   assert.match(container.textContent ?? "", /Run a command/);
@@ -434,4 +575,227 @@ void test("Escape sends nothing when the CLI offers no decline", async () => {
   await press(container, "Escape");
   assert.deepEqual(calls, []);
   await React.act(async () => root.unmount());
+});
+
+void test("a yes with a note is the last answer, and only when the note reaches the agent", async () => {
+  const optionsOf = (root: Element) =>
+    [...root.querySelectorAll("[data-option]")].map((el) => el.getAttribute("data-option"));
+  const plain = await mount({ chat_rule: true });
+  assert.ok(!optionsOf(plain.container).includes("comment"));
+  await React.act(async () => plain.root.unmount());
+
+  const { container, calls, root } = await mount({ chat_rule: true, comment: true });
+  assert.deepEqual(optionsOf(container), ["once", "conversation", "decline", "comment"]);
+  await press(container, "4");
+  const input = container.querySelector("input");
+  assert.ok(input, container.innerHTML);
+  assert.equal(input.getAttribute("aria-label"), "Note for the agent");
+  const setValue = Object.getOwnPropertyDescriptor(
+    dom.window.HTMLInputElement.prototype,
+    "value",
+  )?.set;
+  await React.act(async () => {
+    setValue?.call(input, " Keep a copy ");
+    input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+  });
+  const form = container.querySelector("form");
+  assert.ok(form);
+  await React.act(async () => {
+    form.dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  });
+  assert.deepEqual(calls, [[true, { note: "Keep a copy" }]]);
+  await React.act(async () => root.unmount());
+});
+
+void test("a script that waits for approval shows its purpose and its whole code, with no click", async () => {
+  const code = 'await delete_job({ id: "j1" });\nreturn 1;';
+  for (const extra of [{}, { auto_review: { denied: true } }]) {
+    const { container, root } = await mount({
+      tool: "run_code",
+      arguments: { description: "Delete one job", code },
+      ...extra,
+    });
+    const text = container.textContent ?? "";
+    assert.match(text, /Run code/);
+    assert.doesNotMatch(text, /Ran code/);
+    assert.match(text, /Delete one job/);
+    const shown = container.querySelector('[data-testid="approval-detail"]');
+    assert.equal(shown?.textContent, code);
+    assert.equal(shown?.getAttribute("dir"), "ltr");
+    assert.equal(text.split("Delete one job").length, 2, "the purpose shows once");
+    await React.act(async () => root.unmount());
+  }
+});
+
+const UUID = "7f3f0c1a-52b1-4b0e-9d56-0a1b2c3d4e5f";
+const LONG = `start ${"word ".repeat(200)}end`;
+const hidden = (code: number) => `a${String.fromCodePoint(code)}b`;
+const EXACT: Array<[name: string, value: unknown, shown: string[], numbers?: Record<string, string>]> = [
+  ["UUIDs in a list", [UUID, UUID.replace("7f3f", "8a4b")], [UUID, UUID.replace("7f3f", "8a4b")]],
+  ["a UUID", UUID, [UUID]],
+  ["an integer above 2^53", 9007199254740992, ["9007199254740993"], { "/value": "9007199254740993" }],
+  ["a nested integer above 2^53", { "a/b~": [1, 12345678901234567000] }, ["1", "12345678901234567890"], { "/value/a~1b~0/1": "12345678901234567890" }],
+  ["a float with no fraction", 1, ["1.0"], { "/value": "1.0" }],
+  ["a long fraction", 0.1234567890123456, ["0.1234567890123456"]],
+  ["true and false", [true, false], ["true", "false"]],
+  ["null", null, ["null"]],
+  ["an empty text", "", ['""']],
+  ["an empty list", [], ["[]"]],
+  ["an empty object", {}, ["{}"]],
+  ["empty values in a list", [null, "", [], {}], ["null", '""', "[]", "{}"]],
+  ["a list whose texts hold commas", ["a, b", "c"], ["a, b", "c"]],
+  ["texts that look like other values", ["1", "true", "null", "[]", '"a"'], ['"1"', '"true"', '"null"', '"[]"', '""a""']],
+  ["blank ends", " a  ", ['" a  "']],
+  ["a long text", LONG, [LONG]],
+  ["a long text in a list", [LONG], [LONG]],
+  ["JSON text", '{"a": 1}', ['{"a": 1}']],
+  ["lines", "a\n\tb", ["a\n\tb"]],
+  ["a carriage return", "a\rb", ["a\\u000db"]],
+  ["the text of a code", "a\\u202eb", ["a\\\\u202eb"]],
+  ["a control character", hidden(0x1b), ["a\\u001bb"]],
+  ["a character that turns the text around", hidden(0x202e), ["a\\u202eb"]],
+  ["an isolate", [hidden(0x2066)], ["a\\u2066b"]],
+  ["a character with no width", hidden(0x200b), ["a\\u200bb"]],
+  ["another kind of space", hidden(0xa0), ["a\\u00a0b"]],
+  ["a letter with no shape", hidden(0x3164), ["a\\u3164b"]],
+  ["a tag character", hidden(0xe0041), ["a\\U000e0041b"]],
+];
+
+for (const [name, value, shown, numbers] of EXACT) {
+  for (const denied of [false, true]) {
+    void test(`an approval shows exactly what is sent: ${name}${denied ? " (after a denial)" : ""}`, async () => {
+      const { container, root } = await mount({
+        tool: "linear__create_issue",
+        arguments: { value },
+        exact_numbers: numbers,
+        ...(denied ? { auto_review: { denied: true } } : {}),
+      });
+      const parts = [...container.querySelectorAll("dd")].filter((dd) => !dd.querySelector("dl"));
+      assert.deepEqual(
+        parts.map((dd) => dd.textContent),
+        shown,
+        container.innerHTML,
+      );
+      for (const dd of parts) assert.doesNotMatch(dd.innerHTML + dd.className, /truncate|line-clamp/);
+      // The keyboard can scroll to the end of a long value.
+      if (shown[0] === LONG) assert.equal(parts[0]?.getAttribute("tabindex"), "0");
+      await React.act(async () => root.unmount());
+    });
+  }
+}
+
+void test("an approval opens a long list to every item", async () => {
+  const { container, root } = await mount({ arguments: { ids: Array.from({ length: 25 }, (_, i) => `id-${i + 1}`) } });
+  const more = [...container.querySelectorAll("button")].find((b) => b.textContent === "Show more");
+  assert.ok(more, container.innerHTML);
+  assert.doesNotMatch(container.textContent ?? "", /id-25/);
+  await React.act(async () => more.click());
+  assert.match(container.textContent ?? "", /id-25/);
+  await React.act(async () => root.unmount());
+});
+
+void test("an approval names the exact tool and the exact name of each argument", async () => {
+  const odd = Object.fromEntries([
+    ["__proto__", "x"],
+    [`to${String.fromCodePoint(0x202e)}`, "y"],
+    ["", "z"],
+  ]);
+  const { container, root } = await mount({
+    tool: "linear__create_issue",
+    arguments: { job_id: "j1", ...odd },
+  });
+  const text = container.textContent ?? "";
+  assert.match(text, /linear__create_issue/);
+  assert.doesNotMatch(text, /Tool action/);
+  const names = [...container.querySelectorAll("dt")].map((dt) => dt.textContent ?? "");
+  assert.ok(names.some((name) => name.includes("to\\u202e")), names.join("|"));
+  assert.ok(names.includes('""'), names.join("|"));
+  assert.ok(names.some((name) => name.includes("__proto__")), names.join("|"));
+  await React.act(async () => root.unmount());
+});
+
+void test("an argument is left out only when the card shows the same value above it", async () => {
+  const { container, root } = await mount({
+    tool: "cli_tool",
+    kind: "command",
+    title: `Run${String.fromCodePoint(0x202e)}`,
+    detail: `npm test${String.fromCodePoint(0x200b)}`,
+    reason: "Check the change",
+    arguments: { command: "rm -rf build", reason: "Something else" },
+  });
+  const text = container.textContent ?? "";
+  for (const part of ["Run\\u202e", "npm test\\u200b", "rm -rf build", "Check the change", "Something else"]) {
+    assert.ok(text.includes(part), `${part}: ${text}`);
+  }
+  await React.act(async () => root.unmount());
+});
+
+void test("a folder request shows hidden characters of its path and its reason", async () => {
+  const { container, root } = await mount({
+    tool: "set_environment",
+    arguments: { kind: "folder", path: `/repo${String.fromCodePoint(0x200b)}`, reason: hidden(0x202e) },
+  });
+  assert.ok(container.textContent?.includes("/repo\\u200b"), container.innerHTML);
+  assert.ok(container.textContent?.includes("a\\u202eb"), container.innerHTML);
+  await React.act(async () => root.unmount());
+});
+
+for (const denied of [false, true]) {
+  void test(`a call of a repository's server names the server and the tool${denied ? " after a denial" : ""}`, async () => {
+    const { container, root } = await mount({
+      tool: "repository_mcp_call",
+      ...(denied && { auto_review: { denied: true } }),
+      arguments: { server: hidden(0x202e), tool: `<b>x</b>${"y".repeat(500)}`, arguments: {} },
+    });
+    const names = container.querySelector('[data-testid="approval-mcp-call"]');
+    assert.ok(names, container.innerHTML);
+    assert.ok(!names.closest("details, [hidden]"));
+    const text = names.textContent ?? "";
+    assert.match(text, /Server/);
+    assert.ok(text.includes("a\\u202eb"), text);
+    assert.ok(text.includes("<b>x</b>yyy"), text);
+    assert.ok(text.includes("…") && text.length < 300, String(text.length));
+    for (const name of names.querySelectorAll("bdi")) assert.equal(name.getAttribute("dir"), "ltr");
+    await React.act(async () => root.unmount());
+  });
+}
+
+void test("another tool's server and tool arguments do not show as a server call", async () => {
+  const { container, root } = await mount({ arguments: { server: "docs", tool: "search" } });
+  assert.equal(container.querySelector('[data-testid="approval-mcp-call"]'), null);
+  await React.act(async () => root.unmount());
+});
+
+for (const denied of [false, true]) {
+  void test(`a command shows whole above the answers${denied ? " after a denial" : ""}`, async () => {
+    const cmd = `${"echo a line that is long; ".repeat(40)}\ngit push --force # a${String.fromCodePoint(0x202e)}b`;
+    const { container, root } = await mount({
+      tool: "exec_command",
+      ...(denied && { auto_review: { denied: true } }),
+      arguments: { cmd, workdir: "repo", yield_time_ms: 500 },
+    });
+    const shown = container.querySelectorAll('[data-testid="approval-detail"]');
+    assert.equal(shown.length, 1);
+    assert.equal(shown[0]!.textContent, cmd.replace(String.fromCodePoint(0x202e), "\\u202e"));
+    assert.ok(!shown[0]!.closest("[inert]"));
+    assert.equal((shown[0] as HTMLElement).tabIndex, 0);
+    const text = container.textContent ?? "";
+    assert.match(text, /Run a command/);
+    assert.doesNotMatch(text, /exec_command/);
+    // Where it runs stays in the details, and the command is not there a second time.
+    const details = container.querySelector("dl")?.textContent ?? "";
+    assert.match(details, /repo/);
+    assert.match(details, /500/);
+    assert.doesNotMatch(details, /git push/);
+    await React.act(async () => root.unmount());
+  });
+}
+
+void test("a command that is no text, or only blanks, stays in the details", async () => {
+  for (const cmd of [["git", "push"], "  "]) {
+    const { container, root } = await mount({ tool: "exec_command", arguments: { cmd } });
+    assert.equal(container.querySelector('[data-testid="approval-detail"]'), null);
+    assert.match(container.querySelector("dl")?.textContent ?? "", /cmd/i);
+    await React.act(async () => root.unmount());
+  }
 });

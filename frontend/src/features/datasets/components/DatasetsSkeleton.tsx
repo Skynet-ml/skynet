@@ -1,6 +1,6 @@
 "use client";
 
-import { CaretDown, DownloadSimple, UploadSimple } from "@/shared/ui/icons";
+import { CaretDown, CloudArrowDown, UploadSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   LIST_TOOLBAR_BUTTON_CLASS,
@@ -14,15 +14,8 @@ import { msg } from "@/shared/lib/messages";
 /** Remembers how many datasets the library last listed, for the next skeleton. */
 export const DATASETS_LAYOUT_KEY = "datasets-count";
 
-// An owned dataset's actions: tag, edit, share, rename | delete.
-const ACTION_SLOTS: readonly ListRowActionSlot[] = [
-  "icon",
-  "icon",
-  "icon",
-  "icon",
-  "divider",
-  "icon",
-];
+// An owned dataset's actions: share, rename | delete.
+const ACTION_SLOTS: readonly ListRowActionSlot[] = ["icon", "icon", "divider", "icon"];
 
 /**
  * Loading silhouette for the dataset library below the Data hub tabs: the
@@ -41,7 +34,7 @@ export function DatasetsSkeleton() {
         <>
           <Ghost>
             <Button variant="outline" tabIndex={-1} className={LIST_TOOLBAR_BUTTON_CLASS}>
-              <DownloadSimple className="size-4" />
+              <CloudArrowDown className="size-4" />
               {msg("connector_import.button")}
               <CaretDown className="size-3" />
             </Button>

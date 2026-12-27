@@ -110,3 +110,10 @@ void test("an approval that the turn's end expired removes its card", () => {
   dispatchGeneralistEvent(handlers, "approval_expired", { reason: "no id" }, () => "unknown");
   assert.deepEqual(expired, ["a"]);
 });
+
+void test("a prompt keeps the exact text of its numbers", () => {
+  const exact_numbers = { "/id": "9007199254740993" };
+  const big = dispatch("pending_approval", { id: "a", tool: "x", arguments: { id: 9007199254740992 }, exact_numbers });
+  assert.deepEqual(big.pending[0]?.exact_numbers, exact_numbers);
+  assert.equal(dispatch("pending_approval", { id: "b", tool: "x" }).pending[0]?.exact_numbers, undefined);
+});

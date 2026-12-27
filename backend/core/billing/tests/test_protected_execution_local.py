@@ -194,7 +194,7 @@ def test_hosted_mode_refuses_a_bare_image_id(monkeypatch: pytest.MonkeyPatch) ->
 def test_local_mode_reports_a_missing_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Explain the Docker problem instead of a Vercel one."""
     settings = _settings(monkeypatch, local_mode=True, docker_bin=str(tmp_path / "missing"), local_sandbox_image=_IMAGE)
-    assert protected_vercel_unavailable_reason(settings) == t("sandbox.docker_unavailable")
+    assert protected_vercel_unavailable_reason(settings) == t("sandbox.docker_not_installed")
 
 
 def test_docker_cost_profile_is_zero(local_settings: tuple[Settings, Path]) -> None:

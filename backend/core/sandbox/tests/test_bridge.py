@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import sys
 import threading
@@ -24,6 +25,8 @@ from core.config import Settings
 from core.config import settings as global_settings
 from core.exceptions import ServiceError
 from core.sandbox import NetworkMode, bridge
+from core.sandbox import capabilities as sandbox_capabilities
+from core.sandbox.capabilities import SandboxSpecError
 from core.sandbox.errors import SandboxFatalError
 from core.sandbox.factory import PROVIDERS, ProviderEntry
 from core.sandbox.image_registry import RegistryCredentials
@@ -31,9 +34,10 @@ from core.sandbox.metering import usage_adapter
 from core.sandbox.providers import vercel as vercel_provider
 from core.sandbox.providers.apple_container import APPLE_CONTAINER_CAPABILITIES, AppleContainerEnvironment
 from core.sandbox.providers.vercel import VercelEnvironment
+from core.sandbox.resources import HostMount
 from core.sandbox.tests.test_provider_vercel import FakeClient, FakeClock, FakeCopier, FakeUsage, make_env, readback
 from core.sandbox.vcr_copy import VcrCopier
-from core.service_gateway.optimization.blackbox import sandbox_runtime
+from core.service_gateway.optimization.blackbox import sandbox, sandbox_runtime
 from core.service_gateway.optimization.blackbox.container_sandbox import CONTAINER_NETWORK_UNSUPPORTED
 from core.service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec, UserImage
 from core.worker import repo_staging
@@ -536,6 +540,49 @@ def test_async_unavailable_reason_checks_local_docker(monkeypatch: pytest.Monkey
     monkeypatch.setattr(bridge, "local_sandbox_unavailable_reason", lambda settings: "no docker")
     local = _settings(local_mode=True)
     assert bridge.protected_unavailable_reason(local) == "no docker"
+
+
+def test_async_unavailable_reason_names_the_docker_step_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the exact Docker step on Windows, and ask Docker only once for it."""
+    asked: list[Settings] = []
+    monkeypatch.setattr(sandbox, "_probe_cache", {})
+    monkeypatch.setattr(sandbox, "IS_WINDOWS", True)
+    monkeypatch.setattr(sandbox, "docker_status", lambda settings: (asked.append(settings), (False, "Start Docker"))[1])
+    local = _settings(local_mode=True, local_sandbox_provider="docker")
+    assert bridge.protected_unavailable_reason(local) == "Start Docker"
+    assert len(asked) == 1
+
+
+@pytest.mark.parametrize(
+    ("windows", "host", "guest", "valid"),
+    [
+        (True, r"C:\Users\me\login copy", "/home/user", True),
+        (True, "C:/Users/me", "/home/user", True),
+        (True, r"\\server\share\me", "/home/user", True),
+        (True, r"C:Users\me", "/home/user", False),
+        (True, r"\Users\me", "/home/user", False),
+        (True, "/Users/me", "/home/user", False),
+        (True, r"C:\Users\me", r"C:\home", False),
+        (False, "/Users/me", "/home/user", True),
+        (False, r"C:\Users\me", "/home/user", False),
+    ],
+)
+def test_a_mount_follows_the_path_rules_of_each_side(
+    monkeypatch: pytest.MonkeyPatch, windows: bool, host: str, guest: str, valid: bool
+) -> None:
+    """Check the host path with the host's rules, and the box path with Unix rules.
+
+    Args:
+        monkeypatch: Pytest patch helper.
+        windows: Whether the host is Windows.
+        host: The host path.
+        guest: The box path.
+        valid: Whether the mount is allowed.
+    """
+    monkeypatch.setattr(sandbox_capabilities, "IS_WINDOWS", windows)
+    check = contextlib.nullcontext() if valid else pytest.raises(SandboxSpecError, match="absolute")
+    with check:
+        sandbox_capabilities._validate_mounts((HostMount(host, guest),), APPLE_CONTAINER_CAPABILITIES)
 
 
 def test_async_unavailable_reason_checks_the_local_container_runtime(monkeypatch: pytest.MonkeyPatch) -> None:

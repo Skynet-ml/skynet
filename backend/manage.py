@@ -75,7 +75,7 @@ def cmd_setup() -> None:
 
     try:
         cfg = Config(str(ALEMBIC_INI))
-        cfg.set_main_option("sqlalchemy.url", url)
+        cfg.set_main_option("sqlalchemy.url", url.replace("%", "%%"))
         command.upgrade(cfg, "head")
         print("\n✓ Alembic migrations applied")
     except Exception as e:

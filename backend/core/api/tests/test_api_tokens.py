@@ -148,6 +148,20 @@ def test_revoke_then_token_rejected(token_app: FastAPI) -> None:
     assert client.get("/settings/api-token", headers={"Authorization": f"Bearer {token}"}).status_code == 401
 
 
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+def test_api_token_cannot_replace_or_revoke_itself(token_app: FastAPI, method: str) -> None:
+    """A token gets 403 on create and revoke, and the stored token stays the same."""
+    _bypass_as(token_app)
+    client = TestClient(token_app)
+    token = client.post("/settings/api-token").json()["token"]
+    token_app.dependency_overrides.clear()
+    headers = {"Authorization": f"Bearer {token}"}
+
+    assert client.request(method, "/settings/api-token", headers=headers).status_code == 403
+
+    assert client.get("/settings/api-token", headers=headers).json()["last4"] == token[-4:]
+
+
 def test_get_returns_null_when_no_token(token_app: FastAPI) -> None:
     """A user with no active token gets a null metadata response."""
     _bypass_as(token_app)

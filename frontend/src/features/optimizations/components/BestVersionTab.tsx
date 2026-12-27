@@ -49,6 +49,7 @@ import { readOnlyEditorHeight } from "@/shared/ui/code-editor-height";
 import { LazyCodeEditor as CodeEditor } from "@/shared/ui/lazy-code-editor";
 import { CandidatePreview } from "./CandidatePreview";
 import { VersionRail } from "@/shared/ui/version-rail";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { RepoVersionBrowser } from "./RepoVersionBrowser";
 import {
   ADDED_BG,
@@ -204,7 +205,15 @@ function DiffBlock({ before, after }: { before: string; after: string }) {
   );
 }
 
-function ChangesView({ versions, index }: { versions: CandidateVersion[]; index: number }) {
+function ChangesView({
+  versions,
+  index,
+  scoreDecimals,
+}: {
+  versions: CandidateVersion[];
+  index: number;
+  scoreDecimals?: number;
+}) {
   // Default to the version right before this one — the edit that produced it.
   const [base, setBase] = useState(index > 0 ? index - 1 : Math.min(1, versions.length - 1));
   if (versions.length < 2) {
@@ -233,7 +242,7 @@ function ChangesView({ versions, index }: { versions: CandidateVersion[]; index:
                 <SelectItem key={version.number} value={String(version.number)} className="text-xs">
                   {formatMsg("optimization.blackbox.versions.compare_option", {
                     n: version.number,
-                    score: formatBlackboxScore(version.score),
+                    score: formatBlackboxScore(version.score, scoreDecimals),
                   })}
                 </SelectItem>
               ))}
@@ -244,8 +253,6 @@ function ChangesView({ versions, index }: { versions: CandidateVersion[]; index:
     </div>
   );
 }
-
-const PILL_TRANSITION = { type: "tween", duration: 0.18, ease: [0.22, 1, 0.36, 1] } as const;
 
 /**
  * Preview / Code / Changes as a proper tab list: one tab stop, ← and → move
@@ -302,15 +309,15 @@ function ViewToggle({
             tabIndex={active ? 0 : -1}
             onClick={() => onChange(o.value)}
             className={cn(
-              "relative inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 lg:min-h-0 lg:min-w-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
-              active ? "text-foreground" : "text-foreground/60 hover:text-foreground",
+              "relative inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:min-w-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
+              active ? "text-foreground" : "text-foreground/70 hover:text-foreground",
             )}
           >
             {active && (
               <motion.span
                 layoutId="blackbox-view-pill"
                 className="absolute inset-0 rounded-md bg-background"
-                transition={PILL_TRANSITION}
+                transition={HIGHLIGHT_TRANSITION}
                 aria-hidden="true"
               />
             )}
@@ -361,6 +368,7 @@ export function BestVersionTab({
   localDrafts = false,
   optimizationId,
   source,
+  scoreDecimals,
 }: {
   result: BlackboxRunResult;
   jobName?: string | null;
@@ -374,6 +382,8 @@ export function BestVersionTab({
   optimizationId?: string;
   /** Where the run lives; a hosted run reads its repository through the hosted proxy. */
   source?: ApiSource;
+  /** How many decimals every score of the run shows (see runScoreDecimals). */
+  scoreDecimals?: number;
 }) {
   const versions = useMemo(() => buildVersions(result), [result]);
   const browse = repository && !!optimizationId;
@@ -464,7 +474,7 @@ export function BestVersionTab({
         <header className="flex min-h-10 items-center gap-2 border-b border-border/50 bg-muted/30 px-3 py-1.5">
           <Trophy className="size-4 shrink-0 text-primary" aria-hidden="true" />
           <HelpTip text={tip("blackbox.versions.section")} className="min-w-0">
-            <h3 className="truncate text-sm font-semibold tracking-tight" dir="auto">
+            <h3 className="truncate text-sm! font-semibold! tracking-tight" dir="auto">
               {title}
             </h3>
           </HelpTip>
@@ -512,13 +522,18 @@ export function BestVersionTab({
             {activeView === "renders" && (
               <CandidatePreview version={current} kind="code" onShowCode={() => setView("files")} />
             )}
-            {activeView === "diff" && <ChangesView versions={versions} index={at} />}
+            {activeView === "diff" && <ChangesView versions={versions} index={at} scoreDecimals={scoreDecimals} />}
           </div>
           <VersionFeedback sideInfo={current.sideInfo} />
         </div>
 
         <footer className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/50 bg-muted/20 px-2 py-1.5">
-          <VersionRail versions={versions} index={at} onSelect={setIndex} />
+          <VersionRail
+            versions={versions}
+            index={at}
+            onSelect={setIndex}
+            scoreDecimals={scoreDecimals}
+          />
           <div className="ms-auto flex shrink-0 items-center gap-0.5">
             {views.length > 1 && (
               <>

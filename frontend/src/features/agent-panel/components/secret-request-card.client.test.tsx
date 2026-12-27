@@ -59,6 +59,7 @@ Object.assign(globalThis, { customElements: dom.window.customElements });
 const VALUE = "test-SENTINEL-card-93be";
 const sent: Array<{ method: string; path: string; body: string }> = [];
 let saved: Record<string, string[]> = {};
+let savedHeader: string | null = null;
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const method = init?.method ?? "GET";
   const path = new URL(String(input), "https://api.example.test").pathname;
@@ -71,6 +72,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       id: `id-${name}`,
       name,
       allowed_hosts: hosts,
+      header: savedHeader,
       created_at: "",
       updated_at: "",
     }));
@@ -218,6 +220,23 @@ void test("a secret saved for the shown host can be kept without a new value", a
     assert.equal(sent.some((r) => r.method === "PUT"), false);
     assert.deepEqual(answers, [true]);
   } finally {
+    await React.act(async () => root.unmount());
+    container.remove();
+  }
+});
+
+void test("a network secret cannot be kept for a request: its value reaches no command (SKY-1408)", async () => {
+  sent.length = 0;
+  saved = { MAPS_KEY: ["maps.googleapis.com"] };
+  savedHeader = "Authorization";
+  const answers: boolean[] = [];
+  const { container, root } = await renderCard(answers);
+  try {
+    assert.equal(container.textContent?.includes("Keep the saved value"), false);
+    await submit(container);
+    assert.deepEqual(answers, []);
+  } finally {
+    savedHeader = null;
     await React.act(async () => root.unmount());
     container.remove();
   }

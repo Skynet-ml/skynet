@@ -3,6 +3,7 @@
 import { formatStorageSize } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
 import { categoryLabel, categoryMeta } from "../lib/categories";
+import { sliceWidths } from "../lib/slice-widths";
 
 /**
  * The usage gauge split into one coloured slice per category, so the bar itself
@@ -21,6 +22,10 @@ export function StackedUsageBar({
   const slices = rows.filter((r) => r.bytes > 0 && categoryMeta(r.key));
   const used = rows.reduce((sum, r) => sum + r.bytes, 0);
   const scale = Math.max(quota, used);
+  const widths = sliceWidths(
+    slices.map((r) => r.bytes),
+    scale,
+  );
   const over = quota > 0 && used > quota;
   return (
     <div
@@ -35,15 +40,14 @@ export function StackedUsageBar({
         .join(", ")}
     >
       {scale > 0 &&
-        slices.map((r) => (
+        slices.map((r, index) => (
           <span
             key={r.key}
             className={cn(
               "h-full transition-[width] duration-500 ease-out",
               categoryMeta(r.key)?.swatch,
             )}
-            // Keep a sliver visible for categories too small to see at true scale.
-            style={{ width: `max(3px, ${(r.bytes / scale) * 100}%)` }}
+            style={{ width: widths[index] }}
           />
         ))}
     </div>

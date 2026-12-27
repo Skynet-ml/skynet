@@ -19,22 +19,25 @@ import base64
 import contextlib
 import difflib
 import json
-import os
 import re
-import signal
 import tempfile
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core.async_tasks import log_failure
+from core.local import cli_settings, tool_images
 from core.local.chat_providers.acp import structured_changes
 from core.local.chat_providers.base import (
+    COMMAND_LIST_MISSING,
+    COMMAND_NOTE_REFUSED,
     ApprovalDecision,
     ApprovalKind,
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -47,6 +50,7 @@ from core.local.chat_providers.base import (
     ProviderModel,
     ReasoningDelta,
     SessionConfig,
+    SignedOutModels,
     TextDelta,
     ToolFinished,
     ToolKind,
@@ -57,8 +61,11 @@ from core.local.chat_providers.base import (
     UserInputRequested,
     mcp_name,
 )
-from core.local.claude_code import find_cli, search_path
+from core.local.chat_providers.kept_clis import kill_cli, record_cli, stop_cli
+from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
+from core.local.cli_commands import LiveCommands, acp_command_rows, command_word
 from core.local.cli_probe import cli_env
+from core.platform_compat import IS_WINDOWS, new_group_kwargs
 
 PROVIDER_ID = "fx"
 DEFAULT_MODEL = "default"
@@ -66,6 +73,8 @@ FULL_ACCESS_MODE = "full-access"
 # fx 0.0.13 calls automatic review ``code``; later fx calls it ``auto``.
 _AUTO_MODE_IDS = ("auto", "code")
 _DEFAULT_EFFORT = "medium"
+# T3's FX_DEFAULT_EFFORT_LEVELS, for a model whose levels fx does not list.
+_FALLBACK_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 # T3 lists these fx backends (status.ts FX_BUILT_IN_BACKENDS).
 _BACKENDS = (
     ("gateway", "Vercel AI Gateway"),
@@ -77,6 +86,8 @@ _SESSION_META = {"fx": {"profileMcpServers": True}}
 _REQUEST_TIMEOUT_SECONDS = 60.0
 _PROBE_TIMEOUT_SECONDS = 20.0
 _STOP_GRACE_SECONDS = 3.0
+# fx 1.x sends no command list; a version that does sends it with the session.
+_COMMANDS_SECONDS = 1.0
 _STDOUT_LIMIT = 16 * 1024 * 1024
 _STDERR_TAIL = 4000
 _READ_KINDS = {"read", "search", "think"}
@@ -119,7 +130,7 @@ def _env() -> dict[str, str]:
     Returns:
         The environment, with the usual CLI install folders on PATH.
     """
-    return {**cli_env(), "PATH": search_path()}
+    return {**cli_env(), **windows_env(), **cli_settings.user_env("fx"), "PATH": search_path()}
 
 
 def session_mode(mode: ChatMode, advertised: list[str]) -> str:
@@ -760,13 +771,15 @@ class FxChatSession:
         self._modes: list[str] = []
         self._mode_id: str | None = None
         self._config_options: list[dict[str, Any]] = []
+        self._commands = LiveCommands()
 
-    async def _start(self, cwd: Path, env: dict[str, str]) -> dict[str, Any]:
+    async def _start(self, cwd: Path, env: dict[str, str], launcher: Path | None = None) -> dict[str, Any]:
         """Start ``fx acp`` and run the ACP handshake.
 
         Args:
             cwd: The process's working folder.
             env: The process environment.
+            launcher: The program to start in the place of ``fx``.
 
         Returns:
             The ``initialize`` result.
@@ -774,20 +787,21 @@ class FxChatSession:
         Raises:
             FxRpcError: When the binary is missing or the handshake fails.
         """
-        binary = self._binary or find_cli("fx")
+        binary = str(launcher) if launcher else self._binary or find_cli("fx")
         if binary is None:
             raise FxRpcError("the fx CLI is not installed")
         self._proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             "acp",
             cwd=str(cwd),
             env=env,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            **new_group_kwargs(),
             limit=_STDOUT_LIMIT,
         )
+        record_cli(self._proc)
         self._tasks = [asyncio.create_task(self._read_stdout()), asyncio.create_task(self._read_stderr())]
         return await self._request(
             "initialize",
@@ -863,6 +877,8 @@ class FxChatSession:
             for future in self._waiters.values():
                 if not future.done():
                     future.set_exception(FxRpcError("fx stopped"))
+                    # A request whose send fails now never awaits this answer, and asyncio would report it.
+                    future.exception()
             self._events.put_nowait(_EOF)
 
     async def _read_stderr(self) -> None:
@@ -906,18 +922,32 @@ class FxChatSession:
                         {"id": message["id"], "error": {"code": -32601, "message": f"unsupported request {method}"}}
                     )
             return
+        update = params.get("update") or {}
+        if method == "session/update" and update.get("sessionUpdate") == "available_commands_update":
+            # The list comes with the opened session, so before the turn starts and maybe before its id is known.
+            if self._session_id in (None, params.get("sessionId")):
+                rows = acp_command_rows(update)
+                self._commands.take(rows)
+                self._events.put_nowait(CommandsListed(rows))
+            return
         if method == "session/update" and self._in_turn and params.get("sessionId") == self._session_id:
-            self._on_update(params.get("update") or {})
+            self._on_update(update)
 
-    async def _reply(self, rpc_id: Any, result: dict[str, Any]) -> None:
+    async def _reply(self, rpc_id: Any, result: dict[str, Any]) -> bool:
         """Answer one fx request.
 
         Args:
             rpc_id: The request id.
             result: The result.
+
+        Returns:
+            Whether fx still ran to read it.
         """
-        with contextlib.suppress(FxRpcError):
+        try:
             await self._send({"id": rpc_id, "result": result})
+        except FxRpcError:
+            return False
+        return True
 
     async def _on_permission(self, rpc_id: Any, params: dict[str, Any]) -> None:
         """Allow a permission request by policy, or ask the user.
@@ -1092,7 +1122,8 @@ class FxChatSession:
         if was_cancelled(update):
             self._events.put_nowait(ToolFinished(call_id, "Cancelled", True))
             return
-        if not output and update.get("rawOutput") is not None:
+        images = tool_images.part_images(update.get("content"))
+        if not output and not images and update.get("rawOutput") is not None:
             output = json.dumps(update["rawOutput"])
         result = update.get("command_result")
         exit_code = result.get("exit_code") if isinstance(result, dict) else None
@@ -1103,6 +1134,7 @@ class FxChatSession:
                 status == "failed",
                 file_changes(update.get("content")),
                 exit_code if isinstance(exit_code, int) else None,
+                images=images,
             )
         )
 
@@ -1132,7 +1164,7 @@ class FxChatSession:
         Args:
             config: The session config.
         """
-        initialized = await self._start(config.cwd, {**_env(), **config.env})
+        initialized = await self._start(config.cwd, {**_env(), **config.env}, config.launcher)
         capabilities = (initialized or {}).get("agentCapabilities") or {}
         # fx 0.0.18+ advertises steering; a ``session/prompt`` marked ``fx.steer`` then joins the turn.
         self._steering = ((capabilities.get("_meta") or {}).get("fx") or {}).get("steering") is True
@@ -1317,16 +1349,21 @@ class FxChatSession:
         T3 ``terminalizeOpenForegroundTools`` and ``terminalizeOpenRunOwnedItems``: a completed or
         failed turn leaves subagent tools open, because their own events end them.
 
+        Unlike T3, a completed turn also leaves a command open. Nothing proves that the command finished, so
+        the turn shows it as lost.
+
         Args:
             failed: Whether the prompt failed or was cancelled.
             interrupted: Whether the prompt was cancelled; this also ends subagent tools.
 
         Returns:
-            One ``ToolFinished`` for each open tool.
+            One ``ToolFinished`` for each open tool that ends with the prompt.
         """
         closed = []
         for call_id, tool in list(self._tools.items()):
             if tool.kind == "subagent" and not interrupted:
+                continue
+            if tool.kind == "command" and not failed:
                 continue
             del self._tools[call_id]
             closed.append(ToolFinished(call_id, tool.output, failed))
@@ -1362,6 +1399,7 @@ class FxChatSession:
         try:
             await self._ensure_session(config)
             await self._select_model(config.model)
+            text, known = await self._commands.resolve(text, _COMMANDS_SECONDS)
             blocks = self._blocks(text, config.attachments)
         except (FxRpcError, OSError, KeyError, TypeError) as exc:
             # Like codex: a failed resume lets the caller run the turn again in a new session.
@@ -1373,6 +1411,13 @@ class FxChatSession:
             # A Stop during the setup sends no prompt, so no tool runs after it.
             yield TurnCompleted(self._session_id or config.resume_id, "interrupted")
             return
+        if known == "unknown":
+            yield TurnCompleted(self._session_id, "error", unknown_command=command_word(prompt))
+            return
+        if known == "unlisted":
+            yield COMMAND_LIST_MISSING
+        if config.command_note and prompt.startswith("/"):
+            yield COMMAND_NOTE_REFUSED
         self._tools = {}
         self._compactions = {}
         self._in_turn = True
@@ -1395,6 +1440,7 @@ class FxChatSession:
             self._in_turn = False
             steers, self._steers = self._steers, []
             for task in (prompt_task, *steers):
+                task.add_done_callback(log_failure)
                 task.cancel()
 
     def _failure(self, reason: str) -> str:
@@ -1430,19 +1476,25 @@ class FxChatSession:
         if decision is ApprovalDecision.CANCEL:
             await self.interrupt()
 
-    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> None:
+    async def respond_input(self, request_id: str, answers: dict[str, list[str]]) -> bool:
         """Answer a ``UserInputRequested`` event; answers that miss a required field cancel the form.
 
         Args:
             request_id: The event's request id; an unknown id is ignored.
             answers: The answers by question id: selected labels, or one typed text.
+
+        Returns:
+            Whether the CLI got the answers.
         """
         pending = self._forms.pop(request_id, None)
         if pending is None:
-            return
+            return False
         rpc_id, form = pending
         content = form.content(answers)
-        await self._reply(rpc_id, {"action": "cancel"} if content is None else {"action": "accept", "content": content})
+        if content is None:
+            await self._reply(rpc_id, {"action": "cancel"})
+            return False
+        return await self._reply(rpc_id, {"action": "accept", "content": content})
 
     async def steer(self, text: str) -> bool:
         """Add a message to the running turn with fx's steering prompt (T3 ``steerPromptMeta``).
@@ -1466,6 +1518,7 @@ class FxChatSession:
     async def interrupt(self) -> None:
         """Stop the current turn with ``session/cancel``; open requests answer ``cancelled``."""
         self._interrupting = True
+        self._commands.stop()
         if not self._in_turn or self._session_id is None:
             return
         pending, self._pending = self._pending, {}
@@ -1480,15 +1533,8 @@ class FxChatSession:
     async def close(self) -> None:
         """Kill fx's process group. Safe to call twice."""
         proc, self._proc = self._proc, None
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGTERM)
-            try:
-                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
-            except TimeoutError:
-                with contextlib.suppress(ProcessLookupError, PermissionError):
-                    os.killpg(proc.pid, signal.SIGKILL)
-                await proc.wait()
+        if proc is not None:
+            await stop_cli(proc, _STOP_GRACE_SECONDS)
         tasks = [*self._tasks, *self._steers]
         for task in tasks:
             task.cancel()
@@ -1511,14 +1557,14 @@ class FxChatSession:
         if binary is None:
             return {}
         proc = await asyncio.create_subprocess_exec(
-            binary,
+            *cli_argv(binary),
             *args,
             cwd=cwd,
             env=env,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
+            **new_group_kwargs(),
         )
         try:
             stdout, _ = await asyncio.wait_for(proc.communicate(), _PROBE_TIMEOUT_SECONDS)
@@ -1526,9 +1572,7 @@ class FxChatSession:
             return {}
         finally:
             # Also on cancel: list_models cancels a slow probe, and fx runs in its own process group.
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            await proc.wait()
+            await kill_cli(proc)
         try:
             parsed = json.loads(stdout)
         except ValueError:
@@ -1541,28 +1585,41 @@ class FxChatSession:
         Returns:
             The models; only ``default`` when no backend is signed in or the CLI is missing.
         """
-        with tempfile.TemporaryDirectory(prefix="skynet-fx-") as folder:
+        with tempfile.TemporaryDirectory(prefix="skynet-fx-", ignore_cleanup_errors=True) as folder:
             status = await self._probe(["status", "--json"], _env(), folder)
             saved = status.get("model")
-            models = [
-                ProviderModel(DEFAULT_MODEL, f"Default ({saved})" if saved and saved != DEFAULT_MODEL else "Default")
-            ]
+            modes = [ChatMode.SUPERVISED, ChatMode.AUTO]
+            # fx 0.0.13 has no full access mode and refuses the turn.
+            if any(isinstance(mode, dict) and mode.get("id") == FULL_ACCESS_MODE for mode in status.get("modes") or []):
+                modes.append(ChatMode.FULL_ACCESS)
+            default_label = f"Default ({saved})" if saved and saved != DEFAULT_MODEL else "Default"
+            models = [ProviderModel(DEFAULT_MODEL, default_label, _FALLBACK_EFFORTS, modes=tuple(modes))]
             seen = {DEFAULT_MODEL}
+            answers = {status.get("auth")}
             for backend, backend_name in _BACKENDS:
                 # FX_MODEL=default lets fx answer for a backend with no saved model.
                 env = {**_env(), "FX_PROVIDER": backend, "FX_MODEL": DEFAULT_MODEL}
-                if (await self._probe(["status", "--json"], env, folder)).get("auth") in (None, "", "missing"):
+                auth = (await self._probe(["status", "--json"], env, folder)).get("auth")
+                answers.add(auth)
+                if auth in (None, "", "missing"):
                     continue
                 listed = await self._probe(["models", "--json"], env, folder)
-                names = {
-                    str(row.get("id")): row.get("name") for row in listed.get("models") or [] if isinstance(row, dict)
-                }
+                rows = {str(row.get("id")): row for row in listed.get("models") or [] if isinstance(row, dict)}
                 for model_id in listed.get("ids") or []:
                     slug = f"{backend}:{model_id}"
                     if model_id and slug not in seen:
                         seen.add(slug)
-                        models.append(ProviderModel(slug, f"{names.get(model_id) or model_id} ({backend_name})"))
-        return models
+                        row = rows.get(str(model_id), {})
+                        efforts = row.get("efforts")
+                        models.append(
+                            ProviderModel(
+                                slug,
+                                f"{row.get('name') or model_id} ({backend_name})",
+                                _FALLBACK_EFFORTS if efforts is None else tuple(efforts),
+                                modes=tuple(modes),
+                            )
+                        )
+        return SignedOutModels(models) if answers == {"missing"} else models
 
 
 class _FxFactory:
@@ -1572,7 +1629,9 @@ class _FxFactory:
     label = "fx"
     binary = "fx"
     # T3's fx spreads the ACP thread capabilities: canRollbackThread with no provider truncation.
-    capabilities = frozenset({"attachments", "effort", "interrupt", "replay_rollback", "steer", "user_input"})
+    capabilities = frozenset(
+        {"attachments", "auto_review", "effort", "interrupt", "replay_rollback", "steer", "user_input"}
+    )
 
     def available(self) -> bool:
         """Return whether ``fx`` is on this host.
@@ -1599,4 +1658,6 @@ class _FxFactory:
         return FxChatSession()
 
 
-PROVIDER = _FxFactory()
+# fx has no Windows version, and the registry leaves out a module with no provider.
+if not IS_WINDOWS:
+    PROVIDER = _FxFactory()

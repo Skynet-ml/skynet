@@ -6,6 +6,8 @@ child process runs the job itself, and the job gets an :class:`EngineLoop` throu
 - The engine's model calls go through the loop. Each call is one step that the run's lease pays for, so the
   model client here bills nothing itself. A managed call goes straight to OpenRouter with the worker's key and
   gives the provider's cost; a BYOK call goes to the user's provider with the user's key, at no Skynet fee.
+  A local run with no API model asks the user's own CLI on this Mac instead, and no lease pays for that call.
+- The agent step of a local run with a CLI proposer runs that CLI on this Mac (``agent_step``).
 - The engine's commands run in candidate boxes, and its metrics in new metric boxes, of the run's box route.
 - Each call of the run's repository scorer is one ``evaluate`` step. The scorer stays in its own boxes in the
   parent, and the step commits the score and the feedback, so a resume replays it and does not pay again.
@@ -17,17 +19,22 @@ log, and the engine replays each committed step in its order until it reaches th
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import json
 import logging
 import math
 import re
 import shutil
+import signal
+import sys
 import tarfile
 import tempfile
+import threading
 import time
 import traceback
 from collections.abc import Callable, Mapping
+from concurrent import futures
 from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -44,7 +51,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import CHUNK_CENTS, BudgetService
-from ..billing.byok_upstreams import resolve_upstream
+from ..billing.byok_upstreams import bearer_headers, resolve_upstream
 from ..billing.data_policy import DEFAULT_DATA_POLICY, DataPolicy, apply_data_policy
 from ..billing.mcp_broker import _pinned_address, _PinnedTransport
 from ..billing.model_dispatch import (
@@ -57,9 +64,14 @@ from ..billing.model_dispatch import (
 )
 from ..billing.openrouter_quotes import fetch_endpoint_prices, price_text_request, resolve_model_slug
 from ..billing.operation_pricing import ChargePolicy, UnpricedOperationError
+from ..billing.runtime import CallerGoneError
 from ..config import settings
+from ..connectors.github_repo import long_path, remove_tree
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ..exceptions import InfrastructureInterruptionError, ServiceError
+from ..local.cli_model_route import cli_reflection_lm
+from ..local.cli_turn_runner import run_turn
+from ..models.blackbox import CliSetup
 from ..sandbox.grants import Grant, resolve_grants
 from ..sandbox.trees import tar_to_tree, tree_to_tar
 from ..service_gateway.optimization.blackbox.protocol import (
@@ -76,7 +88,7 @@ from ..service_gateway.optimization.blackbox.protocol import (
 from ..service_gateway.optimization.blackbox.remote_sandbox import RemoteSandboxRuntime
 from ..service_gateway.optimization.blackbox.repo_tree import (
     REPO_SNAPSHOT_KEY,
-    forget_file_stats,
+    fill_checkout,
     unpack_tree,
     version_patch,
 )
@@ -84,12 +96,15 @@ from ..service_gateway.optimization.blackbox.runner import DEFAULT_MAX_TOKENS, s
 from ..service_gateway.optimization.blackbox.sandbox_contract import CommandResult, SandboxRuntime, SandboxSpec
 from ..service_gateway.optimization.blackbox.tree_sandbox import RuntimeBoxSource
 from ..storage import get_job_store
+from ..storage.artifacts import make_storable
 from ..storage.base import ObjectStore
 from ..storage.models import ExecutionOperationModel, ExecutionUsageEvidenceModel
 from ..storage.object_store import pack_store
 from ..storage.tree_store import TreeStore
+from . import local_folder
 from .actors import Run, User
-from .engine_loop import EngineLoop, ModelCall, ModelCallBilledError, Prompt
+from .agent_step import CliAgent
+from .engine_loop import EngineLoop, LoopStoppedError, ModelCall, ModelCallBilledError, Prompt
 from .failure_events import failure_event
 from .step_recovery import open_step_log
 from .subprocess_runner import run_service_in_subprocess, safe_queue_put
@@ -103,6 +118,10 @@ MODEL_MAX_CENTS = 100
 STEP_BOX_SECONDS = 900
 # The time in a command's box for the tree's unpack before the command and its pack after it.
 _PACK_SECONDS = 300
+# The memory that one run's kept patches may use. The scorer refuses a patch over 8 MiB.
+PATCH_CACHE_BYTES = 32 * 1024 * 1024
+# How often a lane that waits for another lane's patch looks for a stop.
+_PATCH_WAIT_SECONDS = 0.2
 OPENROUTER_CHAT_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL_TIMEOUT_SECONDS = 600.0
 # A rate limit (429) or a busy service (503) refuses the call before the model runs, and often clears in seconds, so
@@ -162,7 +181,7 @@ class LeaseModelClient:
         Raises:
             ValueError: When the source is not managed or BYOK, the model has no key, a BYOK call would owe a
                 Skynet fee, which this client cannot measure, the BYOK provider is not supported, or a custom
-                endpoint is not a public HTTPS address.
+                endpoint is not permitted: the hosted app takes public HTTPS addresses only.
         """
         source = config.get("token_source") or payload_token_source or TOKEN_SOURCE_MANAGED
         extra = dict(config.get("extra") or {})
@@ -209,8 +228,8 @@ class LeaseModelClient:
         if upstream.slug != "custom":
             self._client = client or httpx.Client(timeout=MODEL_TIMEOUT_SECONDS)
         else:
-            # The user names this host, so each call goes to the one public address that the check accepted.
-            address = _pinned_address(upstream.base_url, False, label="custom provider endpoint")
+            # The user names this host, so each call goes to the one address that the check accepted.
+            address = _pinned_address(upstream.base_url, settings.local_mode, label="custom provider endpoint")
             self._owns_client = True
             self._client = httpx.Client(
                 transport=_PinnedTransport(upstream.base_url, address),
@@ -393,7 +412,7 @@ class LeaseModelClient:
         for attempt in range(_MODEL_RETRIES + 1):
             answer: httpx.Response | None = None
             try:
-                answer = self._client.post(url, headers={"Authorization": f"Bearer {self._key}"}, json=body)
+                answer = self._client.post(url, headers=bearer_headers(self._key), json=body)
             except _MODEL_RETRY_ERRORS as error:
                 failure: httpx.HTTPError = error
             except (httpx.HTTPError, ValueError, TypeError) as error:
@@ -557,7 +576,7 @@ def tree_patch(trees: TreeStore, run_id: str, base_tree: str, candidate_tree: st
         chunk = folder / "base.b64"
         chunk.write_text(base64.b64encode(tree_to_tar(trees, run_id, base_tree)).decode("ascii"), encoding="ascii")
         checkout = unpack_tree([chunk], folder / "checkout")
-        for entry in checkout.iterdir():
+        for entry in long_path(checkout).iterdir():
             if entry.name == ".git":
                 continue
             if entry.is_dir() and not entry.is_symlink():
@@ -565,12 +584,10 @@ def tree_patch(trees: TreeStore, run_id: str, base_tree: str, candidate_tree: st
             else:
                 entry.unlink()
         with tarfile.open(fileobj=BytesIO(tree_to_tar(trees, run_id, candidate_tree))) as archive:
-            archive.extractall(checkout, filter="data")
-        # Both tars carry the same mtime, so git's cached stats can hide edits (SKY-843).
-        forget_file_stats(checkout)
+            fill_checkout(checkout, archive)
         return version_patch(checkout)
     finally:
-        shutil.rmtree(folder, ignore_errors=True)
+        remove_tree(folder)
 
 
 def _status(error: ServiceError) -> int | None:
@@ -604,6 +621,89 @@ def _retryable(error: ServiceError) -> bool:
     return status >= 500 or status in _RETRYABLE_STATUSES
 
 
+class _PatchCache:
+    """Keep one run's patches by tree id, so the cases of one version share one patch.
+
+    A tree id is the hash of its content and the run's base tree never changes, so a patch never goes stale.
+    """
+
+    def __init__(
+        self, build: Callable[[str], str], check_stop: Callable[[], None], max_bytes: int = PATCH_CACHE_BYTES
+    ) -> None:
+        """Start with no patch.
+
+        Args:
+            build: Makes the patch of a tree id.
+            check_stop: Raises when the run stopped; a waiting lane calls it again and again.
+            max_bytes: The memory that the kept patches may use.
+        """
+        self._build = build
+        self._check_stop = check_stop
+        self._max_bytes = max_bytes
+        self._lock = threading.Lock()
+        # Each patch with its size, the least recently used first. The size is kept since Python can cache the UTF-8
+        # form in a string later, which changes ``sys.getsizeof``.
+        self._kept: dict[str, tuple[str, int]] = {}
+        self._bytes = 0
+        # A build gives ``None`` when it failed, so a lane that waited for it tries for itself.
+        self._building: dict[str, futures.Future[str | None]] = {}
+
+    def get(self, tree_id: str) -> str:
+        """Return the patch of a tree, and make it only when no lane made it or makes it now.
+
+        Args:
+            tree_id: The version's tree.
+
+        Returns:
+            The patch.
+
+        Raises:
+            Exception: The error of this lane's own build, or of ``check_stop`` while the lane waits.
+        """
+        while True:
+            with self._lock:
+                if tree_id in self._kept:
+                    self._kept[tree_id] = self._kept.pop(tree_id)
+                    return self._kept[tree_id][0]
+                other = self._building.get(tree_id)
+                if other is None:
+                    mine = self._building[tree_id] = futures.Future()
+                    break
+            while not futures.wait([other], timeout=_PATCH_WAIT_SECONDS).done:
+                self._check_stop()
+            shared = other.result()
+            if shared is not None:
+                return shared
+            self._check_stop()
+        patch: str | None = None
+        try:
+            patch = self._build(tree_id)
+            return patch
+        finally:
+            with self._lock:
+                del self._building[tree_id]
+                if patch is not None:
+                    self._keep(tree_id, patch)
+            mine.set_result(patch)
+
+    def _keep(self, tree_id: str, patch: str) -> None:
+        """Keep a new patch and drop the least recently used ones over the limit; the caller holds the lock.
+
+        A patch that alone is over the limit is not kept, so it pushes no other patch out.
+
+        Args:
+            tree_id: The version's tree.
+            patch: Its patch.
+        """
+        size = sys.getsizeof(patch)
+        if size > self._max_bytes:
+            return
+        self._kept[tree_id] = patch, size
+        self._bytes += size
+        while self._bytes > self._max_bytes:
+            self._bytes -= self._kept.pop(next(iter(self._kept)))[1]
+
+
 class _LoopBinding:
     """Give a job the engine loop's context and run its scorer calls as loop steps."""
 
@@ -614,7 +714,7 @@ class _LoopBinding:
         run_id: str,
         seed: RepoSeed,
         lifetime_seconds: float | None = None,
-        record_cli_call: Callable[[str, Mapping[str, Any]], None] | None = None,
+        cancel: threading.Event | None = None,
     ) -> None:
         """Bind the job to the loop and the run's seed.
 
@@ -624,16 +724,19 @@ class _LoopBinding:
             run_id: The run.
             seed: The run's seed tree and path rules.
             lifetime_seconds: The longest box that the parent's broker opens for the run; ``None`` for no bound.
-            record_cli_call: Records the proposer's subscription CLI calls; ``None`` records none.
+            cancel: The run's Stop; it ends a lane's wait for another lane's patch.
         """
         self._loop = loop
-        self._record_cli_call = record_cli_call
         self._lifetime = lifetime_seconds
         self._trees = trees
         self._run_id = run_id
         self._seed = seed
         # The engine's trees grow from the visible seed, so a patch against it holds only the engine's changes.
         self._base_tree = loop.context(repo_seed=seed).repo_seed.tree_id
+        self._cancel = cancel or threading.Event()
+        self._patches = _PatchCache(
+            lambda tree_id: tree_patch(self._trees, self._run_id, self._base_tree, tree_id), self._check_stop
+        )
 
     def context(self, **fields: Any) -> EngineContext:
         """Return the loop's engine context with the run's seed.
@@ -644,7 +747,7 @@ class _LoopBinding:
         Returns:
             The context; a command with its own limit gets at most what its box can hold.
         """
-        ctx = self._loop.context(repo_seed=self._seed, record_cli_call=self._record_cli_call, **fields)
+        ctx = self._loop.context(repo_seed=self._seed, **fields)
         run = ctx.run_command
         assert run is not None
 
@@ -655,7 +758,6 @@ class _LoopBinding:
             *,
             timeout_seconds: float | None = None,
             env: Mapping[str, str] | None = None,
-            login: bool = False,
         ) -> tuple[CommandResult, str]:
             """Run one loop command, with its limit cut so that it times out before its box dies.
 
@@ -665,16 +767,34 @@ class _LoopBinding:
                 grants: The box's network grants.
                 timeout_seconds: The command's limit; ``None`` keeps the sandbox's limit.
                 env: Extra environment for this command only.
-                login: Mount the run's CLI subscription login in the box.
 
             Returns:
                 The command's result and the tree id after it.
             """
             if timeout_seconds is not None:
                 timeout_seconds = command_timeout_seconds(timeout_seconds, self._lifetime)
-            return run(tree_id, command, grants, timeout_seconds=timeout_seconds, env=env, login=login)
+            return run(tree_id, command, grants, timeout_seconds=timeout_seconds, env=env)
 
-        return replace(ctx, run_command=run_command)
+        agent = ctx.run_agent
+        if agent is None:
+            return replace(ctx, run_command=run_command)
+
+        def run_agent(tree_id: str, prompt: str, *, timeout_seconds: float) -> tuple[CommandResult, str]:
+            """Run one agent step, with its limit cut to the time that the run has.
+
+            Args:
+                tree_id: The tree the agent starts from.
+                prompt: The whole task text.
+                timeout_seconds: The turn's limit.
+
+            Returns:
+                The turn's result and the tree id after it.
+            """
+            if self._lifetime is not None:
+                timeout_seconds = min(timeout_seconds, self._lifetime)
+            return agent(tree_id, prompt, timeout_seconds=timeout_seconds)
+
+        return replace(ctx, run_command=run_command, run_agent=run_agent)
 
     def finish(self) -> None:
         """Check that the run replayed every committed step of the loop."""
@@ -741,6 +861,17 @@ class _LoopBinding:
         side_info = json.loads(json.dumps(side_info, default=side_info_json_default))
         return {"score": score, "side_info": side_info}
 
+    def _check_stop(self) -> None:
+        """Raise when the run or its loop stopped.
+
+        Raises:
+            LoopStoppedError: When Stop came, or the loop keeps a stop of another lane.
+        """
+        if self._cancel.is_set():
+            raise LoopStoppedError("The run stopped while a lane waited for a patch.")
+        # A context with no seed reads nothing, and raises the stop that the loop keeps.
+        self._loop.context()
+
     def _patch(self, candidate: Candidate) -> str:
         """Turn the engine's version into the patch that the repository scorer takes.
 
@@ -754,8 +885,50 @@ class _LoopBinding:
             candidate = next(iter(candidate.values()))
         text = str(candidate)
         if _TREE_ID.fullmatch(text):
-            return tree_patch(self._trees, self._run_id, self._base_tree, text)
+            return self._patches.get(text)
         return text
+
+
+def _cli_model(agent: CliAgent) -> ModelCall:
+    """Return the model client of a local run with no API model: the proposer's CLI on this Mac.
+
+    Args:
+        agent: The run's CLI.
+
+    Returns:
+        The client; each call costs the run nothing.
+    """
+    caller, _ = cli_reflection_lm(
+        cli=agent.cli,
+        model=agent.model,
+        effort=agent.effort,
+        turn=functools.partial(run_turn, closed=agent.closed),
+        timeout_seconds=MODEL_TIMEOUT_SECONDS,
+        cancel=agent.cancel,
+        record=agent.record,
+    )
+
+    def call(prompt: Prompt, tools: list[ToolDefinition] | None) -> ModelReply:
+        """Answer one model call with one CLI turn.
+
+        Args:
+            prompt: Text, or chat messages.
+            tools: Must be empty; a CLI turn cannot call the engine's tools.
+
+        Returns:
+            The answer.
+
+        Raises:
+            LoopStoppedError: When the CLI gives no answer, or the engine asks for tools.
+        """
+        if tools:
+            raise LoopStoppedError("This engine step needs an API model. Pick an API model and start a new run.")
+        try:
+            return ModelReply(caller(prompt), Decimal(0))
+        except (ServiceError, CallerGoneError) as error:
+            raise LoopStoppedError(str(error)) from error
+
+    return call
 
 
 def host_loop_job(
@@ -767,9 +940,10 @@ def host_loop_job(
     engine: Engine,
     objects: ObjectStore,
     runtime: SandboxRuntime,
-    model: ModelCall,
+    model: ModelCall | None,
     run_dir: Path | None = None,
     model_max_cents: int = MODEL_MAX_CENTS,
+    cancel: threading.Event | None = None,
 ) -> None:
     """Run one job on a new engine loop and send its events, as :func:`run_service_in_subprocess` does.
 
@@ -781,9 +955,10 @@ def host_loop_job(
         engine: Engine with the jobs, ledger and step log tables.
         objects: Where the step log's packs and trees are.
         runtime: Opens the loop's command and metric boxes.
-        model: The loop's model client.
+        model: The loop's model client; ``None`` for a local run with no API model, which asks the proposer's CLI.
         run_dir: The loop's local folder; a new temporary folder when ``None``.
         model_max_cents: The lease bound of each model call.
+        cancel: The run's Stop; it ends a running CLI turn.
     """
     run_id = str(host["run_id"])
     try:
@@ -824,15 +999,33 @@ def host_loop_job(
             lifetime = descriptor.get("lifetime_seconds")
             # No operation key: the box route makes each open its own request, so no two steps share a box.
             spec = SandboxSpec(lifetime_seconds=STEP_BOX_SECONDS, image=descriptor.get("image"))
+            proposer = payload.get("proposer") or {}
+            agent: CliAgent | None = None
+            if proposer.get("subscription_cli"):
+                if not settings.local_mode:
+                    raise ValueError("A run with a CLI on your computer runs only in the desktop app.")
+                setup = proposer.get("cli_setup")
+                repo = payload["target"]["repo"]
+                original = [Path(repo["path"]).resolve()] if local_folder.is_local(repo) else []
+                agent = CliAgent(
+                    cli=proposer["subscription_cli"],
+                    model=proposer.get("subscription_model"),
+                    effort=proposer.get("subscription_effort"),
+                    setup=CliSetup.model_validate(setup) if setup else None,
+                    cancel=cancel or threading.Event(),
+                    record=cli_call_recorder(run, payload),
+                    # Each holds the hidden files that the agent's tree leaves out.
+                    closed=(folder.resolve(), Path(snapshot["archive"]).resolve(), *original),
+                )
+            model_unpaid = model is None
+            if model is None:
+                if agent is None:
+                    raise ValueError("The run has no optimizer model.")
+                model = _cli_model(agent)
             loop = EngineLoop(
                 run,
                 engine=engine,
                 trees=trees,
-                # Only the subscription proposer's agent step asks ``ctx.run_command`` for a box with a private
-                # copy of the CLI login (SKY-1217, SKY-1246). The other command boxes (the ``[proposer] setup``
-                # command and its checks, seed patch ``git apply``, lab checks, lab removal), the repository
-                # scorer's boxes and the metric boxes never mount it (SKY-1247). The broker turns the flag into
-                # the mount and the vendor's hosts, and refuses it when the run has no subscription.
                 candidates=RuntimeBoxSource(
                     runtime, spec, command_lifetime=lambda timeout: command_box_seconds(timeout, lifetime)
                 ),
@@ -841,8 +1034,10 @@ def host_loop_job(
                 model_max_cents=model_max_cents,
                 run_dir=folder,
                 hidden_hashes=hidden,
+                agent=agent,
+                model_unpaid=model_unpaid,
             )
-            binding = _LoopBinding(loop, trees, run_id, seed, lifetime, cli_call_recorder(run, payload))
+            binding = _LoopBinding(loop, trees, run_id, seed, lifetime, cancel)
         except BaseException as error:
             safe_queue_put(event_queue, failure_event(error, traceback_text=traceback.format_exc()))
             return
@@ -872,7 +1067,7 @@ def _cli_call_recorded(session: Session, budget_id: str, key: str) -> bool:
 
 
 def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Mapping[str, Any]], None] | None:
-    """Return the recorder of the proposer's subscription CLI calls, for Settings → Usage (SKY-1227).
+    """Return the recorder of the turns of the user's own CLI on this Mac, for Settings → Usage (SKY-1227).
 
     Each call adds one zero-cent row in ``execution_usage_evidence`` with the CLI, the model it ran, the call's
     status and its token counts. The run's usage shows the row as a proposer subscription call of that model. The
@@ -895,15 +1090,15 @@ def cli_call_recorder(run: Run, payload: Mapping[str, Any]) -> Callable[[str, Ma
         """Write one CLI call as an operation that is already settled, with its row; a failure only logs.
 
         One transaction writes both rows, so no crash leaves a dispatched operation that a resume waits on. The
-        reserve, dispatch and settle path of the budget service would. The key does not hold the generation, so a
-        replay after a resume finds the row and adds none, and a call that a crash lost gets its row on replay.
+        reserve, dispatch and settle path of the budget service would. Each turn has its own key, and a replay
+        runs no turn, so it adds no row.
 
         Args:
             call_key: The call's stable identity.
             evidence: The call's ``status``, ``model`` and ``usage``.
         """
         key = f"cli-call:{call_key}"
-        document = {"source": "vm_cli", "cli": cli, **evidence}
+        document = make_storable({"source": "mac_cli", "cli": cli, **evidence})
         now = datetime.now(UTC)
         operation_id = str(uuid4())
         try:
@@ -1022,18 +1217,25 @@ def run_loop_job(payload: dict[str, Any], artifact_id: str, event_queue: Any, _s
     payload = dict(payload)
     host = payload.pop(LOOP_HOST_KEY)
     model: LeaseModelClient | None = None
+    cancel: threading.Event | None = None
+    if (payload.get("proposer") or {}).get("subscription_cli"):
+        cancel = stop = threading.Event()
+        # Stop ends this process with SIGTERM, and SIGKILL follows some seconds later. The CLI's processes and the
+        # turn's private folder must go in that time, so SIGTERM ends the turn and not the process.
+        signal.signal(signal.SIGTERM, lambda _signum, _frame: stop.set())
     try:
         try:
             descriptor = payload["_budget_gateway_descriptor"]
             runtime = RemoteSandboxRuntime(descriptor["url"], descriptor["control_token"])
             managed_key = settings.openrouter_api_key.get_secret_value() if settings.openrouter_api_key else ""
             engine = get_job_store().engine
-            model = LeaseModelClient(
-                host["reflection_model"],
-                payload_token_source=host.get("token_source"),
-                managed_key=managed_key,
-                data_policy=host.get("data_policy", DEFAULT_DATA_POLICY),
-            )
+            if host["reflection_model"]:
+                model = LeaseModelClient(
+                    host["reflection_model"],
+                    payload_token_source=host.get("token_source"),
+                    managed_key=managed_key,
+                    data_policy=host.get("data_policy", DEFAULT_DATA_POLICY),
+                )
             objects = pack_store()
             if objects is None:
                 raise ValueError("SKYNET_TREE_BUCKET is not set")
@@ -1049,7 +1251,8 @@ def run_loop_job(payload: dict[str, Any], artifact_id: str, event_queue: Any, _s
             objects=objects,
             runtime=runtime,
             model=model,
-            model_max_cents=model.max_cents,
+            model_max_cents=model.max_cents if model is not None else MODEL_MAX_CENTS,
+            cancel=cancel,
         )
     finally:
         _close(model.close if model is not None else None, "model client")

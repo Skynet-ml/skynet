@@ -1,0 +1,47 @@
+TAP version 13
+# Subtest: own
+not ok 1 - own
+  ---
+  duration_ms: 1.331958
+  type: 'test'
+  location: '/src/own-message.test.ts:4:1'
+  failureType: 'testCodeFailure'
+  error: |-
+    THE REAL CAUSE: no banner
+    starting
+    waiting
+    still waiting
+    Error: retry 1 of 3
+    step 0
+    step 1
+    step 2
+    step 3
+    step 4
+    step 5
+    step 6
+    step 7
+    step 8
+    step 9
+    step 10
+    step 11
+  code: 'ERR_ASSERTION'
+  name: 'AssertionError'
+  expected: true
+  actual: false
+  operator: '=='
+  stack: |-
+    TestContext.<anonymous> (file:///src/own-message.test.ts:4:26)
+    Test.runInAsyncScope (node:async_hooks:214:14)
+    Test.run (node:internal/test_runner/test:1047:25)
+    Test.start (node:internal/test_runner/test:944:17)
+    startSubtestAfterBootstrap (node:internal/test_runner/harness:296:17)
+  ...
+1..1
+# tests 1
+# suites 0
+# pass 0
+# fail 1
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 81.238292

@@ -108,7 +108,7 @@ def test_durable_receipt_settles_after_fencing_at_original_prices(
     ledger.fence_generation(operation.budget_id, "alice", expected_generation=0)
     expected = ChargePolicy("sandbox").convert(vercel_actual_usd(RECEIPT, session_id="session-one", vcpus=2)).total
     monkeypatch.setattr(vercel_usage, "_REGIONAL_RATES", {"iad1": (Decimal(9), Decimal(9))})
-    monkeypatch.setattr(settings, "usage_markup", 9.0)
+    monkeypatch.setattr(settings, "sandbox_markup", 9.0)
     reconcile = VercelUsageReconciler(ledger, _unavailable)
     first = reconcile.reconcile(operation.id, "alice")
     replay = reconcile.reconcile(operation.id, "alice")

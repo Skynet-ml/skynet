@@ -1,13 +1,22 @@
 "use client";
 import { clipText } from "@/shared/lib/clip-text";
 import { notifyCopied } from "@/shared/lib/notify";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import * as React from "react";
 import { useTableSort } from "@/shared/hooks/use-table-sort";
 import { toast } from "react-toastify";
 import { Tray } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import { Table, TableBody, TableCell, TableHeader, TableRow } from "@/shared/ui/primitives/table";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/shared/ui/primitives/table";
 import {
   ColumnHeader,
   ResetColumnsButton,
@@ -22,7 +31,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import type { ParsedDataset } from "@/shared/lib/parse-dataset";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { DatasetRowReader } from "./DatasetRowReader";
-import { cellText, isImageDataUri } from "./dataset-cells";
+import { cellText, formatCount, isImageDataUri } from "./dataset-cells";
 const RENDER_ROW_CAP = 200;
 
 export function DatasetRowsView({
@@ -126,6 +135,11 @@ export function DatasetRowsView({
   );
   React.useEffect(() => cancelPendingCopy, [cancelPendingCopy]);
 
+  const boneColumns = Math.min(useSkeletonRows("dataset-rows:columns", 1, 4), 8);
+  const boneRows = useSkeletonRows("dataset-rows:rows", 37, 8);
+  useRememberedCount("dataset-rows:columns", columns.length > 0 ? columns.length : null);
+  useRememberedCount("dataset-rows:rows", allRows.length > 0 ? allRows.length : null);
+
   const readerRow = readerIndex === null ? null : (filtered[readerIndex] ?? null);
 
   const stepReader = React.useCallback(
@@ -153,7 +167,38 @@ export function DatasetRowsView({
       ) : (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 py-4 sm:px-6">
           {rows === null ? (
-            <LoadingState srLabel={msg("datasets.detail.loading")} className="min-h-40 flex-1" />
+            <SkeletonStatus
+              label={msg("datasets.detail.loading")}
+              className="min-h-0 flex-1 overflow-hidden"
+            >
+              <div className="mb-2 flex min-h-[44px] items-center justify-end lg:min-h-8">
+                <Skeleton width={24} height={16} containerClassName="leading-none" />
+              </div>
+              <div className="overflow-hidden rounded-2xl border border-border/40 bg-card/60">
+                <Table className="table-fixed">
+                  <TableHeader>
+                    <TableRow>
+                      {Array.from({ length: boneColumns }, (_, col) => (
+                        <TableHead key={col}>
+                          <Skeleton width="55%" height={10} />
+                        </TableHead>
+                      ))}
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {Array.from({ length: boneRows }, (_, row) => (
+                      <TableRow key={row}>
+                        {Array.from({ length: boneColumns }, (_, col) => (
+                          <TableCell key={col}>
+                            <Skeleton width={`${45 + (((row + 1) * (col + 3) * 7) % 40)}%`} />
+                          </TableCell>
+                        ))}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </SkeletonStatus>
           ) : columns.length === 0 || allRows.length === 0 ? (
             <div className="py-8">
               <EmptyState
@@ -200,10 +245,11 @@ export function DatasetRowsView({
                   {/* Per-column width floor: on narrow viewports the
                             fixed-layout table scrolls sideways (the Table
                             container is overflow-x-auto) instead of crushing
-                            every column to an unreadable sliver. */}
+                            every column to an unreadable sliver. The two
+                            44px header buttons of a touch screen need more. */}
                   <Table
-                    className="table-fixed max-lg:[&_thead_th]:py-0 max-lg:[&_thead_th_div]:min-h-[44px] max-lg:[&_thead_button]:min-h-[44px] max-lg:[&_thead_button]:min-w-[44px]"
-                    style={{ minWidth: `${columns.length * 6}rem` }}
+                    className="table-fixed [--column-floor:6rem] max-lg:[--column-floor:9rem] any-pointer-coarse:[--column-floor:9rem] max-lg:[&_thead_th]:py-0 max-lg:[&_thead_th_div]:min-h-[44px] max-lg:[&_thead_button]:min-h-[44px] max-lg:[&_thead_button]:min-w-[44px]"
+                    style={{ minWidth: `calc(${columns.length} * var(--column-floor))` }}
                   >
                     <TableHeader>
                       <TableRow>
@@ -223,6 +269,7 @@ export function DatasetRowsView({
                             setOpenFilter={colFilters.setOpenFilter}
                             width={colResize.widths[col]}
                             onResize={colResize.setColumnWidth}
+                            align="start"
                           />
                         ))}
                       </TableRow>
@@ -272,7 +319,9 @@ export function DatasetRowsView({
                               ) : (
                                 <span
                                   dir="auto"
-                                  className="line-clamp-2 break-words whitespace-normal hover:underline underline-offset-2 decoration-foreground/40"
+                                  // In a value of the other direction the "…" hangs past the text,
+                                  // so the box reaches into the cell padding to show it.
+                                  className="-me-2.5 line-clamp-2 break-words whitespace-normal pe-2.5 ltr:text-left rtl:text-right hover:underline underline-offset-2 decoration-foreground/40"
                                 >
                                   {clipText(cellText(row[col]))}
                                 </span>
@@ -288,8 +337,8 @@ export function DatasetRowsView({
               {filtered.length > RENDER_ROW_CAP && (
                 <p className="mt-2 text-center text-[0.625rem] text-muted-foreground">
                   {formatMsg("datasets.detail.rows_more", {
-                    shown: RENDER_ROW_CAP,
-                    total: filtered.length,
+                    shown: formatCount(RENDER_ROW_CAP),
+                    total: formatCount(filtered.length),
                   })}
                 </p>
               )}

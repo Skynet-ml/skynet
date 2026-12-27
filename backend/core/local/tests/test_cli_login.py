@@ -52,7 +52,7 @@ def test_apple_container_mode_signs_in_and_out_in_a_helper_vm(tmp_path: Path, mo
     calls: list[tuple[Any, ...]] = []
     started = {"status": "started", "url": "https://claude.ai/x", "user_code": None, "seconds_left": 600}
     monkeypatch.setattr(
-        cli_login_folders, "start_login", lambda cli, _s, url_wait: calls.append(("in", cli, url_wait)) or started
+        cli_login_folders, "start_login", lambda cli, _s, url_wait, **_k: calls.append(("in", cli, url_wait)) or started
     )
     monkeypatch.setattr(
         cli_login_folders, "sign_out", lambda cli, _s: calls.append(("out", cli)) or {"status": "signed_out"}

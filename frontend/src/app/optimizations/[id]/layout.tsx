@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { OptimizationDetailSkeleton } from "@/features/optimizations";
 import { Suspense } from "react";
 import { TERMS } from "@/shared/lib/terms";
 
@@ -16,5 +16,5 @@ export function generateMetadata(): Metadata {
 }
 
 export default function JobLayout({ children }: { children: React.ReactNode }) {
-  return <Suspense fallback={<LoadingState fullPage />}>{children}</Suspense>;
+  return <Suspense fallback={<OptimizationDetailSkeleton />}>{children}</Suspense>;
 }

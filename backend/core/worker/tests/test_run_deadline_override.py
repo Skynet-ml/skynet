@@ -11,7 +11,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from core.api.routers.submissions import _persistable_payload
 from core.billing.protected_execution import bind_protected_sandbox
 from core.billing.tests.test_protected_execution_local import _Gateway, local_settings  # noqa: F401
 from core.config import Settings
@@ -182,13 +181,6 @@ def test_scorer_box_asks_for_the_profile_maximum(tmp_path: Path) -> None:
 
     assert gateway.boxes[0].spec.lifetime_seconds == gateway.parent_sandbox_runtime().max_lifetime_seconds == 3600
     staged.close_scorers()
-
-
-def test_a_new_stored_payload_has_no_deadline_field() -> None:
-    """The payload that a submit stores does not hold the removed field."""
-    stored = _persistable_payload(_request(deadline_seconds=120), job_store=None)
-
-    assert "deadline_seconds" not in stored
 
 
 def test_continuous_cycle_loads_an_incumbent_stored_with_a_deadline() -> None:

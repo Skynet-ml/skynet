@@ -1062,6 +1062,62 @@ def test_local_folder_file_reads_text_and_flags_the_rest(local_folder: Path, mon
     assert read(".git/config") == {**flags, "path": ".git/config", "missing": True}
 
 
+def test_local_folder_raw_file_sends_bytes_under_the_same_path_rules(
+    local_folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A raw read sends the exact bytes, and refuses links, folders, secrets and paths out of the folder."""
+    client, _ = _make_client()
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret")
+    (local_folder / "escape.txt").symlink_to(outside)
+    (local_folder / "big.bin").write_bytes(b"x" * 65)
+    monkeypatch.setattr("core.api.routers.connectors.RAW_FILE_MAX_BYTES", 64)
+
+    def read(file: str) -> Any:
+        """Read one file of the folder through the raw route."""
+        return client.get("/connectors/local/raw", params={"path": str(local_folder), "file": file})
+
+    image = read("logo.png")
+    assert image.status_code == 200, image.text
+    assert image.content == (local_folder / "logo.png").read_bytes()
+    assert image.headers["content-type"] == "application/octet-stream"
+    assert image.headers["content-disposition"] == "attachment; filename*=UTF-8''logo.png"
+    assert image.headers["x-content-type-options"] == "nosniff"
+    assert "sandbox" in image.headers["content-security-policy"]
+    assert read("big.bin").status_code == 413
+    assert read("gone.py").status_code == 404
+    assert read("ignored.txt").status_code == 404
+    for bad in ("escape.txt", "../outside.txt", str(outside), ".env", "src"):
+        refused = read(bad)
+        assert refused.status_code in (400, 404), bad
+        assert b"secret" not in refused.content
+
+
+@pytest.mark.usefixtures("vault_key", "generic_oauth_off")
+def test_github_raw_file_reads_a_file_above_one_megabyte() -> None:
+    """GitHub leaves a large file out of its JSON reply, so the route streams the raw file up to the limit."""
+    client, _ = _make_client()
+    data = b"\x00" * (5 * 1024 * 1024)
+    with (
+        patch("core.connectors.transport.CLIENT.request", side_effect=_github_picker_api),
+        patch("core.connectors.github.download", return_value=(data, False)) as download,
+    ):
+        client.put("/connectors/github/credentials", json={"fields": {"token": "ghp_secret"}})
+        small = client.get("/connectors/github/raw", params={"repo": "octo/app", "path": "logo.png"})
+        large = client.get("/connectors/github/raw", params={"repo": "octo/app", "path": "data.bin"})
+        download.return_value = (data, True)
+        cut = client.get("/connectors/github/raw", params={"repo": "octo/app", "path": "data.bin"})
+        missing = client.get("/connectors/github/raw", params={"repo": "octo/app", "path": "gone.py"})
+        bad = client.get("/connectors/github/raw", params={"repo": "octo/app", "path": "../etc/passwd"})
+    assert small.content == b"\x89PNG\x00"
+    assert large.status_code == 200
+    assert large.content == data
+    assert download.call_args.kwargs["headers"]["Accept"] == "application/vnd.github.raw+json"
+    assert cut.status_code == 413
+    assert missing.status_code == 404
+    assert bad.status_code == 400
+
+
 def test_local_folder_file_keeps_a_real_replacement_char_as_text(local_folder: Path) -> None:
     """Valid UTF-8 that holds a real U+FFFD reads as text, as the GitHub route decodes strictly (SKY-1001)."""
     client, _ = _make_client()
@@ -1185,6 +1241,48 @@ def test_local_folder_routes_refuse_a_folder_the_user_did_not_pick(local_folder:
         assert response.status_code == 400, (folder, response.text)
         assert response.json()["code"] == "local.folder_not_picked"
         assert "outside readme" not in response.text
+
+
+def test_local_folder_routes_check_private_parts_from_the_picked_folder(local_folder: Path) -> None:
+    """A folder named inside a private folder cannot hide that part from the checks (FL-S1, FL-S3)."""
+    client, _ = _make_client()
+    for parts in (
+        (".git", "config"),
+        (".git", "hooks", "run"),
+        ("sub", ".Env.d", "keys.txt"),
+        (".Trashes", "501", "old.txt"),
+    ):
+        private = local_folder.joinpath(*parts)
+        private.parent.mkdir(parents=True, exist_ok=True)
+        private.write_text("private text\n")
+        for route in ("raw", "file", "tree"):
+            response = client.get(
+                f"/connectors/local/{route}", params={"path": str(private.parent), "file": private.name}
+            )
+            assert response.status_code == 400, (route, parts, response.text)
+            assert response.json()["code"] == "connectors.invalid_ref"
+            assert "private text" not in response.text
+
+
+def test_local_folder_routes_keep_an_ignored_folder_as_the_chat_folder(local_folder: Path) -> None:
+    """A gitignored folder reads only when it is the chat's folder; its private files never do (FL-S3)."""
+    client, _ = _make_client()
+    (local_folder / ".gitignore").write_text("build/\n")
+    build = local_folder / "build"
+    build.mkdir()
+    (build / "report.md").write_text("output\n")
+    (build / ".env").write_text("private text\n")
+    for route in ("raw", "file"):
+        url = f"/connectors/local/{route}"
+        own = client.get(url, params={"path": str(build), "file": "report.md"})
+        assert own.status_code == 200, own.text
+        assert "output" in own.text
+        above = client.get(url, params={"path": str(local_folder), "file": "build/report.md"})
+        assert "output" not in above.text
+        secret = client.get(url, params={"path": str(build), "file": ".env"})
+        assert secret.status_code == 400, secret.text
+    tree = client.get("/connectors/local/tree", params={"path": str(build)})
+    assert tree.json()["entries"] == [{"path": "report.md", "type": "file"}]
 
 
 def test_local_folder_routes_read_a_folder_below_a_picked_one(local_folder: Path) -> None:

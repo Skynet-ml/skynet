@@ -39,7 +39,8 @@ if config.config_file_name is not None and config.attributes.get("configure_logg
 
 env_url = read_secrets_file().get("REMOTE_DB_URL") or os.environ.get("REMOTE_DB_URL")
 if env_url:
-    config.set_main_option("sqlalchemy.url", env_url)
+    # The config reads ``%`` as a placeholder, and a URL has one for each encoded character.
+    config.set_main_option("sqlalchemy.url", env_url.replace("%", "%%"))
 
 target_metadata = Base.metadata
 

@@ -38,3 +38,11 @@ void describe("shareDialogPlan in the Mac app", () => {
     });
   }
 });
+
+void describe("shareDialogPlan for a hosted item in the Mac app", () => {
+  for (const kind of ["optimization", ...LINK_ONLY] as ShareDialogKind[]) {
+    void it(`${kind}: loads sharing and shows every control, no local notice`, () => {
+      assert.deepEqual(shareDialogPlan(kind, true, true), shareDialogPlan(kind, false));
+    });
+  }
+});

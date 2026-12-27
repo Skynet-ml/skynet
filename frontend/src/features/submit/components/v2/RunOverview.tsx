@@ -2,9 +2,9 @@
 
 import type { ReactNode } from "react";
 import {
+  Brain,
   Coins,
   Cpu,
-  Desktop,
   FolderOpen,
   GitBranch,
   Globe,
@@ -20,6 +20,7 @@ import {
   Hash,
   Repeat,
 } from "@/shared/ui/icons";
+import { ProviderLogo } from "@/shared/ui/provider-logo";
 import {
   SummaryTabs,
   SummaryRow as Row,
@@ -27,14 +28,16 @@ import {
   SummaryModel as ReadOnlyModel,
 } from "@/shared/ui/run-summary";
 import { msg, type MessageKey } from "@/shared/lib/messages";
+import { runCliId, runCliLabel } from "@/shared/lib/cli-providers";
+import { effortLabel } from "@/shared/lib/model-efforts";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { tip } from "@/shared/lib/tooltips";
-import { cn } from "@/shared/lib/utils";
 import type { ModelConfig } from "@/shared/types/api";
 import { HARDENING_SURVIVED, hardeningSurvived, type HardeningJob } from "@/shared/types/hardening";
 import { useWizardV2ShellOptional } from "../../hooks/use-unified-wizard";
 import { economyEligible } from "../../lib/model-config";
+import { cliReflects, runOptimizer } from "../../lib/run-cli";
 import { isLocalRepo, type WizardV2State } from "../../lib/wizard-v2";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { optimizerLabel } from "./OptimizerPicker";
@@ -72,9 +75,17 @@ export function RunOverview({
   const t = (key: string, params?: Record<string, string | number>) => v2Msg(key, guided, params);
   const locale = getActiveIntlLocale();
   const fmt = (n: number) => new Intl.NumberFormat(locale).format(n);
-  const { task, optimizer, workspace, meta } = state;
-  const shellLocalRun = useWizardV2ShellOptional()?.localRun ?? false;
-  const usageLimit = localRun ?? shellLocalRun;
+  const { task, workspace, meta } = state;
+  const shell = useWizardV2ShellOptional();
+  const usageLimit = localRun ?? shell?.localRun ?? false;
+  const noApiModels = shell?.noApiModels ?? false;
+  // The user's CLIs are on this Mac, so a hosted run uses none.
+  const onCli =
+    shell?.runSource !== "hosted" &&
+    cliReflects(state.optimizer.proposer, state.optimizer.choice);
+  const { subscription_cli: cli, subscription_model: cliModel, subscription_effort: cliEffort } =
+    state.optimizer.proposer;
+  const optimizer = onCli ? runOptimizer(state.optimizer) : state.optimizer;
   // A repository run reads its own files, so it has no data tab.
   const tabs: readonly OverviewTab[] = ["general", "models", "budget"];
   const reflectionModels = [optimizer.reflectionModel, ...optimizer.extraReflectionModels].filter(
@@ -98,13 +109,14 @@ export function RunOverview({
       : DASH;
 
   return (
-    <div className="flex max-h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-border bg-card/80 shadow-lg backdrop-blur-xl">
-      <header className="shrink-0 space-y-3 border-b border-border/40 px-4 py-3 sm:px-5">
+    <div className="flex max-h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-border/50 bg-card/80 backdrop-blur-xl">
+      {/* A div: the phone rule for `header` in globals.css would move the title off the line of StepFrame's. */}
+      <div className="shrink-0 space-y-3 border-b border-border/40 px-4 py-3 sm:px-6">
         <div className="space-y-1">
           <h3 className="text-lg font-semibold tracking-tight text-foreground">
             {t("submit.v2.overview.title")}
           </h3>
-          <p className="text-sm text-muted-foreground">{t("submit.v2.overview.desc")}</p>
+          <p className="text-sm text-balance text-muted-foreground">{t("submit.v2.overview.desc")}</p>
         </div>
         {hardening && HARDENING_SURVIVED.has(hardening.status) && (
           <p className="text-sm text-muted-foreground">
@@ -129,8 +141,8 @@ export function RunOverview({
             )}
           </p>
         )}
-        <RunOnChoice />
-      </header>
+        <HostedBlockNotice />
+      </div>
       <SummaryTabs
         tabs={tabs.map((id) => ({
           id,
@@ -171,7 +183,7 @@ export function RunOverview({
                     icon={<FolderOpen className={ICON} aria-hidden />}
                     label={t("submit.v2.repo.folder.label")}
                   >
-                    <span className="break-all font-mono" dir="ltr">
+                    <span className="wrap-anywhere font-mono" dir="ltr">
                       {task.repo.localPath?.trim()}
                     </span>
                   </Row>
@@ -180,12 +192,13 @@ export function RunOverview({
                     icon={<GitBranch className={ICON} aria-hidden />}
                     label={t("submit.v2.repo.repository_label")}
                   >
-                    <span className="break-all font-mono" dir="ltr">
+                    <span className="wrap-anywhere font-mono" dir="ltr">
                       {task.repo.repository}
+                      {/* The no-break space keeps the "@" with what it points at. */}
                       {task.repo.commit.trim()
-                        ? ` @ ${task.repo.commit.trim().slice(0, 7)}`
+                        ? ` @\u00a0${task.repo.commit.trim().slice(0, 7)}`
                         : task.repo.branch.trim()
-                          ? ` @ ${task.repo.branch.trim()}`
+                          ? ` @\u00a0${task.repo.branch.trim()}`
                           : ""}
                     </span>
                   </Row>
@@ -214,27 +227,51 @@ export function RunOverview({
                       : "submit.basics.privacy.public",
                   )}
                 </Row>
-                <Row
-                  icon={
-                    byok ? (
-                      <Key className={ICON} aria-hidden />
-                    ) : (
-                      <Coins className={ICON} aria-hidden />
-                    )
-                  }
-                  label={msg("submit.budget.billing_source")}
-                  help={msg(byok ? "billing.mode.byok_hint" : "billing.mode.managed_hint")}
-                >
-                  {msg(byok ? "billing.mode.byok" : "billing.mode.managed")}
-                </Row>
+                {!noApiModels && (
+                  <Row
+                    icon={
+                      byok ? (
+                        <Key className={ICON} aria-hidden />
+                      ) : (
+                        <Coins className={ICON} aria-hidden />
+                      )
+                    }
+                    label={msg("submit.budget.billing_source")}
+                    help={msg(byok ? "billing.mode.byok_hint" : "billing.mode.managed_hint")}
+                  >
+                    {msg(byok ? "billing.mode.byok" : "billing.mode.managed")}
+                  </Row>
+                )}
               </>
             )}
             {current === "models" && (
               <div className="space-y-3">
-                <ReadOnlyModel
-                  role={t("submit.v2.optimizer.models.task.label")}
-                  config={optimizer.taskModel}
-                />
+                {onCli && cli && (
+                  <>
+                    <Row
+                      icon={<ProviderLogo slug={runCliId(cli)} size={14} />}
+                      label={msg("subscription.proposer.model_label")}
+                    >
+                      <bdi>{runCliLabel(cli)}</bdi>
+                      {" · "}
+                      <bdi>{cliModel ?? msg("subscription.proposer.model_default")}</bdi>
+                    </Row>
+                    {cliEffort && (
+                      <Row
+                        icon={<Brain className={ICON} aria-hidden />}
+                        label={msg("agent.model_menu.effort_label")}
+                      >
+                        {effortLabel(cliEffort)}
+                      </Row>
+                    )}
+                  </>
+                )}
+                {!onCli && (
+                  <ReadOnlyModel
+                    role={t("submit.v2.optimizer.models.task.label")}
+                    config={optimizer.taskModel}
+                  />
+                )}
                 {reflectionModels.length ? (
                   reflectionModels.map((m, i) => (
                     <ReadOnlyModel
@@ -243,6 +280,13 @@ export function RunOverview({
                       config={m}
                     />
                   ))
+                ) : onCli ? (
+                  <Row
+                    icon={<Cpu className={ICON} aria-hidden />}
+                    label={t("submit.v2.optimizer.models.reflection.label")}
+                  >
+                    {msg("submit.v2.run_cli.metric.same")}
+                  </Row>
                 ) : (
                   <ReadOnlyModel
                     role={t("submit.v2.optimizer.models.reflection.label")}
@@ -253,13 +297,15 @@ export function RunOverview({
             )}
             {current === "budget" && (
               <>
-                <Row
-                  icon={<Wallet className={ICON} aria-hidden />}
-                  label={msg(usageLimit ? "submit.budget.local_label" : "submit.budget.label")}
-                  help={usageLimit ? undefined : tip("submit.cost_ceiling")}
-                >
-                  <bdi className="tabular-nums">{limit}</bdi>
-                </Row>
+                {!noApiModels && (
+                  <Row
+                    icon={<Wallet className={ICON} aria-hidden />}
+                    label={msg(usageLimit ? "submit.budget.local_label" : "submit.budget.label")}
+                    help={usageLimit ? undefined : tip("submit.cost_ceiling")}
+                  >
+                    <bdi className="tabular-nums">{limit}</bdi>
+                  </Row>
+                )}
                 <Row
                   icon={<Hash className={ICON} aria-hidden />}
                   label={t("submit.v2.optimizer.budget.max_runs")}
@@ -300,68 +346,25 @@ export function RunOverview({
   );
 }
 
-/** Mac or Web for a linked Mac app's run; nothing anywhere else. */
-function RunOnChoice() {
+/** Why a Web run cannot start; nothing for a Mac run or a Web run that can start. */
+function HostedBlockNotice() {
   const shell = useWizardV2ShellOptional();
-  // A Web choice stays visible after the link drops, so the user can see why and pick the Mac.
-  if (!shell || !(shell.hostedChoice || shell.runOn === "hosted")) return null;
-  const { runOn, setRunOn, hostedBlock, submitting, retryHostedCatalog } = shell;
-  const options = [
-    { source: "local", label: "submit.v2.run_on.mac", icon: Desktop },
-    { source: "hosted", label: "submit.v2.run_on.web", icon: Globe },
-  ] as const;
+  if (!shell || shell.runOn !== "hosted") return null;
+  const { hostedBlock, retryHostedCatalog } = shell;
+  if (!hostedBlock || hostedBlock === "submit.v2.run_on.blocked.catalog_loading") return null;
   return (
-    <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center gap-2 text-sm">
-        <span id="run-on-label" className="text-xs font-medium text-muted-foreground">
-          {msg("submit.v2.run_on.label")}
-        </span>
-        <div
-          role="radiogroup"
-          aria-labelledby="run-on-label"
-          className="inline-flex gap-0.5 rounded-lg bg-secondary/50 p-0.5"
+    <p role="alert" className="flex flex-wrap items-start gap-1.5 text-xs text-destructive">
+      <Warning className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+      {msg(hostedBlock)}
+      {hostedBlock === "submit.v2.run_on.blocked.catalog_failed" && (
+        <button
+          type="button"
+          onClick={retryHostedCatalog}
+          className="font-medium underline underline-offset-2 hover:text-foreground"
         >
-          {options.map(({ source, label, icon: Icon }) => (
-            <button
-              key={source}
-              type="button"
-              role="radio"
-              aria-checked={runOn === source}
-              disabled={submitting}
-              onClick={() => setRunOn(source)}
-              className={cn(
-                "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-60",
-                runOn === source
-                  ? "bg-background text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <Icon className="h-3.5 w-3.5" aria-hidden />
-              {msg(label)}
-            </button>
-          ))}
-        </div>
-      </div>
-      {runOn === "hosted" &&
-        (hostedBlock && hostedBlock !== "submit.v2.run_on.blocked.catalog_loading" ? (
-          <p role="alert" className="flex flex-wrap items-start gap-1.5 text-xs text-destructive">
-            <Warning className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-            {msg(hostedBlock)}
-            {hostedBlock === "submit.v2.run_on.blocked.catalog_failed" && (
-              <button
-                type="button"
-                onClick={retryHostedCatalog}
-                className="font-medium underline underline-offset-2 hover:text-foreground"
-              >
-                {msg("submit.v2.run_on.retry")}
-              </button>
-            )}
-          </p>
-        ) : (
-          <p className="text-xs text-muted-foreground">
-            {msg(hostedBlock ?? "submit.v2.run_on.web_hint")}
-          </p>
-        ))}
-    </div>
+          {msg("submit.v2.run_on.retry")}
+        </button>
+      )}
+    </p>
   );
 }

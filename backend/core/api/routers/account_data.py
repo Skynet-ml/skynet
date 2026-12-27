@@ -18,15 +18,21 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ...local import app_terminal
 from ...sandbox.image_build import ImageBuildError
 from ...sandbox.image_registry import ImageRegistryError
-from ...service_gateway.agents.attachment_sandbox import stop_chat_runner
-from ...storage.models import AgentConversationModel
+from ...service_gateway.agents.chat_stop import stop_deleted_chat
+from ...service_gateway.agents.chat_workspace import drop_snapshots
 from ...storage.tree_purge import TreePurgeError, delete_unused_packs
-from ..account_data_service import AccountRunsActiveError, delete_account, export_account
+from ..account_data_service import (
+    AccountImageActiveError,
+    AccountRunsActiveError,
+    delete_account,
+    ensure_wallet,
+    export_account,
+)
 from ..account_export_formats import ExportFormat, render_export
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -103,7 +109,7 @@ def create_account_data_router(*, job_store) -> APIRouter:
 
         A browser session authorizes the deletion: sign-in uses no password,
         so there is no password to confirm. A personal access token cannot
-        delete, so a leaked token cannot erase the account (SKY-1195). Mac
+        delete, so a leaked token cannot erase the account (SKY-1195). Computer
         link tokens never reach this route (``desktop_auth`` refuses them).
         Financial and audit rows are anonymized rather than deleted, to satisfy
         record-retention obligations.
@@ -142,14 +148,14 @@ def create_account_data_router(*, job_store) -> APIRouter:
         """
         if getattr(request.state, "auth_channel", None) == "api_token":
             raise DomainError("accounts.session_required", status=403)
+        ensure_wallet(job_store.engine, user.username)
         with Session(job_store.engine) as session:
-            chats = session.scalars(
-                select(AgentConversationModel.id).where(AgentConversationModel.username == user.username)
-            ).all()
             try:
                 summary = delete_account(session, user.username)
             except AccountRunsActiveError as exc:
                 raise DomainError("accounts.deletion_runs_active", status=409) from exc
+            except AccountImageActiveError as exc:
+                raise DomainError("accounts.deletion_image_active", status=409) from exc
             except TreePurgeError as exc:
                 logger.exception("Account deletion stopped: the tree packs of the account were not deleted")
                 raise DomainError("accounts.deletion_storage_unavailable", status=503) from exc
@@ -160,10 +166,14 @@ def create_account_data_router(*, job_store) -> APIRouter:
                 logger.exception("Account deletion stopped: the image builds of the account were not stopped")
                 raise DomainError("accounts.deletion_storage_unavailable", status=503) from exc
             session.commit()
-        # A deleted account's chats must not keep a paid sandbox or a Mac workspace with its files.
+        # A deleted account's chats must not keep a running turn, a paid sandbox, a Mac workspace with its files,
+        # a CLI with its background work, or a Mac terminal shell.
         # They stop before the pack delete, so a failed pack delete cannot leave them running.
-        for conversation_id in chats:
-            stop_chat_runner(conversation_id)
+        for conversation_id in summary.conversation_ids:
+            stop_deleted_chat(conversation_id)
+        # A new chat's shell has no saved chat until its first message.
+        app_terminal.close_drafts(user.username)
+        drop_snapshots(summary.trees.snapshots)
         try:
             delete_unused_packs(job_store.engine, summary.trees)
         except TreePurgeError:

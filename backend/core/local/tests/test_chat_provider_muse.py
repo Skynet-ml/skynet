@@ -22,6 +22,7 @@ from core.local.chat_providers.base import (
     ApprovalRequested,
     Attachment,
     ChatMode,
+    CommandsListed,
     ContextCompacted,
     FileChange,
     InputOption,
@@ -105,6 +106,11 @@ _FAKE = textwrap.dedent(
             note("item/started", item={"itemId": "x", "kind": "agentMessage", "status": "inProgress",
                                        "revision": 1, "turnId": "another-turn", "text": "no"})
             done()
+        elif scenario == "cut":
+            item("item/started", "m1", "agentMessage")
+            note("item/delta", itemId="m1", delta="ok \\ud83d")
+            item("item/completed", "m1", "agentMessage", "completed", text="ok \\U0001f600 the rest")
+            done()
         elif scenario == "approval":
             send({"id": "srv-1", "method": "approval/request", "params": {}})
             note("approval/requested", approvalId="a1", turnId=state["turn"], itemId="t1", toolName="shell",
@@ -119,6 +125,9 @@ _FAKE = textwrap.dedent(
                  currentRequirementId="req-1", availableChoices=CHOICES, subagentOrigin={"runId": "child-run"},
                  subject={"kind": "shell", "command": "rm x"})
         elif scenario == "resumefail":
+            done()
+        elif scenario == "contextfirst":
+            note("session/contextUsage", usedTokens=120, windowTokens=1000)
             done()
         elif scenario == "kinds":
             for approval_id, subject in (("r", {"kind": "fileAccess", "access": "read", "path": "a"}),
@@ -178,8 +187,9 @@ _FAKE = textwrap.dedent(
             item("item/completed", "h1", "toolCall", "completed", tool="write_todos")
             item("item/completed", "u1", "userMessage", "completed", text="hi")
             done()
-        elif scenario == "open":
-            item("item/started", "t1", "toolCall", tool="shell", args='{"command": "sleep 9"}')
+        elif scenario in ("open", "open-code"):
+            code = {"exitCode": 3} if scenario == "open-code" else {}
+            item("item/started", "t1", "toolCall", tool="shell", args='{"command": "sleep 9"}', **code)
             note("item/delta", itemId="t1", field="output", delta="partial")
             item("item/started", "s1", "subagent", objective="Look around")
             item("item/started", "s2", "subagent", objective="Other")
@@ -254,6 +264,10 @@ _FAKE = textwrap.dedent(
             ok(message, {})
             if params["turnId"] == state["turn"]:
                 done("cancelled")
+        elif method == "skill/list":
+            names = os.environ.get("FAKE_MUSE_SKILLS", "").split()
+            ok(message, {"skills": [{"selector": name, "description": "Does it", "argumentHint": "[x]"}
+                                    for name in names]})
         elif method == "model/list":
             ok(message, {"providerId": "meta", "models": [
                 {"modelId": "muse-spark-1", "displayLabel": "muse-spark-1", "providerId": "meta"},
@@ -364,6 +378,23 @@ def test_command_ids_are_uuid7() -> None:
     assert str(first) < str(second)
 
 
+async def test_a_run_leaves_the_permissions_to_the_launch_flags(tmp_path: Path, fake_muse: Path) -> None:
+    """A run's host has no session log, and Muse refuses a permission profile there.
+
+    Args:
+        tmp_path: The test's folder.
+        fake_muse: The fake ``muse`` executable.
+    """
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        events = await _run(session, _config(tmp_path, "text", ChatMode.FULL_ACCESS, launcher=fake_muse))
+    finally:
+        await session.close()
+    assert isinstance(events[-1], TurnCompleted)
+    assert "--disable-sandbox" in _log(tmp_path)[0]["argv"]
+    assert "permissionProfile" not in _calls(tmp_path, "session/start")[0]
+
+
 @pytest.mark.parametrize(
     ("mode", "args", "approval", "profile"),
     [
@@ -417,6 +448,22 @@ async def test_launch_per_mode(
     assert turn["input"] == [{"type": "text", "text": "Be brief."}, {"type": "text", "text": "hi"}]
     assert (turn["displayText"], turn["workspaceRoots"], turn["ifBusy"]) == ("hi", [str(tmp_path)], "queue")
     assert "tok-123" not in json.dumps(start)
+
+
+async def test_the_rest_of_a_text_follows_a_cut_character(tmp_path: Path, fake_muse: Path) -> None:
+    """A delta that ends inside an emoji is still the start of the final text, so the rest is sent (SM-j-3).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        events = await _run(session, _config(tmp_path, "cut"))
+    finally:
+        await session.close()
+    texts = [event.text for event in events if isinstance(event, TextDelta)]
+    assert ascii(texts) == ascii(["ok \ud83d", "\ude00 the rest"])
 
 
 async def test_text_reasoning_and_tool_events(tmp_path: Path, fake_muse: Path) -> None:
@@ -640,8 +687,8 @@ async def test_question_round_trip(
         async for event in session.run_turn(_config(tmp_path, "question"), "hi"):
             events.append(event)
             if isinstance(event, UserInputRequested):
-                await session.respond_input("unknown", {})
-                await session.respond_input(event.request_id, answers)
+                assert not await session.respond_input("unknown", {})
+                assert await session.respond_input(event.request_id, answers) == (sent is not None)
     finally:
         await session.close()
     assert events[0] == UserInputRequested(
@@ -657,6 +704,25 @@ async def test_question_round_trip(
     assert [c["userInputId"] for c in call] == ["u1"]
     if sent is not None:
         assert call[0]["answers"] == sent
+
+
+async def test_a_context_fill_before_the_turns_token_report_sends_no_old_counts(
+    tmp_path: Path, fake_muse: Path
+) -> None:
+    """The last turn's token counts do not come back as this turn's first model call (SKY-1353).
+
+    Args:
+        tmp_path: The test's temporary folder.
+        fake_muse: The fake ``muse`` executable.
+    """
+    session = muse.MuseChatSession(str(fake_muse))
+    try:
+        session._context = (100, 1000)
+        session._tokens = (10, 4, 3, 1)
+        events = await _run(session, _config(tmp_path, "contextfirst"))
+    finally:
+        await session.close()
+    assert events[0] == UsageUpdated(120, 1000)
 
 
 async def test_rich_items_usage_todos_and_notices(tmp_path: Path, fake_muse: Path) -> None:
@@ -806,7 +872,15 @@ async def test_unsupported_requests_are_errors(
 
 def test_capabilities() -> None:
     """The factory declares what this provider implements, all of them known capabilities."""
-    assert muse.PROVIDER.capabilities == {"attachments", "effort", "interrupt", "steer", "user_input"}
+    assert muse.PROVIDER.capabilities == {
+        "todo_list",
+        "attachments",
+        "auto_review",
+        "effort",
+        "interrupt",
+        "steer",
+        "user_input",
+    }
     assert muse.PROVIDER.capabilities <= PROVIDER_CAPABILITIES
 
 
@@ -975,26 +1049,32 @@ async def test_list_models(fake_muse: Path, tmp_path: Path, monkeypatch: pytest.
     monkeypatch.setattr(muse, "_env", lambda: {"FAKE_MUSE_LOG": str(tmp_path / "log.jsonl")})
     models = await muse.MuseChatSession(str(fake_muse)).list_models()
     assert [(model.id, model.label) for model in models] == [("muse-spark-1", "Muse Spark 1"), ("big", "Big Model")]
+    assert {model.modes for model in models} == {(ChatMode.SUPERVISED, ChatMode.AUTO, ChatMode.FULL_ACCESS)}
     assert _log(tmp_path)[0]["argv"] == ["serve", "--disable-shell", "--disable-write", "--no-session-log"]
     assert _calls(tmp_path, "initialize")[0]["capabilities"] == {"requestedCapabilities": []}
     assert muse.PROVIDER.provider_id == "muse"
 
 
-async def test_turn_end_closes_open_tools(tmp_path: Path, fake_muse: Path) -> None:
-    """T3 ``finish``: a tool still open at the turn's end ends with the turn; a subagent outlives it.
+@pytest.mark.parametrize(
+    ("scenario", "closed"), [("open", []), ("open-code", [ToolFinished("t1", "partial", False, (), 3)])]
+)
+async def test_turn_end_closes_only_commands_that_ended(
+    tmp_path: Path, fake_muse: Path, scenario: str, closed: list[ToolFinished]
+) -> None:
+    """A normal turn end proves no command's end, but an exit code does; a subagent outlives the turn.
 
     Args:
         tmp_path: The test's temporary folder.
         fake_muse: The fake ``muse`` executable.
+        scenario: The fake Muse scenario.
+        closed: The expected ends of the open command.
     """
     session = muse.MuseChatSession(str(fake_muse))
     try:
-        events = await _run(session, _config(tmp_path, "open"))
+        events = await _run(session, _config(tmp_path, scenario))
     finally:
         await session.close()
-    finished = [event for event in events if isinstance(event, ToolFinished)]
-    assert finished == [ToolFinished("t1", "partial", False, (), None)]
-    assert events.index(finished[0]) == len(events) - 2
+    assert [event for event in events if isinstance(event, ToolFinished)] == closed
     assert isinstance(events[-1], TurnCompleted)
     assert events[-1].stop_reason == "end_turn"
 
@@ -1019,10 +1099,19 @@ async def _compact(session: muse.MuseChatSession, config: SessionConfig, stop: b
         """
         return [event async for event in session.run_turn(config, " /Compact ")]
 
+    def sent() -> int:
+        """Count the commands in the log, which the sessions of one test share.
+
+        Returns:
+            The count.
+        """
+        return len(_calls(config.cwd, "session/compact")) if (config.cwd / "log.jsonl").exists() else 0
+
+    before = sent()
     task = asyncio.create_task(collect())
     if stop:
         for _ in range(500):
-            if (config.cwd / "log.jsonl").exists() and _calls(config.cwd, "session/compact"):
+            if sent() > before:
                 break
             await asyncio.sleep(0.01)
         await asyncio.sleep(0.1)
@@ -1053,3 +1142,26 @@ async def test_manual_compact(tmp_path: Path, fake_muse: Path) -> None:
     assert len(calls) == 3
     assert calls[0] == {"sessionId": resume, "commandId": calls[0]["commandId"]}
     assert not _calls(tmp_path, "turn/start")
+
+
+async def test_a_skill_goes_out_as_its_own_input_part(tmp_path: Path, fake_muse: Path) -> None:
+    """Muse runs a skill only from a ``skill`` part; an unknown name never becomes a paid question."""
+    session = muse.MuseChatSession(str(fake_muse))
+    config = _config(tmp_path, "contextfirst")
+    config.env["FAKE_MUSE_SKILLS"] = "deploy team:lint"
+    events: dict[str, list[Any]] = {}
+    try:
+        for prompt in ("/deploy prod now", "/team:lint", "/gone x", "/usr/bin is a path"):
+            events[prompt] = [event async for event in session.run_turn(config, prompt)]
+    finally:
+        await session.close()
+    listed = next(event for event in events["/deploy prod now"] if isinstance(event, CommandsListed))
+    assert [row["name"] for row in listed.rows] == ["compact", "deploy", "team:lint"]
+    assert events["/gone x"][-1].unknown_command == "gone"
+    parts = [call["input"][-1] for call in _calls(tmp_path, "turn/start")]
+    assert parts[:2] == [
+        {"type": "skill", "selector": "deploy", "arguments": "prod now"},
+        {"type": "skill", "selector": "team:lint"},
+    ]
+    assert len(parts) == 3
+    assert parts[2]["text"] == "/usr/bin is a path"

@@ -6,11 +6,13 @@ import ast
 import io
 import re
 import tokenize
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from ....billing.byok_bridge import byok_prefix_routable, provider_slug_for_model
 from ....billing.byok_vault import byok_provider_for_litellm
+from ....models.blackbox import BLACKBOX_HARNESS_LOCAL_CLI
 from ....models.common import ModelConfig
 from ....models.unified import UnifiedModels
 
@@ -346,6 +348,35 @@ def resolve_metric_model_dict(payload: dict[str, Any]) -> str | None:
     return error
 
 
+def cli_metric_model(payload: Mapping[str, Any]) -> tuple[str, str | None] | None:
+    """Return the user's CLI that answers the model calls of a local run's boxes.
+
+    The request can name it in ``metric_model``. Without that, a run whose
+    proposer is a CLI uses the same CLI on its default model, unless the scorer
+    has an API model, or the metric names one with ``llm(model=...)`` and the
+    run has API models that can answer it.
+
+    Args:
+        payload: The raw black-box payload.
+
+    Returns:
+        The CLI's chat provider id and its model id (``None`` for the CLI's
+        default model), or ``None`` when an API route or nothing answers.
+    """
+    chosen = payload.get("metric_model")
+    if isinstance(chosen, Mapping):
+        return str(chosen["cli"]), chosen.get("model")
+    proposer = payload.get("proposer") or {}
+    # A stored run of the retired box login names a CLI with another harness.
+    cli = proposer.get("subscription_cli") if proposer.get("harness") == BLACKBOX_HARNESS_LOCAL_CLI else None
+    scorer = payload.get("scorer") or {}
+    if not cli or isinstance(scorer.get("model"), Mapping):
+        return None
+    if isinstance(payload.get("reflection_model_config"), Mapping):
+        return None if scan_metric_llm(str(scorer.get("metric_code") or "")).names else (str(cli), None)
+    return str(cli), None
+
+
 def resolve_blackbox_metric_model_dict(payload: dict[str, Any]) -> str | None:
     """Resolve a Python scorer model in a raw black-box payload.
 
@@ -360,7 +391,8 @@ def resolve_blackbox_metric_model_dict(payload: dict[str, Any]) -> str | None:
         return None
     code = str(scorer.get("metric_code") or "")
     reflection = payload.get("reflection_model_config")
-    if not isinstance(reflection, dict):
+    # For a CLI, a copy of the reflection model here would bill an API model and ask for its key.
+    if not isinstance(reflection, dict) or cli_metric_model(payload) is not None:
         scan = scan_metric_llm(code)
         if scan.empty_model:
             return "contract.metric_model_empty"

@@ -20,12 +20,11 @@ from sqlalchemy import select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
-from ..provider_registry import BYOK_TO_LITELLM_PROVIDER
 from ..storage.models import ExecutionBudgetModel, ExecutionOperationModel, ExecutionUsageEvidenceModel
 from .budget_amounts import CENT_SCALE, cents_from_units
 from .model_dispatch import usage_charge
 from .openrouter_prices import TokenPrices
-from .operation_pricing import UnpricedOperationError, exact_nonnegative
+from .operation_pricing import UnpricedOperationError
 from .pricing import CENT_USD_VALUE, ModelUsage, cached_token_prices, known_token_prices, usage_cost_usd
 from .usage_tags import CALLER_PROPOSER, CALLER_REFLECTION
 
@@ -39,9 +38,8 @@ ROLE_OTHER = "other"
 ROLE_ROUNDING = "rounding"
 
 BILLING_SKYNET = "skynet"
-BILLING_BYOK = "byok"
-BILLING_DIRECT = "direct"
 BILLING_SUBSCRIPTION = "subscription"
+BILLING_OWN_KEY = "own_key"
 
 _CALL_STATES = ("dispatched", "pending", "settled")
 _UNSETTLED_STATES = ("reserved", "dispatched", "pending")
@@ -58,7 +56,6 @@ class UsageRow:
     billing: str
     kind: str | None = None
     charged_units: int = 0
-    provider_cents: Decimal | None = None
     api_rate_cents: Decimal | None = None
     calls: int = 0
     input_tokens: int = 0
@@ -68,8 +65,11 @@ class UsageRow:
     cache_savings_cents: Decimal | None = None
     latency_ms_total: int = 0
     latency_calls: int = 0
-    unpriced_calls: int = 0
     pending_calls: int = 0
+    # On an own-key row only: what the owner's provider reported for these calls, never a Skynet charge.
+    own_key_cost_cents: Decimal = Decimal(0)
+    calls_without_cost: int = 0
+    calls_without_usage: int = 0
 
 
 @dataclass(frozen=True)
@@ -254,104 +254,12 @@ def _cents(usd: float) -> Decimal:
     return Decimal(str(usd)) / Decimal(str(CENT_USD_VALUE))
 
 
-def _byok_priced_model(record: OperationRecord) -> str | None:
-    """Name a BYOK call's model the way the price catalog keys it.
-
-    Args:
-        record: A BYOK model operation.
-
-    Returns:
-        The provider-prefixed model, or ``None`` for a custom provider or no model.
-    """
-    provider = str(record.evidence.get("provider") or "")
-    if provider == "custom":
-        return None
-    model = str(record.evidence.get("model") or record.quoted_model or "")
-    prefix = BYOK_TO_LITELLM_PROVIDER.get(provider, provider)
-    if prefix and prefix != "openrouter" and model and not model.startswith(f"{prefix}/"):
-        model = f"{prefix}/{model}"
-    return model or None
-
-
-def _byok_provider_cents(record: OperationRecord) -> Decimal | None:
-    """Read a BYOK provider charge from its usage evidence.
-
-    Args:
-        record: A BYOK model operation.
-
-    Returns:
-        Provider cents, or ``None`` when no valid cost was reported.
-    """
-    try:
-        usage = record.evidence.get("usage")
-        if isinstance(usage, Mapping):
-            if usage.get("is_byok") is True:
-                cost = usage_charge(usage)
-                if cost is not None:
-                    return cost / Decimal(str(CENT_USD_VALUE))
-                if usage.get("cost") is not None:
-                    return None
-            elif usage.get("cost") is not None:
-                return exact_nonnegative(usage.get("cost")) / Decimal(str(CENT_USD_VALUE))
-    except UnpricedOperationError:
-        return None
-    try:
-        fraction = exact_nonnegative(record.policy.get("byok_fee_fraction"))
-        if fraction > 0:
-            return cents_from_units(record.wallet_units) / fraction
-    except UnpricedOperationError:
-        return None
-    if not isinstance(usage, Mapping):
-        return None
-    keys = (
-        ("prompt_tokens", "completion_tokens")
-        if "prompt_tokens" in usage or "completion_tokens" in usage
-        else ("input_tokens", "output_tokens")
-    )
-    if not all(type(usage.get(key)) is int and usage[key] >= 0 for key in keys):
-        return None
-    details_key = "prompt_tokens_details" if keys[0] == "prompt_tokens" else "input_tokens_details"
-    details = usage.get(details_key)
-    cached_tokens = 0
-    if details is not None:
-        if not isinstance(details, Mapping):
-            return None
-        cached_tokens = details.get("cached_tokens", 0)
-        if type(cached_tokens) is not int or cached_tokens < 0:
-            return None
-    model = _byok_priced_model(record)
-    prices = cached_token_prices(model) if model else None
-    if prices is None:
-        return None
-    input_tokens, output_tokens = _tokens(usage)
-    cache_read = _int(usage.get("cache_read_input_tokens"))
-    if details is not None:
-        cache_read = cached_tokens
-    cache_write = _int(usage.get("cache_creation_input_tokens"))
-    return Decimal(
-        str(
-            usage_cost_usd(
-                ModelUsage(
-                    model, input_tokens, output_tokens, cache_read_tokens=cache_read, cache_write_tokens=cache_write
-                ),
-                prices=prices,
-            )
-        )
-    ) / Decimal(str(CENT_USD_VALUE))
-
-
-def aggregate(
-    records: Iterable[OperationRecord],
-    *,
-    proposer: bool,
-    direct_usage: Iterable[Mapping[str, Any]] = (),
-) -> list[UsageRow]:
+def aggregate(records: Iterable[OperationRecord], *, proposer: bool) -> list[UsageRow]:
     """Group a run's operations into usage rows.
 
     Args:
         records: The run budget's operations.
         proposer: Whether the run's optimization model is a proposer agent.
-        direct_usage: Proposer usage paid on the owner's own key, which has no operation.
 
     Returns:
         Rows in first-seen order.
@@ -366,20 +274,24 @@ def aggregate(
         return rows[key]
 
     for record in records:
-        tags = record.evidence.get("tags") if isinstance(record.evidence.get("tags"), Mapping) else {}
+        raw_tags = record.evidence.get("tags")
+        tags: Mapping[str, Any] = raw_tags if isinstance(raw_tags, Mapping) else {}
         model_call = record.cost_kind == "model"
-        byok = record.policy.get("kind") == "byok_model"
         subscription = record.policy.get("kind") == "subscription_model"
         model = (str(record.evidence.get("model") or record.quoted_model or "") or None) if model_call else None
-        billing = BILLING_BYOK if byok else BILLING_SUBSCRIPTION if subscription else BILLING_SKYNET
+        own_key = record.policy.get("kind") == "byok_model"
+        # The owner's key pays for a BYOK call, so its row holds no Skynet charge (SKY-1443). BYOK
+        # calls from 2026-09-04 to 2026-11-03 still charged a Skynet fee to the wallet; it stays a
+        # Skynet charge in its own row, so it does not turn into a rounding row.
+        if own_key and record.wallet_units:
+            row = row_for(_role(record, proposer=proposer), model, tags, BILLING_SKYNET)
+            row.charged_units += record.wallet_units
+        billing = BILLING_OWN_KEY if own_key else BILLING_SUBSCRIPTION if subscription else BILLING_SKYNET
+        if own_key and record.state not in _CALL_STATES:
+            continue
         row = row_for(_role(record, proposer=proposer), model, tags, billing)
-        row.charged_units += record.wallet_units
-        if byok:
-            provider = _byok_provider_cents(record)
-            if provider is None:
-                row.unpriced_calls += 1
-            else:
-                row.provider_cents = (row.provider_cents or Decimal(0)) + provider
+        if not own_key:
+            row.charged_units += record.wallet_units
         if record.state in _UNSETTLED_STATES:
             row.pending_calls += 1
         # A local call's list price above its reservation settles as a second operation (SKY-1144);
@@ -395,10 +307,19 @@ def aggregate(
         if any(split):
             row.cached_input_tokens = (row.cached_input_tokens or 0) + split[0]
             row.cache_write_tokens = (row.cache_write_tokens or 0) + split[1] + split[2]
+        latency = record.evidence.get("latency_ms")
+        if isinstance(latency, int) and latency >= 0:
+            row.latency_ms_total += latency
+            row.latency_calls += 1
+        if own_key:
+            cost = _own_key_cents(record.evidence.get("usage"))
+            row.own_key_cost_cents += cost or 0
+            row.calls_without_cost += cost is None
+            row.calls_without_usage += input_tokens + output_tokens == 0
+            continue
         # Display only: the API-rate cost and the cache savings never enter charged_units,
         # so credit totals, spend caps and the ledger stay unaffected.
-        priced_model = _byok_priced_model(record) if byok else model
-        prices = cached_token_prices(priced_model) if priced_model is not None else None
+        prices = cached_token_prices(model) if model is not None else None
         usd: float | None = None
         if prices is not None:
             usd, savings = _cache_priced_usd(
@@ -406,7 +327,7 @@ def aggregate(
                 input_tokens,
                 output_tokens,
                 split,
-                _write_1h_rate(priced_model, prices.prompt) if split[2] else None,
+                _write_1h_rate(model, prices.prompt) if split[2] else None,
             )
             if any(split) and savings is not None:
                 row.cache_savings_cents = (row.cache_savings_cents or Decimal(0)) + _cents(savings)
@@ -416,37 +337,42 @@ def aggregate(
                 usd = _subscription_api_rate_usd(record.evidence.get("usage"), model, input_tokens, output_tokens)
             if usd is not None:
                 row.api_rate_cents = (row.api_rate_cents or Decimal(0)) + _cents(usd)
-        latency = record.evidence.get("latency_ms")
-        if isinstance(latency, int) and latency >= 0:
-            row.latency_ms_total += latency
-            row.latency_calls += 1
-    for usage in direct_usage:
-        model = str(usage.get("model") or "") or None
-        row = row_for(ROLE_PROPOSER, model, {}, BILLING_DIRECT)
-        row.calls += _int(usage.get("calls"))
-        cache_read, cache_write = (
-            _int(usage.get("cache_read_input_tokens")),
-            _int(usage.get("cache_creation_input_tokens")),
-        )
-        prompt, completion = (
-            _int(usage.get("prompt_tokens")) + cache_read + cache_write,
-            _int(usage.get("completion_tokens")),
-        )
-        row.input_tokens += prompt
-        row.output_tokens += completion
-        if cache_read or cache_write:
-            row.cached_input_tokens = (row.cached_input_tokens or 0) + cache_read
-            row.cache_write_tokens = (row.cache_write_tokens or 0) + cache_write
-            prices = cached_token_prices(model) if model is not None else None
-            savings = _cache_priced_usd(prices, prompt, completion, (cache_read, cache_write, 0))[1] if prices else None
-            if savings is not None:
-                row.cache_savings_cents = (row.cache_savings_cents or Decimal(0)) + _cents(savings)
-        if model is not None:
-            usd = usage_cost_usd(
-                ModelUsage(model, prompt, completion, cache_read_tokens=cache_read, cache_write_tokens=cache_write)
-            )
-            row.provider_cents = (row.provider_cents or Decimal(0)) + Decimal(str(usd)) / Decimal(str(CENT_USD_VALUE))
     return list(rows.values())
+
+
+def _own_key_cents(usage: Any) -> Decimal | None:
+    """Read what the owner's provider reported for one own-key call, in cents.
+
+    Args:
+        usage: The call's recorded usage block.
+
+    Returns:
+        The reported cost, or ``None`` when the provider gave no complete cost.
+    """
+    if not isinstance(usage, Mapping):
+        return None
+    try:
+        usd = usage_charge(usage)
+    except UnpricedOperationError:
+        return None
+    return None if usd is None else usd / Decimal(str(CENT_USD_VALUE))
+
+
+def own_key_loop_row(model: str | None, calls: int, *, proposer: bool) -> UsageRow:
+    """Build the row of an engine loop's own-key calls, whose tokens and cost no record holds.
+
+    Args:
+        model: The loop's model.
+        calls: How many calls the loop committed.
+        proposer: Whether the run's optimization model is a proposer agent.
+
+    Returns:
+        The row, with every call marked as a call without usage and cost.
+    """
+    role = ROLE_PROPOSER if proposer else ROLE_REFLECTION
+    return UsageRow(
+        role, model, None, None, BILLING_OWN_KEY, calls=calls, calls_without_cost=calls, calls_without_usage=calls
+    )
 
 
 def _subscription_api_rate_usd(usage: Any, model: str, input_tokens: int, output_tokens: int) -> float | None:
@@ -582,7 +508,7 @@ def from_result(
     task_model: str | None,
     reflection_model: str | None,
     proposer: bool,
-    byok: bool,
+    own_key: bool = False,
 ) -> list[UsageRow]:
     """Rebuild a run's usage rows from its own result, for runs charged without an execution budget.
 
@@ -596,13 +522,14 @@ def from_result(
         task_model: The run's task model.
         reflection_model: The run's reflection or proposer model, likewise.
         proposer: Whether the optimizer model is a proposer agent rather than DSPy reflection.
-        byok: Whether the run's tokens were paid on the owner's own key.
+        own_key: Whether every model ran on the owner's key. The result holds no provider cost, and a
+            stamped charge is the Skynet fee of such a run, so it gets its own row.
 
     Returns:
         Rows in result order; empty when the result recorded no usage.
     """
     reflection_role = ROLE_PROPOSER if proposer else ROLE_REFLECTION
-    billing = BILLING_BYOK if byok else BILLING_SKYNET
+    billing = BILLING_OWN_KEY if own_key else BILLING_SKYNET
     rows = _leg_rows(
         result,
         task_model=task_model,
@@ -613,14 +540,15 @@ def from_result(
     details = result.get("details") if isinstance(result.get("details"), Mapping) else {}
     stamp = details.get("billing") if isinstance(details.get("billing"), Mapping) else {}
     units = _int(stamp.get("cents")) * CENT_SCALE if stamp.get("outcome") == "billed" else 0
-    if units and not rows:
-        rows.append(UsageRow(ROLE_OTHER, None, None, None, billing))
-    _spread(rows, units)
-    if byok:
+    if own_key:
         for row in rows:
-            usd = _usd(row)
-            row.provider_cents = Decimal(str(usd)) / Decimal(str(CENT_USD_VALUE)) if usd > 0 else None
-            row.unpriced_calls = row.calls if row.provider_cents is None else 0
+            row.calls_without_cost = max(row.calls, 1)
+            row.calls_without_usage = 0 if row.input_tokens + row.output_tokens else max(row.calls, 1)
+    charged = [] if own_key else rows
+    if units and not charged:
+        charged = [UsageRow(ROLE_OTHER, None, None, None, BILLING_SKYNET)]
+        rows = [*rows, *charged]
+    _spread(charged, units)
     return rows
 
 
@@ -726,10 +654,12 @@ def serialize(rows: Iterable[UsageRow]) -> list[dict[str, Any]]:
     for row in rows:
         document = asdict(row)
         document["charged_cents"] = float(round(cents_from_units(document.pop("charged_units")), 4))
-        provider = document.pop("provider_cents")
-        document["provider_cents"] = None if provider is None else float(round(provider, 4))
         api_rate = document.pop("api_rate_cents")
         document["api_rate_cents"] = None if api_rate is None else float(round(api_rate, 4))
+        own_key_cost = document.pop("own_key_cost_cents")
+        unknown = document.pop("calls_without_cost") > 0 or row.billing != BILLING_OWN_KEY
+        # A part of the calls would read as the whole cost, so one unknown cost makes the row's unknown.
+        document["own_key_cost_cents"] = None if unknown else float(round(own_key_cost, 4))
         savings = document.pop("cache_savings_cents")
         document["cache_savings_cents"] = None if savings is None else float(round(savings, 4))
         result.append(document)

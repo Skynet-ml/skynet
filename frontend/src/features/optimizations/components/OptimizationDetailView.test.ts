@@ -58,7 +58,11 @@ Object.defineProperty(globalThis, "navigator", { configurable: true, value: dom.
 after(() => dom.window.close());
 const jiti = createJiti(import.meta.url, {
   jsx: true,
-  alias: { "@/": `${path.join(process.cwd(), "src")}/` },
+  alias: {
+    // The bundled packages of scripts/test-preload.cjs.
+    ...JSON.parse(process.env.SKYNET_TEST_ALIASES ?? "{}"),
+    "@/": `${path.join(process.cwd(), "src")}/`,
+  },
 });
 
 function stub(id: string, exports: Record<string, unknown>) {
@@ -98,26 +102,37 @@ type Job = {
 type Actions = {
   canCancel: boolean;
   canPause: boolean;
+  canManageShare: boolean;
   headerActionCounts: { wide: number | null; phone: number | null };
 };
-const { CancelRunButton, detailTabHref, levelShowsDetailTab, runHeaderActions } =
-  await jiti.import<{
-    detailTabHref: (pathname: string, search: string, tab: string) => string;
-    levelShowsDetailTab: (
-      tab: string,
-      isShare: boolean,
-      levelAllows: boolean,
-      linkedTab: string,
-      currentTab: string,
-    ) => boolean;
-    CancelRunButton: React.ComponentType<{ id: string; source: "local"; onCancelled: () => void }>;
-    runHeaderActions: (args: {
-      job: Job;
-      source: "local";
-      isShare: boolean;
-      shareCanInteract: boolean;
-    }) => Actions;
-  }>("./OptimizationDetailView");
+const {
+  CancelRunButton,
+  detailTabHref,
+  levelShowsDetailTab,
+  runHeaderActions,
+  showsMetricCodeTab,
+} = await jiti.import<{
+  showsMetricCodeTab: (
+    hasMetricCode: boolean,
+    payloadPending: boolean,
+    lastTabs: readonly string[] | undefined,
+  ) => boolean;
+  detailTabHref: (pathname: string, search: string, tab: string) => string;
+  levelShowsDetailTab: (
+    tab: string,
+    isShare: boolean,
+    levelAllows: boolean,
+    linkedTab: string,
+    currentTab: string,
+  ) => boolean;
+  CancelRunButton: React.ComponentType<{ id: string; source: "local"; onCancelled: () => void }>;
+  runHeaderActions: (args: {
+    job: Job;
+    source: "local" | "hosted";
+    isShare: boolean;
+    shareCanInteract: boolean;
+  }) => Actions;
+}>("./OptimizationDetailView");
 
 void describe("run page header actions (SKY-827)", () => {
   // wide counts on the owner's local run: share + clone + restart + pause + cancel + delete.
@@ -184,6 +199,36 @@ void describe("run page header actions (SKY-827)", () => {
       assert.deepEqual(got.headerActionCounts, { wide: want.wide, phone: want.phone });
     });
   }
+});
+
+void describe("sharing a hosted run in the Mac app (SKY-1381)", () => {
+  const canShare = (source: "local" | "hosted", effective_role: string | null, isShare = false) =>
+    runHeaderActions({
+      job: { status: "succeeded", effective_role },
+      source,
+      isShare,
+      shareCanInteract: isShare,
+    }).canManageShare;
+
+  void it("the owner can share a run from either source", () => {
+    assert.equal(canShare("hosted", null), true);
+    assert.equal(canShare("local", null), true);
+  });
+
+  void it("a member or a share view cannot", () => {
+    assert.equal(canShare("hosted", "editor"), false);
+    assert.equal(canShare("hosted", "viewer"), false);
+    assert.equal(canShare("hosted", null, true), false);
+  });
+
+  void it("the header gives the dialog the source of the run", () => {
+    // The full view needs the job fetch, session and router, so check the call site.
+    const view = readFileSync(new URL("./OptimizationDetailView.tsx", import.meta.url), "utf8");
+    assert.match(
+      view.replace(/\s+/g, " "),
+      /\{canManageShare && \( <ShareDialog optimizationId=\{job\.optimization_id\} source=\{source\} \/> \)\}/,
+    );
+  });
 });
 
 void it("the Cancel button cancels the run and tells the sidebar (SKY-827)", async () => {
@@ -288,6 +333,23 @@ void describe("the detail tab lives in the URL (SKY-1031)", () => {
       true,
       "the URL tab after Back",
     );
+  });
+
+  void it("the Code tab holds its place until the payload loads or fails", () => {
+    assert.equal(showsMetricCodeTab(false, true, undefined), true, "first visit, payload pending");
+    assert.equal(showsMetricCodeTab(false, true, ["overview", "code"]), true, "it was there last");
+    assert.equal(showsMetricCodeTab(false, true, ["overview"]), false, "the run had no code");
+    assert.equal(showsMetricCodeTab(false, false, ["overview", "code"]), false, "failed or empty");
+    assert.equal(showsMetricCodeTab(true, false, ["overview"]), true, "loaded with code");
+  });
+
+  void it("remembers a run without code only from a loaded payload, not from the visible tabs", () => {
+    const source = readFileSync(new URL("./OptimizationDetailView.tsx", import.meta.url), "utf8");
+    assert.match(
+      source,
+      /const rememberCodeTab =\s+!jobIsBlackbox \|\| showsMetricCodeTab\(!!metricCode, !payload, shapeHint\?\.tabIds\);/,
+    );
+    assert.match(source, /tabIds: tabIdsWith\(rememberCodeTab\),/);
   });
 
   void it("captures the first linked tab once, so a later click keeps it", () => {

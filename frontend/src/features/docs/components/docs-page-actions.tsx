@@ -1,13 +1,14 @@
 "use client";
 
 import type * as React from "react";
-import { Claude, OpenAI } from "@lobehub/icons";
+import Claude from "@lobehub/icons/es/Claude";
+import OpenAI from "@lobehub/icons/es/OpenAI";
 import { FileMd } from "@/shared/ui/icons";
 import { CopyGlyph, useCopyToClipboard } from "@/shared/ui/copy-button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 
 const ACTION_CLASS =
-  "inline-flex size-7 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45";
+  "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 cursor-pointer items-center justify-center rounded text-muted-foreground press duration-150 ease-out hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none";
 
 /** One icon button with its label as tooltip and accessible name. */
 function Action({ label, children }: { label: string; children: React.ReactElement }) {
@@ -44,7 +45,7 @@ export function DocsPageActions({
   const q = encodeURIComponent(prompt);
   const copyLabel = copied ? labels.copied : labels.copyPage;
   return (
-    <div className="inline-flex h-8 items-center gap-0.5 rounded-md border border-border p-0.5">
+    <div className="inline-flex min-h-8 items-center gap-0.5 rounded-md border border-border p-0.5">
       <Action label={copyLabel}>
         <button
           type="button"

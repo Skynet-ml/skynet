@@ -107,6 +107,56 @@ export const CODE_KEYS = new Set([
   "current_metric",
 ]);
 
+// Keys whose text is code, a command or its output in any CLI's or MCP server's tool.
+const TOOL_CODE_KEYS = new Set([
+  "command",
+  "cmd",
+  "script",
+  "sql",
+  "new_source",
+  "cron",
+  "diff",
+  "patch",
+  "output",
+  "stdout",
+  "stderr",
+  "logs",
+]);
+
+/** Whether a tool's text under this key reads as code, not as prose. */
+export function isCodeKey(key: string): boolean {
+  return CODE_KEYS.has(key) || TOOL_CODE_KEYS.has(key);
+}
+
+const KEY_WORDS: Record<string, string> = { id: "ID", ids: "IDs", url: "URL", urls: "URLs", api: "API" };
+
+/**
+ * Write a tool's own key as words: "ownerName" and "owner_name" read "Owner name".
+ *
+ * Args:
+ *   key: The key. Any other shape, such as "react-dom", "macOS" or "iPhone", is data and stays as it is.
+ *
+ * Returns:
+ *   The label.
+ */
+export function humanizeKey(key: string): string {
+  if (!/^[a-z][a-z0-9]*(_[a-z0-9]+)*$|^[a-z][a-z0-9]+([A-Z][a-z0-9]+|IDs?|URLs?|API)+$/.test(key)) return key;
+  const words = key
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[ _]/)
+    .map((w) => KEY_WORDS[w.toLowerCase()] ?? w.toLowerCase());
+  const label = words.join(" ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
+/** Whether a value tells nothing; false and 0 do tell something. */
+export function isBlank(v: unknown): boolean {
+  if (v == null) return true;
+  if (typeof v === "string") return !v.trim();
+  if (Array.isArray(v)) return v.every(isBlank);
+  return isPlainObject(v) && Object.values(v).every(isBlank);
+}
+
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function shortenId(s: string): string {
@@ -114,10 +164,8 @@ function shortenId(s: string): string {
 }
 
 export function formatValue(v: unknown): string {
-  if (typeof v === "string") {
-    if (v.length > 240) return `${v.slice(0, 237)}…`;
-    return v;
-  }
+  // A string shows in full: its row wraps.
+  if (typeof v === "string") return v;
   if (typeof v === "boolean")
     return v
       ? msg("auto.features.agent.panel.lib.entry.row.literal.50")
@@ -128,12 +176,14 @@ export function formatValue(v: unknown): string {
     if (v.length === 0) return "—";
     return v.map((x) => (typeof x === "string" ? shortenId(x) : formatValue(x))).join(", ");
   }
-  try {
-    const json = JSON.stringify(v);
-    return json.length > 240 ? `${json.slice(0, 237)}…` : json;
-  } catch {
-    return String(v);
+  if (isPlainObject(v)) {
+    // A record reads as "key: value" pairs, never as raw JSON.
+    const pairs = Object.entries(v)
+      .map(([k, x]) => `${k}: ${formatValue(x)}`)
+      .join(", ");
+    return pairs.length > 240 ? `${pairs.slice(0, 237)}…` : pairs || "—";
   }
+  return String(v);
 }
 
 export function isPlainObject(v: unknown): v is Record<string, unknown> {

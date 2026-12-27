@@ -21,14 +21,15 @@ from pywebpush import WebPushException, webpush
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from ..billing.signals import STOP_CAUSE, TRAFFIC_UNMEASURED, TRAFFIC_USED
 from ..config import settings
 from ..i18n import t_locale
 from ..storage.models import PushSubscriptionModel, SlackConnectionModel
 from . import slack
 from .catalog import CHROME, EMAIL, MACOS, SLACK
 from .comms import mailable, resolve_email, send_mail
+from .email_render import EMAIL_LOCALE, FRONTEND_URL, render_notification_email
 from .email_render import EVENT_TYPES as EMAIL_EVENT_TYPES
-from .email_render import FRONTEND_URL, render_notification_email
 from .preferences import notification_engine
 
 logger = logging.getLogger(__name__)
@@ -39,6 +40,11 @@ DeliveryState = Literal["sent", "failed", "unavailable", "queued"]
 # Keys of ``Delivery.facts`` the email fact row understands; the rest
 # (``detail``, ``body``) are carried as text, not as facts.
 _EMAIL_FACT_KEYS = frozenset({"score", "delta", "spent", "limit", "duration"})
+
+_STOP_CAUSE_TEXT = {
+    TRAFFIC_USED: "notifier.body.traffic_used",
+    TRAFFIC_UNMEASURED: "notifier.body.traffic_unmeasured",
+}
 
 NOTIFICATION_SETTINGS_URL = f"{FRONTEND_URL}/?settings=notifications"
 
@@ -63,9 +69,19 @@ class Delivery:
     link: str | None
     facts: Mapping[str, Any] = field(default_factory=dict)
 
-    @property
-    def detail(self) -> str | None:
-        """Return the optional sentence under the headline (error, question, sharer)."""
+    def detail(self, locale: str | None) -> str | None:
+        """Return the optional sentence under the headline (error, question, sharer, stop reason).
+
+        Args:
+            locale: The language of the message; ``None`` is the Hebrew base. Only
+                the reason of a traffic stop uses it: other details are stored as text.
+
+        Returns:
+            The sentence, or ``None`` when the event has none.
+        """
+        reason = _STOP_CAUSE_TEXT.get(self.facts.get(STOP_CAUSE) or "")
+        if reason:
+            return t_locale(locale, reason)
         value = self.facts.get("detail")
         return value if isinstance(value, str) and value else None
 
@@ -114,7 +130,7 @@ class EmailChannel(NotificationChannel):
                 delivery.title,
                 facts,
                 delivery.link or "/",
-                detail=delivery.detail,
+                detail=delivery.detail(EMAIL_LOCALE),
                 settings_url=NOTIFICATION_SETTINGS_URL,
             )
         except Exception:
@@ -161,7 +177,7 @@ def push_payload(delivery: Delivery, locale: str | None = None) -> dict[str, str
         title = delivery.title
     return {
         "title": title.translate(_BIDI_ISOLATES),
-        "body": delivery.detail or "",
+        "body": delivery.detail(locale) or "",
         "url": delivery.link or "/",
         "tag": f"{delivery.event_type}:{delivery.optimization_id or delivery.notification_id}",
     }
@@ -282,7 +298,7 @@ class SlackChannel(NotificationChannel):
             try:
                 facts = {key: value for key, value in delivery.facts.items() if key in _EMAIL_FACT_KEYS}
                 text, blocks = slack.message_blocks(
-                    delivery.event_type, delivery.title, facts, delivery.link, delivery.detail
+                    delivery.event_type, delivery.title, facts, delivery.link, delivery.detail(None)
                 )
                 target = row.channel_id
                 if target is None:

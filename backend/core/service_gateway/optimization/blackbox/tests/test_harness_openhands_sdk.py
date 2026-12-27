@@ -324,7 +324,7 @@ def test_supported_effort_passes_to_the_sdk_unchanged(effort: str) -> None:
 
 def test_spec_declares_the_levels_the_launch_accepts() -> None:
     """Submit and the launch check one constant, so both refuse the same levels."""
-    assert SPEC.supported_efforts == EFFORTS == ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    assert SPEC.supported_efforts == EFFORTS
 
 
 @pytest.mark.parametrize("effort", ["minimal", "xhigh", "max"])

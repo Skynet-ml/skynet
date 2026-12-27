@@ -47,27 +47,33 @@ upstream Stripe customer or OpenRouter runtime key is left to a follow-up.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import secrets
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import case, delete, or_, select, update
+from sqlalchemy import Engine, case, delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as postgresql_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import BudgetService
-from ..billing.service import LOCAL_CUSTOMER_PREFIX, local_customer_id
+from ..billing.service import LOCAL_CUSTOMER_PREFIX, deletion_tombstone, local_customer_id
 from ..notifications.preferences import settings_from_row
 from ..sandbox.image_build import codebuild_client, stop_unfinished_builds
 from ..sandbox.image_registry import ImageRegistry, image_owner, image_registry
 from ..sandbox.vcr_copy import delete_copies
+from ..service_gateway.agents.chat_environment import stored_config
+from ..service_gateway.agents.web_skills import exported_files
 from ..storage import tree_purge
 from ..storage.artifacts import delete_artifact_rows
 from ..storage.models import (
+    AccountSkillDeletionModel,
+    AccountSkillModel,
+    AgentCodeCallModel,
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentEnginePreferenceModel,
     AgentFeedbackReportModel,
@@ -75,6 +81,7 @@ from ..storage.models import (
     AgentScratchFileModel,
     AgentStagedDatasetModel,
     ApiTokenModel,
+    AppThemePreferenceModel,
     ArtifactConnectorGrantModel,
     ArtifactJobModel,
     ArtifactLibraryEntryModel,
@@ -87,9 +94,13 @@ from ..storage.models import (
     BillingCustomerModel,
     BillingOpenRouterKeyModel,
     BillingProviderKeyModel,
+    ChatEnvironmentModel,
     ChatMediaModel,
+    ChatPullRequestModel,
     ChatShareGrantModel,
     ChatShareLinkModel,
+    ContinuousCycleModel,
+    ContinuousPlanModel,
     ConversationEmbeddingModel,
     DatasetBlobModel,
     DatasetModel,
@@ -103,6 +114,7 @@ from ..storage.models import (
     JobEmbeddingModel,
     JobModel,
     McpAuthCodeModel,
+    McpCallApprovalModel,
     McpGrantModel,
     McpTokenModel,
     ModelPrivacyPreferenceModel,
@@ -111,6 +123,7 @@ from ..storage.models import (
     OptimizationShareGrantModel,
     OptimizationShareLinkModel,
     PushSubscriptionModel,
+    ScheduleRunModel,
     SetupBillingPreferenceModel,
     SetupDraftModel,
     SlackConnectionModel,
@@ -119,6 +132,7 @@ from ..storage.models import (
     UserConnectorModel,
     UserIdentityModel,
     UserModel,
+    UserModModel,
     UserQuotaAuditModel,
     UserQuotaOverrideModel,
     UserStorageQuotaOverrideModel,
@@ -126,6 +140,7 @@ from ..storage.models import (
     WebAuthnChallengeModel,
     WebAuthnCredentialModel,
 )
+from ..worker.chat_schedules import delete_chat_schedules, lock_chats
 from .routers.constants import TERMINAL_STATUSES
 
 EXPORT_FORMAT = "skynet-account-export/v2"
@@ -143,12 +158,15 @@ class AccountDeletionSummary:
         deleted_rows: Rows hard-deleted across every table the account owned.
         anonymized_rows: Retained rows whose identity link was severed
             (financial, audit, and telemetry records).
+        conversation_ids: The deleted chats, whose turns the caller stops
+            after the commit.
         trees: The tree purge, whose unused packs
             :func:`tree_purge.delete_unused_packs` deletes after the commit.
     """
 
     deleted_rows: int
     anonymized_rows: int
+    conversation_ids: list[str]
     trees: tree_purge.TreePurgeSummary
 
 
@@ -162,39 +180,6 @@ def _iso(value: datetime | None) -> str | None:
         The ISO-8601 rendering, or ``None`` when the input was ``None``.
     """
     return value.isoformat() if value is not None else None
-
-
-def _anonymized_username(username: str) -> str:
-    """Derive the stable, PII-free tombstone prefix for a deleted identity.
-
-    The token is a truncated SHA-256 of the username, so every deletion of the
-    same person shares this prefix while carrying no recoverable email.
-
-    Args:
-        username: The account's lowercased-email identity.
-
-    Returns:
-        A ``deleted-user-<hash>`` token with no personal data.
-    """
-    digest = hashlib.sha256(username.encode("utf-8")).hexdigest()[:16]
-    return f"deleted-user-{digest}"
-
-
-def _deletion_tombstone(username: str) -> str:
-    """Build the tombstone for one deletion of ``username``.
-
-    One email can be deleted, signed up again and deleted again. The wallet
-    keeps its tombstone as its primary key, so each deletion needs its own
-    name (SKY-602). The random part makes it unique; the hash part still
-    links every deletion of one email.
-
-    Args:
-        username: The account's lowercased-email identity.
-
-    Returns:
-        A ``deleted-user-<hash>-<random>`` token with no personal data.
-    """
-    return f"{_anonymized_username(username)}-{secrets.token_hex(4)}"
 
 
 def export_account(session: Session, username: str) -> dict[str, Any]:
@@ -228,6 +213,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             "job_role": user.job_role,
             "intake_completed_at": _iso(user.intake_completed_at),
             "intake_profile": user.intake_profile,
+            "agent_instructions": user.agent_instructions,
             "two_factor": {
                 "totp_enabled": user.totp_secret is not None,
                 "email_codes_enabled": bool(user.email_2fa_enabled),
@@ -238,6 +224,23 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
     privacy_row = session.get(ModelPrivacyPreferenceModel, username)
     setup_billing_row = session.get(SetupBillingPreferenceModel, username)
     engine_row = session.get(AgentEnginePreferenceModel, username)
+    theme_row = session.get(AppThemePreferenceModel, username)
+    mod_rows = session.scalars(
+        select(UserModModel).where(UserModModel.username == username).order_by(UserModModel.name)
+    )
+    environment_rows = session.scalars(
+        select(ChatEnvironmentModel)
+        .where(ChatEnvironmentModel.username == username)
+        .order_by(ChatEnvironmentModel.created_at)
+    )
+    skill_rows = session.scalars(
+        select(AccountSkillModel).where(AccountSkillModel.username == username).order_by(AccountSkillModel.name_key)
+    )
+    skill_deletion_rows = session.scalars(
+        select(AccountSkillDeletionModel)
+        .where(AccountSkillDeletionModel.username == username)
+        .order_by(AccountSkillDeletionModel.deleted_at)
+    )
     notification_row = session.get(NotificationPreferenceModel, username)
     notification_settings = settings_from_row(notification_row)
     notification_preferences = {
@@ -298,6 +301,11 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             .where(AgentFeedbackReportModel.conversation_id == conversation.id)
             .order_by(AgentFeedbackReportModel.created_at)
         ).all()
+        pulls = session.scalars(
+            select(ChatPullRequestModel)
+            .where(ChatPullRequestModel.conversation_id == conversation.id)
+            .order_by(ChatPullRequestModel.created_at)
+        ).all()
         conversations_out.append(
             {
                 "id": conversation.id,
@@ -321,6 +329,17 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
                         "created_at": _iso(report.created_at),
                     }
                     for report in reports
+                ],
+                "pull_requests": [
+                    {
+                        "repository": pull.repository,
+                        "number": pull.number,
+                        "url": pull.url,
+                        "branch": pull.branch,
+                        "follow_up": pull.follow_up,
+                        "created_at": _iso(pull.created_at),
+                    }
+                    for pull in pulls
                 ],
             }
         )
@@ -673,6 +692,49 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         "model_privacy": {"data_policy": privacy_row.data_policy if privacy_row is not None else "deny"},
         "setup_billing": {"from_wallet": setup_billing_row.from_wallet if setup_billing_row is not None else True},
         "agent_engine": {"engine": engine_row.engine if engine_row is not None else None},
+        "app_theme": {"theme": theme_row.theme, "mod": theme_row.mod_name, "updated_at": _iso(theme_row.updated_at)}
+        if theme_row is not None
+        else None,
+        "mods": [
+            {
+                "name": mod.name,
+                "version": mod.version,
+                "description": mod.description,
+                "look": mod.manifest.get("look"),
+                "created_at": _iso(mod.created_at),
+                "updated_at": _iso(mod.updated_at),
+            }
+            for mod in mod_rows
+        ],
+        # The variables can hold a secret, so the export says only that there are some.
+        "chat_environments": [
+            {
+                "name": row.name,
+                "setup_script": row.setup_script,
+                "has_variables": row.variables is not None,
+                "allowed_hosts": row.allowed_hosts,
+                "image": row.image,
+                "dockerfile": row.dockerfile,
+                "repository_config": asdict(stored_config(row.repository_config)),
+                "created_at": _iso(row.created_at),
+                "archived_at": _iso(row.archived_at),
+            }
+            for row in environment_rows
+        ],
+        "skills": [
+            {
+                "name": row.name,
+                "description": row.description,
+                "enabled": row.enabled,
+                "files": exported_files(row.archive),
+                "created_at": _iso(row.created_at),
+                "updated_at": _iso(row.updated_at),
+            }
+            for row in skill_rows
+        ],
+        "skill_deletions": [
+            {"skill_id": row.skill_id, "deleted_at": _iso(row.deleted_at)} for row in skill_deletion_rows
+        ],
     }
 
 
@@ -688,6 +750,39 @@ class AccountRunsActiveError(Exception):
     """
 
 
+class AccountImageActiveError(Exception):
+    """Refuse an account deletion while an image of one of the account's chat sandboxes is built or copied (SKY-1406).
+
+    The late image would outlive the account in a registry, with no row that names it.
+    """
+
+
+def ensure_wallet(engine: Engine, username: str) -> None:
+    """Commit an empty wallet for an account that has none, before its deletion starts.
+
+    ``delete_account`` must lock the wallet before the user row. It cannot lock a
+    wallet that another transaction makes later, and a payment that locks that
+    wallet first then deadlocks with the deletion (SKY-1455).
+
+    Args:
+        engine: The store's engine; the insert needs its own short transaction.
+        username: The caller's lowercased-email identity.
+    """
+    with Session(engine) as session:
+        if session.get(BillingCustomerModel, username) is not None:
+            return
+        # A deletion that is already open holds this row. After it, the account is gone and gets no wallet.
+        if session.get(UserModel, username, with_for_update={"read": True, "key_share": True}) is None:
+            return
+        insert = postgresql_insert if engine.dialect.name == "postgresql" else sqlite_insert
+        session.execute(
+            insert(BillingCustomerModel)
+            .values(username=username, stripe_customer_id=local_customer_id(username), balance_cents=0)
+            .on_conflict_do_nothing()
+        )
+        session.commit()
+
+
 def delete_account(
     session: Session, username: str, *, registry_for: Callable[[], ImageRegistry | None] | None = None
 ) -> AccountDeletionSummary:
@@ -698,11 +793,22 @@ def delete_account(
     are hard-deleted; financial, audit, and telemetry rows are anonymized in
     place. See the module docstring for why those three survive.
 
-    Lock order: the jobs in key order, their run rows, the wallet and the
+    Two deletions of one account run one after the other. An advisory lock comes
+    before every row lock, and only this function takes it. A second deletion
+    that waits for the wallet row instead keeps a lock on the closed wallet, and
+    can deadlock with a payment that locks a new wallet first (SKY-1455).
+
+    Lock order after it: the jobs in key order, their run rows, the wallet and the
     budgets, the tree packs, then the user row. A run delete and a resume lock
-    the job before the wallet, so the jobs come first. No writer locks the
-    user row and then a wallet or budget, so the wallet can come before the
-    user row; a writer that does would deadlock with this delete (SKY-733).
+    the job before the wallet, so the jobs come first. The chats, their
+    schedules and the continuous plans come after the wallet, so no other path
+    may wait for a wallet while it holds one of them, also not on a second
+    connection: PostgreSQL does not see that deadlock. The wallet comes at
+    this place also when the account has no run budget, because the payment
+    webhook locks the wallet and then the user row (SKY-1455). Call
+    ``ensure_wallet`` first, so that there is a wallet to lock. No writer locks
+    the user row and then an open wallet or a budget; a writer that does would
+    deadlock with this delete (SKY-733).
 
     Args:
         session: An open session on the store's engine; the caller commits.
@@ -721,6 +827,8 @@ def delete_account(
             one of the account's runs is not in a terminal status, or a worker
             still holds a live lease on it, or CodeBuild does not report one of
             the account's image builds as complete; nothing is deleted.
+        AccountImageActiveError: An image of a chat sandbox is built, copied or
+            not stored yet; nothing is deleted.
         ImageBuildError: A CodeBuild read or stop failed; nothing is deleted.
         ImageRegistryError: The user image registry or Vercel's registry
             refused to delete the account's repository, or the registry
@@ -758,10 +866,17 @@ def delete_account(
         anonymized += result.rowcount or 0
 
     registry = (registry_for or (lambda: image_registry(pull=False)))()
+    if session.get_bind().dialect.name == "postgresql":
+        session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(f"account-deletion:{username}", 0))))
     job_ids = list(session.scalars(select(JobModel.optimization_id).where(JobModel.username == username)))
     # The job locks, then the run rows and budgets, in the same order as a run delete and a resume;
     # another order deadlocks with a concurrent delete or resume of one of these runs (SKY-733).
     deleted += tree_purge.delete_run_rows(session, job_ids, JobEmbeddingModel.user_id == username)
+    # The call above locks the wallet only when a run has a budget. The payment webhook locks the wallet
+    # and then the user row, so without this lock the two deadlock (SKY-1455).
+    session.execute(
+        select(BillingCustomerModel.username).where(BillingCustomerModel.username == username).with_for_update()
+    )
     # Read after the job locks, so a worker that changes a status commits first. Nothing
     # cancels the runs here: a running build could push again after the repository delete.
     # A cancel marks the run first and its worker stops the build later, so a run whose worker
@@ -849,22 +964,40 @@ def delete_account(
     _run_delete(delete(ArtifactJobModel).where(ArtifactJobModel.username == username))
     _run_delete(delete(ArtifactConnectorGrantModel).where(ArtifactConnectorGrantModel.username == username))
 
-    conversation_ids = list(
-        session.scalars(select(AgentConversationModel.id).where(AgentConversationModel.username == username))
-    )
+    # Only the account's own chats: these locks last until the commit, so also while the registry deletes
+    # the images, and the new owner of a chat that this account gave away must not wait for that.
+    conversation_ids = list(lock_chats(session, AgentConversationModel.username == username))
+    # A schedule of this account can live in a chat that now belongs to another owner.
+    deleted += delete_chat_schedules(session, conversation_ids, username)
+    # The scheduled optimizations: first the plans, by id, then their checks, as every other path locks them.
+    plans = select(ContinuousPlanModel.id).where(ContinuousPlanModel.username == username)
+    plan_ids = list(session.scalars(plans.order_by(ContinuousPlanModel.id).with_for_update()))
+    if plan_ids:
+        _run_delete(delete(ContinuousCycleModel).where(ContinuousCycleModel.plan_id.in_(plan_ids)))
+        _run_delete(delete(ContinuousPlanModel).where(ContinuousPlanModel.id.in_(plan_ids)))
     if conversation_ids:
         _run_delete(
             delete(AgentFeedbackReportModel).where(AgentFeedbackReportModel.conversation_id.in_(conversation_ids))
         )
         _run_delete(delete(AgentMessageModel).where(AgentMessageModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(AgentScratchFileModel).where(AgentScratchFileModel.conversation_id.in_(conversation_ids)))
+        _run_delete(delete(AgentCodeCallModel).where(AgentCodeCallModel.conversation_id.in_(conversation_ids)))
+        _run_delete(delete(AgentCodeStateModel).where(AgentCodeStateModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.conversation_id.in_(conversation_ids)))
         _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.conversation_id.in_(conversation_ids)))
     _run_delete(delete(ChatShareLinkModel).where(ChatShareLinkModel.created_by == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.grantee_username == username))
     _run_delete(delete(ChatShareGrantModel).where(ChatShareGrantModel.created_by == username))
     _run_delete(delete(ConversationEmbeddingModel).where(ConversationEmbeddingModel.username == username))
-    _run_delete(delete(AgentConversationModel).where(AgentConversationModel.username == username))
+    deleted_chats = list(
+        session.scalars(
+            delete(AgentConversationModel)
+            .where(AgentConversationModel.username == username)
+            .returning(AgentConversationModel.id),
+            execution_options={"synchronize_session": False},
+        )
+    )
+    deleted += len(deleted_chats)
 
     # Passkey sign-in writes its passkey row, then the user row, so passkey
     # rows go before the user lock. Email-code sign-in writes the user row,
@@ -877,6 +1010,12 @@ def delete_account(
     # API-token create takes a share lock on it, so it either commits before
     # the token sweep below or finds no account and adds no token (SKY-150).
     session.execute(select(UserModel.email).where(UserModel.email == username).with_for_update())
+    # A chat image commits its budget, then takes a share lock on this row before the provider call. It either
+    # shows here, or it waits for the deletion and finds no account (SKY-1406).
+    if BudgetService(engine=session.get_bind()).chat_image_active(username, session=session):
+        raise AccountImageActiveError
+    # A worker writes the start of a run under this lock, so no start comes after this delete.
+    _run_delete(delete(ScheduleRunModel).where(ScheduleRunModel.username == username))
     # A first provider sign-in adds its identity row and writes the user row
     # in one transaction, so identities go after the user lock. Before it, a
     # sign-in could add an identity after this delete and outlive the
@@ -913,6 +1052,7 @@ def delete_account(
     deleted += len(mcp_grant_ids)
     if mcp_grant_ids:
         _run_delete(delete(McpTokenModel).where(McpTokenModel.grant_id.in_(mcp_grant_ids)))
+    _run_delete(delete(McpCallApprovalModel).where(McpCallApprovalModel.username == username))
     _run_delete(delete(BillingProviderKeyModel).where(BillingProviderKeyModel.username == username))
     _run_delete(delete(BillingOpenRouterKeyModel).where(BillingOpenRouterKeyModel.username == username))
     _run_delete(delete(UserQuotaOverrideModel).where(UserQuotaOverrideModel.username == username))
@@ -929,8 +1069,21 @@ def delete_account(
     _run_delete(delete(ModelPrivacyPreferenceModel).where(ModelPrivacyPreferenceModel.username == username))
     _run_delete(delete(SetupBillingPreferenceModel).where(SetupBillingPreferenceModel.username == username))
     _run_delete(delete(AgentEnginePreferenceModel).where(AgentEnginePreferenceModel.username == username))
+    _run_delete(delete(AppThemePreferenceModel).where(AppThemePreferenceModel.username == username))
+    _run_delete(delete(UserModModel).where(UserModModel.username == username))
+    _run_delete(delete(AccountSkillModel).where(AccountSkillModel.username == username))
+    _run_delete(delete(AccountSkillDeletionModel).where(AccountSkillDeletionModel.username == username))
+    # The saved sandbox files go after the commit, with the snapshots of the chats.
+    trees.snapshots.extend(
+        copy
+        for copy in session.scalars(
+            select(ChatEnvironmentModel.saved_copy).where(ChatEnvironmentModel.username == username)
+        )
+        if copy
+    )
+    _run_delete(delete(ChatEnvironmentModel).where(ChatEnvironmentModel.username == username))
 
-    tombstone = _deletion_tombstone(username)
+    tombstone = deletion_tombstone(username)
     _run_anonymize(update(TelemetryEventModel).where(TelemetryEventModel.username == username).values(username=None))
     # SKY-567: close the wallet instead of deleting it. The row keeps its
     # Stripe customer id so a later refund or dispute webhook still finds it.
@@ -998,4 +1151,6 @@ def delete_account(
     # deletes it. purge_user and the registry delete ran every other check that can fail the deletion.
     deleted += tree_purge.purge_user_shards(trees)
 
-    return AccountDeletionSummary(deleted_rows=deleted, anonymized_rows=anonymized, trees=trees)
+    return AccountDeletionSummary(
+        deleted_rows=deleted, anonymized_rows=anonymized, conversation_ids=deleted_chats, trees=trees
+    )

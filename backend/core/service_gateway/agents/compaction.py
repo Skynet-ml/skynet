@@ -5,17 +5,28 @@ Two steps keep the prompt in the model's context window. First, once the
 estimated prompt passes :func:`clear_at`, the older tool results are cleared:
 the newest :data:`KEEP_TOOL_RESULTS` stay in full and the older ones become a
 short placeholder (:func:`cleared_tool_result`). Second, only when the prompt
-still reaches :data:`COMPACT_AT` of the window are the older turns summarized
-and replaced by that summary, so a long chat keeps working. The summary rules and prompt follow the
+still reaches :func:`compact_threshold` are the older turns summarized and
+replaced by that summary, so a long chat keeps working. The threshold follows
+Claude Code's rule: the window minus the reply room (the model's output limit,
+at most :data:`OUTPUT_RESERVE_CAP`) and a fixed :data:`COMPACT_BUFFER_TOKENS`,
+but never below half the window. This module gives a model with no known
+window no threshold; the chat router passes :data:`DEFAULT_CONTEXT_WINDOW` for
+it instead, so it still compacts. The summary rules and prompt follow the
 Pi coding agent's compaction (docs/compaction.md of
 ``@earendil-works/pi-coding-agent``): keep about 20000 tokens of recent turns,
 cut only at a user turn, and fold the previous summary into the next one. A
 small window scales the kept budget down.
 
-The token counts are estimates: four ASCII characters for each token, as in
+The history counts are estimates: four ASCII characters for each token, as in
 Pi, and one token for each other character. Hebrew, Arabic and CJK text takes
 far more tokens for each character than English, so a chars/4 count would let
-such a chat overflow the window before the compaction starts.
+such a chat overflow the window before the compaction starts. The system
+prompt and the tool schemas are not estimated: the caller passes their
+measured size as ``overhead``, and the compaction check starts from the last
+turn's real usage when it has one (:func:`compared_tokens`).
+
+The module also splits a turn's measured input into the context rows that the
+chat shows (:func:`split_system_and_tools`, :func:`context_rows`).
 """
 
 from __future__ import annotations
@@ -28,8 +39,11 @@ from ...billing.model_dispatch import mark_lm_prompt_cache
 
 # The reply room of the summary call. It does not decide when a chat compacts.
 RESERVE_TOKENS = 16384
-# Compaction starts when the prompt, after clearing, reaches this part of the window.
-COMPACT_AT = 0.8
+# Claude Code's auto-compaction rule (SKY-1334): the threshold is the window
+# minus the reply room, capped at OUTPUT_RESERVE_CAP, and minus a fixed buffer.
+# A model with no known output limit gets the cap.
+OUTPUT_RESERVE_CAP = 20_000
+COMPACT_BUFFER_TOKENS = 13_000
 # Old tool results are cleared long before a compaction, as in Anthropic's
 # context editing: full results make every request large, and a large window
 # would carry them for hundreds of thousands of tokens. Clearing starts at
@@ -42,15 +56,40 @@ KEEP_TOOL_RESULTS = 3
 # so a clear frees enough room for several turns before the next one.
 CLEAR_BATCH = 5
 KEEP_RECENT_TOKENS = 20000
-# Used when the model catalog has no context window for the model.
+# The window that the chat router uses for a model with no known window: its
+# tool-result clearing, its automatic and manual compaction, and a CLI replay
+# before the CLI reports its window (SKY-1334).
 DEFAULT_CONTEXT_WINDOW = 128000
-# The system prompt, the screen instructions and the tool schemas are not in
-# the chat history, but they share the window with it.
-PROMPT_OVERHEAD_TOKENS = 12000
+# The system prompt and tool schemas of a chat with no measured split yet. The
+# router runs before the prompt and tools are built, so it cannot count them;
+# 0 would let an old chat near the limit skip a needed compaction. The Mac
+# app's rules are about 13K tokens and its first tools about 9K.
+UNMEASURED_OVERHEAD_TOKENS = 22_000
+# The tokens one image adds to a measured call. The replay sends only a note
+# for each image, so a turn's measure drops them. A low guess keeps more of the
+# measure, so the check compacts late only for an image that costs less. 85 is
+# OpenAI's low-detail image cost; a Gemini image costs 258 and a Claude image
+# about width x height / 750.
+IMAGE_TOKENS = 85
 TOOL_RESULT_MAX_CHARS = 2000
 _CHARS_PER_TOKEN = 4
 # Each non-ASCII character counts as this many ASCII characters: one token.
 _NON_ASCII_WEIGHT = _CHARS_PER_TOKEN
+# Claude Code pads its estimate of the messages after the last usage by 4/3.
+_TAIL_PAD = 4 / 3
+# The context rows of a turn, in display order (SKY-1334).
+CONTEXT_PARTS = (
+    "system_prompt",
+    "builtin_tools",
+    "connector_tools",
+    "connector_instructions",
+    "custom_agents",
+    "skills",
+    "memory_files",
+)
+MESSAGES_ROW = "messages"
+# The items a context row names at most. The last one then holds the rest and has no name.
+MAX_ROW_ITEMS = 50
 # The summary must fit the reply room it was written in. The client sends it
 # back every turn, and the request fields cap it at this length.
 SUMMARY_MAX_CHARS = RESERVE_TOKENS * _CHARS_PER_TOKEN
@@ -205,21 +244,78 @@ def entry_tokens(entry: dict[str, Any]) -> int:
     return estimate_tokens(str(entry.get("content") or "")) + estimate_tokens(trace)
 
 
-def context_tokens(history: list[dict[str, Any]], user_message: str, summary: str | None) -> int:
+def context_tokens(history: list[dict[str, Any]], user_message: str, summary: str | None, overhead: int = 0) -> int:
     """Estimate the prompt tokens of a turn.
 
     Args:
         history: The history entries sent to the agent, oldest first.
         user_message: The new user message, or ``""`` for no new turn.
         summary: The summary that stands in for older turns, if any.
+        overhead: The measured tokens of the system prompt and the tool
+            schemas, or ``0`` when the chat has no measure yet.
 
     Returns:
-        The estimate, including :data:`PROMPT_OVERHEAD_TOKENS`.
+        The estimate of the messages plus ``overhead``.
     """
-    total = PROMPT_OVERHEAD_TOKENS + estimate_tokens(user_message)
+    total = overhead + estimate_tokens(user_message)
     if summary:
         total += estimate_tokens(SUMMARY_PREFIX + summary + SUMMARY_SUFFIX + SUMMARY_ACK)
     return total + sum(entry_tokens(entry) for entry in history)
+
+
+def tail_tokens(text: str) -> int:
+    """Estimate the tokens of a message sent after the last measured reply, as Claude Code does.
+
+    Args:
+        text: The new message text.
+
+    Returns:
+        :func:`estimate_tokens` padded by 4/3, rounded up.
+    """
+    return math.ceil(estimate_tokens(text) * _TAIL_PAD)
+
+
+def compared_tokens(
+    history: list[dict[str, Any]],
+    user_message: str,
+    summary: str | None,
+    *,
+    overhead: int = 0,
+    last: dict[str, Any] | None = None,
+) -> int:
+    """Return the prompt size that the compaction check compares with the threshold.
+
+    Claude Code compares the last reply's real usage (input, cache write,
+    cache read and output) plus an estimate of the messages after that reply.
+    The replay does not send that turn as the model saw it: tool arguments,
+    reasoning and images drop out. So the measure starts at the turn's first
+    call, which held the system prompt, the tools and the older messages, and
+    adds the replayed reply's estimate. The history the client sends now can
+    also differ from that call: tool results cleared since then, or a new
+    summary. The estimated change of the older messages corrects for that.
+
+    Args:
+        history: The history entries the agent gets now, oldest first; the
+            last one is the measured reply.
+        user_message: The new user message.
+        summary: The summary that stands in for older turns, if any.
+        overhead: The system prompt and tool tokens for the estimate: measured, or
+            :data:`UNMEASURED_OVERHEAD_TOKENS` before the first measure.
+        last: The chat's stored context state: ``turn_start``, the input
+            tokens of the last turn's first model call without its images, and
+            ``messages_estimate``, the estimate of the messages that turn
+            sent. ``None`` for no measure.
+
+    Returns:
+        The measured size plus the padded tail, or the plain estimate when
+        there is no usable measure.
+    """
+    measure = last or {}
+    start, sent = measure.get("turn_start"), measure.get("messages_estimate")
+    if not isinstance(start, int) or not isinstance(sent, int) or not history or history[-1].get("role") != "assistant":
+        return context_tokens(history, user_message, summary, overhead)
+    older = context_tokens(history[:-1], "", summary)
+    return max(0, start + entry_tokens(history[-1]) + tail_tokens(user_message) + older - sent)
 
 
 def reserve_tokens(window: int) -> int:
@@ -249,17 +345,52 @@ def keep_tokens(window: int) -> int:
     return min(KEEP_RECENT_TOKENS, window // 4)
 
 
-def should_compact(tokens: int, window: int) -> bool:
-    """Tell whether a prompt of ``tokens`` is large enough to clear tool results, then to compact.
+def compact_reserve(max_output: int | None) -> int:
+    """Return the room that Claude Code keeps free under the window: the reply room and a buffer.
 
     Args:
-        tokens: The estimated prompt tokens.
-        window: The model's context window.
+        max_output: The model's output limit, or ``None`` when unknown.
 
     Returns:
-        True when ``tokens`` is at least :data:`COMPACT_AT` of ``window``.
+        ``min(max_output, OUTPUT_RESERVE_CAP) + COMPACT_BUFFER_TOKENS``; an
+        unknown limit counts as the cap.
     """
-    return tokens >= window * COMPACT_AT
+    reply = OUTPUT_RESERVE_CAP if not max_output or max_output <= 0 else min(max_output, OUTPUT_RESERVE_CAP)
+    return reply + COMPACT_BUFFER_TOKENS
+
+
+def compact_threshold(window: int | None, max_output: int | None = None) -> int | None:
+    """Return the prompt size at which a chat compacts.
+
+    Args:
+        window: The model's context window, or ``None`` when unknown.
+        max_output: The model's output limit, or ``None`` when unknown.
+
+    Returns:
+        ``window - compact_reserve(max_output)``, but at least half the
+        window; ``None`` when the window is unknown, so nothing compacts.
+    """
+    if not window or window <= 0:
+        return None
+    # A small window inside the reserve still compacts, at half the window,
+    # which leaves room for the kept turns and the reply (SKY-1334).
+    return max(window - compact_reserve(max_output), window // 2)
+
+
+def should_compact(tokens: int, window: int | None, max_output: int | None = None) -> bool:
+    """Tell whether a prompt of ``tokens`` has reached the compaction threshold.
+
+    Args:
+        tokens: The compared prompt tokens.
+        window: The model's context window, or ``None`` when unknown.
+        max_output: The model's output limit, or ``None`` when unknown.
+
+    Returns:
+        True when ``tokens`` is at least :func:`compact_threshold`; always
+        False with no known window.
+    """
+    threshold = compact_threshold(window, max_output)
+    return threshold is not None and tokens >= threshold
 
 
 def clear_at(window: int) -> int:
@@ -287,7 +418,13 @@ def cleared_tool_result(tool: str) -> str:
 
 
 def clear_tool_results(
-    history: list[dict[str, Any]], user_message: str, summary: str | None, window: int
+    history: list[dict[str, Any]],
+    user_message: str,
+    summary: str | None,
+    window: int | None,
+    *,
+    overhead: int = 0,
+    max_output: int | None = None,
 ) -> list[dict[str, Any]]:
     """Clear the oldest tool results until the prompt is below :func:`clear_at`.
 
@@ -296,22 +433,27 @@ def clear_tool_results(
     history is cleared again from the full results on every turn, so the same
     chat always clears the same results and the cached prefix changes only
     when a new batch is cleared. Only a prompt that still reaches
-    :data:`COMPACT_AT` after the full batches also clears the rest of the
-    older results, because the compaction that follows changes the prefix
+    :func:`compact_threshold` after the full batches also clears the rest of
+    the older results, because the compaction that follows changes the prefix
     anyway.
 
     Args:
         history: The history entries, oldest first, as ``history_for_agent`` makes them.
         user_message: The new user message.
         summary: The summary that stands in for older turns, if any.
-        window: The model's context window.
+        window: The model's context window, or ``None`` when unknown.
+        overhead: The measured system prompt and tool tokens.
+        max_output: The model's output limit, or ``None`` when unknown.
 
     Returns:
-        ``history`` itself when the prompt is below :func:`clear_at`, else a
-        copy with the cleared results replaced by :func:`cleared_tool_result`.
+        ``history`` itself when the window is unknown or the prompt is below
+        :func:`clear_at`, else a copy with the cleared results replaced by
+        :func:`cleared_tool_result`.
     """
+    if not window:
+        return history
     trigger = clear_at(window)
-    if context_tokens(history, user_message, summary) < trigger:
+    if context_tokens(history, user_message, summary, overhead) < trigger:
         return history
     slots = [
         (entry_index, call_index)
@@ -342,9 +484,9 @@ def clear_tool_results(
     cleared = history
     for end in range(CLEAR_BATCH, len(clearable) + 1, CLEAR_BATCH):
         cleared = cleared_through(end)
-        if context_tokens(cleared, user_message, summary) < trigger:
+        if context_tokens(cleared, user_message, summary, overhead) < trigger:
             return cleared
-    if clearable and should_compact(context_tokens(cleared, user_message, summary), window):
+    if clearable and should_compact(context_tokens(cleared, user_message, summary, overhead), window, max_output):
         cleared = cleared_through(len(clearable))
     return cleared
 
@@ -473,7 +615,7 @@ def summarize(
     *,
     previous_summary: str | None,
     instructions: str | None,
-    window: int,
+    window: int | None,
 ) -> str:
     """Ask ``lm`` for the structured summary of ``turns``.
 
@@ -482,7 +624,8 @@ def summarize(
         turns: The chat turns to summarize, oldest first.
         previous_summary: The summary of the turns before them, if any.
         instructions: What the user asked the summary to focus on, if anything.
-        window: The model's context window.
+        window: The model's context window, or ``None`` when unknown; the
+            call then sizes itself for :data:`DEFAULT_CONTEXT_WINDOW`.
 
     Returns:
         The summary text.
@@ -494,7 +637,8 @@ def summarize(
     # The call itself must fit the window. When it does not, the oldest text
     # goes first: the previous summary already covers what came before it.
     fixed = estimate_tokens("".join(m["content"] for m in summary_messages("", previous_summary, instructions)))
-    conversation = _tail_within(conversation, window - reserve_tokens(window) - fixed)
+    room = window or DEFAULT_CONTEXT_WINDOW
+    conversation = _tail_within(conversation, room - reserve_tokens(room) - fixed)
     messages = summary_messages(conversation, previous_summary, instructions)
     outputs = lm(messages=mark_lm_prompt_cache(str(getattr(lm, "model", "")), messages))
     first = outputs[0] if outputs else ""
@@ -518,15 +662,23 @@ def history_with_summary(summary: str | None, kept: list[dict[str, Any]]) -> lis
     """
     if not summary:
         return kept
+    text = SUMMARY_PREFIX + summary + SUMMARY_SUFFIX
     return [
-        {"role": "user", "content": SUMMARY_PREFIX + summary + SUMMARY_SUFFIX},
+        # A model wrote the summary, so a name in it must not act as the user's own ``@file`` or ``$skill``.
+        {"role": "user", "content": text, "model_parts": [[0, len(text)]]},
         {"role": "assistant", "content": SUMMARY_ACK},
         *kept,
     ]
 
 
 def fit_history(
-    history: list[dict[str, Any]], user_message: str, summary: str | None, window: int
+    history: list[dict[str, Any]],
+    user_message: str,
+    summary: str | None,
+    window: int | None,
+    *,
+    overhead: int = 0,
+    max_output: int | None = None,
 ) -> list[dict[str, Any]]:
     """Drop the oldest turns until the prompt is below the threshold, for a failed summary call.
 
@@ -534,12 +686,120 @@ def fit_history(
         history: The history entries, oldest first.
         user_message: The new user message.
         summary: The summary that stands in for older turns, if any.
-        window: The model's context window.
+        window: The model's context window, or ``None`` when unknown.
+        overhead: The measured system prompt and tool tokens.
+        max_output: The model's output limit, or ``None`` when unknown.
 
     Returns:
-        The newest entries that fit, starting at a user entry.
+        The newest entries that fit, starting at a user entry; all of
+        ``history`` when the window is unknown.
     """
     start = 0
-    while start < len(history) and should_compact(context_tokens(history[start:], user_message, summary), window):
+    while start < len(history) and should_compact(
+        context_tokens(history[start:], user_message, summary, overhead), window, max_output
+    ):
         start = next((i for i in range(start + 1, len(history)) if history[i].get("role") == "user"), len(history))
     return history[start:]
+
+
+def largest_remainder(weights: list[int], total: int) -> list[int]:
+    """Share ``total`` among parts in proportion to ``weights``, with whole numbers that sum to it exactly.
+
+    Each part gets the floor of its share; the parts with the largest
+    remainders get one more until the sum is ``total``. A part of weight ``0``
+    gets ``0``.
+
+    Args:
+        weights: One non-negative weight for each part.
+        total: The whole to share; a negative total counts as ``0``.
+
+    Returns:
+        One share for each weight. All ``0`` when every weight is ``0``.
+    """
+    total = max(0, total)
+    weight_sum = sum(max(0, weight) for weight in weights)
+    if not weight_sum:
+        return [0 for _ in weights]
+    exact = [max(0, weight) * total / weight_sum for weight in weights]
+    shares = [math.floor(value) for value in exact]
+    by_remainder = sorted(range(len(weights)), key=lambda index: exact[index] - shares[index], reverse=True)
+    for index in by_remainder[: total - sum(shares)]:
+        shares[index] += 1
+    return shares
+
+
+def split_system_and_tools(
+    input_tokens: int, request_size: int, message_size: int, part_sizes: dict[str, int]
+) -> tuple[int, dict[str, int]]:
+    """Split one model call's measured input into the system and tool parts and the messages.
+
+    The sizes are the token counts of a local tokenizer, or characters when
+    that count failed; only their ratio matters. The call's own tokens for
+    each unit (``input_tokens / request_size``) price the messages; the rest
+    of the input is the system prompt and the tools. Each part then gets its
+    share by its size, scaled so the parts sum to that rest exactly.
+
+    Args:
+        input_tokens: The call's input tokens, cache reads and writes included.
+        request_size: The size of the whole request: messages and tool schemas.
+        message_size: The size of the chat messages in the request.
+        part_sizes: The size of each part that the route measures, keyed by
+            :data:`CONTEXT_PARTS` names.
+
+    Returns:
+        The system and tool tokens, and the tokens of each given part in
+        :data:`CONTEXT_PARTS` order.
+    """
+    ratio = input_tokens / request_size if request_size > 0 else 0.0
+    system_and_tools = max(0, input_tokens - round(message_size * ratio))
+    names = [part for part in CONTEXT_PARTS if part in part_sizes]
+    shares = largest_remainder([part_sizes[part] for part in names], system_and_tools)
+    return system_and_tools, dict(zip(names, shares, strict=True))
+
+
+def share_items(items: list[dict[str, Any]], size: int, tokens: int) -> list[dict[str, Any]]:
+    """Share the tokens of a context row among the things it holds, the largest first.
+
+    Args:
+        items: ``{name, tokens, source?}`` of each thing, with its size in the unit of ``size``.
+        size: The size of the whole row. What no item holds, such as a heading, stays out of the items.
+        tokens: The tokens of the row.
+
+    Returns:
+        At most :data:`MAX_ROW_ITEMS` items, whose tokens sum to ``tokens`` or less.
+    """
+    # An item without a name is the rest of an earlier share, so it stays last.
+    ordered: list[dict[str, Any]] = sorted(items, key=lambda item: (not item["name"], -item["tokens"]))
+    if len(ordered) > MAX_ROW_ITEMS:
+        kept, others = ordered[: MAX_ROW_ITEMS - 1], ordered[MAX_ROW_ITEMS - 1 :]
+        ordered = [*kept, {"name": "", "tokens": sum(item["tokens"] for item in others)}]
+    weights = [item["tokens"] for item in ordered]
+    shares = largest_remainder([*weights, max(0, size - sum(weights))], tokens)
+    return [{**item, "tokens": share} for item, share in zip(ordered, shares, strict=False)]
+
+
+def context_rows(
+    total: int, parts: dict[str, int], items: dict[str, list[dict[str, Any]]] | None = None
+) -> list[dict[str, Any]]:
+    """Build a turn's context rows, which sum to the total: the stored parts, then the messages.
+
+    Args:
+        total: The last model call's input tokens.
+        parts: The stored tokens of each part that the route measures.
+        items: The stored items of the parts that have some, from :func:`share_items`.
+
+    Returns:
+        ``{id, tokens, items?}`` rows for the stored parts in :data:`CONTEXT_PARTS`
+        order, then :data:`MESSAGES_ROW` with the rest of ``total``. Parts
+        larger than ``total`` shrink to it.
+    """
+    names = [part for part in CONTEXT_PARTS if part in parts]
+    tokens = [int(parts[part]) for part in names]
+    if sum(tokens) > total:
+        # A provider can count the same prompt lower on a later call.
+        tokens = largest_remainder(tokens, total)
+    rows: list[dict[str, Any]] = []
+    for part, count in zip(names, tokens, strict=True):
+        named = share_items((items or {}).get(part, []), int(parts[part]), count)
+        rows.append({"id": part, "tokens": count, **({"items": named} if named else {})})
+    return [*rows, {"id": MESSAGES_ROW, "tokens": total - sum(tokens)}]

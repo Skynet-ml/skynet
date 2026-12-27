@@ -1,5 +1,7 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
+
 import { Desktop, Globe } from "@/shared/ui/icons";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
@@ -24,6 +26,8 @@ const PLACES = [
   },
 ] as const;
 
+const noSubscribe = () => () => {};
+
 /**
  * The first question of a linked Mac's setup (SKY-340): Remote or Local. The
  * models, engines and prices of every later step follow this choice. An
@@ -31,7 +35,13 @@ const PLACES = [
  */
 export function RunPlaceCard() {
   const shell = useWizardV2ShellOptional();
-  if (!shell || !(shell.hostedChoice || shell.runOn === "hosted")) return null;
+  // The server cannot see the web account link, so the choice shows after hydration.
+  const hydrated = useSyncExternalStore(
+    noSubscribe,
+    () => true,
+    () => false,
+  );
+  if (!hydrated || !shell || !(shell.hostedChoice || shell.runOn === "hosted")) return null;
   const { runOn, setRunOn, submitting } = shell;
   return (
     <div className="flex flex-col gap-1.5">
@@ -59,7 +69,7 @@ export function RunPlaceCard() {
                 "group relative isolate flex min-h-20 flex-1 cursor-pointer items-center gap-4 overflow-hidden rounded-xl border bg-card px-5 py-4 text-start outline-none",
                 "transition-[translate,scale,border-color,box-shadow,background-color] duration-300 ease-out motion-reduce:transition-none",
                 "hover:-translate-y-0.5 hover:shadow-[0_10px_30px_-12px] hover:shadow-primary-fill/40 active:translate-y-0 active:scale-[0.99] motion-reduce:hover:translate-y-0",
-                "focus-visible:ring-[3px] focus-visible:ring-ring/50",
+                "focus-visible:ring-2 focus-visible:ring-ring",
                 "disabled:pointer-events-none disabled:opacity-60",
                 chosen
                   ? "border-primary-fill bg-primary-fill/5 shadow-[0_0_0_1px] shadow-primary-fill/40"

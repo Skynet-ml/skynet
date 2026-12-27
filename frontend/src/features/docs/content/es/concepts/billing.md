@@ -61,16 +61,16 @@ Skynet aplica dos cargos además del coste del proveedor.
 
 | Cargo                                    | Valor predeterminado actual                  | Se aplica a                                              |
 | ---------------------------------------- | -------------------------------------------- | -------------------------------------------------------- |
-| Tarifa de recarga                        | 12,5 % de la cantidad, más 0,35 $            | Cada recarga                                             |
-| Recargo por uso                          | Coste del proveedor × 1,15 (coste más 15 %)  | Llamadas al modelo con las claves de Skynet, y cómputo del sandbox |
+| Tarifa de recarga                        | 5,4 % de la cantidad, más 0,30 $             | Cada recarga                                             |
+| Recargo por uso                          | Coste del proveedor × 1,055 (coste más 5,5 %) | Llamadas al modelo con las claves de Skynet                        |
 
 ### Tarifa de recarga
 
-Skynet redondea la parte porcentual al centavo superior y luego suma 0,35 $. Por ejemplo, una recarga de 20 $ tiene una tarifa de 2,85 $. La pantalla de recarga muestra la tarifa antes de que pagues.
+Skynet redondea la parte porcentual al centavo superior y luego suma 0,30 $. Por ejemplo, una recarga de 20 $ tiene una tarifa de 1,38 $. La pantalla de recarga muestra la tarifa antes de que pagues.
 
 ### Recargo por uso
 
-Skynet multiplica el coste del proveedor por el recargo por uso. El recargo se aplica a las llamadas al modelo que paga Skynet y al cómputo del sandbox. Las reservas, la cantidad necesaria para empezar y los precios de los modelos en la aplicación ya incluyen el recargo.
+Skynet multiplica el coste del proveedor por el recargo por uso. El recargo se aplica a las llamadas al modelo que paga Skynet. El cómputo del sandbox se cobra al coste del proveedor, sin recargo. Las reservas, la cantidad necesaria para empezar y los precios de los modelos en la aplicación ya incluyen el recargo.
 
 Skynet obtiene el coste del proveedor de una llamada al modelo en este orden:
 
@@ -104,7 +104,7 @@ El código de tu repositorio y tu evaluador se ejecutan en un sandbox. Skynet mi
 
 1. Antes de que arranque un sandbox, Skynet reserva una cantidad del límite de la ejecución.
 2. Cuando el sandbox termina, Skynet cobra el uso final que informa el proveedor del sandbox.
-3. El recargo por uso se aplica al cómputo del sandbox.
+3. Skynet no añade ningún recargo al cómputo del sandbox.
 
 El cómputo del sandbox forma parte del límite de gasto de la ejecución, también cuando las llamadas al modelo usan tu propia clave. El uso del sandbox en las comprobaciones de configuración se paga con tu saldo, salvo que la configuración cuente en el límite.
 

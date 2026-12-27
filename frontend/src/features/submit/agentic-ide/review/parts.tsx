@@ -415,14 +415,18 @@ function Half({
       >
         {no}
         {onAdd && (
-          <button
-            type="button"
-            onClick={onAdd}
-            aria-label={formatMsg("submit.agentic_ide.review.comment_on_line", { line: ref.no })}
-            className="absolute inset-y-0 start-1 my-auto flex size-[1.125rem] items-center justify-center rounded-[4px] bg-foreground text-background opacity-0 transition-opacity duration-150 hover:bg-foreground/85 focus-visible:opacity-100 group-hover/line:opacity-100 [@media(hover:none)]:opacity-50"
+          <TooltipButton
+            tooltip={formatMsg("submit.agentic_ide.review.comment_on_line", { line: ref.no })}
           >
-            <Plus className="size-3" weight="bold" aria-hidden />
-          </button>
+            <button
+              type="button"
+              onClick={onAdd}
+              aria-label={formatMsg("submit.agentic_ide.review.comment_on_line", { line: ref.no })}
+              className="absolute inset-y-0 start-1 my-auto flex size-[1.125rem] items-center justify-center rounded-[4px] bg-foreground text-background opacity-0 transition-[opacity,background-color] duration-150 ease-out hover:bg-foreground/85 focus-visible:opacity-100 group-hover/line:opacity-100 motion-reduce:transition-none [@media(hover:none)]:opacity-50"
+            >
+              <Plus className="size-3" weight="bold" aria-hidden />
+            </button>
+          </TooltipButton>
         )}
       </span>
       {signs && (
@@ -486,6 +490,7 @@ export type DiffOptions = {
 /** A file diff, Codex style: unified or split, and folded unchanged lines open 20 at a time. */
 export function DiffView({
   file,
+  lines: given,
   context = 3,
   mode = "unified",
   wrap = false,
@@ -499,13 +504,15 @@ export function DiffView({
   onEditComment,
 }: {
   file: RepoFile;
+  /** The lines of a diff that the server made; without them, the two texts of `file` are compared here. */
+  lines?: DiffLine[];
   context?: number;
   /** Off, a fold only counts the hidden lines and does not open. */
   foldable?: boolean;
 } & DiffOptions &
   CommentHandlers) {
   const lines = React.useMemo(() => {
-    const all = diffLines(file.before, file.after, ignoreSpace);
+    const all = given ?? diffLines(file.before, file.after, ignoreSpace);
     // "Hide imports" drops changed import lines; unchanged ones stay as context.
     // A changed import line with a comment stays, so its comment does not hide.
     const commented = (l: DiffLine) =>
@@ -513,7 +520,7 @@ export function DiffView({
     return hideImports
       ? all.filter((l) => l.kind === "same" || !IMPORT_LINE.test(l.text) || commented(l))
       : all;
-  }, [file, ignoreSpace, hideImports, comments]);
+  }, [file, given, ignoreSpace, hideImports, comments]);
   const blocks = React.useMemo(() => diffBlocks(lines, context), [lines, context]);
   const marks = React.useMemo(
     () => (wordDiffs ? wordMarks(lines) : new Map<DiffLine, [number, number]>()),
@@ -527,9 +534,12 @@ export function DiffView({
   };
   // Comments live on the draft's lines only: a removed line has no place to stay.
   const draftText = React.useRef("");
+  const draftBox = React.useRef<HTMLTextAreaElement>(null);
   const addFor = (line?: DiffLine) =>
     line && line.kind !== "del" && onComment
       ? () => {
+          // Another line does not take the box while it has words.
+          if (draftBox.current?.value.trim()) return draftBox.current.focus();
           draftText.current = line.text;
           setDrafting(idOf(line));
         }
@@ -583,6 +593,7 @@ export function DiffView({
         ))}
         {drafting === idOf(line) && onComment && (
           <CommentDraft
+            box={draftBox}
             onCancel={() => setDrafting(null)}
             onSave={(text) => {
               onComment({ path: file.path, line: ref.no, text });
@@ -724,18 +735,28 @@ function CommentHead({ children }: { children?: React.ReactNode }) {
   );
 }
 
-/** The open box for a note on one line. "Add comment" (⌘↵) queues it for the agent's next message; Esc closes it. */
+/** Hears when a comment box opens (1) and closes (-1), so its owner can keep the diff under it. */
+export const CommentBoxes = React.createContext<((change: 1 | -1) => void) | null>(null);
+
+/** The open box for a note on one line. "Add comment" (⌘↵ or Ctrl+↵) queues it for the agent's next message; Esc closes it when it has no new words. */
 function CommentDraft({
   onSave,
   onCancel,
   initial = "",
+  box,
 }: {
   onSave: (text: string) => void;
   onCancel: () => void;
   /** An edit starts from the saved text. */
   initial?: string;
+  box?: React.Ref<HTMLTextAreaElement>;
 }) {
   const [text, setText] = React.useState(initial);
+  const count = React.useContext(CommentBoxes);
+  React.useEffect(() => {
+    count?.(1);
+    return () => count?.(-1);
+  }, [count]);
   const editing = initial !== "";
   const canSave = !!text.trim() && text.trim() !== initial;
   const save = () => canSave && onSave(text.trim());
@@ -754,6 +775,8 @@ function CommentDraft({
         >
           <CommentHead />
           <textarea
+            ref={box}
+            data-comment-draft={canSave ? "unsaved" : ""}
             autoFocus
             dir="auto"
             rows={2}
@@ -764,7 +787,7 @@ function CommentDraft({
                 e.preventDefault();
                 save();
               }
-              if (e.key === "Escape") onCancel();
+              if (e.key === "Escape" && !canSave) onCancel();
             }}
             placeholder={msg("submit.agentic_ide.review.comment_placeholder")}
             className="mt-2 block w-full resize-none bg-transparent text-[13px] leading-5 text-foreground outline-none placeholder:text-muted-foreground"
@@ -777,7 +800,7 @@ function CommentDraft({
                 type="button"
                 aria-label={msg("submit.agentic_ide.review.cancel")}
                 onClick={onCancel}
-                className="flex h-7 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="flex h-7 items-center justify-center rounded-md border border-border text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none"
               >
                 <X className="size-3.5" />
               </button>
@@ -790,7 +813,7 @@ function CommentDraft({
                 aria-label={saveLabel}
                 onClick={save}
                 disabled={!canSave}
-                className="flex h-7 items-center justify-center rounded-md bg-primary-fill text-primary-foreground transition-[opacity,filter] hover:brightness-110 disabled:opacity-35"
+                className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex h-7 items-center justify-center rounded-md bg-primary-fill text-primary-foreground transition-[opacity,filter] duration-150 ease-out hover:brightness-110 disabled:opacity-35 motion-reduce:transition-none"
               >
                 <Check className="size-3.5" />
               </button>

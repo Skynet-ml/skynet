@@ -158,6 +158,8 @@ interface TerminalEvidence {
   candidate_origin?: "seed" | "optimized" | null;
   final_evaluation_completed?: boolean;
   final_evaluation_reason?: string | null;
+  /** Why the run stopped when its own budget is not the reason (SKY-1408). */
+  stop_cause?: string | null;
   selection_scope?: "validation" | "training" | "single_task" | "test" | null;
   selection_score?: number | null;
   completed_lanes?: unknown[];
@@ -449,12 +451,20 @@ export interface BlackboxProposer {
   run_command?: string | null;
   max_candidates_per_iter?: number | null;
   ralph?: boolean;
-  // Mac app only: run the proposer on this CLI subscription in a box, with the
-  // CLI's own harness: antigravity_cli, claude_code or codex (SKY-1217, SKY-1218).
-  subscription_cli?: "antigravity" | "claude" | "codex" | null;
-  // Mac app only: the subscription CLI's own --model (SKY-1190). Without it the
-  // CLI runs its default model.
+  // Mac app only: run the proposer on this CLI of the user, natively on the Mac.
+  // A chat provider id, or `acp:<agent id>`.
+  subscription_cli?: string | null;
+  // Mac app only: the CLI's own model id (SKY-1190). Without it the CLI runs its default model.
   subscription_model?: string | null;
+  subscription_effort?: string | null;
+  // The parts of the user's own setup that the run leaves out; absent means the full setup.
+  cli_setup?: {
+    instructions?: boolean;
+    skills?: boolean;
+    hooks?: boolean;
+    mcp_servers?: boolean;
+    mcp_servers_off?: string[];
+  } | null;
 }
 
 export type BlackboxShinkaParentSelection = "weighted" | "power_law" | "beam_search";
@@ -519,9 +529,13 @@ export interface BlackboxRunRequest {
   // One id from GET /sandbox-providers; unset runs on the server default.
   sandbox_provider?: string | null;
   proposer?: BlackboxProposer;
+  // Mac app only: the user's CLI that answers the metric's model calls. Absent
+  // means the agent's CLI, or the model that the scorer names.
+  metric_model?: { source: "cli"; cli: string; model?: string | null } | null;
   target: BlackboxTarget;
   task_model_config?: ModelConfig | null;
-  reflection_model_config: ModelConfig;
+  // Absent when the user's own CLI answers the optimizer's model calls.
+  reflection_model_config?: ModelConfig | null;
   // More optimization models for ShinkaEvolve, which learns which one
   // improves scores most; every other engine ignores them.
   extra_reflection_model_configs?: ModelConfig[];
@@ -755,8 +769,8 @@ export interface CatalogModel {
   featured?: boolean;
   // The best-value default thinker that the composer's Auto mode runs.
   is_default?: boolean;
-  // The fast, cheap model every agent interview runs when the user picks
-  // nothing; at most one model carries it.
+  // The fast, cheap model the docs agent and the generalist agent's
+  // thinking labels run on; at most one model carries it.
   is_interview_default?: boolean;
   // The featured default thinker with the highest intelligence index; the
   // reflection model's Automatic runs it. At most one model carries it.
@@ -820,6 +834,8 @@ export interface CatalogProvider {
 export interface ModelCatalogResponse {
   providers: CatalogProvider[];
   models: CatalogModel[];
+  /** OpenRouter's free models; they run only on the user's own OpenRouter key. */
+  free?: CatalogModel[];
 }
 
 export interface SplitPlan {

@@ -24,6 +24,12 @@ export const EVENT_TYPES: readonly NotificationEventType[] = [
   "product_news",
 ];
 
+/** The server's stop causes for a sandbox that its network traffic stopped. */
+const TRAFFIC_CAUSES: ReadonlySet<string> = new Set([
+  "sandbox_traffic",
+  "sandbox_traffic_unmeasured",
+]);
+
 export const CHANNELS: readonly NotificationChannel[] = ["inbox", "email", "chrome", "slack"];
 
 /** A grid column: the hosted channels, plus macOS in the Mac app. */
@@ -194,6 +200,9 @@ export function itemLine(item: NotificationItem, fmt: FactFormatters): ItemLine 
     case "finished":
     case "new_best": {
       const base = item.event_type === "finished" ? "finished" : "new_best";
+      if (base === "finished" && TRAFFIC_CAUSES.has(facts.stop_cause ?? "")) {
+        return { key: "notifications.item.finished_traffic", params: {} };
+      }
       if (base === "finished" && facts.no_score === true) {
         return { key: "notifications.item.finished_no_score", params: {} };
       }

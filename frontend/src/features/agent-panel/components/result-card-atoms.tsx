@@ -3,6 +3,7 @@
 import * as React from "react";
 import { ArrowDown, ArrowUp } from "@/shared/ui/icons";
 
+import { formatBlackboxDelta, formatBlackboxScore, scoreDecimals } from "@/shared/lib/formatters";
 import { cn } from "@/shared/lib/utils";
 import { TERMS } from "@/shared/lib/terms";
 import { Badge } from "@/shared/ui/primitives/badge";
@@ -18,12 +19,10 @@ import { ScorePill } from "@/shared/ui/outcome-chip";
 export type Gain = { text: string; kind: "positive" | "negative" | "neutral" };
 
 /**
- * Baseline→optimized delta on the canonical 0–100 scale. Mirrors the explore
- * slice's ``formatGain`` (kept local so the agent panel doesn't reach across a
- * feature boundary): sub-0.05 swings read as neutral, everything else keeps its
- * sign. Returns null when either endpoint is missing. The server's
- * ``improvement`` wins when present: it is positive when the run got better,
- * also for a ``minimize`` run, where ``optimized - baseline`` is negative (SKY-750).
+ * Baseline→optimized delta in the scorer's raw units, with the decimals that the dashboard gives
+ * the same run, so a small gain never reads as zero. Returns null when either endpoint is
+ * missing. The server's ``improvement`` wins when present: it is positive when the run got
+ * better, also for a ``minimize`` run, where ``optimized - baseline`` is negative (SKY-750).
  */
 export function computeGain(
   baseline: number | null | undefined,
@@ -34,9 +33,13 @@ export function computeGain(
   if (!Number.isFinite(baseline) || !Number.isFinite(optimized)) return null;
   const gain =
     improvement != null && Number.isFinite(improvement) ? improvement : optimized - baseline;
-  if (Math.abs(gain) < 0.05) return { text: "0.0%", kind: "neutral" };
-  if (gain > 0) return { text: `+${gain.toFixed(1)}%`, kind: "positive" };
-  return { text: `${gain.toFixed(1)}%`, kind: "negative" };
+  const decimals = scoreDecimals([baseline, optimized, gain]);
+  const shown = Number(gain.toFixed(decimals));
+  if (shown === 0) return { text: formatBlackboxScore(0, decimals), kind: "neutral" };
+  return {
+    text: formatBlackboxDelta(gain, decimals),
+    kind: shown > 0 ? "positive" : "negative",
+  };
 }
 
 /** One label/value cell in a metric grid; falls back to an em-dash on nullish. */
@@ -52,7 +55,7 @@ export function StatTile({
   const empty = value == null || value === "";
   return (
     <div className="min-w-0">
-      <div className="truncate text-[0.625rem] uppercase tracking-wide text-muted-foreground/60">
+      <div className="truncate text-[0.625rem] uppercase tracking-wide text-muted-foreground">
         {label}
       </div>
       <div
@@ -74,7 +77,7 @@ export function TypeBadge() {
 }
 
 /**
- * Colored delta pill for a baseline→optimized metric pair (0–100 scale). Renders
+ * Colored delta pill for a baseline→optimized metric pair. Renders
  * nothing when either side is missing, so callers can drop it in unconditionally.
  */
 export function GainPill({

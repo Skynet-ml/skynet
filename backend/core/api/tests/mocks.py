@@ -13,6 +13,7 @@ Example:
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -59,9 +60,7 @@ class _BaseFakeJobStore:
             self._run_call_engine = create_engine(
                 "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
             )
-            Base.metadata.create_all(
-                self._run_call_engine, tables=[RunCallModel.__table__, RunCandidateModel.__table__]
-            )
+            Base.metadata.create_all(self._run_call_engine)
         return PostgresRunCallStore(self._run_call_engine)
 
     def stage_dataset(self, username: str, dataset_filename: str, rows: list[dict]) -> str:
@@ -265,6 +264,22 @@ class _BaseFakeJobStore:
             raise KeyError(optimization_id)
         return dict(self._jobs[optimization_id])
 
+    def get_job_status_fields(self, optimization_id: str, *, with_counts: bool = False) -> dict:
+        """Return the row that the live status stream polls.
+
+        Args:
+            optimization_id: Identifier of the job to fetch.
+            with_counts: Also set ``log_count`` and ``progress_count``.
+
+        Returns:
+            A shallow copy of the job row, which has more keys than the real projection.
+        """
+        row = self.get_job(optimization_id)
+        if with_counts:
+            row["log_count"] = self.get_log_count(optimization_id)
+            row["progress_count"] = self.get_progress_count(optimization_id)
+        return row
+
     def payload_targets(self, optimization_ids: list[str]) -> dict[str, dict | None]:
         """Return only the ``target`` and ``judge`` members of each stored payload.
 
@@ -310,10 +325,29 @@ class _BaseFakeJobStore:
         if username:
             rows = [r for r in rows if r.get("payload_overview", {}).get("username") == username]
         if optimization_type:
-            rows = [r for r in rows if r.get("payload_overview", {}).get("job_type") == optimization_type]
+            rows = [r for r in rows if r.get("payload_overview", {}).get("optimization_type") == optimization_type]
         limit = kwargs.get("limit", len(rows))
         offset = kwargs.get("offset", 0)
         return rows[offset : offset + limit]
+
+    def list_jobs_by_status(
+        self, statuses: Sequence[str], *, username: str | None = None, limit_per_status: int = 100
+    ) -> list[dict]:
+        """Return the jobs in some statuses, by status.
+
+        Args:
+            statuses: Statuses to list, in order.
+            username: Owner filter.
+            limit_per_status: Maximum number of rows for each status.
+
+        Returns:
+            The matching rows.
+        """
+        return [
+            row
+            for status in statuses
+            for row in self.list_jobs(status=status, username=username, limit=limit_per_status)
+        ]
 
     def count_jobs(self, **kwargs: Any) -> int:
         """Count jobs matching the supplied filters.

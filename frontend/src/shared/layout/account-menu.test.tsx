@@ -10,6 +10,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { SessionProvider } from "next-auth/react";
 
 import { ApiError, HOSTED_LINK_CHANGED_EVENT } from "@/shared/lib/api";
+import { DRAFT_KEY_PREFIX, DRAFTS_CLEARED_EVENT } from "@/shared/lib/composer-draft-storage";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
 import { setServerMessages } from "@/shared/lib/runtime-messages";
 
@@ -160,6 +161,10 @@ void describe("loadLinkedAccount", () => {
         getItem: (k: string) => store.get(k) ?? null,
         setItem: (k: string, v: string) => store.set(k, v),
         removeItem: (k: string) => store.delete(k),
+        key: (i: number) => [...store.keys()][i] ?? null,
+        get length() {
+          return store.size;
+        },
       },
     };
   });
@@ -269,15 +274,16 @@ void describe("loadLinkedAccount", () => {
     assert.deepEqual(events, [HOSTED_LINK_CHANGED_EVENT, HOSTED_LINK_CHANGED_EVENT]);
   });
 
-  void it("announces a log out and forgets the identity", async () => {
+  void it("announces a log out and forgets the identity and the drafts", async () => {
     store.clear();
+    store.set(`${DRAFT_KEY_PREFIX}local:new`, "{}");
     await loadLinkedAccount({
       status: linked,
       whoami: async () => ({ name: "Ada", email: "ada@example.com" }),
     });
     events.length = 0;
     await unlinkHostedAccount(async () => ({ hosted_revoked: true }));
-    assert.deepEqual(events, [HOSTED_LINK_CHANGED_EVENT]);
+    assert.deepEqual(events, [DRAFTS_CLEARED_EVENT, HOSTED_LINK_CHANGED_EVENT]);
     assert.equal(store.size, 0);
   });
 
@@ -313,7 +319,7 @@ void describe("loadLinkedAccount", () => {
     await unlinkHostedAccount(async () => ({ hosted_revoked: true }));
     await Promise.all(reloads);
     assert.equal(reloads.length, 1);
-    assert.deepEqual(events, [HOSTED_LINK_CHANGED_EVENT]);
+    assert.deepEqual(events, [DRAFTS_CLEARED_EVENT, HOSTED_LINK_CHANGED_EVENT]);
     stop();
     await loadLinkedAccount({
       status: linked,

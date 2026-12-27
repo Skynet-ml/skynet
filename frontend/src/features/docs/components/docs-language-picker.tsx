@@ -6,6 +6,7 @@ import { Check, Translate } from "@/shared/ui/icons";
 import { LOCALE_REGISTRY } from "@/shared/lib/locale";
 import { cn } from "@/shared/lib/utils";
 import { Popover, PopoverContent, PopoverTrigger } from "@/shared/ui/primitives/popover";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { DOCS_LOCALES, docsHref, type DocsLocale } from "../lib/nav";
 import type { DocsChrome } from "../lib/chrome";
@@ -85,11 +86,14 @@ export function DocsLanguagePicker({
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    // Focus can be on a row after Tab; the arrows leave it, so Space cannot press another row than the lit one.
     if (event.key === "ArrowDown") {
       event.preventDefault();
+      inputRef.current?.focus();
       setHighlight((i) => Math.min(i + 1, results.length - 1));
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
+      inputRef.current?.focus();
       setHighlight((i) => Math.max(i - 1, 0));
     } else if (event.key === "Enter") {
       event.preventDefault();
@@ -109,8 +113,8 @@ export function DocsLanguagePicker({
               className={cn(
                 // Inline matches the theme buttons beside it in the header group.
                 inline
-                  ? "inline-flex size-7 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
-                  : "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border/70 px-2 py-1 text-xs font-semibold text-foreground transition-colors duration-200 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45 lg:min-h-0 lg:min-w-0",
+                  ? "inline-flex size-7 cursor-pointer items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  : "inline-flex min-h-[44px] min-w-[44px] cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-border/70 px-2 py-1 text-xs font-semibold text-foreground transition-colors duration-200 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0 lg:min-w-0",
                 className,
               )}
             >
@@ -126,7 +130,12 @@ export function DocsLanguagePicker({
           {chrome.language}: <span dir={current.dir}>{current.nativeName}</span>
         </TooltipContent>
       </Tooltip>
-      <PopoverContent align="end" className="w-64 p-1" onKeyDown={onKeyDown}>
+      {/* The same panel, rows and sliding fill as the app's language menu. */}
+      <PopoverContent
+        align="end"
+        className="bui-menu w-64 rounded-none border-border bg-card p-1.5 backdrop-blur-none"
+        onKeyDown={onKeyDown}
+      >
         <input
           ref={inputRef}
           value={query}
@@ -134,9 +143,11 @@ export function DocsLanguagePicker({
           placeholder={chrome.languageSearch}
           dir="auto"
           aria-label={chrome.language}
-          className="mb-1 w-full rounded-md border-b border-border/60 bg-transparent px-2 py-1.5 text-sm text-foreground outline-none placeholder:text-muted-foreground/90"
+          className="mb-1 w-full border-b border-border/60 bg-transparent p-2 text-sm text-foreground outline-none placeholder:text-muted-foreground/90"
         />
-        <div ref={listRef} role="listbox" className="max-h-72 overflow-y-auto">
+        <div ref={listRef} role="listbox" className="relative isolate max-h-72 overflow-y-auto edge-fade-y">
+          {/* In the list, so the list clips the fill. The empty list has no fill: it would be taller than the text. */}
+          {results.length > 0 && <SlidingHighlight />}
           {results.length === 0 ? (
             <EmptyState
               variant="compact"
@@ -152,16 +163,17 @@ export function DocsLanguagePicker({
                   key={l}
                   type="button"
                   role="option"
-                  aria-selected={selected}
+                  // aria-selected marks the lit row, so the sliding fill follows it;
+                  // aria-checked marks the language.
+                  aria-selected={i === highlight}
+                  aria-checked={selected}
                   onMouseMove={() => setHighlight(i)}
+                  onFocus={() => setHighlight(i)}
                   onClick={() => choose(l)}
-                  className={cn(
-                    "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-start transition-colors cursor-pointer",
-                    i === highlight ? "bg-accent" : "hover:bg-accent/60",
-                  )}
+                  className="flex w-full cursor-pointer items-center gap-2 p-2 text-start outline-none"
                 >
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span dir={entry.dir} className="truncate text-sm text-foreground">
+                    <span dir={entry.dir} className="max-w-full self-start truncate text-sm text-foreground">
                       {entry.nativeName}
                     </span>
                     <span className="truncate text-[0.6875rem] text-muted-foreground">

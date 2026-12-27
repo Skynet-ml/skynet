@@ -3,7 +3,7 @@ import { test } from "node:test";
 import * as React from "react";
 import { JSDOM } from "jsdom";
 
-const { useChatDeepLinks } = await import("./use-chat-deep-links.ts");
+const { newChatHref, useChatDeepLinks } = await import("./use-chat-deep-links.ts");
 const { createRoot } = await import("react-dom/client");
 
 interface Probe {
@@ -21,7 +21,8 @@ async function mount() {
   });
   const calls: string[] = [];
   const onOpen = (id: string) => calls.push(`open:${id}`);
-  const onNew = () => calls.push("new");
+  const onNew = (workspace: { repository: string | null; path: string | null } | null) =>
+    calls.push(workspace ? `new:${workspace.repository ?? workspace.path}` : "new");
   const replace = (href: string) => calls.push(`replace:${href}`);
   function Links({ pathname, search, inSetup = false }: Probe) {
     useChatDeepLinks({
@@ -35,7 +36,8 @@ async function mount() {
     return null;
   }
   const root = createRoot(document.getElementById("root")!);
-  const show = (probe: Probe) => React.act(async () => root.render(React.createElement(Links, probe)));
+  const show = (probe: Probe) =>
+    React.act(async () => root.render(React.createElement(Links, probe)));
   return { calls, show, unmount: () => React.act(async () => root.unmount()) };
 }
 
@@ -73,6 +75,35 @@ test("a chat link waits while the setup is open, and the same chat can open twic
     await show({ pathname: "/chat", search: "" });
     await show({ pathname: "/chat", search: "chat=c1" });
     assert.deepEqual(calls, ["open:c1", "replace:/chat", "open:c1", "replace:/chat"]);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a project's + link opens a blank chat bound to that project; a bad project opens a plain one", async () => {
+  const { calls, show, unmount } = await mount();
+  try {
+    const repo = newChatHref({
+      provider: "github",
+      repository: "acme/ranker",
+      path: null,
+      branch: "dev",
+    });
+    const folder = newChatHref({ provider: "local", repository: null, path: "/Users/me/ranker" });
+    assert.equal(newChatHref(null), "/chat?new=1");
+    await show({ pathname: "/chat", search: repo.split("?")[1] });
+    await show({ pathname: "/chat", search: "" });
+    await show({ pathname: "/chat", search: folder.split("?")[1] });
+    await show({ pathname: "/chat", search: "" });
+    await show({ pathname: "/chat", search: "new=1&project=%7Bbroken" });
+    assert.deepEqual(calls, [
+      "new:acme/ranker",
+      "replace:/chat",
+      "new:/Users/me/ranker",
+      "replace:/chat",
+      "new",
+      "replace:/chat",
+    ]);
   } finally {
     await unmount();
   }

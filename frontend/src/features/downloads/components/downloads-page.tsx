@@ -1,6 +1,6 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   AppleLogo,
@@ -10,6 +10,7 @@ import {
   CaretDown,
   Globe,
   Plug,
+  WindowsLogo,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
@@ -27,7 +28,7 @@ import { docsPathForLocale } from "@/shared/lib/locale";
 import { hostedAppUrl } from "@/shared/lib/share-link";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { msg } from "@/shared/lib/messages";
-import { macDownloadUrl } from "../lib/download-platforms";
+import { downloadUrl, fetchLatestRelease, type DesktopRelease } from "../lib/download-platforms";
 
 // Intel wordmark from Simple Icons 16.38.1 (CC0-1.0), icons/intel.svg.
 const INTEL_MARK =
@@ -42,8 +43,8 @@ function IntelLogo({ className }: { className?: string }) {
 }
 
 const MAC_BUILDS = [
-  { arch: "arm64", icon: AppleLogo, label: "downloads.mac_arm64" },
-  { arch: "x64", icon: IntelLogo, label: "downloads.mac_x64" },
+  { file: "arm64.dmg", icon: AppleLogo, label: "downloads.mac_arm64" },
+  { file: "x64.dmg", icon: IntelLogo, label: "downloads.mac_x64" },
 ] as const;
 
 function FeaturedCard({
@@ -66,7 +67,7 @@ function FeaturedCard({
       className="flex scroll-mt-20 flex-col rounded-2xl border border-primary/35 bg-primary/5 p-6"
     >
       <span className="mb-6 flex size-11 items-center justify-start">{icon}</span>
-      <h3 id={`platform-${id}-title`} className="text-xl font-semibold">
+      <h3 id={`platform-${id}-title`} className="text-xl! font-semibold">
         <bdi>{title}</bdi>
       </h3>
       <p className="mt-2 flex-1 text-sm leading-relaxed text-muted-foreground">{description}</p>
@@ -78,6 +79,14 @@ function FeaturedCard({
 function DownloadsContent({ headingId }: { headingId: string }) {
   const { locale } = useLocale();
   const local = isLocalMode();
+  const [release, setRelease] = useState<DesktopRelease | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchLatestRelease(controller.signal).then((latest) => {
+      if (latest) setRelease(latest);
+    });
+    return () => controller.abort();
+  }, []);
   // The Mac app's own /explore is not the web app, so it opens the hosted app in the browser.
   const hostedWebApp = local ? hostedAppUrl("/explore") : null;
   const actionClass =
@@ -97,15 +106,28 @@ function DownloadsContent({ headingId }: { headingId: string }) {
         <div className="relative mx-auto max-w-3xl">
           <h1
             id={headingId}
-            className="text-balance font-semibold leading-[1.08] tracking-tight text-4xl sm:text-6xl"
+            className="text-balance font-semibold leading-[1.08]! tracking-tight text-4xl! sm:text-6xl!"
             style={display}
           >
             {msg("downloads.hero")}
           </h1>
+          {/* Keeps its height while GitHub answers, so the cards below do not move.
+              On touch screens globals.css makes each link 44px high. */}
+          <div className="mt-4 flex min-h-5 justify-center text-sm any-pointer-coarse:min-h-[44px]">
+            {release && (
+              <a
+                href={release.url}
+                dir="ltr"
+                className="flex items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                {`v${release.version}`}
+              </a>
+            )}
+          </div>
         </div>
       </section>
       <section id="platforms" className="scroll-mt-20 pb-12 sm:pb-16">
-        <div className="grid gap-4 md:grid-cols-3">
+        <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <FeaturedCard
             id="web"
             icon={<Globe className="size-6" aria-hidden="true" />}
@@ -142,17 +164,27 @@ function DownloadsContent({ headingId }: { headingId: string }) {
                   />
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent className="bui-menu-unfold w-(--radix-dropdown-menu-trigger-width)">
-                {MAC_BUILDS.map(({ arch, icon: Icon, label }) => (
-                  <DropdownMenuItem key={arch} asChild>
-                    <a href={macDownloadUrl(arch)}>
-                      <Icon className="size-4 shrink-0" aria-hidden="true" />
+              <DropdownMenuContent className="w-(--radix-dropdown-menu-trigger-width)">
+                {MAC_BUILDS.map(({ file, icon: Icon, label }) => (
+                  <DropdownMenuItem key={file} asChild>
+                    <a href={downloadUrl(release, file)}>
+                      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                       {msg(label)}
                     </a>
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
             </DropdownMenu>
+          </FeaturedCard>
+          <FeaturedCard
+            id="windows"
+            icon={<WindowsLogo className="size-6" aria-hidden="true" />}
+            title={msg("downloads.windows_app")}
+            description={msg("downloads.windows_description")}
+          >
+            <Button asChild size="lg" className={actionClass}>
+              <a href={downloadUrl(release, "x64.exe")}>{msg("downloads.download")}</a>
+            </Button>
           </FeaturedCard>
           <FeaturedCard
             id="mcp"
@@ -193,17 +225,17 @@ export function DownloadsPage() {
                 <Link
                   href="/"
                   aria-label={msg("downloads.back")}
-                  className="inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 max-lg:size-11"
+                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 max-lg:size-11"
                 >
-                  <ArrowLeft className="size-4 rtl:-scale-x-100" aria-hidden="true" />
+                  <ArrowLeft className="size-4 rtl:-scale-x-100 group-hover/btn:-translate-x-0.5 rtl:group-hover/btn:translate-x-0.5" aria-hidden="true" />
                 </Link>
               </TooltipTrigger>
               <TooltipContent>{msg("downloads.back")}</TooltipContent>
             </Tooltip>
             <span className="truncate text-sm font-medium">{msg("downloads.title")}</span>
           </div>
-          <div className="flex h-8 shrink-0 items-center rounded-md border border-border p-0.5">
-            <LanguageSwitcher className="h-7 min-h-0 min-w-0 rounded border-0 px-1.5 font-medium text-muted-foreground hover:bg-transparent hover:text-foreground lg:min-h-0" />
+          <div className="flex min-h-8 shrink-0 items-center rounded-md border border-border p-0.5">
+            <LanguageSwitcher className="h-7 min-h-0 min-w-0 rounded border-0 bg-transparent px-1.5 text-xs font-medium text-muted-foreground backdrop-blur-none hover:bg-transparent hover:text-foreground lg:min-h-0" />
             <span className="mx-0.5 h-4 w-px bg-border" aria-hidden="true" />
             <DocsThemeToggle
               inline
@@ -220,7 +252,7 @@ export function DownloadsPage() {
                 <Link
                   href={docs}
                   aria-label={msg("downloads.docs")}
-                  className="inline-flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 inline-flex size-7 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                 >
                   <BookOpen className="size-3.5" aria-hidden="true" />
                 </Link>

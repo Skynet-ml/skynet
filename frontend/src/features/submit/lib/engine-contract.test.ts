@@ -13,7 +13,6 @@ registerHooks({
 
 const {
   AUTO_MIN_SCORER_RUNS,
-  DEFAULT_PROPOSER,
   minScorerRuns,
   supportsIterationLimit,
   usesNativeProposer,
@@ -39,6 +38,10 @@ test("black-box Auto's minimum budget covers three lanes plus the continuation",
   for (const choice of BLACKBOX_OPTIMIZERS) assert.equal(minScorerRuns(choice), 1);
 });
 
-test("the proposer sets no tool-call cap and no no-score time", () => {
-  assert.deepEqual(DEFAULT_PROPOSER, { harness: "pi", max_candidates_per_iter: 3, ralph: true });
+test("Best-of-N needs one scorer run for each training case", () => {
+  assert.equal(minScorerRuns("best_of_n", 40), 40);
+  for (const choice of ["gepa", "autoresearch", "shinka_evolve"] as const) {
+    assert.equal(minScorerRuns(choice, 40), 1);
+  }
+  assert.equal(minScorerRuns("auto", 40), AUTO_MIN_SCORER_RUNS);
 });

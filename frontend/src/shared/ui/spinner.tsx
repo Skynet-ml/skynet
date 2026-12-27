@@ -5,7 +5,7 @@ import { cn } from "@/shared/lib/utils";
 // class sizes it like an icon (a button's icon size applies too), and the line
 // scales with the size. Colour comes from currentColor.
 
-type SpinnerSize = "xs" | "sm" | "md" | "lg" | "xl";
+type SpinnerSize = "xs" | "sm" | "md" | "lg" | "xl" | "page" | "boot";
 
 const SIZE_CLASS: Record<SpinnerSize, string> = {
   xs: "size-3",
@@ -13,11 +13,14 @@ const SIZE_CLASS: Record<SpinnerSize, string> = {
   md: "size-5",
   lg: "size-6",
   xl: "size-8",
+  page: "size-[40px]",
+  boot: "size-[56px]",
 };
 
 // A 24-unit box with a 3-unit line: 2px at 16px, 4px at 32px.
-const R = 10.5;
-const HALF = Math.PI * R;
+const LINE = 3;
+// The loading-state sizes keep the startup screen's thinner line, 4px on a 56px ring.
+const BOOT_LINE = (24 * 4) / 56;
 
 export interface SpinnerProps {
   /** A preset size. Without it, a size-* class or the parent's icon size sets it (16px otherwise). */
@@ -28,6 +31,9 @@ export interface SpinnerProps {
 
 /** Decorative spinner; the caller owns the accessible busy state. */
 export function Spinner({ size, className }: SpinnerProps) {
+  const line = size === "page" || size === "boot" ? BOOT_LINE : LINE;
+  const r = 12 - line / 2;
+  const half = Math.PI * r;
   return (
     <svg
       aria-hidden
@@ -36,15 +42,15 @@ export function Spinner({ size, className }: SpinnerProps) {
       height={16}
       fill="none"
       stroke="currentColor"
-      strokeWidth={3}
+      strokeWidth={line}
       className={cn(
         "shrink-0 animate-spin [animation-duration:900ms] motion-reduce:animate-none",
         size && SIZE_CLASS[size],
         className,
       )}
     >
-      <circle cx="12" cy="12" r={R} opacity={0.2} />
-      <circle cx="12" cy="12" r={R} strokeDasharray={`${HALF} ${HALF * 2}`} />
+      <circle cx="12" cy="12" r={r} opacity={0.2} />
+      <circle cx="12" cy="12" r={r} strokeDasharray={`${half} ${half * 2}`} />
     </svg>
   );
 }

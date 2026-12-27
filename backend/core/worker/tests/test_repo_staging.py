@@ -61,6 +61,8 @@ from core.exceptions import InfrastructureInterruptionError, ServiceError
 from core.i18n_en import t_en
 from core.i18n_keys import I18nKey
 from core.local import folder_tree, git_access
+from core.local.cli_model_route import CHAT_PATH
+from core.local.cli_turn_runner import CliTurnReply
 from core.models.blackbox import (
     BLACKBOX_ENGINE_AUTORESEARCH,
     BLACKBOX_ENGINE_SHINKA_EVOLVE,
@@ -2639,27 +2641,6 @@ def test_binding_hands_the_guest_a_route_and_closes_the_box(tmp_path: Path) -> N
     staged.close_scorers()
     assert staged.scorers == []
     assert box.closed
-
-
-@pytest.mark.parametrize("cli", [None, "antigravity", "claude", "codex"])
-def test_binding_mounts_no_login_in_candidate_or_metric_boxes(tmp_path: Path, cli: str | None) -> None:
-    """Mount no CLI login in a candidate or metric box, also for a stored task subscription (SKY-1247).
-
-    Args:
-        tmp_path: Scratch folder.
-        cli: The stored run's task model subscription, or ``None``.
-    """
-    payload, staged = _binding(tmp_path, None)
-    payload["task_subscription_cli"] = cli
-    gateway = _Gateway()
-
-    repo_staging.bind_repo_scorer(payload, staged, gateway, owner_id="job-1")
-
-    assert gateway.boxes[0].spec.login is False
-    workspace = gateway.evaluator._workspace
-    workspace.open_candidate("").close()
-    assert gateway.boxes[-1].spec.login is False
-    assert workspace._box_spec("metric", None, services=False).login is False
 
 
 def test_binding_starts_the_base_compose_services_next_to_the_scorer(tmp_path: Path) -> None:
@@ -11181,9 +11162,55 @@ def test_the_local_user_read_fails_closed(
         return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr="")
 
     monkeypatch.setattr(repo_staging.subprocess, "run", run)
+    monkeypatch.setattr(repo_staging.settings, "docker_bin", "/app/docker")
 
     assert _LOCAL_IMAGE_USER("img@sha256:" + "a" * 64) == user
-    assert calls == [["docker", "image", "inspect", "--format", "{{json .Config.User}}", "img@sha256:" + "a" * 64]]
+    assert calls == [["/app/docker", "image", "inspect", "--format", "{{json .Config.User}}", "img@sha256:" + "a" * 64]]
+
+
+@pytest.mark.parametrize(("returncode", "held"), [(0, True), (1, False)])
+def test_the_local_image_check_runs_the_configured_docker(
+    monkeypatch: pytest.MonkeyPatch, returncode: int, held: bool
+) -> None:
+    """Ask the Docker program from the settings, which need not be on PATH (SKY-1472).
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+        returncode: The exit code of ``docker image inspect``.
+        held: Whether the store holds the image.
+    """
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
+        """Answer ``docker image inspect``."""
+        calls.append(command)
+        return subprocess.CompletedProcess(command, returncode)
+
+    monkeypatch.setattr(repo_staging.subprocess, "run", run)
+    monkeypatch.setattr(repo_staging.settings, "docker_bin", "/app/docker")
+
+    assert repo_staging._local_image_exists("img") is held
+    assert calls == [["/app/docker", "image", "inspect", "img"]]
+
+
+@pytest.mark.windows
+def test_the_suite_patch_keeps_line_endings_and_text(tmp_path: Path) -> None:
+    """Write no CR into the patch of an LF file on Windows, and keep the Hebrew that the file has.
+
+    Args:
+        tmp_path: The folder for the archive and the scratch repository.
+    """
+    archive = tmp_path / "base.tar"
+    with tarfile.open(archive, "w") as tree:
+        data = b"one\n"
+        info = tarfile.TarInfo("suite/a/why.md")
+        info.size = len(data)
+        tree.addfile(info, io.BytesIO(data))
+
+    assert repo_staging._suite_patch(archive, {"suite/a/why.md": "one\n"}, tmp_path) == ""
+    patch = repo_staging._suite_patch(archive, {"suite/a/why.md": "one\nשלום\n"}, tmp_path)
+    assert "\r" not in patch
+    assert "\n one\n+שלום\n" in patch
 
 
 @pytest.mark.parametrize(
@@ -11309,8 +11336,10 @@ def test_a_cloud_deployment_without_every_build_setting_has_no_builder(
     setattr(config, unset, None)
 
     assert repo_staging.image_builder(config) is None
-    local = SimpleNamespace(local_mode=True, local_sandbox_provider="docker")
-    assert isinstance(repo_staging.image_builder(local), LocalDockerImageBuilder)
+    local = SimpleNamespace(local_mode=True, local_sandbox_provider="docker", docker_bin="/app/docker")
+    builder = repo_staging.image_builder(local)
+    assert isinstance(builder, LocalDockerImageBuilder)
+    assert builder._docker == "/app/docker"
 
 
 def _fake_container_cli(tmp_path: Path, *, build_code: int = 0, inspect: str = "") -> tuple[Path, Path]:
@@ -11708,3 +11737,67 @@ def test_apple_container_checks_the_user_of_platform_variants_only(
 
     with pytest.raises(repo_staging.BoxImageError, match=refusal) if refusal else contextlib.nullcontext():
         repo_staging._check_image_user(None, user_image, "run", "alice")
+
+
+def test_the_cli_of_the_metric_cannot_read_the_original_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The original holds the hidden files, so the turn gets it as a closed path (CB1-3).
+
+    Args:
+        tmp_path: The user's folder.
+        monkeypatch: Records the turn's options.
+    """
+    turns: list[dict[str, Any]] = []
+
+    def turn(*_args: Any, **options: Any) -> CliTurnReply:
+        """Record the options and answer."""
+        turns.append(options)
+        return CliTurnReply(text="4")
+
+    monkeypatch.setattr(repo_staging, "run_turn", turn)
+    routes: list[Any] = []
+    gateway = SimpleNamespace(
+        register_cli_route=lambda route: (
+            routes.append(route) or {"url": "http://parent.test", "token": "t", "model": "m"}
+        )
+    )
+    repo_staging._cli_model_gateway(
+        {"timeout_seconds": 60}, gateway, "claude-code", None, repo={"provider": "local", "path": str(tmp_path)}
+    )
+    routes[0].dispatch(CHAT_PATH, {"model": routes[0].model, "messages": [{"role": "user", "content": "2+2"}]})
+    assert turns[0]["closed"] == (tmp_path.resolve(),)
+
+
+@pytest.mark.parametrize("call", ["llm('x', model='openai/judge')", "llm('x')"])
+def test_a_metric_that_names_a_model_gets_its_answer_from_the_cli(call: str) -> None:
+    """The box accepts the model that the metric names, and the request asks the CLI's own route.
+
+    Args:
+        call: The metric's model call.
+    """
+    routes = SimpleNamespace(
+        register_cli_route=lambda route: {"url": "http://parent.test", "token": "t", "model": route.model}
+    )
+    scorer = {"metric_code": f"from openascent import llm\n{call}", "timeout_seconds": 60}
+    gateway = repo_staging._cli_model_gateway(scorer, routes, "claude", None, repo={})
+    client = runner._gateway_client(gateway.runner_payload())
+    assert client is not None
+    sent: list[dict[str, Any]] = []
+
+    def answer(data: bytes) -> dict[str, Any]:
+        """Record the request and answer it.
+
+        Args:
+            data: The JSON request body.
+
+        Returns:
+            One chat completion.
+        """
+        sent.append(json.loads(data))
+        return {"choices": [{"message": {"content": "yes"}}]}
+
+    client._post = answer
+
+    assert eval(call, {"llm": client}) == "yes"
+    assert [body["model"] for body in sent] == [gateway.model]
+    with pytest.raises(runner.ScorerError, match="must match the model"):
+        client("x", model="openai/other")

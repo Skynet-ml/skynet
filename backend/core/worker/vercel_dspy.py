@@ -428,6 +428,7 @@ def run_vercel_dspy(payload: dict[str, Any], artifact_id: str, event_queue: Any,
                         "candidate_origin": None,
                         "final_evaluation_completed": False,
                         "final_evaluation_reason": "budget_reached",
+                        **error.evidence,
                     },
                 },
             }

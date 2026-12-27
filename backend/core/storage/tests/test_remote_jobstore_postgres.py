@@ -51,7 +51,9 @@ from core.sandbox.pool import BoxOutcome, BoxWork, DurableTrials, SandboxPool, T
 from core.sandbox.tests.fake_provider import InMemorySandbox
 from core.storage.models import MAX_PROGRESS_EVENT_KEY_LENGTH, PROGRESS_EVENT_KEY, BillingCustomerModel
 from core.storage.remote import RemoteDBJobStore
+from core.storage.tests.test_remote_jobstore import check_orphan_sweep_payload_shapes
 from core.worker.checkpoint_compat import checkpoint_manifest
+from load_tests.lib.local_database import foreign_database_targets
 
 TEST_DB_URL = app_env("APP_TEST_DB_URL")
 BACKEND_DIR = Path(__file__).resolve().parents[3]
@@ -120,7 +122,7 @@ def _upgrade_to_head(db_url: str) -> None:
     """
     alembic_cfg = Config(str(BACKEND_DIR / "alembic.ini"))
     alembic_cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
-    alembic_cfg.set_main_option("sqlalchemy.url", db_url)
+    alembic_cfg.set_main_option("sqlalchemy.url", db_url.replace("%", "%%"))
     with pytest.MonkeyPatch.context() as mp:
         mp.setenv("REMOTE_DB_URL", db_url)
         mp.setattr(settings, "step_log_shards", {})
@@ -132,7 +134,13 @@ def migrate_test_db(db_url: str) -> None:
 
     Args:
         db_url: SQLAlchemy URL of the live Postgres test target.
+
+    Raises:
+        RuntimeError: When the server is not local and not ``APP_TEST_DB_DISPOSABLE_HOST``.
     """
+    foreign = foreign_database_targets(db_url, app_env("APP_TEST_DB_DISPOSABLE_HOST"))
+    if foreign:
+        raise RuntimeError(f"refusing to migrate a test database on a non-local server ({', '.join(foreign)})")
     # Each xdist worker migrates the same empty database from its own module fixture, and concurrent
     # CREATE TABLE races in pg_type. A Postgres advisory lock would deadlock with CREATE INDEX CONCURRENTLY,
     # which waits for the lock holder's open transaction, so a file lock lets one worker migrate at a time.
@@ -149,7 +157,7 @@ def own_database(db_url: str, label: str) -> Iterator[str]:
     A test that wipes ``public`` or changes the migrated tables uses this database. So it never
     deletes the tables that other xdist workers use at the same time in ``APP_TEST_DB_URL`` (SKY-831).
     It skips the test on a server that is not local, so a stray URL never creates or wipes a database
-    on a managed Postgres.
+    on a managed Postgres. The CI check names its own throwaway server in ``APP_TEST_DB_DISPOSABLE_HOST``.
 
     Args:
         db_url: SQLAlchemy URL of the live Postgres test target. The new database is on its server.
@@ -158,9 +166,10 @@ def own_database(db_url: str, label: str) -> Iterator[str]:
     Yields:
         The SQLAlchemy URL of the new database.
     """
+    foreign = foreign_database_targets(db_url, app_env("APP_TEST_DB_DISPOSABLE_HOST"))
+    if foreign:
+        pytest.skip(f"refusing to create a test database on a non-local server ({', '.join(foreign)})")
     url = make_url(db_url)
-    if url.host not in ("localhost", "127.0.0.1"):
-        pytest.skip(f"refusing to create a test database on a non-local server (host={url.host!r})")
     # Postgres cuts names at 63 bytes, so the unique part comes first and a long base name is cut instead.
     name = f"{uuid.uuid4().hex[:8]}_{label}_{url.database}".encode()[:63].decode(errors="ignore")
     admin = create_engine(url, isolation_level="AUTOCOMMIT")
@@ -493,6 +502,60 @@ def test_record_progress_for_generation_replayed_keyed_event_adds_no_row(store: 
         store.delete_jobs([optimization_id])
 
 
+def test_concurrent_progress_events_keep_each_others_metrics(store: RemoteDBJobStore, running_job: str) -> None:
+    """Two writers of one run merge into the latest metrics and lose no key."""
+    barrier = threading.Barrier(2)
+
+    def publish(writer: str) -> None:
+        """Publish 25 events, each with its own metric key.
+
+        Args:
+            writer: Prefix of the writer's keys.
+        """
+        barrier.wait(timeout=10)
+        for index in range(25):
+            assert store.record_progress_for_generation(
+                running_job, "tick", {f"{writer}{index}": index}, source_optimization_id=running_job, generation=1
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(publish, ("a", "b")))
+
+    expected = {f"{writer}{index}": index for writer in ("a", "b") for index in range(25)}
+    assert store.get_job(running_job)["latest_metrics"] == expected
+
+
+def test_progress_event_that_waited_for_the_lock_sees_the_new_generation(
+    store: RemoteDBJobStore, running_job: str
+) -> None:
+    """An event that waits while another worker takes the run is refused and stores nothing."""
+    with ThreadPoolExecutor(max_workers=1) as pool, store.engine.connect() as owner:
+        owner.execute(text("UPDATE jobs SET execution_generation = 2 WHERE optimization_id = :id"), {"id": running_job})
+        owner_pid = owner.execute(text("SELECT pg_backend_pid()")).scalar()
+        published = pool.submit(
+            store.record_progress_for_generation,
+            running_job,
+            "tick",
+            {"score": 1},
+            source_optimization_id=running_job,
+            generation=1,
+        )
+        deadline = time.monotonic() + 10
+        waiting = 0
+        with store.engine.connect() as watcher:
+            while not waiting and time.monotonic() < deadline:
+                waiting = watcher.execute(
+                    text("SELECT count(*) FROM pg_stat_activity WHERE :pid = ANY(pg_blocking_pids(pid))"),
+                    {"pid": owner_pid},
+                ).scalar()
+        owner.commit()
+        assert waiting == 1
+        assert published.result(timeout=10) is False
+
+    assert store.get_progress_count(running_job) == 0
+    assert store.get_job(running_job)["latest_metrics"] == {}
+
+
 def test_over_long_progress_event_key_counts_as_no_key(store: RemoteDBJobStore) -> None:
     """An over-long key adds a row each time; the index predicate and the code agree on the limit."""
     optimization_id = f"progress-key-long-{uuid.uuid4().hex[:8]}"
@@ -598,6 +661,43 @@ def test_claim_orders_by_user_in_flight_then_age(store: RemoteDBJobStore) -> Non
         store.delete_jobs(ids)
 
 
+@pytest.mark.parametrize(
+    ("payload", "username"),
+    [
+        ({"username": "alice", "dataset": [1]}, "alice"),
+        ({"username": ' \u05d0lice "q" '}, ' \u05d0lice "q" '),
+        ({"username": ""}, ""),
+        ({"username": None}, None),
+        ({"username": 7}, 7),
+        ({}, None),
+        (["username"], None),
+        ("username", None),
+        (None, None),
+    ],
+)
+def test_payload_username_comes_without_the_payload(store: RemoteDBJobStore, payload: Any, username: Any) -> None:
+    """PostgreSQL returns the exact owner value of the payload, and the payload stays in the database.
+
+    Args:
+        store: Live PostgreSQL job store.
+        payload: The stored payload.
+        username: The value a full read finds under ``username``.
+    """
+    identifier = f"narrow-{uuid.uuid4().hex[:20]}"
+    store.create_job(identifier)
+    try:
+        store.update_job(identifier, payload=payload, result={"large": "x"})
+
+        job, found = store.get_job_and_payload_username(identifier)
+        assert (found, job["payload"], job["result"]) == (username, None, {"large": "x"})
+        job, found = store.get_job_and_payload_username(identifier, include_result=False)
+        assert (found, job["payload"], job["result"]) == (username, None, None)
+    finally:
+        store.delete_job(identifier)
+    with pytest.raises(KeyError):
+        store.get_job_and_payload_username(identifier)
+
+
 def test_list_rows_read_the_repository_target_from_jsonb(store: RemoteDBJobStore) -> None:
     """The sidebar list reads ``payload.target.repo`` with JSONB path operators on Postgres.
 
@@ -643,6 +743,212 @@ def test_list_rows_read_the_repository_target_from_jsonb(store: RemoteDBJobStore
             assert rows[ids[name]]["repo"] is None, name
     finally:
         store.delete_jobs(list(ids.values()))
+
+
+_ODD_JSON: tuple[str | None, ...] = (
+    None,
+    "null",
+    "[]",
+    "5",
+    "true",
+    '"text"',
+    "{}",
+    '{"target": null}',
+    '{"target": [{"kind": "repo"}]}',
+    '{"target": "repo"}',
+    '{"target": {"kind": "repo"}}',
+    '{"target": {"kind": "repo", "repo": null}}',
+    '{"target": {"kind": "repo", "repo": ["provider"]}}',
+    '{"target": {"kind": "repo", "repo": {"provider": 7, "repository": {"a": [1, 2]}, "path": true}}}',
+    '{"target": {"kind": "repo", "repo": {"provider": "github", "repository": "שלום/é", "path": ""}}}',
+    '{"target": {"kind": "repo", "repo": {"provider": "github", "draft_files": {"a.py": "x"}}}}',
+    '{"target": {"kind": "text", "repo": {"provider": "github"}}}',
+    '{"baseline_score": "0.5", "best_score": 0.10, "direction": "minimize", "runtime_seconds": 1e3}',
+    '{"baseline_score": true, "best_score": null, "direction": {"a": 1}, "runtime_seconds": [1, "x"]}',
+    '{"baseline_test_metric": 12345678901234567890, "optimized_test_metric": "é", "direction": 3}',
+)
+
+
+@pytest.fixture
+def odd_jobs(store: RemoteDBJobStore) -> Iterator[str]:
+    """Seed one run for each odd JSON value, in both blobs, shared with one member.
+
+    Args:
+        store: The live store.
+
+    Yields:
+        The owner's username; the member is ``<owner>-member``.
+    """
+    username = f"odd-{uuid.uuid4().hex[:8]}"
+    ids = [f"{username}-{index}" for index in range(len(_ODD_JSON))]
+    with store.engine.begin() as conn:
+        for index, (oid, document) in enumerate(zip(ids, _ODD_JSON, strict=True)):
+            conn.execute(
+                text(
+                    "INSERT INTO jobs (optimization_id, status, username, created_at, latest_metrics,"
+                    " payload_overview, payload, result) VALUES (:oid, :status, :username,"
+                    " now() - make_interval(mins => :age), '{}', '{}', CAST(:doc AS jsonb), CAST(:doc AS jsonb))"
+                ),
+                {
+                    "oid": oid,
+                    "status": "failed" if index % 3 else "success",
+                    "username": username,
+                    "age": index * 7 % len(ids),
+                    "doc": document,
+                },
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO optimization_share_grants (optimization_id, grantee_username, role, created_by,"
+                    " created_at) VALUES (:oid, :member, 'viewer', :username, now())"
+                ),
+                {"oid": oid, "member": f"{username}-member", "username": username},
+            )
+    try:
+        yield username
+    finally:
+        store.delete_jobs(ids)
+
+
+@pytest.mark.parametrize(("limit", "offset"), [(100, 0), (6, 0), (6, 4), (0, 0), (5, 100)])
+@pytest.mark.parametrize("status", [None, "failed"])
+def test_list_pages_give_the_same_values_as_json_paths(
+    store: RemoteDBJobStore, odd_jobs: str, status: str | None, limit: int, offset: int
+) -> None:
+    """Each list gives, for odd JSON too, the rows, order and values of plain ``#>>`` paths.
+
+    Args:
+        store: The live store.
+        odd_jobs: Owner of the seeded runs.
+        status: Status filter.
+        limit: Page size.
+        offset: Rows to skip.
+    """
+    result_keys = remote_mod._RESULT_SUMMARY_KEYS
+    repo_paths = ("kind", "repo,provider", "repo,repository", "repo,path")
+    result_sql = ", ".join(f"result #>> '{{{key}}}'" for key in result_keys)
+    repo_sql = ", ".join(f"payload #>> '{{target,{path}}}'" for path in repo_paths)
+    with store.engine.connect() as conn:
+        plain = conn.execute(
+            text(
+                f"SELECT optimization_id, result IS NULL, {result_sql}, {repo_sql} FROM jobs WHERE username = :username"
+                " AND (CAST(:status AS text) IS NULL OR status = :status)"
+                " ORDER BY created_at DESC LIMIT :limit OFFSET :offset"
+            ),
+            {"username": odd_jobs, "status": status, "limit": limit, "offset": offset},
+        ).all()
+    split = 2 + len(result_keys)
+    expected = [
+        (row[0], remote_mod._assemble_result_summary(row[1:split]), remote_mod._assemble_repo_target(row[split:]))
+        for row in plain
+    ]
+    page: dict[str, Any] = {"limit": limit, "offset": offset}
+
+    def read(rows: list[Any]) -> list[tuple[Any, ...]]:
+        """Reduce list rows to the compared fields.
+
+        Args:
+            rows: Rows of one list method.
+
+        Returns:
+            The id, the result scalars and the repository of each row.
+        """
+        return [(row["optimization_id"], row["result"], row["repo"]) for row in rows]
+
+    assert read(store.list_jobs(username=odd_jobs, status=status, **page)) == expected
+    assert read(store.list_jobs_visible_to(f"{odd_jobs}-member", status=status, **page)) == expected
+    if status is None:
+        assert read(store.list_jobs_shared_with(f"{odd_jobs}-member", **page)) == expected
+    if offset == 0:
+        scanned = store.scan_jobs_for_analytics(username=odd_jobs, status=status, limit=limit)
+        assert [(row["optimization_id"], row["result"]) for row in scanned] == [row[:2] for row in expected]
+
+
+@pytest.mark.parametrize("index_plan", [True, False])
+def test_a_list_page_reads_each_json_blob_once_and_only_for_its_own_rows(
+    store: RemoteDBJobStore, index_plan: bool
+) -> None:
+    """A page of 1 from 4 runs reads at most one payload and one result, with or without a sort.
+
+    A read of the same blob for each JSON path, or for each matching run before the sort, fails here.
+
+    Args:
+        store: The live store.
+        index_plan: Whether PostgreSQL may use an index for the order.
+    """
+    username = f"once-{uuid.uuid4().hex[:8]}"
+    ids = [f"{username}-{index}" for index in range(4)]
+    blob_bytes = 400_000
+    blob_pages = blob_bytes // 8192
+    for oid in ids:
+        store.create_job(oid, username=username)
+        noise = random.randbytes(blob_bytes // 2).hex()
+        store.update_job(
+            oid,
+            payload={"target": {"kind": "repo", "repo": {"provider": "github"}}, "cases": noise},
+            result={"best_score": 1, "versions": noise},
+        )
+    captured: list[tuple[str, Any]] = []
+
+    def capture(connection, cursor, statement, parameters, context, executemany) -> None:
+        """Record each statement on the ``jobs`` table.
+
+        Args:
+            connection: The connection.
+            cursor: The DB-API cursor.
+            statement: The SQL text.
+            parameters: The statement parameters.
+            context: The execution context.
+            executemany: Whether the call is an executemany.
+        """
+        if "FROM jobs" in statement:
+            captured.append((statement, parameters))
+
+    def pages_read(*, with_result: bool = True, with_repo: bool = True) -> int:
+        """List one run and count the pages that its statement reads.
+
+        Args:
+            with_result: Whether the list reads the result scores.
+            with_repo: Whether the list reads the repository.
+
+        Returns:
+            The shared buffers of the list statement.
+        """
+        captured.clear()
+        rows = store.list_jobs(
+            username=username, limit=1, with_counts=False, with_result=with_result, with_repo=with_repo
+        )
+        assert len(rows) == 1
+        [(statement, parameters)] = captured
+        with store.engine.connect() as conn:
+            if not index_plan:
+                conn.exec_driver_sql("SET LOCAL enable_indexscan = off")
+            [[[plan]]] = conn.exec_driver_sql(f"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {statement}", parameters).all()
+            return plan["Plan"]["Shared Hit Blocks"] + plan["Plan"]["Shared Read Blocks"]
+
+    event.listen(store.engine, "before_cursor_execute", capture)
+    try:
+        assert pages_read(with_result=False, with_repo=False) < blob_pages
+        assert blob_pages <= pages_read(with_result=False) < 2 * blob_pages
+        assert blob_pages <= pages_read(with_repo=False) < 2 * blob_pages
+        assert pages_read() < 3 * blob_pages
+    finally:
+        event.remove(store.engine, "before_cursor_execute", capture)
+        store.delete_jobs(ids)
+
+
+def test_recover_orphaned_jobs_finds_judge_sessions_without_the_payload() -> None:
+    """The sweep on JSONB skips only the judge sessions and loads no payload.
+
+    The sweep ends every orphan that it finds, so this test uses its own database.
+    """
+    with own_database(TEST_DB_URL or "", "orphan_sweep") as url:
+        migrate_test_db(url)
+        own_store = _open_store(url)
+        try:
+            check_orphan_sweep_payload_shapes(own_store)
+        finally:
+            own_store.engine.dispose()
 
 
 @pytest.fixture
@@ -944,3 +1250,148 @@ def test_resume_claims_a_trial_that_a_crash_left_running(
     assert ran == ["t1"]
     row = {row["trial_key"]: row for row in trials.list_trials(trial_job)}["t1"]
     assert (row["status"], row["attempt"], row["claimed_by"]) == ("succeeded", 2, "worker-new")
+
+
+# What an untrusted program can print: normal text, a NUL, half a character and a whole character in two halves.
+_DIRTY_TEXT = "שלום 😀\x00 \ud83d end \ud83d\ude00"
+_CLEAN_TEXT = "שלום 😀 ? end 😀"
+
+
+@pytest.fixture
+def running_job(store: RemoteDBJobStore) -> Iterator[str]:
+    """Yield a running job at generation 1.
+
+    Args:
+        store: The live store.
+
+    Yields:
+        The job id.
+    """
+    job_id = str(uuid.uuid4())
+    store.create_job(job_id)
+    store.update_job(job_id, status="running", execution_generation=1)
+    try:
+        yield job_id
+    finally:
+        store.delete_jobs([job_id])
+
+
+@pytest.mark.parametrize("compare_and_set", [True, False])
+def test_a_result_with_text_that_postgres_refuses_is_stored(
+    store: RemoteDBJobStore, running_job: str, compare_and_set: bool
+) -> None:
+    """A NUL or half a character in the metric's feedback does not cost the user the finished run's result."""
+    fields: dict[str, Any] = {
+        "status": "success",
+        "message": _DIRTY_TEXT,
+        "completed_at": datetime.now(UTC).isoformat(),
+        "result": {"best_feedback": _DIRTY_TEXT, "best_score": 0.5, "cases": [{"תשובה": "😀"}]},
+    }
+    if compare_and_set:
+        assert store.update_job_if_status(running_job, ("running",), expected_generation=1, **fields)
+    else:
+        store.update_job(running_job, **fields)
+
+    job = store.get_job(running_job)
+    assert (job["status"], job["message"]) == ("success", _CLEAN_TEXT)
+    assert job["result"] == {"best_feedback": _CLEAN_TEXT, "best_score": 0.5, "cases": [{"תשובה": "😀"}]}
+
+
+@pytest.mark.parametrize("field", ["message", "logger", "candidate", "fields"])
+def test_one_dirty_log_line_does_not_lose_its_batch(store: RemoteDBJobStore, running_job: str, field: str) -> None:
+    """A line whose text PostgreSQL refuses is stored clean, and its neighbours stay as they are."""
+    dirty: dict[str, Any] = {"message": "middle", field: {"k": _DIRTY_TEXT} if field == "fields" else _DIRTY_TEXT}
+    store.append_logs(running_job, [{"message": "before שלום 😀"}, dirty, {"message": "after"}])
+
+    logs = store.get_logs(running_job)
+    middle = _CLEAN_TEXT if field == "message" else "middle"
+    assert [entry["message"] for entry in logs] == ["before שלום 😀", middle, "after"]
+    if field != "message":
+        assert dict(logs[1])[field] == ({"k": _CLEAN_TEXT} if field == "fields" else _CLEAN_TEXT)
+
+
+@pytest.mark.parametrize("fenced", [True, False])
+def test_progress_with_text_that_postgres_refuses_is_stored(
+    store: RemoteDBJobStore, running_job: str, fenced: bool
+) -> None:
+    """A scored candidate's event reaches the run page also when its feedback holds a NUL or half a character."""
+    metrics = {"score": 0.5, "feedback": _DIRTY_TEXT}
+    if fenced:
+        assert store.record_progress_for_generation(
+            running_job, "step", metrics, source_optimization_id=running_job, generation=1
+        )
+    else:
+        store.record_progress(running_job, "step", metrics)
+
+    [stored] = store.get_progress_events(running_job)
+    assert stored["metrics"]["feedback"] == _CLEAN_TEXT
+    assert store.get_job(running_job)["latest_metrics"]["feedback"] == _CLEAN_TEXT
+
+
+def test_resumable_check_leaves_the_payload_and_the_state_in_the_database(
+    store: RemoteDBJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """PostgreSQL hashes the payload and the state, and a payload loads one time for each content.
+
+    Args:
+        store: Live PostgreSQL job store.
+        monkeypatch: Pytest fixture that isolates the memo of configuration hashes.
+    """
+    monkeypatch.setattr(remote_mod, "_CONFIGURATION_HASHES", {})
+    identifier = f"resumable-{uuid.uuid4().hex[:20]}"
+    payload: dict[str, Any] = {
+        "username": "alice",
+        "strategy": {"mode": "single", "engine": "gepa"},
+        # Unicode, key order and number forms that JSONB may store in another way.
+        "dataset": [{"z": "\u05e9\u05dc\u05d5\u05dd \U0001f600 \\n", "a": 1.50, "n": None, "big": 1e20, "small": 1e-7}],
+    }
+    state = GEPAState({"predict": "seed"}, ValsetEvaluation({0: "answer"}, {0: 0.5}))
+    data = pickle.dumps(state.__dict__)
+    store.create_job(identifier)
+    try:
+        store.update_job(identifier, payload=payload, execution_budget_id="b")
+        job = store.get_job(identifier)
+        manifest = checkpoint_manifest(data, job["payload"] or {}, job["code_version"])
+        store.save_gepa_checkpoint(identifier, data, 1, manifest=manifest)
+        sent: list[str] = []
+
+        def record(_c: Any, _cur: Any, sql: str, *_rest: Any) -> None:
+            """Record one statement.
+
+            Args:
+                sql: The statement about to run.
+            """
+            sent.append(sql)
+
+        event.listen(store.engine, "before_cursor_execute", record)
+        try:
+            assert store.resumable_state_ids([identifier]) == {identifier}
+            assert len(sent) == 2
+            sent.clear()
+            assert store.resumable_state_ids([identifier]) == {identifier}
+            assert len(sent) == 1
+            assert "jobs.payload AS jobs_payload" not in sent[0]
+            assert "gepa_checkpoints.data AS" not in sent[0]
+        finally:
+            event.remove(store.engine, "before_cursor_execute", record)
+
+        # A new funding generation is not part of the task; a new task is.
+        store.update_job(identifier, payload={**payload, "execution_budget_generation": 1})
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+        store.update_job(identifier, payload={**payload, "dataset": []})
+        assert store.has_compatible_gepa_checkpoint(identifier) is False
+        store.update_job(identifier, payload=payload)
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+
+        store.save_gepa_checkpoint(identifier, b"damaged", 1, manifest=manifest)
+        assert store.has_compatible_gepa_checkpoint(identifier) is False
+        store.save_gepa_checkpoint(identifier, data, 1, manifest=manifest)
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+
+        monkeypatch.setattr(remote_mod, "_CONFIGURATION_HASHES_MAX", 1)
+        remote_mod._CONFIGURATION_HASHES.clear()
+        remote_mod._CONFIGURATION_HASHES["other"] = "x"
+        assert store.has_compatible_gepa_checkpoint(identifier) is True
+        assert "other" not in remote_mod._CONFIGURATION_HASHES
+    finally:
+        store.delete_job(identifier)

@@ -23,8 +23,8 @@ finished run gives the same result with no model call, no box and no new
 step, all three kill kinds fire, and the fence drops at least one step
 that a commit kill cut off.
 
-``failure_injection.py`` kills real stack containers; this gate kills
-in-process boxes and workers, so it needs no stack and spends no money.
+The gate kills in-process boxes and workers, so it needs no stack and
+spends no money.
 """
 
 from __future__ import annotations
@@ -228,12 +228,8 @@ def default_config() -> ChaosGateConfig:
     )
 
 
-async def main(api_base_url: str, mock_lm_url: str) -> ScenarioResult:
+async def main() -> ScenarioResult:
     """Run the gate in a thread and print the console report.
-
-    Args:
-        api_base_url: Not used: the gate needs no stack.
-        mock_lm_url: Not used: the model is in-process.
 
     Returns:
         The scenario result.
@@ -244,4 +240,4 @@ async def main(api_base_url: str, mock_lm_url: str) -> ScenarioResult:
 
 
 if __name__ == "__main__":
-    asyncio.run(main("", ""))
+    asyncio.run(main())

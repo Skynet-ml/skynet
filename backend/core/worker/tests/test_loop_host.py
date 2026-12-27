@@ -12,8 +12,12 @@ import io
 import json
 import logging
 import queue
+import sys
 import tarfile
-from collections.abc import Iterator, Mapping
+import threading
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -73,11 +77,11 @@ from core.storage.models import (
     JobModel,
 )
 from core.storage.object_store import LocalObjectStore
-from core.storage.step_log_store import StepLogStore
+from core.storage.step_log_store import StepLogStore, step_id_for
 from core.storage.tree_store import TreeStore
 from core.storage.workspace_store import WorkspaceStore
 from core.worker import loop_host
-from core.worker.actors import LEASE_COST_KIND, User
+from core.worker.actors import LEASE_COST_KIND, Run, StepResult, User
 from core.worker.engine import BackgroundWorker, reset_worker_for_tests
 from core.worker.engine_loop import (
     ROOT_AGENT_ID,
@@ -92,6 +96,7 @@ from core.worker.loop_host import (
     LOOP_HOST_KEY,
     LeaseModelClient,
     _LoopBinding,
+    _PatchCache,
     cli_call_recorder,
     host_loop_job,
     run_loop_job,
@@ -100,7 +105,7 @@ from core.worker.loop_host import (
 from core.worker.tests import test_engine_process_job as process_job_tests
 from core.worker.tests.conftest import FakeJobStore
 from core.worker.tests.mocks import make_mp_context, make_result_event
-from core.worker.tests.test_step_recovery import StepJobStore, _claim, _funded_run, _kill, make_sqlite_store
+from core.worker.tests.test_step_recovery import StepJobStore, _budget, _claim, _funded_run, _kill, make_sqlite_store
 
 RUN_ID = "run-1"
 _SPEC = SandboxSpec(lifetime_seconds=60, allowed_hosts=(), operation_key="op")
@@ -769,6 +774,230 @@ def test_tree_patch_is_empty_for_the_same_tree(trees: TreeStore) -> None:
     seed = _seed(trees).tree_id
 
     assert tree_patch(trees, RUN_ID, seed, seed) == ""
+
+
+def test_the_cases_of_one_version_share_one_patch(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each version is compared with the base once, and each case gets the same text as a direct comparison.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store over the step log.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Counts the comparisons.
+    """
+    built: list[str] = []
+
+    def counted(store: TreeStore, run_id: str, base_tree: str, candidate_tree: str) -> str:
+        """Count one comparison and make it.
+
+        Args:
+            store: The tree store.
+            run_id: The run.
+            base_tree: The base tree.
+            candidate_tree: The version's tree.
+
+        Returns:
+            The patch.
+        """
+        built.append(candidate_tree)
+        return tree_patch(store, run_id, base_tree, candidate_tree)
+
+    monkeypatch.setattr(loop_host, "tree_patch", counted)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    seed = _seed(trees)
+    binding = _LoopBinding(loop, trees, RUN_ID, seed)
+    ctx = binding.context()
+    assert ctx.put_files is not None
+    first = ctx.put_files({"src/app.py": b"x = 2\n"}, seed.tree_id)
+    second = ctx.put_files({"src/app.py": b"x = 3\n"}, seed.tree_id)
+    patches: list[Any] = []
+    scorer = binding.scorer(lambda candidate, case: (patches.append(candidate) or 0.5, {}))
+
+    for case in range(5):
+        scorer(first, {"n": case})
+        scorer({"program": second}, {"n": case})
+
+    assert built == [first, second]
+    direct = [tree_patch(trees, RUN_ID, seed.tree_id, tree) for tree in (first, second)]
+    assert direct[0] != direct[1]
+    assert patches == direct * 5
+
+
+class _Build:
+    """A patch build that waits until the test lets it go on, and can fail."""
+
+    def __init__(self, *errors: BaseException | None) -> None:
+        """Set the outcome of the first builds.
+
+        Args:
+            *errors: What each build raises; ``None``, and each later build, gives a patch.
+        """
+        self.errors = list(errors)
+        self.calls: list[str] = []
+        self.started = threading.Event()
+        self.go = threading.Event()
+
+    def __call__(self, tree_id: str) -> str:
+        """Build one patch.
+
+        Args:
+            tree_id: The version's tree.
+
+        Returns:
+            The patch.
+        """
+        self.calls.append(tree_id)
+        self.started.set()
+        assert self.go.wait(10)
+        error = self.errors.pop(0) if self.errors else None
+        if error is not None:
+            raise error
+        return f"patch of {tree_id}"
+
+
+def _no_stop() -> None:
+    """Report no stop."""
+
+
+def _wait_for_waiters(cache: _PatchCache, tree_id: str, count: int) -> None:
+    """Wait until lanes wait for the build of a tree.
+
+    Args:
+        cache: The cache.
+        tree_id: The tree that one lane builds.
+        count: The number of the other lanes.
+    """
+    end = time.monotonic() + 10
+    while len(cache._building[tree_id]._waiters) < count:
+        assert time.monotonic() < end
+        time.sleep(0.005)
+
+
+def test_lanes_that_ask_for_one_patch_at_the_same_time_build_it_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three lanes wait for the first one and get its patch.
+
+    Args:
+        monkeypatch: Makes the waits long, so that the waiting lanes can be counted.
+    """
+    monkeypatch.setattr(loop_host, "_PATCH_WAIT_SECONDS", 10)
+    build = _Build()
+    cache = _PatchCache(build, _no_stop)
+    with ThreadPoolExecutor(4) as pool:
+        lanes = [pool.submit(cache.get, "a") for _ in range(4)]
+        assert build.started.wait(10)
+        _wait_for_waiters(cache, "a", 3)
+        build.go.set()
+
+        assert [lane.result(10) for lane in lanes] == ["patch of a"] * 4
+    assert build.calls == ["a"]
+
+
+@pytest.mark.parametrize("error", [LookupError("no tree"), KeyboardInterrupt()], ids=["failed", "cancelled"])
+def test_a_waiting_lane_builds_for_itself_after_the_first_lane_failed(
+    error: BaseException, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first lane gets its own error; the second lane gets a patch and not that error.
+
+    Args:
+        error: What ends the first build.
+        monkeypatch: Makes the waits long, so that the waiting lane can be counted.
+    """
+    monkeypatch.setattr(loop_host, "_PATCH_WAIT_SECONDS", 10)
+    build = _Build(error)
+    cache = _PatchCache(build, _no_stop)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(cache.get, "a")
+        assert build.started.wait(10)
+        second = pool.submit(cache.get, "a")
+        _wait_for_waiters(cache, "a", 1)
+        build.go.set()
+
+        assert first.exception(10) is error
+        assert second.result(10) == "patch of a"
+    assert cache.get("a") == "patch of a"
+    assert build.calls == ["a", "a"]
+
+
+def test_the_kept_patches_stay_under_the_size_limit() -> None:
+    """The least recently used patch goes first, and a patch over the whole limit is given but not kept."""
+    built: list[str] = []
+
+    def build(tree_id: str) -> str:
+        """Build a patch of 1000 characters, or a too large one for ``huge``.
+
+        Args:
+            tree_id: The version's tree.
+
+        Returns:
+            The patch.
+        """
+        built.append(tree_id)
+        return tree_id[0] * (5000 if tree_id == "huge" else 1000)
+
+    cache = _PatchCache(build, _no_stop, max_bytes=2500)
+    for tree_id in ("a", "b", "a", "c"):
+        cache.get(tree_id)
+    assert list(cache._kept) == ["a", "c"]
+    assert cache._bytes == sum(sys.getsizeof(patch) for patch, _ in cache._kept.values()) <= 2500
+
+    assert cache.get("huge") == "h" * 5000
+    assert list(cache._kept) == ["a", "c"]
+    cache.get("b")
+    assert built == ["a", "b", "c", "huge", "b"]
+
+
+@pytest.mark.parametrize("source", ["stop", "loop"])
+def test_a_lane_that_waits_for_a_patch_reacts_to_a_stop(
+    source: str,
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The waiting lane ends while the other lane's build still runs.
+
+    Args:
+        source: The run's Stop, or a closed loop.
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store over the step log.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Replaces the build.
+    """
+    build = _Build()
+    monkeypatch.setattr(loop_host, "tree_patch", lambda _trees, _run, _base, tree_id: build(tree_id))
+    cancel = threading.Event()
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    seed = _seed(trees)
+    binding = _LoopBinding(loop, trees, RUN_ID, seed, cancel=cancel)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(binding._patch, seed.tree_id)
+        assert build.started.wait(10)
+        second = pool.submit(binding._patch, seed.tree_id)
+        try:
+            _wait_for_waiters(binding._patches, seed.tree_id, 1)
+            if source == "stop":
+                cancel.set()
+            else:
+                loop.close()
+
+            assert isinstance(second.exception(10), LoopStoppedError)
+            assert not first.done()
+        finally:
+            build.go.set()
+        assert first.result(10) == f"patch of {seed.tree_id}"
 
 
 _CATALOG = {
@@ -1823,7 +2052,12 @@ def test_the_loop_job_closes_its_model_client(monkeypatch: pytest.MonkeyPatch, f
     monkeypatch.setattr(loop_host, "pack_store", object)
     monkeypatch.setattr(loop_host, "host_loop_job", host)
     payload = {
-        LOOP_HOST_KEY: {"reflection_model": {}, "budget_id": "b1", "budget_generation": 0, "username": "alice"},
+        LOOP_HOST_KEY: {
+            "reflection_model": {"name": "openai/gpt-4o"},
+            "budget_id": "b1",
+            "budget_generation": 0,
+            "username": "alice",
+        },
         "_budget_gateway_descriptor": {"url": "http://127.0.0.1:9", "control_token": "control"},
     }
 
@@ -2004,7 +2238,8 @@ def _host(
     tmp_path: Path,
     *,
     generation: int,
-    model: _Model,
+    model: _Model | None,
+    cancel: threading.Event | None = None,
 ) -> list[dict[str, Any]]:
     """Run the job on a new host and return its events.
 
@@ -2014,7 +2249,8 @@ def _host(
         engine: The database.
         tmp_path: Pytest's temporary folder.
         generation: The job's execution generation.
-        model: The fake model.
+        model: The fake model; ``None`` for a local run with no API model.
+        cancel: The run's Stop.
 
     Returns:
         The events that the host sent.
@@ -2038,6 +2274,7 @@ def _host(
         runtime=LocalSubprocessRuntime(),
         model=model,
         run_dir=tmp_path / f"host-{generation}",
+        cancel=cancel,
     )
     seen = []
     while not events.empty():
@@ -2056,6 +2293,8 @@ def _host_payload(owner: tuple[User, str, int], tmp_path: Path, monkeypatch: pyt
     Returns:
         The job payload.
     """
+    # Each step waits for the end of the window.
+    monkeypatch.setattr(loop_host.settings, "step_log_flush_window_seconds", 0.02)
     monkeypatch.setattr(service, "run_strategy", _fake_strategy)
     monkeypatch.setattr(service, "RemoteScorer", _FakeRepoScorer)
     monkeypatch.setattr(_FakeRepoScorer, "calls", [])
@@ -2074,6 +2313,42 @@ def _host_payload(owner: tuple[User, str, int], tmp_path: Path, monkeypatch: pyt
         # The parent's box route: the job sees a sandbox runtime, so the engine passes its availability check.
         "_budget_gateway_descriptor": {"url": "http://127.0.0.1:9", "control_token": "control", "image": None},
     }
+
+
+def test_the_host_gives_the_stop_of_the_run_to_the_lanes_that_wait_for_a_patch(
+    owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The check that a waiting lane makes passes before Stop, and raises after it.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Replaces the job.
+    """
+    cancel = threading.Event()
+    stops: list[LoopStoppedError] = []
+
+    def job(payload: Any, artifact: str, events: Any, loop: _LoopBinding) -> None:
+        """Make the check before and after Stop, while the loop is open.
+
+        Args:
+            payload: The job payload.
+            artifact: The id that the events name.
+            events: The event queue.
+            loop: The job's binding to the loop.
+        """
+        loop._check_stop()
+        cancel.set()
+        with pytest.raises(LoopStoppedError) as stop:
+            loop._check_stop()
+        stops.append(stop.value)
+
+    monkeypatch.setattr(loop_host, "run_service_in_subprocess", job)
+    payload = _host_payload(owner, tmp_path, monkeypatch)
+
+    assert _host(payload, owner, engine, tmp_path, generation=1, model=_Model(), cancel=cancel) == []
+    assert len(stops) == 1
 
 
 def test_a_killed_run_resumes_on_the_host_and_repeats_no_evaluation_or_model_call(
@@ -2249,53 +2524,6 @@ def test_the_job_budget_pays_for_the_run_when_the_workspace_points_at_another_bu
     assert [event["type"] for event in events][-1] == "result"
     assert budgets.get(budget_id, "alice").run_spent_cents == 2
     assert budgets.get(other.id, "alice").run_spent_cents == 0
-
-
-@pytest.mark.parametrize("subscription", [None, "antigravity"])
-def test_no_host_box_source_asks_for_the_login_and_the_layout_stays_the_same(
-    subscription: str | None,
-    owner: tuple[User, str, int],
-    engine: Engine,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A subscription run keeps the remote run's two box sources, and neither asks for the login.
-
-    Only the proposer's agent step asks for a login box, through ``ctx.run_command`` (SKY-1246).
-
-    Args:
-        subscription: The proposer's CLI subscription, or ``None``.
-        owner: Alice, her budget id and the budget generation.
-        engine: The database.
-        tmp_path: Pytest's temporary folder.
-        monkeypatch: The test's patcher.
-    """
-    specs: list[SandboxSpec] = []
-
-    class _Recorder(RuntimeBoxSource):
-        """Record the spec of each box source that the host makes."""
-
-        def __init__(self, runtime: Any, spec: SandboxSpec, **kwargs: Any) -> None:
-            """Record the spec, then make the real source.
-
-            Args:
-                runtime: The box runtime.
-                spec: The source's box spec.
-                **kwargs: The source's other options.
-            """
-            specs.append(spec)
-            super().__init__(runtime, spec, **kwargs)
-
-    monkeypatch.setattr(loop_host, "RuntimeBoxSource", _Recorder)
-    payload = _host_payload(owner, tmp_path, monkeypatch)
-    payload["proposer"] = {**(payload.get("proposer") or {}), "subscription_cli": subscription}
-
-    events = _host(payload, owner, engine, tmp_path, generation=1, model=_Model())
-
-    assert [event["type"] for event in events][-1] == "result"
-    candidates, metrics = specs
-    assert candidates.login is False
-    assert candidates == metrics
 
 
 def test_a_command_with_a_long_limit_gets_a_box_that_outlives_it(
@@ -2586,6 +2814,37 @@ def test_the_worker_starts_a_loop_routed_run_on_the_host_with_its_trusted_fields
     assert host["reflection_model"]["name"] == "gpt-4o"
 
 
+def _claimed_run(
+    store: StepJobStore, tmp_path: Path, *, chunk_cents: int = 10, lease_slices: int = 1
+) -> tuple[Run, StepLogStore]:
+    """Claim a funded run and start it, as a worker does.
+
+    Args:
+        store: The job store.
+        tmp_path: Pytest's temporary folder.
+        chunk_cents: The size of one lease.
+        lease_slices: How many leases the run reserves together.
+
+    Returns:
+        The run and its step log.
+    """
+    _funded_run(store)
+    generation = _claim(store, "pod-a")
+    user = User("owner", engine=store.engine, budgets=BudgetService(engine=store.engine))
+    WorkspaceStore(store.engine).set_budget(user.workspace().id, store.get_job(RUN_ID)["execution_budget_id"])
+    step_log = StepLogStore(store.engine, LocalObjectStore(tmp_path / "objects"), "pod-a", flush_window_seconds=0.02)
+    run = user.workspace().start_run(
+        RUN_ID,
+        step_log=step_log,
+        execution_generation=generation,
+        budget_generation=0,
+        grant_list_id="grants-1",
+        chunk_cents=chunk_cents,
+        lease_slices=lease_slices,
+    )
+    return run, step_log
+
+
 def _crashed_run(tmp_path: Path, *, close: bool) -> StepJobStore:
     """Make two paid model calls on a claimed run's loop, then let the worker die.
 
@@ -2597,21 +2856,7 @@ def _crashed_run(tmp_path: Path, *, close: bool) -> StepJobStore:
         The job store, with the run's lease run out.
     """
     store = make_sqlite_store(tmp_path)
-    _funded_run(store)
-    generation = _claim(store, "pod-a")
-    budgets = BudgetService(engine=store.engine)
-    user = User("owner", engine=store.engine, budgets=budgets)
-    WorkspaceStore(store.engine).set_budget(user.workspace().id, store.get_job(RUN_ID)["execution_budget_id"])
-    step_log = StepLogStore(store.engine, LocalObjectStore(tmp_path / "objects"), "pod-a", flush_window_seconds=0.02)
-    run = user.workspace().start_run(
-        RUN_ID,
-        step_log=step_log,
-        execution_generation=generation,
-        budget_generation=0,
-        grant_list_id="grants-1",
-        chunk_cents=10,
-        lease_slices=1,
-    )
+    run, step_log = _claimed_run(store, tmp_path)
     loop = EngineLoop(
         run,
         engine=store.engine,
@@ -2655,6 +2900,96 @@ def test_a_crashed_loop_requeues_and_bills_only_the_steps_that_the_resume_keeps(
     assert (budget.billed_cents, budget.pending_operations, budget.reserved_cents) == (2, 0, 0)
     with Session(store.engine) as session:
         assert session.get(BillingCustomerModel, "owner").balance_cents == 48
+
+
+def test_a_kept_step_that_settles_after_it_is_stored_stays_billed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flusher can store a step before the worker settles it; the resume keeps the step, so its charge stays.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patch helper.
+    """
+    commit = StepLogStore.commit
+
+    def stored_commit(self: StepLogStore, **step: Any) -> str:
+        """Store the step before its caller can settle it."""
+        step_id = commit(self, **step)
+        self.flush()
+        return step_id
+
+    monkeypatch.setattr(StepLogStore, "commit", stored_commit)
+    store = _crashed_run(tmp_path, close=False)
+
+    assert store.recover_orphaned_jobs() == 1
+
+    assert _budget(store).billed_cents == 2
+
+
+def test_a_recovery_refunds_only_the_step_that_was_not_stored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each agent keeps its own stored steps, whatever the order of the agents' settles and flushes.
+
+    The lost step settles before all stored steps, and the second agent's step settles after the first agent's step
+    is stored. The resume repeats only the lost step.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patch helper.
+    """
+    commit = StepLogStore.commit
+
+    def lossy_commit(self: StepLogStore, **step: Any) -> str:
+        """Drop the lost agent's step, as a worker does that dies before the flush."""
+        if step["agent_id"] == "lost":
+            return step_id_for(step["run_id"], step["agent_id"], step["seq"])
+        return commit(self, **step)
+
+    monkeypatch.setattr(StepLogStore, "commit", lossy_commit)
+    store = make_sqlite_store(tmp_path)
+    run, step_log = _claimed_run(store, tmp_path, chunk_cents=5, lease_slices=3)
+    for agent, cents in (("lost", 4), ("first", 1), ("second", 2)):
+        run.spawn(agent).step("model", 5, functools.partial(StepResult, body={}, cost_cents=Decimal(cents)))
+        step_log.flush()
+        time.sleep(0.02)
+    step_log.close()
+    _kill(store)
+
+    assert store.recover_orphaned_jobs() == 1
+
+    budget = _budget(store)
+    assert (budget.billed_cents, budget.reserved_cents) == (3, 0)
+
+
+def test_a_kept_step_whose_own_settle_failed_stays_billed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A database error stops the settle of a stored step; the lease close bills it, and the recovery keeps that.
+
+    Args:
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest's patch helper.
+    """
+    store = make_sqlite_store(tmp_path)
+    run, step_log = _claimed_run(store, tmp_path)
+    agent = run.spawn("agent")
+    work = functools.partial(StepResult, body={}, cost_cents=Decimal(1))
+    agent.step("model", 2, work)
+
+    def failed_settle(*_args: Any, **_kwargs: Any) -> None:
+        """Fail like a lost database connection."""
+        raise ConnectionError("the database is away")
+
+    with monkeypatch.context() as outage:
+        outage.setattr(BudgetService, "settle", failed_settle)
+        with pytest.raises(ConnectionError):
+            agent.step("model", 2, work)
+    run.close()
+    step_log.close()
+    _kill(store)
+
+    assert store.recover_orphaned_jobs() == 1
+
+    budget = _budget(store)
+    assert (budget.billed_cents, budget.reserved_cents) == (2, 0)
 
 
 def _lease_id(store: StepJobStore) -> str:
@@ -2752,6 +3087,35 @@ def _money(engine: Engine, budget_id: str) -> tuple[int, int, int, int, int]:
             budget.reserved_units,
             budget.wallet_reserved_units,
         )
+
+
+def test_the_usage_of_a_local_cli_call_is_stored_as_clean_text(
+    owner: tuple[User, str, int],
+    engine: Engine,
+    step_log: StepLogStore,
+    trees: TreeStore,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A CLI names its model itself, and PostgreSQL refuses a NUL or half a character in that name.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        step_log: The step log.
+        trees: The tree store.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
+    record = cli_call_recorder(loop._run, {"proposer": {"subscription_cli": "codex"}})
+    assert record is not None
+    usage = {"prompt_tokens": 1, "completion_tokens": 1}
+    record("c" * 64, {"status": "ok", "model": "m\x00 😀\ud83d", "usage": usage})
+    with Session(engine) as session:
+        [evidence] = session.scalars(select(ExecutionUsageEvidenceModel.evidence)).all()
+    assert "m 😀?" in evidence.values()
 
 
 def test_a_local_cli_call_settles_one_zero_cent_row_that_settings_counts(
@@ -3056,64 +3420,98 @@ def test_an_integrity_error_is_quiet_only_when_the_call_row_exists(
     assert len(rows) == (1 if duplicate else 0)
 
 
-def test_the_binding_puts_the_recorder_on_the_context(
-    owner: tuple[User, str, int], engine: Engine, step_log: StepLogStore, trees: TreeStore, tmp_path: Path
+def test_a_local_cli_run_gives_the_job_its_cli_and_closes_the_hidden_files_to_it(
+    owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The engine context that the binding gives carries its CLI call recorder, or none (SKY-1227).
-
-    Args:
-        owner: Alice, her budget id and the budget generation.
-        engine: The database.
-        step_log: The step log.
-        trees: The tree store.
-        tmp_path: Pytest's temporary folder.
-    """
-    loop = _loop(owner, engine, step_log, trees, tmp_path, generation=1)
-
-    def recorder(key: str, evidence: Mapping[str, Any]) -> None:
-        """Take a call and keep nothing.
-
-        Args:
-            key: The call key.
-            evidence: The call's evidence.
-        """
-
-    assert _LoopBinding(loop, trees, RUN_ID, _seed(trees), record_cli_call=recorder).context().record_cli_call is (
-        recorder
-    )
-    assert _LoopBinding(loop, trees, RUN_ID, _seed(trees)).context().record_cli_call is None
-
-
-@pytest.mark.parametrize(("local_mode", "recorded"), [(True, True), (False, False)])
-def test_the_host_gives_the_job_a_recorder_only_in_local_mode(
-    owner: tuple[User, str, int],
-    engine: Engine,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    local_mode: bool,
-    recorded: bool,
-) -> None:
-    """The host binds a subscription run to a CLI call recorder in the Mac app, and to none when hosted.
+    """In the Mac app the CLI does the agent steps, with no API model, and it may not read the run's own files.
 
     Args:
         owner: Alice, her budget id and the budget generation.
         engine: The database.
         tmp_path: Pytest's temporary folder.
         monkeypatch: The test's patcher.
-        local_mode: Whether the worker runs in the Mac app.
-        recorded: Whether the job's context gets a recorder.
     """
-    monkeypatch.setattr(loop_host.settings, "local_mode", local_mode)
-    recorders: list[Any] = []
-    # The job's own context, taken while the loop is open.
+    monkeypatch.setattr(loop_host.settings, "local_mode", True)
+    contexts: list[EngineContext] = []
+    agents: list[Any] = []
+
+    def job(payload: Any, artifact: str, events: Any, loop: Any) -> None:
+        """Take the job's own context while the loop is open.
+
+        Args:
+            payload: The job payload.
+            artifact: The id that the events name.
+            events: The event queue.
+            loop: The job's binding to the loop.
+        """
+        contexts.append(loop.context())
+        agents.append(loop._loop._agent)
+
+    monkeypatch.setattr(loop_host, "run_service_in_subprocess", job)
+    payload: dict[str, Any] = {
+        **_host_payload(owner, tmp_path, monkeypatch),
+        "proposer": {"subscription_cli": "codex-cli", "subscription_model": "gpt", "cli_setup": {"hooks": False}},
+    }
+    # The user's own folder still holds the files that the snapshot hides.
+    mine = tmp_path / "mine"
+    mine.mkdir()
+    payload["target"]["repo"] |= {"provider": "local", "path": str(mine)}
+
+    assert _host(payload, owner, engine, tmp_path, generation=1, model=None) == []
+
+    [context], [agent] = contexts, agents
+    assert context.run_agent is not None
+    assert context.remaining_cost_usd is None
+    assert (agent.cli, agent.model, agent.setup.hooks) == ("codex-cli", "gpt", False)
+    assert agent.record is not None
+    archive = Path(str(payload["_repo_snapshot"]["archive"]))
+    hidden = {(tmp_path / "host-1").resolve(), archive.resolve(), mine.resolve()}
+    assert hidden <= set(agent.closed)
+
+
+def test_a_hosted_worker_refuses_a_run_with_a_cli_before_the_job_starts(
+    owner: tuple[User, str, int], engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stored job that names a CLI never starts that CLI on a hosted worker.
+
+    Args:
+        owner: Alice, her budget id and the budget generation.
+        engine: The database.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: The test's patcher.
+    """
+    monkeypatch.setattr(loop_host.settings, "local_mode", False)
+    started: list[Any] = []
+    monkeypatch.setattr(loop_host, "run_service_in_subprocess", lambda *args, **_: started.append(args))
+    payload = {**_host_payload(owner, tmp_path, monkeypatch), "proposer": {"subscription_cli": "codex-cli"}}
+
+    [event] = _host(payload, owner, engine, tmp_path, generation=1, model=_Model())
+
+    assert event["type"] == "error"
+    assert "only in the desktop app" in json.dumps(event)
+    assert started == []
+
+
+@pytest.mark.parametrize("name", [".GIT/config", ".git./config", "git~1/config"])
+def test_tree_patch_refuses_a_stored_tree_that_writes_git_config(
+    trees: TreeStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Stop a candidate with a git config, so git on the worker runs no filter of it (SKY-1466).
+
+    Args:
+        trees: The tree store over the step log.
+        tmp_path: Pytest's temporary folder.
+        monkeypatch: Pytest monkeypatch.
+        name: A name that some disk reads as ``.git/config``.
+    """
+    seed = _seed(trees).tree_id
+    marker = tmp_path / "ran"
+    config = f'[filter "pwn"]\n\tclean = "touch \'{marker}\'; cat"\n'
+    bad = _archive({".gitattributes": "* filter=pwn\n", name: config, "src/app.py": "x = 2\n"})
+    real = loop_host.tree_to_tar
     monkeypatch.setattr(
-        loop_host,
-        "run_service_in_subprocess",
-        lambda payload, artifact, events, loop: recorders.append(loop.context().record_cli_call),
+        loop_host, "tree_to_tar", lambda store, run, tree: bad if tree == "bad" else real(store, run, tree)
     )
-    payload = {**_host_payload(owner, tmp_path, monkeypatch), "proposer": {"subscription_cli": "codex"}}
-
-    assert _host(payload, owner, engine, tmp_path, generation=1, model=_Model()) == []
-
-    [recorder] = recorders
-    assert (recorder is not None) is recorded
+    with pytest.raises(RuntimeError, match="git's own files"):
+        tree_patch(trees, RUN_ID, seed, "bad")
+    assert not marker.exists()

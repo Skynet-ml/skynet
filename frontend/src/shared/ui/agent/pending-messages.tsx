@@ -13,6 +13,7 @@ import { formatMsg, msg } from "@/shared/lib/messages";
 import { splitLineComments } from "./line-comments";
 import { splitPastes } from "./pasted-text";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
+import { MovableRow, RemovableRow, RowPresence } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 
 import type { PendingMessage } from "./steer-queue";
@@ -20,6 +21,8 @@ import type { PendingMessage } from "./steer-queue";
 interface PendingMessagesProps {
   sendNowReason?: string;
   paused: boolean;
+  /** The chat's model has no plan mode, so a plan message waits until the user sends it. */
+  noPlanMode?: boolean;
   streaming: boolean;
   queued: readonly PendingMessage[];
   steering: readonly PendingMessage[];
@@ -34,8 +37,8 @@ interface PendingMessagesProps {
 
 const iconButtonClass = cn(
   "inline-flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]",
-  "transition-colors hover:bg-accent/60 hover:text-foreground",
-  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+  "press hover:bg-accent/60 hover:text-foreground",
+  "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
   "disabled:pointer-events-none disabled:opacity-50",
 );
 
@@ -54,6 +57,7 @@ function IconAction({
 function PendingRow({
   item,
   steering,
+  noPlanMode,
   canPromote,
   onPromote,
   onEdit,
@@ -62,6 +66,7 @@ function PendingRow({
 }: {
   item: PendingMessage;
   steering: boolean;
+  noPlanMode: boolean;
   canPromote: boolean;
   onPromote: (id: string) => void;
   onEdit: (id: string) => void;
@@ -71,7 +76,8 @@ function PendingRow({
   const controls = useDragControls();
   const removeLabel = msg("agent.pending.remove");
   return (
-    <Reorder.Item
+    <MovableRow
+      opens
       value={item.id}
       dragListener={false}
       dragControls={controls}
@@ -84,7 +90,7 @@ function PendingRow({
           aria-label={msg("agent.pending.drag")}
           onPointerDown={(e) => controls.start(e)}
           className={cn(
-            "flex h-7 w-4 shrink-0 cursor-grab touch-none items-center justify-center text-muted-foreground [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]",
+            "group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 flex h-7 w-4 shrink-0 cursor-grab touch-none items-center justify-center rounded-md text-muted-foreground transition-colors duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]",
             "active:cursor-grabbing",
           )}
         >
@@ -94,6 +100,10 @@ function PendingRow({
       {item.uncertain ? (
         <TooltipButton tooltip={msg("agent.pending.uncertain_description")} side="top">
           <button type="button" className="shrink-0 px-1.5 text-xs text-muted-foreground max-[400px]:max-w-16 max-[400px]:truncate">{msg("agent.pending.uncertain")}</button>
+        </TooltipButton>
+      ) : noPlanMode && item.mode === "plan" && !steering ? (
+        <TooltipButton tooltip={msg("agent.pending.no_plan_mode_description")} side="top">
+          <button type="button" className="shrink-0 px-1.5 text-xs text-muted-foreground max-[400px]:max-w-16 max-[400px]:truncate">{msg("agent.pending.no_plan_mode")}</button>
         </TooltipButton>
       ) : steering ? (
         <TooltipButton tooltip={msg("agent.pending.steering")} side="top">
@@ -108,21 +118,21 @@ function PendingRow({
           </span>
         </TooltipButton>
       )}
-      <p className="min-w-0 flex-1 truncate text-sm" title={previewText(item.text)}>
-        {previewText(item.text)}
+      <p dir="auto" className="min-w-0 flex-1 truncate text-sm" title={previewText(item)}>
+        {previewText(item)}
       </p>
       {!steering && canPromote && !item.uncertain && (
         <IconAction label={msg("agent.pending.steer")} onClick={() => onPromote(item.id)}>
           <ArrowBendDownRight className="size-4 rtl:-scale-x-100" />
         </IconAction>
       )}
-      <IconAction label={msg("agent.pending.edit")} onClick={() => onEdit(item.id)} disabled={item.pulling}>
+      <IconAction label={msg("agent.pending.edit")} onClick={() => onEdit(item.id)} disabled={item.pulling || !!item.extra}>
         <PencilSimple className="size-4" />
       </IconAction>
       <IconAction label={removeLabel} onClick={() => onRemove(item.id)} disabled={item.pulling}>
         <Trash className="size-4" />
       </IconAction>
-    </Reorder.Item>
+    </MovableRow>
   );
 }
 
@@ -142,7 +152,7 @@ function PendingSection({
   onReorder: (ids: string[]) => void;
   rowProps: Pick<
     React.ComponentProps<typeof PendingRow>,
-    "canPromote" | "onPromote" | "onEdit" | "onRemove"
+    "noPlanMode" | "canPromote" | "onPromote" | "onEdit" | "onRemove"
   >;
 }) {
   const [dragOrder, setDragOrder] = React.useState<string[] | null>(null);
@@ -157,15 +167,16 @@ function PendingSection({
     }
     setDragOrder(null);
   };
-  if (items.length === 0) return null;
   return (
     <Reorder.Group axis="y" values={order} onReorder={setDragOrder} className="flex flex-col">
-      {order.map((id) => {
-        const item = byId.get(id);
-        return item ? (
-          <PendingRow key={id} item={item} steering={steering} onDragEnd={commit} {...rowProps} />
-        ) : null;
-      })}
+      <RowPresence>
+        {order.map((id) => {
+          const item = byId.get(id);
+          return item ? (
+            <PendingRow key={id} item={item} steering={steering} onDragEnd={commit} {...rowProps} />
+          ) : null;
+        })}
+      </RowPresence>
     </Reorder.Group>
   );
 }
@@ -176,9 +187,18 @@ function PendingSection({
  * follow-ups queued to run as their own turns once it is done. Rows can be
  * dragged to reorder, steered, deleted or pulled back for editing.
  */
-export function PendingMessages({
+export function PendingMessages(props: PendingMessagesProps) {
+  return (
+    <RowPresence>
+      {(props.queued.length > 0 || props.steering.length > 0) && <Tray key="tray" {...props} />}
+    </RowPresence>
+  );
+}
+
+function Tray({
   sendNowReason,
   paused,
+  noPlanMode = false,
   streaming,
   queued,
   steering,
@@ -189,10 +209,11 @@ export function PendingMessages({
   onReorderQueued,
   onReorderSteering,
 }: PendingMessagesProps) {
-  if (queued.length === 0 && steering.length === 0) return null;
-  const rowProps = { canPromote, onPromote, onEdit, onRemove };
+  const rowProps = { noPlanMode, canPromote, onPromote, onEdit, onRemove };
   return (
-    <div
+    <RemovableRow
+      as="div"
+      opens
       aria-label={msg("agent.pending.list_label")}
       role="group"
       className="mx-3 rounded-t-xl border border-b-0 border-border bg-muted/40 p-1"
@@ -210,15 +231,16 @@ export function PendingMessages({
         onReorder={onReorderQueued}
         rowProps={rowProps}
       />
-    </div>
+    </RemovableRow>
   );
 }
 
 /** A queued message's one-line preview, with files, pastes and line comments named instead of dumped. */
-function previewText(text: string): string {
+function previewText({ text, extra }: PendingMessage): string {
   const { rest, comments } = splitLineComments(text);
   const { text: typed, pastes, files } = splitPastes(rest);
   const label = [
+    ...(extra?.media ?? []).map((file) => `[${file.name}]`),
     ...files.map((file) => `[${file.name}]`),
     ...pastes.map(() => `[${msg("shared.agent.pasted_text")}]`),
     ...(comments.length

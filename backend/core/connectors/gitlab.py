@@ -721,7 +721,7 @@ def resolve_commit(token: str, repository: str, branch: str | None) -> str:
         return str(get_json(url, provider=PROVIDER, headers=_headers(token))["id"])
     except DomainError as error:
         if error.code == "connectors.rate_limited":
-            raise RepoRateLimitError(rate_limit_message("GitLab", not token)) from error
+            raise RepoRateLimitError(rate_limit_message("GitLab")) from error
         raise RepoFetchError(f"GitLab could not find {repository} at '{branch or 'its default branch'}'.") from error
 
 

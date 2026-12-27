@@ -1,13 +1,25 @@
-import type { GeneralistAgentHandlers } from "./stream";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { parseStoredModelParts } from "./stored-model-tags.ts";
+import type { GeneralistAgentHandlers, SavedTimes } from "./stream";
 import type {
+  PullRequestApproval,
   ApprovalKind,
   ApprovalOffer,
-  ContextUsage,
   FileChange,
   ProviderNotice,
+  ScheduleApproval,
+  SchedulePlan,
   UserInputQuestion,
 } from "./types";
-import type { TodoList, TodoStep } from "@/shared/ui/agent/types";
+import type { AccountLimit, TodoList, TodoStep } from "@/shared/ui/agent/types";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { parseStartSteps } from "./start-steps.ts";
+import type {
+  ContextCountMethod,
+  ContextItem,
+  ContextReport,
+  ContextRowReport,
+} from "@/shared/ui/agent/context-usage";
 
 /** True when `value` is the auto-review's `{denied: true}` block. */
 function isDenial(value: unknown): value is { denied: true } {
@@ -36,9 +48,53 @@ function offers(value: unknown): ApprovalOffer[] | undefined {
   return known.length ? known : undefined;
 }
 
+/** What a schedule will run and when, or undefined when a part is missing: the card never guesses a rule. */
+function schedulePlan(fields: Record<string, unknown>): SchedulePlan | undefined {
+  const { kind, rule } = fields;
+  const prompt = text(fields.prompt);
+  const seconds = num(fields.interval_seconds);
+  const known =
+    kind === "once" ||
+    kind === "self_paced" ||
+    (kind === "interval" && seconds !== null) ||
+    (kind === "calendar" && typeof rule === "object" && rule !== null);
+  if (!known || !prompt) return undefined;
+  return {
+    kind,
+    interval_seconds: seconds,
+    rule: (rule as SchedulePlan["rule"]) ?? null,
+    timezone: text(fields.timezone) ?? "UTC",
+    next_at: text(fields.next_at) ?? null,
+    target: fields.target === "new_chat" ? "new_chat" : "chat",
+    prompt,
+  };
+}
+
+/** The schedule an approval is about, or undefined when the server names none. */
+function scheduleApproval(value: unknown): ScheduleApproval | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const fields = value as Record<string, unknown>;
+  const mode = text(fields.trust_mode);
+  return mode
+    ? {
+        title: text(fields.title) ?? null,
+        chat_title: text(fields.chat_title) ?? null,
+        this_chat: fields.this_chat === true,
+        trust_mode: mode,
+        plan: schedulePlan(fields),
+      }
+    : undefined;
+}
+
 /** A non-empty string, else undefined. */
 function text(value: unknown): string | undefined {
   return typeof value === "string" && value ? value : undefined;
+}
+
+/** The saved times of the turn's write, when the server names them. */
+function savedTimes(data: Record<string, unknown>): SavedTimes {
+  const at = text(data.updated_at);
+  return at ? { updated_from: text(data.updated_from) ?? null, updated_at: at } : {};
 }
 
 /** A finite number, else null. */
@@ -85,6 +141,7 @@ function inputQuestions(value: unknown): UserInputQuestion[] {
     const item = record(raw);
     const id = text(item.id);
     const question = text(item.question) ?? "";
+    const link = text(item.link) ?? "";
     if (!id) return [];
     const options = list(item.options).flatMap((opt) => {
       const o = record(opt);
@@ -98,6 +155,10 @@ function inputQuestions(value: unknown): UserInputQuestion[] {
         header: String(item.header ?? ""),
         options,
         multiSelect: item.multi_select === true,
+        ...(item.optional === true ? { optional: true } : {}),
+        ...(item.skippable === true ? { skippable: true } : {}),
+        ...(item.confirm === true ? { confirm: true } : {}),
+        ...(/^https?:\/\//i.test(link) ? { link } : {}),
       },
     ];
   });
@@ -114,13 +175,39 @@ function todoSteps(value: unknown): TodoStep[] {
     const status = TODO_STATUSES.includes(String(item.status))
       ? (item.status as TodoStep["status"])
       : "pending";
-    return [{ step, status }];
+    const activeForm = text(item.active_form);
+    return [activeForm ? { step, status, activeForm } : { step, status }];
   });
 }
 
+/** A `context_usage` event's rows; a row without an id or a token count drops out. */
+function contextRows(value: unknown): ContextRowReport[] {
+  return list(value).flatMap((raw) => {
+    const item = record(raw);
+    const id = text(item.id);
+    const tokens = num(item.tokens);
+    if (!id || tokens === null || tokens < 0) return [];
+    const items = contextItems(item.items);
+    return [items.length ? { id, tokens, items } : { id, tokens }];
+  });
+}
+
+/** What a row holds. An empty name is the sum of the items the backend left out. */
+function contextItems(value: unknown): ContextItem[] {
+  return list(value).flatMap((raw) => {
+    const item = record(raw);
+    const tokens = num(item.tokens);
+    if (typeof item.name !== "string" || tokens === null || tokens < 0) return [];
+    const source = text(item.source);
+    return [source ? { name: item.name, tokens, source } : { name: item.name, tokens }];
+  });
+}
+
+const COUNT_METHODS: readonly unknown[] = ["vendor", "tokenizer", "estimate", "cli"];
+
 /** A `context_usage` event's numbers. */
-function contextUsage(data: Record<string, unknown>): ContextUsage {
-  return {
+function contextUsage(data: Record<string, unknown>): ContextReport {
+  const report: ContextReport = {
     usedTokens: num(data.used_tokens),
     contextWindow: num(data.context_window),
     inputTokens: num(data.input_tokens),
@@ -128,13 +215,39 @@ function contextUsage(data: Record<string, unknown>): ContextUsage {
     outputTokens: num(data.output_tokens),
     costUsd: num(data.cost_usd),
   };
+  // The popover's fields come only when the route sends them; a route
+  // without a split sends no rows, and the popover shows its total only.
+  const threshold = num(data.auto_compact_threshold);
+  const buffer = num(data.buffer_tokens);
+  if (threshold != null) report.autoCompactThreshold = threshold;
+  if (buffer != null) report.bufferTokens = buffer;
+  if (Array.isArray(data.rows)) report.rows = contextRows(data.rows);
+  const countMethod = data.count_method ?? data.countMethod;
+  if (COUNT_METHODS.includes(countMethod)) report.countMethod = countMethod as ContextCountMethod;
+  return report;
+}
+
+/** A limit's accounts; undefined when the notice offers no other account. */
+function accountLimit(raw: unknown): AccountLimit | undefined {
+  const data = record(raw);
+  const named = (value: unknown) => {
+    const row = record(value);
+    return typeof row.id === "string" && row.id ? [{ id: row.id, name: String(row.name ?? "") }] : [];
+  };
+  const [account] = named(data.account);
+  const others = list(data.others).flatMap(named);
+  if (typeof data.provider !== "string" || !account || !others.length) return undefined;
+  const resets = new Date((num(data.resets_at) ?? NaN) * 1000).getTime();
+  return { provider: data.provider, account, others, resetsAt: Number.isNaN(resets) ? null : resets };
 }
 
 /** A `provider_notice`; an unknown level reads as info. */
 function providerNotice(data: Record<string, unknown>): ProviderNotice {
   const level = data.level === "warning" || data.level === "error" ? data.level : "info";
+  const limit = accountLimit(data.limit);
   return {
     level,
+    ...(limit ? { limit } : {}),
     kind: String(data.kind ?? ""),
     message: String(data.message ?? ""),
     retryInS: num(data.retry_in_s),
@@ -143,24 +256,38 @@ function providerNotice(data: Record<string, unknown>): ProviderNotice {
 
 /**
  * A stored turn's notices, with the arrival time `at` that places each among the turn's calls.
- * A CLI compaction is stored with no text: `compacted` words it in the viewer's language.
+ * Skynet's own notices are stored with no text: `words` gives it in the viewer's language, by kind.
  */
-export function storedNotices(raw: unknown, compacted: string): ProviderNotice[] | undefined {
+export function storedNotices(raw: unknown, words: Record<string, string>): ProviderNotice[] | undefined {
   const notices = list(raw).flatMap((item) => {
     const data = record(item);
     const notice = providerNotice(data);
     const at = num(data.at);
-    const message = notice.message || (notice.kind === "compaction" ? compacted : "");
-    return message ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
+    const message = notice.message || words[notice.kind] || "";
+    return message || notice.limit ? [{ ...notice, message, ...(at !== null ? { at } : {}) }] : [];
   });
   return notices.length ? notices : undefined;
 }
 
-/** A stored turn's last to-do list; none when it has no step. */
+/** A stored turn's last to-do list. A list with no step is one that the agent cleared, so it stays. */
 export function storedTodos(raw: unknown): TodoList | undefined {
   const data = record(raw);
-  const steps = todoSteps(data.steps);
-  return steps.length ? { explanation: String(data.explanation ?? ""), steps } : undefined;
+  if (!Array.isArray(data.steps)) return undefined;
+  return {
+    explanation: String(data.explanation ?? ""),
+    steps: todoSteps(data.steps),
+    ...(data.cut_short === true ? { cutShort: true } : {}),
+  };
+}
+
+/** One text or thinking chunk of a subagent, for its own transcript (SKY-1341). */
+export interface SubagentPatch {
+  /** The subagent call's id. */
+  parentId: string;
+  kind: "text" | "thinking";
+  chunk: string;
+  /** UTF-16 units of the earlier text that the chunk replaces. */
+  replace: number;
 }
 
 /**
@@ -177,6 +304,12 @@ export function dispatchGeneralistEvent(
   switch (event) {
     case "reasoning_patch": {
       const replace = count(data.replace);
+      const parentId = text(data.parent_id);
+      // A subagent's thinking belongs to its own transcript, never to the main chat's thinking.
+      if (parentId) {
+        handlers.onSubagentPatch?.({ parentId, kind: "thinking", chunk: String(data.chunk ?? ""), replace });
+        break;
+      }
       if (replace) handlers.onReasoningPatch?.(String(data.chunk ?? ""), replace);
       else handlers.onReasoningPatch?.(String(data.chunk ?? ""));
       break;
@@ -190,6 +323,11 @@ export function dispatchGeneralistEvent(
     case "plan": {
       const text = String(data.text ?? "").trim();
       if (text) handlers.onPlan?.(text);
+      break;
+    }
+    case "start_steps": {
+      const steps = parseStartSteps(data.steps);
+      if (steps.length) handlers.onStartSteps?.(steps);
       break;
     }
     case "tool_pending": {
@@ -207,6 +345,10 @@ export function dispatchGeneralistEvent(
     case "tool_pending_clear":
       handlers.onToolPendingClear?.();
       break;
+    // What the agent can call, so its text can show each name as a tool.
+    case "tool_names":
+      handlers.onToolNames?.(list(data.names).map(String));
+      break;
     case "tool_start": {
       const kind = text(data.kind);
       const parentId = text(data.parent_id);
@@ -217,6 +359,7 @@ export function dispatchGeneralistEvent(
         arguments: (data.arguments as Record<string, unknown>) ?? {},
         ...(kind ? { kind } : {}),
         ...(parentId ? { parentId } : {}),
+        ...(typeof data.stoppable === "boolean" ? { stoppable: data.stoppable } : {}),
       });
       break;
     }
@@ -230,6 +373,11 @@ export function dispatchGeneralistEvent(
         result: data.result,
         ...(changes.length ? { changes } : {}),
         ...(exitCode !== null ? { exitCode } : {}),
+        ...(Array.isArray(data.media) && data.media.length ? { media: data.media } : {}),
+        ...(data.background === true ? { background: true } : {}),
+        ...(data.outcome && typeof data.outcome === "object" ? { outcome: data.outcome } : {}),
+        ...(data.stoppable === false ? { stoppable: false } : {}),
+        ...(text(data.startFailure) ? { startFailure: text(data.startFailure) } : {}),
       });
       break;
     }
@@ -248,17 +396,26 @@ export function dispatchGeneralistEvent(
         id: String(data.id ?? ""),
         tool: String(data.tool ?? ""),
         arguments: (data.arguments as Record<string, unknown>) ?? {},
+        ...(data.exact_numbers && typeof data.exact_numbers === "object"
+          ? { exact_numbers: data.exact_numbers as Record<string, string> }
+          : {}),
         ...(data.chat_rule === true ? { chat_rule: true } : {}),
+        ...(data.comment === true ? { comment: true } : {}),
         ...(isDenial(data.auto_review)
           ? { auto_review: { denied: true as const } }
           : {}),
         ...(isApprovalKind(data.kind) ? { kind: data.kind } : {}),
         ...(typeof data.title === "string" && data.title ? { title: data.title } : {}),
         ...(typeof data.detail === "string" && data.detail ? { detail: data.detail } : {}),
+        ...(data.pull_request && typeof data.pull_request === "object"
+          ? { pull_request: data.pull_request as PullRequestApproval }
+          : {}),
         ...(text(data.reason) ? { reason: text(data.reason) } : {}),
         ...(data.session_scope === false ? { session_scope: false } : {}),
         ...(text(data.session_warning) ? { session_warning: text(data.session_warning) } : {}),
         ...(offers(data.options) ? { options: offers(data.options) } : {}),
+        ...(text(data.parent_id) ? { parentId: text(data.parent_id) } : {}),
+        ...(scheduleApproval(data.schedule) ? { schedule: scheduleApproval(data.schedule) } : {}),
       });
       break;
     case "approval_resolved":
@@ -281,6 +438,7 @@ export function dispatchGeneralistEvent(
       const parentId = text(data.parent_id);
       const chunk = String(data.chunk ?? "");
       const replace = count(data.replace);
+      if (parentId) handlers.onSubagentPatch?.({ parentId, kind: "text", chunk, replace });
       if (phase || parentId || replace)
         handlers.onMessagePatch?.(chunk, {
           ...(phase ? { phase } : {}),
@@ -293,26 +451,41 @@ export function dispatchGeneralistEvent(
     case "user_input_request": {
       const requestId = text(data.request_id);
       const questions = inputQuestions(data.questions);
-      if (requestId && questions.length) handlers.onUserInputRequest?.({ requestId, questions });
+      const parentId = text(data.parent_id);
+      if (requestId && questions.length)
+        handlers.onUserInputRequest?.({ requestId, questions, ...(parentId ? { parentId } : {}) });
       break;
     }
     case "user_input_resolved": {
       const requestId = text(data.request_id);
-      if (requestId) handlers.onUserInputResolved?.(requestId);
+      if (requestId) handlers.onUserInputResolved?.(requestId, data.expired === true);
+      break;
+    }
+    case "user_input_undelivered": {
+      const questions = inputQuestions(data.questions);
+      const answers = Object.fromEntries(
+        Object.entries(record(data.answers)).map(([id, values]) => [
+          id,
+          list(values).filter((v): v is string => typeof v === "string"),
+        ]),
+      );
+      if (questions.length) handlers.onUserInputUndelivered?.({ questions, answers });
       break;
     }
     case "todo_update":
       handlers.onTodoUpdate?.({
         explanation: String(data.explanation ?? ""),
-        steps: todoSteps(data.steps),
+        // A list the CLI removed leaves the panel, as an empty one does.
+        steps: data.status === "superseded" ? [] : todoSteps(data.steps),
       });
       break;
     case "context_usage":
-      handlers.onContextUsage?.(contextUsage(data));
+      if (data.live === true) handlers.onContextUsage?.(contextUsage(data), true);
+      else handlers.onContextUsage?.(contextUsage(data));
       break;
     case "provider_notice": {
       const notice = providerNotice(data);
-      if (notice.message) handlers.onProviderNotice?.(notice);
+      if (notice.message || notice.limit) handlers.onProviderNotice?.(notice);
       break;
     }
     case "prompt_suggestions": {
@@ -329,6 +502,22 @@ export function dispatchGeneralistEvent(
       if (typeof objective === "string") handlers.onGoalUpdate?.({ objective, status: String(data.status ?? "") });
       break;
     }
+    case "subagent_waiting":
+      if (data.id) handlers.onSubagentWaiting?.({ id: String(data.id), waiting: data.waiting === true });
+      break;
+    case "background_end":
+      if (data.id && data.backgroundEnd) {
+        handlers.onBackgroundEnd?.({
+          id: String(data.id),
+          backgroundEnd: String(data.backgroundEnd),
+          ...(typeof data.backgroundEndedAt === "number" ? { backgroundEndedAt: data.backgroundEndedAt } : {}),
+          ...(text(data.backgroundReason) ? { backgroundReason: text(data.backgroundReason) } : {}),
+          ...(typeof data.backgroundExitCode === "number" ? { backgroundExitCode: data.backgroundExitCode } : {}),
+          ...(text(data.backgroundOutput) ? { backgroundOutput: text(data.backgroundOutput) } : {}),
+          ...(text(data.backgroundReport) ? { backgroundReport: text(data.backgroundReport) } : {}),
+        });
+      }
+      break;
     case "message_reset":
       handlers.onMessageReset?.();
       break;
@@ -341,6 +530,7 @@ export function dispatchGeneralistEvent(
       handlers.onSteerApplied?.({
         ids: Array.isArray(data.ids) ? data.ids.map(String) : [],
         text: String(data.text ?? ""),
+        modelParts: parseStoredModelParts(String(data.text ?? ""), data.model_parts),
         ...(typeof data.message_id === "number" ? { message_id: data.message_id } : {}),
       });
       break;
@@ -349,6 +539,8 @@ export function dispatchGeneralistEvent(
         conversation_id: String(data.conversation_id ?? ""),
         title: String(data.title ?? ""),
         ...(typeof data.user_message_id === "number" ? { user_message_id: data.user_message_id } : {}),
+        ...(data.after_wake === true ? { after_wake: true } : {}),
+        ...savedTimes(data),
       });
       break;
     case "conversation_title":
@@ -366,6 +558,7 @@ export function dispatchGeneralistEvent(
         model: typeof rawModel === "string" && rawModel.length > 0 ? rawModel : null,
         served_model: typeof rawServed === "string" && rawServed.length > 0 ? rawServed : null,
         stats: data.stats ?? null,
+        ...savedTimes(data),
       });
       break;
     }
@@ -395,6 +588,9 @@ export function dispatchGeneralistEvent(
       handlers.onError(
         String(data.error ?? unknownError()),
         typeof data.code === "string" ? data.code : undefined,
+        data.params && typeof data.params === "object"
+          ? (data.params as Record<string, unknown>)
+          : undefined,
       );
       break;
   }

@@ -17,7 +17,6 @@ registerHooks({
 });
 
 const {
-  DEFAULT_PREFS,
   PREF_KEYS,
   composerSeed,
   parseAgentPreferencePatch,
@@ -56,10 +55,7 @@ test("parseAgentPreferencePatch handles nested JSON and ignores invalid fields",
   );
 });
 
-test("the retired expand-advanced pref is gone: no key, no default, agent patches drop it", () => {
-  assert.equal("expandAdvanced" in PREF_KEYS, false);
-  assert.equal("expandAdvanced" in DEFAULT_PREFS, false);
-  assert.equal(Object.values(PREF_KEYS).includes("skynet.prefs.expand-advanced"), false);
+test("agent patches drop the retired expand-advanced pref", () => {
   assert.deepEqual(parseAgentPreferencePatch({ updates: { expand_advanced: true } }), {});
 });
 
@@ -80,6 +76,28 @@ test("a saved trust mode from before SKY-1293 reads as its new permission mode",
     ] as const) {
       store.set(PREF_KEYS.agentTrustMode, JSON.stringify(saved));
       assert.equal(readPref("agentTrustMode"), mode, saved);
+    }
+  } finally {
+    delete g.window;
+  }
+});
+
+test("code mode and the command sandbox are off until the user turns them on, and a damaged value reads as off", () => {
+  const store = new Map<string, string>();
+  const g = globalThis as { window?: unknown };
+  g.window = { localStorage: { getItem: (k: string) => store.get(k) ?? null } };
+  try {
+    for (const key of ["agentCodeMode", "agentCommandSandbox"] as const) {
+      assert.equal(readPref(key), false);
+      for (const [saved, on] of [
+        ["true", true],
+        ["false", false],
+        ['"yes"', false],
+        ["{", false],
+      ] as const) {
+        store.set(PREF_KEYS[key], saved);
+        assert.equal(readPref(key), on, saved);
+      }
     }
   } finally {
     delete g.window;

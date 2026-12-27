@@ -86,6 +86,7 @@ class BoxState:
     status: str = "running"
     egress: Any = None
     files: dict[str, bytes] = field(default_factory=dict)
+    owners: dict[str, str | None] = field(default_factory=dict)
     dirs: set[str] = field(default_factory=lambda: {"/", "/tmp"})
 
 
@@ -379,12 +380,13 @@ class FakeSailbox:
             stderr_truncated=False,
         )
 
-    async def _write(self, path: str, data: Any) -> None:
+    async def _write(self, path: str, data: Any, *, user: str | None = None) -> None:
         """Write a file whose parent directory exists.
 
         Args:
             path: The absolute path.
             data: A binary file object.
+            user: The owner of the file; ``None`` is the image's user.
 
         Raises:
             FakeSailError: The parent directory does not exist.
@@ -392,6 +394,7 @@ class FakeSailbox:
         if str(PurePosixPath(path).parent) not in self._box.dirs:
             raise FakeSailError("no parent directory")
         self._box.files[path] = data.read()
+        self._box.owners[path] = user
 
     @contextlib.asynccontextmanager
     async def _read_stream(self, path: str) -> AsyncIterator[FakeStream]:
@@ -759,6 +762,18 @@ async def test_exec_uses_the_current_output_sink(fake_sdk: FakeCloud) -> None:
         with use_output_sink(lambda stream, text: chunks.append((stream, text))):
             await env.exec("echo sink")
     assert chunks == [("stdout", "sink\n")]
+
+
+async def test_only_a_root_mailbox_file_is_owned_by_root(fake_sdk: FakeCloud) -> None:
+    """Give root the files of the root model mailbox, so the box user cannot change a file that root runs.
+
+    Args:
+        fake_sdk: The fake Sail cloud.
+    """
+    mailbox, plain = "/tmp/.app-root-model-1/proxy.py", "/tmp/.app-root-model-1/../a.txt"
+    async with SailEnvironment(_spec()) as env:
+        await env.upload_files({mailbox: "x", plain: "y"})
+        assert env._sailbox._box.owners == {mailbox: "0:0", plain: None}
 
 
 async def test_download_probes_after_an_unknown_read_error(fake_sdk: FakeCloud) -> None:

@@ -1,14 +1,16 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { StorageUsageBar } from "@/shared/ui/progress-bar";
 import { Fragment, type ReactElement, type ReactNode } from "react";
 import Link from "next/link";
 import { CaretRight, Coins, Database } from "@/shared/ui/icons";
 import { formatCentsUsd, LinkAccountPrompt, useBalance } from "@/features/billing";
 import { datasetHref } from "@/features/artifacts";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
-import { formatBytes } from "@/shared/lib/formatters";
+import { formatBytes, signedAmount } from "@/shared/lib/formatters";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
@@ -33,7 +35,7 @@ function WorkspaceSection({
   children: ReactNode;
 }) {
   const header = (
-    <span className="flex min-w-0 items-center gap-2">
+    <span className="flex w-full min-w-0 items-center gap-2">
       <span className="flex shrink-0 items-center justify-center text-muted-foreground">
         {icon}
       </span>
@@ -52,7 +54,7 @@ function WorkspaceSection({
       {href ? (
         <Link
           href={href}
-          className="flex min-h-[44px] items-center rounded-md focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 lg:min-h-0"
+          className="flex min-h-[44px] items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
         >
           {header}
         </Link>
@@ -60,7 +62,7 @@ function WorkspaceSection({
         <button
           type="button"
           onClick={onOpen}
-          className="min-h-[44px] w-full cursor-pointer rounded-md text-start focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 lg:min-h-0"
+          className="flex min-h-[44px] w-full cursor-pointer items-center rounded-md text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
         >
           {header}
         </button>
@@ -74,7 +76,7 @@ function ItemRow({ href, name, meta }: { href: string; name: string; meta: strin
   return (
     <Link
       href={href}
-      className="flex min-h-[44px] items-center justify-between gap-3 rounded-md text-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 lg:min-h-0"
+      className="flex min-h-[44px] items-center justify-between gap-3 rounded-md text-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
     >
       <span
         className="min-w-0 truncate text-foreground/80 hover:underline underline-offset-2"
@@ -82,9 +84,7 @@ function ItemRow({ href, name, meta }: { href: string; name: string; meta: strin
       >
         {name}
       </span>
-      <span className="shrink-0 text-muted-foreground tabular-nums" dir="ltr">
-        {meta}
-      </span>
+      <span className="shrink-0 text-muted-foreground tabular-nums">{meta}</span>
     </Link>
   );
 }
@@ -120,7 +120,7 @@ function SectionSkeleton({ children }: { children: ReactNode }) {
   return (
     <div aria-hidden="true" className="min-w-0 p-4 sm:p-5 lg:flex-1">
       <div className={cn("flex items-center gap-2 text-xs", TAP_ROW_CLASS)}>
-        <Skeleton width={24} height={24} borderRadius={6} />
+        <Skeleton width={14} height={14} borderRadius={4} />
         <Skeleton width={104} height={12} />
         <Skeleton width={16} height={12} />
       </div>
@@ -129,26 +129,33 @@ function SectionSkeleton({ children }: { children: ReactNode }) {
   );
 }
 
+const DATASETS_KEY = "dashboard:strip-datasets";
+const ACTIVITY_KEY = "dashboard:strip-activity";
+const boneWidth = (row: number) => 148 - (row % 3) * 26;
+
 function BalanceSectionSkeleton() {
+  const rows = useSkeletonRows(ACTIVITY_KEY, 18, 3);
   return (
     <SectionSkeleton>
       <div className="text-xl leading-none">
         <Skeleton width={64} height={20} />
       </div>
-      <RowSkeleton nameWidth={148} />
-      <RowSkeleton nameWidth={96} />
-      <RowSkeleton nameWidth={120} />
+      {Array.from({ length: rows }, (_, i) => (
+        <RowSkeleton key={i} nameWidth={boneWidth(i)} />
+      ))}
     </SectionSkeleton>
   );
 }
 
 /** Loading band at the loaded geometry; the dashboard skeleton reuses it so the two never drift. */
 export function WorkspaceStripSkeleton() {
+  const datasets = useSkeletonRows(DATASETS_KEY, 18, 2);
   return (
     <div className="flex flex-col border-t border-border/50 first:border-t-0 lg:flex-row lg:items-stretch">
       <SectionSkeleton>
-        <RowSkeleton nameWidth={112} link />
-        <RowSkeleton nameWidth={144} link />
+        {Array.from({ length: datasets }, (_, i) => (
+          <RowSkeleton key={i} nameWidth={boneWidth(i)} link />
+        ))}
         <div className="mt-1 flex items-center gap-2 text-[0.6875rem]">
           <Skeleton height={4} borderRadius={999} containerClassName="flex-1" />
           <Skeleton width={96} height={11} />
@@ -175,9 +182,12 @@ export function WorkspaceStrip() {
   const { shownWallet, shown } = useBalance();
   const activity = shownWallet?.usage ?? [];
   const walletLoading = shown.loading;
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const hostedAvailable = useHostedFeaturesAvailable();
   const locale = getActiveIntlLocale();
+
+  useRememberedCount(DATASETS_KEY, !loading && datasets ? datasets.recent.length : null);
+  useRememberedCount(ACTIVITY_KEY, shownWallet ? Math.min(activity.length, 3) : null);
 
   if (loading) return <WorkspaceStripSkeleton />;
   if (!datasets && walletLoading) return null;
@@ -209,7 +219,7 @@ export function WorkspaceStrip() {
               key={d.id}
               href={datasetHref(d.id)}
               name={d.name}
-              meta={formatMsg("datasets.count.rows", { count: d.row_count })}
+              meta={formatMsg("datasets.count.rows", { count: d.row_count.toLocaleString(locale) })}
             />
           ))
         )}
@@ -220,6 +230,10 @@ export function WorkspaceStrip() {
               over={datasets.usage.used_bytes > datasets.usage.quota_bytes}
               size="sm"
               className="w-auto flex-1"
+              aria-label={formatMsg("storage.quota.usage", {
+                used: formatBytes(datasets.usage.used_bytes),
+                total: formatBytes(datasets.usage.quota_bytes),
+              })}
             />
           )}
           <span className="shrink-0 text-[0.6875rem] text-muted-foreground tabular-nums" dir="ltr">
@@ -248,10 +262,17 @@ export function WorkspaceStrip() {
         ) : (
           <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1">
             <span
-              dir="ltr"
+              dir="auto"
               className="text-xl font-bold leading-none tracking-tight text-foreground tabular-nums"
             >
-              {shown.hosted && !shown.available ? "—" : formatCentsUsd(shown.totalCents, locale)}
+              {shown.hosted && !shown.available ? (
+                "—"
+              ) : (
+                <AnimatedNumber
+                  value={shown.totalCents}
+                  format={(value) => formatCentsUsd(value, locale)}
+                />
+              )}
             </span>
           </div>
         )}
@@ -268,10 +289,8 @@ export function WorkspaceStrip() {
                   "shrink-0 tabular-nums",
                   entry.cents > 0 ? "text-[var(--success)]" : "text-muted-foreground",
                 )}
-                dir="ltr"
               >
-                {entry.cents > 0 ? "+" : ""}
-                {formatCentsUsd(entry.cents, locale)}
+                {signedAmount(entry.cents, formatCentsUsd(entry.cents, locale))}
               </span>
             </div>
           ))

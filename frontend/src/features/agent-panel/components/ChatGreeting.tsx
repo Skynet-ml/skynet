@@ -132,7 +132,7 @@ export function ChatGreeting({ name }: { name: string | null | undefined }) {
       style={{ transitionDuration: `${FADE_MS}ms` }}
     >
       <p
-        className="text-balance text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1.5rem,3.2vw,2.25rem)] font-medium leading-tight tracking-tight text-foreground"
+        className="text-balance text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1.5rem,3.2vw,2.25rem)] font-medium leading-tight tracking-tight text-foreground dark:font-[550] dark:tracking-[-0.03em]"
         dir="auto"
       >
         <TypedLine key={run} text={text} />
@@ -145,11 +145,12 @@ export function ChatGreeting({ name }: { name: string | null | undefined }) {
           startMs={welcomeEnd}
           endless
           className="mt-4 text-foreground"
+          flipClassName="text-primary"
         />
       ) : (
         <p
           key={run}
-          className="mt-3 text-balance text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1.5rem,3.2vw,2.25rem)] font-medium leading-tight tracking-tight text-muted-foreground"
+          className="mt-3 text-balance text-center [font-family:var(--font-display)] [font-optical-sizing:auto] text-[clamp(1.5rem,3.2vw,2.25rem)] font-medium leading-tight tracking-tight text-muted-foreground dark:font-[550] dark:tracking-[-0.03em] dark:text-primary"
           dir="auto"
         >
           {question.split(" ").map((word, i) => (

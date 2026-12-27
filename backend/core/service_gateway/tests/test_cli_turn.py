@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -22,11 +23,12 @@ from mcp import ClientSession, types
 from mcp.client.streamable_http import streamable_http_client
 
 from core.exceptions import ServiceError
-from core.local.chat_providers import registry
+from core.local.chat_providers import claude, registry
 from core.local.chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
     ChatMode,
+    ContextItem,
     ProviderEvent,
     ProviderModel,
     ReasoningDelta,
@@ -35,17 +37,21 @@ from core.local.chat_providers.base import (
     ToolFinished,
     ToolStarted,
     TurnCompleted,
+    UsageUpdated,
 )
+from core.local.chat_providers.context_split import row_items
 from core.models import ModelConfig
-from core.service_gateway.agents import cli_turn, generalist
-from core.service_gateway.agents.agent_program import SUBMIT_TOOL
+from core.service_gateway.agents import cli_turn, deferred_tools, generalist
+from core.service_gateway.agents.agent_program import SUBMIT_TOOL, AgentProgram
 from core.service_gateway.agents.approval_choices import ApprovalChoice
 from core.service_gateway.agents.generalist import (
+    SUBAGENT_EXCLUDED_TOOLS,
     ApprovalRegistry,
     _TurnAuthoringFlag,
     _wrap_tool_with_approval,
     approval_key,
 )
+from core.service_gateway.agents.subagents import subagent_mcp_url, tag_parent
 
 # A script gets the session config and the provider, and yields the turn's events.
 Script = Callable[[SessionConfig, "_FakeProvider"], AsyncIterator[ProviderEvent]]
@@ -108,7 +114,7 @@ class _FakeFactory:
     provider_id = "fake"
     label = "Fake CLI"
     binary = "fake"
-    capabilities: frozenset[str] = frozenset()
+    capabilities: frozenset[str] = frozenset({"auto_review"})
 
     def __init__(self, script: Script) -> None:
         """Bind the factory to the script every session plays.
@@ -186,17 +192,18 @@ def _events(*events: ProviderEvent) -> Script:
     return script
 
 
-def _program(*tools: dspy.Tool) -> Any:
+def _program(*tools: dspy.Tool, owed: Callable[[bool], str | None] | None = None) -> Any:
     """Build a program double with the given tools and a ``submit`` tool.
 
     Args:
         *tools: The program's tools.
+        owed: Returns the work that the turn must still do.
 
     Returns:
-        An object with a ``tools`` mapping, which is all the runner reads.
+        An object with the ``tools`` mapping and the ``owed`` check, which is all the runner reads.
     """
     submit = dspy.Tool(func=lambda: "done", name=SUBMIT_TOOL, desc="end", args={}, arg_types={}, arg_desc={})
-    return SimpleNamespace(tools={tool.name: tool for tool in (*tools, submit)})
+    return SimpleNamespace(tools={tool.name: tool for tool in (*tools, submit)}, owed=owed)
 
 
 def _tool(name: str) -> dspy.Tool:
@@ -264,9 +271,9 @@ async def _turn(
 
 
 async def test_a_slash_command_reaches_the_cli_as_typed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A slash command goes to the CLI with no wrapper, unless a new session must get the history first.
+    """A slash command goes to the CLI alone, and the next message brings the history that the session lacks.
 
-    The chat then stores no turn count, as the command may start no CLI turn.
+    The chat stores no turn count after a command, as the command may start no CLI turn.
 
     Args:
         monkeypatch: Installs the fake provider.
@@ -274,17 +281,153 @@ async def test_a_slash_command_reaches_the_cli_as_typed(monkeypatch: pytest.Monk
     """
     factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
     history = [{"role": "user", "content": "earlier"}]
-    first: list[dict[str, Any]] = []
-    second: list[dict[str, Any]] = []
-    await _turn(_program(), tmp_path, first, history=history, message="/goal ship it")
-    await _turn(_program(), tmp_path, second, history=history, message="/compact")
-    wrapped, typed = (session.prompts[0] for session in factory.sessions)
-    assert "earlier" in wrapped
-    assert "<user_message>\n/goal ship it\n</user_message>" in wrapped
-    assert typed == "/compact"
-    # A slash command may start no CLI turn, so the chat keeps no turn count after it.
-    assert [event["event"] for event in first].count("cli_session") == 1
-    assert "cli_session" not in [event["event"] for event in second]
+    turns: list[list[dict[str, Any]]] = []
+    for message in ("/goal ship it", "/compact", "go on", "/compact", "more"):
+        turns.append([])
+        await _turn(_program(), tmp_path, turns[-1], history=history, message=message)
+    prompts = [session.prompts[0] for session in factory.sessions]
+    assert prompts[:2] == ["/goal ship it", "/compact"]
+    assert "earlier" in prompts[2]
+    assert "<user_message>\ngo on\n</user_message>" in prompts[2]
+    # The session holds the history now.
+    assert prompts[3] == "/compact"
+    assert "earlier" not in prompts[4]
+    names = [[event["event"] for event in events] for events in turns]
+    # Only the first command opened a session that lacks the chat, so only it tells the user.
+    assert [turn.count("provider_notice") for turn in names] == [1, 0, 0, 0, 0]
+    assert not any("cli_session" in turn for turn in (names[0], names[1], names[3]))
+
+
+async def test_a_cli_context_split_reaches_the_event(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The turn's ``context_usage`` holds the CLI's parts and count method; a total alone adds neither (SKY-1456).
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    rows = (("system_prompt", 100), ("connector_tools", 90), ("memory_files", 600))
+    parts = {
+        "connector_tools": [ContextItem("search", 90, "docs")],
+        "memory_files": [ContextItem(f"notes/{index}.md", 10) for index in range(60)],
+    }
+    split = UsageUpdated(790, rows=rows, row_items=row_items(rows, parts), count_method="cli")
+    sent = []
+    for usage in (split, UsageUpdated(790)):
+        _install(monkeypatch, _events(usage, TurnCompleted(resume_id="s", stop_reason="end_turn")))
+        events: list[dict[str, Any]] = []
+        await _turn(_program(), tmp_path, events)
+        sent.append([event["data"] for event in events if event["event"] == "context_usage"][-1])
+    system, connector, memory = sent[0]["rows"]
+    assert system == {"id": "system_prompt", "tokens": 100}
+    assert connector == {
+        "id": "connector_tools",
+        "tokens": 90,
+        "items": [{"name": "search", "tokens": 90, "source": "docs"}],
+    }
+    # At most 50 items: the last one has no name and holds the other 11 files.
+    assert len(memory["items"]) == 50
+    assert memory["items"][0] == {"name": "notes/0.md", "tokens": 10}
+    assert memory["items"][-1] == {"name": "", "tokens": 110}
+    assert sent[0]["count_method"] == "cli"
+    assert sent[1]["rows"] == []
+    assert "count_method" not in sent[1]
+
+
+@pytest.mark.parametrize("message", ["/tmp/notes is the folder", "/tmp/a.txt"])
+async def test_a_path_brings_the_history_to_a_new_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, message: str
+) -> None:
+    """A message that starts with a path is no command, so a new session gets the history with it.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        message: The message.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+    await _turn(_program(), tmp_path, [], history=[{"role": "user", "content": "earlier"}], message=message)
+    assert "earlier" in factory.sessions[0].prompts[0]
+
+
+async def test_a_command_after_a_lost_session_runs_alone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A command whose session is gone runs alone in a new session, and the history follows.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Lose session "s", and answer in a new one.
+
+        Args:
+            config: The session config.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        if config.resume_id == "s":
+            yield TurnCompleted(resume_id=None, stop_reason="error", error="gone", resume_failed=True)
+        else:
+            yield TurnCompleted(resume_id=config.resume_id or "new", stop_reason="end_turn")
+
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+    await _turn(_program(), tmp_path, [], message="first")
+    factory.script = script
+    history = [{"role": "user", "content": "first"}]
+    events: list[dict[str, Any]] = []
+    await _turn(_program(), tmp_path, events, history=history, message="/review now")
+    await _turn(_program(), tmp_path, [], history=history, message="go on")
+    prompts = [prompt for session in factory.sessions[1:] for prompt in session.prompts]
+    assert prompts[:2] == ["/review now", "/review now"]
+    assert "<conversation>\nuser: first" in prompts[2]
+    assert "provider_notice" in [event["event"] for event in events]
+
+
+async def test_an_unknown_command_ends_with_a_clear_error_and_keeps_the_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A command that the CLI does not have fails by name, and the next message resumes the same session.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+    await _turn(_program(), tmp_path, [], message="first")
+    factory.script = _events(TurnCompleted(resume_id="s", stop_reason="error", unknown_command="gone"))
+    with pytest.raises(ServiceError) as raised:
+        await _turn(_program(), tmp_path, [], message="/gone x")
+    assert raised.value.code == "agent.cli.unknown_command"
+    assert raised.value.params == {"command": "\u2066/gone\u2069", "cli": "Fake CLI"}
+    factory.script = _events(TurnCompleted(resume_id="s", stop_reason="end_turn"))
+    await _turn(_program(), tmp_path, [], message="go on")
+    assert factory.sessions[-1].configs[0].resume_id == "s"
+
+
+async def test_the_history_holds_no_command_for_a_cli_that_runs_one_anywhere(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A CLI that runs a command inside a message gets the earlier commands with marks.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    history = [
+        {"role": "user", "content": "/goal old one"},
+        {"role": "assistant", "content": "Try /plan next."},
+    ]
+    for anywhere in (True, False):
+        factory = _install(monkeypatch, _events(TurnCompleted(resume_id="s", stop_reason="end_turn")))
+        monkeypatch.setattr(factory, "commands_anywhere", anywhere, raising=False)
+        await _turn(_program(), tmp_path / str(anywhere), [], history=history, message="go on")
+        prompt = factory.sessions[0].prompts[0]
+        assert ("/goal" in prompt) is not anywhere
+        assert ("\\u002fgoal old one" in prompt) is anywhere
+        if anywhere:
+            assert "/plan" not in prompt
 
 
 async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -316,9 +459,11 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
     reply = await _turn(_program(_tool("list_jobs")), tmp_path, events, mode=ChatMode.AUTO)
     assert reply == "Done."
     assert [e for e in events if e["event"] != "cli_session"] == [
+        {"event": "tool_names", "data": {"names": ["list_jobs"]}},
         {"event": "reasoning_patch", "data": {"chunk": "hm"}},
         {"event": "message_patch", "data": {"chunk": "Let me look."}},
         {"event": "message_reset", "data": {}},
+        {"event": "message_patch", "data": {"chunk": "Let me look.", "phase": "commentary"}},
         {
             "event": "tool_start",
             "data": {
@@ -361,6 +506,7 @@ async def test_a_turn_maps_the_provider_events_to_chat_events(monkeypatch: pytes
     stored = json.loads((tmp_path / "cli-session.json").read_text())
     assert stored == {
         "provider": "fake",
+        "account": "default",
         "cwd": str(tmp_path),
         "resume_id": "s-1",
         "session": stored["session"],
@@ -535,6 +681,55 @@ async def test_a_session_allowance_holds_only_in_its_folder_and_mode(
     await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve, mode=ChatMode.AUTO), 10)
     await asyncio.wait_for(_turn(_program(), tmp_path, [], approve=approve), 10)
     assert asked == ["rm -rf build"] * 3
+
+
+@pytest.mark.parametrize("reviews", [True, False])
+async def test_auto_without_an_own_review_runs_as_supervised(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reviews: bool
+) -> None:
+    """An old chat stored with Auto asks the user when its CLI has no review of its own.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        reviews: Whether the CLI has its own review.
+    """
+    modes: list[ChatMode] = []
+
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Record the mode that the CLI starts in.
+
+        Args:
+            config: The session's settings.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        modes.append(config.mode)
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    factory = _install(monkeypatch, script)
+    monkeypatch.setattr(factory, "capabilities", frozenset({"auto_review"} if reviews else ()))
+    await asyncio.wait_for(_turn(_program(), tmp_path, [], mode=ChatMode.AUTO), 10)
+    assert modes == [ChatMode.AUTO if reviews else ChatMode.SUPERVISED]
+
+
+def test_each_cli_keeps_auto_only_with_its_own_review(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Auto stays for the CLIs that review calls themselves, and is Supervised for all others.
+
+    Args:
+        monkeypatch: Points Claude at an empty config folder.
+        tmp_path: The empty folder.
+    """
+    monkeypatch.setattr(claude, "claude_env", lambda: {"CLAUDE_CONFIG_DIR": str(tmp_path)})
+    monkeypatch.setattr(claude, "_MANAGED_SETTINGS_DIR", tmp_path)
+    own = {"antigravity", "claude-code", "codex-cli", "fx", "muse"}
+    assert own | {"copilot", "kiro", "opencode", "pi"} <= set(registry.PROVIDERS)
+    for provider in registry.PROVIDERS:
+        expected = ChatMode.AUTO if provider in own else ChatMode.SUPERVISED
+        assert cli_turn.cli_chat_mode(f"{provider}/m", ChatMode.AUTO, {}) is expected, provider
+        assert cli_turn.cli_chat_mode(f"{provider}/m", ChatMode.FULL_ACCESS, {}) is ChatMode.FULL_ACCESS
 
 
 async def test_a_session_allowance_asks_again_when_the_cli_offers_no_session_answer(
@@ -727,6 +922,119 @@ async def test_an_mcp_approval_that_is_not_surely_skynets_asks_the_user(
     assert [e["data"]["id"] for e in events if e["event"] == "tool_start"] == ["c"]
 
 
+@pytest.mark.parametrize(("session_scope", "cards"), [(True, 1), (False, 2)])
+async def test_an_answer_for_the_chat_covers_only_a_request_that_allows_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, session_scope: bool, cards: int
+) -> None:
+    """An OpenCode command's file can change between two runs, so its card comes each time.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        session_scope: Whether the request takes an answer for the session.
+        cards: How many cards the user sees for two equal requests.
+    """
+    asked: list[dict[str, Any]] = []
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Allow the action for the chat.
+
+        Args:
+            pending: The approval card.
+
+        Returns:
+            An approval for the chat.
+        """
+        asked.append(pending)
+        return True, "conversation"
+
+    async def script(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Ask for the same command twice.
+
+        Args:
+            _config: Unused.
+            provider: Receives the answers.
+
+        Yields:
+            The approvals and the end of the turn.
+        """
+        for request_id in ("r1", "r2"):
+            yield ApprovalRequested(
+                request_id, "command", "bash", "/deploy", {"template": request_id}, session_scope=session_scope
+            )
+            while request_id not in provider.answers:
+                provider.answered.clear()
+                await provider.answered.wait()
+        yield TurnCompleted(resume_id="s")
+
+    _install(monkeypatch, script)
+    await asyncio.wait_for(_turn(_program(_tool("list_jobs")), tmp_path, [], approve=approve), 10)
+    assert len(asked) == cards
+
+
+async def test_an_answer_for_the_chat_in_auto_mode_does_not_cover_a_plan_turn(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A plan turn asks as Supervised does, also for what the user allowed in the chat's own mode.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    asked: list[dict[str, Any]] = []
+
+    async def approve(pending: dict[str, Any]) -> tuple[bool, str]:
+        """Allow the action for the chat.
+
+        Args:
+            pending: The approval card.
+
+        Returns:
+            An approval for the chat.
+        """
+        asked.append(pending)
+        return True, "conversation"
+
+    async def script(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Ask for one command.
+
+        Args:
+            _config: Unused.
+            provider: Receives the answer.
+
+        Yields:
+            The approval and the end of the turn.
+        """
+        yield ApprovalRequested("r1", "command", "bash", "ls", {"command": "ls"})
+        while "r1" not in provider.answers:
+            provider.answered.clear()
+            await provider.answered.wait()
+        yield TurnCompleted(resume_id="s")
+
+    factory = _install(monkeypatch, script)
+    monkeypatch.setattr(factory, "capabilities", frozenset({"auto_review", "plan_mode"}))
+    cards = []
+    for interaction_mode in ("default", "default", "plan"):
+        await asyncio.wait_for(
+            cli_turn.run_host_cli_turn(
+                _program(_tool("list_jobs")),
+                model="fake/m1",
+                cwd=tmp_path,
+                mode=ChatMode.AUTO,
+                system_prompt="",
+                history=[],
+                fields={"wizard_state": "{}", "user_message": "hi"},
+                state_file=tmp_path / "cli-session.json",
+                emit=lambda _event: None,
+                approve=approve,
+                turn_settings=cli_turn.CliTurnSettings(interaction_mode=interaction_mode),
+            ),
+            10,
+        )
+        cards.append(len(asked))
+    assert cards == [1, 1, 2]
+
+
 @pytest.mark.parametrize("token", ["setup-token", None], ids=["skynet_sign_in", "mac_sign_in"])
 async def test_a_claude_turn_uses_the_claude_account_signed_in_to_skynet(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, token: str | None
@@ -836,6 +1144,123 @@ async def test_a_skynet_tool_call_over_mcp_waits_for_approval(monkeypatch: pytes
     assert not [e for e in events if e["event"] in ("tool_start", "tool_end") and e["data"]["id"] == "c1"]
 
 
+async def test_a_subagent_over_its_mcp_path_gets_no_parent_only_tool_and_nests_its_rows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A Mac app Pi subagent gets the remote subagent's tools and instructions, and its tool rows name it.
+
+    The subagent's Pi calls the turn's server under its own path. The parent keeps every tool.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    seen: dict[str, Any] = {}
+
+    async def call(url: str, token: str, name: str) -> tuple[list[str], str, bool | None]:
+        """List the tools and call one, as a CLI does.
+
+        Args:
+            url: The MCP endpoint.
+            token: The bearer token.
+            name: The tool to call.
+
+        Returns:
+            The listed names, the result text and the error flag.
+        """
+        headers = {"Authorization": f"Bearer {token}"}
+        async with (
+            httpx.AsyncClient(headers=headers, timeout=60) as client,
+            streamable_http_client(url, http_client=client) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            names = [tool.name for tool in (await session.list_tools()).tools]
+            result = await session.call_tool(name, {})
+            content = result.content[0]
+            assert isinstance(content, types.TextContent)
+            return names, content.text, result.isError
+
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Call the tools from the parent's and the subagent's endpoints.
+
+        Args:
+            config: Holds the MCP endpoint.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        assert config.mcp is not None
+        seen["prompts"] = (config.system_prompt, config.subagent_prompt)
+        child = subagent_mcp_url(config.mcp.url, "call|sub/1")
+        seen["parent"] = await call(config.mcp.url, config.mcp.token, "list_jobs")
+        seen["child_refused"] = await call(child, config.mcp.token, "use_folder")
+        seen["child"] = await call(child, config.mcp.token, "list_jobs")
+        yield TextDelta("Done.")
+        yield TurnCompleted(resume_id=None, stop_reason="end_turn")
+
+    def async_tool(name: str) -> dspy.Tool:
+        """Build an async tool that returns its name, as the approval wrapper expects.
+
+        Args:
+            name: The tool name.
+
+        Returns:
+            The tool.
+        """
+
+        async def run() -> str:
+            """Return the tool name.
+
+            Returns:
+                The name.
+            """
+            return name
+
+        return dspy.Tool(func=run, name=name, desc="d", args={}, arg_types={}, arg_desc={})
+
+    _install(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+    emit = tag_parent(events.append)
+    wrapped = [
+        _wrap_tool_with_approval(
+            async_tool(name),
+            trust_mode="full_access",
+            registry=ApprovalRegistry(),
+            emit=emit,
+            outer_loop=asyncio.get_running_loop(),
+            authoring_flag=_TurnAuthoringFlag(),
+            approval_owner="alice",
+        )
+        for name in ("use_folder", "list_jobs")
+    ]
+    reply = await cli_turn.run_host_cli_turn(
+        _program(*wrapped),
+        model="fake/m1",
+        cwd=tmp_path,
+        mode=ChatMode.FULL_ACCESS,
+        system_prompt="Be brief.",
+        history=[],
+        fields={"user_message": "hi"},
+        state_file=tmp_path / "cli-session.json",
+        emit=emit,
+        approve=_never,
+        subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
+        subagent_prompt="Do the task. Report back.",
+    )
+    assert reply == "Done."
+    assert seen["prompts"] == ("Be brief.", "Do the task. Report back.")
+    assert seen["parent"] == (["use_folder", "list_jobs"], "list_jobs", False)
+    names, text, error = seen["child_refused"]
+    assert names == ["list_jobs"]
+    assert error is True
+    assert text == "Unknown tool: use_folder. You can call: list_jobs."
+    assert seen["child"] == (["list_jobs"], "list_jobs", False)
+    starts = [(e["data"]["tool"], e["data"].get("parent_id")) for e in events if e["event"] == "tool_start"]
+    assert starts == [("list_jobs", None), ("list_jobs", "call|sub/1")]
+
+
 async def test_a_native_approval_card_resolves_through_the_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     """The chat's native approval emits a card, waits for the confirm route, and reports the scope.
 
@@ -902,9 +1327,12 @@ def test_the_turn_prompt_carries_the_history_and_fields() -> None:
         {"reply_language": "English", "user_message": "c"},
     )
     assert prompt == (
-        "<conversation>\nuser: a\n\nassistant: b\n</conversation>\n\n"
-        "<reply_language>\nEnglish\n</reply_language>\n\n<user_message>\nc\n</user_message>"
+        "<conversation>\nuser: a\n\nassistant: \u2063b\u2064\n</conversation>\n\n"
+        "<reply_language>\n\u2063English\u2064\n</reply_language>\n\n<user_message>\nc\n</user_message>"
     )
+    # A stopped reply that holds only tool calls adds nothing to a CLI's prompt.
+    stopped = [{"role": "user", "content": "a"}, {"role": "assistant", "content": ""}]
+    assert "assistant:" not in cli_turn.turn_prompt(stopped, {"user_message": "c"})
     assert cli_turn.turn_prompt([], {"user_message": "c"}) == "<user_message>\nc\n</user_message>"
 
 
@@ -953,6 +1381,7 @@ async def test_a_host_cli_turn_builds_no_lm_and_meters_nothing(monkeypatch: pyte
             model_config=ModelConfig(name="fake/m1"),
             usage_sink=sink,
             trust_mode="yolo",
+            command_variables=True,
         )
     ]
     assert sink == []
@@ -974,7 +1403,8 @@ async def test_the_registry_lists_installed_providers_with_their_label(monkeypat
             "provider": "fake",
             "provider_label": "Fake CLI",
             "reasoning_efforts": ["low", "high"],
-            "capabilities": [],
+            "capabilities": ["auto_review"],
+            "modes": ["supervised", "auto_accept_edits", "auto", "full_access"],
         }
     ]
     assert registry.is_host_cli_model("fake/m1")
@@ -1011,7 +1441,7 @@ def test_one_chat_mode_gates_skynet_tools(
 
 
 async def test_a_cli_question_with_no_answer_expires_like_an_approval(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A lost answer must not hold the turn forever: the question ends with no answers, and its card goes.
+    """A missing answer must not hold the turn forever: the question ends, and its card learns that it expired.
 
     Args:
         monkeypatch: Shortens the approval timeout.
@@ -1023,7 +1453,8 @@ async def test_a_cli_question_with_no_answer_expires_like_an_approval(monkeypatc
     answers = await asyncio.wait_for(generalist._ask_user_input(inputs, events.append, "alice", questions), 5)
     assert answers == {}
     request_id = events[0]["data"]["request_id"]
-    assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id}}
+    # The card stays for a late answer, which then goes as the next message.
+    assert events[1] == {"event": "user_input_resolved", "data": {"request_id": request_id, "expired": True}}
     assert inputs.resolve(request_id, "alice", {"q1": ["late"]}) == "unknown"
 
 
@@ -1168,3 +1599,294 @@ async def test_a_turn_that_crashes_forgets_the_chats_cli_session(
     with pytest.raises(BaseException, match=r"stream broke|unhandled errors"):
         await _turn(_program(), tmp_path, [])
     assert not state.exists() or json.loads(state.read_text()).get("resume_id") is None
+
+
+async def _serve_large_list(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capabilities: frozenset[str], use: Callable[..., Awaitable[None]]
+) -> None:
+    """Run a turn whose tool list is over the limit, and use its MCP server as a CLI does.
+
+    Args:
+        monkeypatch: Installs the fake provider and lowers the size limit.
+        tmp_path: The chat's folder.
+        capabilities: The fake CLI's capabilities.
+        use: Gets a client session of the parent and one of a subagent.
+    """
+
+    @asynccontextmanager
+    async def connect(url: str, token: str) -> AsyncGenerator[ClientSession]:
+        """Open an MCP session.
+
+        Args:
+            url: The MCP endpoint.
+            token: The bearer token.
+
+        Yields:
+            The session.
+        """
+        async with (
+            httpx.AsyncClient(headers={"Authorization": f"Bearer {token}"}, timeout=60) as client,
+            streamable_http_client(url, http_client=client) as (read, write, _),
+            ClientSession(read, write) as session,
+        ):
+            await session.initialize()
+            yield session
+
+    async def script(config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Use both endpoints, then end the turn.
+
+        Args:
+            config: Holds the MCP endpoint.
+            _provider: Unused.
+
+        Yields:
+            The end of the turn.
+        """
+        assert config.mcp is not None
+        child_url = subagent_mcp_url(config.mcp.url, "call|sub/1")
+        async with connect(config.mcp.url, config.mcp.token) as parent, connect(child_url, config.mcp.token) as child:
+            await use(parent, child)
+        yield TextDelta("Done.")
+        yield TurnCompleted(resume_id=None, stop_reason="end_turn")
+
+    def async_tool(name: str) -> dspy.Tool:
+        """Build an async tool that returns its name, as the approval wrapper expects.
+
+        Args:
+            name: The tool name.
+
+        Returns:
+            The tool.
+        """
+
+        async def run() -> str:
+            """Return the tool name.
+
+            Returns:
+                The name.
+            """
+            return name
+
+        return dspy.Tool(func=run, name=name, desc="d", args={}, arg_types={}, arg_desc={})
+
+    monkeypatch.setattr(deferred_tools, "_LIMIT_CHARS", 0)
+    factory = _install(monkeypatch, script)
+    monkeypatch.setattr(factory, "capabilities", capabilities)
+    emit = tag_parent(lambda _event: None)
+    wrapped = [
+        _wrap_tool_with_approval(
+            async_tool(name),
+            trust_mode="full_access",
+            registry=ApprovalRegistry(),
+            emit=emit,
+            outer_loop=asyncio.get_running_loop(),
+            authoring_flag=_TurnAuthoringFlag(),
+            approval_owner="alice",
+        )
+        for name in ("ask_user", "request_secret", "list_jobs")
+    ]
+    reply = await cli_turn.run_host_cli_turn(
+        _program(*wrapped),
+        model="fake/m1",
+        cwd=tmp_path,
+        mode=ChatMode.FULL_ACCESS,
+        system_prompt="Be brief.",
+        history=[],
+        fields={"user_message": "hi"},
+        state_file=tmp_path / "cli-session.json",
+        emit=emit,
+        approve=_never,
+        subagent_excluded=SUBAGENT_EXCLUDED_TOOLS,
+        subagent_prompt="Help.",
+    )
+    assert reply == "Done."
+
+
+async def test_a_cli_with_its_own_search_gets_marked_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A CLI that defers tools itself lists all tools, and the mark tells it which ones can wait.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    marks: dict[str, Any] = {}
+
+    async def use(parent: ClientSession, _child: ClientSession) -> None:
+        """Read the marks.
+
+        Args:
+            parent: The parent's session.
+            _child: Unused.
+        """
+        marks.update({tool.name: tool.meta for tool in (await parent.list_tools()).tools})
+
+    await _serve_large_list(monkeypatch, tmp_path, frozenset({"tool_search"}), use)
+
+    waits = {"anthropic/alwaysLoad": False}
+    assert marks == {"ask_user": None, "request_secret": waits, "list_jobs": waits}
+
+
+async def test_a_cli_without_a_search_finds_and_calls_tools_by_proxy(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Such a CLI lists the core tools and two proxies; a subagent cannot reach an excluded tool through them.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    seen: dict[str, Any] = {}
+
+    async def text(session: ClientSession, name: str, args: dict[str, Any]) -> str:
+        """Call a tool and read its text.
+
+        Args:
+            session: The MCP session.
+            name: The tool.
+            args: Its arguments.
+
+        Returns:
+            The result text.
+        """
+        content = (await session.call_tool(name, args)).content[0]
+        assert isinstance(content, types.TextContent)
+        return content.text
+
+    async def use(parent: ClientSession, child: ClientSession) -> None:
+        """Search and call from both sessions.
+
+        Args:
+            parent: The parent's session.
+            child: The subagent's session.
+        """
+        seen["parent"] = {tool.name for tool in (await parent.list_tools()).tools}
+        listed = {tool.name: tool.description or "" for tool in (await child.list_tools()).tools}
+        seen["child"] = set(listed)
+        seen["child_search"] = listed["tool_search"]
+        seen["found"] = await text(parent, "tool_search", {"query": "jobs"})
+        seen["called"] = await text(parent, "call_tool", {"name": "list_jobs", "arguments": {}})
+        seen["child_found"] = await text(child, "tool_search", {"query": "select:request_secret"})
+        seen["child_refused"] = await text(child, "call_tool", {"name": "request_secret", "arguments": {}})
+        seen["child_called"] = await text(child, "call_tool", {"name": "list_jobs", "arguments": {}})
+
+    await _serve_large_list(monkeypatch, tmp_path, frozenset(), use)
+
+    assert seen["parent"] == {"ask_user", "tool_search", "call_tool"}
+    assert seen["child"] == {"tool_search", "call_tool"}
+    assert "request_secret" not in seen["child_search"]
+    assert '"name": "list_jobs"' in seen["found"]
+    assert seen["called"] == "list_jobs"
+    assert seen["child_found"].startswith("No tool matches.")
+    assert seen["child_refused"].startswith("Unknown tool: request_secret.")
+    assert seen["child_called"] == "list_jobs"
+
+
+@pytest.mark.parametrize("pause", [False, True], ids=["one-patch", "two-patches"])
+@pytest.mark.parametrize("kind", [TextDelta, ReasoningDelta], ids=["text", "reasoning"])
+async def test_a_character_that_a_cli_cuts_in_two_arrives_whole(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, kind: Any, pause: bool
+) -> None:
+    """A CLI can cut an emoji between two deltas, and the browser gets no half of it (SM-i-1).
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+        kind: The delta's type.
+        pause: Whether the text buffer goes out between the two deltas.
+    """
+
+    async def script(_config: SessionConfig, _provider: _FakeProvider) -> AsyncIterator[ProviderEvent]:
+        """Send an emoji in two deltas, with a subagent's delta between them, then half an emoji."""
+        yield kind("ok \ud83d")
+        yield kind("sub \ud83d", parent_call_id="p")
+        if pause:
+            await asyncio.sleep(cli_turn._TEXT_FLUSH_SECONDS * 3)
+        yield kind("\ude00 end \ud83d")
+        yield kind(" x")
+        yield kind("\ude01", parent_call_id="p")
+        if kind is ReasoningDelta:
+            yield TextDelta("Done.")
+        yield TurnCompleted(resume_id="s", stop_reason="end_turn")
+
+    _install(monkeypatch, script)
+    events: list[dict[str, Any]] = []
+    reply = await _turn(_program(), tmp_path, events)
+    name = "message_patch" if kind is TextDelta else "reasoning_patch"
+    data = [event["data"] for event in events if event["event"] == name]
+    texts = {
+        parent: "".join(part["chunk"] for part in data if part.get("parent_id") == parent) for parent in (None, "p")
+    }
+    assert texts["p"] == "sub 😁"
+    assert texts[None].removesuffix("Done.") == "ok 😀 end ? x"
+    assert reply == ("ok 😀 end ? x" if kind is TextDelta else "Done.")
+
+
+async def test_a_correction_of_a_cut_character_takes_back_only_the_text_that_was_sent(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The browser never got the half that waits, so a correction must not count it.
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    _install(
+        monkeypatch,
+        _events(
+            TextDelta("keep ab\ud83d"),
+            TextDelta("cd", replaces="ab\ud83d"),
+            TurnCompleted(resume_id="s", stop_reason="end_turn"),
+        ),
+    )
+    events: list[dict[str, Any]] = []
+    assert await _turn(_program(), tmp_path, events) == "keep cd"
+    patches = [event["data"] for event in events if event["event"] == "message_patch"]
+    assert patches == [{"chunk": "keep ab"}, {"chunk": "cd", "replace": 2}]
+
+
+async def test_a_tool_call_drops_the_half_character_before_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Text before a tool call that ends on half a character puts no ``?`` before the text after it (SM-j-1).
+
+    Args:
+        monkeypatch: Installs the fake provider.
+        tmp_path: The chat's folder.
+    """
+    _install(
+        monkeypatch,
+        _events(
+            TextDelta("ok \ud83d"),
+            ToolStarted("t1", "Bash", "ls", {"command": "ls"}, "command"),
+            ToolFinished("t1", "a.txt"),
+            TextDelta("next"),
+            TurnCompleted(resume_id="s", stop_reason="end_turn"),
+        ),
+    )
+    assert await _turn(_program(), tmp_path, []) == "next"
+
+
+async def test_a_cli_tool_call_holds_no_half_character(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A CLI sends half a character as an ASCII escape, and an answer with a half cannot go back to it.
+
+    Args:
+        monkeypatch: Makes the call the main agent's.
+    """
+    got: list[str] = []
+
+    def echo(q: str) -> str:
+        """Keep the text and answer with half a character.
+
+        Args:
+            q: The text.
+
+        Returns:
+            The answer.
+        """
+        got.append(q)
+        return "found \ud83d"
+
+    tool = dspy.Tool(echo, name="echo")
+    server = cli_turn._ToolServer(AgentProgram("user_message -> assistant_message", tools=[tool]), "token")
+    monkeypatch.setattr(server, "_subagent", lambda: None)
+    result = await server._run_tool("echo", {"q": "a \ud83d\ude00 \ud83d"})
+    assert got == ["a 😀 ?"]
+    assert "found ?" in result.model_dump_json()

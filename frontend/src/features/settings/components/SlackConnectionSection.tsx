@@ -17,10 +17,13 @@ import {
   type SlackChannelOption,
   type SlackConnection,
 } from "@/shared/lib/api";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
-import { ArrowCounterClockwise, SlackLogo, Trash } from "@/shared/ui/icons";
+import { ChatText, Hash, SlackLogo, Trash } from "@/shared/ui/icons";
+import { ReconnectIcon } from "@/shared/ui/reconnect-icon";
 import { Spinner } from "@/shared/ui/spinner";
+import { RowsSkeleton } from "@/shared/ui/rows-skeleton";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { StatusDot } from "@/shared/ui/status-badge";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -34,6 +37,8 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+
+const CHANNELS_LAYOUT_KEY = "settings:slack-channels";
 
 interface SlackConnectionSectionProps {
   connection: SlackConnection;
@@ -55,6 +60,8 @@ export function SlackConnectionSection({
   onChange,
 }: SlackConnectionSectionProps) {
   const [channels, setChannels] = React.useState<SlackChannelOption[] | null>(null);
+  const channelBones = useSkeletonRows(CHANNELS_LAYOUT_KEY, 36, 4);
+  useRememberedCount(CHANNELS_LAYOUT_KEY, channels?.length ?? null);
   const [truncated, setTruncated] = React.useState(false);
   const [channelsError, setChannelsError] = React.useState(false);
   const [saving, setSaving] = React.useState(false);
@@ -176,22 +183,35 @@ export function SlackConnectionSection({
         >
           <SelectTrigger
             size="sm"
-            className={`${TOUCH_FIELD_SM} min-w-40 max-w-56`}
+            className={`${TOUCH_FIELD_SM} min-w-[180px] max-w-56`}
             aria-label={msg("notifications.slack.target")}
           >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value={SLACK_DM_VALUE}>{msg("notifications.slack.dm")}</SelectItem>
+            <SelectItem value={SLACK_DM_VALUE}>
+              <span className="flex items-center gap-2">
+                <ChatText className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                {msg("notifications.slack.dm")}
+              </span>
+            </SelectItem>
             {options.map((channel) => (
               <SelectItem key={channel.id} value={channel.id}>
-                <span dir="auto" className="min-w-0 break-all">{`#${channel.name}`}</span>
+                <span className="flex min-w-0 items-center gap-2">
+                  <Hash className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+                  <span dir="auto" className="min-w-0 break-all">
+                    {channel.name}
+                  </span>
+                </span>
               </SelectItem>
             ))}
             {channels === null && !channelsError && (
-              <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                {msg("notifications.slack.channels_loading")}
-              </div>
+              <RowsSkeleton
+                rows={channelBones}
+                label={msg("notifications.slack.channels_loading")}
+                rowClassName="gap-2 p-2"
+                icon={16}
+              />
             )}
             {channelsError && (
               <div role="alert" className="px-2 py-1.5 text-xs text-destructive">
@@ -218,11 +238,7 @@ export function SlackConnectionSection({
               className="text-muted-foreground hover:text-foreground"
               aria-label={msg("notifications.slack.reconnect")}
             >
-              {connecting ? (
-                <Spinner />
-              ) : (
-                <ArrowCounterClockwise className="size-4" aria-hidden="true" />
-              )}
+              {connecting ? <Spinner /> : <ReconnectIcon />}
             </Button>
           </TooltipButton>
         )}
@@ -232,7 +248,6 @@ export function SlackConnectionSection({
           size="icon-sm"
           onClick={() => setConfirmOpen(true)}
           className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-          autoTooltip={false}
           aria-label={msg("notifications.slack.disconnect")}
         >
           <Trash className="size-4" aria-hidden="true" />

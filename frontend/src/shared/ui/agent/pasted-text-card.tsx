@@ -1,7 +1,6 @@
 "use client";
 
 import * as React from "react";
-import dynamic from "next/dynamic";
 import { FileText, X } from "@/shared/ui/icons";
 
 import { msg } from "@/shared/lib/messages";
@@ -9,11 +8,9 @@ import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/primitives/button";
 import { Dialog, DialogContent, DialogFooter, DialogTitle } from "@/shared/ui/primitives/dialog";
 
+import { MessageMarkdown } from "./lazy-message-markdown";
 import { countLines } from "./pasted-text";
-
-const MessageMarkdown = dynamic(() => import("./message-markdown").then((m) => m.MessageMarkdown), {
-  ssr: false,
-});
+import { TooltipButton } from "@/shared/ui/tooltip-button";
 
 interface PastedTextCardProps {
   text: string;
@@ -48,7 +45,7 @@ export function PastedTextCard({
           type="button"
           onClick={() => setOpen(true)}
           aria-label={msg("shared.agent.pasted_text_open")}
-          className="flex w-full items-center gap-2.5 rounded-xl border border-border bg-card p-2 text-start transition-colors hover:bg-muted/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          className="flex w-full items-center gap-2.5 rounded-xl border border-border bg-card p-2 text-start transition-colors hover:bg-muted/60 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           <FileText aria-hidden="true" className="size-4.5 shrink-0 text-primary" />
           <span className="min-w-0 flex-1">
@@ -59,14 +56,16 @@ export function PastedTextCard({
           </span>
         </button>
         {onRemove && (
-          <button
-            type="button"
-            onClick={onRemove}
-            aria-label={msg("shared.agent.pasted_text_remove")}
-            className="absolute -top-1.5 -end-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-sm transition-opacity hover:text-foreground cursor-pointer opacity-0 group-hover/paste:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100"
-          >
-            <X className="size-3" />
-          </button>
+          <TooltipButton tooltip={msg("shared.agent.pasted_text_remove")} side="top">
+            <button
+              type="button"
+              onClick={onRemove}
+              aria-label={msg("shared.agent.pasted_text_remove")}
+              className="absolute -top-1.5 -end-1.5 flex size-5 items-center justify-center rounded-full border border-border bg-background text-muted-foreground shadow-sm press duration-150 ease-out hover:bg-accent hover:text-foreground motion-reduce:transition-none cursor-pointer opacity-0 group-hover/paste:opacity-100 focus-visible:opacity-100 any-pointer-coarse:opacity-100"
+            >
+              <X className="size-3" />
+            </button>
+          </TooltipButton>
         )}
       </div>
       <TextPreviewDialog

@@ -1,23 +1,18 @@
 "use client";
 
 import * as React from "react";
-import {
-  listDatasets,
-  type DatasetSummary,
-  type DatasetUsageMeter,
-} from "@/shared/lib/api";
+import { listDatasetEntries, type DatasetSummary } from "@/shared/lib/api";
 
 /** Loading/error/data shape returned by {@link useDatasets}. */
 export interface UseDatasetsResult {
   datasets: DatasetSummary[];
-  usage: DatasetUsageMeter | null;
   loading: boolean;
   error: boolean;
   refetch: () => void;
 }
 
 /**
- * Fetch the caller's library (owned + shared-in) plus their usage meter.
+ * Fetch the caller's library (owned + shared-in).
  *
  * Refetching is manual (after a save/clone/delete/rename mutation) — the list
  * isn't streamed, so callers bump it explicitly via the returned ``refetch``.
@@ -28,7 +23,6 @@ export interface UseDatasetsResult {
  */
 export function useDatasets(enabled = true): UseDatasetsResult {
   const [datasets, setDatasets] = React.useState<DatasetSummary[]>([]);
-  const [usage, setUsage] = React.useState<DatasetUsageMeter | null>(null);
   const [loading, setLoading] = React.useState(enabled);
   const [error, setError] = React.useState(false);
   const [nonce, setNonce] = React.useState(0);
@@ -40,11 +34,10 @@ export function useDatasets(enabled = true): UseDatasetsResult {
     let cancelled = false;
     setLoading(true);
     setError(false);
-    listDatasets()
+    listDatasetEntries()
       .then((res) => {
         if (cancelled) return;
         setDatasets(res.datasets);
-        setUsage(res.usage);
       })
       .catch(() => {
         if (!cancelled) setError(true);
@@ -57,5 +50,5 @@ export function useDatasets(enabled = true): UseDatasetsResult {
     };
   }, [nonce, enabled]);
 
-  return { datasets, usage, loading, error, refetch };
+  return { datasets, loading, error, refetch };
 }

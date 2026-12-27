@@ -26,6 +26,10 @@ describe("computeOnboardingState", () => {
   it("starts when the container runtime runs", () => {
     expect(state({}).kind).toBe("starting");
   });
+
+  it("starts on Windows, which has no container runtime", () => {
+    expect(state({ runtime: null }).kind).toBe("starting");
+  });
 });
 
 describe("onboarding locale keys", () => {
@@ -45,6 +49,45 @@ describe("onboarding locale keys", () => {
       ...STARTUP_STEPS.map((step) => `step.${step}`),
     ]);
     expect([...used].filter((key) => !(key in en))).toEqual([]);
+  });
+});
+
+describe("system name in the setup text", () => {
+  const renderer = path.join(__dirname, "..", "src", "renderer");
+  const source = fs.readFileSync(path.join(renderer, "onboarding.ts"), "utf8");
+  const body = /\nfunction systemWords\([\s\S]*?\n}\n/.exec(source)?.[0] ?? "";
+  const systemWords = new Function(`${transformSync(body, { loader: "ts" }).code}; return systemWords;`)() as (platform: string) => Record<string, string>;
+  const text = (key: keyof typeof en, platform: string) => en[key].replace(/\{(\w+)\}/g, (_, name: string) => systemWords(platform)[name]);
+
+  it("names the Mac on macOS", () => {
+    expect(text("welcome.for_system", "MacIntel")).toBe("for Mac");
+    expect(text("checking.title", "MacIntel")).toBe("Checking this Mac");
+    expect(text("offline.body", "MacIntel")).toMatch(/^This Mac cannot reach skynetml\.com\./);
+  });
+
+  it("names Windows and the PC on Windows", () => {
+    expect(text("welcome.for_system", "Win32")).toBe("for Windows");
+    expect(text("checking.title", "Win32")).toBe("Checking this PC");
+    expect(text("offline.body", "Win32")).toMatch(/^This PC cannot reach skynetml\.com\./);
+  });
+
+  it("has a sandbox step on the Mac and not on Windows", () => {
+    const steps = /\nfunction startupSteps\([\s\S]*?\n}\n/.exec(source)?.[0] ?? "";
+    const startupSteps = new Function("STARTUP_STEPS", `${transformSync(steps, { loader: "ts" }).code}; return startupSteps;`)(STARTUP_STEPS) as (platform: string) => string[];
+    expect(startupSteps("MacIntel")).toEqual([...STARTUP_STEPS]);
+    expect(startupSteps("Win32")).toEqual(STARTUP_STEPS.filter((name) => name !== "sandbox"));
+  });
+
+  it("gives the welcome title a label with the system name", () => {
+    const line = /^\(document\.getElementById\("welcome-title"\).*$/m.exec(source)?.[0] ?? "";
+    const labels: string[][] = [];
+    const page = { getElementById: () => ({ setAttribute: (...label: string[]) => labels.push(label) }) };
+    new Function("document", "t", transformSync(line, { loader: "ts" }).code)(page, (key: keyof typeof en) => text(key, "Win32"));
+    expect(labels).toEqual([["aria-label", "Skynet for Windows"]]);
+  });
+
+  it("has no fixed system name in the page", () => {
+    expect(fs.readFileSync(path.join(renderer, "index.html"), "utf8")).not.toMatch(/for Mac/);
   });
 });
 
@@ -101,5 +144,51 @@ describe("setup to welcome transition trigger", () => {
     expect(movesToWelcome(waiting, { kind: "sign_in", signIn: "unreachable" }, false)).toBe(false);
     expect(movesToWelcome(welcome, welcome, true)).toBe(false);
     expect(load(true).movesToWelcome(starting, welcome, false)).toBe(false);
+  });
+});
+
+describe("a sign-in call that throws", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "main", "index.ts"), "utf8");
+  const functions = ["signIn", "handleAppLink"].map((name) => new RegExp(`\\nasync function ${name}\\([\\s\\S]*?\\n}\\n`).exec(source)?.[0] ?? "").join("");
+  const waiting = { kind: "sign_in", signIn: "waiting" };
+
+  it.each([
+    ["signIn", undefined],
+    ["handleAppLink", { kind: "callback", code: "c", state: "s" }],
+  ])("shows the normal message, and the system error only in the log (%s)", async (name, argument) => {
+    const states: object[] = [];
+    const logged: string[] = [];
+    const down = () => Promise.reject(new Error("connect ECONNREFUSED 127.0.0.1"));
+    const run = new Function(
+      "state", "hostedLink", "log", "setState", "stopReconnect",
+      `let linkEpoch = 0, finishingSignIn = false, signInUrl = "https://skynetml.com/link?state=s";
+      ${transformSync(functions, { loader: "ts" }).code}; return ${name};`,
+    )(waiting, { start: down, finish: down }, (line: string) => logged.push(line), (next: object) => states.push(next), () => {}) as (argument: unknown) => Promise<void>;
+    await run(argument);
+    expect(states).toEqual([{ kind: "sign_in", signIn: "failed", error: undefined }]);
+    expect(logged.join()).toContain("ECONNREFUSED");
+  });
+});
+
+describe("a browser that does not open", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "main", "index.ts"), "utf8");
+  const body = /\nasync function openSignInPage\([\s\S]*?\n}\n/.exec(source)?.[0] ?? "";
+
+  it("shows the normal sign-in message, and the system error only in the log", async () => {
+    const states: { signIn?: string; error?: string }[] = [];
+    const logged: string[] = [];
+    const open = new Function(
+      "signInUrl", "shell", "log", "state", "setState",
+      `${transformSync(body, { loader: "ts" }).code}; return openSignInPage;`,
+    )(
+      "https://skynetml.com/link",
+      { openExternal: () => Promise.reject(new Error("Failed to open: 0x483")) },
+      (line: string) => logged.push(line),
+      { kind: "sign_in", signIn: "waiting" },
+      (next: object) => states.push(next),
+    ) as () => Promise<void>;
+    await open();
+    expect(states).toEqual([{ kind: "sign_in", signIn: "failed", error: undefined }]);
+    expect(logged.join()).toContain("0x483");
   });
 });

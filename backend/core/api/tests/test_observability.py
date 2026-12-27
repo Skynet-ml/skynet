@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import importlib
+import io
 import json
 import logging
+import logging.config
 from collections.abc import Iterator
+from typing import Any, cast
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from uvicorn.config import LOGGING_CONFIG
 
 from core.api import observability
 from core.api.observability import (
@@ -31,7 +35,10 @@ def _reset_logging() -> Iterator[None]:
     root = logging.getLogger()
     saved_level = root.level
     saved_handlers = list(root.handlers)
+    access = logging.getLogger("uvicorn.access")
+    saved_access = (access.level, access.propagate, list(access.handlers), list(access.filters))
     yield
+    access.level, access.propagate, access.handlers[:], access.filters[:] = saved_access
     for h in list(root.handlers):
         root.removeHandler(h)
     for h in saved_handlers:
@@ -87,6 +94,65 @@ def test_configure_logging_json_format_emits_structured_payload(
     assert payload["pod"] == "skynet-api-pod-1"
     assert payload["message"] == "structured message"
     assert "timestamp" in payload
+
+
+@pytest.mark.parametrize(
+    ("args", "kept"),
+    [
+        (("10.0.0.1:1", "GET", "/health", "1.1", 200), False),
+        (("10.0.0.1:1", "GET", "/health?probe=1", "1.1", 200), False),
+        (("10.0.0.1:1", "GET", "/health", "1.1", 503), True),
+        (("10.0.0.1:1", "GET", "/healthy", "1.1", 200), True),
+        (("10.0.0.1:1", "GET", "/queue?next=/health", "1.1", 200), True),
+        (("GET", "/health", 200), True),
+        ((), True),
+    ],
+)
+def test_configure_logging_drops_only_healthy_probe_access_lines(args: tuple[object, ...], kept: bool) -> None:
+    """The access logger drops a ``200`` on ``/health`` and keeps failures, other paths and unknown shapes.
+
+    Args:
+        args: Arguments of the access record.
+        kept: Whether the record must reach the handlers.
+    """
+    observability.configure_logging()
+
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, "access", args, None)
+    assert bool(logging.getLogger("uvicorn.access").filter(record)) is kept
+
+
+@pytest.mark.parametrize("uvicorn_first", [True, False])
+def test_healthy_probe_lines_stay_out_in_both_start_orders(uvicorn_first: bool) -> None:
+    """The filter works when Uvicorn configures logging before the app loads, and when it does so after.
+
+    Args:
+        uvicorn_first: ``True`` for ``uvicorn main:app``, ``False`` for ``python main.py``.
+    """
+    config = {**LOGGING_CONFIG, "loggers": {"uvicorn.access": LOGGING_CONFIG["loggers"]["uvicorn.access"]}}
+    steps = [lambda: logging.config.dictConfig(config), observability.configure_logging]
+    for step in steps if uvicorn_first else reversed(steps):
+        step()
+    access = logging.getLogger("uvicorn.access")
+    printed = io.StringIO()
+    cast("logging.StreamHandler[Any]", access.handlers[0]).setStream(printed)
+
+    for path, status in (("/health", 200), ("/health", 503), ("/queue", 200)):
+        access.info('%s - "%s %s HTTP/%s" %d', "10.0.0.1:1", "GET", path, "1.1", status)
+
+    lines = printed.getvalue().splitlines()
+    assert len(lines) == 2
+    assert "/health" in lines[0]
+    assert "503" in lines[0]
+    assert "/queue" in lines[1]
+
+
+def test_configure_logging_twice_adds_one_access_filter() -> None:
+    """A second ``configure_logging`` call does not stack another access filter."""
+    access = logging.getLogger("uvicorn.access")
+    observability.configure_logging()
+    before = list(access.filters)
+    observability.configure_logging()
+    assert access.filters == before
 
 
 def test_context_filter_attaches_pod_and_request_id() -> None:

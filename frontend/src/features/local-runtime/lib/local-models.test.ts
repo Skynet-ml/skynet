@@ -16,28 +16,30 @@ registerHooks({
 
 const {
   runEstimateLabelKey,
-  usageChargedKey,
   usageCostNoteKey,
   isLocalModelRefusal,
   CLI_MODEL_DEFAULT,
   cliModelOptions,
   cliModelProposer,
   customEndpointCatalog,
-  customFallbackModel,
   KEY_RETRY_MAX_MS,
   keyRetryDelayMs,
   LOCAL_MODEL_REFUSED_CODE,
-  menuListable,
   menuPickState,
   MENU_GROUP_LABELS,
   menuModelGroup,
+  modelMentions,
   otherSidePick,
-  HOST_CLI_PROVIDERS,
   hostCliCapabilityMap,
   hostCliCatalog,
+  hostCliModeMap,
   hostCliProvider,
   isHostCliModelId,
   isOpenRouterModelId,
+  localMenuModels,
+  localRequestModel,
+  openRouterKeyCatalog,
+  ownKeyName,
   replacedPickEffort,
   RETIRED_AUTO_MODEL,
   SUBSCRIPTION_HARNESSES,
@@ -45,9 +47,9 @@ const {
   subscriptionProposer,
   webAgentModel,
   webMenuModels,
-  withCustomEndpointRows,
 } = await import("./local-models.ts");
 const {
+  HOST_CLI_PROVIDERS,
   SUBSCRIPTION_CLIS,
   SUBSCRIPTION_OFF,
   subscriptionFromPick,
@@ -64,64 +66,40 @@ test("the run detail hides the model estimate for BYOK and local runs", () => {
   assert.equal(runEstimateLabelKey(null, true), null);
 });
 
-test("the usage tab names no Skynet charge in local mode", () => {
-  assert.equal(usageChargedKey(false), "usage_tab.charged");
-  assert.equal(usageChargedKey(true), "usage_tab.charged_local");
-});
-
 test("the local usage note says nothing was billed only for a CLI subscription run", () => {
   const row = (patch: Partial<Parameters<typeof usageCostNoteKey>[1][number]> = {}) => ({
-    billing: "skynet",
     charged_cents: 0,
-    provider_cents: null,
     calls: 12,
-    unpriced_calls: 0,
     ...patch,
   });
-  const done = { final: true };
+  const done = { final: true, ownKey: false };
   const subscription = [row(), row({ calls: 3 })];
-  const ownKey = [row({ billing: "byok", charged_cents: 1, provider_cents: 14 })];
-  const mixed = [row(), ...ownKey];
   const credits = [row(), row({ calls: 0, charged_cents: 5 })];
   assert.equal(usageCostNoteKey(true, subscription, done), "usage_tab.subscription_note_local");
-  assert.equal(usageCostNoteKey(true, ownKey, done), "usage_tab.api_rates_note_local");
-  assert.equal(usageCostNoteKey(true, mixed, done), "usage_tab.api_rates_note_local");
+  // A mixed run: the owner's key paid for some calls, so the subscription did not cover the run.
+  assert.equal(usageCostNoteKey(true, subscription, { final: true, ownKey: true }), null);
   assert.equal(usageCostNoteKey(true, credits, done), null);
-  assert.equal(usageCostNoteKey(true, [row({ billing: "byok", unpriced_calls: 12 })], done), null);
   assert.equal(usageCostNoteKey(true, [row({ calls: 0 })], done), null);
   assert.equal(usageCostNoteKey(true, [], done), null);
-  for (const rows of [subscription, ownKey, mixed, credits]) {
+  for (const rows of [subscription, credits]) {
     assert.equal(usageCostNoteKey(false, rows, done), null);
   }
 });
 
 test("the local subscription note waits for a final whole-run view", () => {
-  const row = {
-    billing: "skynet",
-    charged_cents: 0,
-    provider_cents: null,
-    calls: 12,
-    unpriced_calls: 0,
-  };
-  assert.equal(usageCostNoteKey(true, [row], { final: false }), null);
-  const ownKey = { ...row, billing: "byok", provider_cents: 14 };
+  const row = { charged_cents: 0, calls: 12 };
+  assert.equal(usageCostNoteKey(true, [row], { final: false, ownKey: false }), null);
   assert.equal(
-    usageCostNoteKey(true, [ownKey], { final: false }),
-    "usage_tab.api_rates_note_local",
+    usageCostNoteKey(true, [row], { final: true, ownKey: false }),
+    "usage_tab.subscription_note_local",
   );
 });
 
 test("a final subscription run with an API-rate amount gets the API-rates subscription note", () => {
-  const row = {
-    billing: "subscription",
-    charged_cents: 0,
-    provider_cents: null,
-    api_rate_cents: 3.2,
-    calls: 12,
-    unpriced_calls: 0,
-  };
-  const done = { final: true };
+  const row = { charged_cents: 0, api_rate_cents: 3.2, calls: 12 };
+  const done = { final: true, ownKey: false };
   assert.equal(usageCostNoteKey(true, [row], done), "usage_tab.subscription_api_rates_note_local");
+  assert.equal(usageCostNoteKey(true, [row], { final: true, ownKey: true }), null);
   // A row without calls needs no price.
   assert.equal(
     usageCostNoteKey(true, [row, { ...row, api_rate_cents: null, calls: 0 }], done),
@@ -131,21 +109,14 @@ test("a final subscription run with an API-rate amount gets the API-rates subscr
     usageCostNoteKey(true, [{ ...row, api_rate_cents: null }], done),
     "usage_tab.subscription_note_local",
   );
-  assert.equal(usageCostNoteKey(true, [row], { final: false }), null);
+  assert.equal(usageCostNoteKey(true, [row], { final: false, ownKey: false }), null);
   assert.equal(usageCostNoteKey(false, [row], done), null);
 });
 
 test("a subscription run with an unpriced model shows no partial API-rate amount", () => {
-  const priced = {
-    billing: "subscription",
-    charged_cents: 0,
-    provider_cents: null,
-    api_rate_cents: 3.2,
-    calls: 12,
-    unpriced_calls: 0,
-  };
+  const priced = { charged_cents: 0, api_rate_cents: 3.2, calls: 12 };
   const unpriced = { ...priced, api_rate_cents: null, calls: 4 };
-  const done = { final: true };
+  const done = { final: true, ownKey: false };
   assert.equal(
     usageCostNoteKey(true, [priced, unpriced], done),
     "usage_tab.subscription_note_local",
@@ -161,9 +132,6 @@ test("the local English texts name no fee and no Skynet charge", () => {
     readFileSync(new URL("../../../../../i18n/locales/ui/en.json", import.meta.url), "utf8"),
   ) as Record<string, string>;
   for (const key of [
-    "usage_tab.charged_local",
-    "tooltip.usage_tab.charged_local",
-    "usage_tab.api_rates_note_local",
     "usage_tab.subscription_note_local",
     "usage_tab.subscription_api_rates_note_local",
     "usage_tab.api_rate",
@@ -391,14 +359,12 @@ test("a Web request sends the pick the catalog lists, else the menu's first row,
   assert.equal(webAgentModel(SONNET, undefined), null);
 });
 
-test("a Web row with no effort slider is never listed or sent, since the composer drops it", () => {
+test("a Web row with no effort control is listed and sent like any other row", () => {
   const plain = keyRow("openrouter/lab/plain", { is_default: true, supports_thinking: false });
   const catalog = [plain, ...webCatalog().filter((row) => !row.is_default)];
-  const { models, allModels } = webMenuModels(catalog, null);
-  assert.ok(!allModels.some((row) => row.value === plain.value));
-  assert.deepEqual(values(models), [SONNET]);
-  assert.equal(webAgentModel(null, catalog), SONNET);
-  assert.equal(webAgentModel(plain.value, catalog), SONNET);
+  const { allModels } = webMenuModels(catalog, null);
+  assert.ok(allModels.some((row) => row.value === plain.value));
+  assert.equal(webAgentModel(plain.value, catalog), plain.value);
 });
 
 test("failed catalog loads retry with a growing, capped delay", () => {
@@ -499,6 +465,11 @@ test("the host CLI's models fill the Local menu, and its pick stays only on the 
   assert.equal(otherSidePick(haiku, "local"), false);
   assert.equal(otherSidePick(haiku, "web"), true);
   assert.deepEqual(menuPickState(haiku, rows, "local"), { unlisted: false, stale: false });
+  // The chat's account does not have the model: the pick stays, and Send refuses it.
+  assert.deepEqual(menuPickState("codex-cli/other-account-only", rows, "local"), {
+    unlisted: false,
+    stale: false,
+  });
   assert.deepEqual(menuPickState(haiku, [keyRow("openrouter/openai/gpt-5")], "web"), {
     unlisted: true,
     stale: false,
@@ -598,6 +569,16 @@ test("host CLI capabilities gate effort and fast mode, and an older backend keep
   assert.equal(caps.has("kiro/model"), false);
 });
 
+test("a host CLI model keeps only the known chat modes that its CLI lists", () => {
+  const row = { label: "Kiro", provider: "kiro", reasoning_efforts: [] };
+  const modes = hostCliModeMap([
+    { ...row, value: "kiro/a", modes: ["full_access", "supervised", "other"] },
+    { ...row, value: "kiro/old" },
+  ]);
+  assert.deepEqual(modes.get("kiro/a"), ["supervised", "full_access"]);
+  assert.equal(modes.has("kiro/old"), false);
+});
+
 test("the picker lists a registry agent and names a CLI by the backend's label", () => {
   const rows = hostCliCatalog([
     {
@@ -678,36 +659,171 @@ test("the Local menu adds the Mac's custom-endpoint models next to its OpenRoute
   });
   assert.equal(flagOnly[0].supports_thinking, false);
 
-  // Only the rows the custom catalog made skip the effort rule.
-  assert.equal(menuListable(custom[0]), true);
-  assert.equal(menuListable(keyRow(silk, plainSilk)), false);
+  // The custom row names its key by the endpoint's own name.
+  assert.equal(ownKeyName(custom[0]), "Silk");
 
-  const menu = webMenuModels([keyRow(SONNET, { featured: true })], null, true);
-  const merged = withCustomEndpointRows(menu, custom);
-  assert.deepEqual(values(merged.models), [SONNET, silk]);
-  assert.deepEqual(values(merged.allModels), [SONNET, silk]);
-  assert.equal(withCustomEndpointRows(menu, []), menu);
-  assert.equal(withCustomEndpointRows(merged, custom).allModels.length, 2);
+  const menu = localMenuModels(null, custom, [keyRow(SONNET, { byok_provider: null, featured: true })]);
+  assert.deepEqual(values(menu), [silk, SONNET]);
 
   // The Local menu holds the custom pick, so it is neither hidden nor stale there.
   assert.equal(otherSidePick(silk, "local"), true);
-  assert.deepEqual(menuPickState(silk, merged.allModels, "local"), { unlisted: false, stale: false });
-  assert.deepEqual(menuPickState(silk, menu.allModels, "local"), { unlisted: true, stale: false });
+  assert.equal(otherSidePick(silk, "web"), true);
+  assert.deepEqual(menuPickState(silk, menu, "local"), { unlisted: false, stale: false });
 
-  // Custom rows alone do not clear a pick while the other lists still load.
-  const early = withCustomEndpointRows(webMenuModels(null, SONNET, true), custom);
-  assert.deepEqual(values(early.allModels), [silk]);
+  // Key rows alone do not clear a pick while the other lists still load.
+  const early = localMenuModels(null, custom, null);
+  assert.deepEqual(values(early), [silk]);
   for (const pick of [SONNET, "claude-code/opus"]) {
-    assert.deepEqual(menuPickState(pick, early.allModels, "local"), { unlisted: false, stale: false });
+    assert.deepEqual(menuPickState(pick, early, "local"), { unlisted: false, stale: false });
   }
-  assert.deepEqual(menuPickState("openrouter/x/gone", merged.allModels, "local"), {
+  assert.deepEqual(menuPickState("openrouter/x/gone", menu, "local"), {
     unlisted: true,
     stale: true,
   });
+});
 
-  // With only custom rows, a request sends the row the chip names, and never swaps a kept pick.
-  assert.equal(customFallbackModel(null, custom), early.models[0]?.value);
-  assert.equal(customFallbackModel("silk::openai/silk-old", custom), silk);
-  assert.equal(customFallbackModel(SONNET, custom), null);
-  assert.equal(customFallbackModel(null, null), null);
+// SKY-1361: Managed and the OpenRouter key can list one model, each under its own id.
+test("the Local menu lists CLIs, then keys, then Managed, with one model under two ids", () => {
+  const catalog = {
+    providers: [{ slug: "openrouter", label: "OpenRouter", has_env_key: true }],
+    models: [
+      keyRow(SONNET),
+      keyRow(MINI, { available: false }),
+      keyRow("openai/gpt-5", { provider: "openai", byok_provider: "openai" }),
+    ],
+  } as Parameters<typeof openRouterKeyCatalog>[0];
+  const keyed = `openrouter::${SONNET}`;
+  const keys = openRouterKeyCatalog(catalog);
+  assert.deepEqual(values(keys), [keyed]);
+  assert.equal(keys[0].byok_provider, "openrouter");
+  assert.equal(ownKeyName(keys[0]), "OpenRouter");
+  assert.deepEqual(openRouterKeyCatalog(null), []);
+
+  const cli = hostCliCatalog([
+    { value: "claude-code/opus", label: "Opus", provider: "anthropic", reasoning_efforts: ["low", "high"] },
+  ]);
+  const hosted = [
+    keyRow(MINI, { byok_provider: null }),
+    keyRow(SONNET, { byok_provider: null, featured: true }),
+    // The web account's own keys run on the web, not on this Mac.
+    keyRow("openrouter/lab/web-key", { byok_provider: "openrouter" }),
+  ];
+  const rows = localMenuModels(cli, keys, hosted);
+  assert.deepEqual(values(rows), ["claude-code/opus", keyed, SONNET, MINI]);
+  assert.equal(menuModelGroup(rows[1]), "byok");
+  assert.equal(menuModelGroup(rows[2]), "credits");
+
+  // With no linked account there is no Managed row.
+  assert.deepEqual(values(localMenuModels(cli, keys, null)), ["claude-code/opus", keyed]);
+
+  // A plain id saved before SKY-1361 keeps its key row when Managed does not list it.
+  const legacy = localMenuModels(cli, keys, null, SONNET);
+  assert.deepEqual(values(legacy), ["claude-code/opus", SONNET]);
+  assert.equal(ownKeyName(legacy[1]), "OpenRouter");
+  assert.deepEqual(menuPickState(SONNET, legacy, "local"), { unlisted: false, stale: false });
+  // It still runs on the key: the request sends the keyed id.
+  assert.equal(localRequestModel(SONNET, legacy), `openrouter::${SONNET}`);
+  assert.equal(localRequestModel("claude-code/opus", legacy), "claude-code/opus");
+  assert.equal(localRequestModel("gone/model", legacy), "claude-code/opus");
+  assert.equal(localRequestModel(null, []), null);
+  // Managed lists it, so the plain pick runs managed and the key row keeps its keyed id.
+  assert.deepEqual(values(localMenuModels(cli, keys, hosted, SONNET)), values(rows));
+});
+
+test("the @ menu lists every local row with its source, under the id a request sends", () => {
+  const cli = hostCliCatalog([
+    { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "anthropic", reasoning_efforts: [] },
+    { value: "copilot/claude-opus-5-5", label: "Opus 5.5", provider: "anthropic", reasoning_efforts: [] },
+  ]);
+  const managed = { value: "vendor/one", label: "One", provider: "vendor", available: true };
+  const key = { value: "openrouter::vendor/one", label: "One", provider: "vendor", byok_provider: "openrouter", available: true };
+  const off = { value: "vendor/off", label: "Off", provider: "vendor", available: false };
+  const rows = [...cli, key, managed, off] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(modelMentions(rows, null, false, "Credits"), [
+    { value: "claude-code/claude-opus-5-5", name: "Opus 5.5", source: "Claude Code", label: "Opus 5.5 · Claude Code" },
+    { value: "copilot/claude-opus-5-5", name: "Opus 5.5", source: "GitHub Copilot", label: "Opus 5.5 · GitHub Copilot" },
+    { value: "openrouter::vendor/one", name: "One", source: "OpenRouter", label: "One · OpenRouter" },
+    { value: "vendor/one", name: "One", source: "Credits", label: "One · Credits" },
+  ]);
+});
+
+test("the @ menu has no Antigravity model until Antigravity listed its own", () => {
+  const row = (value: string) => ({ value, label: value, provider: "antigravity", reasoning_efforts: [] });
+  const offered = (values: string[], pick: string | null = null) =>
+    modelMentions(localMenuModels(hostCliCatalog(values.map(row)), [], [], pick), pick, false, "Credits").map(
+      (m) => m.value,
+    );
+  assert.deepEqual(offered(["antigravity/default"]), []);
+  // The saved pick's row is not an answer of Antigravity.
+  assert.deepEqual(offered(["antigravity/default"], "antigravity/pro"), []);
+  assert.deepEqual(offered(["antigravity/default", "antigravity/pro"]), ["antigravity/default", "antigravity/pro"]);
+});
+
+test("the @ menu leaves out a signed-out CLI and its models", () => {
+  const rows = hostCliCatalog([
+    { value: "claude-code/claude-opus-5-5", label: "Opus 5.5", provider: "claude-code", reasoning_efforts: [] },
+    { value: "codex-cli/gpt-6", label: "GPT-6", provider: "codex-cli", reasoning_efforts: [] },
+  ]);
+  const out = [
+    { provider: "claude-code", provider_label: "Work Claude" },
+    { provider: "opencode", provider_label: "OpenCode" },
+  ];
+  assert.deepEqual(
+    modelMentions(rows, null, false, "Credits", out).map((m) => m.value),
+    ["codex-cli/gpt-6"],
+  );
+  assert.deepEqual(modelMentions([], null, true, "Credits", out), []);
+});
+
+test("the @ menu of a chat on the server lists credit rows only, and none for a chat on a key", () => {
+  const managed = { value: "vendor/one", label: "One", provider: "vendor", available: true };
+  const key = { value: "vendor/two", label: "Two", provider: "vendor", byok_provider: "vendor", available: true };
+  const rows = [managed, key] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, "vendor/one", true, "Credits").map((m) => [m.value, m.source]),
+    [["vendor/one", ""]],
+  );
+  assert.deepEqual(modelMentions(rows, "vendor/two", true, "Credits"), []);
+});
+
+test("the @ menu gives a CLI or a key no guessed default, and only levels that a request accepts", () => {
+  const levels = ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"];
+  const cli = hostCliCatalog([
+    { value: "codex-cli/gpt-6", label: "GPT-6", provider: "codex-cli", reasoning_efforts: levels },
+  ]);
+  const key = { value: "openrouter::v/one", label: "One", provider: "v", byok_provider: "openrouter", available: true, supports_thinking: true, reasoning_efforts: ["low", "high"] };
+  const known = { ...key, value: "openrouter::v/two", reasoning_default_enabled: true, default_reasoning_effort: "high" };
+  const rows = [...cli, key, known] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, null, false, "Credits").map((m) => [m.efforts, m.defaultEffort]),
+    [
+      [["low", "medium", "high", "xhigh", "max"], null],
+      [["low", "high"], null],
+      [["low", "high"], "high"],
+    ],
+  );
+});
+
+test("the @ menu gives a model the effort levels and default of the model picker, and none without levels", () => {
+  const row = (value: string, extra: object) => ({ value, label: value, provider: "v", available: true, ...extra });
+  const rows = [
+    row("v/on", {
+      supports_thinking: true,
+      reasoning_efforts: ["none", "low", "medium", "high"],
+      reasoning_default_enabled: true,
+      default_reasoning_effort: "medium",
+    }),
+    row("v/opt", { supports_thinking: true, reasoning_efforts: ["low", "high"] }),
+    row("v/plain", { supports_thinking: false, reasoning_efforts: ["low", "high"] }),
+    row("v/off", { supports_thinking: true, reasoning_efforts: ["none"] }),
+  ] as Parameters<typeof modelMentions>[0];
+  assert.deepEqual(
+    modelMentions(rows, null, true, "Credits").map((m) => [m.value, m.efforts, m.defaultEffort]),
+    [
+      ["v/on", ["low", "medium", "high"], "medium"],
+      ["v/opt", ["low", "high"], "low"],
+      ["v/plain", undefined, undefined],
+      ["v/off", undefined, undefined],
+    ],
+  );
 });

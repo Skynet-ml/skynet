@@ -6,15 +6,17 @@ import { ExpandableTextarea } from "@/shared/ui/expandable-textarea";
 import { PingDot } from "@/shared/ui/ping-dot";
 import { Label } from "@/shared/ui/primitives/label";
 import { TEXTAREA_SURFACE_CLASS } from "@/shared/ui/primitives/textarea";
+import { FieldMessage } from "@/shared/ui/field-error";
 import { useAgentFieldLock } from "@/features/agent-panel";
 import { takeLandingGoal } from "@/features/landing";
 
 import { useWizardV2, useWizardV2ShellOptional } from "../../hooks/use-unified-wizard";
-import { repoCheckIssue, repoTaskIssue } from "../../lib/wizard-v2";
+import { objectiveIssue, repoCheckIssue, repoTaskIssue } from "../../lib/wizard-v2";
 import { v2Msg } from "./ArtifactConfirmCard";
 import { RepoTargetCard } from "./RepoTargetCard";
 import { RunPlaceCard } from "./RunPlaceCard";
 import { StepFrame } from "./StepFrame";
+import { FieldRefusalContext, useFieldRefusal } from "./field-refusal";
 import { WizardScreen } from "./WizardScreen";
 
 /**
@@ -29,6 +31,8 @@ export function TaskStep({ page }: { page: number }) {
   const runsHere = (useWizardV2ShellOptional()?.runOn ?? "local") === "local";
   const task = state.task;
   const t = (key: string) => v2Msg(key, guided);
+
+  const objectiveError = useFieldRefusal("objective", "v2-objective") ? objectiveIssue(task) : null;
 
   // A goal written on the signed-out landing page opens the setup (SKY-922).
   // It is taken once, so a later setup does not get it again.
@@ -53,6 +57,7 @@ export function TaskStep({ page }: { page: number }) {
           value={task.objective}
           onChange={(objective) => patchTask({ objective })}
           rows={3}
+          error={objectiveError && t(objectiveError)}
         />
         <TaskField
           id="v2-background"
@@ -93,6 +98,7 @@ function TaskField({
   value,
   onChange,
   rows,
+  error = null,
 }: {
   id: string;
   field: Parameters<typeof useAgentFieldLock>[0];
@@ -101,8 +107,11 @@ function TaskField({
   value: string;
   onChange: (value: string) => void;
   rows: number;
+  /** Why Continue refused this field. */
+  error?: string | null;
 }) {
   const locked = useAgentFieldLock(field);
+  const refusal = React.useContext(FieldRefusalContext);
   return (
     <ExpandableTextarea
       id={id}
@@ -113,6 +122,9 @@ function TaskField({
       rows={rows}
       readOnly={locked}
       className={TEXTAREA_SURFACE_CLASS}
+      invalid={error !== null}
+      describedBy={error !== null ? `${id}-error` : undefined}
+      collapseOn={refusal}
     >
       {({ textarea, trigger }) => (
         <div className="flex flex-col gap-1.5">
@@ -124,6 +136,10 @@ function TaskField({
             {trigger}
           </div>
           {textarea}
+          {error !== null && (
+            // The line sits in the space above the next field, so nothing moves.
+            <FieldMessage id={`${id}-error`} message={error} className="-mb-5 -mt-0.5" />
+          )}
         </div>
       )}
     </ExpandableTextarea>

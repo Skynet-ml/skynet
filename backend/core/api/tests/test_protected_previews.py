@@ -12,6 +12,7 @@ from core.api import protected_preview
 from core.api.routers.workflows import create_workflows_router
 from core.billing.operation_pricing import ChargePolicy, operation_quote
 from core.billing.runtime import PaidResult, UsagePendingError
+from core.billing.signals import TRAFFIC_USED, BudgetReached
 from core.storage.models import BillingCustomerModel, ExecutionBudgetModel, ExecutionOperationModel, JobModel
 
 from .test_protected_submissions import _Gateway, _Harness
@@ -188,6 +189,40 @@ def test_failed_preview_replay_preserves_error_and_single_charge(previews) -> No
     assert len(state["calls"]) == 1
 
 
+def test_a_preview_whose_box_stops_on_traffic_ends_with_that_text(
+    previews: tuple[_Harness, dict[str, Any]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A box stop ends the preview with its own text; the row does not stay open (SKY-1408).
+
+    Args:
+        previews: Funded API and its observed calls.
+        monkeypatch: Makes the box stop.
+    """
+    harness, _ = previews
+
+    def stopped(*args: Any) -> None:
+        """Stop as a box of the preview does.
+
+        Args:
+            *args: The preview's arguments.
+
+        Raises:
+            BudgetReached: Always.
+        """
+        raise BudgetReached("The sandbox used its traffic.", TRAFFIC_USED)
+
+    monkeypatch.setattr(protected_preview, "_run_workflow", stopped)
+
+    assert harness.client is not None
+    response = harness.client.post(
+        "/workflows/dry-run", json=_workflow_payload(), headers={"Idempotency-Key": "stopped"}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["preview_status"] == "failed"
+    assert response.json()["error"] == "The sandbox used its traffic."
+
+
 def test_stream_retains_tokens_final_traces_and_budget(previews) -> None:
     """Forward actual isolated token frames and a budget-aware final SSE response."""
     harness, state = previews
@@ -199,6 +234,37 @@ def test_stream_retains_tokens_final_traces_and_budget(previews) -> None:
     assert '"cents_charged": 1' in response.text
     assert '"node_traces"' in response.text
     assert len(state["calls"]) == len(state["bound"]) == 1
+
+
+def test_half_a_character_in_a_paid_stream_is_replaced(previews, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A streamed token with half a character reaches the reader, and the stream goes on to its result."""
+    harness, _state = previews
+    execute = protected_preview.run_vercel_dspy
+
+    def half_token(payload: dict[str, Any], identity: str, events: Any, *args: Any) -> None:
+        """Send one broken token before the usual preview."""
+        events.put({"type": "preview_token", "field": "answer", "chunk": "cut \ud83d"})
+        execute(payload, identity, events, *args)
+
+    monkeypatch.setattr(protected_preview, "run_vercel_dspy", half_token)
+    response = harness.client.post("/workflows/dry-run/stream", json=_workflow_payload("vercel"))
+    assert response.status_code == 200
+    assert '"chunk": "cut ?"' in response.text
+    assert "event: final" in response.text
+
+
+def test_half_a_character_in_a_preview_error_is_replaced(previews, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An error text of the user's code with half a character still ends the stream with its error."""
+    harness, _state = previews
+
+    def fail(_payload: dict[str, Any], _identity: str, events: Any, *_args: Any) -> None:
+        """Report a broken error text instead of a result."""
+        events.put({"type": "error", "error": "bad \ud83d"})
+
+    monkeypatch.setattr(protected_preview, "run_vercel_dspy", fail)
+    response = harness.client.post("/workflows/dry-run/stream", json=_workflow_payload("vercel"))
+    assert response.status_code == 200
+    assert "bad ?" in response.text
 
 
 def test_unfunded_or_foreign_preview_never_dispatches(previews) -> None:

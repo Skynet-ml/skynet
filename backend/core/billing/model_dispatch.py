@@ -15,7 +15,7 @@ from uuid import uuid4
 import httpx
 
 from .budgets import BudgetInsufficientError
-from .byok_upstreams import OPENROUTER, ProviderUpstream
+from .byok_upstreams import OPENROUTER, ProviderUpstream, bearer_headers
 from .data_policy import DataPolicy, apply_data_policy
 from .model_batch import BatchCollector
 from .model_terms import excluded_from_managed, managed_model_refusal
@@ -26,6 +26,7 @@ from .openrouter_quotes import (
     price_decision_request,
     price_embedding_request,
     price_text_request,
+    request_content,
 )
 from .operation_pricing import (
     ChargePolicy,
@@ -801,7 +802,7 @@ class ProviderDispatcher:
         if self.upstream.auth == "x-api-key":
             headers["x-api-key"] = self._api_key
         else:
-            headers["Authorization"] = f"Bearer {self._api_key}"
+            headers.update(bearer_headers(self._api_key))
         if self.upstream == OPENROUTER and path == "/responses":
             headers.update(_METADATA_HEADER)
         headers.update(
@@ -844,7 +845,11 @@ class ProviderDispatcher:
                 answer = self._batch.run(priced.body, batch_rates(priced.quote))
                 return settle(answer.status, "application/json", answer.body, answer.interrupted, None)
             with self._client.stream(
-                "POST", f"{base_url}{path}", headers=headers, json=priced.body, follow_redirects=False
+                "POST",
+                f"{base_url}{path}",
+                headers=headers,
+                content=request_content(priced.body),
+                follow_redirects=False,
             ) as response:
                 content_type = response.headers.get("content-type", "application/json")
                 try:

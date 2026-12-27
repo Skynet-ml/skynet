@@ -5,20 +5,24 @@ import {
   Database,
   DownloadSimple,
   Feather,
-  FileText,
+  FileCsv,
   Stack,
   Table,
+  type Icon,
 } from "@/shared/ui/icons";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import { toast } from "react-toastify";
 import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { cn } from "@/shared/lib/utils";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import {
   COLUMNAR_FORMATS,
@@ -29,11 +33,8 @@ import {
   type TableExportOptions,
 } from "@/shared/lib/export-table";
 
-const FORMAT_META: Record<
-  TableExportFormat,
-  { label: string; ext: string; Icon: typeof FileText }
-> = {
-  csv: { label: "CSV", ext: ".csv", Icon: FileText },
+const FORMAT_META: Record<TableExportFormat, { label: string; ext: string; Icon: Icon }> = {
+  csv: { label: "CSV", ext: ".csv", Icon: FileCsv },
   json: { label: "JSON", ext: ".json", Icon: BracketsCurly },
   xlsx: { label: "Excel", ext: ".xlsx", Icon: Table },
   parquet: { label: "Parquet", ext: ".parquet", Icon: Stack },
@@ -73,7 +74,8 @@ export function ExportTableMenu({
     try {
       const data = getData();
       await exportTable(data, format);
-      toast.success(formatMsg("export.table.done", { count: data.rows.length }));
+      const count = data.rows.length.toLocaleString(getActiveIntlLocale());
+      toast.success(formatMsg("export.table.done", { count }));
     } catch (err) {
       if (err instanceof EmptyTableExportError) {
         toast.info(msg("export.table.empty"));
@@ -83,7 +85,9 @@ export function ExportTableMenu({
     }
   }
 
-  const extCls = "ms-auto font-mono text-[0.625rem] text-muted-foreground/60";
+  // The muted color is 4.3:1 on the dark lit row.
+  const extCls =
+    "ms-auto font-mono text-[0.625rem] text-muted-foreground in-[.bui-menu-row:is(:hover,:focus-visible)]:text-foreground/70";
 
   return (
     <PopoverPrimitive.Root>
@@ -124,7 +128,9 @@ export function ExportTableMenu({
           side="bottom"
           sideOffset={6}
           className={COMPACT_POPOVER_PANEL_CLASS}
+          onKeyDown={moveByMenuKeys}
         >
+          <SlidingHighlight />
           {TABLE_EXPORT_FORMATS.map((fmt) => {
             const { label, ext, Icon } = FORMAT_META[fmt];
             // A labelled divider introduces the columnar group so the analytics
@@ -133,7 +139,7 @@ export function ExportTableMenu({
             return (
               <div key={fmt}>
                 {startsColumnar && (
-                  <div className="mx-3.5 mt-1.5 mb-1 border-t border-border/40 pt-1.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground/50">
+                  <div className="mx-3.5 mt-1.5 mb-1 border-t border-border/40 pt-1.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground">
                     {msg("export.table.columnar")}
                   </div>
                 )}

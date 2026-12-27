@@ -26,7 +26,8 @@ export function modelProviderSlug(id: string): string {
 // Model families by name, for a model whose id names its host and not its lab
 // (Qwen on Cerebras, GLM on a custom endpoint). First match wins.
 const MODEL_FAMILIES: ReadonlyArray<readonly [RegExp, string]> = [
-  [/claude|fable|mythos/, "anthropic"],
+  // The Claude CLI names a subagent's model by bare alias ("sonnet").
+  [/claude|fable|mythos|^(sonnet|opus|haiku)$/, "anthropic"],
   [/gpt|codex|(^|[/-])o[1345](-|$)/, "openai"],
   [/gemini|gemma/, "google"],
   [/grok/, "xai"],
@@ -61,7 +62,7 @@ export function modelLogoSlug(id: string): string {
 }
 
 // Brand names for the picker's lab headers. Not translated: they are names.
-const LAB_NAMES: Record<string, string> = {
+export const LAB_NAMES: Record<string, string> = {
   openai: "OpenAI",
   anthropic: "Anthropic",
   google: "Google",

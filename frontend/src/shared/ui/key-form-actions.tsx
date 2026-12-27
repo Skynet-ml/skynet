@@ -1,6 +1,7 @@
 "use client";
 
 import type * as React from "react";
+import { IconSwap } from "@/shared/ui/icon-swap";
 import { X } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
@@ -43,9 +44,12 @@ export function KeyFormActions({
         onClick={onSubmit}
         disabled={disabled}
         aria-busy={busy || undefined}
-        className={cn(TOUCH_FIELD_SM, "w-full")}
+        // The icon sits in its swap cell, so the button's own `has-[>svg]` padding does not apply.
+        className={cn(TOUCH_FIELD_SM, "w-full px-2.5")}
       >
-        {busy ? <Spinner className="size-4" /> : submitIcon}
+        <IconSwap id={busy ? "busy" : "submit"}>
+          {busy ? <Spinner className="size-4" /> : submitIcon}
+        </IconSwap>
         {submitLabel}
       </Button>
     </div>

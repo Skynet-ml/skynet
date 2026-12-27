@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
 import { notifyUser, requestNotificationPermission } from "@/shared/lib/os-notifications";
 
 /**
@@ -18,7 +19,8 @@ export function useCompletionNotification(busy: boolean, message: () => string):
   useEffect(() => {
     if (busy === wasBusy.current) return;
     wasBusy.current = busy;
-    if (busy) requestNotificationPermission();
-    else notifyUser(messageRef.current());
+    if (busy) {
+      if (readDevicePrefs().notifyChat !== "never") requestNotificationPermission();
+    } else notifyUser(messageRef.current());
   }, [busy]);
 }

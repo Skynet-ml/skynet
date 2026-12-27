@@ -97,6 +97,7 @@ dom.window.open = ((url: string) => {
 
 const calls: Array<{ path: string; method: string; body: unknown }> = [];
 let hostedCents = 1000;
+let cards: unknown[] = [];
 let hostedWalletStatus = 200;
 let checkoutStatus = 200;
 let checkoutCode = "billing.not_configured";
@@ -150,7 +151,7 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
           postal_code: null,
           country: null,
         },
-        payment_methods: [],
+        payment_methods: cards,
       });
     case "/local/hosted/billing/transactions":
       return json({ available: true, entries: [] });
@@ -270,6 +271,28 @@ void test("a Mac buy asks the web account for the in-app form and opens it", asy
     await waitFor(() => checkoutOptions?.clientSecret === "cs_local", "the Stripe checkout page");
   } finally {
     await view.cleanup();
+  }
+});
+
+void test("the custom range shows with an amount selected and stays while a custom amount is typed", async () => {
+  checkoutStatus = 503;
+  const view = await renderAndBuy();
+  try {
+    const range = msg("billing.plans.topup.custom_range").split("{")[0]!;
+    const shown = () => view.container.textContent!.includes(range);
+    assert.ok(shown(), "with an amount selected");
+    const input = view.container.querySelector<HTMLInputElement>('input[inputmode="numeric"]')!;
+    await React.act(async () => input.focus());
+    assert.ok(shown(), "with an empty custom amount");
+    await React.act(async () => {
+      Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(input, "100");
+      input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+    });
+    assert.equal(input.value, "100");
+    assert.ok(shown(), "with a valid custom amount");
+  } finally {
+    await view.cleanup();
+    checkoutStatus = 200;
   }
 });
 
@@ -532,5 +555,65 @@ void test("a payment after a failed wallet read keeps polling until the credit s
   } finally {
     hostedWalletStatus = 200;
     await view.cleanup();
+  }
+});
+
+void test("a card expiry shows its error on Enter, and again for the next card", async () => {
+  const card = { type: "card", brand: "visa", exp_month: 4, is_default: false, holder_name: "T" };
+  cards = [
+    { ...card, id: "pm_a", last4: "1111", exp_year: new Date().getFullYear() + 2 },
+    { ...card, id: "pm_b", last4: "2222", exp_year: 2020 },
+  ];
+  const env = (dom.window as unknown as { __APP_ENV__: { localMode: boolean } }).__APP_ENV__;
+  const { container, cleanup } = await renderAndBuy();
+  try {
+    await waitFor(() => dialog() !== null, "the payment form");
+    const escape = () =>
+      React.act(async () => {
+        document.dispatchEvent(
+          new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+        );
+      });
+    await escape();
+    await waitFor(() => dialog() === null, "the payment form to close");
+    // The Mac app edits cards in the browser; the web account has the card dialog.
+    env.localMode = false;
+    const edit = async (last4: string) => {
+      const label = (el: Element) => el.getAttribute("aria-label") ?? "";
+      const find = () =>
+        [...container.querySelectorAll<HTMLButtonElement>("button")].find(
+          (el) => label(el).startsWith(msg("billing.payment_methods.edit")) && label(el).includes(last4),
+        );
+      await waitFor(() => find() !== undefined, `the edit button of ${last4}`);
+      await React.act(async () => find()!.click());
+      await waitFor(() => document.querySelector("#payment-method-month") !== null, "the card dialog");
+    };
+    const month = () => document.querySelector<HTMLInputElement>("#payment-method-month")!;
+    const invalid = () => month().getAttribute("aria-invalid");
+    const typeMonth = (value: string) =>
+      React.act(async () => {
+        Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!.call(
+          month(),
+          value,
+        );
+        month().dispatchEvent(new dom.window.Event("input", { bubbles: true }));
+      });
+    await edit("1111");
+    await typeMonth("13");
+    assert.equal(invalid(), null, "the user still types");
+    await React.act(async () => {
+      month().dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    });
+    assert.equal(invalid(), "true");
+    await typeMonth("14");
+    assert.equal(invalid(), null);
+    await escape();
+    await waitFor(() => dialog() === null, "the card dialog to close");
+    await edit("2222");
+    assert.equal(invalid(), "true", "the expired card shows why Save is off");
+  } finally {
+    cards = [];
+    env.localMode = true;
+    await cleanup();
   }
 });

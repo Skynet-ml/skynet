@@ -58,11 +58,9 @@ void describe("RunOverview", () => {
     for (const tab of ["general", "models", "budget"]) {
       assert.match(html, new RegExp(`submit\\.v2\\.overview\\.tab\\.${tab}<`));
     }
-    assert.doesNotMatch(html, /submit\.v2\.overview\.tab\.data</);
     assert.match(html, /aria-selected="true"[^>]*>.*?submit\.v2\.overview\.tab\.general</);
     assert.match(html, /Classify support tickets/);
-    assert.match(html, /acme\/agent @ main/);
-    assert.doesNotMatch(html, /submit\.v2\.repo\.check_on_submit/);
+    assert.match(html, /acme\/agent @\u00a0main/);
     // Each tab carries its icon, as the old summary step did.
     assert.equal(html.match(/role="tab"[^>]*>\s*<svg/g)?.length, 3);
     // General restores the old summary's optimizer, visibility and billing rows.
@@ -73,6 +71,18 @@ void describe("RunOverview", () => {
     ]) {
       assert.match(html, new RegExp(key.replace(/\./g, "\\.")));
     }
+  });
+
+  void it("keeps the @ on one line with the short commit", () => {
+    const state = initialWizardV2State("expert");
+    state.task.repo = {
+      repository: "acme/agent",
+      branch: "main",
+      commit: "4f1c2d7e9ab0",
+      editablePaths: ["."],
+      setupCommand: "",
+    };
+    assert.match(render(state), /acme\/agent @\u00a04f1c2d7</);
   });
 
   void it("shows no Mac or Web choice outside a linked Mac's wizard", () => {

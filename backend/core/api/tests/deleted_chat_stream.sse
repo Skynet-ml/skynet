@@ -1,0 +1,12 @@
+event: conversation_meta
+data: {"conversation_id": "c1", "title": "hi", "updated_from": "2026-12-23T10:00:00+00:00", "updated_at": "2026-12-23T10:00:00+00:00", "user_message_id": 3}
+
+event: tool_start
+data: {"id": "s1", "tool": "Task", "reason": "", "arguments": {}, "kind": "subagent"}
+
+event: message_patch
+data: {"chunk": "partial"}
+
+event: error
+data: {"error": "This chat was deleted.", "code": "agent.conversation.deleted"}
+

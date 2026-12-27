@@ -364,15 +364,214 @@ def test_parse_rejects_what_the_box_cannot_run(text: str, message: str) -> None:
         parse_compose(text)
 
 
-def test_alias_bomb_is_refused_before_it_expands() -> None:
-    """Check that nested YAML aliases in a command fail fast instead of growing a huge string."""
-    lines = ["a0: &a0 [" + ",".join(["xxxxxxxx"] * 9) + "]"]
-    lines += [f"a{i}: &a{i} [" + ",".join([f"*a{i - 1}"] * 9) + "]" for i in range(1, 7)]
-    text = "\n".join([*lines, "services:\n  s:\n    command: [*a6]"])
-    started = time.monotonic()
-    with pytest.raises(ComposeError, match="has an item that is not a string or a number"):
+def _nested_aliases(first: str, item: str, levels: int, width: int) -> str:
+    """Write anchors ``a0`` to ``a<levels>`` that each name the one before ``width`` times.
+
+    Args:
+        first: The value of ``a0``.
+        item: The value of the others, with ``%s`` for the aliases.
+        levels: How many anchors follow ``a0``.
+        width: How many aliases each one has.
+
+    Returns:
+        The YAML lines.
+    """
+    lines = [f"a0: &a0 {first}"]
+    lines += [f"a{i}: &a{i} {item % ','.join([f'*a{i - 1}'] * width)}" for i in range(1, levels + 1)]
+    return "\n".join(lines) + "\n"
+
+
+# The bombs are small enough to end without the limits (some tens of megabytes), so a regression fails and does not
+# take the memory of the machine.
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        (_nested_aliases("[x, y]", "[%s]", 6, 9) + "services: {s: {command: [*a6]}}\n", "expand to too much"),
+        (_nested_aliases("[x, y]", "[%s]", 6, 9) + "services: {s: {command: x, cpus: *a6}}\n", "expand to too much"),
+        (_nested_aliases("{k: v}", "{<<: [%s]}", 6, 9) + "services: {s: {command: x}}\n", "expand to too much"),
+        (
+            "x-a: &a " + "x" * 10_000 + "\nservices: {s: {command: [" + ",".join(["*a"] * 200) + "]}}\n",
+            "expand to too much",
+        ),
+        ("x-a: " + "[" * 2000 + "]" * 2000 + "\nservices: {s: {command: x}}\n", "nested more than 64 levels"),
+        (_nested_aliases("[x]", "[%s]", 2000, 1) + "services: {s: {command: x}}\n", "nested more than 64 levels"),
+        ("services: {s: {command: x, x-a: &a [*a]}}\n", "anchor 'a' contains itself"),
+        ("x-a: &a {<<: *a}\nservices: {s: {command: x}}\n", "anchor 'a' contains itself"),
+    ],
+    ids=["list", "error-text", "merge-keys", "long-text", "deep", "deep-aliases", "own-list", "own-merge"],
+)
+def test_file_that_expands_too_much_is_refused(text: str, message: str) -> None:
+    """Check that aliases and nesting cannot make a small file use much memory or end in another error."""
+    with pytest.raises(ComposeError, match=message) as caught:
         parse_compose(text)
-    assert time.monotonic() - started < 1
+    assert len(str(caught.value)) < 300
+
+
+def test_anchors_aliases_and_merge_keys_still_work() -> None:
+    """Check a normal file that shares its defaults between many services."""
+    names = [f"worker{i}" for i in range(100)]
+    text = (
+        "x-env: &env {LOG: info, MODE: prod}\n"
+        "x-default: &default\n  working_dir: /app\n  cpus: 1\n  environment: &both {<<: *env, MODE: test}\n"
+        "x-small: &small {cpus: 0.25}\n"
+        "services:\n"
+    ) + "".join(f"  {name}:\n    <<: [*small, *default]\n    command: run {name}\n" for name in names)
+    services = parse_compose(text)
+    assert [service.name for service in services] == names
+    for service in services:
+        assert (service.cpus, service.working_dir) == (0.25, "/app")
+        assert dict(service.environment) == {"LOG": "info", "MODE": "test"}
+
+
+def test_levels_below_an_alias_count_after_its_list_closes() -> None:
+    """Check that a chain is refused when a flat item follows each nested alias."""
+    text = _nested_aliases("[x]", "[[%s], x]", 120, 1) + "services: {s: {command: x}}\n"
+    with pytest.raises(ComposeError, match="nested more than 64 levels"):
+        parse_compose(text)
+
+
+def test_a_deep_value_does_not_count_for_a_later_anchor() -> None:
+    """Check that a small anchor after a deep value keeps its own level count."""
+    text = (
+        "x-deep: " + "[" * 60 + "]" * 60 + "\nx-small: &small [x]\nx-use: [[[[*small]]]]\nservices: {s: {command: x}}\n"
+    )
+    assert [service.name for service in parse_compose(text)] == ["s"]
+
+
+_LONG_DIGITS = "0" * 30_000 + "1"
+
+
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        (f"healthcheck: {{test: x, {field}: '{number}'}}", "invalid duration")
+        for field in ("interval", "timeout", "start_period", "start_interval")
+        for number in (_LONG_DIGITS, _LONG_DIGITS + "s", _LONG_DIGITS + ".5x")
+    ]
+    + [
+        (f"healthcheck: {{test: x, retries: '{_LONG_DIGITS}'}}", "healthcheck retries"),
+        (f"cpus: '{_LONG_DIGITS}'", "invalid cpus"),
+        (f"mem_limit: '{_LONG_DIGITS}'", "invalid memory"),
+        (f"mem_limit: '{'9' * 400}'", "invalid memory"),
+        (f"deploy: {{resources: {{limits: {{memory: '{_LONG_DIGITS}m'}}}}}}", "invalid memory"),
+        # A hexadecimal tag gives an integer that no digit limit of Python stops.
+        (f"cpus: !!int 0x{'f' * 9_000}", "invalid cpus"),
+        (f"cpus: [!!int 0x{'f' * 9_000}]", "invalid cpus"),
+        (f"mem_limit: !!int 0x{'f' * 9_000}", "invalid memory"),
+        (f"healthcheck: {{test: x, interval: !!int 0x{'f' * 9_000}}}", "invalid duration"),
+        (f"healthcheck: {{test: x, retries: !!int 0x{'f' * 9_000}}}", "healthcheck retries"),
+    ],
+    ids=lambda text: text[:50],
+)
+def test_a_very_long_number_is_refused_at_once(fields: str, message: str) -> None:
+    """Check that no number parser works on a very long text, which can stop the process for minutes."""
+    with pytest.raises(ComposeError, match=message) as caught:
+        parse_compose(f"services: {{s: {{command: x, {fields}}}}}\n")
+    assert len(str(caught.value)) < 500
+
+
+# YAML reads each one as one character, and repr writes ten for it.
+_WIDE = "\U000e0001" * 5_000
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        ("command: x, cpus: %s", "invalid cpus"),
+        ("command: x, mem_limit: %s", "invalid memory"),
+        ("command: x, healthcheck: {test: x, interval: %s}", "invalid duration"),
+        ("command: x, healthcheck: {test: x, retries: %s}", "healthcheck retries"),
+        ("command: x, depends_on: {b: {condition: %s}}", "with condition"),
+    ],
+)
+def test_error_text_shows_only_a_short_value(body: str, message: str) -> None:
+    """Check that a value just below the expansion limit does not fill the error text."""
+    text = f'x-a: &a "{_WIDE}"\nx-l: &l [{",".join(["*a"] * 90)}]\nservices: {{s: {{{body % "*l"}}}}}\n'
+    with pytest.raises(ComposeError, match=message) as caught:
+        parse_compose(text)
+    assert len(str(caught.value)) < 500
+
+
+@pytest.mark.parametrize(
+    ("services", "message"),
+    [
+        ('{"-%s": {command: x}}', "service name"),
+        ('{s: {command: x, environment: {"-%s": x}}}', "invalid environment name"),
+        ('{s: {command: "${1%s}"}}', "invalid interpolation"),
+        ('{s: {command: "${A:-${%s}}"}}', "nested interpolation"),
+        ('{s: {command: "${A:?%s}"}}', "needs the variable A"),
+        ('{s: {command: x, depends_on: {"%s": {condition: y}}}}', "with condition"),
+        ('{s: {command: x, depends_on: ["%s"]}}', "unknown services"),
+        ('{s: {command: x, depends_on: ["%s"]}, "%s": {command: x, profiles: [p]}}', "sets 'profiles'"),
+        ("{s: {command: x, cpus: !%s 1}}", "not valid YAML"),
+        ("{s: {command: x, x-a: &%s [*%s]}}", "contains itself"),
+        ("{%s: {command: x, cpus: no}}", "invalid cpus"),
+        ("{%s: {command: x, depends_on: [%s]}}", "depends_on cycle"),
+    ],
+)
+def test_error_text_shows_only_a_short_name(services: str, message: str) -> None:
+    """Check that a very long name, message or tag from the file does not fill the error text."""
+    # YAML permits no key above 1,024 characters.
+    with pytest.raises(ComposeError, match=message) as caught:
+        parse_compose("services: " + services.replace("%s", "n" * 1_000) + "\n")
+    assert len(str(caught.value)) < 700
+
+
+def test_the_cycle_error_names_the_services_of_the_cycle() -> None:
+    """The services that only wait for the cycle stay out of the text."""
+    apps = (
+        "api-gateway",
+        "billing-worker",
+        "email-worker",
+        "search-indexer",
+        "admin-frontend",
+        "report-builder",
+        "webhook-relay",
+    )
+    text = "services:\n" + "".join(f"  {app}: {{command: x, depends_on: [postgres]}}\n" for app in apps)
+    text += "  postgres: {command: x, depends_on: [migrations]}\n  migrations: {command: x, depends_on: [postgres]}\n"
+    with pytest.raises(ComposeError, match=r"depends_on cycle: postgres, migrations\.$"):
+        parse_compose(text)
+
+
+@pytest.mark.parametrize("profiles", [False, True])
+def test_a_dependency_error_names_each_wrong_service(profiles: bool) -> None:
+    """A normal list of names is not cut.
+
+    Args:
+        profiles: The services exist but set ``profiles``; if not, they are unknown.
+    """
+    names = [f"background-worker-{index}" for index in range(9)]
+    text = f"services:\n  app: {{command: x, depends_on: [{', '.join(names)}]}}\n"
+    if profiles:
+        text += "".join(f"  {name}: {{command: x, profiles: [dev]}}\n" for name in names)
+    with pytest.raises(ComposeError, match=", ".join(names)):
+        parse_compose(text)
+
+
+def test_the_cycle_error_leaves_out_a_free_service_that_the_cycle_needs() -> None:
+    """A dependency that can start is not a part of the cycle, also when it comes first."""
+    text = "services:\n  web: {command: x, depends_on: [db, worker]}\n"
+    text += "  worker: {command: x, depends_on: [db, web]}\n  db: {command: x}\n"
+    with pytest.raises(ComposeError, match=r"depends_on cycle: web, worker\.$"):
+        parse_compose(text)
+
+
+def test_a_long_name_does_not_hide_the_other_names_of_a_list() -> None:
+    """Each name of a list has its own limit, so the next name stays in the text."""
+    long_name = "a" * 600
+    text = f"services:\n  ? {long_name}\n  : {{command: x, depends_on: [web]}}\n"
+    text += f"  web: {{command: x, depends_on: [{long_name}]}}\n"
+    with pytest.raises(ComposeError, match=r"depends_on cycle: a+\.\.\., web\.$"):
+        parse_compose(text)
+
+
+def test_a_very_long_cycle_does_not_fill_the_error_text() -> None:
+    """The list of names keeps a limit when many services form the cycle."""
+    ring = "".join(f"  s{index}: {{command: x, depends_on: [s{(index + 1) % 300}]}}\n" for index in range(300))
+    with pytest.raises(ComposeError, match="depends_on cycle: s0, s1, ") as caught:
+        parse_compose(f"services:\n{ring}")
+    assert len(str(caught.value)) < 700
 
 
 def test_disabled_healthcheck_is_no_check() -> None:

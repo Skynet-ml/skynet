@@ -8,7 +8,10 @@ import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import { app, autoUpdater, dialog, Menu, net, type IpcMain, type IpcMainInvokeEvent, type MenuItemConstructorOptions } from "electron";
+import { app, autoUpdater, dialog, Menu, net, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent, type MenuItemConstructorOptions, type WebContents } from "electron";
+import { hostedAppOrigin } from "./app-url";
+import { isWindows, type Platform } from "./platform";
+import { WINDOWS_TITLEBAR_HEIGHT } from "./theme";
 
 /** Hosted API origin for each build target. Same values as HOSTED_TARGET_URLS in backend/core/config.py. */
 export const HOSTED_API_ORIGINS = {
@@ -273,16 +276,16 @@ export async function serveToSquirrel(file: string, update: FeedUpdate): Promise
   return { feed: `${base}/feed`, close: () => server.close() };
 }
 
-/** The app menu: Electron's default menu, plus the update items in the app submenu. */
-function setAppMenu(updater: UpdaterState, check: () => void): void {
+/** The app menu: Electron's default menu, with the Skynet About window and the update items in the app submenu. */
+export function appMenuTemplate(downloaded: boolean, check: () => void, onAbout: () => void): MenuItemConstructorOptions[] {
   const updateItems: MenuItemConstructorOptions[] = [];
-  if (updater.downloaded) updateItems.push({ label: "Restart to Update", click: installUpdate });
+  if (downloaded) updateItems.push({ label: "Restart to Update", click: installUpdate });
   updateItems.push({ label: "Check for Updates…", click: check });
-  const template: MenuItemConstructorOptions[] = [
+  return [
     {
       label: app.name,
       submenu: [
-        { role: "about" },
+        { label: `About ${app.name}`, click: onAbout },
         { type: "separator" },
         ...updateItems,
         { type: "separator" },
@@ -300,7 +303,71 @@ function setAppMenu(updater: UpdaterState, check: () => void): void {
     { role: "viewMenu" },
     { role: "windowMenu" },
   ];
-  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
+}
+
+/**
+ * The Windows menu. Windows has no automatic updates, so Help opens the download
+ * page. There is no Window menu, so File keeps Minimize and its Ctrl+M.
+ */
+export function windowsMenuTemplate(onDownload: () => void, onAbout: () => void): MenuItemConstructorOptions[] {
+  return [
+    { role: "fileMenu", submenu: [{ role: "minimize" }, { role: "quit" }] },
+    { role: "editMenu" },
+    { role: "viewMenu" },
+    {
+      label: "Help",
+      submenu: [
+        { label: "Download the Newest Version…", click: onDownload },
+        { type: "separator" },
+        { label: `About ${app.name}`, click: onAbout },
+      ],
+    },
+  ];
+}
+
+/**
+ * Open the app menu when the user presses and releases Alt alone. A window with
+ * a hidden title bar never shows its menu bar on Windows. Alt with another key,
+ * a click or the wheel is a shortcut, and Alt+Tab blurs the window first.
+ */
+export function openMenuOnAlt(win: BrowserWindow): void {
+  win.on("blur", () => {
+    altDownIn = null;
+  });
+  openMenuOnAltIn(win.webContents, () => win);
+}
+
+// One value for all pages of the window, so one blur listener covers the browser tabs too.
+let altDownIn: WebContents | null = null;
+
+/**
+ * Read Alt in one page of the app window. A browser tab is a page of its own,
+ * and its keys do not reach the window's page.
+ *
+ * Args:
+ *   contents: the page that gets the keys.
+ *   appWindow: the window that shows the menu, or null when it is gone.
+ *   ignored: true while the keys are not the user's.
+ */
+export function openMenuOnAltIn(contents: WebContents, appWindow: () => BrowserWindow | null, ignored: () => boolean = () => false): void {
+  const disarm = (): void => {
+    if (altDownIn === contents) altDownIn = null;
+  };
+  contents.on("input-event", (_event, input) => {
+    if (input.type === "mouseDown" || input.type === "mouseWheel") disarm();
+  });
+  contents.on("before-input-event", (_event, input) => {
+    if (input.key !== "Alt" || ignored()) return disarm();
+    if (input.type === "keyDown") {
+      if (input.isAutoRepeat) return;
+      if (input.control || input.shift || input.meta) disarm();
+      else altDownIn = contents;
+    } else if (input.type === "keyUp" && altDownIn === contents) {
+      disarm();
+      const win = appWindow();
+      if (win) Menu.getApplicationMenu()?.popup({ window: win, x: 0, y: WINDOWS_TITLEBAR_HEIGHT });
+    }
+  });
 }
 
 function showMessage(message: string): void {
@@ -339,9 +406,25 @@ export function removeUpdateDownload(): void {
  * at start and every hour. The app downloads a newer build in the
  * background with progress, then hands it to Squirrel; the app menu then
  * shows "Restart to Update", and the window shows the update button. A
- * downloaded build also installs on the next quit.
+ * downloaded build also installs on the next quit. On Windows it only sets the
+ * menu and makes no request.
  */
-export async function startUpdater(log: (line: string) => void, resourcesDir: string): Promise<void> {
+export async function startUpdater(
+  log: (line: string) => void,
+  resourcesDir: string,
+  onAbout: () => void,
+  platform?: Platform,
+): Promise<void> {
+  if (isWindows(platform)) {
+    const download = (): void => {
+      shell
+        .openExternal(`${hostedAppOrigin(readStamp(resourcesDir))}/download`)
+        .catch((err: Error) => log(`the download page did not open: ${err.message}`));
+    };
+    Menu.setApplicationMenu(Menu.buildFromTemplate(windowsMenuTemplate(download, onAbout)));
+    log("updater off: the Windows app has no automatic updates");
+    return;
+  }
   const updater: UpdaterState = {
     offReason: "the update check has not started",
     downloaded: false,
@@ -407,7 +490,8 @@ export async function startUpdater(log: (line: string) => void, resourcesDir: st
         return startCheck();
     }
   };
-  setAppMenu(updater, check);
+  const setAppMenu = (): void => Menu.setApplicationMenu(Menu.buildFromTemplate(appMenuTemplate(updater.downloaded, check, onAbout)));
+  setAppMenu();
 
   const teamId = app.isPackaged ? await readTeamId() : null;
   updater.offReason = updateOffReason({ isPackaged: app.isPackaged, env: process.env, teamId });
@@ -429,7 +513,7 @@ export async function startUpdater(log: (line: string) => void, resourcesDir: st
     updater.downloading = false;
     updater.manualCheck = false;
     moveUpdateStatus("downloaded");
-    setAppMenu(updater, check);
+    setAppMenu();
   });
   log(`updater on (team ${teamId}): ${feed}`);
   startCheck();

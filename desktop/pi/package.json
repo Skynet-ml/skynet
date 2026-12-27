@@ -1,0 +1,10 @@
+{
+  "name": "skynet-desktop-pi",
+  "private": true,
+  "version": "1.0.0",
+  "description": "The Pi agent harness that the Mac app bundles. scripts/bundle-resources.mjs installs it from package-lock.json.",
+  "license": "AGPL-3.0-only",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0"
+  }
+}

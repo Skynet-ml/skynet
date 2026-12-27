@@ -4,7 +4,7 @@ import * as React from "react";
 import { CaretLeft, CaretRight, Database, HardDrive, Warning } from "@/shared/ui/icons";
 import { getStorageUsage, type StorageUsageResponse } from "@/shared/lib/api";
 import { EmptyState } from "@/shared/ui/empty-state";
-import { formatStorageSize } from "@/shared/lib/formatters";
+import { formatStorageSize, shareText } from "@/shared/lib/formatters";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { StorageCategoryDrawer } from "./StorageCategoryDrawer";
@@ -12,6 +12,7 @@ import { StackedUsageBar } from "./StackedUsageBar";
 import { StorageSkeleton } from "./StorageSkeleton";
 import { CATEGORY_META, STORAGE_CATEGORY_ORDER } from "../lib/categories";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { useResourceMode } from "@/shared/ui/resource-mode-switch";
 import { useSourceSwap } from "@/shared/hooks/use-source-swap";
 
@@ -26,6 +27,7 @@ export function StorageView() {
   const [usage, setUsage] = React.useState<StorageUsageResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState(false);
+  const [attempt, retry] = React.useReducer((n: number) => n + 1, 0);
   const [openCategory, setOpenCategory] = React.useState<string | null>(null);
 
   const OpenIcon = getActiveDir() === "rtl" ? CaretLeft : CaretRight;
@@ -67,7 +69,7 @@ export function StorageView() {
     return () => {
       cancelled = true;
     };
-  }, [source]);
+  }, [source, attempt]);
 
   // Every category is listed, so the user sees each kind of data the app keeps
   // even before it holds anything; the biggest come first, empty ones last.
@@ -86,7 +88,11 @@ export function StorageView() {
     return (
       <div className="pb-16">
         <div className="mt-8">
-          <EmptyState icon={HardDrive} title={msg("storage.page.error")} />
+          <EmptyState
+            icon={HardDrive}
+            title={msg("storage.page.error")}
+            action={{ label: msg("settings.retry"), onClick: retry }}
+          />
         </div>
       </div>
     );
@@ -120,13 +126,13 @@ export function StorageView() {
         )}
         <p className="mt-2 text-xs tabular-nums text-muted-foreground">
           {formatMsg("storage.page.percent", {
-            percent: used > 0 ? Math.max(1, Math.round(usagePct)) : 0,
+            percent: shareText(usagePct),
           })}
         </p>
       </section>
 
       <section className="mt-10">
-        <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
+        <h2 className="flex items-center gap-2 text-sm! font-semibold! text-foreground">
           <Database className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           {msg("storage.breakdown.title")}
         </h2>
@@ -139,7 +145,7 @@ export function StorageView() {
             const label = msg(meta.label);
             const CategoryIcon = meta.icon;
             const empty = bytes === 0 && !count;
-            const share = used > 0 ? Math.round((bytes / used) * 100) : 0;
+            const share = used > 0 ? (bytes / used) * 100 : 0;
             const countText =
               count == null
                 ? null
@@ -183,7 +189,10 @@ export function StorageView() {
                   </span>
                   {!empty && (
                     <span className="mt-0.5 block text-xs tabular-nums text-muted-foreground">
-                      {[countText, formatMsg("storage.category.share", { percent: share })]
+                      {[
+                        countText,
+                        formatMsg("storage.category.share", { percent: shareText(share) }),
+                      ]
                         .filter(Boolean)
                         .join(" · ")}
                     </span>
@@ -208,7 +217,10 @@ export function StorageView() {
                     type="button"
                     onClick={() => setOpenCategory(key)}
                     aria-label={formatMsg("storage.category.open", { category: label })}
-                    className="group flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5 text-start transition-colors duration-150 hover:bg-muted/50"
+                    className={cn(
+                      "group flex min-h-14 w-full cursor-pointer items-center gap-3 rounded-lg px-2 py-2.5 text-start transition-colors duration-150 hover:bg-muted/50",
+                      FOCUS_RING,
+                    )}
                   >
                     {body}
                     <OpenIcon

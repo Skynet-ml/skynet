@@ -23,6 +23,10 @@ check_env "$env"
 repo_root="$(git rev-parse --show-toplevel)"
 sha="${2:-$(git -C "$repo_root" rev-parse HEAD)}"
 [[ "$sha" =~ ^[0-9a-f]{7,40}$ ]] || die "second argument must be a git SHA"
+# The images build from this working tree, not from $sha, so a stale checkout
+# would push old code under the new tag (SKY-1356).
+head_sha="$(git -C "$repo_root" rev-parse HEAD)"
+[[ "$head_sha" == "$sha"* ]] || die "HEAD is $head_sha, not $sha: check out $sha first"
 [[ -z "${3:-}" || "${3:-}" == --migrate ]] || die "usage: build-push.sh <environment> [git-sha] [--migrate]"
 migrate_requested="${3:-}"
 script_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -31,8 +35,14 @@ marker="$lane_dir/migrated"
 trap 'rm -rf "$lane_dir"' EXIT
 
 case "$env" in
-  staging) site_url="https://staging.skynetml.com" ;;
-  production) site_url="https://skynetml.com" ;;
+  staging)
+    site_url="https://staging.skynetml.com"
+    usercontent_base="https://staging.skynetusercontent.com"
+    ;;
+  production)
+    site_url="https://skynetml.com"
+    usercontent_base="https://skynetusercontent.com"
+    ;;
 esac
 
 # ECR URLs come from the global stack, so this runs before the environment exists.
@@ -242,6 +252,7 @@ run_lane litellm run_image_lane litellm build litellm "$sha" "$repo_root/deploy/
 litellm_pid=$!
 run_lane frontend run_image_lane frontend build frontend "$sha-$env" "$repo_root/frontend" "frontend-$env" \
   --build-arg "NEXT_PUBLIC_SITE_URL=$site_url" \
+  --build-arg "NEXT_PUBLIC_USERCONTENT_BASE=$usercontent_base" \
   --build-arg "NEXT_PUBLIC_SENTRY_DSN=${NEXT_PUBLIC_SENTRY_DSN:-}" \
   --build-arg "NEXT_PUBLIC_SENTRY_ENVIRONMENT=$env" \
   --build-arg "NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE=${NEXT_PUBLIC_SENTRY_TRACES_SAMPLE_RATE:-}" \

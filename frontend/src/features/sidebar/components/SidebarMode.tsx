@@ -8,76 +8,154 @@ import { toast } from "react-toastify";
 import {
   CONVERSATION_DELETED_EVENT,
   ConversationList,
+  type ChatListShape,
   forkConversation,
-  getConversation,
+  groupConversationsByRecency,
+  isHostedConversation,
   listSharedChats,
+  newChatHref,
+  SchedulesDialog,
   type SharedChatItem,
   useConversationStore,
   useGeneralistPanelStateOptional,
   workspaceKey,
+  workspaceShortName,
 } from "@/features/agent-panel";
 import {
-  CaretRight,
+  ArrowCounterClockwise,
+  ArrowDown,
+  ArrowsInSimple,
+  ArrowsOutLineVertical,
+  ArrowUp,
+  ArrowsDownUp,
+  ArrowsInLineVertical,
+  CalendarBlank,
+  CalendarDots,
   ChartLineUp,
   ChatsCircle,
-  Check,
+  CheckCircle,
+  Checks,
+  CircleNotch,
+  Clock,
+  ClockCountdown,
   ClockCounterClockwise,
+  Cloud,
+  Desktop,
+  Devices,
+  DotsSixVertical,
+  Envelope,
+  Folder,
   FunnelSimple,
-  NotePencil,
+  Hourglass,
+  List,
+  ListBullets,
+  Plus,
+  Pulse,
+  Repeat,
+  Rows,
+  SortAscending,
+  SortDescending,
+  TextAa,
+  Trash,
 } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
-} from "@/shared/ui/primitives/dropdown-menu";
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuTrigger,
+} from "@/shared/ui/primitives/context-menu";
+import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/shared/ui/primitives/sheet";
 import {
+  ignoreForeignPress,
+  openMenuByKey,
   SIDEBAR_ROW_ACTIVE_CLASS,
   SIDEBAR_ROW_CLASS,
   SIDEBAR_ROW_HIT_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
 } from "@/shared/ui/sidebar-row";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { webPicked } from "@/shared/lib/api";
+import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
-import { chatToMarkdown } from "@/shared/lib/chat-export";
 import { applyChatOrder, reorderChatIds } from "../lib/chat-order";
 import {
   CHAT_GROUPS_COLLAPSED_KEY,
   readCollapsedGroups,
   toggleCollapsedGroup,
+  writeCollapsedGroups,
 } from "../lib/collapsed-groups";
+import {
+  applyGroupOrder,
+  bucketChats,
+  CHAT_ACTIVITIES,
+  CHAT_ENVIRONMENT_ORDER,
+  CHAT_GROUP_BYS,
+  CHAT_STATUS_ORDER,
+  chatStatus,
+  DEFAULT_CHAT_VIEW,
+  inActivityWindow,
+  isDefaultChatView,
+  moveGroupKey,
+  type ChatActivity,
+  type ChatEnvironment,
+  type ChatFilter,
+  type ChatGroupBy,
+  type ChatSort,
+  type ChatSortDirection,
+  type ChatStatus,
+  type ChatView,
+} from "../lib/chat-groups";
 import { groupByWorkspace } from "../lib/workspace-groups";
-import { WorkspaceGroupHeader } from "./WorkspaceGroupHeader";
+import {
+  CONTEXT_MENU_PARTS,
+  GroupFilterMenu,
+  GroupNewButton,
+  menuAction,
+  menuChoice,
+  menuSubmenu,
+  SidebarGroupHeader,
+  SidebarListEmpty,
+  SidebarListError,
+  VIEW_MENU_CLASS,
+  WorkspaceGroupHeader,
+  type GroupFilter,
+  type MenuParts,
+} from "./WorkspaceGroupHeader";
 import type { SidebarMode } from "../lib/use-sidebar-mode";
-import { msg } from "@/shared/lib/messages";
+import { formatMsg, msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { mergeChatActivity } from "@/shared/ui/sidebar-row-status";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 
+const CHATS_LAYOUT_KEY = "sidebar:chats";
 const NO_IDS: ReadonlySet<string> = new Set();
 // The fork keeps the turns before this user turn; no chat has that many, so it keeps them all.
 const EVERY_USER_TURN = Number.MAX_SAFE_INTEGER;
 
-type ChatSort = "updatedAt" | "createdAt" | "manual";
-type ChatFilter = "all" | "unread";
-/** One list, or one group for each repository or folder. */
-type ChatOrganize = "recent" | "workspace";
-/** How the Chats view shows its list; the browser keeps it between visits. */
-interface ChatView {
-  sort: ChatSort;
-  filter: ChatFilter;
-  organize: ChatOrganize;
-}
-const DEFAULT_CHAT_VIEW: ChatView = { sort: "updatedAt", filter: "all", organize: "recent" };
 const CHAT_VIEW_KEY = "app.sidebar.chats.view";
 // The manual order has its own key and stays in this browser, as the Codex chat list keeps it.
 const CHAT_ORDER_KEY = "app.sidebar.chats.order";
-const CHAT_SORTS: readonly ChatSort[] = ["updatedAt", "createdAt", "manual"];
+// Each group's own filter, by group key, as the Claude app keeps a filter per project.
+const CHAT_GROUP_FILTERS_KEY = "app.sidebar.chats.group_filters";
+const CHAT_SORTS: readonly ChatSort[] = ["updatedAt", "createdAt", "name", "manual"];
+type Icon = React.ComponentType<{ className?: string }>;
+type ChatRow = ReturnType<typeof useConversationStore>["conversations"][number];
+/** One group of the Chats list; exactly one of the last three fields names its value. */
+interface ChatGroup {
+  key: string;
+  items: ChatRow[];
+  folder?: ChatRow["workspace"];
+  status?: ChatStatus;
+  environment?: ChatEnvironment;
+}
+/** Where a chat runs. The id tells it, also for a row that the client just made. */
+const chatPlace = (row: ChatRow): ChatEnvironment =>
+  isLocalMode() && !isHostedConversation(row.id) ? "local" : "cloud";
+// The order the user gave the groups with Move up, Move down and Sort A to Z.
+const CHAT_GROUP_ORDER_KEY = "app.sidebar.chats.group_order";
 
 /**
  * Read the stored Chats view.
@@ -89,10 +167,24 @@ function readChatView(): ChatView {
   try {
     const raw = JSON.parse(window.localStorage.getItem(CHAT_VIEW_KEY) ?? "null");
     if (!raw || typeof raw !== "object") return DEFAULT_CHAT_VIEW;
+    const sort: ChatSort = CHAT_SORTS.includes(raw.sort) ? raw.sort : "updatedAt";
     return {
-      sort: CHAT_SORTS.includes(raw.sort) ? raw.sort : "updatedAt",
+      sort,
+      // A view stored before "Ascending" kept no direction: names ran A to Z, dates newest first.
+      direction:
+        raw.direction === "asc" || raw.direction === "desc"
+          ? raw.direction
+          : sort === "name"
+            ? "asc"
+            : "desc",
+      activity: CHAT_ACTIVITIES.includes(raw.activity) ? raw.activity : "all",
       filter: raw.filter === "unread" ? "unread" : "all",
-      organize: raw.organize === "workspace" ? "workspace" : "recent",
+      // A view stored before "Group by" kept "organize": "workspace" for the project groups.
+      groupBy: CHAT_GROUP_BYS.includes(raw.groupBy)
+        ? raw.groupBy
+        : raw.organize === "workspace"
+          ? "folder"
+          : "date",
     };
   } catch {
     return DEFAULT_CHAT_VIEW;
@@ -100,23 +192,54 @@ function readChatView(): ChatView {
 }
 
 /**
- * Read the stored manual order of the chats.
+ * Read each group's stored filter.
  *
  * Returns:
- *   The stored chat ids, or an empty list when none is stored or it is not valid.
+ *   The unread-only group keys; an empty set when none is stored or it is not valid.
  */
-function readChatOrder(): string[] {
+function readGroupFilters(): ReadonlySet<string> {
   try {
-    const raw: unknown = JSON.parse(window.localStorage.getItem(CHAT_ORDER_KEY) ?? "[]");
+    const raw: unknown = JSON.parse(window.localStorage.getItem(CHAT_GROUP_FILTERS_KEY) ?? "[]");
+    return new Set(
+      Array.isArray(raw) ? raw.filter((key): key is string => typeof key === "string") : [],
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+/**
+ * Read a stored list of ids, such as the manual order of the chats or of the groups.
+ *
+ * Args:
+ *   storageKey: The list's storage key.
+ *
+ * Returns:
+ *   The stored ids, or an empty list when none is stored or it is not valid.
+ */
+function readIdList(storageKey: string): string[] {
+  try {
+    const raw: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]");
     return Array.isArray(raw) ? raw.filter((id): id is string => typeof id === "string") : [];
   } catch {
     return [];
   }
 }
 
-// The heading buttons of the Sessions list have the look of those of the optimizations list.
-const HEADER_BUTTON_CLASS =
-  "text-muted-foreground hover:text-foreground data-[state=open]:bg-sidebar-accent/50 data-[state=open]:text-foreground";
+/**
+ * Store a list of ids.
+ *
+ * Args:
+ *   storageKey: The list's storage key.
+ *   ids: The ids to store.
+ */
+function writeIdList(storageKey: string, ids: readonly string[]): void {
+  try {
+    window.localStorage.setItem(storageKey, JSON.stringify(ids));
+  } catch {
+    // A full or blocked storage keeps the list for this visit only.
+  }
+}
 
 const MODES = [
   { key: "chats", label: () => msg("sidebar.mode.chats"), Icon: ChatsCircle },
@@ -148,12 +271,13 @@ export function SidebarModeToggle({
     <div
       role="tablist"
       aria-label={msg("sidebar.mode.aria")}
+      onKeyDown={moveByArrowKeys}
       className={cn(
         "flex gap-1 rounded-xl border border-sidebar-border/50 bg-muted/70 p-1",
         className,
       )}
     >
-      {MODES.map(({ key, label, Icon }) => {
+      {MODES.map(({ key, label, Icon }, index) => {
         const selected = mode === key;
         return (
           <button
@@ -161,22 +285,25 @@ export function SidebarModeToggle({
             type="button"
             role="tab"
             aria-selected={selected}
+            // With no mode yet, the first segment takes Tab.
+            tabIndex={selected || (mode === null && index === 0) ? 0 : -1}
             aria-label={label()}
             // The setup tour's agent stop points here, as the Chats view opens the agent.
             data-setup={key === "chats" ? "agent" : undefined}
             onClick={() => onChange(key)}
             className={cn(
-              "group relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-lg px-2 transition-colors duration-200 lg:min-h-8",
+              "group relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center rounded-[calc(var(--radius-xl)-1px-0.25rem)] px-2 transition-colors duration-200 lg:min-h-8",
               "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40",
               selected ? "text-primary-foreground" : "text-foreground/60 hover:text-foreground",
+              FOCUS_RING_OFFSET,
             )}
           >
             {selected && (
               <motion.span
                 layoutId={thumbId}
                 aria-hidden="true"
-                className="absolute inset-0 rounded-lg bg-primary-fill shadow-[0_4px_14px_-6px] shadow-primary-fill/70"
-                transition={{ type: "spring", stiffness: 520, damping: 38, mass: 0.8 }}
+                className="absolute inset-0 rounded-[inherit] bg-primary-fill shadow-[0_4px_14px_-6px] shadow-primary-fill/70"
+                transition={HIGHLIGHT_TRANSITION}
               />
             )}
             <span
@@ -225,13 +352,7 @@ export async function deleteChat(
  *   active: Whether the view shows. The list loads only then.
  *   onNavigate: Called after a pick or a new chat, so a sheet can close.
  */
-export function SidebarChats({
-  active,
-  onNavigate,
-}: {
-  active: boolean;
-  onNavigate?: () => void;
-}) {
+export function SidebarChats({ active, onNavigate }: { active: boolean; onNavigate?: () => void }) {
   const store = useConversationStore({ enabled: active, poll: true });
   const router = useRouter();
   const pathname = usePathname();
@@ -250,9 +371,11 @@ export function SidebarChats({
   const [view, setView] = React.useState<ChatView>(DEFAULT_CHAT_VIEW);
   // The stored view loads after the first paint, so server and client markup match.
   const [order, setOrder] = React.useState<string[]>([]);
+  const [groupOrder, setGroupOrder] = React.useState<string[]>([]);
   React.useEffect(() => {
     setView(readChatView());
-    setOrder(readChatOrder());
+    setOrder(readIdList(CHAT_ORDER_KEY));
+    setGroupOrder(readIdList(CHAT_GROUP_ORDER_KEY));
   }, []);
   const changeView = React.useCallback((patch: Partial<ChatView>) => {
     setView((current) => {
@@ -267,34 +390,109 @@ export function SidebarChats({
   }, []);
 
   const { conversations, unreadIds, markSeen } = store;
+  // The poll gives a new list often, so the "Last activity" window moves with it.
+  const [now, setNow] = React.useState(0);
+  React.useEffect(() => setNow(Date.now()), [conversations, view.activity]);
   const rows = React.useMemo(() => {
-    const shown =
-      view.filter === "unread" ? conversations.filter((c) => unreadIds.has(c.id)) : conversations;
     const time = (iso: string | null | undefined) => new Date(iso ?? 0).getTime() || 0;
-    const field = view.sort === "manual" ? "updatedAt" : view.sort;
-    const byDate = [...shown].sort((a, b) => time(b[field]) - time(a[field]));
-    return view.sort === "manual" ? applyChatOrder(byDate, order) : byDate;
-  }, [conversations, unreadIds, view.filter, view.sort, order]);
+    const shown = conversations.filter(
+      (c) =>
+        (view.filter !== "unread" || unreadIds.has(c.id)) &&
+        (now === 0 || inActivityWindow(time(c.updatedAt), view.activity, now)),
+    );
+    const sign = view.direction === "asc" ? 1 : -1;
+    if (view.sort === "name")
+      return [...shown].sort(
+        (a, b) =>
+          sign * a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true }),
+      );
+    if (view.sort === "manual")
+      return applyChatOrder(
+        [...shown].sort((a, b) => time(b.updatedAt) - time(a.updatedAt)),
+        order,
+      );
+    const field = view.sort === "createdAt" ? "createdAt" : "updatedAt";
+    return [...shown].sort((a, b) => sign * (time(a[field]) - time(b[field])));
+  }, [conversations, unreadIds, view.filter, view.sort, view.direction, view.activity, now, order]);
 
-  const grouped = view.organize === "workspace";
-  const groups = React.useMemo(
-    () =>
-      grouped
-        ? groupByWorkspace(
-            rows,
-            (row) => (row.workspace ? workspaceKey(row.workspace) : null),
-            (row) => new Date(row.updatedAt ?? 0).getTime() || 0,
-          )
-        : [],
-    [grouped, rows],
-  );
+  // "date" and "none" show one list; the other ways show one group for each value.
+  const groups = React.useMemo((): readonly ChatGroup[] | null => {
+    let natural: ChatGroup[];
+    switch (view.groupBy) {
+      case "folder":
+        natural = groupByWorkspace(
+          rows,
+          (row) => (row.workspace ? workspaceKey(row.workspace) : null),
+          (row) => new Date(row.updatedAt ?? 0).getTime() || 0,
+        ).flatMap((group): ChatGroup[] =>
+          group.key !== null
+            ? // The key without a prefix keeps the project groups that a user closed before "Group by".
+              [{ key: group.key, items: group.items, folder: group.items[0]?.workspace }]
+            : // As in the Claude app, the chats with no folder go under the place where they run.
+              // The stored key "none" stays with this computer, and with the one place of the web app.
+              bucketChats(group.items, CHAT_ENVIRONMENT_ORDER, chatPlace).map((bucket) => ({
+                key: isLocalMode() && bucket.key === "cloud" ? "none:cloud" : "none",
+                items: bucket.items,
+                environment: bucket.key,
+              })),
+        );
+        break;
+      case "status":
+        natural = bucketChats(rows, CHAT_STATUS_ORDER, (row) =>
+          chatStatus(row.id, chatActivity, unreadIds),
+        ).map((bucket) => ({ key: `status:${bucket.key}`, items: bucket.items, status: bucket.key }));
+        break;
+      case "environment":
+        natural = bucketChats(rows, CHAT_ENVIRONMENT_ORDER, chatPlace).map((bucket) => ({
+          // The web app stored its one group as "local"; the key stays, so a closed group stays closed.
+          key: `environment:${isLocalMode() ? bucket.key : "local"}`,
+          items: bucket.items,
+          environment: bucket.key,
+        }));
+        break;
+      default:
+        return null;
+    }
+    return applyGroupOrder(natural, groupOrder);
+  }, [view.groupBy, rows, chatActivity, unreadIds, groupOrder]);
   // The stored closed groups load after the first paint, as the view does.
   const [collapsed, setCollapsed] = React.useState<ReadonlySet<string>>(NO_IDS);
+  const [unreadGroups, setUnreadGroups] = React.useState<ReadonlySet<string>>(NO_IDS);
   React.useEffect(() => {
     setCollapsed(readCollapsedGroups(CHAT_GROUPS_COLLAPSED_KEY));
+    setUnreadGroups(readGroupFilters());
   }, []);
   const toggleGroup = React.useCallback((key: string) => {
     setCollapsed((current) => toggleCollapsedGroup(CHAT_GROUPS_COLLAPSED_KEY, current, key));
+  }, []);
+  const setCollapsedGroups = (keys: Iterable<string>) =>
+    setCollapsed(writeCollapsedGroups(CHAT_GROUPS_COLLAPSED_KEY, keys));
+  // A stored group that is not on view (empty, filtered out, or of another "Group by" way) keeps its place.
+  const storeGroupOrder = (shownKeys: readonly string[], movedKeys: readonly string[]) => {
+    const next = reorderChatIds(groupOrder, shownKeys, movedKeys);
+    setGroupOrder(next);
+    writeIdList(CHAT_GROUP_ORDER_KEY, next);
+  };
+  const changeGroupFilter = React.useCallback((key: string, filter: GroupFilter) => {
+    setUnreadGroups((current) => {
+      const next = new Set(current);
+      if (filter === "unread") next.add(key);
+      else next.delete(key);
+      try {
+        window.localStorage.setItem(CHAT_GROUP_FILTERS_KEY, JSON.stringify([...next]));
+      } catch {
+        // A full or blocked storage keeps the filter for this visit only.
+      }
+      return next;
+    });
+  }, []);
+  const clearGroupFilters = React.useCallback(() => {
+    setUnreadGroups(NO_IDS);
+    try {
+      window.localStorage.removeItem(CHAT_GROUP_FILTERS_KEY);
+    } catch {
+      // A blocked storage keeps the stored filters; this visit shows none.
+    }
   }, []);
 
   const reorder = React.useCallback(
@@ -305,11 +503,7 @@ export function SidebarChats({
         movedIds,
       );
       setOrder(next);
-      try {
-        window.localStorage.setItem(CHAT_ORDER_KEY, JSON.stringify(next));
-      } catch {
-        // A full or blocked storage keeps the order for this visit only.
-      }
+      writeIdList(CHAT_ORDER_KEY, next);
     },
     [order, rows],
   );
@@ -323,24 +517,33 @@ export function SidebarChats({
     [store, router, onNavigate],
   );
 
+  const startChat = (workspace: ChatRow["workspace"] | null) => {
+    router.push(newChatHref(workspace ?? null));
+    onNavigate?.();
+  };
+
   const remove = React.useCallback(
     async (id: string) => {
       if (await deleteChat(id, store.remove))
         toast.success(msg("auto.features.agent.panel.components.conversationdrawer.deleted"));
+      else toast.error(msg("sidebar.chats.delete_failed"));
     },
     [store],
   );
 
-  const copy = React.useCallback(async (row: { id: string; title: string }) => {
-    const detail = await getConversation(row.id);
-    try {
-      if (!detail) throw new Error("no chat");
-      await navigator.clipboard.writeText(chatToMarkdown(detail.messages, "messages", row.title));
-      toast.success(msg("agent.copy_chat.copied"));
-    } catch {
-      toast.error(msg("clipboard.copy_failed"));
-    }
-  }, []);
+  const [listing, setListing] = React.useState(false);
+
+  // The chats of the group whose "Delete all chats" waits for the user's confirm.
+  // The ids stay after the dialog closes, so its count does not change while it fades out.
+  const [deletingIds, setDeletingIds] = React.useState<readonly string[]>([]);
+  const [confirmingDelete, setConfirmingDelete] = React.useState(false);
+  const removeAll = async (ids: readonly string[]) => {
+    let deleted = 0;
+    for (const id of ids) if (await deleteChat(id, store.remove)) deleted += 1;
+    const failed = ids.length - deleted;
+    if (deleted > 0) toast.success(formatMsg("sidebar.chats.deleted_count", { count: deleted }));
+    if (failed > 0) toast.error(formatMsg("sidebar.chats.delete_failed_count", { count: failed }));
+  };
 
   // One fork at a time: a second click during the call would save a second fork.
   const forkingRef = React.useRef(false);
@@ -365,204 +568,435 @@ export function SidebarChats({
     [store, pick],
   );
 
-  const newChatLabel = msg("auto.features.agent.panel.components.conversationdrawer.new_chat");
-  const optionsLabel = msg("sidebar.chats.options_aria");
-  const unreadOnly = view.filter === "unread";
-  const sorts: Array<{ value: ChatSort; label: string }> = [
-    { value: "updatedAt", label: msg("sidebar.chats.sort_updated") },
-    { value: "createdAt", label: msg("sidebar.chats.sort_created") },
-    { value: "manual", label: msg("sidebar.chats.sort_manual") },
+  // The view can hide every chat; then the empty text must not say that no chat exists.
+  const emptyTitle =
+    conversations.length === 0
+      ? msg("auto.features.agent.panel.components.conversationdrawer.empty")
+      : view.filter === "unread" && view.activity === "all"
+        ? msg("sidebar.chats.no_unreads")
+        : msg("sidebar.chats.no_match");
+  const groupBys: ReadonlyArray<{ value: ChatGroupBy; label: string; Icon: Icon }> = [
+    { value: "date", label: msg("sidebar.chats.group_date"), Icon: CalendarDots },
+    { value: "status", label: msg("sidebar.chats.group_status"), Icon: Pulse },
+    { value: "folder", label: msg("sidebar.chats.group_folder"), Icon: Folder },
+    { value: "environment", label: msg("sidebar.chats.group_environment"), Icon: Devices },
+    { value: "none", label: msg("sidebar.chats.group_none"), Icon: List },
   ];
-  const organizes: Array<{ value: ChatOrganize; label: string }> = [
-    { value: "recent", label: msg("sidebar.chats.organize_recent") },
-    { value: "workspace", label: msg("sidebar.chats.organize_workspace") },
+  // The same idea has the same icon as in the Optimizations menu (SidebarHeadingActions).
+  const sorts: ReadonlyArray<{ value: ChatSort; label: string; Icon: Icon }> = [
+    { value: "name", label: msg("sidebar.chats.sort_name"), Icon: TextAa },
+    { value: "createdAt", label: msg("sidebar.chats.sort_date_created"), Icon: CalendarBlank },
+    { value: "updatedAt", label: msg("sidebar.chats.last_activity"), Icon: Clock },
+    { value: "manual", label: msg("sidebar.chats.sort_manual"), Icon: DotsSixVertical },
   ];
-  const filters: Array<{ value: ChatFilter; label: string }> = [
-    { value: "all", label: msg("sidebar.chats.filter_all") },
-    { value: "unread", label: msg("sidebar.chats.filter_unreads") },
+  const directions: ReadonlyArray<{ value: ChatSortDirection; label: string; Icon: Icon }> = [
+    { value: "desc", label: msg("sidebar.chats.sort_desc"), Icon: SortDescending },
+    { value: "asc", label: msg("sidebar.chats.sort_asc"), Icon: SortAscending },
   ];
-  const check = (selected: boolean) => (
-    <Check className={cn("size-3.5 text-primary", !selected && "invisible")} aria-hidden="true" />
+  const activities: ReadonlyArray<{ value: ChatActivity; label: string; Icon: Icon }> = [
+    { value: "1", label: msg("sidebar.chats.activity_1d"), Icon: ClockCountdown },
+    { value: "3", label: msg("sidebar.chats.activity_3d"), Icon: ClockCountdown },
+    { value: "7", label: msg("sidebar.chats.activity_7d"), Icon: ClockCountdown },
+    { value: "30", label: msg("sidebar.chats.activity_30d"), Icon: ClockCountdown },
+    { value: "all", label: msg("sidebar.chats.activity_all"), Icon: ListBullets },
+  ];
+  const filters: ReadonlyArray<{ value: ChatFilter; label: string; Icon: Icon }> = [
+    { value: "all", label: msg("sidebar.chats.filter_all"), Icon: ListBullets },
+    { value: "unread", label: msg("sidebar.chats.filter_unreads"), Icon: Envelope },
+  ];
+  const statusLabels: Record<ChatStatus, string> = {
+    waiting: msg("sidebar.chats.status_waiting"),
+    unread: msg("sidebar.chats.status_unread"),
+    working: msg("sidebar.chats.status_working"),
+    done: msg("sidebar.chats.status_done"),
+  };
+  const environmentLabels: Record<ChatEnvironment, string> = {
+    local: msg("sidebar.chats.env_local"),
+    cloud: msg("sidebar.chats.env_cloud"),
+  };
+  const statusIcons: Record<ChatStatus, Icon> = {
+    waiting: Hourglass,
+    unread: Envelope,
+    working: CircleNotch,
+    done: CheckCircle,
+  };
+  const environmentIcons: Record<ChatEnvironment, Icon> = { local: Desktop, cloud: Cloud };
+  const groupLabel = (group: ChatGroup) =>
+    group.status
+      ? statusLabels[group.status]
+      : group.environment
+        ? environmentLabels[group.environment]
+        : workspaceShortName(group.folder!);
+  const isDefaultView = isDefaultChatView(view, unreadGroups) && groupOrder.length === 0;
+
+  /**
+   * Render the group and sort options. The list's right-click menu and each group
+   * heading's right-click menu show them.
+   */
+  const viewMenuItems = (P: MenuParts) => (
+    <>
+      {menuSubmenu(
+        P,
+        Rows,
+        msg("sidebar.chats.group_by"),
+        groupBys.find((o) => o.value === view.groupBy)?.label ?? null,
+        groupBys.map((o) =>
+          menuChoice(
+            P,
+            `g-${o.value}`,
+            o.label,
+            o.value === view.groupBy,
+            () => changeView({ groupBy: o.value }),
+            false,
+            o.Icon,
+          ),
+        ),
+      )}
+      {menuSubmenu(
+        P,
+        ArrowsDownUp,
+        msg("sidebar.chats.sort_label"),
+        null,
+        <>
+          {sorts.map((o) =>
+            menuChoice(
+              P,
+              `s-${o.value}`,
+              o.label,
+              o.value === view.sort,
+              // Names start at A and dates at the newest, as before the direction choice.
+              () => changeView({ sort: o.value, direction: o.value === "name" ? "asc" : "desc" }),
+              false,
+              o.Icon,
+            ),
+          )}
+          <P.Separator />
+          {directions.map((o) =>
+            menuChoice(
+              P,
+              `d-${o.value}`,
+              o.label,
+              view.sort !== "manual" && o.value === view.direction,
+              () => changeView({ direction: o.value }),
+              view.sort === "manual",
+              o.Icon,
+            ),
+          )}
+        </>,
+      )}
+      {menuSubmenu(
+        P,
+        Clock,
+        msg("sidebar.chats.last_activity"),
+        null,
+        activities.map((o) =>
+          menuChoice(
+            P,
+            `a-${o.value}`,
+            o.label,
+            o.value === view.activity,
+            () => changeView({ activity: o.value }),
+            false,
+            o.Icon,
+          ),
+        ),
+      )}
+      {menuSubmenu(
+        P,
+        FunnelSimple,
+        msg("sidebar.chats.show"),
+        null,
+        filters.map((o) =>
+          menuChoice(
+            P,
+            `f-${o.value}`,
+            o.label,
+            o.value === view.filter,
+            () => changeView({ filter: o.value }),
+            false,
+            o.Icon,
+          ),
+        ),
+      )}
+      <P.Separator />
+      {menuAction(P, "schedules", Repeat, msg("chat_schedule.all"), () => setListing(true))}
+      {menuAction(
+        P,
+        "mark-all-read",
+        Checks,
+        msg("sidebar.chats.mark_all_read"),
+        () => {
+          for (const id of unreadIds) markSeen(id);
+        },
+        { disabled: unreadIds.size === 0 },
+      )}
+      {menuAction(
+        P,
+        "reset",
+        ArrowCounterClockwise,
+        msg("sidebar.chats.reset_defaults"),
+        () => {
+          changeView(DEFAULT_CHAT_VIEW);
+          clearGroupFilters();
+          setGroupOrder([]);
+          writeIdList(CHAT_GROUP_ORDER_KEY, []);
+        },
+        { disabled: isDefaultView },
+      )}
+    </>
   );
+
+  // Only "Group by date" with a date sort shows the date labels.
+  const showsDates = view.groupBy === "date" && view.sort !== "name";
+  const listSort = view.sort === "createdAt" ? "createdAt" : "updatedAt";
+  const shapeHint = useLayoutHint<ChatListShape>(CHATS_LAYOUT_KEY);
+  // The store is idle before its first read, so an empty list counts only after a read.
+  const sawLoading = React.useRef(false);
+  React.useEffect(() => {
+    if (store.loading) sawLoading.current = true;
+    // A failed read has no count to remember.
+    if (store.loading || store.loadFailed || store.swapping) return;
+    if (rows.length === 0 && !sawLoading.current) return;
+    const dates = showsDates && view.sort !== "manual";
+    const shape: ChatListShape = groups
+      ? {
+          heading: "group",
+          groups: groups.map((group) => {
+            if (collapsed.has(group.key)) return 0;
+            return unreadGroups.has(group.key)
+              ? group.items.filter((row) => unreadIds.has(row.id)).length
+              : group.items.length;
+          }),
+        }
+      : dates
+        ? {
+            heading: "date",
+            groups: groupConversationsByRecency(rows, listSort, false).map((g) => g.rows.length),
+          }
+        : { heading: "none", groups: rows.length > 0 ? [rows.length] : [] };
+    rememberLayout(CHATS_LAYOUT_KEY, shape);
+  }, [
+    store.loading,
+    store.loadFailed,
+    store.swapping,
+    rows,
+    groups,
+    collapsed,
+    unreadGroups,
+    unreadIds,
+    showsDates,
+    listSort,
+    view.sort,
+  ]);
+
+  const list = (items: ChatRow[], flat: boolean) => (
+    <ConversationList
+      conversations={items}
+      loading={flat ? false : store.loading}
+      swapping={flat ? undefined : store.swapping}
+      skeletonShape={shapeHint}
+      activeId={activeId}
+      unreadIds={unreadIds}
+      busyIds={chatActivity.busy}
+      waitingIds={chatActivity.waiting}
+      sortBy={listSort}
+      onReorder={view.sort === "manual" ? reorder : undefined}
+      flat={flat || !showsDates}
+      // The sidebar row shows only the title and the menu.
+      hideWorkspace
+      onPick={pick}
+      onRename={store.rename}
+      onToggleRead={(id, read) => (read ? store.markSeen(id) : store.markUnread(id))}
+      onFork={fork}
+      onTogglePin={store.togglePin}
+      onDelete={remove}
+    />
+  );
+
+  /** Render the right-click menu of one group heading; it hides the items that do nothing. */
+  const groupMenu = (
+    group: ChatGroup,
+    index: number,
+    shownGroups: readonly ChatGroup[],
+    items: readonly ChatRow[],
+  ) => {
+    const P = CONTEXT_MENU_PARTS;
+    const shownKeys = shownGroups.map((g) => g.key);
+    const item = (key: string, IconOf: Icon, label: string, onSelect: () => void) =>
+      menuAction(P, key, IconOf, label, onSelect);
+    const several = shownKeys.length > 1;
+    return (
+      <>
+        {item("new", Plus, msg("sidebar.chats.new_session"), () => startChat(group.folder ?? null))}
+        {several && <P.Separator />}
+        {index > 0 &&
+          item("up", ArrowUp, msg("sidebar.chats.move_up"), () =>
+            storeGroupOrder(shownKeys, moveGroupKey(shownKeys, group.key, -1)),
+          )}
+        {index < shownKeys.length - 1 &&
+          item("down", ArrowDown, msg("sidebar.chats.move_down"), () =>
+            storeGroupOrder(shownKeys, moveGroupKey(shownKeys, group.key, 1)),
+          )}
+        {several &&
+          item("az", TextAa, msg("sidebar.chats.sort_a_z"), () =>
+            storeGroupOrder(
+              shownKeys,
+              [...shownGroups]
+                .sort((a, b) =>
+                  groupLabel(a).localeCompare(groupLabel(b), undefined, {
+                    sensitivity: "base",
+                    numeric: true,
+                  }),
+                )
+                .map((g) => g.key),
+            ),
+          )}
+        <P.Separator />
+        {several &&
+          item("others", ArrowsInSimple, msg("sidebar.chats.collapse_others"), () =>
+            setCollapsedGroups([...collapsed, ...shownKeys].filter((key) => key !== group.key)),
+          )}
+        {item("collapse", ArrowsInLineVertical, msg("sidebar.chats.collapse_all"), () =>
+          setCollapsedGroups([...collapsed, ...shownKeys]),
+        )}
+        {item("expand", ArrowsOutLineVertical, msg("sidebar.chats.expand_all"), () =>
+          setCollapsedGroups([...collapsed].filter((key) => !shownKeys.includes(key))),
+        )}
+        {items.length > 0 && (
+          <>
+            <P.Separator />
+            {menuAction(
+              P,
+              "delete-all",
+              Trash,
+              formatMsg("sidebar.chats.delete_all", { count: items.length }),
+              () => {
+                setDeletingIds(items.map((row) => row.id));
+                setConfirmingDelete(true);
+              },
+              { destructive: true },
+            )}
+          </>
+        )}
+        <P.Separator />
+        {viewMenuItems(P)}
+      </>
+    );
+  };
+
+  const renderGroup = (group: ChatGroup, index: number, shownGroups: readonly ChatGroup[]) => {
+    const open = !collapsed.has(group.key);
+    const filter: GroupFilter = unreadGroups.has(group.key) ? "unread" : "all";
+    const items =
+      filter === "unread" ? group.items.filter((row) => unreadIds.has(row.id)) : group.items;
+    const onFilterChange = (next: GroupFilter) => changeGroupFilter(group.key, next);
+    const menu = groupMenu(group, index, shownGroups, items);
+    const header =
+      group.status || group.environment ? (
+        <SidebarGroupHeader
+          label={groupLabel(group)}
+          icon={group.status ? statusIcons[group.status] : environmentIcons[group.environment!]}
+          open={open}
+          onToggle={() => toggleGroup(group.key)}
+          menu={menu}
+          actions={
+            <>
+              <GroupFilterMenu filter={filter} onChange={onFilterChange} />
+              <GroupNewButton
+                label={msg("sidebar.chats.new_session")}
+                onClick={() => startChat(null)}
+              />
+            </>
+          }
+        />
+      ) : (
+        <WorkspaceGroupHeader
+          workspace={group.folder ?? null}
+          open={open}
+          onToggle={() => toggleGroup(group.key)}
+          onNew={() => startChat(group.folder ?? null)}
+          filter={filter}
+          onFilterChange={onFilterChange}
+          menu={menu}
+        />
+      );
+    return (
+      <div key={group.key} className="[&:first-child>div:first-child]:mt-2">
+        {header}
+        {open &&
+          (items.length > 0 ? (
+            list(items, true)
+          ) : (
+            <p className="flex min-h-8 items-center ps-2.5 text-xs text-muted-foreground">
+              {msg("sidebar.chats.no_unreads")}
+            </p>
+          ))}
+      </div>
+    );
+  };
 
   return (
     <>
-      <div className="mt-2 flex items-center gap-0.5 ps-2 pe-0.5">
-        <p className="flex-1 truncate text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
-          {msg(unreadOnly ? "sidebar.chats.unreads" : "sidebar.chats.sessions")}
-        </p>
-        <DropdownMenu>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  autoTooltip={false}
-                  aria-label={optionsLabel}
-                  className={HEADER_BUTTON_CLASS}
-                >
-                  <FunnelSimple className="size-3.5" aria-hidden="true" />
-                </Button>
-              </DropdownMenuTrigger>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">{optionsLabel}</TooltipContent>
-          </Tooltip>
-          <DropdownMenuContent align="end" className="w-56">
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="text-[0.8125rem]">
-                <span className="flex-1 text-foreground/80">{msg("sidebar.filter.sort")}</span>
-                <span className="text-muted-foreground">
-                  {sorts.find((o) => o.value === view.sort)?.label}
-                </span>
-                <CaretRight
-                  className="size-3 text-muted-foreground/70 rtl:-scale-x-100"
-                  aria-hidden="true"
-                />
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-40">
-                {sorts.map((option) => (
-                  <DropdownMenuItem
-                    key={option.value}
-                    className="text-[0.8125rem]"
-                    onSelect={() => changeView({ sort: option.value })}
-                  >
-                    <span className="flex-1">{option.label}</span>
-                    {check(option.value === view.sort)}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuSub>
-              <DropdownMenuSubTrigger className="text-[0.8125rem]">
-                <span className="flex-1 text-foreground/80">{msg("sidebar.chats.organize")}</span>
-                <span className="text-muted-foreground">
-                  {organizes.find((o) => o.value === view.organize)?.label}
-                </span>
-                <CaretRight
-                  className="size-3 text-muted-foreground/70 rtl:-scale-x-100"
-                  aria-hidden="true"
-                />
-              </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="min-w-40">
-                {organizes.map((option) => (
-                  <DropdownMenuItem
-                    key={option.value}
-                    className="text-[0.8125rem]"
-                    onSelect={() => changeView({ organize: option.value })}
-                  >
-                    <span className="flex-1">{option.label}</span>
-                    {check(option.value === view.organize)}
-                  </DropdownMenuItem>
-                ))}
-              </DropdownMenuSubContent>
-            </DropdownMenuSub>
-            <DropdownMenuSeparator />
-            {filters.map((option) => (
-              <DropdownMenuItem
-                key={option.value}
-                className="text-[0.8125rem]"
-                onSelect={() => changeView({ filter: option.value })}
-              >
-                <span className="flex-1">{option.label}</span>
-                {check(option.value === view.filter)}
-              </DropdownMenuItem>
-            ))}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              className="text-[0.8125rem]"
-              disabled={unreadIds.size === 0}
-              onSelect={() => {
-                for (const id of unreadIds) markSeen(id);
-              }}
-            >
-              {msg("sidebar.chats.mark_all_read")}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-xs"
-              autoTooltip={false}
-              aria-label={newChatLabel}
-              onClick={() => {
-                router.push("/chat?new=1");
-                onNavigate?.();
-              }}
-              className={HEADER_BUTTON_CLASS}
-            >
-              <NotePencil className="size-3.5" aria-hidden="true" />
-            </Button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">{newChatLabel}</TooltipContent>
-        </Tooltip>
-      </div>
-      {/* The space between the heading and the list is that of the optimizations list. */}
-      <div className="pt-1">
-        {grouped && rows.length > 0 && !store.swapping ? (
-          groups.map((group) => {
-            const key = group.key ?? "none";
-            const open = !collapsed.has(key);
-            const workspace = group.items[0]?.workspace ?? null;
-            return (
-              <div key={key} className="mt-2 first:mt-0">
-                <WorkspaceGroupHeader
-                  workspace={workspace}
-                  open={open}
-                  onToggle={() => toggleGroup(key)}
-                />
-                {open && (
-                  <ConversationList
-                    conversations={group.items}
-                    loading={false}
-                    activeId={activeId}
-                    unreadIds={unreadIds}
-                    busyIds={chatActivity.busy}
-                    waitingIds={chatActivity.waiting}
-                    sortBy={view.sort === "manual" ? "updatedAt" : view.sort}
-                    onReorder={view.sort === "manual" ? reorder : undefined}
-                    flat
-                    hideWorkspace
-                    onPick={pick}
-                    onRename={store.rename}
-                    onCopy={copy}
-                    onFork={fork}
-                    onTogglePin={store.togglePin}
-                    onDelete={remove}
-                  />
-                )}
-              </div>
-            );
-          })
-        ) : (
-          <ConversationList
-            conversations={rows}
-            loading={store.loading}
-            swapping={store.swapping}
-            activeId={activeId}
-            unreadIds={unreadIds}
-            busyIds={chatActivity.busy}
-            waitingIds={chatActivity.waiting}
-            sortBy={view.sort === "manual" ? "updatedAt" : view.sort}
-            onReorder={view.sort === "manual" ? reorder : undefined}
-            emptyTitle={unreadOnly ? msg("sidebar.chats.no_unreads") : undefined}
-            emptyIcon={ChatsCircle}
-            // The sidebar row shows only the title and the menu; the workspace view groups by workspace.
-            hideWorkspace
-            onPick={pick}
-            onRename={store.rename}
-            onCopy={copy}
-            onFork={fork}
-            onTogglePin={store.togglePin}
-            onDelete={remove}
-          />
-        )}
-      </div>
-      <SharedChats active={active} onNavigate={onNavigate} />
+      {/* A right-click on the list opens the group and sort options, as in the Claude app.
+          A group heading's own menu repeats them, and a press there does not open this one.
+          The area fills the pane and takes focus, so the menu opens in every grouping and from
+          an empty list. The space under the rows is for touch: a long press on a row does not
+          open this menu, and a full list with no groups has no other free area. */}
+      <ContextMenu>
+        <ContextMenuTrigger
+          asChild
+          onContextMenu={ignoreForeignPress}
+          onPointerDown={ignoreForeignPress}
+        >
+          <div
+            role="group"
+            aria-label={msg("sidebar.mode.chats")}
+            tabIndex={0}
+            onKeyDown={openMenuByKey}
+            className="min-h-full rounded-lg pb-12 [&_.swap-in_div.uppercase]:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+          >
+            {groups && rows.length > 0 && !store.swapping ? (
+              groups.map((group, index, shown) => renderGroup(group, index, shown))
+            ) : rows.length === 0 && store.loadFailed && !store.swapping ? (
+              <SidebarListError
+                message={msg("sidebar.chats.load_failed")}
+                onRetry={() => void store.refresh()}
+                retrying={store.loading}
+              />
+            ) : rows.length === 0 && !store.loading && !store.swapping ? (
+              <SidebarListEmpty icon={ChatsCircle} title={emptyTitle} />
+            ) : (
+              // The first heading sits as far from the mode switch as in the Optimizations list,
+              // and the date labels start on the line of the rows.
+              <div className="pt-2 [&_div.uppercase]:ps-2.5">{list(rows, false)}</div>
+            )}
+            <SharedChats active={active} onNavigate={onNavigate} />
+          </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent className={VIEW_MENU_CLASS}>
+          {viewMenuItems(CONTEXT_MENU_PARTS)}
+        </ContextMenuContent>
+      </ContextMenu>
+      <SchedulesDialog
+        open={listing}
+        onOpenChange={setListing}
+        source={webPicked() ? "hosted" : "local"}
+        onOpenChat={pick}
+      />
+      <ConfirmDialog
+        open={confirmingDelete}
+        onOpenChange={setConfirmingDelete}
+        variant="danger"
+        title={formatMsg("sidebar.chats.delete_all_title", { count: deletingIds.length })}
+        description={msg("sidebar.chats.delete_all_body")}
+        confirmLabel={msg("auto.features.agent.panel.components.conversationdrawer.delete")}
+        cancelLabel={msg("auto.features.agent.panel.components.conversationdrawer.cancel")}
+        onConfirm={() => {
+          // A second click while the dialog fades out must not delete again.
+          if (confirmingDelete) void removeAll(deletingIds);
+          setConfirmingDelete(false);
+        }}
+      />
     </>
   );
 }
@@ -591,7 +1025,7 @@ function SharedChats({ active, onNavigate }: { active: boolean; onNavigate?: () 
   const untitled = msg("auto.features.agent.panel.components.conversationdrawer.untitled");
   return (
     <>
-      <p className="mt-4 truncate ps-2 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+      <p className="mt-4 flex h-8 items-center truncate ps-2.5 text-xs text-muted-foreground">
         {msg("sidebar.chats.shared_with_me")}
       </p>
       <div className="pt-1">
@@ -630,7 +1064,7 @@ function SharedChats({ active, onNavigate }: { active: boolean; onNavigate?: () 
                 >
                   {title}
                 </span>
-                <span className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground/70">
+                <span className="min-w-0 max-w-[40%] shrink truncate text-[0.625rem] text-muted-foreground">
                   {item.owner}
                 </span>
               </button>
@@ -667,7 +1101,7 @@ export function ChatHistoryButton() {
           <SheetHeader className="border-b border-border/40 p-3">
             <SheetTitle className="text-center">{label}</SheetTitle>
           </SheetHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
+          <div className="min-h-0 flex-1 overflow-y-auto edge-fade-y px-2 pb-4">
             <SidebarChats active={open} onNavigate={() => setOpen(false)} />
           </div>
         </SheetContent>

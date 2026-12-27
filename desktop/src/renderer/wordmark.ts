@@ -1,5 +1,5 @@
 /**
- * The Skynet wordmark for the welcome, sign-in and startup titles; it morphs on the welcome step.
+ * The Skynet wordmark for the welcome, sign-in, startup and About titles; it morphs on the welcome step.
  * The letter shapes come from frontend/src/shared/ui/wordmark-alphabet.ts;
  * the renderer has no React, so this file draws the same SVG by hand.
  */
@@ -32,7 +32,7 @@ function variantNode(variants: LetterVariants, variant: Variant): SVGElement {
   return group;
 }
 
-type MorphLetter = { nodes: Map<Variant, SVGElement>; current: Variant };
+type MorphLetter = { group: SVGGElement; nodes: Map<Variant, SVGElement>; current: Variant };
 
 /** Add every variant of one letter to `group`, with only the default variant on. */
 function letterNodes(group: SVGGElement, variants: LetterVariants): MorphLetter {
@@ -44,12 +44,14 @@ function letterNodes(group: SVGGElement, variants: LetterVariants): MorphLetter 
     nodes.set(variant, node);
     group.append(node);
   }
-  return { nodes, current: "default" };
+  group.classList.add("wordmark-letter");
+  return { group, nodes, current: "default" };
 }
 
 /**
  * Morph 2 or 3 random letters every tick for the first 5 seconds that `host`
- * shows, as the web wordmark does, then show the default letters.
+ * shows, as the web wordmark does, then show the default letters. The same letters
+ * flip between the accent and the text colour in the same tick.
  */
 function morphLetters(host: HTMLElement, letters: MorphLetter[]): void {
   if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -68,6 +70,7 @@ function morphLetters(host: HTMLElement, letters: MorphLetter[]): void {
       letter.nodes.get(letter.current)!.classList.remove("is-on");
       letter.nodes.get(next)!.classList.add("is-on");
       letter.current = next;
+      letter.group.classList.toggle("is-flipped");
     }
   }, MORPH_MS);
   const settle = () => {
@@ -75,6 +78,7 @@ function morphLetters(host: HTMLElement, letters: MorphLetter[]): void {
     for (const letter of letters) {
       letter.nodes.get(letter.current)!.classList.remove("is-on");
       letter.nodes.get("default")!.classList.add("is-on");
+      letter.group.classList.remove("is-flipped");
     }
   };
 }

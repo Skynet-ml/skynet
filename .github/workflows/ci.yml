@@ -33,8 +33,8 @@ jobs:
         with:
           version: ${{ env.DAGGER_VERSION }}
       # The credential-free `core/` tier runs without Postgres, an LLM, or a live
-      # server; the `tests/` integration tier (DB + paid LLM) is a separate,
-      # nightly concern and is intentionally not gated here.
+      # server. backend-postgres runs its database tests. The `tests/` tier that
+      # needs a live server or a paid LLM is intentionally not gated here.
       - name: Core test suite
         run: dagger check skynet-ci/backend-core-${{ matrix.shard }}
       # dagger check hides the pytest output. Print the counts, the skip
@@ -62,11 +62,24 @@ jobs:
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: ${{ env.DAGGER_VERSION }}
-      # Ruff, the terraform script tests, the requirements.txt/uv.lock sync
-      # check, the PostgreSQL gates (Dagger runs postgres:16-alpine as a
-      # service) and the load-test SLO gate. See .dagger/modules/skynet-ci.
-      - name: Ruff, script tests, requirements sync, PostgreSQL and SLO gates
+      # Ruff, ty, the terraform script tests, the requirements.txt/uv.lock sync
+      # check, tests/unit and the core tests that need root. See
+      # .dagger/modules/skynet-ci.
+      - name: Ruff, ty, script tests, requirements sync, unit and root tests
         run: dagger check skynet-ci/backend-gates
+
+  backend-postgres:
+    name: backend · PostgreSQL tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Dagger
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        with:
+          version: ${{ env.DAGGER_VERSION }}
+      # Dagger runs pgvector/pgvector:pg16 as a service for each test group.
+      - name: PostgreSQL tests
+        run: dagger check skynet-ci/backend-postgres
 
   backend-shard-coverage:
     name: backend · shard coverage
@@ -92,7 +105,7 @@ jobs:
   backend:
     # Keep the /4 names for required checks; shard coverage uses six shards.
     name: backend · ruff + core tests (${{ matrix.shard }}/4)
-    needs: [backend-core, backend-gates, backend-shard-coverage]
+    needs: [backend-core, backend-gates, backend-postgres, backend-shard-coverage]
     if: always()
     runs-on: ubuntu-latest
     strategy:
@@ -104,6 +117,7 @@ jobs:
         env:
           CORE_RESULT: ${{ needs.backend-core.result }}
           GATES_RESULT: ${{ needs.backend-gates.result }}
+          POSTGRES_RESULT: ${{ needs.backend-postgres.result }}
           COVERAGE_RESULT: ${{ needs.backend-shard-coverage.result }}
         run: |
           failed=0
@@ -113,6 +127,10 @@ jobs:
           fi
           if [[ "$GATES_RESULT" != success ]]; then
             echo "::error::backend-gates completed with $GATES_RESULT"
+            failed=1
+          fi
+          if [[ "$POSTGRES_RESULT" != success ]]; then
+            echo "::error::backend-postgres completed with $POSTGRES_RESULT"
             failed=1
           fi
           if [[ "$COVERAGE_RESULT" != success ]]; then
@@ -315,9 +333,34 @@ jobs:
       - name: Unit tests
         run: dagger check skynet-ci/frontend-unit
 
+  usercontent-browser:
+    name: frontend · user content browser tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Dagger
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        with:
+          version: ${{ env.DAGGER_VERSION }}
+      - name: User content page in Chromium
+        run: dagger check skynet-ci/usercontent-browser
+
+  desktop-unit:
+    name: desktop · typecheck + unit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Dagger
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        with:
+          version: ${{ env.DAGGER_VERSION }}
+      - name: Desktop typecheck and unit tests
+        run: dagger check skynet-ci/desktop-unit
+
   frontend:
+    # The name stays the same for required checks.
     name: frontend · typecheck + lint + unit
-    needs: [frontend-typecheck, frontend-lint, frontend-unit]
+    needs: [frontend-typecheck, frontend-lint, frontend-unit, usercontent-browser, desktop-unit]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -326,6 +369,8 @@ jobs:
           TYPECHECK_RESULT: ${{ needs.frontend-typecheck.result }}
           LINT_RESULT: ${{ needs.frontend-lint.result }}
           UNIT_RESULT: ${{ needs.frontend-unit.result }}
+          BROWSER_RESULT: ${{ needs.usercontent-browser.result }}
+          DESKTOP_RESULT: ${{ needs.desktop-unit.result }}
         run: |
           failed=0
           if [[ "$TYPECHECK_RESULT" != success ]]; then
@@ -338,6 +383,14 @@ jobs:
           fi
           if [[ "$UNIT_RESULT" != success ]]; then
             echo "::error::frontend-unit completed with $UNIT_RESULT"
+            failed=1
+          fi
+          if [[ "$BROWSER_RESULT" != success ]]; then
+            echo "::error::usercontent-browser completed with $BROWSER_RESULT"
+            failed=1
+          fi
+          if [[ "$DESKTOP_RESULT" != success ]]; then
+            echo "::error::desktop-unit completed with $DESKTOP_RESULT"
             failed=1
           fi
           exit "$failed"

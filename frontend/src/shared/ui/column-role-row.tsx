@@ -97,7 +97,7 @@ export function ColumnRoleRow({
             disabled={disabled}
             className={cn(
               "relative z-10 rounded-md px-2.5 py-1 text-[0.6875rem] font-medium text-center transition-colors duration-100 cursor-pointer",
-              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               role === val ? "text-stone-600 dark:text-stone-300" : "text-muted-foreground hover:text-foreground",
               disabled && "cursor-not-allowed opacity-60",
             )}

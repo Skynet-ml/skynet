@@ -32,13 +32,24 @@ import contextlib
 import errno
 import os
 import stat
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from uuid import uuid4
 
 from ...local.folder_tree import is_env_name, open_no_follow
 from ...models.blackbox import clean_draft_path
+from ...safe_paths import (
+    check_name,
+    entry_mode,
+    is_redirect,
+    list_names,
+    open_folder,
+    parent_of,
+    remove_file,
+    remove_folder,
+    stat_redirects,
+    write_below,
+)
 
 APPLY_PATCH_TOOL = "apply_patch"
 BEGIN = "*** Begin Patch"
@@ -50,7 +61,6 @@ MOVE = "*** Move to: "
 END_OF_FILE = "*** End of File"
 HUNK = "@@"
 NEW_FILE_MODE = 0o644
-_FOLDER_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 class PatchError(ValueError):
@@ -96,8 +106,12 @@ def check_path(raw: str) -> str:
         raise PatchError(f"{text}: use a path relative to the folder copy; a path outside the copy is refused.")
     try:
         clean = clean_draft_path(text)
+        for part in clean.split("/"):
+            check_name(part)
     except ValueError as error:
         raise PatchError(f"{text}: {error}") from error
+    except OSError as error:
+        raise PatchError(f"{text}: {error.strerror}.") from error
     if any(is_env_name(part) for part in clean.split("/")):
         raise PatchError(f"{clean}: .env files stay out of the copy. Ask the user to add the value as a saved secret.")
     return clean
@@ -272,37 +286,6 @@ def updated_text(path: str, text: str, chunks: list[_Chunk]) -> str:
     return "\n".join(lines) + "\n" if lines else ""
 
 
-@contextlib.contextmanager
-def _folder_of(root: Path, rel: str, *, create: bool) -> Iterator[tuple[int, str]]:
-    """Open the folder that holds a path, walking from ``root`` without following a link.
-
-    Args:
-        root: The copy's root.
-        rel: The clean ``/``-joined path.
-        create: Make missing folders on the way.
-
-    Yields:
-        The open folder's descriptor and the path's last part.
-
-    Raises:
-        OSError: When a part is a link or not a folder, or is missing and
-            ``create`` is False.
-    """
-    *folders, name = rel.split("/")
-    fd = os.open(root, _FOLDER_FLAGS)
-    try:
-        for folder in folders:
-            if create:
-                with contextlib.suppress(FileExistsError):
-                    os.mkdir(folder, dir_fd=fd)
-            child = os.open(folder, _FOLDER_FLAGS, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        yield fd, name
-    finally:
-        os.close(fd)
-
-
 def write_inside(root: Path, rel: str, data: bytes, mode: int = NEW_FILE_MODE) -> None:
     """Write a file below ``root`` without following a link at any part.
 
@@ -315,21 +298,7 @@ def write_inside(root: Path, rel: str, data: bytes, mode: int = NEW_FILE_MODE) -
     Raises:
         OSError: When a part of the path is a link or not a folder.
     """
-    with _folder_of(root, rel, create=True) as (fd, name):
-        with contextlib.suppress(FileNotFoundError):
-            if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
-                raise IsADirectoryError(errno.EISDIR, "A folder has this name", rel)
-        temp = f".{name}.{uuid4().hex}"
-        out = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
-        try:
-            with os.fdopen(out, "wb") as handle:
-                handle.write(data)
-                os.fchmod(handle.fileno(), mode & 0o777)
-            os.replace(temp, name, src_dir_fd=fd, dst_dir_fd=fd)
-        except OSError:
-            with contextlib.suppress(OSError):
-                os.unlink(temp, dir_fd=fd)
-            raise
+    write_below(root, rel, data, mode)
 
 
 def remove_inside(root: Path, rel: str) -> None:
@@ -343,10 +312,10 @@ def remove_inside(root: Path, rel: str) -> None:
         OSError: When a part of the path is a link, or the file is missing or
             not a regular file.
     """
-    with _folder_of(root, rel, create=False) as (fd, name):
-        if not stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+    with parent_of(root, rel) as (fd, name):
+        if not stat.S_ISREG(entry_mode(fd, name)):
             raise OSError(errno.EINVAL, "Not a regular file", rel)
-        os.unlink(name, dir_fd=fd)
+        remove_file(fd, name)
 
 
 def remove_folder_inside(root: Path, rel: str) -> None:
@@ -360,7 +329,7 @@ def remove_folder_inside(root: Path, rel: str) -> None:
         OSError: When a part of the path is a link, or the tree holds anything
             but empty folders.
     """
-    with _folder_of(root, rel, create=False) as (fd, name):
+    with parent_of(root, rel) as (fd, name):
         _remove_empty_tree(fd, name)
 
 
@@ -375,15 +344,13 @@ def _remove_empty_tree(parent: int, name: str) -> None:
         OSError: When ``name`` or an entry below it is a link or not a folder,
             or a folder is not empty.
     """
-    fd = os.open(name, _FOLDER_FLAGS, dir_fd=parent)
+    fd = open_folder(parent, name)
     try:
-        with os.scandir(fd) as entries:
-            names = [entry.name for entry in entries]
-        for child in names:
+        for child in list_names(fd):
             _remove_empty_tree(fd, child)
     finally:
         os.close(fd)
-    os.rmdir(name, dir_fd=parent)
+    remove_folder(parent, name)
 
 
 def _deletes_empty(rel: str, folder: Path, planned: Mapping[str, tuple[bytes, int] | None]) -> bool:
@@ -409,7 +376,7 @@ def _deletes_empty(rel: str, folder: Path, planned: Mapping[str, tuple[bytes, in
     with os.scandir(folder) as entries:
         for entry in entries:
             child = f"{rel}/{entry.name}"
-            if entry.is_symlink():
+            if stat_redirects(entry.stat(follow_symlinks=False)):
                 raise PatchError(f"{child}: the path is a link, so the patch cannot replace the folder that holds it.")
             if entry.is_dir(follow_symlinks=False):
                 if not _deletes_empty(child, Path(entry.path), planned):
@@ -466,10 +433,10 @@ def _check_parents(
         prefix += "/"
         if not os.path.lexists(current):
             return False
-        if current.is_symlink() or not current.is_dir():
+        if is_redirect(current) or not current.is_dir():
             raise PatchError(f"{rel}: {part} is a link or a file, so the patch cannot write there.")
     target = root / rel
-    if target.is_symlink():
+    if is_redirect(target):
         raise PatchError(f"{rel}: the path is a link, and links are refused.")
     # A planned path that is a folder on disk passed this check in an earlier op, which empties it.
     if not target.is_dir() or rel in planned:

@@ -50,7 +50,9 @@ def _row(view: SavedSecretView) -> dict[str, Any]:
     Returns:
         The name, the hosts and the last change time.
     """
-    return {"name": view.name, "hosts": list(view.allowed_hosts), "updated_at": view.updated_at.isoformat()}
+    row = {"name": view.name, "hosts": list(view.allowed_hosts), "updated_at": view.updated_at.isoformat()}
+    # Commands cannot read a network secret: the sandbox's network adds this header for its hosts.
+    return {**row, "network_header": view.header} if view.header else row
 
 
 def secret_current_hosts(store: SavedSecretStore, username: str, arguments: dict[str, Any]) -> tuple[str, ...]:
@@ -174,7 +176,9 @@ def secret_manage_tools(store: SavedSecretStore, username: str) -> list[dspy.Too
             return "Error: not changed. The approval check of the secret's hosts did not run."
         try:
             view = store.set_allowed_hosts(username, name, cleaned, current)
-        except DomainError:
+        except DomainError as exc:
+            if exc.code == "secrets.network_only":
+                return "Error: not changed. Only the user can change a network secret, in Settings."
             return {"name": name, "status": "not_found"}
         if view is None:
             return (

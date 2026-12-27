@@ -14,6 +14,31 @@ afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+/** Four times the text takes 4 times as long in linear time, and 16 times as long in quadratic time. */
+const MAX_GROWTH = 8;
+
+/** How many times longer `work` takes for a line that is 4 times as long. */
+function growth(work: (line: string) => unknown, seed: string): number {
+  const short = seed.repeat(Math.ceil(4_096 / seed.length));
+  const long = short.repeat(4);
+  const time = (line: string) => {
+    const start = performance.now();
+    work(line);
+    return performance.now() - start;
+  };
+  // The first calls also compile the patterns.
+  time(short);
+  time(long);
+  // Other programs only add time, so the shortest time is the best one. More rounds run only while the result is too high.
+  let shortMs = Infinity;
+  let longMs = Infinity;
+  for (let round = 1; round <= 20 && (round <= 3 || longMs / shortMs >= MAX_GROWTH); round++) {
+    shortMs = Math.min(shortMs, time(short));
+    longMs = Math.min(longMs, time(long));
+  }
+  return longMs / shortMs;
+}
+
 describe("tailLines", () => {
   it("returns the last lines and drops the cut first line", () => {
     const file = path.join(dir, "a.log");
@@ -112,30 +137,22 @@ describe("redact", () => {
     expect(redact("keyboard: layout us")).toBe("keyboard: layout us");
   });
 
-  it("redacts long lines in linear time", () => {
-    const n = 48_000;
-    const lines = ["a", "a.", "a-", "?", "?a", "key", "a_", "%", "sk-"].map((s) => s.repeat(n / s.length));
-    const start = performance.now();
-    for (const line of lines) redact(line);
-    expect(performance.now() - start).toBeLessThan(1000);
+  // A slow or busy computer must not fail these tests, so they compare two lengths and have no time limit in ms.
+  it.each([
+    "eyJ-", "eyJa.", "eyJa.a.", "sk-", ".sk-a", "ghp_", "github_pat_", "xoxb-", "bearer ", "bearer a",
+    "a@", "a@a.", "a@a-", "key=", "key='", 'key="a\\', "x_key: ", "a://", "a://a:", "a://:a", "?a=", "&",
+    "cookie:", "authorization: ", "a", "a.", "a-", "?", "?a", "key", "a_", "%",
+  ])("redacts a long line of %j in linear time", { timeout: 120_000 }, (seed) => {
+    expect(growth(redact, seed)).toBeLessThan(MAX_GROWTH);
   });
 
-  it("redacts a long line of JWT starts in linear time", () => {
+  it("finds a pattern that takes quadratic time", { timeout: 120_000 }, () => {
+    expect(growth((line) => line.replace(/a+b/g, ""), "a")).toBeGreaterThan(MAX_GROWTH);
+  });
+
+  it("does not change a long line of JWT starts", () => {
     const line = "eyJ-".repeat(12_288);
-    const start = performance.now();
     expect(redact(line)).toBe(line);
-    expect(performance.now() - start).toBeLessThan(100);
-  });
-
-  it("runs every pattern in linear time on 24 KB adversarial lines", () => {
-    const seeds = [
-      "eyJ-", "eyJa.", "eyJa.a.", "sk-", ".sk-a", "ghp_", "github_pat_", "xoxb-", "bearer ", "bearer a",
-      "a@", "a@a.", "a@a-", "key=", "key='", 'key="a\\', "x_key: ", "a://", "a://a:", "a://:a", "?a=", "&",
-      "cookie:", "authorization: ", "a.", "a-", "?", "key", "a_", "%",
-    ];
-    const start = performance.now();
-    for (const seed of seeds) redact(seed.repeat(Math.ceil(24_576 / seed.length)));
-    expect(performance.now() - start).toBeLessThan(1000);
   });
 
   it("keeps ordinary log text", () => {
@@ -159,6 +176,21 @@ describe("buildLogReport", () => {
     expect(report).toContain("Error: boom");
     expect(report).toContain("--- desktop.log (last 2 lines) ---");
     expect(report).toContain("--- api.log (last 2 lines) ---\nTraceback\nValueError: bad");
+  });
+
+  it("includes the Postgres log on Windows, without the statement of a PANIC", () => {
+    fs.writeFileSync(
+      path.join(dir, "postgres.log"),
+      "\tcut statement\nFATAL:  could not map memory\n2027-01-15 08:00:00.000 UTC [77] STATEMENT:  INSERT INTO t VALUES ('private\n\tprompt')\n",
+    );
+    const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "win32 10.0.26100 x64", step: "postgres" });
+    expect(report).toContain("--- postgres.log (last 1 lines) ---\nFATAL:  could not map memory");
+    expect(report).not.toMatch(/cut|private|prompt/);
+  });
+
+  it("has no Postgres log on a Mac", () => {
+    const report = buildLogReport({ logsDir: dir, version: "0.1.0", platform: "darwin", step: "postgres" });
+    expect(report).not.toContain("postgres.log");
   });
 
   it("adds only desktop.log for a step without its own log", () => {

@@ -1,12 +1,13 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { Plus } from "@/shared/ui/icons";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { Skeleton } from "@/shared/ui/skeleton";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { useHostedFeaturesAvailable } from "@/shared/hooks/use-hosted-features";
 import { useBalance } from "../providers/balance-provider";
 import { formatCentsUsd } from "../lib/wallet";
@@ -19,18 +20,18 @@ export function BalanceChip({ className }: { className?: string }) {
   const { shown, syncing } = useBalance();
   const { status, totalCents, loading, available, linkNeeded } = shown;
   const { locale } = useLocale();
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   const hostedAvailable = useHostedFeaturesAvailable();
 
   // An unlinked Mac app has no wallet, so the header shows no chip.
-  if (!hostedAvailable) return null;
+  if (!hostedAvailable || linkNeeded) return null;
 
   if (loading) {
     return (
       <Skeleton
         width={64}
         borderRadius={8}
-        className="h-[26px] any-pointer-coarse:h-11"
+        className="h-[26px] any-pointer-coarse:h-[44px]"
         containerClassName={cn("leading-none", className)}
       />
     );
@@ -38,7 +39,7 @@ export function BalanceChip({ className }: { className?: string }) {
 
   const empty = available && status === "empty";
   const label = !available
-    ? msg(linkNeeded ? "billing.local.link_chip" : "billing.chip.unavailable")
+    ? msg("billing.chip.unavailable")
     : empty
       ? msg("billing.chip.empty")
       : formatCentsUsd(totalCents, locale);
@@ -53,7 +54,7 @@ export function BalanceChip({ className }: { className?: string }) {
           aria-busy={syncing || undefined}
           data-setup="balance"
           className={cn(
-            "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold transition-colors duration-200 cursor-pointer any-pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+            "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-xs font-semibold press duration-200 cursor-pointer any-pointer-coarse:min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
             empty
               ? "border-primary-fill bg-primary-fill text-primary-foreground hover:border-primary hover:bg-primary"
               : "border-border/70 hover:bg-accent",
@@ -64,10 +65,17 @@ export function BalanceChip({ className }: { className?: string }) {
         >
           {empty && <Plus className="size-3.5" aria-hidden="true" />}
           <span
-            dir={available && !empty ? "ltr" : undefined}
+            dir="auto"
             className={cn("tabular-nums", syncing && "animate-pulse text-muted-foreground")}
           >
-            {label}
+            {available && !empty ? (
+              <AnimatedNumber
+                value={totalCents}
+                format={(value) => formatCentsUsd(value, locale)}
+              />
+            ) : (
+              label
+            )}
           </span>
         </button>
       </TooltipTrigger>

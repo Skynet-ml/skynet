@@ -2,22 +2,14 @@ import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
 
-const unifiedRunUrl = new URL("../../../shared/types/unified-run.ts", import.meta.url).href;
-const secretHostsUrl = new URL("../../../shared/lib/secret-hosts.ts", import.meta.url).href;
-const cliProvidersUrl = new URL("../../../shared/lib/cli-providers.ts", import.meta.url).href;
+const srcUrl = new URL("../../../", import.meta.url).href;
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
-    if (specifier === "@/shared/types/unified-run") {
-      return { shortCircuit: true, url: unifiedRunUrl };
+    if (specifier.startsWith("@/")) {
+      return { shortCircuit: true, url: new URL(`${specifier.slice(2)}.ts`, srcUrl).href };
     }
-    if (specifier === "@/shared/lib/secret-hosts") {
-      return { shortCircuit: true, url: secretHostsUrl };
-    }
-    if (specifier === "@/shared/lib/cli-providers") {
-      return { shortCircuit: true, url: cliProvidersUrl };
-    }
-    if (specifier.startsWith("./") && !specifier.endsWith(".ts") && context.parentURL) {
+    if (specifier.startsWith("./") && !specifier.endsWith(".ts") && context.parentURL?.startsWith(srcUrl)) {
       return { shortCircuit: true, url: new URL(`${specifier}.ts`, context.parentURL).href };
     }
     return nextResolve(specifier, context);

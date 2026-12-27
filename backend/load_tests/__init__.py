@@ -1,13 +1,10 @@
-"""Skynet end-to-end load-test suite.
+"""Skynet load tests of the current run path, in process (SKY-727).
 
 Layout:
-  - ``mock_lm/``  OpenAI-compatible mock LM container (no real provider calls).
-  - ``lib/``      Reusable helpers: auth, payloads, metrics, runner, db, reporter.
-  - ``scenarios/`` One module per load-test scenario (submission burst, full
-    lifecycle, dashboard read, failure injection).
-  - ``run_all.py`` Orchestrator: boot compose stack, run scenarios, emit reports.
-  - ``docker-compose.loadtest.yml`` Multi-pod stack (postgres + pgbouncer +
-    mock-lm + 3 api replicas behind an nginx LB).
+  - ``lib/``      Reusable helpers: metrics, reporter, local_database.
+  - ``scenarios/`` One module per scenario (reference shapes, chaos gate,
+    10,000-agent swarm).
+  - ``run_all.py`` Orchestrator: run scenarios, emit reports.
 
 Drive everything with ``python -m load_tests.run_all`` from ``backend/``.
 """

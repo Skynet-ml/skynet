@@ -15,8 +15,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.local import cli_settings
 from core.local.chat_providers.acp import AcpChatProvider, AcpProviderFactory
 from core.local.chat_providers.base import ContextCompacted, ProviderEvent, ToolFinished, ToolKind
+from core.local.claude_code import search_path
+from core.local.cli_probe import cli_env
 
 _META_KEY = "github.com/copilot"
 _SESSION_EVENT = "github.com/copilot/sessionEvent"
@@ -71,6 +74,14 @@ class CopilotChatProvider(AcpChatProvider):
             The arguments.
         """
         return ["--acp"]
+
+    def launch_env(self) -> dict[str, str]:
+        """Return the allow-listed environment plus the user's variables for Copilot.
+
+        Returns:
+            The environment.
+        """
+        return {**cli_env(), **cli_settings.user_env(self.provider_id), "PATH": search_path()}
 
     def client_capabilities(self) -> dict[str, Any]:
         """Add the ``plan`` capability that T3's registry flavors send.

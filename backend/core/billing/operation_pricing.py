@@ -6,14 +6,16 @@ import hashlib
 import json
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from typing import Any, Literal
 
-from .pricing import BYOK_FEE_FRACTION, CENT_USD_VALUE, usage_markup
+from .pricing import BYOK_FEE_FRACTION, CENT_USD_VALUE, sandbox_markup, usage_markup
 
 _CENT_QUANTUM = Decimal("0.000000001")
 _BYOK_FEE = Decimal(str(BYOK_FEE_FRACTION))
+# No recorded markup can be negative, so this value can only mean "use the current setting".
+_CURRENT_MARKUP = Decimal(-1)
 # CodeBuild bills each started minute. The project uses BUILD_GENERAL1_MEDIUM on
 # Linux (infra image_build.tf). A local Docker build costs Skynet nothing (SKY-737).
 IMAGE_BUILD_USD_PER_MINUTE: Mapping[str, Decimal] = {"codebuild": Decimal("0.01")}
@@ -78,9 +80,24 @@ class ChargePolicy:
 
     kind: Literal["managed_model", "byok_model", "sandbox", "subscription_model"]
     cent_usd: Decimal = Decimal(str(CENT_USD_VALUE))
-    # Read at construction, not import, so a policy snapshots the markup in force when it was quoted.
-    model_markup: Decimal = field(default_factory=lambda: Decimal(str(usage_markup())))
+    # The markup of this policy's kind. The name is part of the stored snapshots, so sandbox policies keep it.
+    model_markup: Decimal = _CURRENT_MARKUP
     byok_fee_fraction: Decimal = _BYOK_FEE
+
+    def __post_init__(self) -> None:
+        """Fill in the current markup of the kind when the caller gives none."""
+        # Read at construction, not import, so a policy snapshots the markup in force when it was quoted.
+        if self.model_markup == _CURRENT_MARKUP:
+            current = sandbox_markup() if self.kind == "sandbox" else usage_markup()
+            object.__setattr__(self, "model_markup", Decimal(str(current)))
+
+    @classmethod
+    def own_key_sandbox(cls) -> ChargePolicy:
+        """Return the policy of a box on the user's own sandbox key, which costs the user $0 here.
+
+        It stays a ``sandbox`` policy, so every usage adapter settles it from its snapshot.
+        """
+        return cls("sandbox", model_markup=Decimal(0))
 
     def convert(self, provider_usd: Decimal) -> OperationCharge:
         """Convert measured or maximum USD consistently without per-call cent rounding.

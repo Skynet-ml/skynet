@@ -14,6 +14,8 @@ import { msg, type MessageKey } from "@/shared/lib/messages";
 import { ArrowSquareOut, Globe, Key, Robot, UserCircle, type Icon } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   errorMessageKey,
@@ -114,13 +116,40 @@ export function McpConsent({ query }: { query: string }) {
   if (phase === "loading" || !client) {
     return (
       <ConsentFrame>
-        <p
-          role="status"
-          className="flex items-center justify-center gap-2 text-sm text-muted-foreground"
-        >
-          <Spinner className="size-4" />
-          {msg("mcp_consent.loading")}
-        </p>
+        <SkeletonStatus label={msg("mcp_consent.loading")}>
+          <div className="flex flex-col gap-5">
+            <h1 className="text-center text-xl! leading-tight! font-semibold sm:text-2xl!">
+              <Skeleton width="60%" />
+            </h1>
+            {/* The website row is left out: only some agents have one. */}
+            <dl className="divide-y divide-border/60 overflow-hidden rounded-xl border border-border/60 bg-muted/30 text-sm">
+              <DetailRow icon={Robot} label={msg("mcp_consent.row_name")}>
+                <Skeleton width="40%" />
+              </DetailRow>
+              <DetailRow icon={ArrowSquareOut} label={msg("mcp_consent.row_returns")}>
+                <Skeleton width="50%" />
+              </DetailRow>
+              {session?.user?.email && (
+                <DetailRow icon={UserCircle} label={msg("mcp_consent.row_account")}>
+                  <Skeleton width="60%" />
+                </DetailRow>
+              )}
+              <DetailRow icon={Key} label={msg("mcp_consent.row_access")}>
+                <ul className="flex flex-col gap-1">
+                  {request.scopes.map((scope: McpScope) => (
+                    <li key={scope}>
+                      <Skeleton width="75%" />
+                    </li>
+                  ))}
+                </ul>
+              </DetailRow>
+            </dl>
+            <div className="grid grid-cols-2 gap-2">
+              <Skeleton height={44} containerClassName="leading-none" />
+              <Skeleton height={44} containerClassName="leading-none" />
+            </div>
+          </div>
+        </SkeletonStatus>
       </ConsentFrame>
     );
   }

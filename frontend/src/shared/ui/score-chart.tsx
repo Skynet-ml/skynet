@@ -57,11 +57,13 @@ export function ScoreChartTooltip({
   payload,
   label,
   artifact,
+  decimals,
 }: {
   active?: boolean;
   payload?: Array<{ value: number; name: string; color: string }>;
   label?: string;
   artifact: ScoreChartArtifact;
+  decimals?: number;
 }) {
   if (!active || !payload?.length) return null;
   return (
@@ -73,7 +75,7 @@ export function ScoreChartTooltip({
             <span className={CHART_TOOLTIP_SWATCH_CLASS} style={{ backgroundColor: p.color }} />
             <span className="text-xs">{p.name}:</span>
             <span className={CHART_TOOLTIP_VALUE_CLASS} dir="ltr">
-              {formatBlackboxScore(p.value)}
+              {formatBlackboxScore(p.value, decimals)}
             </span>
           </div>
         ))}
@@ -85,9 +87,12 @@ export function ScoreChartTooltip({
 export function ScoreChart({
   data,
   artifact,
+  decimals,
 }: {
   data: Array<{ trial: number; score: number; best: number }>;
   artifact: ScoreChartArtifact;
+  /** How many decimals every score of the run shows (see runScoreDecimals). */
+  decimals?: number;
 }) {
   return (
     <ResponsiveContainer width="100%" height="100%">
@@ -122,9 +127,9 @@ export function ScoreChart({
           }}
           domain={[0, "auto"]}
         />
-        <Tooltip content={<ScoreChartTooltip artifact={artifact} />} />
+        <Tooltip content={<ScoreChartTooltip artifact={artifact} decimals={decimals} />} />
         <Line
-          type="monotone"
+          type="linear"
           dataKey="score"
           name={msg("shared.score_chart.version_score")}
           stroke="var(--color-chart-4)"

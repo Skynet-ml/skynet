@@ -19,6 +19,10 @@ or it reaches only its allowlisted hosts on port 443 through the proxy.
 A box image is a local image, or a registry image pinned by digest
 (SKY-889). Docker pulls only a digest image that this machine does not
 have, before any box object exists; ``docker run`` itself never pulls.
+
+The host can be Windows (SKY-1472): the boxes are Linux containers there too,
+the limits are the same, and files cross only as tar streams over stdin and
+stdout, never as a host mount.
 """
 
 from __future__ import annotations
@@ -27,10 +31,12 @@ import asyncio
 import base64
 import codecs
 import contextlib
+import hashlib
 import io
 import json
 import logging
 import math
+import os
 import posixpath
 import re
 import tarfile
@@ -42,12 +48,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ...config import settings
+from ...platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from ..capabilities import EnvironmentCapabilities, NetworkMode, SandboxSpecError
 from ..egress_record import LOG_LINES, PROXY_SOURCE, READY_MARKER, box_secrets, record_calls
 from ..environment import JOB_TAG, ExecResult, NetworkPolicy, OutputSink, SandboxEnvironment
 from ..errors import SandboxInfraError
 from ..resources import ResourceMode, SandboxSpec
-from ..transfer import unpack
+from ..transfer import check_members
 
 if TYPE_CHECKING:
     # The worker relay imports the blackbox runtimes, which import this package.
@@ -68,6 +76,8 @@ DEFAULT_DOCKER_BIN = "docker"
 WORKSPACE_DIR = "/workspace"
 EXEC_STATE_DIR = "/run/skynet-exec"
 DOCKER_JOB_LABEL = "skynet.job"
+# Names the backend that opened a box, only on Windows (SKY-1472).
+OWNER_LABEL = "skynet.owner"
 # The legacy runtime uses the same label, so one idle-network sweep and one
 # job sweep cover the boxes of both runtimes while callers move over.
 SANDBOX_LABELS: Mapping[str, str] = {"skynet": "blackbox"}
@@ -114,6 +124,13 @@ _SHELL = ("bash", "--noprofile", "--norc", "-c")
 # Reads NUL-terminated NAME=value pairs from stdin, so secrets never appear
 # on a command line that ``ps`` or ``docker inspect`` shows.
 _ENV_LOADER = 'pairs=(); while IFS= read -r -d "" pair; do pairs+=("$pair"); done; exec env -- "${pairs[@]}" "$@"'
+# A Windows command line holds at most 32,767 characters, and some commands carry a
+# whole script. So on Windows the command is the first record on stdin. A cut
+# record means that the client died, and part of a command must never run.
+_WINDOWS_ENV_LOADER = (
+    'IFS= read -r -d "" command || exit 137; pairs=(); while IFS= read -r -d "" pair; do pairs+=("$pair"); done; '
+    'exec env -- "${pairs[@]}" "$@" "$command"'
+)
 # Runs the command as its own process group, so a timeout or a cancel can
 # kill every process that the command started. Killing the ``docker exec``
 # client does not stop the command in the box. Job control (``set -m``) gives
@@ -213,13 +230,18 @@ class _Egress:
 
 
 async def _kill(process: asyncio.subprocess.Process) -> None:
-    """Kill a CLI process and wait for it to end.
+    """Kill a CLI process with the processes that it started, and wait for it to end.
 
     Args:
-        process: The process to kill.
+        process: The process to kill, started with ``new_group_kwargs``.
     """
-    with contextlib.suppress(ProcessLookupError):
-        process.kill()
+    # Another process can have the id of an ended one.
+    if process.returncode is None:
+        if IS_WINDOWS:
+            # ``taskkill`` blocks, and the event loop serves other boxes.
+            await asyncio.to_thread(kill_tree, process)
+        else:
+            kill_tree(process)
     await process.wait()
 
 
@@ -254,6 +276,7 @@ async def _docker(
             stdin=asyncio.subprocess.PIPE if stdin is not None else asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            **new_group_kwargs(),
         )
     except OSError as error:
         raise SandboxInfraError(f"The Docker CLI {docker_bin!r} could not start: {error}") from error
@@ -538,8 +561,13 @@ class DockerEnvironment(SandboxEnvironment):
         # A tag must not replace the labels that the sweeps select on, or
         # mark a box as a proxy that the job sweep does not count. The job
         # label comes only from ``JOB_TAG``, so a box without one is in no job.
-        tags = {key: value for key, value in spec.tags.items() if key not in (ROLE_LABEL, DOCKER_JOB_LABEL)}
+        tags = {
+            key: value for key, value in spec.tags.items() if key not in (ROLE_LABEL, DOCKER_JOB_LABEL, OWNER_LABEL)
+        }
         self._labels = {**tags, **SANDBOX_LABELS, **({DOCKER_JOB_LABEL: owner} if owner else {})}
+        backend = self.backend_owner()
+        if backend is not None:
+            self._labels[OWNER_LABEL] = backend
 
     @property
     def container_name(self) -> str | None:
@@ -613,6 +641,7 @@ class DockerEnvironment(SandboxEnvironment):
             The exit code, the captured output and whether the timeout fired.
 
         Raises:
+            SandboxSpecError: The environment, or on Windows the command, holds a NUL.
             SandboxInfraError: The command ran past its kill deadline, the box
                 could not record the command's process group, or Docker is missing.
                 A timeout, a cancel or an error kills the command's whole
@@ -630,8 +659,16 @@ class DockerEnvironment(SandboxEnvironment):
         stream = _env_stream({**self.spec.env, **(env or {})})
         user = ["-u", "root"] if sudo else []
         workdir = _sandbox_path(cwd) if cwd else WORKSPACE_DIR
-        wrapper = [*_SHELL, _EXEC_WRAPPER, "skynet-exec", state, limit, *_SHELL, command]
-        argv = ["exec", "-i", *user, "-w", workdir, name, *_SHELL, _ENV_LOADER, "skynet-env", *wrapper]
+        loader = _ENV_LOADER
+        wrapper = [*_SHELL, _EXEC_WRAPPER, "skynet-exec", state, limit, *_SHELL]
+        if IS_WINDOWS:
+            if "\0" in command:
+                raise SandboxSpecError("A sandbox command cannot contain NUL characters.")
+            loader = _WINDOWS_ENV_LOADER
+            stream = command.encode("utf-8") + b"\0" + stream
+        else:
+            wrapper.append(command)
+        argv = ["exec", "-i", *user, "-w", workdir, name, *_SHELL, loader, "skynet-env", *wrapper]
         try:
             process = await asyncio.create_subprocess_exec(
                 self._docker_bin,
@@ -639,6 +676,7 @@ class DockerEnvironment(SandboxEnvironment):
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
+                **new_group_kwargs(),
             )
         except OSError as error:
             raise SandboxInfraError(f"The Docker CLI {self._docker_bin!r} could not start: {error}") from error
@@ -757,7 +795,8 @@ class DockerEnvironment(SandboxEnvironment):
 
         Raises:
             SandboxInfraError: The box could not be read, or its archive is not
-                readable or holds no regular file under the expected name.
+                readable or does not hold exactly one member under the
+                expected name, a regular file.
             UnsafeArchiveError: The box sent an archive with an unsafe member.
         """
         name = self._require_running()
@@ -767,17 +806,22 @@ class DockerEnvironment(SandboxEnvironment):
             return None
         if result.returncode != 0:
             raise SandboxInfraError(f"Could not read {path!r} from the Docker sandbox: {result.error_line}")
+        file_name = posixpath.basename(target)
+        # The archive comes from the box, so nothing of it goes to the disk. Where
+        # Windows permits no links, an unpack would copy a link's target instead,
+        # and a link to itself would never end. The empty folder is only the root
+        # for the path checks.
         with tempfile.TemporaryDirectory(prefix="skynet-docker-") as scratch:
-            # The archive comes from the box, so the unpack checks every
-            # member before it writes anything.
             try:
-                unpack(result.stdout, scratch)
+                with tarfile.open(fileobj=io.BytesIO(result.stdout), mode="r:") as archive:
+                    members = check_members(archive, Path(scratch), len(result.stdout))
+                    named = [m for m in members if posixpath.normpath(m.name) == file_name]
+                    content = archive.extractfile(named[0]) if len(named) == 1 and named[0].isreg() else None
+                    if content is None:
+                        raise SandboxInfraError(f"The Docker sandbox sent no regular file for {path!r}")
+                    data = content.read()
             except tarfile.ReadError as error:
                 raise SandboxInfraError(f"The Docker sandbox sent no readable archive for {path!r}: {error}") from error
-            member = Path(scratch) / posixpath.basename(target)
-            if member.is_symlink() or not member.is_file():
-                raise SandboxInfraError(f"The Docker sandbox sent no regular file for {path!r}")
-            data = member.read_bytes()
         return data.decode("utf-8", errors="replace")
 
     @classmethod
@@ -793,47 +837,39 @@ class DockerEnvironment(SandboxEnvironment):
         Returns:
             The number of sandbox boxes removed; egress proxies do not count.
         """
-        selector = f"label={DOCKER_JOB_LABEL}={job_id}"
-        try:
-            listed = await _docker(
-                docker_bin,
-                ["ps", "-a", "--filter", selector, "--format", f'{{{{.ID}}}} {{{{.Label "{ROLE_LABEL}"}}}}'],
-            )
-        except SandboxInfraError as error:
-            logger.warning("Could not list the Docker sandboxes of job %s: %s", job_id, error)
-            return 0
-        if listed.returncode != 0:
-            logger.warning("Could not list the Docker sandboxes of job %s: %s", job_id, listed.error_line)
-            return 0
-        stopped = 0
-        for line in listed.stdout.decode().splitlines():
-            container, _, role = line.strip().partition(" ")
-            if not container:
-                continue
-            try:
-                removed = await _docker(docker_bin, ["rm", "-f", container])
-            except SandboxInfraError as error:
-                logger.warning("Could not remove the Docker sandbox %s of job %s: %s", container, job_id, error)
-                continue
-            if removed.returncode != 0:
-                logger.warning(
-                    "Could not remove the Docker sandbox %s of job %s: %s", container, job_id, removed.error_line
-                )
-                continue
-            if role != EGRESS_ROLE:
-                stopped += 1
-        # A network can go only when no container is attached, so it goes last.
-        try:
-            networks = await _docker(docker_bin, ["network", "ls", "-q", "--filter", selector])
-        except SandboxInfraError as error:
-            logger.warning("Could not list the Docker sandbox networks of job %s: %s", job_id, error)
-            return stopped
-        if networks.returncode != 0:
-            logger.warning("Could not list the Docker sandbox networks of job %s: %s", job_id, networks.error_line)
-            return stopped
-        for network in networks.stdout.decode().split():
-            await _remove(docker_bin, ["network", "rm", network], b"not found")
-        return stopped
+        return await _remove_labelled(docker_bin, [f"{DOCKER_JOB_LABEL}={job_id}"], f"of job {job_id}")
+
+    @staticmethod
+    def backend_owner() -> str | None:
+        """Return the label value for the boxes of this backend, the same after a restart.
+
+        The state folder names the backend. A process id would not do: Windows gives
+        the id of an ended process to a new one soon.
+
+        Returns:
+            A hash of the state folder, or ``None`` with no state folder and on a host that is not Windows.
+        """
+        if not IS_WINDOWS or not settings.local_state_dir:
+            return None
+        folder = os.path.normcase(Path(settings.local_state_dir).resolve())
+        return hashlib.sha256(folder.encode("utf-8")).hexdigest()[:32]
+
+    @classmethod
+    async def remove_orphan_job_sandboxes(cls, owner: str, *, docker_bin: str = DEFAULT_DOCKER_BIN) -> int:
+        """Remove every job container of a backend that is gone, then the networks of those jobs.
+
+        Call it only when that backend is gone and its successor opened no box yet.
+
+        Args:
+            owner: The value of the backend's ``OWNER_LABEL``.
+            docker_bin: The Docker CLI path.
+
+        Returns:
+            The number of sandbox boxes removed; egress proxies do not count.
+        """
+        return await _remove_labelled(
+            docker_bin, [f"{OWNER_LABEL}={owner}", DOCKER_JOB_LABEL], "left by an earlier backend"
+        )
 
     @classmethod
     async def remove_idle_networks(cls, *, docker_bin: str = DEFAULT_DOCKER_BIN) -> int:
@@ -1191,6 +1227,60 @@ class DockerEnvironment(SandboxEnvironment):
             await _remove(self._docker_bin, ["rm", "-f", self._name], b"No such container")
         if self._egress is not None:
             await self._drop_egress()
+
+
+async def _remove_labelled(docker_bin: str, labels: Sequence[str], subject: str) -> int:
+    """Remove every container that has all the labels, then the networks that have them.
+
+    A failure on one container or network is logged and skipped.
+
+    Args:
+        docker_bin: The Docker CLI path.
+        labels: Docker label filters, each ``name`` or ``name=value``.
+        subject: The words after "sandboxes" in a log line, for example ``"of job j"``.
+
+    Returns:
+        The number of sandbox boxes removed; egress proxies do not count.
+    """
+    filters = [arg for label in labels for arg in ("--filter", f"label={label}")]
+    try:
+        listed = await _docker(
+            docker_bin,
+            ["ps", "-a", *filters, "--format", f'{{{{.ID}}}} {{{{.Label "{ROLE_LABEL}"}}}}'],
+        )
+    except SandboxInfraError as error:
+        logger.warning("Could not list the Docker sandboxes %s: %s", subject, error)
+        return 0
+    if listed.returncode != 0:
+        logger.warning("Could not list the Docker sandboxes %s: %s", subject, listed.error_line)
+        return 0
+    stopped = 0
+    for line in listed.stdout.decode().splitlines():
+        container, _, role = line.strip().partition(" ")
+        if not container:
+            continue
+        try:
+            removed = await _docker(docker_bin, ["rm", "-f", container])
+        except SandboxInfraError as error:
+            logger.warning("Could not remove the Docker sandbox %s %s: %s", container, subject, error)
+            continue
+        if removed.returncode != 0:
+            logger.warning("Could not remove the Docker sandbox %s %s: %s", container, subject, removed.error_line)
+            continue
+        if role != EGRESS_ROLE:
+            stopped += 1
+    # A network can go only when no container is attached, so it goes last.
+    try:
+        networks = await _docker(docker_bin, ["network", "ls", "-q", *filters])
+    except SandboxInfraError as error:
+        logger.warning("Could not list the Docker sandbox networks %s: %s", subject, error)
+        return stopped
+    if networks.returncode != 0:
+        logger.warning("Could not list the Docker sandbox networks %s: %s", subject, networks.error_line)
+        return stopped
+    for network in networks.stdout.decode().split():
+        await _remove(docker_bin, ["network", "rm", network], b"not found")
+    return stopped
 
 
 async def remove_idle_sandbox_networks(docker_bin: str = DEFAULT_DOCKER_BIN) -> int:

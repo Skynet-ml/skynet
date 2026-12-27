@@ -2,23 +2,25 @@
 
 import { CountBadge, CountPill } from "@/shared/ui/count-badge";
 import * as React from "react";
+import { flushSync } from "react-dom";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "motion/react";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import {
-  PaperPlaneTilt,
+  ChartLineUp,
+  CopySimple,
   Trash,
   DotsThree,
   ShareNetwork,
   PencilSimple,
   PushPin,
+  PushPinSlash,
   Repeat,
   Pause,
-  Copy,
-  ArrowCounterClockwise,
+  ArrowClockwise,
   Play,
-  XCircle,
+  Square,
 } from "@/shared/ui/icons";
 import {
   SIDEBAR_RUNS_LAYOUT_KEY,
@@ -27,12 +29,18 @@ import {
   sidebarRunGroups,
 } from "./SidebarMoreSkeleton";
 import { SidebarChats, SidebarModeToggle } from "./SidebarMode";
-import { isGeneralistAgentEnabled, parseWorkspace, workspaceKey } from "@/features/agent-panel";
-import { WorkspaceGroupHeader } from "./WorkspaceGroupHeader";
+import {
+  ClippedTitle,
+  isGeneralistAgentEnabled,
+  parseWorkspace,
+  workspaceKey,
+} from "@/features/agent-panel";
+import { SidebarListEmpty, SidebarListError, WorkspaceGroupHeader } from "./WorkspaceGroupHeader";
 import { groupByWorkspace } from "../lib/workspace-groups";
 import { useSidebarMode } from "../lib/use-sidebar-mode";
 import { rememberLayout, useLayoutHint } from "@/shared/lib/layout-hint";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING, FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   listJobsSidebar,
@@ -47,6 +55,7 @@ import {
 } from "@/shared/lib/api";
 import { runHref, sourceFromParam, type ApiSource } from "@/shared/lib/api-route";
 import type { SidebarJobItem } from "@/shared/lib/api";
+import { NO_EDITS_IN_ROWS, runEditId, runEdits, type EditsInRows } from "@/shared/lib/list-edits";
 import {
   STATUS_DOT_COLOR,
   STATUS_DOT_FALLBACK,
@@ -83,16 +92,17 @@ import { sessionIdentity } from "@/shared/lib/session-identity";
 import { TERMS } from "@/shared/lib/terms";
 import { APP_PAGES } from "@/shared/lib/app-pages";
 import { APP_PAGE_ICONS, appPageLabel } from "@/shared/lib/app-pages-ui";
-import { EmptyState } from "@/shared/ui/empty-state";
 import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import {
   SIDEBAR_ROW_ACTIVE_CLASS,
   SIDEBAR_ROW_CLASS,
   SIDEBAR_ROW_HIT_CLASS,
+  SIDEBAR_ROW_RENAME_CLASS,
   SIDEBAR_ROW_IDLE_CLASS,
   SIDEBAR_ROW_MENU_CLASS,
   SIDEBAR_ROW_OPEN_CLASS,
@@ -100,7 +110,7 @@ import {
   SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
 } from "@/shared/ui/sidebar-row";
 import { Input } from "@/shared/ui/primitives/input";
-import { NewChatButton, RailNewChatButton, SidebarFilterMenu } from "./SidebarHeadingActions";
+import { NewChatNavItem, RunsSectionHeader } from "./SidebarHeadingActions";
 import { SIDEBAR_COLLAPSED_STORAGE_KEY, useSidebarCollapsed } from "../hooks/use-sidebar-collapsed";
 import { useChatsOnExpand } from "../hooks/use-chats-on-expand";
 import {
@@ -118,14 +128,17 @@ import {
   streamActive,
   type RunView,
 } from "../lib/run-view";
-import { ROW_MOTION, rowTransition } from "../lib/row-motion";
+import { RemovableRow, ROW_MOTION, RowPresence, rowTransition } from "@/shared/ui/list-motion";
 import {
   RUN_GROUPS_COLLAPSED_KEY,
   readCollapsedGroups,
   toggleCollapsedGroup,
 } from "../lib/collapsed-groups";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
 import { SharedItemMenuItems, useSharedItemActions } from "@/shared/ui/shared-item-menu";
+import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 const NAV_ITEMS = perLocale(() =>
   APP_PAGES.filter((page) => page.sidebar).map((page) => ({
@@ -154,6 +167,8 @@ const SIDEBAR_COLLAPSE_AT = 150;
 const SIDEBAR_EXPAND_AT = 196;
 const SIDEBAR_WIDTH_STORAGE_KEY = "app.sidebar.width";
 const SIDEBAR_VIEW_STORAGE_KEY = "app.sidebar.view";
+/** The closed-groups key of the whole Optimizations section. No project key looks like it. */
+const RUNS_SECTION_KEY = "__runs__";
 const DESKTOP_MQ = "(min-width: 768px)";
 
 /** The two run lists the sidebar merges: runs the caller owns, and runs shared with them. */
@@ -183,6 +198,11 @@ export function Sidebar() {
   // One list on screen, two lists on the server. Each pages on its own; the
   // view's owner filter picks which rows show.
   const [lists, setLists] = React.useState<RunLists>(NO_RUNS);
+  // The renames and pins that each list's rows already hold.
+  const [editsInLists, setEditsInLists] = React.useState<Record<RunList, EditsInRows>>({
+    mine: NO_EDITS_IN_ROWS,
+    shared: NO_EDITS_IN_ROWS,
+  });
   const [listsDone, setListsDone] = React.useState<Record<RunList, boolean>>({
     mine: false,
     shared: false,
@@ -305,6 +325,9 @@ export function Sidebar() {
   const listRef = React.useRef<HTMLDivElement>(null);
   const sentinelRef = React.useRef<HTMLDivElement | null>(null);
 
+  // The lists whose last read failed. Rows from an earlier read stay on screen.
+  const [failed, setFailed] = React.useState({ mine: false, shared: false });
+  const [retrying, setRetrying] = React.useState(false);
   const hostedRetry = useHostedRetry();
   const { web } = useResourceMode();
   // The side the listed runs belong to; the other side's runs never show.
@@ -328,6 +351,7 @@ export function Sidebar() {
   const ownActiveRef = React.useRef(false);
   const fetchData = React.useCallback(async (read: { mine: boolean; shared: boolean } = BOTH_LISTS) => {
     const started = { ...pageSeqRef.current };
+    const saved = runEdits.savedNow();
     try {
       // A linked Mac lists the side picked in the header. A failed or
       // skipped list keeps the rows already shown.
@@ -365,14 +389,24 @@ export function Sidebar() {
       };
       loadedItemsRef.current = next;
       setLists(next);
+      setEditsInLists((prev) => ({
+        mine: mine ? saved : prev.mine,
+        shared: shared ? saved : prev.shared,
+      }));
       setJobsSide(web);
+      setFailed((prev) => ({
+        mine: read.mine ? false : prev.mine,
+        shared: read.shared ? sharedRead === null : prev.shared,
+      }));
       setListsDone((prev) => ({
         mine: mine ? allLoaded(mine.items, mine.totals) : prev.mine,
         shared: shared ? allLoaded(shared.items, shared.totals) : prev.shared,
       }));
     } catch (err) {
       console.warn("sidebar fetch failed:", err);
-      if (isCurrentSide(web)) setJobsSide(web);
+      if (!isCurrentSide(web)) return;
+      setJobsSide(web);
+      setFailed((prev) => ({ ...prev, mine: read.mine || prev.mine }));
     }
   }, [listPage, hostedRetry.failed, web, isCurrentSide]);
 
@@ -450,9 +484,17 @@ export function Sidebar() {
     }
   }, [loadedAll, paged, lists, listPage, web, isCurrentSide]);
 
+  const edits = runEdits.useEdits();
   const { jobs, sharedKeys } = React.useMemo(
-    () => mergeRunLists(lists, paged),
-    [lists, paged],
+    () =>
+      mergeRunLists(
+        {
+          mine: runEdits.show(lists.mine, editsInLists.mine, runEditId),
+          shared: runEdits.show(lists.shared, editsInLists.shared, runEditId),
+        },
+        paged,
+      ),
+    [lists, editsInLists, edits, paged],
   );
   // The Dashboard badge counts the caller's own active runs; the live stream
   // also runs for an active shared run while the polls read the shared list.
@@ -479,25 +521,6 @@ export function Sidebar() {
     onTick: () => void fetchData(pollLists(ownerRef.current, ownActiveRef.current)),
   });
 
-  // Infinite-scroll sentinel. The sidebar scrolls in its own container
-  // (``listRef``), so the observer's root must point at that element — not
-  // the default viewport — otherwise the sentinel would appear "in view"
-  // based on page scroll rather than sidebar scroll and fire incorrectly.
-  React.useEffect(() => {
-    const node = sentinelRef.current;
-    const root = listRef.current;
-    if (!node || !root) return;
-    if (loadedAll) return;
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) void loadMore();
-      },
-      { root, rootMargin: "120px" },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [loadedAll, loadMore, jobs.length, swapping]);
-
   const [deleteConfirm, setDeleteConfirm] = React.useState<{ id: string } | null>(null);
   const [deleteLoading, setDeleteLoading] = React.useState(false);
 
@@ -511,17 +534,19 @@ export function Sidebar() {
     if (!deleteConfirm) return;
     const { id } = deleteConfirm;
     setDeleteLoading(true);
-    // loadMore builds on the ref, so the ref drops the row too.
-    loadedItemsRef.current = removeRun(loadedItemsRef.current, id);
-    setLists((prev) => removeRun(prev, id));
     try {
       await deleteJob(id);
+      // A poll that started before the delete still has the row.
+      pageSeqRef.current.mine += 1;
+      // loadMore builds on the ref, so the ref drops the row too.
+      loadedItemsRef.current = removeRun(loadedItemsRef.current, id);
+      // The row goes while `deleteConfirm` still names it, so its exit can differ from a filter's.
+      flushSync(() => setLists((prev) => removeRun(prev, id)));
       toast.success(msg("sidebar.delete.success"));
       window.dispatchEvent(new Event("optimizations-changed"));
       if (pathname === `/optimizations/${id}` && activeSource === "local") router.push("/");
     } catch {
       toast.error(msg("sidebar.delete.failed"));
-      void fetchData();
     } finally {
       setDeleteLoading(false);
       setDeleteConfirm(null);
@@ -575,6 +600,31 @@ export function Sidebar() {
   const toggleGroup = React.useCallback((key: string) => {
     setCollapsedGroups((current) => toggleCollapsedGroup(RUN_GROUPS_COLLAPSED_KEY, current, key));
   }, []);
+  // A filter that hides every run still needs its menu, so the user can undo it. Only the
+  // owner filter can leave `jobs` empty; the other filters hide loaded rows on this side.
+  // While runs load the heading stays, so it does not jump in above the rows.
+  const hasRuns = jobs.length > 0 || !loadedAll || swapping || view.owner !== "all";
+  // The empty state always shows: a closed, empty section would show nothing at all.
+  const runsOpen = !hasRuns || !collapsedGroups.has(RUNS_SECTION_KEY);
+
+  // Infinite-scroll sentinel. The sidebar scrolls in its own container
+  // (``listRef``), so the observer's root must point at that element — not
+  // the default viewport — otherwise the sentinel would appear "in view"
+  // based on page scroll rather than sidebar scroll and fire incorrectly.
+  React.useEffect(() => {
+    const node = sentinelRef.current;
+    const root = listRef.current;
+    if (!node || !root) return;
+    if (loadedAll) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) void loadMore();
+      },
+      { root, rootMargin: "120px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [loadedAll, loadMore, jobs.length, swapping, runsOpen]);
 
   const isOpenRun = (job: SidebarJobItem) =>
     pathname === `/optimizations/${job.optimization_id}` &&
@@ -590,14 +640,29 @@ export function Sidebar() {
     />
   );
 
+  // The confirm dialog stays open while its run leaves. A run that a filter hides goes at once.
+  const deletedRun = (key: string | undefined) => key === `local:${deleteConfirm?.id}`;
+
   // The first page lands into an empty list; remembering its groups lets that
   // first load draw the same date headings and rows instead of three bare bones.
   const runGroupsHint = useLayoutHint<number[]>(SIDEBAR_RUNS_LAYOUT_KEY);
+  // A list on view that never loaded: an empty pane would look like "no runs".
+  const loadFailed =
+    jobs.length === 0 &&
+    !swapping &&
+    !hostedRetry.pending &&
+    RUN_LISTS.some((list) => paged[list] && failed[list]);
+  const retryLoad = () => {
+    setRetrying(true);
+    void fetchData().finally(() => setRetrying(false));
+  };
+  const noRuns = loadedAll && !swapping && jobs.length === 0;
   const runGroupSizes = groupedJobs.map((group) => group.jobs.length).join(",");
   React.useEffect(() => {
-    if (!runGroupSizes) return;
-    rememberLayout(SIDEBAR_RUNS_LAYOUT_KEY, sidebarRunGroups(runGroupSizes.split(",").map(Number)));
-  }, [runGroupSizes]);
+    if (runGroupSizes)
+      rememberLayout(SIDEBAR_RUNS_LAYOUT_KEY, sidebarRunGroups(runGroupSizes.split(",").map(Number)));
+    else if (noRuns) rememberLayout(SIDEBAR_RUNS_LAYOUT_KEY, []);
+  }, [runGroupSizes, noRuns]);
 
   const deleteJobInfo = React.useMemo(() => {
     if (!deleteConfirm) return null;
@@ -666,10 +731,15 @@ export function Sidebar() {
       </button>
       <div className="flex flex-col h-full">
         <nav
-          className={cn("flex flex-col gap-1 pb-3 pt-3", isCollapsed ? "px-2" : "px-3")}
+          className={cn("flex flex-col gap-0.5 pb-3 pt-3", isCollapsed ? "px-2" : "px-3")}
           role="navigation"
           aria-label={msg("auto.features.sidebar.components.sidebar.literal.7")}
         >
+          <NewChatNavItem
+            collapsed={isCollapsed}
+            tooltipSide={tooltipSide}
+            menuSide={isDesktop ? tooltipSide : "bottom"}
+          />
           {NAV_ITEMS.map((item) => (
             <NavItem
               key={item.href}
@@ -686,19 +756,13 @@ export function Sidebar() {
               badge={item.href === "/" && activeCount > 0 ? activeCount : null}
             />
           ))}
-          <RailNewChatButton collapsed={isCollapsed} />
         </nav>
-
-        <div
-          aria-hidden="true"
-          className={cn("sidebar-expand-in mx-3 h-px bg-sidebar-border/40", isCollapsed && "hidden")}
-        />
 
         {chatsEnabled && (
           <SidebarModeToggle
             mode={mode}
             onChange={setMode}
-            className={cn("sidebar-expand-in mx-3 mt-2.5", isCollapsed && "hidden")}
+            className={cn("sidebar-expand-in mx-3", isCollapsed && "hidden")}
           />
         )}
 
@@ -707,7 +771,7 @@ export function Sidebar() {
         {chatsEnabled && (
           <div
             className={cn(
-              "mode-pane-start min-h-0 flex-1 overflow-y-auto px-3 pb-2 no-scrollbar",
+              "mode-pane-start min-h-0 flex-1 overflow-y-auto edge-fade-y px-3 pb-2 no-scrollbar",
               (isCollapsed || mode !== "chats") && "hidden",
             )}
             data-setup="chats"
@@ -718,15 +782,19 @@ export function Sidebar() {
 
         <div
           className={cn(
-            "mode-pane-end mx-3 mt-2 flex items-center gap-0.5 ps-2 pe-0.5",
+            "mode-pane-end mx-3",
             (isCollapsed || mode !== "optimizations") && "hidden",
           )}
         >
-          <p className="flex-1 truncate text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
-            {msg("sidebar.runs_heading")}
-          </p>
-          <SidebarFilterMenu view={view} onChange={updateView} />
-          <NewChatButton />
+          {/* An empty list shows only its empty state, as the Chats list does. */}
+          {hasRuns && (
+            <RunsSectionHeader
+              view={view}
+              onViewChange={updateView}
+              open={runsOpen}
+              onToggle={() => toggleGroup(RUNS_SECTION_KEY)}
+            />
+          )}
         </div>
 
         {/* Collapsed rail hides the run list (no icon form for a text list), but
@@ -739,8 +807,8 @@ export function Sidebar() {
           )}
           data-setup="runs"
         >
-          <div ref={listRef} className="flex-1 overflow-y-auto px-3 pt-1 pb-2 no-scrollbar">
-            {!swapping && (
+          <div ref={listRef} className="flex-1 overflow-y-auto edge-fade-y px-3 pt-0 pb-2 no-scrollbar">
+            {!swapping && runsOpen && (
               <div className="swap-in">
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.div
@@ -750,22 +818,43 @@ export function Sidebar() {
                     exit={{ opacity: 0 }}
                     transition={{ duration: 0.14, ease: "easeOut" }}
                   >
-                    {byWorkspace &&
-                      workspaceGroups.map((group) => {
-                        const key = group.key ?? "none";
-                        const open = !collapsedGroups.has(key);
-                        return (
-                          <div key={key} className="mt-2 first:mt-0">
-                            <WorkspaceGroupHeader
-                              workspace={group.items[0] ? parseWorkspace(group.items[0]) : null}
-                              open={open}
-                              onToggle={() => toggleGroup(key)}
-                            />
-                            {open &&
-                              group.items.map((job) => renderJob(job, sharedKeys.has(runKey(job))))}
-                          </div>
-                        );
-                      })}
+                    {/* Each project holds the margins of its heading and rows (flow-root), so
+                        they do not come back as a jump when a project leaves the list. */}
+                    {byWorkspace && (
+                      <div className="pt-1">
+                        <RowPresence gone={deletedRun}>
+                          {workspaceGroups.map((group) => {
+                            const key = group.key ?? "none";
+                            const open = !collapsedGroups.has(key);
+                            const ids = group.items.map(runKey);
+                            return (
+                              <RemovableRow
+                                as="div"
+                                key={key}
+                                // The last run of a project takes the heading with it.
+                                rowId={ids.length === 1 ? ids[0] : undefined}
+                                className={cn("-mt-1 flow-root", open && "pb-0.5")}
+                              >
+                                <WorkspaceGroupHeader
+                                  workspace={group.items[0] ? parseWorkspace(group.items[0]) : null}
+                                  open={open}
+                                  onToggle={() => toggleGroup(key)}
+                                />
+                                {open && (
+                                  <RowPresence gone={deletedRun}>
+                                    {group.items.map((job) => (
+                                      <RemovableRow as="div" key={runKey(job)} rowId={runKey(job)}>
+                                        {renderJob(job, sharedKeys.has(runKey(job)))}
+                                      </RemovableRow>
+                                    ))}
+                                  </RowPresence>
+                                )}
+                              </RemovableRow>
+                            );
+                          })}
+                        </RowPresence>
+                      </div>
+                    )}
                     {/* One flat list, not a div per group, so a run keeps its
                         element when a sort moves it under another heading. */}
                     {!byWorkspace && (
@@ -779,12 +868,13 @@ export function Sidebar() {
                             exit={ROW_MOTION.exit}
                             transition={rowTransition(0)}
                             className={cn(
-                              "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60 px-2 py-1.5",
+                              "flex items-center gap-1.5 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground px-2 py-1.5",
                               groupIdx > 0 && "mt-2",
+                              "ps-2.5",
                             )}
                           >
                             <span>{group.label}</span>
-                            <span className="tabular-nums text-muted-foreground/40 font-normal">
+                            <span className="tabular-nums font-normal">
                               {group.jobs.length}
                             </span>
                           </motion.p>,
@@ -805,37 +895,42 @@ export function Sidebar() {
                     )}
                     {groupedJobs.length > 0 && <div className="h-2" aria-hidden="true" />}
                     {loadedAll && groupedJobs.length === 0 && jobs.length > 0 && (
-                      <p className="px-2 py-6 text-center text-[0.6875rem] text-muted-foreground/60">
-                        {msg("sidebar.filter.no_match")}
-                      </p>
+                      <SidebarListEmpty icon={ChartLineUp} title={msg("sidebar.filter.no_match")} />
                     )}
                     {loadedAll &&
                       !hostedRetry.pending &&
                       groupedJobs.length === 0 &&
                       jobs.length === 0 && (
-                      <EmptyState
-                        icon={PaperPlaneTilt}
-                        iconWrap="tile"
-                        title={msg(
-                          view.owner === "shared" ? "sidebar.shared.empty" : "sidebar.mine.empty",
-                        )}
-                        className="px-1 py-10 [&_p]:text-balance"
-                      />
-                    )}
+                        <SidebarListEmpty
+                          icon={ChartLineUp}
+                          title={msg(
+                            view.owner === "shared" ? "sidebar.shared.empty" : "sidebar.mine.empty",
+                          )}
+                        />
+                      )}
                   </motion.div>
                 </AnimatePresence>
               </div>
             )}
-            {(swapping || ((loadingMore || hostedRetry.pending) && jobs.length === 0)) && (
-              <SidebarRunsSkeleton groups={runGroupsHint} />
+            {runsOpen &&
+              (swapping ||
+                (!loadFailed && (loadingMore || hostedRetry.pending) && jobs.length === 0)) && (
+                <SidebarRunsSkeleton groups={runGroupsHint} />
+              )}
+            {runsOpen && loadFailed && (
+              <SidebarListError
+                message={msg("dashboard.load_error")}
+                onRetry={retryLoad}
+                retrying={retrying}
+              />
             )}
-            {loadingMore && jobs.length > 0 && (
-              <div className="px-1 pt-1 pb-2" aria-hidden="true">
+            {runsOpen && loadingMore && jobs.length > 0 && (
+              <div className="pb-2" aria-hidden="true">
                 <SidebarMoreSkeleton />
               </div>
             )}
             {/* No paging during a Local/Web swap: the rows on hand belong to the other side. */}
-            {!loadedAll && !swapping && (
+            {!loadedAll && !swapping && runsOpen && (
               <div ref={sentinelRef} aria-hidden="true" className="h-1 w-full" />
             )}
           </div>
@@ -922,6 +1017,7 @@ function NavItem({
             aria-current={active ? "page" : undefined}
             className={cn(
               "sidebar-collapse-in group relative flex items-center justify-center rounded-lg p-2.5 transition-colors duration-200",
+              FOCUS_RING_OFFSET,
               active
                 ? "bg-primary-fill text-primary-foreground"
                 : "text-sidebar-foreground/60 hover:bg-sidebar-accent/40 hover:text-sidebar-foreground",
@@ -936,7 +1032,7 @@ function NavItem({
             {badge != null && (
               <CountBadge
                 overlay
-                className={cn(active && "bg-primary-foreground text-primary-fill")}
+                className={cn(active && "bg-foreground text-background ring-2 ring-background")}
               >
                 {badge}
               </CountBadge>
@@ -952,35 +1048,36 @@ function NavItem({
     <Link
       href={href}
       className={cn(
-        "group relative flex min-h-[44px] items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium transition-all duration-200 lg:min-h-0",
+        "group relative flex min-h-[44px] items-center rounded-lg ps-2.5 pe-1.5 text-sm transition-colors duration-150 lg:min-h-9",
+        FOCUS_RING,
         active
-          ? "text-primary-foreground"
-          : "text-sidebar-foreground/60 hover:translate-x-[-2px] hover:bg-sidebar-accent/40 hover:text-sidebar-foreground",
+          ? "text-sidebar-accent-foreground"
+          : "text-sidebar-foreground/75 hover:bg-sidebar-accent/50 hover:text-sidebar-foreground",
       )}
     >
       {active && (
         <motion.div
           layoutId="sidebar-active"
-          className="absolute inset-0 rounded-lg bg-primary-fill"
-          transition={{ type: "spring", stiffness: 350, damping: 28 }}
+          className="absolute inset-0 rounded-lg bg-sidebar-accent"
+          transition={HIGHLIGHT_TRANSITION}
         />
       )}
       <span className="sidebar-expand-in relative z-10 flex items-center gap-2.5 flex-1 min-w-0">
-        <Icon
-          className={cn(
-            "size-4 shrink-0 transition-colors duration-200",
-            active ? "text-primary-foreground" : "group-hover:text-sidebar-foreground",
-          )}
-        />
         <span className="truncate flex-1">{label}</span>
         {badge != null && (
-          <CountPill
-            active
-            className={cn("shrink-0", active && "bg-primary-foreground text-primary-fill")}
-          >
+          <CountPill active className="shrink-0">
             {badge}
           </CountPill>
         )}
+        {/* A 24px slot at the row end keeps the page icons on the New row's plus axis. */}
+        <span className="flex size-6 shrink-0 items-center justify-center">
+          <Icon
+            className={cn(
+              "size-4 shrink-0 transition-colors duration-150",
+              active ? "text-sidebar-accent-foreground" : "group-hover:text-sidebar-foreground",
+            )}
+          />
+        </span>
       </span>
     </Link>
   );
@@ -1000,7 +1097,7 @@ export function canPauseRun(
   return canEdit && isActiveStatus(status) && !!pausable;
 }
 
-function JobRow({
+export function JobRow({
   job,
   isShared,
   isActive,
@@ -1016,8 +1113,20 @@ function JobRow({
   const router = useRouter();
   const isRtl = getActiveDir() === "rtl";
   const [menuOpen, setMenuOpen] = React.useState(false);
+  // A right-click opens the same menu at the pointer; the dots button opens it under itself.
+  const [menuAtPointer, setMenuAtPointer] = React.useState(false);
+  const pointer = React.useRef({ getBoundingClientRect: () => new DOMRect() });
+  const openMenu = (open: boolean) => {
+    setMenuOpen(open);
+    // Only the dots button opens it here. A close keeps the place, so the menu fades where it is.
+    if (open) setMenuAtPointer(false);
+  };
   const [renaming, setRenaming] = React.useState(false);
   const [renameValue, setRenameValue] = React.useState("");
+  // Enter triggers handleRename, then setRenaming(false) blurs the input,
+  // which fires onBlur → handleRename again. Guard against the double-fire
+  // until the field opens again.
+  const renameSubmittedRef = React.useRef(false);
   const renameRef = React.useRef<HTMLInputElement>(null);
   // Row actions call local routes, so hosted runs offer none.
   const hasMenu = job.source !== "hosted";
@@ -1042,7 +1151,9 @@ function JobRow({
   );
 
   React.useEffect(() => {
-    if (renaming) renameRef.current?.focus();
+    if (!renaming) return;
+    renameSubmittedRef.current = false;
+    renameRef.current?.focus();
   }, [renaming]);
 
   const [shareOpen, setShareOpen] = React.useState(false);
@@ -1113,39 +1224,35 @@ function JobRow({
     }
   };
 
-  // Enter triggers handleRename, then setRenaming(false) blurs the input,
-  // which fires onBlur → handleRename again. Guard against the double-fire.
-  const renameSubmittedRef = React.useRef(false);
   const handleRename = async () => {
     if (renameSubmittedRef.current) return;
     renameSubmittedRef.current = true;
     const newName = renameValue.trim();
-    if (!newName || newName === (job.name ?? "")) {
-      setRenaming(false);
-      renameSubmittedRef.current = false;
-      return;
-    }
+    setRenaming(false);
+    if (!newName || newName === (job.name ?? "")) return;
     try {
-      await renameOptimization(job.optimization_id, newName);
+      await runEdits.change([job.optimization_id], { name: newName }, async () => {
+        await renameOptimization(job.optimization_id, newName);
+      });
       toast.success(msg("sidebar.rename.success"));
-      window.dispatchEvent(
-        new CustomEvent("optimization-renamed", {
-          detail: { optimizationId: job.optimization_id, name: newName },
-        }),
-      );
       window.dispatchEvent(new Event("optimizations-changed"));
       onRefresh();
     } catch {
       toast.error(msg("sidebar.rename.failed"));
     }
-    setRenaming(false);
-    renameSubmittedRef.current = false;
   };
 
   const handlePin = async () => {
+    setMenuOpen(false);
+    const pinned = !job.pinned;
     try {
-      const res = await togglePinOptimization(job.optimization_id);
-      toast.success(res.pinned ? msg("sidebar.pin.on") : msg("sidebar.pin.off"));
+      await runEdits.change([job.optimization_id], { pinned }, async () => {
+        const res = await togglePinOptimization(job.optimization_id);
+        // The route only flips the pin. After a failed pin before this one, or a pin
+        // in another tab, one flip gives the wrong side, so flip again.
+        if (res.pinned !== pinned) await togglePinOptimization(job.optimization_id);
+      });
+      toast.success(pinned ? msg("sidebar.pin.on") : msg("sidebar.pin.off"));
       window.dispatchEvent(
         new CustomEvent("optimization-updated", {
           detail: { optimizationId: job.optimization_id },
@@ -1154,14 +1261,13 @@ function JobRow({
       window.dispatchEvent(new Event("optimizations-changed"));
       onRefresh();
     } catch {
-      toast.error(msg("sidebar.generic_error"));
+      toast.error(msg(pinned ? "sidebar.pin.failed" : "sidebar.unpin.failed"));
     }
-    setMenuOpen(false);
   };
 
   if (renaming) {
     return (
-      <div className="px-2 py-1.5">
+      <div className={SIDEBAR_ROW_RENAME_CLASS}>
         <Input
           ref={renameRef}
           type="text"
@@ -1175,7 +1281,6 @@ function JobRow({
             if (e.key === "Escape") {
               renameSubmittedRef.current = true;
               setRenaming(false);
-              renameSubmittedRef.current = false;
             }
           }}
           onBlur={handleRename}
@@ -1199,20 +1304,34 @@ function JobRow({
                 menuOpen ? SIDEBAR_ROW_OPEN_CLASS : SIDEBAR_ROW_IDLE_CLASS,
               ),
         )}
+        onContextMenu={
+          hasMenu
+            ? (e) => {
+                // React also sends a right-click in the portaled menu here.
+                if (!e.currentTarget.contains(e.target as Node)) return;
+                e.preventDefault();
+                const point = new DOMRect(e.clientX, e.clientY, 0, 0);
+                pointer.current = { getBoundingClientRect: () => point };
+                setMenuAtPointer(true);
+                setMenuOpen(true);
+              }
+            : undefined
+        }
       >
-        <Link href={runHref(job.optimization_id, job.source)} className={SIDEBAR_ROW_HIT_CLASS}>
+        <Link
+          href={runHref(job.optimization_id, job.source)}
+          className={cn(SIDEBAR_ROW_HIT_CLASS, hasMenu && "pe-9")}
+        >
           {hasMenu && (
             // Touch keeps the menu button at the row's end, so the status mark leads the name there.
             <span className="hidden shrink-0 any-pointer-coarse:inline-flex">
               <StatusDot status={job.status} />
             </span>
           )}
-          <span
-            className="truncate font-medium leading-tight min-w-0 block text-start flex-1"
-            title={displayName}
-          >
+          {/* The same title as a chat row: the normal weight, a 20px line and a fade when clipped. */}
+          <ClippedTitle title={displayName} className="font-normal leading-5">
             {displayName}
-          </span>
+          </ClippedTitle>
           {job.automated && (
             <Tooltip>
               <TooltipTrigger asChild>
@@ -1230,21 +1349,23 @@ function JobRow({
           {job.pinned && (
             <PushPin className={cn("size-2.5 shrink-0", "text-muted-foreground/60")} />
           )}
-          {hasMenu ? (
-            <span
-              className={cn(
-                SIDEBAR_ROW_TRAILING_CLASS,
-                menuOpen && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
-              )}
-            >
-              <StatusDot status={job.status} />
-            </span>
-          ) : (
-            <StatusDot status={job.status} />
-          )}
+          {!hasMenu && <StatusDot status={job.status} />}
         </Link>
         {hasMenu && (
-          <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
+          // As in a chat row, the status mark holds the row's end and gives way to the menu button.
+          <span
+            className={cn(
+              SIDEBAR_ROW_TRAILING_CLASS,
+              "pointer-events-none absolute end-1 top-1/2 size-6 -translate-y-1/2 justify-center",
+              (isActive || menuOpen) && SIDEBAR_ROW_TRAILING_HIDDEN_CLASS,
+            )}
+          >
+            <StatusDot status={job.status} />
+          </span>
+        )}
+        {hasMenu && (
+          <PopoverPrimitive.Root open={menuOpen} onOpenChange={openMenu}>
+            {menuAtPointer && <PopoverPrimitive.Anchor virtualRef={pointer} />}
             <PopoverPrimitive.Trigger asChild>
               <Button
                 type="button"
@@ -1253,7 +1374,7 @@ function JobRow({
                 onClick={(e) => {
                   e.stopPropagation();
                 }}
-                className={SIDEBAR_ROW_MENU_CLASS}
+                className={cn(SIDEBAR_ROW_MENU_CLASS, isActive && "scale-100 opacity-100")}
                 autoTooltip={false}
                 aria-label={formatMsg("auto.features.sidebar.components.sidebar.template.3", {
                   p1: displayName,
@@ -1270,23 +1391,31 @@ function JobRow({
             </PopoverPrimitive.Trigger>
             <PopoverPrimitive.Portal>
               <PopoverPrimitive.Content
-                align="end"
+                align={menuAtPointer ? "start" : "end"}
                 side="bottom"
-                sideOffset={6}
+                sideOffset={menuAtPointer ? 2 : 6}
                 collisionPadding={8}
                 className={COMPACT_POPOVER_PANEL_CLASS}
+                onKeyDown={moveByMenuKeys}
                 onClick={(e) => e.stopPropagation()}
               >
-                {!isShared && (
+                <SlidingHighlight />
+                {canEdit && (
                   <PopoverPrimitive.Close asChild>
                     <button
                       type="button"
-                      onClick={handleShare}
+                      onClick={handlePin}
                       className={COMPACT_POPOVER_ITEM_CLASS}
                     >
-                      <ShareNetwork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                      {job.pinned ? (
+                        <PushPinSlash className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                      ) : (
+                        <PushPin className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                      )}
                       <span className="flex-1 text-start">
-                        {msg("auto.features.sidebar.components.sidebar.7")}
+                        {job.pinned
+                          ? msg("auto.features.sidebar.components.sidebar.literal.13")
+                          : msg("auto.features.sidebar.components.sidebar.literal.14")}
                       </span>
                     </button>
                   </PopoverPrimitive.Close>
@@ -1317,12 +1446,27 @@ function JobRow({
                     onClick={handleClone}
                     className={COMPACT_POPOVER_ITEM_CLASS}
                   >
-                    <Copy className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                    <CopySimple className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
                     <span className="flex-1 text-start">
                       {msg("auto.features.sidebar.components.sidebar.9")}
                     </span>
                   </button>
                 </PopoverPrimitive.Close>
+
+                {!isShared && (
+                  <PopoverPrimitive.Close asChild>
+                    <button
+                      type="button"
+                      onClick={handleShare}
+                      className={COMPACT_POPOVER_ITEM_CLASS}
+                    >
+                      <ShareNetwork className={COMPACT_POPOVER_ICON_CLASS} aria-hidden="true" />
+                      <span className="flex-1 text-start">
+                        {msg("auto.features.sidebar.components.sidebar.7")}
+                      </span>
+                    </button>
+                  </PopoverPrimitive.Close>
+                )}
 
                 {canEdit &&
                   (job.status === "failed" ||
@@ -1349,7 +1493,7 @@ function JobRow({
                         onClick={handleRetry}
                         className={COMPACT_POPOVER_ITEM_CLASS}
                       >
-                        <ArrowCounterClockwise
+                        <ArrowClockwise
                           className={COMPACT_POPOVER_ICON_CLASS}
                           aria-hidden="true"
                         />
@@ -1380,7 +1524,7 @@ function JobRow({
                         "text-destructive hover:bg-destructive/10 focus-visible:bg-destructive/10",
                       )}
                     >
-                      <XCircle
+                      <Square
                         className={cn(COMPACT_POPOVER_ICON_CLASS, "text-destructive")}
                         aria-hidden="true"
                       />
@@ -1391,32 +1535,7 @@ function JobRow({
                   </PopoverPrimitive.Close>
                 )}
 
-                {canEdit && (
-                  <>
-                    <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
-                    <PopoverPrimitive.Close asChild>
-                      <button
-                        type="button"
-                        onClick={handlePin}
-                        className={COMPACT_POPOVER_ITEM_CLASS}
-                      >
-                        <PushPin
-                          className={cn(
-                            COMPACT_POPOVER_ICON_CLASS,
-                            job.pinned && "text-foreground",
-                          )}
-                          aria-hidden="true"
-                        />
-                        <span className="flex-1 text-start">
-                          {job.pinned
-                            ? msg("auto.features.sidebar.components.sidebar.literal.13")
-                            : msg("auto.features.sidebar.components.sidebar.literal.14")}
-                        </span>
-                      </button>
-                    </PopoverPrimitive.Close>
-                  </>
-                )}
-
+                <div role="separator" className={menuSeparatorClass} />
                 {!isShared && (
                   <PopoverPrimitive.Close asChild>
                     <button
@@ -1441,12 +1560,7 @@ function JobRow({
                   </PopoverPrimitive.Close>
                 )}
 
-                {isShared && (
-                  <>
-                    <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
-                    <SharedItemMenuItems actions={shared} />
-                  </>
-                )}
+                {isShared && <SharedItemMenuItems actions={shared} />}
               </PopoverPrimitive.Content>
             </PopoverPrimitive.Portal>
           </PopoverPrimitive.Root>

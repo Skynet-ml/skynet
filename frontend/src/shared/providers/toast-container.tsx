@@ -1,7 +1,17 @@
 "use client";
 
-import { ToastContainer as ReactToastContainer } from "react-toastify";
+import { cssTransition, toast, ToastContainer as ReactToastContainer } from "react-toastify";
+import { mergeRepeatedToasts } from "@/shared/lib/toast-repeat";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
+
+mergeRepeatedToasts(toast);
+
+// A short fade and slide from the inline end edge; the keyframes are in globals.css.
+const TOAST_TRANSITION = cssTransition({
+  enter: "toast-enter",
+  exit: "toast-exit",
+  collapseDuration: 160,
+});
 
 export function ToastContainer() {
   // Follow the active locale: Hebrew toasts read RTL and anchor at the inline
@@ -11,6 +21,7 @@ export function ToastContainer() {
   return (
     <ReactToastContainer
       position={isRtl ? "bottom-left" : "bottom-right"}
+      transition={TOAST_TRANSITION}
       autoClose={4000}
       hideProgressBar={false}
       newestOnTop

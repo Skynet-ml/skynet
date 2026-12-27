@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import threading
 import time
+import uuid
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -12,11 +13,22 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 from core.billing.budgets import BudgetConflictError, BudgetFencedError
-from core.storage.models import Base, BillingCustomerModel
+from core.config import app_env
+from core.storage.models import (
+    AgentConversationModel,
+    Base,
+    BillingCustomerModel,
+    BillingProviderKeyModel,
+    ExecutionBudgetModel,
+    ExecutionOperationModel,
+    ExecutionUsageEvidenceModel,
+    JobModel,
+    WalletLedgerModel,
+)
 from core.storage.preflights import PreflightClaim, PreflightStore, WizardPreflightModel
 
 PAYLOAD = {"seed_candidate": "real seed", "scorer": {"kind": "python", "metric_code": "def score(c): return 1"}}
@@ -24,6 +36,7 @@ SUCCESS = {
     "checks": [{"key": "scorer", "status": "succeeded"}],
     "workflow_result": {"ok": True, "node_results": [{"id": "actual"}]},
 }
+TEST_DB_URL = app_env("APP_TEST_DB_URL")
 
 
 @pytest.fixture
@@ -496,3 +509,67 @@ def test_a_new_row_that_waits_on_old_work_keeps_its_carry_defaults(store: Prefli
     assert (kept["ended_by"], kept["temporary_failures"]) == ("stop_run", 0)
     plain = waiting({**PAYLOAD, "seed_candidate": "plain"}, None)
     assert set(plain) == {"_retry_after_usage", "pending_reason", "checks"}
+
+
+@pytest.fixture
+def postgres_store() -> Iterator[PreflightStore]:
+    """Provide the funded ledger in its own schema of the test database.
+
+    Yields:
+        Setup store on PostgreSQL.
+    """
+    schema = f"preflights_test_{uuid.uuid4().hex}"
+    admin = create_engine(str(TEST_DB_URL))
+    with admin.begin() as connection:
+        connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+    engine = create_engine(str(TEST_DB_URL), connect_args={"options": f"-csearch_path={schema}"})
+    try:
+        models = (
+            AgentConversationModel,
+            BillingCustomerModel,
+            BillingProviderKeyModel,
+            ExecutionBudgetModel,
+            ExecutionOperationModel,
+            ExecutionUsageEvidenceModel,
+            JobModel,
+            WalletLedgerModel,
+            WizardPreflightModel,
+        )
+        # Not every table: some need the pgvector extension.
+        Base.metadata.create_all(engine, tables=[Base.metadata.tables[model.__tablename__] for model in models])
+        with Session(engine) as session:
+            session.add(
+                BillingCustomerModel(
+                    username="alice", stripe_customer_id="fixture", balance_cents=50, grant_remaining=0
+                )
+            )
+            session.commit()
+        yield PreflightStore(engine)
+    finally:
+        engine.dispose()
+        with admin.begin() as connection:
+            connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+        admin.dispose()
+
+
+@pytest.mark.skipif(
+    not TEST_DB_URL or not TEST_DB_URL.startswith("postgresql"),
+    reason="Set APP_TEST_DB_URL to a disposable PostgreSQL database.",
+)
+def test_a_paid_check_with_text_that_postgres_refuses_is_finished(postgres_store: PreflightStore) -> None:
+    """A NUL or half a character in the metric's feedback does not leave a paid check running.
+
+    Args:
+        postgres_store: Setup store on PostgreSQL.
+    """
+    claim = _claim(postgres_store, _budget(postgres_store))
+    assert claim.token is not None
+    document = postgres_store.finish(
+        claim.document["id"],
+        claim_token=claim.token,
+        status="succeeded",
+        result={**SUCCESS, "judge_result": {"feedback": "שלום 😀\x00 \ud83d"}},
+    )
+
+    assert document["status"] == "succeeded"
+    assert document["judge_result"] == {"feedback": "שלום 😀 ?"}

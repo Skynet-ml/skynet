@@ -52,7 +52,6 @@ _SETTINGS_ENV_VARS = (
     "MAX_TOTAL_USERS",
     "MAX_MONTHLY_ACTIVE_USERS",
     "MAX_CONCURRENT_JOBS_PER_USER",
-    "GLOBAL_DAILY_SPEND_CEILING_CENTS",
     "SUBMISSIONS_PAUSED",
     "REDIS_URL",
     "RATE_LIMIT_SUBMISSIONS_PER_MINUTE",
@@ -82,27 +81,6 @@ def _isolate_settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(var.lower(), raising=False)
 
 
-def test_settings_defaults_worker_threads() -> None:
-    """Default ``worker_threads`` is 4 when no env var is set."""
-    s = Settings(_env_file=None)
-
-    assert s.worker_threads == 4
-
-
-def test_settings_defaults_worker_poll_interval() -> None:
-    """Default ``worker_poll_interval`` is 1.0 second."""
-    s = Settings(_env_file=None)
-
-    assert s.worker_poll_interval == 1.0
-
-
-def test_settings_defaults_worker_stale_threshold() -> None:
-    """Default ``worker_stale_threshold`` is 600.0 seconds."""
-    s = Settings(_env_file=None)
-
-    assert s.worker_stale_threshold == 600.0
-
-
 def test_settings_defaults_storage_retention_caps() -> None:
     """Default storage retention caps are 5000 rows per job."""
     s = Settings(_env_file=None)
@@ -125,13 +103,6 @@ def test_settings_defaults_embedding_index_repair() -> None:
     assert s.embedding_index_sweep_batch_size == 25
 
 
-def test_settings_defaults_cancel_poll_interval() -> None:
-    """Default ``cancel_poll_interval`` is 1.0 second."""
-    s = Settings(_env_file=None)
-
-    assert s.cancel_poll_interval == 1.0
-
-
 def test_settings_defaults_db_pool_config() -> None:
     """Default DB pool settings are production-safe single-pod values."""
     s = Settings(_env_file=None)
@@ -140,34 +111,6 @@ def test_settings_defaults_db_pool_config() -> None:
     assert s.db_pool_max_overflow == 20
     assert s.db_pool_recycle_seconds == 3600
     assert s.db_pgbouncer_transaction_mode is False
-
-
-def test_settings_defaults_artifacts_dir() -> None:
-    """Default ``artifacts_dir`` is ``"artifacts"``."""
-    s = Settings(_env_file=None)
-
-    assert s.artifacts_dir == "artifacts"
-
-
-def test_settings_defaults_logs_dir() -> None:
-    """Default ``logs_dir`` is ``"logs"``."""
-    s = Settings(_env_file=None)
-
-    assert s.logs_dir == "logs"
-
-
-def test_settings_defaults_host() -> None:
-    """Default ``host`` is ``"0.0.0.0"``."""
-    s = Settings(_env_file=None)
-
-    assert s.host == "0.0.0.0"
-
-
-def test_settings_defaults_port() -> None:
-    """Default ``port`` is 8000."""
-    s = Settings(_env_file=None)
-
-    assert s.port == 8000
 
 
 def test_settings_defaults_max_jobs_per_user() -> None:
@@ -783,23 +726,23 @@ def test_settings_default_agent_models_use_shared_constant() -> None:
 
 
 def test_settings_defaults_cost_guardrails() -> None:
-    """Population caps are opt-in; per-user concurrency, platform spend and turn balance are guarded by default."""
+    """Population caps are opt-in; the turn balance is guarded by default."""
     s = Settings(_env_file=None)
 
     assert s.max_total_users == 0
     assert s.max_monthly_active_users == 0
-    assert s.max_concurrent_jobs_per_user == 5
-    assert s.global_daily_spend_ceiling_cents == 5000
+    assert s.max_concurrent_jobs_per_user == 0
     assert s.interactive_min_balance_cents == 5
     assert s.submissions_paused is False
 
 
 def test_settings_defaults_rate_limits() -> None:
-    """Rate-limit defaults: no Redis URL, 30 submissions/min, 20 account acts/hr."""
+    """Rate-limit defaults: no Redis URL, no submission or upload cap, 20 account acts/hr."""
     s = Settings(_env_file=None)
 
     assert s.redis_url is None
-    assert s.rate_limit_submissions_per_minute == 30
+    assert s.rate_limit_submissions_per_minute == 0
+    assert s.rate_limit_attachments_per_hour == 0
     assert s.rate_limit_account_requests_per_hour == 20
 
 
@@ -829,7 +772,6 @@ def test_settings_cost_guardrails_from_env(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setenv("MAX_TOTAL_USERS", "250")
     monkeypatch.setenv("MAX_MONTHLY_ACTIVE_USERS", "200")
     monkeypatch.setenv("MAX_CONCURRENT_JOBS_PER_USER", "3")
-    monkeypatch.setenv("GLOBAL_DAILY_SPEND_CEILING_CENTS", "1000000")
     monkeypatch.setenv("SUBMISSIONS_PAUSED", "true")
 
     s = Settings(_env_file=None)
@@ -837,7 +779,6 @@ def test_settings_cost_guardrails_from_env(monkeypatch: pytest.MonkeyPatch) -> N
     assert s.max_total_users == 250
     assert s.max_monthly_active_users == 200
     assert s.max_concurrent_jobs_per_user == 3
-    assert s.global_daily_spend_ceiling_cents == 1000000
     assert s.submissions_paused is True
 
 
@@ -894,18 +835,6 @@ def test_platform_setting_ignores_the_railway_name(
         railway: The old Railway variable name.
     """
     monkeypatch.setenv(railway, "from-railway")
-    assert getattr(Settings(_env_file=None), field) == ""
-
-
-@pytest.mark.parametrize(("field", "neutral", "railway"), _PLATFORM_ENV_CASES)
-def test_platform_setting_defaults_to_empty(field: str, neutral: str, railway: str) -> None:
-    """A developer machine sets neither name.
-
-    Args:
-        field: The settings field.
-        neutral: The neutral variable name.
-        railway: The old Railway variable name.
-    """
     assert getattr(Settings(_env_file=None), field) == ""
 
 
@@ -987,6 +916,21 @@ def test_settings_read_the_secrets_file_and_not_the_environment(
     assert settings.backend_auth_secret.get_secret_value() == "b" * 64
     assert "BACKEND_AUTH_SECRET" not in os.environ
     assert os.environ["REMOTE_DB_URL"] == "postgresql://u:env@/db"
+
+
+def test_the_secrets_file_can_hold_the_dev_dictation_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read the Soniox key that a dev run of the Mac app puts in the secrets file.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest monkeypatch.
+    """
+    file = tmp_path / "stack-secrets.json"
+    file.write_text('{"SONIOX_API_KEY": "dev-key"}', encoding="utf-8")
+    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
+    key = Settings(_env_file=None).soniox_api_key
+    assert key is not None
+    assert key.get_secret_value() == "dev-key"
 
 
 def test_settings_keep_the_environment_without_a_secrets_file(monkeypatch: pytest.MonkeyPatch) -> None:

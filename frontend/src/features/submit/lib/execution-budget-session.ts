@@ -126,11 +126,14 @@ export class ExecutionBudgetSession {
     });
   }
 
-  /** Save the create identity before requesting when storage is available; retries always reuse it in memory. */
-  async ensure(): Promise<ExecutionBudget> {
+  /**
+   * Save the create identity before requesting when storage is available; retries always reuse it in memory.
+   * `noLimit` opens it without a limit for a run that has nothing to limit; the user's choice stays.
+   */
+  async ensure(noLimit = false): Promise<ExecutionBudget> {
     if (this.pending) await this.pending;
     return this.perform(async () => {
-      const uncapped = this.draft.budgetUncapped ?? false;
+      const uncapped = noLimit || (this.draft.budgetUncapped ?? false);
       const total = this.draft.budgetTotalCents;
       if (!uncapped && (!Number.isInteger(total) || total == null || total < 1))
         throw new Error("budget.invalid");

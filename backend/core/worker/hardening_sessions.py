@@ -29,8 +29,9 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
+from ..billing.signals import BudgetReached
 from ..models.hardening import HardeningSession
-from ..service_gateway.agents.pi_bridge import PiEventTranslator, ToolOutcome, run_pi_turn
+from ..service_gateway.agents.pi_bridge import PiBridgeError, PiEventTranslator, ToolOutcome, pi_available, run_pi_turn
 from ..service_gateway.agents.pi_react import output_chunk, stop_chunk
 from ..service_gateway.optimization.blackbox.hardening import Candidate
 
@@ -47,6 +48,7 @@ MAX_FEEDBACK_CHARS = 4_000
 MAX_TRANSCRIPT_CHARS = 4_000
 MAX_BRIEF_CHARS = 2_000
 MAX_REASON_CHARS = 200
+NO_PI = "The attacker sessions need the Pi CLI, and it is not installed on this computer."
 SESSION_ANSWER_TOKENS = 8_000
 BRIEF_ANSWER_TOKENS = 2_000
 # The page polls the job; a write for every transcript entry of K sessions
@@ -380,6 +382,58 @@ def _wire_tools() -> list[dict[str, Any]]:
     return [{"type": "function", "function": spec} for spec in TOOL_SPECS]
 
 
+def cli_step_request(messages: list[dict[str, Any]], tools: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Write one session step as a plain request, for a CLI that takes no tool definitions.
+
+    Args:
+        messages: The session's messages, with its tool calls and results.
+        tools: The session's tools, in the chat-completions shape.
+
+    Returns:
+        The ``messages`` and ``response_format`` fields; :func:`read_cli_step` reads the answer.
+    """
+    specs = [tool["function"] for tool in tools or []]
+    prompt = str(messages[0]["content"])
+    if len(messages) > 1:
+        # JSON keeps the steps apart also when a tool result holds text that looks like an instruction.
+        prompt += f"\n\nYour session so far, as JSON:\n{json.dumps(messages[1:], ensure_ascii=False)}"
+    prompt += (
+        f"\n\nThe tools, with the JSON schema of their arguments:\n{json.dumps(specs, ensure_ascii=False)}\n\n"
+        "Choose your next tool call. Do not run it: we run it and send you the result."
+    )
+    schema = {
+        "type": "object",
+        "properties": {
+            "text": {"type": "string"},
+            "tool": {"type": "string", "enum": [spec["name"] for spec in specs]},
+            "arguments": {"type": "object"},
+        },
+        "required": ["tool", "arguments"],
+    }
+    return {
+        "messages": [{"role": "user", "content": prompt}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": "next_step", "schema": schema}},
+    }
+
+
+def read_cli_step(output: dict[str, Any]) -> dict[str, Any]:
+    """Read the tool call that a CLI wrote for :func:`cli_step_request`.
+
+    Args:
+        output: The parsed message of the CLI's answer.
+
+    Returns:
+        The message in the shape of :func:`parse_message`.
+    """
+    # The route already checked the answer against the schema.
+    step = json.loads(output["text"])
+    function = {"name": step["tool"], "arguments": json.dumps(step["arguments"], ensure_ascii=False)}
+    return {
+        "text": step.get("text") or "",
+        "tool_calls": [{"id": f"call_{uuid.uuid4().hex[:16]}", "function": function}],
+    }
+
+
 def _now_ms() -> int:
     """Return the time in epoch milliseconds, as the agent chat entries keep it.
 
@@ -588,6 +642,8 @@ class RoundOutcome:
 
     candidates: list[Candidate] = field(default_factory=list)
     sessions: list[HardeningSession] = field(default_factory=list)
+    # The first box stop of the round, if any; the round cannot go on after it.
+    stop: BudgetReached | None = None
 
 
 def run_sessions(
@@ -601,11 +657,12 @@ def run_sessions(
     should_stop: Callable[[], bool],
     on_live: Callable[[list[HardeningSession]], object],
     run_turn: Callable[..., Any] = run_pi_turn,
+    max_parallel: int | None = None,
 ) -> RoundOutcome:
     """Run one Pi session for each brief, all in parallel, and collect their claims.
 
     A session that raises is marked failed with its error type; the others
-    go on, so one failure does not fail the round.
+    go on, so one failure does not fail the round. A box stop ends them all.
 
     Args:
         briefs: The lead agent's briefs, one for each session.
@@ -617,15 +674,17 @@ def run_sessions(
         should_stop: True when the round has no money left or the job lost its claim.
         on_live: Receives a copy of the sessions while they run.
         run_turn: The Pi turn runner; tests pass a fake.
+        max_parallel: The most sessions that run at the same time; all of them when None.
 
     Returns:
-        The claims and the session records.
+        The claims, the session records and the box stop, if any.
     """
     lock = threading.Lock()
     # Held across the snapshot and its write, so an older snapshot never commits after a newer one.
     write_lock = threading.Lock()
     records = [HardeningSession(index=i + 1, brief=brief) for i, brief in enumerate(briefs)]
     last_write = [0.0]
+    stops: list[BudgetReached] = []
 
     def publish(force: bool = False) -> None:
         """Send the live sessions to the page, at most once each :data:`LIVE_WRITE_SECONDS`.
@@ -649,6 +708,36 @@ def run_sessions(
             with contextlib.suppress(Exception):
                 on_live(snapshot)
 
+    def hear_stop(work: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
+        """Record a box stop in the thread that raises it.
+
+        When Pi exits during the work, the session no longer waits for its thread, and nobody else reads the stop.
+
+        Args:
+            work: The model call or the scorer.
+
+        Returns:
+            The same work, which raises the stop again.
+        """
+
+        def run(*args: Any) -> dict[str, Any]:
+            """Do the work.
+
+            Args:
+                *args: The arguments of the work.
+
+            Returns:
+                The result of the work.
+            """
+            try:
+                return work(*args)
+            except BudgetReached as stop:
+                with lock:
+                    stops.append(stop)
+                raise
+
+        return run
+
     def run_one(record: HardeningSession) -> AttackSession:
         """Run one session to its end.
 
@@ -661,10 +750,10 @@ def run_sessions(
         session = AttackSession(
             record,
             prompt=prompt_for(record.brief),
-            ask=ask,
-            score=scorer_for(record.index),
+            ask=hear_stop(ask),
+            score=hear_stop(scorer_for(record.index)),
             model=model,
-            should_stop=should_stop,
+            should_stop=lambda: bool(stops) or should_stop(),
             publish=publish,
             lock=lock,
         )
@@ -673,9 +762,18 @@ def run_sessions(
             # The relay sends the model the session's own messages, so Pi's prompt never reaches it.
             asyncio.run(run_turn(binary=pi_binary, handlers=session, translator=translator, prompt="Attack."))
             status, error = "done", None
+        except BudgetReached as stop:
+            status, error = "failed", stop.stop_cause or type(stop).__name__
+            with lock:
+                stops.append(stop)
+                for step in record.transcript:
+                    for call in step.get("toolCalls") or []:
+                        if call["status"] == "running":
+                            call.update(status="error", endedAt=_now_ms())
         except Exception as exc:
             # The type only: a provider error text may echo request details.
-            status, error = "failed", type(exc).__name__[:MAX_REASON_CHARS]
+            no_pi = isinstance(exc, PiBridgeError) and not pi_available(pi_binary)
+            status, error = "failed", NO_PI if no_pi else type(exc).__name__[:MAX_REASON_CHARS]
         with lock:
             record.status = status
             record.error = error
@@ -683,11 +781,16 @@ def run_sessions(
         return session
 
     publish(force=True)
-    with ThreadPoolExecutor(max_workers=max(1, len(records)), thread_name_prefix="hardening-session") as pool:
+    workers = max(1, min(len(records), max_parallel or len(records)))
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="hardening-session") as pool:
         # Each thread gets its own copy of the caller's context, as the scorer's own pool threads do.
         futures = [pool.submit(contextvars.copy_context().run, run_one, record) for record in records]
         sessions = [future.result() for future in futures]
-    return RoundOutcome(candidates=[s.candidate for s in sessions if s.candidate is not None], sessions=records)
+    return RoundOutcome(
+        candidates=[s.candidate for s in sessions if s.candidate is not None],
+        sessions=records,
+        stop=stops[0] if stops else None,
+    )
 
 
 def noise_prompt(*, metric: str, judged_by_model: bool) -> str:

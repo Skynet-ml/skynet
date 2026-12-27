@@ -12,24 +12,30 @@ import {
   type LocalMcpServer,
   type LocalMcpServerInput,
   type McpToolApproval,
+  type PluginServer,
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { ArrowsClockwise, Plus, SignOut, Trash, Wrench } from "@/shared/ui/icons";
-import { Spinner } from "@/shared/ui/spinner";
+import { CloudArrowUp, Plus, SignOut, Trash, Wrench } from "@/shared/ui/icons";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { KeyFormActions } from "@/shared/ui/key-form-actions";
-import { LoadingState } from "@/shared/ui/loading-state";
-import { RetryIconButton } from "@/shared/ui/retry-icon-button";
-import { Segmented } from "@/shared/ui/segmented";
+import { PathPickerButton } from "@/shared/ui/path-picker-button";
+import { CliLogos } from "@/shared/ui/provider-logo";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { RemovableRow } from "@/shared/ui/list-motion";
+import { CONNECTORS_CHANGED_EVENT } from "../hooks/use-connectors";
+import { ENV_NAME_RE, isSignInError, NAME_RE } from "../lib/mcp-servers";
+import { shownApproval, shownCommand, shownUrl } from "../lib/shown-command";
+import { McpToolList, ToolsReveal } from "./McpToolApprovals";
+import { ConnectAction, RowAction, TOOLS_ACTION_CLASS } from "./RowAction";
+import { ServerLogo } from "./ServerLogo";
 
 const TOAST_OPTIONS = { position: "top-center" } as const;
 
@@ -38,14 +44,22 @@ export const RETRY_DELAYS_MS = [2000, 5000, 15000, 30000, 60000] as const;
 // A sign-in can end at any moment, so the list is read again at a short, fixed interval.
 export const SIGN_IN_POLL_MS = 2000;
 
-const NAME_RE = /^[a-z][a-z0-9_-]{0,39}$/;
-const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const MODES: readonly McpToolApproval[] = ["auto", "prompt", "approve"];
 // The backend runs a tool with no saved mode as "prompt".
-const DEFAULT_MODE: McpToolApproval = "prompt";
+export const DEFAULT_MODE: McpToolApproval = "prompt";
 // The probe error of a server that did not start or answer. Only this failure
 // retries by itself: a sign-in error would open the browser again on each retry.
 const TRANSPORT_FAILURE = "mcp_connection.tools_unavailable";
+
+// The logo of each CLI that the backend imports servers from, by the name it gives.
+const SOURCE_SLUGS: Record<string, string> = {
+  "Claude Code": "claude-code",
+  Codex: "codex-cli",
+  Copilot: "copilot",
+  Kiro: "kiro",
+  Gemini: "acp:gemini",
+  Antigravity: "antigravity",
+  OpenCode: "opencode",
+};
 
 type StatusKind = "connected" | "needs_auth" | "failed" | "disabled" | "pending";
 
@@ -65,27 +79,16 @@ function statusKind(server: LocalMcpServer): StatusKind {
   return "pending";
 }
 
+/** The error line of a row. The badge already asks for the sign-in, so the line does not repeat it. */
+function rowError(server: LocalMcpServer, name: string): string | null {
+  if (!server.enabled || !server.error) return null;
+  if (server.status === "needs_auth" && isSignInError(server.error)) return null;
+  return knownErrorCodeMessage(server.error, { name }) ?? msg("connectors.toast.failed");
+}
+
 /** True while the backend waits for the browser sign-in of this server. */
 function signingIn(server: LocalMcpServer): boolean {
   return server.status === "needs_auth" && !!server.authorization_url;
-}
-
-/** True for an HTTP or HTTPS URL with a host and no "@" before the host, like the backend rule. */
-function isValidLocalUrl(raw: string): boolean {
-  // URL also takes "http:host"; the backend needs "//" before the host.
-  if (!/^https?:\/\//i.test(raw)) return false;
-  try {
-    const url = new URL(raw);
-    // URL drops an empty user name ("http://@host"); the backend refuses any "@" in that part.
-    const authority = raw.replace(/^https?:\/\//i, "").split(/[/?#]/)[0] ?? "";
-    return (
-      (url.protocol === "http:" || url.protocol === "https:") &&
-      !!url.hostname &&
-      !authority.includes("@")
-    );
-  } catch {
-    return false;
-  }
 }
 
 /** The non-empty lines of a text field. */
@@ -106,16 +109,12 @@ function LocalToolApprovals({
 }) {
   const [saving, setSaving] = React.useState(false);
   const tools = server.tools ?? [];
-  // The PATCH replaces the whole map, so one change saves at a time and none is lost.
-  const options = MODES.map((mode) => ({
-    value: mode,
-    label: msg(`connectors.mcp.mode.${mode}`),
-    disabled: saving,
-  }));
 
   const setMode = async (tool: string, mode: McpToolApproval) => {
     const before = server.tool_approvals;
+    if ((before[tool] ?? DEFAULT_MODE) === mode) return;
     const approvals = { ...before, [tool]: mode };
+    // The PATCH replaces the whole map, so one change saves at a time and none is lost.
     setSaving(true);
     onChange({ ...server, tool_approvals: approvals });
     try {
@@ -138,40 +137,32 @@ function LocalToolApprovals({
     );
   }
   return (
-    <ul
-      aria-label={formatMsg("connectors.mcp.tools", { name: server.name })}
-      className="mt-2 flex flex-col gap-2 border-t border-border/50 pt-2"
-    >
-      {tools.map((tool) => (
-        <li key={tool} className="flex flex-wrap items-center justify-between gap-2">
-          <span dir="ltr" className="min-w-0 truncate text-start font-mono text-xs text-foreground">
-            {tool}
-          </span>
-          <Segmented
-            size="sm"
-            value={server.tool_approvals[tool] ?? DEFAULT_MODE}
-            onChange={(mode) => void setMode(tool, mode)}
-            options={options}
-            label={formatMsg("connectors.mcp.tool_mode", { tool })}
-            className="w-56 shrink-0"
-          />
-        </li>
-      ))}
-    </ul>
+    <McpToolList
+      label={formatMsg("connectors.mcp.tools", { name: server.name })}
+      tools={tools.map((name) => ({
+        name,
+        approval: server.tool_approvals[name] ?? DEFAULT_MODE,
+      }))}
+      onModeChange={(tool, mode) => void setMode(tool, mode)}
+      disabled={saving}
+    />
   );
 }
 
 /** One local server: name, status, command or URL, last error and its actions. */
-function LocalServerRow({
+export function LocalServerRow({
   server,
   busy,
   onConnect,
+  onMove,
   onChange,
   onRemoved,
 }: {
   server: LocalMcpServer;
   busy: boolean;
   onConnect: () => void;
+  /** Move the server to the account; absent for one that only this Mac can use. */
+  onMove?: () => void;
   onChange: (server: LocalMcpServer) => void;
   onRemoved: () => void;
 }) {
@@ -180,13 +171,11 @@ function LocalServerRow({
   const [working, setWorking] = React.useState(false);
   const kind = statusKind(server);
   const connected = server.enabled && server.status === "connected";
-  const errorText =
-    server.enabled && server.error
-      ? (knownErrorCodeMessage(server.error, { name: server.name }) ??
-        msg("connectors.toast.failed"))
-      : null;
+  const errorText = rowError(server, server.name);
   const target =
-    server.type === "stdio" ? [server.command, ...server.args].join(" ") : (server.url ?? "");
+    server.type === "stdio"
+      ? shownCommand(server.command ?? "", server.args)
+      : shownUrl(server.url ?? "");
 
   const run = async (action: () => Promise<void>) => {
     setWorking(true);
@@ -213,88 +202,90 @@ function LocalServerRow({
     });
 
   return (
-    <li
+    <RemovableRow
+      rowId={`mac:${server.name}`}
       data-local-mcp-server={server.name}
       className="rounded-lg border border-border/50 px-3 py-2.5"
     >
       <div className="flex items-start justify-between gap-3">
-        <div className="flex min-w-0 flex-col gap-0.5">
-          <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span dir="ltr" className="text-sm font-medium text-foreground">
-              {server.name}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <ServerLogo
+            name={server.name}
+            version={`${server.command ?? ""} ${server.args.join(" ")} ${server.url ?? ""} ${connected}`}
+          />
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span dir="ltr" className="text-sm font-medium text-foreground">
+                {server.name}
+              </span>
+              {server.source && (
+                <CliLogos
+                  of={[{ slug: SOURCE_SLUGS[server.source] ?? server.source, cli: server.source }]}
+                />
+              )}
+              <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
+                <span
+                  aria-hidden="true"
+                  className="size-2 rounded-full"
+                  style={{ backgroundColor: STATUS_DOT[kind] }}
+                />
+                {msg(`connectors.mcp.status.${kind}`)}
+              </span>
             </span>
-            <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
-              <span
-                aria-hidden="true"
-                className="size-2 rounded-full"
-                style={{ backgroundColor: STATUS_DOT[kind] }}
-              />
-              {msg(`connectors.mcp.status.${kind}`)}
+            <span
+              dir="ltr"
+              className="min-w-0 whitespace-pre-wrap break-all text-start font-mono text-xs text-muted-foreground"
+            >
+              {target.text}
             </span>
-          </span>
-          <span
-            dir="ltr"
-            className="min-w-0 break-all text-start font-mono text-xs text-muted-foreground"
-          >
-            {target}
-          </span>
+          </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
           {server.enabled && !connected && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={onConnect}
-              disabled={busy}
-              className="text-muted-foreground hover:text-foreground"
-              aria-label={formatMsg("connectors.mcp.reconnect", { name: server.name })}
-            >
-              {busy ? <Spinner /> : <ArrowsClockwise className="size-4" />}
-            </Button>
+            <ConnectAction name={server.name} busy={busy} onClick={onConnect} />
           )}
           {connected && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
+            <RowAction
+              label={formatMsg("connectors.mcp.tools", { name: server.name })}
               onClick={() => setToolsOpen((open) => !open)}
               aria-expanded={toolsOpen}
-              className={cn(
-                "text-muted-foreground hover:text-foreground",
-                toolsOpen && "text-foreground",
-              )}
-              aria-label={formatMsg("connectors.mcp.tools", { name: server.name })}
+              className={cn(TOOLS_ACTION_CLASS, toolsOpen && "text-foreground")}
             >
-              <Wrench className="size-4" />
-            </Button>
+              <Wrench className={cn("size-4", toolsOpen && "-rotate-45")} />
+            </RowAction>
+          )}
+          {onMove && (
+            <RowAction
+              label={formatMsg("connectors.local_mcp.move", { name: server.name })}
+              onClick={onMove}
+              disabled={busy}
+            >
+              <CloudArrowUp className="size-4 group-hover/btn:-translate-y-0.5 group-active/btn:scale-75" />
+            </RowAction>
           )}
           {server.type === "http" && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
+            <RowAction
+              label={formatMsg("connectors.local_mcp.sign_out", { name: server.name })}
               onClick={() => void signOut()}
               disabled={working}
-              className="text-muted-foreground hover:text-foreground"
-              aria-label={formatMsg("connectors.local_mcp.sign_out", { name: server.name })}
             >
-              <SignOut className="size-4 rtl:-scale-x-100" />
-            </Button>
+              <SignOut className="size-4 group-hover/btn:translate-x-0.5 rtl:-scale-x-100 rtl:group-hover/btn:-translate-x-0.5" />
+            </RowAction>
           )}
           <Switch
             checked={server.enabled}
-            disabled={working}
-            onCheckedChange={(enabled) => void toggle(enabled)}
+            disabled={working || busy}
+            onCheckedChange={(on) => void toggle(on)}
             aria-label={formatMsg("connectors.mcp.enabled", { name: server.name })}
             className="mx-1"
           />
-          <Button
-            variant="ghost"
-            size="icon-sm"
+          <RowAction
+            label={formatMsg("connectors.local_mcp.remove", { name: server.name })}
             onClick={() => setConfirmOpen(true)}
-            className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            aria-label={formatMsg("connectors.local_mcp.remove", { name: server.name })}
+            className="hover:bg-destructive/10 hover:text-destructive"
           >
-            <Trash className="size-4" />
-          </Button>
+            <Trash className="size-4 group-hover/btn:-rotate-12" />
+          </RowAction>
         </div>
       </div>
       {errorText && (
@@ -302,7 +293,9 @@ function LocalServerRow({
           {errorText}
         </p>
       )}
-      {toolsOpen && connected && <LocalToolApprovals server={server} onChange={onChange} />}
+      <ToolsReveal show={toolsOpen && connected}>
+        <LocalToolApprovals server={server} onChange={onChange} />
+      </ToolsReveal>
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
@@ -314,28 +307,31 @@ function LocalServerRow({
         onConfirm={() => void remove()}
         pending={working}
       />
-    </li>
+    </RemovableRow>
   );
 }
 
-/** The form for a new local server: a stdio command with arguments and variable names, or a URL. */
-function AddLocalServerForm({
+/** The fields of a server that this Mac starts: a command, its arguments and its variable names. */
+export function CommandServerForm({
   busy,
   taken,
+  error,
+  autoFocus,
   onSubmit,
   onCancel,
 }: {
   busy: boolean;
   taken: readonly string[];
+  /** The failure of the last try; the form stays open, so the user can correct it. */
+  error: string | null;
+  autoFocus: boolean;
   onSubmit: (body: LocalMcpServerInput) => void;
   onCancel: () => void;
 }) {
-  const [kind, setKind] = React.useState<"stdio" | "http">("stdio");
   const [name, setName] = React.useState("");
   const [command, setCommand] = React.useState("");
   const [args, setArgs] = React.useState("");
   const [env, setEnv] = React.useState("");
-  const [url, setUrl] = React.useState("");
   const [touched, setTouched] = React.useState(false);
   const trimmedName = name.trim();
   const envNames = lines(env).map((line) => line.trim());
@@ -345,33 +341,23 @@ function AddLocalServerForm({
       : taken.includes(trimmedName)
         ? msg("connectors.local_mcp.name_taken")
         : null,
-    command:
-      kind === "stdio" && !command.trim() ? msg("connectors.local_mcp.command_invalid") : null,
-    env:
-      kind === "stdio" && !envNames.every((line) => ENV_NAME_RE.test(line))
-        ? msg("connectors.local_mcp.env_invalid")
-        : null,
-    url:
-      kind === "http" && !isValidLocalUrl(url.trim())
-        ? msg("connectors.local_mcp.url_invalid")
-        : null,
+    command: !command.trim() ? msg("connectors.local_mcp.command_invalid") : null,
+    env: !envNames.every((line) => ENV_NAME_RE.test(line))
+      ? msg("connectors.local_mcp.env_invalid")
+      : null,
   };
   const shown = (error: string | null) => (touched ? error : null);
 
   const submit = () => {
     setTouched(true);
     if (Object.values(errors).some(Boolean)) return;
-    onSubmit(
-      kind === "stdio"
-        ? {
-            name: trimmedName,
-            type: "stdio",
-            command: command.trim(),
-            args: lines(args),
-            env: envNames,
-          }
-        : { name: trimmedName, type: "http", url: url.trim() },
-    );
+    onSubmit({
+      name: trimmedName,
+      type: "stdio",
+      command: command.trim(),
+      args: lines(args),
+      env: envNames,
+    });
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Escape") onCancel();
@@ -390,18 +376,7 @@ function AddLocalServerForm({
   });
 
   return (
-    <div className="flex flex-col gap-2.5 rounded-lg border border-border/50 px-3 py-2.5">
-      <Segmented
-        size="sm"
-        value={kind}
-        onChange={setKind}
-        options={[
-          { value: "stdio", label: msg("connectors.local_mcp.type.stdio") },
-          { value: "http", label: msg("connectors.local_mcp.type.http") },
-        ]}
-        label={msg("connectors.local_mcp.type")}
-        className="w-56"
-      />
+    <div className="flex flex-col gap-2.5">
       <div className="flex flex-col gap-1">
         <Label htmlFor="local-mcp-name" className="text-xs">
           {msg("connectors.mcp.field.name")}
@@ -409,10 +384,11 @@ function AddLocalServerForm({
         <Input
           id="local-mcp-name"
           dir="ltr"
-          autoFocus
+          autoFocus={autoFocus}
           autoComplete="off"
           spellCheck={false}
           placeholder={msg("connectors.mcp.field.name_placeholder")}
+          data-tab-fill
           value={name}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={onKeyDown}
@@ -421,83 +397,69 @@ function AddLocalServerForm({
         />
         {fieldError("local-mcp-name", shown(errors.name))}
       </div>
-      {kind === "stdio" ? (
-        <>
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="local-mcp-command" className="text-xs">
-              {msg("connectors.local_mcp.type.stdio")}
-            </Label>
-            <Input
-              id="local-mcp-command"
-              dir="ltr"
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="npx"
-              value={command}
-              onChange={(e) => setCommand(e.target.value)}
-              onKeyDown={onKeyDown}
-              {...invalid("local-mcp-command", shown(errors.command))}
-              className={cn(TOUCH_FIELD_SM, "font-mono")}
-            />
-            {fieldError("local-mcp-command", shown(errors.command))}
-          </div>
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="local-mcp-args" className="text-xs">
-              {msg("connectors.local_mcp.field.args")}
-            </Label>
-            <Textarea
-              id="local-mcp-args"
-              dir="ltr"
-              rows={2}
-              autoComplete="off"
-              spellCheck={false}
-              value={args}
-              onChange={(e) => setArgs(e.target.value)}
-              onKeyDown={onKeyDown}
-              className="font-mono"
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="local-mcp-env" className="text-xs">
-              {msg("connectors.local_mcp.field.env")}
-            </Label>
-            <Textarea
-              id="local-mcp-env"
-              dir="ltr"
-              rows={2}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="API_KEY"
-              value={env}
-              onChange={(e) => setEnv(e.target.value)}
-              onKeyDown={onKeyDown}
-              {...invalid("local-mcp-env", shown(errors.env))}
-              className="font-mono"
-            />
-            <p className="text-xs text-muted-foreground">{msg("connectors.local_mcp.env_hint")}</p>
-            {fieldError("local-mcp-env", shown(errors.env))}
-          </div>
-        </>
-      ) : (
-        <div className="flex flex-col gap-1">
-          <Label htmlFor="local-mcp-url" className="text-xs">
-            {msg("connectors.mcp.field.url")}
-          </Label>
+      <div className="flex flex-col gap-1">
+        <Label htmlFor="local-mcp-command" className="text-xs">
+          {msg("connectors.local_mcp.type.stdio")}
+        </Label>
+        <div className="flex items-center gap-1">
           <Input
-            id="local-mcp-url"
+            id="local-mcp-command"
             dir="ltr"
-            type="url"
             autoComplete="off"
             spellCheck={false}
-            placeholder="http://localhost:3000/mcp"
-            value={url}
-            onChange={(e) => setUrl(e.target.value)}
+            placeholder="npx"
+            data-tab-fill
+            value={command}
+            onChange={(e) => setCommand(e.target.value)}
             onKeyDown={onKeyDown}
-            {...invalid("local-mcp-url", shown(errors.url))}
-            className={TOUCH_FIELD_SM}
+            {...invalid("local-mcp-command", shown(errors.command))}
+            className={cn(TOUCH_FIELD_SM, "font-mono")}
           />
-          {fieldError("local-mcp-url", shown(errors.url))}
+          <PathPickerButton kind="file" onPick={setCommand} />
         </div>
+        {fieldError("local-mcp-command", shown(errors.command))}
+      </div>
+      <div className="flex flex-col gap-1">
+        <Label htmlFor="local-mcp-args" className="text-xs">
+          {msg("connectors.local_mcp.field.args")}
+        </Label>
+        <Textarea
+          id="local-mcp-args"
+          dir="ltr"
+          rows={2}
+          autoComplete="off"
+          spellCheck={false}
+          value={args}
+          onChange={(e) => setArgs(e.target.value)}
+          onKeyDown={onKeyDown}
+          className="font-mono"
+        />
+      </div>
+      <div className="flex flex-col gap-1">
+        <Label htmlFor="local-mcp-env" className="text-xs">
+          {msg("connectors.local_mcp.field.env")}
+        </Label>
+        <Textarea
+          id="local-mcp-env"
+          dir="ltr"
+          rows={2}
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="API_KEY"
+          data-tab-fill
+          value={env}
+          onChange={(e) => setEnv(e.target.value)}
+          onKeyDown={onKeyDown}
+          {...invalid("local-mcp-env", shown(errors.env))}
+          className="font-mono"
+        />
+        <p className="text-xs text-muted-foreground">{msg("connectors.local_mcp.env_hint")}</p>
+        {fieldError("local-mcp-env", shown(errors.env))}
+      </div>
+      {error && (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
       )}
       <KeyFormActions
         submitLabel={msg("connectors.local_mcp.add_button")}
@@ -512,16 +474,15 @@ function AddLocalServerForm({
 }
 
 /**
- * Settings → Connectors, Mac app only: the MCP servers that this Mac runs
- * itself, below the account connectors. The backend opens a server's sign-in
- * in the system browser; this list reads the result.
+ * The MCP servers that this Mac runs itself, for the one connectors list; empty
+ * on the web. The backend opens a server's sign-in in the system browser; this
+ * hook reads the result. A plugin's servers show with the plugin only: name it to get them.
  */
-export function LocalMcpServers() {
+export function useLocalMcpServers(plugin?: string) {
   const local = isLocalMode();
-  const [servers, setServers] = React.useState<LocalMcpServer[]>([]);
+  const [all, setServers] = React.useState<LocalMcpServer[]>([]);
   const [loading, setLoading] = React.useState(local);
   const [error, setError] = React.useState(false);
-  const [adding, setAdding] = React.useState(false);
   const [busy, setBusy] = React.useState<ReadonlySet<string>>(new Set());
   const [submitting, setSubmitting] = React.useState(false);
   const timers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>());
@@ -530,6 +491,8 @@ export function LocalMcpServers() {
   const follows = React.useRef(new Map<string, number>());
   const followSeq = React.useRef(0);
   const mounted = React.useRef(false);
+  // Only the newest read of the list counts: an older one can still hold a removed server.
+  const loadSeq = React.useRef(0);
 
   const replace = React.useCallback((name: string, next: LocalMcpServer | null) => {
     setServers((list) =>
@@ -604,22 +567,27 @@ export function LocalMcpServers() {
   }, []);
 
   const load = React.useCallback(async () => {
-    setLoading(true);
-    setError(false);
+    const id = ++loadSeq.current;
     try {
       const list = (await listLocalMcpServers()).servers;
+      if (id !== loadSeq.current) return;
       setServers(list);
+      setError(false);
       // A sign-in can outlive this page; follow it again after a remount.
       for (const server of list) if (signingIn(server)) follow(server);
     } catch {
-      setError(true);
+      if (id === loadSeq.current) setError(true);
     } finally {
-      setLoading(false);
+      if (id === loadSeq.current) setLoading(false);
     }
   }, [follow]);
 
   React.useEffect(() => {
-    if (local) void load();
+    if (!local) return;
+    void load();
+    const reload = () => void load();
+    window.addEventListener(CONNECTORS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(CONNECTORS_CHANGED_EVENT, reload);
   }, [local, load]);
 
   const markBusy = (name: string, on: boolean) =>
@@ -644,72 +612,182 @@ export function LocalMcpServers() {
     }
   };
 
+  /** Add a server and connect it. Throws when the server was not added. */
   const add = async (body: LocalMcpServerInput) => {
     setSubmitting(true);
     try {
       replace(body.name, await addLocalMcpServer(body));
-      setAdding(false);
-    } catch (err) {
-      toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
-      return;
     } finally {
       setSubmitting(false);
     }
-    await connect(body.name);
+    void connect(body.name);
   };
 
-  if (!local) return null;
+  /** Show the new state of a row, or drop the row with ``null``. */
+  const update = React.useCallback(
+    (name: string, next: LocalMcpServer | null) => {
+      stopFollow(name);
+      replace(name, next);
+    },
+    [replace, stopFollow],
+  );
+
+  const servers = React.useMemo(
+    () => all.filter((s) => (plugin ? s.plugin === plugin : !s.plugin)),
+    [all, plugin],
+  );
+
+  return { servers, loading, error, busy, submitting, reload: load, connect, add, update };
+}
+
+/** The MCP servers of one plugin, with sign-in and sign-out. The plugin's own switch turns them on and off. */
+export function PluginServers({
+  plugin,
+  on,
+  servers,
+  logo,
+}: {
+  plugin: string;
+  /** Whether the plugin is on; no server of a plugin that is off can run. */
+  on: boolean;
+  servers: PluginServer[];
+  /** The plugin's logo, for a server that has none of its own. */
+  logo: React.ReactNode;
+}) {
+  const mac = useLocalMcpServers(plugin);
+  const [leaving, setLeaving] = React.useState<string | null>(null);
+  const [starting, setStarting] = React.useState<string | null>(null);
+
+  const turnOn = async ({ name, plugin_revision }: LocalMcpServer) => {
+    setStarting(name);
+    try {
+      mac.update(name, await updateLocalMcpServer(name, { enabled: true, plugin_revision }));
+      void mac.connect(name);
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+      // The plugin can have changed the command again, and the user must see the new one.
+      void mac.reload();
+    } finally {
+      setStarting(null);
+    }
+  };
+
+  const signOut = async (name: string) => {
+    setLeaving(name);
+    try {
+      mac.update(name, await logoutLocalMcpServer(name));
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+    } finally {
+      setLeaving(null);
+    }
+  };
 
   return (
-    <section className="flex flex-col gap-2.5">
-      {loading && servers.length === 0 ? (
-        <LoadingState className="py-4" />
-      ) : error && servers.length === 0 ? (
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
-          <p className="text-sm text-muted-foreground">{msg("connectors.local_mcp.error")}</p>
-          <RetryIconButton label={msg("connectors.retry")} onClick={() => void load()} />
-        </div>
-      ) : servers.length === 0 ? null : (
-        <ul className="flex flex-col gap-2.5">
-          {servers.map((server) => (
-            <LocalServerRow
-              key={server.name}
-              server={server}
-              busy={busy.has(server.name)}
-              onConnect={() => void connect(server.name)}
-              onChange={(next) => {
-                stopFollow(server.name);
-                replace(server.name, next);
-              }}
-              onRemoved={() => {
-                stopFollow(server.name);
-                replace(server.name, null);
-              }}
-            />
-          ))}
-        </ul>
-      )}
-
-      {(servers.length > 0 || (!loading && !error)) &&
-        (adding ? (
-          <AddLocalServerForm
-            busy={submitting}
-            taken={servers.map((server) => server.name)}
-            onSubmit={(body) => void add(body)}
-            onCancel={() => setAdding(false)}
-          />
-        ) : (
-          // Matches the Secrets section's add button.
-          <Button
-            type="button"
-            variant="outline"
-            onClick={() => setAdding(true)}
-            className="w-full"
-          >
-            <Plus aria-hidden="true" />
-            {msg("connectors.local_mcp.add")}
-          </Button>
-        ))}
-    </section>
+    <ul className="flex flex-col gap-2">
+      {servers.map(({ name, address }) => {
+        const entry = mac.servers.find((server) => server.plugin_server === name);
+        const kind = entry && statusKind(entry);
+        const connected = kind === "connected";
+        const errorText = entry && rowError(entry, name);
+        const waits = on && entry?.waits_for_user === true;
+        return (
+          <li key={name} className="rounded-lg border border-border/50 px-3 py-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <ServerLogo
+                  name={entry?.name}
+                  fallback={logo}
+                  version={
+                    entry &&
+                    `${entry.command ?? ""} ${entry.args.join(" ")} ${entry.url ?? ""} ${connected}`
+                  }
+                />
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span dir="ltr" className="text-sm text-foreground font-medium">
+                      {name}
+                    </span>
+                    {kind && (
+                      <span className="inline-flex shrink-0 items-center gap-1 text-[0.6875rem] text-muted-foreground">
+                        <span
+                          aria-hidden="true"
+                          className="size-2 rounded-full"
+                          style={{ backgroundColor: STATUS_DOT[kind] }}
+                        />
+                        {msg(`connectors.mcp.status.${kind}`)}
+                      </span>
+                    )}
+                  </span>
+                  {address && (
+                    <span
+                      dir="ltr"
+                      className="min-w-0 break-all text-start font-mono text-xs text-muted-foreground"
+                    >
+                      {address}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {waits && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  aria-label={formatMsg("connectors.local_mcp.turn_on_name", { name })}
+                  disabled={starting !== null}
+                  onClick={() => void turnOn(entry)}
+                >
+                  {msg("connectors.local_mcp.turn_on")}
+                </Button>
+              )}
+              {entry?.enabled && (
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {!connected && (
+                    <ConnectAction
+                      name={name}
+                      first={kind === "pending"}
+                      busy={mac.busy.has(entry.name)}
+                      onClick={() => void mac.connect(entry.name)}
+                    />
+                  )}
+                  {connected && entry.type === "http" && (
+                    <RowAction
+                      label={formatMsg("connectors.local_mcp.sign_out", { name })}
+                      onClick={() => void signOut(entry.name)}
+                      disabled={leaving !== null}
+                    >
+                      <SignOut className="size-4 group-hover/btn:translate-x-0.5 rtl:-scale-x-100 rtl:group-hover/btn:-translate-x-0.5" />
+                    </RowAction>
+                  )}
+                </div>
+              )}
+            </div>
+            {waits && (
+              <div className="mt-1.5 flex flex-col gap-1 text-xs text-muted-foreground">
+                <p>{msg("connectors.local_mcp.plugin_changed")}</p>
+                <dl className="flex flex-col gap-1">
+                  {shownApproval(entry.approval ?? {}).map(([part, text]) => (
+                    <div key={part}>
+                      <dt>{msg(`connectors.local_mcp.approve.${part}`)}</dt>
+                      <dd>
+                        <code dir="ltr" className="break-all font-mono text-foreground">
+                          {text}
+                        </code>
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              </div>
+            )}
+            {errorText && (
+              <p role="alert" className="mt-1.5 text-xs text-destructive">
+                {errorText}
+              </p>
+            )}
+          </li>
+        );
+      })}
+    </ul>
   );
 }

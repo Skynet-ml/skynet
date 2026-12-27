@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 
 import pytest
 from sqlalchemy import create_engine, select
+from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
@@ -100,6 +101,22 @@ def test_tabs_split_focused_from_everything(session: Session) -> None:
     assert [row.event_type for row in focused] == ["failed", "budget_near", "finished"]
     assert len(everything) == 6
     assert unread_counts(session, _USER) == {"focused": 3, "everything": 6}
+
+
+def test_unread_counts_send_one_statement(session: Session) -> None:
+    """Both tab counts come from one read, over focused, other, read, hidden and news rows."""
+    ensure_news(session, _USER)
+    for minutes, event_type in enumerate(["finished", "failed", "new_best", "needs_input"]):
+        _add(session, event_type, minutes)
+    mark_read(session, _USER, _add(session, "finished", 9))
+    _add(session, "finished", 10, in_inbox=False)
+    statements: list[str] = []
+    sa_event.listen(session.get_bind(), "before_cursor_execute", lambda *args: statements.append(args[2]))
+
+    counts = unread_counts(session, _USER)
+
+    assert counts == {"focused": 2, "everything": 4}
+    assert len(statements) == 1
 
 
 def test_retired_event_rows_stay_out_of_the_inbox(session: Session) -> None:

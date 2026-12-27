@@ -1,167 +1,29 @@
-"""Exception handler tests.
+"""Exception handler tests against the real ``create_app()``.
 
-Re-creates the handler logic from ``create_app()`` without pulling in Postgres,
-the background worker, or static files. The ``_STATUS_TO_ERROR_TYPE`` map and
-``_problem_response`` builder below are copied from the production module so
-handler semantics stay in sync; envelope follows RFC 9457 (Problem Details).
+The job store and the worker are mocks, and the lifespan does not run. Probe
+routes raise each exception type. The envelope follows RFC 9457 (Problem Details).
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Any
+from unittest.mock import MagicMock, patch
 
 import pytest
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, field_validator
 
 from ...exceptions import AppError
-from ..observability import get_request_id, install_request_id_middleware
-
-_STATUS_TO_ERROR_TYPE = {
-    400: "validation_error",
-    404: "not_found",
-    409: "conflict",
-    422: "invalid_request",
-    500: "internal_error",
-    503: "service_unavailable",
-}
+from ...registry.core import ServiceRegistry
+from ..app import create_app
 
 
-def _problem_response(
-    request: Request,
-    *,
-    status: int,
-    error_type: str,
-    detail: object,
-    code: str | None = None,
-    params: dict[str, Any] | None = None,
-    title: str | None = None,
-    headers: dict[str, str] | None = None,
-) -> JSONResponse:
-    """Build an RFC 9457 ``application/problem+json`` response (test mirror).
+def _add_probe_routes(app: FastAPI) -> None:
+    """Add routes that raise each exception type, so a request reaches its handler.
 
     Args:
-        request: The incoming HTTP request used to populate ``instance``.
-        status: HTTP status code to return.
-        error_type: Legacy ``error`` slug retained for backward compatibility.
-        detail: Stable English string (or list, for validation issues).
-        code: Optional i18n key identifying the problem class.
-        params: Optional substitution params attached to ``code``.
-        title: Optional human-readable title; derived from ``code`` when omitted.
-        headers: Optional response headers (e.g. ``WWW-Authenticate``).
-
-    Returns:
-        A :class:`JSONResponse` with media type ``application/problem+json``.
+        app: The app that gets the routes.
     """
-    body: dict[str, Any] = {
-        "type": f"https://api.skynetml.com/errors/{code}" if code else "about:blank",
-        "title": title
-        or (
-            code.replace("_", " ").replace(".", " ").capitalize() if code else error_type.replace("_", " ").capitalize()
-        ),
-        "status": status,
-        "detail": detail,
-        "instance": request.url.path,
-        "trace_id": get_request_id(),
-        "error": error_type,
-    }
-    if code:
-        body["code"] = code
-        body["params"] = params or {}
-    return JSONResponse(
-        status_code=status,
-        content=body,
-        headers=headers,
-        media_type="application/problem+json",
-    )
-
-
-def _build_test_app() -> FastAPI:
-    """Build a stripped-down FastAPI app with only the handlers under test.
-
-    No routers, static mounts, or database connections are wired in; probe
-    endpoints are registered inline so each handler path can be triggered.
-
-    Returns:
-        A FastAPI app exposing routes that raise the various exception types.
-    """
-    app = FastAPI()
-    install_request_id_middleware(app)
-
-    @app.exception_handler(AppError)
-    async def _app_error_handler(request: Request, exc: AppError) -> JSONResponse:
-        """Map ``AppError`` to a Problem Details response (test mirror)."""
-        return _problem_response(
-            request,
-            status=exc.status_code,
-            error_type=exc.error_code.lower(),
-            detail=exc.message,
-            code=getattr(exc, "code", None),
-            params=getattr(exc, "params", None),
-        )
-
-    @app.exception_handler(HTTPException)
-    async def _http_error_handler(request: Request, exc: HTTPException) -> JSONResponse:
-        """Map ``HTTPException`` to a Problem Details response (test mirror)."""
-        return _problem_response(
-            request,
-            status=exc.status_code,
-            error_type=_STATUS_TO_ERROR_TYPE.get(exc.status_code, "error"),
-            detail=exc.detail,
-            code=getattr(exc, "code", None),
-            params=getattr(exc, "params", None),
-            headers=getattr(exc, "headers", None),
-        )
-
-    @app.exception_handler(RequestValidationError)
-    async def _validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-        """Map Pydantic validation errors to a 422 Problem Details response."""
-
-        def _format_field(loc: Iterable[Any]) -> str:
-            """Join a Pydantic error location tuple into a dotted field path."""
-            parts: list[str] = []
-            for entry in loc:
-                if entry in {"body", "__root__"}:
-                    continue
-                if isinstance(entry, int):
-                    if parts:
-                        parts[-1] = f"{parts[-1]}[{entry}]"
-                    else:
-                        parts.append(f"[{entry}]")
-                else:
-                    parts.append(str(entry))
-            return ".".join(parts) if parts else "body"
-
-        issues = [
-            {
-                "field": _format_field(error.get("loc", [])),
-                "message": error.get("msg", "Invalid value"),
-                "type": error.get("type", "validation_error"),
-            }
-            for error in exc.errors()
-        ]
-        return _problem_response(
-            request,
-            status=422,
-            error_type="invalid_request",
-            detail=issues,
-            title="Invalid request",
-        )
-
-    @app.exception_handler(Exception)
-    async def _generic_error_handler(request: Request, exc: Exception) -> JSONResponse:
-        """Map unhandled exceptions to a generic 500 Problem Details response."""
-        return _problem_response(
-            request,
-            status=500,
-            error_type="internal_error",
-            detail="An internal server error occurred. Please contact support.",
-            title="Internal server error",
-        )
 
     class _Item(BaseModel):
         value: int
@@ -199,18 +61,22 @@ def _build_test_app() -> FastAPI:
         """Probe route used to trigger ``RequestValidationError`` on bad input."""
         return {"ok": True}
 
-    return app
-
 
 @pytest.fixture(scope="module")
 def exc_client() -> TestClient:
-    """Provide a module-scoped client around the handler test app.
+    """Provide one client for the module around the real app, because each build takes seconds.
 
     Returns:
         A ``TestClient`` that tolerates server exceptions so 500-path tests
         can inspect responses instead of re-raising.
     """
-    return TestClient(_build_test_app(), raise_server_exceptions=False)
+    with (
+        patch("core.api.app.get_job_store", return_value=MagicMock()),
+        patch("core.api.app.get_worker", return_value=MagicMock()),
+    ):
+        app = create_app(registry=ServiceRegistry())
+    _add_probe_routes(app)
+    return TestClient(app, raise_server_exceptions=False)
 
 
 @pytest.mark.parametrize(

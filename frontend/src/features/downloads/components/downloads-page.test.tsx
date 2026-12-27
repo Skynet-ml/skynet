@@ -55,7 +55,7 @@ void test("the hero shows only the page title", () => {
   assert.doesNotMatch(hero, /<a\b|<p\b/);
 });
 
-void test("the three featured cards open the web app, download the Mac app and connect an agent", () => {
+void test("the featured cards open the web app, download the Mac and Windows apps and connect an agent", () => {
   const html = render();
   const web = card(html, "web");
   assert.ok(web);
@@ -68,6 +68,15 @@ void test("the three featured cards open the web app, download the Mac app and c
   // The two builds sit in a closed menu, so the card shows only the trigger.
   assert.doesNotMatch(mac, /<a\b/);
   assert.match(mac, /<button\b[^>]*aria-haspopup="menu"[^>]*>Download<svg/);
+
+  const windows = card(html, "windows");
+  assert.ok(windows);
+  assert.match(windows, /id="platform-windows-title"[^>]*><bdi>Windows app<\/bdi>/);
+  assert.match(windows, /Docker Desktop or Rancher Desktop/);
+  assert.match(
+    windows,
+    /<a\b[^>]*href="https:\/\/github\.com\/Skynet-ml\/skynet\/releases\/latest"[^>]*>Download</,
+  );
 
   const mcp = card(html, "mcp");
   assert.ok(mcp);
@@ -82,13 +91,6 @@ void test("header wraps long locale names without a navigation landmark", () => 
   assert.ok(header);
   assert.doesNotMatch(header, /<nav\b/);
   assert.match(header, /<div\b[^>]*class="[^"]*\bflex-wrap\b[^"]*"/);
-});
-
-void test("the page offers no install guide, CLI or coming-soon platforms", () => {
-  const html = render();
-  assert.doesNotMatch(html, /guides\/mac-app/);
-  assert.doesNotMatch(html, /platform-(cli|windows|ios|android)|Coming soon/);
-  assert.doesNotMatch(html, /<footer\b|href="\/terms"|href="\/privacy"/);
 });
 
 void test("theme control offers light, dark and system choices", () => {
@@ -160,7 +162,7 @@ void test("featured card actions wrap long labels within their available width",
   const actions = [...render().matchAll(/<(?:a|button)\b[^>]*>/g)]
     .map(([tag]) => tag)
     .filter((tag) => tag.includes("min-h-[44px]") && tag.includes("h-auto"));
-  assert.equal(actions.length, 3);
+  assert.equal(actions.length, 4);
   for (const action of actions) {
     assert.match(action, /\bh-auto\b/);
     assert.match(action, /\bwhitespace-normal\b/);

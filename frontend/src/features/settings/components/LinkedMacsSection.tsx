@@ -7,6 +7,8 @@ import { Spinner } from "@/shared/ui/spinner";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
+import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { listDesktopLinks, removeDesktopLink, type DesktopLinkInfo } from "@/shared/lib/api";
@@ -31,21 +33,30 @@ export function LinkedMacsList({
       <p className="ps-7 text-xs text-muted-foreground">{msg("settings.security.macs.empty")}</p>
     );
   }
+  // A date that wraps goes to the next line as a whole.
+  const wholeDate = (iso: string) => formatDate(iso).replace(/\s/g, "\u00a0");
   return (
-    <ul className="flex flex-col gap-2.5 ps-7">
+    <RowList className="flex flex-col gap-2.5 ps-7">
       {links.map((link) => (
-        <li
+        <RemovableRow
           key={link.link_id}
           className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
         >
-          <div className="min-w-0">
-            <p className="truncate text-sm font-medium text-foreground">{link.device_name}</p>
+          {/* The box starts at the page's start edge; the name inside keeps its own direction. */}
+          <div className="flex min-w-0 flex-col items-start">
+            <p
+              dir="auto"
+              title={link.device_name}
+              className="max-w-full truncate text-sm font-medium text-foreground"
+            >
+              {link.device_name}
+            </p>
             <p className="text-xs text-muted-foreground">
-              {formatMsg("settings.security.macs.linked", { date: formatDate(link.created_at) })}
+              {formatMsg("settings.security.macs.linked", { date: wholeDate(link.created_at) })}
               {" · "}
               {link.last_used_at
                 ? formatMsg("settings.security.macs.last_used", {
-                    date: formatDate(link.last_used_at),
+                    date: wholeDate(link.last_used_at),
                   })
                 : msg("settings.security.macs.never_used")}
             </p>
@@ -60,10 +71,17 @@ export function LinkedMacsList({
           >
             {removing === link.link_id ? <Spinner /> : <Trash className="size-4" />}
           </Button>
-        </li>
+        </RemovableRow>
       ))}
-    </ul>
+    </RowList>
   );
+}
+
+const LINKED_MACS_KEY = "settings:linked-macs";
+
+/** Start the linked Macs read before the Security tab opens, so the list shows at once. */
+export function prefetchLinkedMacs(): void {
+  void prefetchResource(LINKED_MACS_KEY, listDesktopLinks).catch(() => undefined);
 }
 
 /**
@@ -71,16 +89,10 @@ export function LinkedMacsList({
  * email sends the user here to remove a Mac they do not know.
  */
 export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) => string }) {
-  const [links, setLinks] = React.useState<DesktopLinkInfo[] | null>(null);
+  const { data, set: setLinks } = useCachedResource(LINKED_MACS_KEY, listDesktopLinks);
+  const links = data ?? null;
   const [confirm, setConfirm] = React.useState<DesktopLinkInfo | null>(null);
   const [removing, setRemoving] = React.useState<string | null>(null);
-
-  const refresh = React.useCallback(() => {
-    listDesktopLinks()
-      .then(setLinks)
-      .catch(() => setLinks(null));
-  }, []);
-  React.useEffect(refresh, [refresh]);
 
   async function remove(link: DesktopLinkInfo) {
     setRemoving(link.link_id);
@@ -88,7 +100,7 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
       await removeDesktopLink(link.link_id);
       toast.success(msg("settings.security.macs.removed"));
       setConfirm(null);
-      refresh();
+      setLinks(links?.filter((l) => l.link_id !== link.link_id) ?? []);
     } catch (err) {
       toast.error(userErrorMessage(err, msg("settings.security.error")));
     } finally {
@@ -96,12 +108,13 @@ export function LinkedMacsSection({ formatDate }: { formatDate: (iso: string) =>
     }
   }
 
-  // A failed load hides the section; the rest of the Security tab still works.
+  // A first load that fails hides the section; the rest of the Security tab still works.
   if (links === null) return null;
 
   return (
     <>
       <SettingsRow
+        inline
         icon={Desktop}
         label={msg("settings.security.macs.label")}
         description={msg("settings.security.macs.description")}

@@ -1497,7 +1497,7 @@ def test_an_auto_resume_that_gives_other_lanes_or_another_plan_stops_as_diverged
             lambda name, caps: _OtherScoreLaneEngine(name) if name == changed else _LaneEngine(name),
         )
     else:
-        monkeypatch.setattr(auto, "AUTO_ENGINES", AUTO_ENGINES[:-1])
+        monkeypatch.setattr(auto, "auto_engines", lambda *, api_models: AUTO_ENGINES[:-1])
     _new_generation(engine)
     loop, _, _ = _loop(owner, engine, step_log, trees, tmp_path, generation=2)
     with pytest.raises(StepDivergedError, match=f"committed {message}"):

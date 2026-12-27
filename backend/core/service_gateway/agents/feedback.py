@@ -25,6 +25,7 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ...storage.artifacts import make_storable
 from ...storage.models import AgentConversationModel, AgentFeedbackReportModel
 
 logger = logging.getLogger(__name__)
@@ -73,7 +74,7 @@ def _clip(text: Any, limit: int) -> str:
     Returns:
         The clipped text; a cut ends with an ellipsis.
     """
-    value = " ".join(str(text or "").split())
+    value = " ".join(make_storable(str(text or "")).split())
     return value if len(value) <= limit else value[: limit - 1] + "…"
 
 

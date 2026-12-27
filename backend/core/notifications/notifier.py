@@ -14,6 +14,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from ..billing.signals import STOP_CAUSE, known_stop_cause
 from ..constants import PAYLOAD_OVERVIEW_NAME
 from ..i18n import t
 from ..storage.models import JobModel
@@ -127,6 +128,7 @@ def notify_job_completed(
     baseline_score: float | None = None,
     optimized_score: float | None = None,
     direction: str | None = None,
+    stop_cause: str | None = None,
 ) -> None:
     """Emit ``finished`` or ``failed`` for a run that reached a terminal status.
 
@@ -140,6 +142,7 @@ def notify_job_completed(
         baseline_score: Pre-optimization score.
         optimized_score: Final score.
         direction: The result's ``direction``; ``minimize`` flips the delta.
+        stop_cause: Why a ``stopped`` run ended when its budget is not the reason.
     """
     if status in ("success", "stopped"):
         facts = _score_facts(baseline_score, optimized_score, direction)
@@ -149,6 +152,9 @@ def notify_job_completed(
         # successful run measured its final version; a stopped run may not.
         if status == "success" and optimized_score is None:
             facts["no_score"] = True
+        cause = known_stop_cause(stop_cause) if status == "stopped" else None
+        if cause:
+            facts[STOP_CAUSE] = cause
         _emit(username, FINISHED, optimization_id, facts)
     elif status == "failed":
         detail = message

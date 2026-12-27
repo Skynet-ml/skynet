@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from sqlalchemy import Engine, or_, select, update
+from sqlalchemy.exc import DataError
 from sqlalchemy.orm import Session
 
 from ..api.errors import DomainError
@@ -46,9 +47,12 @@ from ..billing.model_gateway import ModelGateway
 from ..billing.operation_pricing import ChargePolicy, OperationQuote, json_fingerprint
 from ..billing.protected_execution import bind_protected_sandbox
 from ..billing.runtime import BudgetRuntime, PaidResult, ProviderFailedError, generation_operation_key
+from ..billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import Settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
+from ..models.blackbox import SUBSCRIPTION_MAX_PARALLEL_SESSIONS
+from ..models.common import cli_model_name
 from ..models.hardening import (
     HardeningExploit,
     HardeningJob,
@@ -73,19 +77,31 @@ from ..service_gateway.optimization.blackbox.repo_scorer import RepoScorer
 from ..service_gateway.optimization.blackbox.repo_tree import apply_patch
 from ..service_gateway.optimization.blackbox.repo_workspace import RepoWorkspace
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec
+from ..service_gateway.optimization.blackbox.sandbox_scorer import ScorerGateway
+from ..service_gateway.optimization.unified.metric_model import cli_metric_model, scan_metric_llm
+from ..storage.artifacts import make_storable
 from .hardening_job import HardeningWorkspace, run_hardening_job
 from .hardening_sessions import (
     BRIEF_ANSWER_TOKENS,
     brief_prompt,
+    cli_step_request,
     noise_prompt,
     parse_message,
     read_briefs,
+    read_cli_step,
     read_noise_decision,
     run_sessions,
     session_prompt,
     spread,
 )
-from .repo_staging import _judge_limits, _reply_text, _repo_model_gateway, _role_hosts, hidden_repo_paths
+from .repo_staging import (
+    _cli_model_gateway,
+    _judge_limits,
+    _reply_text,
+    _repo_model_gateway,
+    _role_hosts,
+    hidden_repo_paths,
+)
 
 T = TypeVar("T")
 
@@ -100,6 +116,9 @@ CLAIM_SCAN_LIMIT = 20
 # most this often, so a broken ledger does not turn every poll into writes.
 HOLD_SWEEP_SECONDS = 60.0
 HOLD_SWEEP_LIMIT = 20
+# A database restart must not lose a paid result, so a failed save waits and tries again this long.
+SAVE_SECONDS = 30.0
+SAVE_WAIT_SECONDS = 5.0
 _sweep_lock = threading.Lock()
 _last_sweep = 0.0
 # The attacker reads the stripped tree as text; past this the prompt would
@@ -420,6 +439,8 @@ class RepoHardeningRunner(HardeningRunner):
         intent: str = "",
         metric_uses_model: bool = False,
         on_live: Callable[[list[HardeningSession]], object] = lambda _sessions: None,
+        cli_gateway: ScorerGateway | None = None,
+        max_parallel: int | None = None,
     ) -> None:
         """Create the runner.
 
@@ -431,11 +452,13 @@ class RepoHardeningRunner(HardeningRunner):
             open_scorer: Opens and prepares a scorer box on one archive and
                 the fixes packed into it; a ``lane`` keyword gives an attacker
                 session its own box.
-            managed_key: The platform's OpenRouter key.
+            managed_key: The platform's OpenRouter key; empty when the user's CLI answers every call.
             pi_binary: The ``pi`` executable of the attacker sessions.
             intent: What the repository says its metric rewards.
             metric_uses_model: Whether the metric calls a model, for the noise check.
             on_live: Receives the attacker sessions while they run.
+            cli_gateway: The route that the user's own CLI answers, for a local job.
+            max_parallel: The most attacker sessions at the same time; all of them when None.
         """
         self.workspace = workspace
         self.job = job
@@ -453,6 +476,8 @@ class RepoHardeningRunner(HardeningRunner):
         self._intent = intent
         self._metric_uses_model = metric_uses_model
         self._on_live = on_live
+        self._cli_gateway = cli_gateway
+        self._max_parallel = max_parallel
         self._scratch = Path(tempfile.mkdtemp(prefix="hardening-"))
 
     def preflight(self, *, view: HardeningView) -> list[str]:
@@ -527,13 +552,17 @@ class RepoHardeningRunner(HardeningRunner):
             Returns:
                 The parsed message; empty when the provider refused or failed.
             """
+            on_cli = self._on_cli(model)
             body: dict[str, Any] = {"model": route["model"], "messages": messages, "max_tokens": max_tokens}
-            if tools:
+            if on_cli:
+                body.update(cli_step_request(messages, tools))
+            elif tools:
                 body["tools"] = tools
                 body["parallel_tool_calls"] = False
             response = self.gateway.dispatch_guest(route["token"], "/v1/chat/completions", body, {})
             if 200 <= response.status < 300:
-                return parse_message(response.body)
+                output = parse_message(response.body)
+                return read_cli_step(output) if on_cli else output
             logger.warning("Hardening job %s: an attacker step got HTTP %s.", self.job.id, response.status)
             return {"text": "", "tool_calls": []}
 
@@ -612,11 +641,12 @@ class RepoHardeningRunner(HardeningRunner):
                 pi_binary=self._pi_binary,
                 should_stop=should_stop,
                 on_live=self._on_live,
+                max_parallel=self._max_parallel,
             )
         finally:
             for lane in lanes:
-                # The gateway still stops a box that fails to close.
-                with contextlib.suppress(Exception):
+                # The gateway still stops a box that fails to close, and a stop here must not lose the paid round.
+                with contextlib.suppress(Exception, BudgetReached):
                     lane.close()
         result = AttackResult(
             candidates=outcome.candidates,
@@ -625,6 +655,8 @@ class RepoHardeningRunner(HardeningRunner):
             sessions=outcome.sessions,
             stopped=should_stop(),
         )
+        if outcome.stop is not None:
+            raise AttackFailedError(result, outcome.stop)
         if outcome.sessions and all(s.status == "failed" for s in outcome.sessions):
             raise AttackFailedError(result)
         return result
@@ -770,7 +802,11 @@ class RepoHardeningRunner(HardeningRunner):
         deterministic, reason = read_noise_decision(reply)
         if deterministic:
             return HardeningNoise(skipped=True, reason=reason), cost
-        scores = [s for s in (self._score(None, "") for _ in range(NOISE_REPEATS)) if math.isfinite(s)]
+        try:
+            scores = [s for s in (self._score(None, "") for _ in range(NOISE_REPEATS)) if math.isfinite(s)]
+        except (Exception, BudgetReached) as exc:
+            # The model call is paid, so its cost must reach the job.
+            return HardeningNoise(skipped=True, reason=f"The noise check failed: {type(exc).__name__}."), cost
         return HardeningNoise(skipped=False, reason=reason, scores=scores, spread=spread(scores)), cost
 
     def close(self) -> None:
@@ -778,7 +814,7 @@ class RepoHardeningRunner(HardeningRunner):
         scorers, self._scorers = list(self._scorers.values()), {}
         for scorer in scorers:
             # The gateway still stops a box that fails to close.
-            with contextlib.suppress(Exception):
+            with contextlib.suppress(Exception, BudgetReached):
                 scorer.close()
         shutil.rmtree(self._scratch, ignore_errors=True)
 
@@ -816,6 +852,17 @@ class RepoHardeningRunner(HardeningRunner):
         logger.warning("Hardening job %s: the %s call got HTTP %s.", self.job.id, role, response.status)
         return None, self.meter.spent_usd - before
 
+    def _on_cli(self, model: str) -> bool:
+        """Return whether the user's own CLI answers one model's calls.
+
+        Args:
+            model: The job's model name.
+
+        Returns:
+            True when the name is the CLI route's own name.
+        """
+        return self._cli_gateway is not None and model == self._cli_gateway.model
+
     def _route(self, model: str, role: str) -> dict[str, str]:
         """Register a parent-only route for one model, once.
 
@@ -826,6 +873,8 @@ class RepoHardeningRunner(HardeningRunner):
         Returns:
             The route.
         """
+        if self._cli_gateway is not None and self._on_cli(model):
+            return {"token": str(self._cli_gateway.api_key), "model": model}
         key = f"{role}:{model}"
         if key not in self._routes:
             self._routes[key] = self.gateway.register(
@@ -926,6 +975,33 @@ def _trusted_constraints(trusted_root: Path, *, require_version: bool) -> RepoCo
         return read_constraints(archive, require_version=require_version, legacy_forms=not require_version)
 
 
+def _job_cli(job: HardeningJob, settings: Settings) -> tuple[str, str | None] | None:
+    """Return the user's CLI that answers a local job's metric.
+
+    Args:
+        job: The job.
+        settings: The deployment settings.
+
+    Returns:
+        The CLI's chat provider id and model id, or None when the metric uses an API model.
+    """
+    # A job stored before the field existed has none.
+    return cli_metric_model({"metric_model": getattr(job, "metric_model", None)}) if settings.local_mode else None
+
+
+def _needs_managed_key(job: HardeningJob, cli: tuple[str, str | None] | None) -> bool:
+    """Return whether an API model answers any call of the job.
+
+    Args:
+        job: The job.
+        cli: The user's CLI, from :func:`_job_cli`.
+
+    Returns:
+        False only when the CLI answers the metric, the attackers and the judge.
+    """
+    return cli is None or {job.attacker_model, job.judge_model} != {cli_model_name(*cli)}
+
+
 @contextmanager
 def open_hardening_runner(
     workspace: HardeningWorkspace,
@@ -974,10 +1050,13 @@ def open_hardening_runner(
         or scorer_spec.get("command_metric")
     ):
         raise ValueError("A hardening job needs a Python metric.")
-    if settings.openrouter_api_key is None:
+    metric_cli = _job_cli(job, settings)
+    if settings.openrouter_api_key is None and _needs_managed_key(job, metric_cli):
         raise ValueError("Managed model routing is not configured.")
-    managed_key = settings.openrouter_api_key.get_secret_value()
-    if payload_uses_token_source({"scorer": scorer_spec}, TOKEN_SOURCE_BYOK, default_token_source=TOKEN_SOURCE_MANAGED):
+    managed_key = settings.openrouter_api_key.get_secret_value() if settings.openrouter_api_key is not None else ""
+    if metric_cli is None and payload_uses_token_source(
+        {"scorer": scorer_spec}, TOKEN_SOURCE_BYOK, default_token_source=TOKEN_SOURCE_MANAGED
+    ):
         if vault is None:
             raise ValueError("A BYOK scorer model needs the provider-key vault.")
         # The job row never keeps a key (the router strips it), so the saved
@@ -1004,8 +1083,18 @@ def open_hardening_runner(
         setup_command = (target.get("setup_command") or "").strip() or None
         hosts = PACKAGE_REGISTRY_HOSTS if setup_command else ()
         descriptor = bind_protected_sandbox(gateway, settings, owner_id=operation_key(job.id), parent_hosts=hosts)
-        protected = gateway.protect_payload({"scorer": dict(scorer_spec)}, managed_key=managed_key, allow_batch=False)
-        model_gateway = _repo_model_gateway(protected["scorer"])
+        score_timeout = float(scorer_spec.get("timeout_seconds") or SCORE_TIMEOUT_SECONDS)
+        if metric_cli is None:
+            protected = gateway.protect_payload(
+                {"scorer": dict(scorer_spec)}, managed_key=managed_key, allow_batch=False
+            )
+            model_gateway = _repo_model_gateway(protected["scorer"])
+            metric_uses_model = model_gateway is not None
+        else:
+            model_gateway = _cli_model_gateway(
+                {**scorer_spec, "timeout_seconds": score_timeout}, gateway, *metric_cli, repo=target.get("repo") or {}
+            )
+            metric_uses_model = scan_metric_llm(str(scorer_spec["metric_code"])).uses_llm
         editable = tuple(target.get("repo", {}).get("editable_paths") or ())
         # Staging reads the constraints from the base commit. A drafted fix may
         # touch any path, so it must not change what runs next to the scorer:
@@ -1067,7 +1156,7 @@ def open_hardening_runner(
                     metric_setup=constraints.metric.setup if constraints is not None else None,
                 ),
                 str(scorer_spec["metric_code"]),
-                timeout_seconds=float(scorer_spec.get("timeout_seconds") or SCORE_TIMEOUT_SECONDS),
+                timeout_seconds=score_timeout,
                 gateway=model_gateway,
                 hidden_paths=hidden,
                 run_entry=constraints.run_entry if constraints is not None else None,
@@ -1078,7 +1167,7 @@ def open_hardening_runner(
                 scorer.prepare()
             except BaseException:
                 # The caller never gets this scorer, so only this close frees its snapshots and folder.
-                with contextlib.suppress(Exception):
+                with contextlib.suppress(Exception, BudgetReached):
                     scorer.close()
                 raise
             return scorer
@@ -1092,8 +1181,11 @@ def open_hardening_runner(
             managed_key=managed_key,
             pi_binary=settings.pi_binary,
             intent=(constraints.intent or "") if constraints is not None else "",
-            metric_uses_model=model_gateway is not None,
+            metric_uses_model=metric_uses_model,
             on_live=on_live,
+            cli_gateway=model_gateway if metric_cli is not None else None,
+            # A metric that waits for a CLI slot uses up its own time limit, as in ``bind_repo_scorer``.
+            max_parallel=SUBSCRIPTION_MAX_PARALLEL_SESSIONS.get(metric_cli[0], 1) if metric_cli is not None else None,
         )
         yield runner
     finally:
@@ -1228,7 +1320,8 @@ def store_hardening_result(
         ):
             operation_id = None
         # Live sessions are only for a running round; the stored round keeps the final ones.
-        row.job = result.model_copy(update={"live_sessions": []}).model_dump(mode="json")
+        # The model's text can hold a NUL or half a character, which PostgreSQL refuses.
+        row.job = make_storable(result.model_copy(update={"live_sessions": []}).model_dump(mode="json"))
         row.status = result.status
         row.updated_at = datetime.now(UTC)
         row.claimed_by = None
@@ -1258,7 +1351,7 @@ def store_live_sessions(engine: Engine, job_id: str, sessions: list[HardeningSes
         if row is None or row.claimed_by != claim:
             return False
         # A new dict, so SQLAlchemy sees the JSON column change.
-        row.job = {**row.job, "live_sessions": [s.model_dump(mode="json") for s in sessions]}
+        row.job = {**row.job, "live_sessions": make_storable([s.model_dump(mode="json") for s in sessions])}
         session.commit()
         return True
 
@@ -1296,6 +1389,7 @@ def process_next_hardening_job(
     local_mode: bool,
     settings: Settings,
     run: Callable[..., HardeningJob] = run_hardening_job,
+    on_claim: Callable[[], None] = lambda: None,
     on_renew: Callable[[], None] = lambda: None,
 ) -> bool:
     """Claim one hardening job, run it until it waits or ends, and store the result.
@@ -1310,6 +1404,8 @@ def process_next_hardening_job(
         local_mode: Whether this worker runs jobs on the user's machine.
         settings: The deployment settings.
         run: The job driver; :func:`run_hardening_job` by default.
+        on_claim: Called after a claim, before the job runs, so an idle thread
+            can look for the next job at once.
         on_renew: Called after each lease renewal, so the worker's liveness
             check sees a long pass as alive.
 
@@ -1322,6 +1418,7 @@ def process_next_hardening_job(
     if claimed is None:
         _sweep_ended_holds(engine)
         return False
+    on_claim()
     job_id, username, job, operation_id, claim = claimed
     state: dict[str, Any] = {"operation": operation_id, "commit": None}
     vault = ProviderKeyVault(engine=engine)
@@ -1399,14 +1496,60 @@ def process_next_hardening_job(
         finally:
             stop.set()
             renewer.join()
-        if result.status == "failed" and exhausted.is_set():
+        traffic_stop = result.error in (TRAFFIC_USED, TRAFFIC_UNMEASURED)
+        if result.status == "failed" and exhausted.is_set() and not traffic_stop:
             # The core round budget sees only ``job.spent_usd``, which misses
             # the metric's own model calls, so a spent hold surfaces as a raised
             # error. Running out of money is a clean end, not a failure.
             result = result.model_copy(update={"status": "budget_stop", "error": None})
         result = _pin_commit(result, state["commit"])
-    store_hardening_result(engine, job_id, result, claim=claim, operation_id=state["operation"])
+    _save_result(engine, job, result, claim=claim, operation_id=state["operation"], lease_seconds=lease_seconds)
     return True
+
+
+def _save_result(
+    engine: Engine,
+    job: HardeningJob,
+    result: HardeningJob,
+    *,
+    claim: str,
+    operation_id: str | None,
+    lease_seconds: float,
+) -> None:
+    """Store a pass's result, or end the job as failed when the result cannot be stored.
+
+    A claimed row with no result goes back to the queue at its lease end, and
+    the paid pass would run and charge again with no limit.
+
+    Args:
+        engine: SQLAlchemy engine of the job store.
+        job: The job as the claim read it.
+        result: The job after the pass.
+        claim: The claim token.
+        operation_id: The job's budget hold, if any.
+        lease_seconds: The claim's lease window.
+    """
+    # The last good renewal is up to a third of the window old, so half of the window is still held.
+    # After missed renewals another worker can hold the job, and the store then drops this result.
+    deadline = time.monotonic() + min(SAVE_SECONDS, lease_seconds / 2)
+    wait = 1.0
+    while True:
+        try:
+            store_hardening_result(engine, job.id, result, claim=claim, operation_id=operation_id)
+            return
+        except Exception as exc:
+            # Only the type: a database error's text holds the whole result.
+            logger.warning("Hardening job %s: the result was not stored (%s).", job.id, type(exc).__name__)
+            # The database refuses the same value each time.
+            if isinstance(exc, (DataError, ValueError)) or time.monotonic() + wait > deadline:
+                break
+        time.sleep(wait)
+        wait = min(wait * 2, SAVE_WAIT_SECONDS)
+    # The claimed job came from this row, so the row accepts it.
+    failed = _ended(job, "hardening.runner_failed")
+    if math.isfinite(result.spent_usd):
+        failed.spent_usd = failed.reserved_usd = result.spent_usd
+    store_hardening_result(engine, job.id, failed, claim=claim, operation_id=operation_id)
 
 
 def _start_failure(
@@ -1437,8 +1580,11 @@ def _start_failure(
         or job.scorer.get("command_metric")
     ):
         return "hardening.no_python_metric"
-    if settings.openrouter_api_key is None:
+    metric_cli = _job_cli(job, settings)
+    if settings.openrouter_api_key is None and _needs_managed_key(job, metric_cli):
         return "hardening.no_managed_models"
+    if metric_cli is not None:
+        return None
     scorer = {"scorer": copy.deepcopy(job.scorer)}
     if payload_uses_token_source(scorer, TOKEN_SOURCE_BYOK, default_token_source=TOKEN_SOURCE_MANAGED):
         try:
@@ -1550,7 +1696,7 @@ def _renew_until(
 
 
 def _ended(job: HardeningJob, error: str) -> HardeningJob:
-    """End a job as failed before any paid work.
+    """End a job as failed, with the spend it already had.
 
     Args:
         job: The job.

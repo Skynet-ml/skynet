@@ -128,6 +128,17 @@ def test_returns_suggestion_and_meters_it(monkeypatch: pytest.MonkeyPatch, meter
     assert built == [("openrouter/acme/small", agent_mod._SUGGEST_TIMEOUT_SECONDS)]
 
 
+def test_half_a_character_in_the_suggestion_is_replaced(
+    monkeypatch: pytest.MonkeyPatch, metered: list[dict[str, Any]]
+) -> None:
+    """The caller paid for the suggestion, so half a character in it is no error (SM-h-2)."""
+    _hosted(monkeypatch, _FakeLM("Here is my dataset \ud83d"))
+    res = _client().post("/optimizations/agent-suggest", json={"turns": _TURNS})
+    assert res.status_code == 200
+    assert res.json() == {"suggestion": "Here is my dataset ?"}
+    assert len(metered) == 1
+
+
 def test_model_failure_returns_empty(monkeypatch: pytest.MonkeyPatch, metered: list[dict[str, Any]]) -> None:
     """A failed model call gives an empty suggestion, not an error, and still meters."""
     lm = _FakeLM(RuntimeError("upstream timeout"))

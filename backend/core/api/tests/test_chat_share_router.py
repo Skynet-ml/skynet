@@ -13,36 +13,50 @@ import json
 import threading
 import time
 from collections.abc import AsyncIterator, MutableMapping
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select, update
+from sqlalchemy import create_engine, event, select, update
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from ...config import settings
+from ...service_gateway.agents import chat_storage_hold
+from ...service_gateway.agents.chat_storage_hold import PaidSnapshots
+from ...service_gateway.agents.chat_workspace import RepoChoice, SavedWorkspace, SupersededError, WorkspaceStore
 from ...service_gateway.agents.generalist import ASK_USER_TOOL
+from ...service_gateway.tests.chat_shell_box import FolderSnapshots, fund, open_holds, wallet_charges
 from ...storage.models import (
+    AgentCodeStateModel,
     AgentConversationModel,
     AgentMessageModel,
     AgentScratchFileModel,
     Base,
     ChatMediaModel,
     ChatShareLinkModel,
+    ChatWorkspaceModel,
+    ExecutionOperationModel,
+    TreeObjectModel,
 )
+from ...storage.object_store import LocalObjectStore
 from ...storage.remote import RemoteDBJobStore
+from ...storage.tree_store import TreeEntry, TreeStore
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import chat_share as chat_share_mod
 from ..routers import generalist_agent as agent_mod
+from ..routers._chat_window import stored_window
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_media import create_chat_media_router
 from ..routers.chat_share import create_chat_share_router
 from ..routers.generalist_agent import _ensure_conversation, _turn_owner
+from .message_reads import message_reads
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 _BOB = AuthenticatedUser(username="bob", role="user", groups=())
@@ -200,12 +214,16 @@ def test_fork_copies_turns_and_drops_the_binding() -> None:
     chat_id = _chat(store)
     alice, carol = _client(store, _ALICE), _client(store, _CAROL)
     token = _share_anyone(alice, chat_id)
+    with Session(store.engine) as session:
+        session.add(AgentCodeStateModel(conversation_id=chat_id, name="", key="k", data=b"alice"))
+        session.commit()
     resp = carol.post(f"/agent/share/{token}/fork")
     assert resp.status_code == 200, resp.text
     fork_id = resp.json()["id"]
     assert fork_id != chat_id
     assert resp.json()["workspace"] is None
     with Session(store.engine) as session:
+        assert session.scalars(select(AgentCodeStateModel.conversation_id)).all() == [chat_id]
         row = session.get(AgentConversationModel, fork_id)
         assert row is not None
         assert row.username == "carol"
@@ -218,6 +236,89 @@ def test_fork_copies_turns_and_drops_the_binding() -> None:
             select(AgentScratchFileModel.path).where(AgentScratchFileModel.conversation_id == fork_id)
         ).all()
         assert paths == []
+
+
+def test_a_shared_chat_shows_no_connector_that_its_text_does_not_name() -> None:
+    """A plain word such as "search" must not show another user the owner's connector, also not in a fork."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    with Session(store.engine) as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id=chat_id,
+                role="assistant",
+                content="I did a search, then `mcp__web__fetch_page`.",
+                router_metadata={
+                    "cli_tools": ["mcp__payroll__search", "mcp__web__fetch_page"],
+                    "tools_user": "alice",
+                },
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+    alice, bob, carol = _client(store, _ALICE), _client(store, _BOB), _client(store, _CAROL)
+    token = _share_anyone(alice, chat_id)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+    every, named = ["mcp__payroll__search", "mcp__web__fetch_page"], ["mcp__web__fetch_page"]
+    assert alice.get(f"/agent/conversations/{chat_id}").json()["tool_names"] == every
+    assert alice.get(f"/agent/share/{token}").json()["conversation"]["tool_names"] == every
+    assert bob.get(f"/agent/conversations/{chat_id}").json()["tool_names"] == named
+    assert carol.get(f"/agent/share/{token}").json()["conversation"]["tool_names"] == named
+    fork_id = carol.post(f"/agent/share/{token}/fork").json()["id"]
+    assert carol.get(f"/agent/conversations/{fork_id}").json()["tool_names"] == named
+
+
+def test_chat_views_and_forks_do_not_read_the_training_columns() -> None:
+    """These columns can hold several KB for each reply, and no view or fork uses them."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, carol = _client(store, _ALICE), _client(store, _CAROL)
+    token = _share_anyone(alice, chat_id)
+    training = {
+        "wizard_state_before": {"step": 1},
+        "wizard_state_after": {"step": 2},
+        "tool_schema_hashes": {"read_file": "h"},
+    }
+    with Session(store.engine) as session:
+        session.execute(
+            update(AgentMessageModel)
+            .where(AgentMessageModel.role == "assistant")
+            .values(content="hello read_file", allowed_tools=["read_file"], **training)
+        )
+        session.commit()
+    reads: list[str] = []
+
+    def record(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Keep each read of whole chat messages.
+
+        Args:
+            _conn: The connection (unused).
+            _cursor: The cursor (unused).
+            statement: The SQL text.
+            _rest: The other event arguments (unused).
+        """
+        if statement.startswith("SELECT") and "agent_messages.tool_calls" in statement:
+            reads.append(statement)
+
+    event.listen(store.engine, "before_cursor_execute", record)
+    opened = alice.get(f"/agent/conversations/{chat_id}").json()
+    shared = carol.get(f"/agent/share/{token}").json()["conversation"]
+    own_fork = alice.post(f"/agent/conversations/{chat_id}/fork", json={"user_turns": 1}).json()["id"]
+    shared_fork = carol.post(f"/agent/share/{token}/fork").json()["id"]
+    with Session(store.engine) as session:
+        window, _summary = stored_window(session, chat_id)
+    event.remove(store.engine, "before_cursor_execute", record)
+
+    assert len(reads) == 5
+    assert not [name for name in training for statement in reads if name in statement]
+    texts = ["hi", "hello read_file"]
+    assert [turn["content"] for turn in window] == texts
+    for detail in (opened, shared):
+        assert [message["content"] for message in detail["messages"]] == texts
+        assert detail["tool_names"] == ["read_file"]
+    for reader, fork_id in ((alice, own_fork), (carol, shared_fork)):
+        copy = reader.get(f"/agent/conversations/{fork_id}").json()
+        assert [message["content"] for message in copy["messages"]] == texts
 
 
 def test_a_fork_keeps_the_question_of_its_last_reply() -> None:
@@ -247,6 +348,24 @@ def test_chat_link_grants_only_viewer() -> None:
     assert alice.get(f"/agent/conversations/{chat_id}/sharing").json()["general_role"] == "viewer"
     assert carol.get(f"/agent/share/{token}").json()["role"] == "viewer"
     assert carol.get(f"/agent/conversations/{chat_id}").status_code == 403
+
+
+def test_an_old_editor_link_becomes_viewer_when_only_the_role_changes() -> None:
+    """A stored editor link takes the viewer role although its access stays the same (SCH-r-1)."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    _share_anyone(alice, chat_id)
+    with Session(store.engine) as session:
+        session.execute(update(ChatShareLinkModel).values(general_role="editor"))
+        session.commit()
+    resp = alice.put(
+        f"/agent/conversations/{chat_id}/sharing", json={"general_access": "anyone", "general_role": "viewer"}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["general_role"] == "viewer"
+    with Session(store.engine) as session:
+        assert session.scalars(select(ChatShareLinkModel.general_role)).all() == ["viewer"]
 
 
 def test_share_view_reports_editor_only_when_the_caller_may_continue() -> None:
@@ -282,10 +401,35 @@ def test_editor_gets_no_owner_workspace_or_pane_tabs() -> None:
     owner_view = alice.get(f"/agent/conversations/{chat_id}").json()
     assert owner_view["workspace"] is not None
     assert owner_view["pane_tabs"] is not None
+    assert owner_view["owned"] is True
     editor_view = bob.get(f"/agent/conversations/{chat_id}").json()
     assert editor_view["workspace"] is None
     assert editor_view["pane_tabs"] is None
+    assert editor_view["owned"] is False
     assert [m["content"] for m in editor_view["messages"]] == ["hi", "hello"]
+
+
+def test_only_the_owner_gets_the_setup_output() -> None:
+    """A failed setup's output stays with the owner: no editor and no link reader gets it."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    steps = [{"id": "setup", "state": "failed", "problem": "private-package not found"}]
+    with Session(store.engine) as session:
+        session.query(AgentMessageModel).filter_by(role="user").one().router_metadata = {"start_steps": steps}
+        session.commit()
+    alice, bob, carol = _client(store, _ALICE), _client(store, _BOB), _client(store, _CAROL)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+    token = _share_anyone(alice, chat_id)
+
+    assert alice.get(f"/agent/conversations/{chat_id}").json()["messages"][0]["start_steps"] == steps
+    for answer in (
+        bob.get(f"/agent/conversations/{chat_id}"),
+        carol.get(f"/agent/share/{token}"),
+        alice.get(f"/agent/share/{token}"),
+    ):
+        assert answer.status_code == 200, answer.text
+        assert "hello" in answer.text
+        assert "private-package" not in answer.text
 
 
 def test_revoking_the_link_and_removing_members() -> None:
@@ -318,8 +462,80 @@ def test_transfer_moves_ownership() -> None:
     assert alice.get(f"/agent/conversations/{chat_id}/sharing").status_code == 403
 
 
+def _other_writers(store: _MemStore, chat_id: str) -> bool:
+    """Read whether a chat can hold messages of a person other than its owner.
+
+    Args:
+        store: Backing store.
+        chat_id: The chat.
+
+    Returns:
+        The chat's permanent mark.
+    """
+    with Session(store.engine) as session:
+        return session.get_one(AgentConversationModel, chat_id).had_other_writers
+
+
+@pytest.mark.parametrize("first_role", ["editor", "viewer"])
+def test_a_chat_that_had_an_editor_stays_marked_after_the_removal(first_role: str) -> None:
+    """The editor's messages stay in the chat, so the mark outlives the grant; a viewer leaves none."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    members = f"/agent/conversations/{chat_id}/sharing/members"
+
+    alice.post(members, json={"username": "bob", "role": first_role})
+    assert _other_writers(store, chat_id) is (first_role == "editor")
+    assert alice.patch(f"{members}/bob", json={"role": "editor"}).status_code == 200
+    assert alice.patch(f"{members}/bob", json={"role": "viewer"}).status_code == 200
+    assert alice.delete(f"{members}/bob").status_code == 200
+
+    assert _other_writers(store, chat_id)
+
+
+def test_an_invite_that_changes_a_viewer_to_editor_marks_the_chat() -> None:
+    """A second invite of the same person replaces the role."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    for role in ("viewer", "editor"):
+        alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": role})
+        assert _other_writers(store, chat_id) is (role == "editor")
+
+
+def test_a_transferred_chat_stays_marked_after_the_old_owner_goes() -> None:
+    """The new owner's chat holds the old owner's messages."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, bob = _client(store, _ALICE), _client(store, _BOB)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"})
+    assert bob.delete(f"/agent/conversations/{chat_id}/sharing/members/alice").status_code == 200
+
+    assert _other_writers(store, chat_id)
+
+
+def test_a_fork_keeps_whether_another_person_wrote_in_it() -> None:
+    """A copy of another person's chat is marked; a copy of the own chat is as its source."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice, carol = _client(store, _ALICE), _client(store, _CAROL)
+    token = _share_anyone(alice, chat_id)
+    own_fork = f"/agent/conversations/{chat_id}/fork"
+
+    assert _other_writers(store, carol.post(f"/agent/share/{token}/fork").json()["id"])
+    assert not _other_writers(store, alice.post(f"/agent/share/{token}/fork").json()["id"])
+    assert not _other_writers(store, alice.post(own_fork, json={"user_turns": 1}).json()["id"])
+
+    member = f"/agent/conversations/{chat_id}/sharing/members"
+    alice.post(member, json={"username": "bob", "role": "editor"})
+    alice.delete(f"{member}/bob")
+    assert _other_writers(store, alice.post(f"/agent/share/{token}/fork").json()["id"])
+    assert _other_writers(store, alice.post(own_fork, json={"user_turns": 1}).json()["id"])
+
+
 def test_transfer_drops_the_old_owner_environment() -> None:
-    """Transfer clears the binding and the pane tabs, and deletes the scratch files."""
+    """Transfer clears the binding and the pane tabs, and deletes the scratch files and the script state."""
     store = _MemStore()
     chat_id = _chat(store)
     with Session(store.engine) as session:
@@ -327,7 +543,10 @@ def test_transfer_drops_the_old_owner_environment() -> None:
         assert row is not None
         row.repo_path = "/Users/alice/private"
         row.repo_branch = "dev"
+        row.environment_id = "alice-env"
+        row.extra_repositories = [{"repository": "alice/added", "repo_branch": None}]
         row.pane_tabs = {"tabs": [{"id": "d1", "kind": "data", "ref": "/Users/alice/private"}]}
+        session.add(AgentCodeStateModel(conversation_id=chat_id, name="", key="k", data=b"alice"))
         session.commit()
     alice, bob = _client(store, _ALICE), _client(store, _BOB)
     alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
@@ -342,13 +561,263 @@ def test_transfer_drops_the_old_owner_environment() -> None:
             None,
             None,
         )
+        assert row.environment_id is None
+        assert row.extra_repositories is None
         paths = session.scalars(
             select(AgentScratchFileModel.path).where(AgentScratchFileModel.conversation_id == chat_id)
         ).all()
         assert paths == []
+        assert session.scalars(select(AgentCodeStateModel.name)).all() == []
     body = bob.get(f"/agent/conversations/{chat_id}").json()
     assert body["workspace"] is None
     assert body["pane_tabs"] is None
+
+
+def test_transfer_drops_connectors_that_the_text_does_not_name() -> None:
+    """The new owner sees no connector of the old owner that only a plain word matches."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    every = ["mcp__payroll__search", "mcp__web__fetch_page", "read_file"]
+    with Session(store.engine) as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id=chat_id,
+                role="assistant",
+                content="I did a search, then `mcp__web__fetch_page`.",
+                allowed_tools=every,
+                router_metadata={"cli_tools": every, "plan": "p", "tools_user": "alice"},
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.commit()
+    alice, bob = _client(store, _ALICE), _client(store, _BOB)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    assert bob.get(f"/agent/conversations/{chat_id}").json()["tool_names"] == ["mcp__web__fetch_page"]
+    kept = ["mcp__web__fetch_page", "read_file"]
+    with Session(store.engine) as session:
+        row = session.scalars(select(AgentMessageModel).where(AgentMessageModel.allowed_tools.is_not(None))).all()[-1]
+        assert row.allowed_tools == kept
+        assert row.router_metadata == {"cli_tools": kept, "plan": "p"}
+
+
+@pytest.mark.parametrize("mark", [{}, {"tools_user": "alice"}])
+def test_an_owner_sees_no_connector_of_another_user(mark: dict[str, str]) -> None:
+    """A chat transferred before the transfer dropped names still hides the old owner's connector.
+
+    Args:
+        mark: The turn's user, which rows from before the mark do not have.
+    """
+    store = _MemStore()
+    chat_id = _chat(store)
+    every = ["mcp__payroll__search", "mcp__web__fetch_page"]
+    with Session(store.engine) as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id=chat_id,
+                role="assistant",
+                content="I did a search, then `mcp__web__fetch_page`.",
+                allowed_tools=every,
+                router_metadata={"cli_tools": every, **mark},
+                created_at=datetime.now(UTC),
+            )
+        )
+        session.execute(
+            update(AgentConversationModel).where(AgentConversationModel.id == chat_id).values(username="bob")
+        )
+        session.commit()
+    names = _client(store, _BOB).get(f"/agent/conversations/{chat_id}").json()["tool_names"]
+    assert names == ["mcp__web__fetch_page"]
+
+
+_OWN_STATS = {
+    "duration_ms": 900,
+    "input_tokens": 12,
+    "cents": 3,
+    "own_key_usd": 0.02,
+    "cost_partial": False,
+    "account": {"kind": "own_key", "provider": "openai", "label": "Work key"},
+}
+_PUBLIC_STATS = {"duration_ms": 900, "input_tokens": 12, "private": True}
+
+
+def _set_stats(store: _MemStore, chat_id: str) -> None:
+    """Store a turn's full details, a compaction and a side cost on every reply of the chat.
+
+    Args:
+        store: The test store.
+        chat_id: The chat.
+    """
+    with Session(store.engine) as session:
+        for row in session.scalars(
+            select(AgentMessageModel).where(
+                AgentMessageModel.conversation_id == chat_id, AgentMessageModel.role == "assistant"
+            )
+        ):
+            row.router_metadata = {"stats": _OWN_STATS, "side_cents": 4, "compaction": {"cents": 5, "summary": "s"}}
+        session.commit()
+
+
+def test_only_the_owner_sees_the_account_and_the_cost_of_a_turn() -> None:
+    """A viewer and an editor get the tokens and times, and a mark instead of the account and the cost (SKY-1443)."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    _set_stats(store, chat_id)
+    alice, bob, carol = _client(store, _ALICE), _client(store, _BOB), _client(store, _CAROL)
+    token = _share_anyone(alice, chat_id)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+
+    chats = [
+        carol.get(f"/agent/share/{token}").json()["conversation"],
+        bob.get(f"/agent/share/{token}").json()["conversation"],
+        bob.get(f"/agent/conversations/{chat_id}").json(),
+    ]
+    for chat in chats:
+        reply = next(m for m in chat["messages"] if m["role"] == "assistant")
+        assert reply["stats"] == {"duration_ms": 900, "input_tokens": 12, "private": True}
+        assert (reply["side_cents"], reply["compaction"]["cents"]) == (None, None)
+        assert "Work key" not in str(chat)
+
+    for chat in (
+        alice.get(f"/agent/share/{token}").json()["conversation"],
+        alice.get(f"/agent/conversations/{chat_id}").json(),
+    ):
+        reply = next(m for m in chat["messages"] if m["role"] == "assistant")
+        assert reply["stats"] == _OWN_STATS
+        assert (reply["side_cents"], reply["compaction"]["cents"]) == (4, 5)
+
+
+def test_transfer_drops_the_old_owner_account_and_cost() -> None:
+    """The new owner keeps a turn's tokens and times, but not the old owner's account and costs (SKY-1443)."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    _set_stats(store, chat_id)
+    alice, bob = _client(store, _ALICE), _client(store, _BOB)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    chat = bob.get(f"/agent/conversations/{chat_id}").json()
+    reply = next(m for m in chat["messages"] if m["role"] == "assistant")
+    assert reply["stats"] == _PUBLIC_STATS
+    assert (reply["side_cents"], reply["compaction"]) == (None, {"cents": None, "summary": "s"})
+
+
+@pytest.mark.parametrize("transferred", [True, False])
+async def test_late_stats_never_bring_back_what_a_transfer_removed(
+    monkeypatch: pytest.MonkeyPatch, transferred: bool
+) -> None:
+    """The chat is idle after ``done``, so a transfer can come before the turn's late stats are saved (SKY-1443).
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        transferred: Whether the chat moves to bob between ``done`` and the late stats.
+    """
+    overlap = _Overlap(monkeypatch)
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """End the turn, then report the usage of a late label.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "message_patch", "data": {"chunk": "Done."}}
+        yield {"event": "done", "data": {"assistant_message": "Done.", "stats": _OWN_STATS}}
+        if transferred:
+            assert await overlap.transfer() == 200
+        yield {"event": "turn_stats", "data": {"stats": {**_OWN_STATS, "input_tokens": 20}}}
+
+    async for _ in overlap.turn(turn(), await overlap.claim()):
+        pass
+
+    reader = _client(overlap.store, _BOB if transferred else _ALICE)
+    stats = reader.get(f"/agent/conversations/{overlap.chat_id}").json()["messages"][-1]["stats"]
+    assert stats == {**(_PUBLIC_STATS if transferred else _OWN_STATS), "input_tokens": 20}
+
+
+async def test_a_reply_first_saved_after_a_transfer_keeps_nothing_private(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn whose heartbeat is stale does not stop a transfer, and can still save its reply later (SKY-1443).
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    overlap = _Overlap(monkeypatch)
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """Miss the heartbeats, lose the chat to bob, then end.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "message_patch", "data": {"chunk": "Done."}}
+        with overlap.lock, Session(overlap.store.engine) as session:
+            session.execute(
+                update(AgentConversationModel)
+                .where(AgentConversationModel.id == overlap.chat_id)
+                .values(activity_at=datetime.now(UTC) - timedelta(seconds=100))
+            )
+            session.commit()
+        assert await overlap.transfer() == 200
+        yield {"event": "done", "data": {"assistant_message": "Done.", "stats": _OWN_STATS}}
+
+    async for _ in overlap.turn(turn(), await overlap.claim()):
+        pass
+
+    chat = _client(overlap.store, _BOB).get(f"/agent/conversations/{overlap.chat_id}").json()
+    assert chat["messages"][-1]["content"] == "Done."
+    assert chat["messages"][-1]["stats"] == _PUBLIC_STATS
+
+
+async def test_an_editors_turn_stores_nothing_private(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The editor sees the own account and cost live, and the chat owner never gets them (SKY-1443).
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+    """
+    overlap = _Overlap(monkeypatch)
+    overlap.alice.post(
+        f"/agent/conversations/{overlap.chat_id}/sharing/members", json={"username": "bob", "role": "editor"}
+    )
+
+    async def turn() -> AsyncIterator[dict[str, Any]]:
+        """End the turn, then report the usage of a late label.
+
+        Yields:
+            The turn's events.
+        """
+        yield {"event": "message_patch", "data": {"chunk": "Done."}}
+        yield {"event": "done", "data": {"assistant_message": "Done.", "stats": _OWN_STATS}}
+        yield {"event": "turn_stats", "data": {"stats": _OWN_STATS}}
+
+    claim = _turn_owner(overlap.store, overlap.chat_id, "bob", False)
+    live = [event async for event in overlap.turn(turn(), claim, sender="bob")]
+    assert [e["data"]["stats"] for e in live if e["event"] in ("done", "turn_stats")] == [_OWN_STATS, _OWN_STATS]
+
+    with Session(overlap.store.engine) as session:
+        asked = session.scalars(
+            select(AgentMessageModel.id).where(
+                AgentMessageModel.conversation_id == overlap.chat_id, AgentMessageModel.role == "user"
+            )
+        ).first()
+    agent_mod._save_compaction(overlap.store, overlap.chat_id, "bob", asked, {"summary": "s", "cents": 5})
+    agent_mod._add_side_cents(overlap.store, overlap.chat_id, "bob", 4)
+
+    for reader in (_ALICE, _BOB):
+        messages = _client(overlap.store, reader).get(f"/agent/conversations/{overlap.chat_id}").json()["messages"]
+        assert messages[-1]["stats"] == _PUBLIC_STATS
+        assert messages[-1]["side_cents"] is None
+        assert [m["compaction"] for m in messages if m["compaction"]] == [{"summary": "s", "cents": None}]
+
+
+def test_transfer_locks_the_messages_that_it_rewrites() -> None:
+    """The transfer rewrites whole metadata values, so a save of a late label must wait for it."""
+    store = _MemStore()
+    chat_id = _chat(store)
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "viewer"})
+    with message_reads() as reads:
+        assert (
+            alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+        )
+    assert any(lock and fresh for lock, fresh in reads)
 
 
 def test_transfer_stops_the_chat_sandbox(stopped_runners: list[str]) -> None:
@@ -364,6 +833,110 @@ def test_transfer_stops_the_chat_sandbox(stopped_runners: list[str]) -> None:
     assert stopped_runners == []
     assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
     assert stopped_runners == [chat_id]
+
+
+def test_transfer_deletes_the_saved_repository_files(
+    monkeypatch: pytest.MonkeyPatch, stopped_runners: list[str], tmp_path: Path
+) -> None:
+    """The new owner gets nothing of the old owner's repository copy: no state, no files, no sandbox image.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        stopped_runners: The chats whose sandbox the router stopped.
+        tmp_path: Pytest's temporary folder.
+    """
+    dropped: list[tuple[list[dict[str, Any]], list[str]]] = []
+    monkeypatch.setattr(
+        chat_share_mod, "drop_snapshots", lambda images, _keeper: dropped.append((images, list(stopped_runners)))
+    )
+    store = _MemStore()
+    chat_id = _chat(store)
+    objects = LocalObjectStore(tmp_path)
+    mine = WorkspaceStore(store.engine, objects, "alice", chat_id)
+    choice = RepoChoice("acme/shop", "dev", "ok", commit="c" * 40)
+    saved = mine.claim(choice, "box")
+
+    def write(trees: TreeStore) -> tuple[SavedWorkspace, set[str]]:
+        """Store one file.
+
+        Args:
+            trees: The tree store.
+
+        Returns:
+            The new state and its objects.
+        """
+        blob = trees.put_blob(saved.id, b"private")
+        tree = trees.put_tree(saved.id, [TreeEntry("a.txt", "file", blob)])
+        return replace(saved, tree_id=tree), {blob, tree}
+
+    mine.save(saved, "box", write, list)
+    mine.set_snapshot(saved.id, "box", {"id": "snap"})
+    alice = _client(store, _ALICE)
+    alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+    assert alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"}).status_code == 200
+    assert WorkspaceStore(store.engine, objects, "bob", chat_id).load("acme/shop", "dev") is None
+    with Session(store.engine) as session:
+        assert session.scalars(select(ChatWorkspaceModel)).all() == []
+        assert session.scalars(select(TreeObjectModel)).all() == []
+    assert dropped == [([{"id": "snap"}], [chat_id])]
+    with pytest.raises(SupersededError):
+        mine.set_snapshot(saved.id, "box", {"id": "late"})
+
+
+@pytest.mark.parametrize("end", ["delete", "bulk delete", "transfer"])
+def test_the_owner_stops_paying_for_the_image_of_a_chat_that_goes(
+    end: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The image goes, its used storage is charged once to the owner who had it, and nobody else pays.
+
+    Args:
+        end: How the owner gives the chat up.
+        monkeypatch: Pytest monkeypatch fixture.
+        tmp_path: Pytest's temporary folder.
+    """
+    images = FolderSnapshots(tmp_path / "images")
+    image = images.root / "snap-1"
+    image.mkdir(parents=True)
+    monkeypatch.setattr(chat_storage_hold, "VercelSnapshots", lambda: images)
+    store = _MemStore()
+    # The image goes in a thread, which needs its own connection.
+    store._engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
+    Base.metadata.create_all(store._engine)
+    store._session_factory = sessionmaker(bind=store._engine)
+    for name in ("alice", "bob"):
+        fund(store.engine, 1_000, name)
+    chat_id = _chat(store)
+    PaidSnapshots(store.engine, "alice", images)._hold({"id": "snap-1", "builder": "box"}, 100_000_000_000)
+    with Session(store.engine) as session:
+        session.add(
+            ChatWorkspaceModel(
+                id="ws",
+                conversation_id=chat_id,
+                repository="acme/shop",
+                ref="dev",
+                commit="c",
+                snapshot={"id": "snap-1"},
+            )
+        )
+        session.execute(update(ExecutionOperationModel).values(dispatched_at=datetime.now(UTC) - timedelta(days=7)))
+        session.commit()
+    alice = _client(store, _ALICE)
+    if end == "delete":
+        assert alice.delete(f"/agent/conversations/{chat_id}").status_code == 204
+    elif end == "bulk delete":
+        assert alice.post("/agent/conversations/bulk-delete", json={"ids": [chat_id]}).status_code == 200
+    else:
+        alice.post(f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"})
+        moved = alice.post(f"/agent/conversations/{chat_id}/sharing/transfer", json={"username": "bob"})
+        assert moved.status_code == 200
+    for thread in threading.enumerate():
+        if thread.name == "chat-snapshot-delete":
+            thread.join()
+
+    assert not image.exists()
+    assert open_holds(store.engine) == 0
+    assert len(wallet_charges(store.engine)) == 1
+    assert wallet_charges(store.engine, "bob") == []
 
 
 @pytest.mark.parametrize("activity", ["working", "approval"])
@@ -664,9 +1237,9 @@ def agent_turns(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     seen: list[dict[str, Any]] = []
     monkeypatch.setattr(settings, "local_mode", False)
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
-    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username: None)
+    monkeypatch.setattr(agent_mod, "enforce_llm_balance", lambda job_store, username, **_: None)
     monkeypatch.setattr(agent_mod, "charge_chat_sandbox", lambda *a, **k: 0)
-    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda engine, username, cid: ("runner", ["exec_command"]))
+    monkeypatch.setattr(agent_mod, "chat_command_tools", lambda *_args, **_options: ("runner", ["exec_command"]))
     monkeypatch.setattr(agent_mod, "chat_runner", lambda engine, username, cid: pytest.fail("checkout box opened"))
 
     async def reply(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -705,6 +1278,23 @@ def test_editor_turn_gets_none_of_the_owner_tools(agent_turns: list[dict[str, An
     assert owner["feedback_target"] is not None
     assert owner["change_environment"] is not None
     assert owner["wizard_state"]["repository"] == "alice/private"
+
+
+def test_editor_turn_gets_no_custom_instructions(
+    monkeypatch: pytest.MonkeyPatch, agent_turns: list[dict[str, Any]]
+) -> None:
+    """The owner's turn uses the owner's own instructions; an editor's turn in the owner's chat uses none."""
+    monkeypatch.setattr(agent_mod, "load_agent_instructions", lambda engine, username: f"for {username}")
+    store = _MemStore()
+    chat_id = _chat(store)
+    _client(store, _ALICE).post(
+        f"/agent/conversations/{chat_id}/sharing/members", json={"username": "bob", "role": "editor"}
+    )
+    body = {"user_message": "next", "chat_history": [], "wizard_state": {}, "conversation_id": chat_id}
+    for user in (_BOB, _ALICE):
+        resp = _agent_client(store, user).post("/optimizations/generalist-agent", json=body)
+        assert resp.status_code == 200, resp.text
+    assert [turn["custom_instructions"] for turn in agent_turns] == ["", "for alice"]
 
 
 def test_editor_setup_turn_opens_no_checkout_box(agent_turns: list[dict[str, Any]]) -> None:
@@ -901,10 +1491,12 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
     monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
     # SQLite ignores the claim's row lock, which on Postgres orders the claim
     # after any heartbeat write in flight; this lock stands in for it. It also
-    # covers every read: the threads share one SQLite connection, so a read's
-    # rollback could undo a heartbeat write that has not committed yet.
+    # covers every read and the reply save: the threads share one SQLite
+    # connection, so one thread's rollback could undo a write that another
+    # thread has not committed yet.
     row_lock = threading.Lock()
     write_activity = agent_mod._write_activity
+    persist_turn = agent_mod._persist_assistant_turn
 
     def locked_write(*args: Any) -> bool:
         """Write a heartbeat under the stand-in row lock.
@@ -917,6 +1509,19 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
         """
         with row_lock:
             return write_activity(*args)
+
+    def locked_persist(*args: Any, **kwargs: Any) -> int | None:
+        """Save the reply under the stand-in row lock.
+
+        Args:
+            *args: The ``_persist_assistant_turn`` arguments.
+            **kwargs: The ``_persist_assistant_turn`` keyword arguments.
+
+        Returns:
+            The new message's id.
+        """
+        with row_lock:
+            return persist_turn(*args, **kwargs)
 
     def locked_claim() -> agent_mod.TurnClaim:
         """Claim the turn under the stand-in row lock.
@@ -946,6 +1551,7 @@ async def test_a_running_turn_takes_its_mark_back_after_a_failed_later_claim(mon
             agent_mod._release_turn_claim(store, chat_id, claim)
 
     monkeypatch.setattr(agent_mod, "_write_activity", locked_write)
+    monkeypatch.setattr(agent_mod, "_persist_assistant_turn", locked_persist)
     store = _MemStore()
     chat_id = _chat(store)
     first = _turn_owner(store, chat_id, "alice", False)
@@ -1019,6 +1625,25 @@ class _Overlap:
                 return write_activity(*args)
 
         monkeypatch.setattr(agent_mod, "_write_activity", locked_write)
+        persist_turn = agent_mod._persist_assistant_turn
+
+        def locked_persist(*args: Any, **kwargs: Any) -> int | None:
+            """Save the reply under the stand-in row lock.
+
+            Without it, another thread's rollback on the shared connection can
+            drop the reply before its commit.
+
+            Args:
+                *args: The ``_persist_assistant_turn`` arguments.
+                **kwargs: The ``_persist_assistant_turn`` keyword arguments.
+
+            Returns:
+                The new message's id.
+            """
+            with self.lock:
+                return persist_turn(*args, **kwargs)
+
+        monkeypatch.setattr(agent_mod, "_persist_assistant_turn", locked_persist)
         monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *a, **k: None)
         self.store = _MemStore()
         self.chat_id = _chat(self.store)
@@ -1096,12 +1721,15 @@ class _Overlap:
 
         return await asyncio.to_thread(locked)
 
-    def turn(self, source: AsyncIterator[dict[str, Any]], claim: agent_mod.TurnClaim) -> AsyncIterator[dict[str, Any]]:
+    def turn(
+        self, source: AsyncIterator[dict[str, Any]], claim: agent_mod.TurnClaim, sender: str = "alice"
+    ) -> AsyncIterator[dict[str, Any]]:
         """Wrap a turn's events as the router does.
 
         Args:
             source: The turn's events.
             claim: The turn's claim.
+            sender: Who sent the turn and pays for it.
 
         Returns:
             The wrapped stream.
@@ -1113,6 +1741,7 @@ class _Overlap:
             title="Plan",
             claimed_beat=claim.beat,
             claim_overlaps=claim.overlaps,
+            turn_end=agent_mod.TurnEnd(owner=sender),
         )
 
     async def wait_for_working(self, after: datetime) -> None:

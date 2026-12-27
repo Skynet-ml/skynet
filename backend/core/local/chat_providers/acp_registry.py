@@ -28,23 +28,26 @@ import os
 import platform
 import re
 import shutil
-import signal
 import stat
 import sys
 import tempfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
 import httpx
 
 from core.config import settings
+from core.local import cli_settings
 from core.local.chat_providers.acp import AcpChatProvider, AcpError, prompt_usage
 from core.local.chat_providers.base import Notice, ProviderEvent, ProviderModel, ToolKind, UsageUpdated
-from core.local.claude_code import find_cli, search_path
+from core.local.chat_providers.kept_clis import kill_cli
+from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
+from core.local.cli_commands import CliCommand
 from core.local.cli_probe import cli_env
+from core.platform_compat import IS_WINDOWS, new_group_kwargs
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +62,7 @@ _ARCHIVE_TIMEOUT_SECONDS = 20 * 60.0
 _INSTALL_TIMEOUT_SECONDS = 20 * 60.0
 # T3 searches reuse an index younger than this; a launch always uses the newest index it has.
 _REFRESH_AGE_SECONDS = 5 * 60.0
+_FRESH_SECONDS = 60 * 60.0
 _LOCK_RETRIES = 300
 _LOCK_DELAY_SECONDS = 0.1
 _LOCK_STALE_SECONDS = 5 * 60.0
@@ -507,7 +511,8 @@ def _executable_in_root(root: Path, executable: Path, make_executable: bool = Fa
     if make_executable:
         real.chmod(0o755)
     info = real.stat()
-    if not stat.S_ISREG(info.st_mode) or not info.st_mode & 0o111:
+    # Windows has no executable bit.
+    if not stat.S_ISREG(info.st_mode) or not (IS_WINDOWS or info.st_mode & 0o111):
         raise RegistryError("archive_invalid", "The agent's command is not a regular executable file.")
     return real
 
@@ -528,20 +533,18 @@ async def _run(command: str, args: list[str], env: dict[str, str], limit: int = 
         RegistryError: When it fails, times out or prints too much.
     """
     proc = await asyncio.create_subprocess_exec(
-        command,
+        *cli_argv(command),
         *args,
         env=env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
-        start_new_session=True,
+        **new_group_kwargs(),
     )
     try:
         stdout, stderr = await asyncio.wait_for(proc.communicate(), _INSTALL_TIMEOUT_SECONDS)
     except (TimeoutError, asyncio.CancelledError):
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        await proc.wait()
+        await kill_cli(proc)
         raise
     name = Path(command).name
     if proc.returncode != 0:
@@ -550,6 +553,18 @@ async def _run(command: str, args: list[str], env: dict[str, str], limit: int = 
     if len(stdout) > limit:
         raise RegistryError("install_failed", f"{name} printed too much output.")
     return stdout.decode(errors="replace")
+
+
+def _bin_folder(root: Path) -> Path:
+    """Return the folder with the commands of a managed package prefix (T3 ``AcpRegistrySupport.ts``).
+
+    Args:
+        root: The prefix, ``npm`` or ``python``.
+
+    Returns:
+        ``<root>/bin``, or the prefix itself for npm on Windows.
+    """
+    return root if IS_WINDOWS and root.name == "npm" else root / "bin"
 
 
 class Catalog:
@@ -621,6 +636,14 @@ class Catalog:
             self._agents, self._fetched_at = agents, time.monotonic()
             return agents
 
+    def is_fresh(self) -> bool:
+        """Tell whether the index came from the registry in the last hour, not from an old copy.
+
+        Returns:
+            ``False`` when the last fetches failed, so the index may miss a new version.
+        """
+        return self._fetched_at > 0 and time.monotonic() - self._fetched_at < _FRESH_SECONDS
+
     async def _fetch(self) -> bytes:
         """Download the registry with T3's size cap.
 
@@ -663,17 +686,29 @@ class Catalog:
         Returns:
             Whether its command exists.
         """
+        return self.installed_command(agent) is not None
+
+    def installed_command(self, agent: dict[str, Any]) -> Path | None:
+        """Find the command of this version of the agent; nothing is installed.
+
+        Args:
+            agent: The agent.
+
+        Returns:
+            The command, or ``None`` when this version is not installed.
+        """
         distribution = resolve_distribution(agent, self.target)
         if distribution is None:
-            return False
+            return None
         if distribution["kind"] == "binary":
             segments = command_segments(distribution["binary"]["cmd"])
             root = self._version_root(agent) / distribution["target"]
-            return segments is not None and root.joinpath(*segments).is_file()
-        return self._installed_package(agent, distribution["kind"], distribution["package"]) is not None
+            command = root.joinpath(*segments) if segments is not None else None
+            return command if command is not None and command.is_file() else None
+        return self._installed_package(agent, distribution["kind"], distribution["package"])
 
-    def installed_any_version(self, agent: dict[str, Any]) -> bool:
-        """Tell whether Skynet ever installed the agent, so a version bump does not hide it.
+    def installed_versions(self, agent: dict[str, Any]) -> set[str]:
+        """List the versions of the agent that Skynet installed.
 
         A failed package install leaves its folder without a command, so that does not count.
 
@@ -681,13 +716,26 @@ class Catalog:
             agent: The agent.
 
         Returns:
+            Each version whose install has files.
+        """
+        versions = set()
+        for root in (self.tools_dir / agent["id"]).glob("[!.]*/[!.]*"):
+            files = _bin_folder(root) if root.name in ("npm", "python") else root
+            # The npm prefix on Windows also holds the packages of an install that failed.
+            if files.is_dir() and any(files.glob("*.cmd") if files == root and root.name == "npm" else files.iterdir()):
+                versions.add(unquote(root.parent.name))
+        return versions
+
+    def installed_any_version(self, agent: dict[str, Any]) -> bool:
+        """Tell whether Skynet ever installed the agent, so a version bump does not hide it.
+
+        Args:
+            agent: The agent.
+
+        Returns:
             Whether any version's install has files.
         """
-        for root in (self.tools_dir / agent["id"]).glob("[!.]*/[!.]*"):
-            files = root / "bin" if root.name in ("npm", "python") else root
-            if files.is_dir() and any(files.iterdir()):
-                return True
-        return False
+        return bool(self.installed_versions(agent))
 
     def runner_available(self, agent: dict[str, Any]) -> bool:
         """Tell whether the agent can run here (T3 ``inspect`` short of ``missing_runner``).
@@ -881,19 +929,22 @@ class Catalog:
         Raises:
             RegistryError: When an entry is unsafe or a tool fails.
         """
-        env = {**cli_env(), "PATH": search_path()}
-        if kind == "zip":
+        env = {**cli_env(), **windows_env(), "PATH": search_path()}
+        # The tar of Windows reads zip files too, and a full path keeps out another tar on PATH (T3 does the same).
+        tar = str(Path(os.environ["SYSTEMROOT"]) / "System32/tar.exe") if IS_WINDOWS else "tar"
+        unzip = kind == "zip" and not IS_WINDOWS
+        if unzip:
             listing = await _run("unzip", ["-Z1", str(archive)], env)
         else:
-            flag = "-tzf" if kind == "tar_gz" else "-tjf"
-            listing = await _run("tar", [flag, str(archive)], env)
+            flag = {"tar_gz": "-tzf", "zip": "-tf"}.get(kind, "-tjf")
+            listing = await _run(tar, [flag, str(archive)], env)
         if not safe_archive_entries(listing):
             raise RegistryError("archive_invalid", f"The {agent_id} archive has an unsafe path.")
-        if kind == "zip":
+        if unzip:
             await _run("unzip", ["-q", str(archive), "-d", str(root)], env)
         else:
-            flag = "-xzf" if kind == "tar_gz" else "-xjf"
-            await _run("tar", [flag, str(archive), "-C", str(root)], env)
+            flag = {"tar_gz": "-xzf", "zip": "-xf"}.get(kind, "-xjf")
+            await _run(tar, [flag, str(archive), "-C", str(root)], env)
 
     def _package_root(self, agent: dict[str, Any], kind: str) -> Path:
         """Return the managed package prefix (T3 ``packageInstallRoot``).
@@ -921,22 +972,26 @@ class Catalog:
             The command, or ``None`` when it is not installed.
         """
         root = self._package_root(agent, kind)
+        folder = _bin_folder(root)
         name, version = _package_identity(spec, kind)
         if kind == "uvx":
-            return next(
-                (root / "bin" / n for n in _command_candidates(agent["id"], name) if (root / "bin" / n).is_file()), None
-            )
-        manifest_path = root / "lib" / "node_modules" / name / "package.json"
+            suffix = ".exe" if IS_WINDOWS else ""
+            files = (folder / f"{n}{suffix}" for n in _command_candidates(agent["id"], name))
+            return next((file for file in files if file.is_file()), None)
+        manifest_path = (root if IS_WINDOWS else root / "lib") / "node_modules" / name / "package.json"
         try:
             if manifest_path.stat().st_size > _MAX_MANIFEST_BYTES:
                 return None
-            manifest = json.loads(manifest_path.read_text())
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return None
         if not isinstance(manifest, dict) or manifest.get("name") != name or manifest.get("version") != version:
             return None
         command = _npm_command_name(agent["id"], name, manifest)
-        return root / "bin" / command if command and (root / "bin" / command).is_file() else None
+        if not command:
+            return None
+        file = folder / (f"{command}.cmd" if IS_WINDOWS else command)
+        return file if file.is_file() else None
 
     async def _ensure_package(self, agent: dict[str, Any], kind: str, spec: str) -> tuple[Path, str]:
         """Install an npm or uv package into Skynet's own prefix (T3 ``ensureGlobalPackage``).
@@ -959,10 +1014,10 @@ class Catalog:
         existing = self._installed_package(agent, kind, spec)
         root = self._package_root(agent, kind)
         if existing is not None:
-            return existing, str(root / "bin")
+            return existing, str(_bin_folder(root))
         root.mkdir(parents=True, exist_ok=True)
         path = os.pathsep.join([str(Path(manager).parent), search_path()])
-        env = {k: v for k, v in cli_env().items() if k.lower() != "npm_config_prefix"} | {"PATH": path}
+        env = {k: v for k, v in cli_env().items() if k.lower() != "npm_config_prefix"} | windows_env() | {"PATH": path}
         if kind == "npx":
             env["npm_config_prefix"] = str(root)
             args = ["install", "--global", spec, "--prefix", str(root)]
@@ -973,7 +1028,7 @@ class Catalog:
         installed = self._installed_package(agent, kind, spec)
         if installed is None:
             raise RegistryError("install_failed", f"{spec} installed, but its command was not found.")
-        return installed, str(root / "bin")
+        return installed, str(_bin_folder(root))
 
 
 def _launch_identity(agent: dict[str, Any], target: str | None) -> str:
@@ -1133,8 +1188,21 @@ class RegistryChatProvider(AcpChatProvider):
         super().__init__(binary)
         self._launch: tuple[list[str], dict[str, str], str | None] = ([], {}, None)
 
+    @property
+    def auth_method(self) -> str | None:  # ty: ignore[incompatible-property-override]
+        """Return the sign-in method that the user chose, when the running agent offers it.
+
+        Returns:
+            The method's id, or ``None`` to let the agent use the sign-in that it has.
+        """
+        chosen = cli_settings.value_for(self.provider_id, "signInMethod")
+        offered = self._init.get("authMethods") or []
+        return chosen if any(_record(method).get("id") == chosen for method in offered) else None
+
     async def _start(self, cwd: Path, env: dict[str, str]) -> None:
         """Install the agent when needed, then start it through the ACP client (T3 ``makeAcpRegistryRuntime``).
+
+        The user's own program replaces the installed command and keeps the registry's arguments.
 
         Args:
             cwd: The process's working folder.
@@ -1144,11 +1212,18 @@ class RegistryChatProvider(AcpChatProvider):
             AcpError: When the agent cannot be installed.
         """
         assert self.catalog is not None
-        try:
-            command, args, dist_env, bin_dir = await self.catalog.resolve(self.agent_id)
-        except (RegistryError, OSError) as exc:
-            raise AcpError(f"could not install {self.agent_id}: {exc}") from exc
-        self._binary, self._launch = command, (args, dist_env, bin_dir)
+        program = cli_settings.own_program(self.provider_id)
+        if program is not None:
+            agent = self.catalog.agent(self.agent_id)
+            distribution = (resolve_distribution(agent, self.catalog.target) if agent else None) or {}
+            self._binary = program
+            self._launch = list(distribution.get("args") or []), dict(distribution.get("env") or {}), None
+        else:
+            try:
+                command, args, dist_env, bin_dir = await self.catalog.resolve(self.agent_id)
+            except (RegistryError, OSError) as exc:
+                raise AcpError(f"could not install {self.agent_id}: {exc}") from exc
+            self._binary, self._launch = command, (args, dist_env, bin_dir)
         await super()._start(cwd, env)
 
     def launch_args(self) -> list[str]:
@@ -1160,16 +1235,17 @@ class RegistryChatProvider(AcpChatProvider):
         return self._launch[0]
 
     def launch_env(self) -> dict[str, str]:
-        """Return this process's full environment plus the distribution's env, package bin folder first.
+        """Return the allow-listed environment plus the user's and the distribution's, package bin folder first.
 
-        T3 passes the full host environment, so agents see their own API-key variables.
+        The backend's own environment holds its database address and signing secrets, so a
+        third-party agent must never get all of it.
 
         Returns:
             The environment.
         """
         _args, dist_env, bin_dir = self._launch
         path = os.pathsep.join([bin_dir, search_path()]) if bin_dir else search_path()
-        return {**os.environ, "PATH": path, **dist_env}
+        return {**cli_env(), **cli_settings.user_env(self.provider_id), "PATH": path, **dist_env}
 
     def client_capabilities(self) -> dict[str, Any]:
         """Add T3's ``plan`` capability and the agent's capability meta.
@@ -1373,10 +1449,12 @@ class RegistryProviderFactory:
         """Return whether the agent is in the index and can run on this host.
 
         Returns:
-            Whether a distribution fits and its runner is installed.
+            Whether a distribution fits and its runner is installed, or the user set a program.
         """
         agent = self._catalog.agent(self._agent_id)
-        return agent is not None and self._catalog.runner_available(agent)
+        if agent is None:
+            return False
+        return self._catalog.runner_available(agent) or cli_settings.own_program(self.provider_id) is not None
 
     def installed(self) -> bool:
         """Return whether Skynet already installed this agent's current version.
@@ -1387,6 +1465,15 @@ class RegistryProviderFactory:
         agent = self._catalog.agent(self._agent_id)
         return agent is not None and self._catalog.installed(agent)
 
+    def installed_command(self) -> Path | None:
+        """Return the command of this agent's current version that Skynet installed.
+
+        Returns:
+            The command, or ``None`` when there is none.
+        """
+        agent = self._catalog.agent(self._agent_id)
+        return self._catalog.installed_command(agent) if agent else None
+
     def installed_any_version(self) -> bool:
         """Return whether Skynet installed this agent before, in any version.
 
@@ -1396,6 +1483,15 @@ class RegistryProviderFactory:
         agent = self._catalog.agent(self._agent_id)
         return agent is not None and self._catalog.installed_any_version(agent)
 
+    def installed_versions(self) -> set[str]:
+        """Return the versions of this agent that Skynet installed.
+
+        Returns:
+            See :meth:`Catalog.installed_versions`; empty when the index no longer has the agent.
+        """
+        agent = self._catalog.agent(self._agent_id)
+        return self._catalog.installed_versions(agent) if agent else set()
+
     def agent(self) -> dict[str, Any] | None:
         """Return the agent's registry entry.
 
@@ -1403,6 +1499,22 @@ class RegistryProviderFactory:
             The entry, or ``None`` when the index no longer has it.
         """
         return self._catalog.agent(self._agent_id)
+
+    def index_is_fresh(self) -> bool:
+        """Tell whether the agent's index entry is recent.
+
+        Returns:
+            See :meth:`Catalog.is_fresh`.
+        """
+        return self._catalog.is_fresh()
+
+    async def install(self) -> None:
+        """Install the index's version of the agent when it is missing.
+
+        Raises:
+            RegistryError: When the install fails.
+        """
+        await self._catalog.resolve(self._agent_id)
 
     async def list_models(self) -> list[ProviderModel]:
         """Return the installed agent's models; an agent not yet installed offers its default model.
@@ -1415,9 +1527,26 @@ class RegistryProviderFactory:
         agent = self._catalog.agent(self._agent_id)
         if agent is None:
             return []
-        if not self._catalog.installed(agent):
+        if not self._catalog.installed(agent) and cli_settings.own_program(self.provider_id) is None:
             return [ProviderModel("default", "Default (installs on first use)")]
         return await self._session_class().list_models()
+
+    async def list_commands(self, env: Mapping[str, str]) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+        """Read the installed agent's slash commands, read in an empty folder; this never installs the agent.
+
+        Args:
+            env: Not used: an agent has one account.
+
+        Yields:
+            The commands so far, and whether the list is full; nothing when the agent is not installed or gave no
+            list.
+        """
+        if not self.installed():
+            return
+        with tempfile.TemporaryDirectory(prefix="skynet-acp-", ignore_cleanup_errors=True) as empty:
+            async with contextlib.aclosing(self._session_class().list_commands(Path(empty))) as lists:
+                async for listed in lists:
+                    yield listed
 
     def create(self) -> RegistryChatProvider:
         """Return a new session.

@@ -1,11 +1,18 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { isWindows, type Platform } from "./platform";
 
 export interface LocalSecrets {
   pgPassword: string;
   backendAuthSecret: string;
   authSecret: string;
+}
+
+/** Encrypts the secrets for this Windows user (DPAPI). index.ts passes Electron's; other systems have none. */
+export interface SecretsCipher {
+  encryptString(text: string): Buffer;
+  decryptString(data: Buffer): string;
 }
 
 export const SECRETS_FILE = "secrets.json";
@@ -53,13 +60,22 @@ function isComplete(value: unknown): value is LocalSecrets {
  * An old `secrets.bin` is not decrypted, because that would open the same
  * prompt. New secrets replace it. startPostgres sets the new password on the
  * existing volume, so the data stays; only local web sessions sign out once.
+ *
+ * Windows has no file mode 0600 and DPAPI never asks for a password, so there
+ * the file holds `{"dpapi": "<base64>"}`. Without a cipher it throws.
  */
-export function loadOrCreateSecrets(dataDir: string): { secrets: LocalSecrets; created: boolean; replacedLegacy: boolean } {
+export function loadOrCreateSecrets(
+  dataDir: string,
+  cipher: SecretsCipher | null = null,
+  platform?: Platform,
+): { secrets: LocalSecrets; created: boolean; replacedLegacy: boolean } {
   const file = path.join(dataDir, SECRETS_FILE);
+  if (isWindows(platform) && !cipher) throw new Error("Windows cannot encrypt the local secrets.");
   if (fs.existsSync(file)) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (cipher) parsed = JSON.parse(cipher.decryptString(Buffer.from(String((parsed as { dpapi?: unknown }).dpapi), "base64")));
     } catch (err) {
       throw new Error(`${file} cannot be read (${(err as Error).message}). ${recoveryHint(file)}`);
     }
@@ -69,23 +85,28 @@ export function loadOrCreateSecrets(dataDir: string): { secrets: LocalSecrets; c
     return { secrets: parsed, created: false, replacedLegacy: false };
   }
   const secrets = generate();
+  const text = JSON.stringify(secrets);
+  const content = cipher ? JSON.stringify({ dpapi: cipher.encryptString(text).toString("base64") }) : text;
   ensurePrivateDir(dataDir);
   const tmp = `${file}.tmp`;
   fs.rmSync(tmp, { force: true });
   // fsync before and after the rename, so a crash cannot leave an empty secrets.json.
   const fd = fs.openSync(tmp, "wx", 0o600);
   try {
-    fs.writeFileSync(fd, JSON.stringify(secrets));
+    fs.writeFileSync(fd, content);
     fs.fsyncSync(fd);
   } finally {
     fs.closeSync(fd);
   }
   fs.renameSync(tmp, file);
-  const dirFd = fs.openSync(dataDir, "r");
-  try {
-    fs.fsyncSync(dirFd);
-  } finally {
-    fs.closeSync(dirFd);
+  // Windows refuses to sync a folder (EPERM).
+  if (!isWindows(platform)) {
+    const dirFd = fs.openSync(dataDir, "r");
+    try {
+      fs.fsyncSync(dirFd);
+    } finally {
+      fs.closeSync(dirFd);
+    }
   }
   const legacy = path.join(dataDir, LEGACY_SECRETS_FILE);
   const replacedLegacy = fs.existsSync(legacy);
@@ -103,11 +124,26 @@ export const STACK_SECRETS_FILE = "stack-secrets.json";
  */
 export const SECRET_ENV_KEYS = ["REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "AUTH_SECRET"] as const;
 
-export type StackSecrets = Record<(typeof SECRET_ENV_KEYS)[number], string>;
+export type StackSecrets = Record<(typeof SECRET_ENV_KEYS)[number], string> & DevSecrets;
+
+/** Provider keys of a dev run. A packaged app never reads them. */
+export type DevSecrets = { SONIOX_API_KEY?: string };
+
+/** The developer's own file in the data folder; dev mode refuses .env files in the checkout. */
+export const DEV_SECRETS_FILE = "dev-secrets.json";
+
+/** Read the dictation key of a dev run, or nothing when the file is absent. */
+export function loadDevSecrets(dataDir: string): DevSecrets {
+  const file = path.join(dataDir, DEV_SECRETS_FILE);
+  if (!fs.existsSync(file)) return {};
+  const key: unknown = JSON.parse(fs.readFileSync(file, "utf8")).SONIOX_API_KEY;
+  return typeof key === "string" && key ? { SONIOX_API_KEY: key } : {};
+}
 
 /**
- * Write the stack's secrets to a 0600 JSON file in the private data folder, and
- * return its path. The children get only the path, in APP_SECRETS_FILE.
+ * Write the stack's secrets to a 0600 JSON file in a private folder, and return
+ * its path. The text is plain, so on Windows the folder must not be in the
+ * roaming profile. The children get only the path, in APP_SECRETS_FILE.
  * The file is written again on every start, so it follows the current secrets.
  */
 export function writeStackSecrets(dataDir: string, values: StackSecrets): string {

@@ -1,15 +1,18 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import type { OpenDialogOptions, OpenDialogReturnValue } from "electron";
+import { isWindows, pathOf, type Platform } from "./platform";
+import { isNetworkPath, isStorableName } from "./platform/paths";
 
 /**
  * True for a folder name the web app may create: one plain path segment.
  * No separators, no "..", no NUL, no surrounding spaces, and at most 255 bytes
- * (the macOS name limit).
+ * (the macOS name limit). On Windows also no reserved name or character.
  */
-export function isValidFolderName(name: unknown): name is string {
+export function isValidFolderName(name: unknown, platform?: Platform): name is string {
   if (typeof name !== "string" || name.length === 0 || name !== name.trim()) return false;
-  if (name === "." || name.includes("..") || /[/\\\0]/.test(name)) return false;
+  if (name === "." || name.includes("..") || /[/\\\0]/.test(name) || !isStorableName(name, platform)) return false;
   return Buffer.byteLength(name, "utf8") <= 255;
 }
 
@@ -103,6 +106,24 @@ export function rememberPickedFolder(
   return folder;
 }
 
+/**
+ * Let the user pick the path of a settings field, and return it. Return null
+ * when the call is not from the app page or the user cancels. The path does
+ * not go on the picked-folder list, so a chat gets no access to it.
+ */
+export async function pickSettingsPath(
+  fromAppPage: boolean,
+  kind: unknown,
+  showOpenDialog: (options: OpenDialogOptions) => Promise<OpenDialogReturnValue>,
+): Promise<string | null> {
+  if (!fromAppPage) return null;
+  const result = await showOpenDialog({
+    // Links stay links: a CLI in /opt/homebrew/bin must not become the path of its current version.
+    properties: [kind === "file" ? "openFile" : "openDirectory", "showHiddenFiles", "noResolveAliases"],
+  });
+  return result.canceled ? null : (result.filePaths[0] ?? null);
+}
+
 // A plain click opens a file in its default app. Only these document types
 // open; any other type (a script, an app, a page, a share link) could run code
 // or reach out through its handler, so it is shown in Finder instead.
@@ -119,8 +140,44 @@ const DOCUMENT_EXTS = new Set([
  * the folder (through ".." or a link).
  */
 export function resolvePickedFile(stateDir: string, folder: unknown, file: unknown): string | null {
-  if (typeof folder !== "string" || typeof file !== "string" || !path.isAbsolute(folder) || !file) return null;
-  if (file.includes("\0") || folder.includes("\0")) return null;
+  return resolveWithPickedRoot(stateDir, folder, file)?.target ?? null;
+}
+
+/**
+ * True when `child` is `parent` or below it. A drive root ("D:\\") and a share
+ * root on Windows end with a separator already, and a share has both spellings.
+ */
+function isInside(child: string, parent: string, platform?: Platform): boolean {
+  if (!isWindows(platform)) return child === parent || child.startsWith(`${parent}/`);
+  const closed = (dir: string) => (dir.endsWith("\\") ? dir : `${dir}\\`);
+  return closed(child).startsWith(closed(parent));
+}
+
+/** True for a name with a second ":" on Windows. NTFS reads the rest as a stream, and `.git::$INDEX_ALLOCATION` is the `.git` folder. */
+function namesStream(name: string, platform?: Platform): boolean {
+  return isWindows(platform) && name.replace(/^[a-z]:/i, "").includes(":");
+}
+
+/** True for a path on another computer that the user did not pick. Check it before realpath, which already contacts that computer. */
+function isUnpickedNetworkPath(name: string, picked: string[], platform?: Platform): boolean {
+  const full = pathOf(platform).normalize(name);
+  return isNetworkPath(name, platform) && !picked.some((entry) => isInside(full, entry, platform));
+}
+
+/**
+ * As `resolvePickedFile`, and also return the picked folder that allows the
+ * read. Check a file's parts from that folder: the page names `folder`, so
+ * `<picked>/.git` as the folder would hide the private part.
+ */
+export function resolveWithPickedRoot(
+  stateDir: string,
+  folder: unknown,
+  file: unknown,
+  platform?: Platform,
+): { target: string; pickedRoot: string } | null {
+  const { isAbsolute, join, resolve } = pathOf(platform);
+  if (typeof folder !== "string" || typeof file !== "string" || !isAbsolute(folder) || !file) return null;
+  if ([folder, file].some((name) => name.includes("\0") || namesStream(name, platform))) return null;
   let picked: string[] = [];
   try {
     const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
@@ -128,14 +185,44 @@ export function resolvePickedFile(stateDir: string, folder: unknown, file: unkno
   } catch {
     return null;
   }
-  const inside = (child: string, parent: string) => child === parent || child.startsWith(parent + path.sep);
+  if ([folder, file].some((name) => isUnpickedNetworkPath(name, picked, platform))) return null;
   try {
     const root = fs.realpathSync(folder);
-    if (!picked.some((entry) => inside(root, entry))) return null;
-    const target = fs.realpathSync(file.startsWith("~/") ? path.join(os.homedir(), file.slice(2)) : path.resolve(root, file));
-    return inside(target, root) && fs.statSync(target).isFile() ? target : null;
+    // The outermost entry, so a second pick below it cannot hide a part either.
+    const pickedRoot = picked.filter((entry) => isInside(root, entry, platform)).sort((a, b) => a.length - b.length)[0];
+    if (pickedRoot === undefined) return null;
+    const target = fs.realpathSync(file.startsWith("~/") ? join(os.homedir(), file.slice(2)) : resolve(root, file));
+    return isInside(target, root, platform) && fs.statSync(target).isFile() ? { target, pickedRoot } : null;
   } catch {
     return null;
+  }
+}
+
+/**
+ * Show a picked folder in Finder, for a chat's "Open in" menu. Return false
+ * when `folder` is not on the picked-folder list (or below an entry), is
+ * missing, or is not a directory. It never opens the folder: on macOS an app
+ * bundle is a directory, and opening one starts the app.
+ */
+export async function revealPickedFolder(
+  stateDir: string,
+  folder: unknown,
+  shell: Pick<FileShell, "showItemInFolder">,
+  platform?: Platform,
+): Promise<boolean> {
+  if (typeof folder !== "string" || !pathOf(platform).isAbsolute(folder)) return false;
+  if (folder.includes("\0") || namesStream(folder, platform)) return false;
+  let picked: string[] = [];
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(path.join(stateDir, PICKED_FOLDERS_FILE), "utf8"));
+    if (Array.isArray(parsed)) picked = parsed.filter((entry): entry is string => typeof entry === "string");
+    if (isUnpickedNetworkPath(folder, picked, platform)) return false;
+    const root = fs.realpathSync(folder);
+    if (!picked.some((entry) => isInside(root, entry, platform)) || !fs.statSync(root).isDirectory()) return false;
+    shell.showItemInFolder(root);
+    return true;
+  } catch {
+    return false;
   }
 }
 

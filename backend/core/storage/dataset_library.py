@@ -24,6 +24,8 @@ from typing import Any, Protocol
 from uuid import uuid4
 
 from sqlalchemy import delete, select
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
@@ -153,20 +155,16 @@ class PostgresDatasetBlobStore:
             blob: Encoded bytes plus their content-type and compression.
         """
         with Session(self._engine) as session:
-            existing = session.get(DatasetBlobModel, dataset_id)
-            if existing is None:
-                session.add(
-                    DatasetBlobModel(
-                        dataset_id=dataset_id,
-                        content_type=blob.content_type,
-                        compression=blob.compression,
-                        data=blob.data,
-                    )
+            # One upsert: a read first would load the whole old file only to pick insert or update.
+            insert = postgres_insert if session.get_bind().dialect.name == "postgresql" else sqlite_insert
+            encoded = {"content_type": blob.content_type, "compression": blob.compression, "data": blob.data}
+            statement = insert(DatasetBlobModel).values(dataset_id=dataset_id, **encoded)
+            session.execute(
+                statement.on_conflict_do_update(
+                    index_elements=[DatasetBlobModel.dataset_id],
+                    set_={name: statement.excluded[name] for name in encoded},
                 )
-            else:
-                existing.content_type = blob.content_type
-                existing.compression = blob.compression
-                existing.data = blob.data
+            )
             session.commit()
 
     def get(self, dataset_id: str) -> DatasetBlob | None:

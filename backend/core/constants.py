@@ -137,3 +137,7 @@ HARDENING_DEFAULT_ROUND_CAP_USD = 2.0
 HARDENING_UNSURE_CONFIDENCE = 0.7
 # The exploit suite lives in the user's repository, one folder per exploit (D44).
 HARDENING_EXPLOITS_DIR = ".optimize/exploits"
+
+# The hidden user row of the turn that streams what a chat's kept Claude Code CLI began by itself
+# after its background subagents ended (frontend ``features/agent-panel/lib/screen-agent.ts``).
+WAKE_MARK = "[The background work finished; I typed nothing.]"

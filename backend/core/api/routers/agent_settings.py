@@ -37,15 +37,19 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 
 SettingsTab = Literal[
     "wizard",
+    "chat",
     "account",
     "notifications",
     "security",
     "privacy",
     "billing",
     "usage",
+    "clis",
     "providers",
     "connectors",
     "secrets",
+    "mods",
+    "skills",
     "api",
     "admin",
 ]
@@ -68,12 +72,14 @@ ProtectedAction = Literal[
 ]
 
 MASK = "••••"
-# Must match WEB_ONLY_SETTINGS_TABS and LINKED_ONLY_SETTINGS_TABS in
+# Must match WEB_ONLY_, LINKED_ONLY_ and MAC_ONLY_SETTINGS_TABS in
 # frontend/src/shared/lib/hosted-features.ts. The Mac app never shows the
 # web-only tabs (its local sign-in is a placeholder), and shows the
-# linked-only tabs only while a hosted account is linked.
+# linked-only tabs only while a hosted account is linked. The hosted service
+# never shows the Mac-only tabs.
 _WEB_ONLY_TABS = frozenset({"security"})
-_LINKED_ONLY_TABS = frozenset({"billing"})
+_LINKED_ONLY_TABS = frozenset({"billing", "skills"})
+_MAC_ONLY_TABS = frozenset({"clis"})
 # Key names whose values are credentials. ``last4`` and ``has_*`` flags stay
 # readable because the settings UI already shows them.
 _SECRET_KEY = re.compile(r"secret|token|password|passwd|api_?key|private|otpauth|recovery|hash|cookie", re.IGNORECASE)
@@ -310,11 +316,11 @@ def create_agent_settings_router(*, job_store: Any = None) -> APIRouter:
             username: The caller.
 
         Returns:
-            No tabs on the hosted service. In the Mac app, the web-only tabs,
+            The Mac-only tabs on the hosted service. In the Mac app, the web-only tabs,
             plus the linked-only tabs while no hosted account is linked.
         """
         if not settings.local_mode:
-            return frozenset()
+            return _MAC_ONLY_TABS
         linked = job_store is not None and hosted_link.link_status(job_store.engine, username) is not None
         return _WEB_ONLY_TABS if linked else _WEB_ONLY_TABS | _LINKED_ONLY_TABS
 
@@ -340,7 +346,7 @@ def create_agent_settings_router(*, job_store: Any = None) -> APIRouter:
     def list_settings(user: AuthenticatedUserDep) -> dict[str, Any]:
         """Return every settings area with its tab, fields and allowed actions.
 
-        The Mac app leaves out the areas on the tabs it does not show.
+        The desktop app leaves out the areas on the tabs it does not show.
 
         Args:
             user: Authenticated caller.

@@ -1,5 +1,8 @@
 import en from "./locales/en.json";
 import { failedStep, runningFill, runningTime, STARTUP_STEPS, stepPhase, stepTime as formatStepTime, type Timeline } from "../shared/timeline";
+import { startGame, type Game } from "../../../frontend/src/shared/ui/evolution-runner/game";
+import { showFace } from "../../../frontend/src/shared/ui/evolution-runner/face";
+import { showPixels, spinRestart, type Look } from "../../../frontend/src/shared/ui/evolution-runner/pixel-font";
 import { mountWordmark, mountWordmarkPhrase } from "./wordmark";
 
 type Kind =
@@ -51,9 +54,21 @@ declare global {
 // app. The web app inside the window still follows the user's language.
 const PRIVACY_URL = "https://skynetml.com/privacy";
 
+/** The words for the computer that runs the app. Chromium reports "Win32" on every Windows, also on Arm. */
+function systemWords(platform: string): Record<string, string> {
+  return platform === "Win32" ? { system: "Windows", computer: "PC" } : { system: "Mac", computer: "Mac" };
+}
+
+/** On Windows the API loads the sandbox image when a run starts, so startup has no such step. */
+function startupSteps(platform: string): string[] {
+  return STARTUP_STEPS.filter((name) => platform !== "Win32" || name !== "sandbox");
+}
+
+const SYSTEM_WORDS = systemWords(navigator.platform);
+
 function t(key: string, vars: Record<string, string> = {}): string {
   const text = en[key as keyof typeof en] ?? key;
-  return text.replace(/\{(\w+)\}/g, (_, name: string) => vars[name] ?? "");
+  return text.replace(/\{(\w+)\}/g, (_, name: string) => vars[name] ?? SYSTEM_WORDS[name] ?? "");
 }
 
 const seconds = (n: string) => t("timeline.seconds", { n });
@@ -729,6 +744,8 @@ function movesToWelcome(prev: State | null, next: State, wasOnSignInScreen: bool
 
 // The startup timeline's height, so the window keeps one height from startup through sign-in.
 const WELCOME_HEIGHT = 368;
+// The no-connection page with its game.
+const OFFLINE_HEIGHT = 480;
 const SIGN_IN_MIN_PADDING = 24;
 
 /** The sign-in step's window height: the startup height, or more when its content needs the room. */
@@ -805,9 +822,8 @@ function show(state: State): void {
     // Without a connection no sign-in can work, so the window shows only the no-connection page.
     const offline = showsOffline(state);
     const welcome = !offline && state.signIn === "signed_out" && !welcomeDone;
-    const offlinePage = document.getElementById("offline") as HTMLElement;
     const offlineAppears = offline && offlinePage.hidden;
-    offlinePage.hidden = !offline;
+    if (offline) offlinePage.hidden = false;
     (document.getElementById("welcome") as HTMLElement).hidden = !welcome;
     (document.getElementById("signin-step") as HTMLElement).hidden = welcome || offline;
     const key = `${state.signIn}:${state.error ?? ""}`;
@@ -816,11 +832,15 @@ function show(state: State): void {
       (document.getElementById("signin-card") as HTMLElement).replaceChildren(...signInCard(state));
     }
     // The button describes the page, so a screen reader reads why the page changed.
-    if (offlineAppears) (document.getElementById("offline-retry") as HTMLElement).focus();
-    void window.skynetDesktop.fit(welcome || offline ? WELCOME_HEIGHT : signInHeight());
+    // With the game, the page itself takes the focus: Space on the button would not jump.
+    if (!offline) endOfflinePage();
+    else if (offlineAppears) startOfflinePage();
+    if (offlineAppears) (offlineGame ? offlinePage : offlineRetry).focus();
+    void window.skynetDesktop.fit(offlineGame ? OFFLINE_HEIGHT : welcome || offline ? WELCOME_HEIGHT : signInHeight());
     return;
   }
   signInCardKey = "";
+  endOfflinePage();
   if (bootPhase === "pending" && (state.kind === "checking" || state.kind === "starting")) {
     bootPhase = "intro";
     setTimeout(() => {
@@ -834,7 +854,7 @@ function show(state: State): void {
   document.body.toggleAttribute("data-failed", failed);
   const timeline: Timeline | null =
     isProgress(state) || failed
-      ? (state.timeline ?? { steps: STARTUP_STEPS.map((name) => ({ name })), firstLaunch: false })
+      ? (state.timeline ?? { steps: startupSteps(navigator.platform).map((name) => ({ name })), firstLaunch: false })
       : null;
   // The startup timeline fills the whole window, edge to edge.
   document.body.toggleAttribute("data-starting", timeline !== null);
@@ -878,6 +898,7 @@ new ResizeObserver(() => {
 }).observe(setup);
 
 mountWordmark(document.getElementById("welcome-wordmark") as HTMLElement);
+(document.getElementById("welcome-title") as HTMLElement).setAttribute("aria-label", `Skynet ${t("welcome.for_system")}`);
 mountWordmarkPhrase(document.getElementById("signin-wordmark") as HTMLElement, "SIGN IN TO SKYNET");
 document.getElementById("welcome-start")?.addEventListener("click", () => {
   welcomeDone = true;
@@ -893,9 +914,85 @@ document.getElementById("welcome-start")?.addEventListener("click", () => {
   });
 });
 
+// The web app's offline game (frontend/src/shared/layout/offline-screen.tsx).
+const offlinePage = document.getElementById("offline") as HTMLElement;
+let offlineGame: Game | null = null;
+
+function pixelSvg(): SVGSVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("shape-rendering", "crispEdges");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("fill", "currentColor");
+  svg.append(path);
+  return svg;
+}
+
+/** Text in square pixels, with the words themselves for a screen reader. */
+function pixelText(host: HTMLElement, text: string, look: Look): void {
+  const svg = pixelSvg();
+  host.append(el("span", { className: "sr-only", text }), svg);
+  showPixels(svg, text, look);
+}
+
+const offlineFace = pixelSvg();
+(document.getElementById("offline-face") as HTMLElement).append(offlineFace);
+let stopFace = () => {};
+pixelText(document.getElementById("offline-title") as HTMLElement, t("offline.title"), "title");
+pixelText(document.getElementById("offline-body") as HTMLElement, t("offline.body"), "text");
+(document.getElementById("offline-hint") as HTMLElement).textContent = t("offline.hint");
+const offlineOver = document.getElementById("offline-over") as HTMLElement;
+offlineOver.setAttribute("aria-hidden", "true");
+pixelText(offlineOver, t("offline.over"), "wide");
+const offlineRestart = document.getElementById("offline-restart") as HTMLButtonElement;
+offlineRestart.setAttribute("aria-label", t("offline.again"));
+offlineRestart.addEventListener("click", () => offlineGame?.restart());
+let endSpin = () => {};
+
+/** Show the words and the button over the field where a run ended. */
+function showOver(over: boolean): void {
+  offlineOver.hidden = !over;
+  offlineRestart.hidden = !over;
+  (document.getElementById("offline-status") as HTMLElement).textContent = over ? t("offline.over") : "";
+  endSpin();
+  if (!over) return;
+  const svg = pixelSvg();
+  offlineRestart.replaceChildren(svg);
+  endSpin = spinRestart(svg);
+}
+
+function startOfflinePage(): void {
+  stopFace = showFace(offlineFace);
+  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const canvas = document.getElementById("offline-game") as HTMLCanvasElement;
+  canvas.setAttribute("aria-label", t("offline.game"));
+  offlineGame = startGame(offlinePage, canvas, ({ status, night }) => {
+    // A change of day or night does not start the button's turn again.
+    if ((status === "over") === offlineOver.hidden) showOver(status === "over");
+    offlinePage.classList.toggle("is-night", night);
+  });
+}
+
+/** Hides the page and stops all that moves on it, so that the next connection loss starts it new. */
+function endOfflinePage(): void {
+  offlinePage.hidden = true;
+  stopFace();
+  offlineGame?.destroy();
+  offlineGame = null;
+  showOver(false);
+  offlinePage.classList.remove("is-night");
+}
+
+window.addEventListener("keydown", (event) => offlineGame?.keyDown(event));
+window.addEventListener("keyup", (event) => offlineGame?.keyUp(event));
+window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => offlineGame?.repaint());
+
 // "Try again" on the no-connection page. On an unreachable link check it asks
 // hosted again; after a failed email step it goes back to the sign-in page.
 const offlineRetry = document.getElementById("offline-retry") as HTMLButtonElement;
+const offlineRetryLabel = document.createElement("span");
+offlineRetry.append(offlineRetryLabel);
+pixelText(offlineRetryLabel, t("action.retry"), "button");
 // The sign-in call returns before the check ends, so the button stays busy
 // until the main process sends the check's result as a new state.
 let offlineRetryAt = 0;
@@ -909,7 +1006,7 @@ function endOfflineRetry(): void {
     offlineRetry.disabled = false;
     offlineRetry.querySelector(".spinner")?.remove();
     // Disabling the focused button moved focus to the body; a failed retry gives it back.
-    if (offlineRetry.offsetParent && document.activeElement === document.body) offlineRetry.focus();
+    if (offlineRetry.offsetParent && document.activeElement === document.body) (offlineGame ? offlinePage : offlineRetry).focus();
   }, Math.max(0, wait));
 }
 
@@ -922,7 +1019,7 @@ offlineRetry.addEventListener("click", () => {
     return document.querySelector<HTMLInputElement>("#signin-card input")?.focus();
   }
   offlineRetry.disabled = true;
-  offlineRetry.prepend(el("span", { className: "spinner spinner-on-primary" }));
+  offlineRetryLabel.prepend(el("span", { className: "spinner" }));
   offlineRetryAt = Date.now();
   void window.skynetDesktop.signIn().catch(endOfflineRetry);
 });

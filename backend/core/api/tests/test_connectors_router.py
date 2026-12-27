@@ -27,7 +27,7 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -930,6 +930,32 @@ def test_a_credential_dataset_preset_checks_the_credentials_first(
     assert json.loads(secret.access_token)["secret_key"] == "kg-secret"
 
 
+@pytest.mark.parametrize(
+    "way",
+    [
+        {"preset": "huggingface"},
+        {"preset": "langfuse", "credentials": {"public_key": "pk-lf-1", "secret_key": "kg-secret"}},
+    ],
+)
+@pytest.mark.parametrize("terms", [{"tool_approvals": {"*": "prompt"}}, {"tool_approvals": {}}, {"must_be_new": True}])
+def test_a_dataset_connection_refuses_the_terms_of_a_move(
+    bound_store: Any, monkeypatch: pytest.MonkeyPatch, way: dict[str, Any], terms: dict[str, Any]
+) -> None:
+    """Say so before a sign-in starts or a credential is checked: a dataset link cannot keep them."""
+    monkeypatch.setattr(settings, "hf_oauth_client_id", "client-123")
+    monkeypatch.setattr(settings, "app_public_url", "https://app.example")
+    client, store = bound_store
+    _with_mcp_routes(client)
+
+    with patch.object(langfuse, "verify_credentials") as never:
+        refused = client.post("/mcp/connections", json={"kind": "dataset", **terms, **way})
+
+    assert (refused.status_code, refused.json()["code"]) == (422, "mcp_connection.invalid_request")
+    never.assert_not_called()
+    assert ConnectorVault(store.engine).resolve("alice", "langfuse") is None
+    assert _connection_kinds(store) == []
+
+
 def test_a_dataset_preset_must_be_a_dataset_provider(bound_store: Any) -> None:
     """Refuse a ``dataset`` connection for a provider that has no dataset tools."""
     client, store = bound_store
@@ -1212,6 +1238,34 @@ def test_a_saved_token_of_a_retired_host_does_not_break_the_list(vault_key: str)
 
     assert listed.status_code == 200, listed.text
     assert "bitbucket" not in [entry["provider"] for entry in listed.json()["connectors"]]
+
+
+def test_the_list_reads_all_links_of_the_caller_with_one_query(vault_key: str) -> None:
+    """One read gives each link its own data, in provider order, and leaves the ciphertext in the database."""
+    client, store = _make_client()
+    vault = ConnectorVault(store.engine)
+    vault.save("alice", "notion", access_token="n", auth_method="oauth", account_label="notion-me", scopes="read")
+    vault.save("alice", "huggingface", access_token="h", auth_method="token", account_label="hf-me")
+    vault.mark_invalid("alice", "huggingface")
+    vault.save("bob", "langfuse", access_token="b", auth_method="token", account_label="bob")
+    statements: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_rest: statements.append(sql))
+
+    entries = client.get("/connectors").json()["connectors"]
+
+    assert len(statements) == 1
+    assert "ciphertext" not in statements[0]
+    assert [entry["provider"] for entry in entries] == ["huggingface", *registry.PROVIDERS]
+    linked = {
+        entry["provider"]: (entry["status"], entry["account_label"], entry["auth_method"])
+        for entry in entries
+        if entry["connected"]
+    }
+    assert linked == {
+        "huggingface": ("invalid", "hf-me", "token"),
+        "notion": ("connected", "notion-me", "oauth"),
+    }
+    assert vault.views("alice") == {name: vault.get("alice", name) for name in ("huggingface", "notion")}
 
 
 def test_the_web_still_saves_a_repository_host_token(vault_key: str, monkeypatch: pytest.MonkeyPatch) -> None:

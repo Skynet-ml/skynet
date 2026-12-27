@@ -173,6 +173,43 @@
     @slot;
   }
 }
+/* A screen too short to pin a dialog's top and bottom rows around a list. A phone
+   stacks those rows, so it runs out of height sooner. */
+@custom-variant short-dialog {
+  @media (max-height: 560px), ((max-width: 639px) and (max-height: 720px)) {
+    @slot;
+  }
+}
+
+/* Screens where the opening figure does not fit above centred letters: at full
+   size the pair needs 568px of height. */
+@custom-variant splash-phone {
+  @media (max-width: 640px), (max-height: 568px) {
+    @slot;
+  }
+}
+
+/* The one press of the app: a button gets a little smaller while it is held. The shared
+   Button has it; a plain button takes it in place of its `transition-colors`. A smaller
+   button moves its edge off a pointer that presses there, and the click is then lost, so an
+   invisible layer behind the content keeps the full size for the pointer. Tall or wide rows
+   do not use it: 3% of a row is a jump. Reduce motion turns it off. */
+@utility press {
+  transition-property: scale, color, background-color, border-color, box-shadow, opacity;
+  transition-timing-function: var(--tw-ease, ease-out);
+  transition-duration: var(--tw-duration, 75ms);
+  @media (prefers-reduced-motion: no-preference) {
+    &:active:where(html:not([data-reduce-motion]) *):where(:not(:disabled, [aria-disabled="true"])) {
+      scale: 0.97;
+      &:where(:not([class*="before:"]))::before {
+        content: "";
+        position: absolute;
+        inset: -2%;
+        z-index: -1;
+      }
+    }
+  }
+}
 
 @utility no-scrollbar {
   -ms-overflow-style: none;
@@ -183,9 +220,16 @@
 }
 
 /* ════════════════════════════════════════════
-   LIGHT MODE — Warm monochromatic palette
-   Beige / Brown / Cream / Warm greys
+   LIGHT MODE — Tomato on white
+   White page, warm-neutral grays, tomato #ec4d36 fills.
+   White on that fill is 3.70:1, below WCAG AA for small text: the
+   owner chose this tomato as the brand color. The text tomato
+   (--primary, --blue) clears 4.5:1 on white, muted and accent.
    ════════════════════════════════════════════ */
+/* `.app-own-colors` declares the app's own palette again. A custom color
+   theme names these parts in its own rules too (custom-theme.ts), so they
+   follow the theme. */
+.app-own-colors,
 :root {
   color-scheme: light;
 
@@ -194,7 +238,7 @@
   --code-accent: #8a4a2f;
   --code-type: #8a6a12;
   --code-number: #a85a1c;
-  --code-text: #1c1612;
+  --code-text: #1d1b1b;
   --code-string: #3f7a3a;
   --code-comment: #88898d;
   --code-punct: #78797c;
@@ -203,47 +247,65 @@
   --radius: 0.5rem;
   --duration-fast: 120ms;
   --duration-base: 160ms;
+  /* The time budget of every panel that answers a click: a menu or popover
+     settles inside 200ms, a dialog or sheet inside 240ms, and each one leaves
+     faster than it came. */
+  --duration-menu-in: 160ms;
+  --duration-menu-out: 100ms;
+  --menu-row-step: 12ms;
+  --duration-dialog-in: 200ms;
+  --duration-dialog-out: 120ms;
+  --duration-sheet-in: 240ms;
+  --duration-sheet-out: 160ms;
   --ease-snappy: cubic-bezier(0.2, 0.8, 0.2, 1);
 
-  --background: #fcfaf7;
-  --foreground: #1c1612;
+  --background: #ffffff;
+  --foreground: #1d1b1b;
   --card: #ffffff;
-  --card-foreground: #1c1612;
+  --card-foreground: #1d1b1b;
   --popover: #ffffff;
-  --popover-foreground: #1c1612;
-  --primary: #b4521f;
+  --popover-foreground: #1d1b1b;
+  --primary: #c33a26;
   --primary-foreground: #ffffff;
-  --primary-hover: #8f4318;
-  --primary-fill: #b4521f;
-  --secondary: #f3eee8;
-  --secondary-foreground: #1c1612;
-  --muted: #f3eee8;
-  --muted-foreground: #706356;
-  --accent: #ede6dd;
-  --accent-foreground: #1c1612;
-  --accent-muted: rgba(180, 82, 31, 0.05);
+  --primary-hover: #d4402b;
+  --primary-fill: #ec4d36;
+  /* Ink fill is the Claude app's own gray: Stop, primary buttons, chosen answers and
+     tooltips. It flips per theme (near-black on light, near-white on dark) and stays the
+     same in every color theme. Send stays the brand color (Gilad, 2026-12-22). */
+  --ink-fill: #191919;
+  --ink-fill-hover: #3c3c3c;
+  --on-ink-fill: #ffffff;
+  --composer-send: var(--primary-fill);
+  --composer-send-hover: var(--primary-hover);
+  --secondary: #f4f3f3;
+  --secondary-foreground: #1d1b1b;
+  --muted: #f4f3f3;
+  --muted-foreground: #6b6565;
+  --accent: #eeecec;
+  --accent-foreground: #1d1b1b;
+  --accent-muted: rgba(236, 77, 54, 0.05);
   --destructive: #d03b3b;
-  --border: #e6ded4;
-  --input: #d8cdc0;
-  --ring: #b4521f;
+  --border: #e7e4e4;
+  --input: #d6d2d2;
+  --ring: #ec4d36;
   /* The effort slider's ramp: calm neutral, hot amber, white-hot core. */
   --effort-calm: oklch(0.72 0.012 70);
   --effort-volt: oklch(0.7 0.2 52);
   --effort-core: oklch(0.99 0.03 85);
   --effort-arc: oklch(0.6 0.21 45);
 
-  --bg: #f5f0ea;
+  --bg: #f8f7f7;
   --surface-1: #ffffff;
-  --surface-2: #faf7f3;
-  --surface-3: #f3eee8;
+  --surface-2: #faf9f9;
+  --surface-3: #f4f3f3;
   --splash-ground: var(--surface-3);
   --splash-ink: var(--foreground);
-  --border-subtle: #ece5dc;
-  --text-1: #1c1612;
-  --text-2: #574a3f;
-  --text-3: #706356;
-  --blue: #b4521f;
-  --blue-light: rgba(180, 82, 31, 0.1);
+  --border-subtle: #efeded;
+  --text-1: #1d1b1b;
+  --text-2: #4d4848;
+  --text-3: #6b6565;
+  --blue: #c33a26;
+  --blue-light: rgba(236, 77, 54, 0.1);
 
   --danger: #c4413a;
   --danger-dim: rgba(196, 65, 58, 0.1);
@@ -283,63 +345,74 @@
   --shadow-inset: none;
   --shadow-float: 0 8px 24px -6px rgba(19, 19, 19, 0.14), 0 2px 6px -2px rgba(19, 19, 19, 0.08);
 
-  /* Run-status palette (Light): success is teal, failed red, running blue
-     so it never reads as failure; crest-tinted pending and paused sit apart by lightness. */
-  --status-success: var(--success);
+  /* Run-status palette (Light): done, success, new result and working share one blue
+     (Gilad, 2026-12-20), failed is red; crest-tinted pending and paused sit apart by lightness. */
+  --status-success: var(--status-running);
   --status-running: #3f6faa;
   --status-failed: var(--danger);
-  --status-pending: #f1dccb;
+  --status-pending: #f9d9d4;
   /* The pending dot is a quiet fill; the pending spinner arc needs 3:1 on the sidebar. */
-  --status-pending-strong: #b07650;
-  --status-paused: #a0694a;
-  --status-cancelled: #a89a8c;
+  --status-pending-strong: #b85546;
+  --status-paused: #a8574a;
+  --status-cancelled: #a29c9b;
   --tree-pass: var(--primary);
   --tree-fail: var(--muted-foreground);
   --tree-winner: #9c7a3f;
   --tree-winner-halo: rgba(156, 122, 63, 0.18);
   --tree-winner-fill: #f8ebc8;
-  --tree-winner-number: #1c1612;
+  --tree-winner-number: #1d1b1b;
   --tree-winner-badge-ink: #ffffff;
-  --tree-ghost-fill: #e8e1d8;
-  --tree-grid: oklch(0.91 0.006 50);
+  --tree-ghost-fill: #eae8e8;
+  --tree-grid: oklch(0.91 0.004 20);
   --mode-supervised: #3d6db0;
   --mode-auto-accept-edits: #2e7d4f;
   --mode-auto: #9a6510;
   --mode-full-access: #c03a3a;
 
-  --chart-1: #b4521f;
-  --chart-2: #cf7a3a;
-  --chart-3: #ddb27c;
+  --chart-1: #ec4d36;
+  --chart-2: #f2836f;
+  --chart-3: #f7b4a8;
   --chart-4: #6aa5dc;
   --chart-5: #c9def2;
+  /* --chart-6..12 give each of a chat chart's up to 12 series or slices its own colour. */
+  --chart-6: #2e7d4f;
+  --chart-7: #7a5bb5;
+  --chart-8: #2a8f8a;
+  --chart-9: #c04f86;
+  --chart-10: #8a8f2a;
+  --chart-11: #5f7186;
+  --chart-12: #c03a3a;
 
-  --gradient-progress: linear-gradient(90deg, #8f4318, #b4521f, #cf7a3a);
+  --gradient-progress: linear-gradient(90deg, #cc3d28, #ec4d36, #f2836f);
 
-  --sidebar: #f5f0ea;
-  --sidebar-foreground: #1c1612;
-  --sidebar-primary: #b4521f;
+  --sidebar: #f8f7f7;
+  --sidebar-foreground: #1d1b1b;
+  --sidebar-primary: #ec4d36;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #ede6dd;
-  --sidebar-accent-foreground: #1c1612;
-  --sidebar-border: #e6ded4;
-  --sidebar-ring: #b4521f;
+  --sidebar-accent: #eeecec;
+  --sidebar-accent-foreground: #1d1b1b;
+  --sidebar-border: #e7e4e4;
+  --sidebar-ring: #ec4d36;
 
   --skeleton-base: color-mix(in srgb, var(--text-1) 8%, transparent);
-  --skeleton-highlight: #f6f2ed;
-  --scrollbar-thumb: rgba(28, 22, 18, 0.18);
-  --scrollbar-thumb-hover: rgba(28, 22, 18, 0.32);
+  --skeleton-highlight: #f6f5f5;
+  --scrollbar-thumb: rgba(29, 27, 27, 0.18);
+  --scrollbar-thumb-hover: rgba(29, 27, 27, 0.32);
   /* Hover/glow tints and the dim behind overlays. */
-  --gold-tint: rgba(180, 82, 31, 0.1);
-  --spotlight-dim: rgba(28, 22, 18, 0.56);
+  --gold-tint: rgba(236, 77, 54, 0.1);
+  --spotlight-dim: rgba(29, 27, 27, 0.56);
 }
 
 /* ════════════════════════════════════════════
    DARK MODE
-   Bronze-brown: page #221d19, cards a step up,
-   borders #483d34. Warm off-white text, taupe muted
-   text, rufous accent (deep #b4521f fills, #e0935a
-   text). Every text pair clears WCAG AA.
+   Warm black: page #1d1b1b, cards a step up,
+   borders #3a3535. Warm off-white text, tomato
+   accent (#ec4d36 fills, lifted #f3725f text).
+   The lifted text clears 4.5:1 on the page, muted and accent. White on
+   the fill is 3.70:1, below WCAG AA for small text: the owner chose
+   this tomato as the brand color.
    ════════════════════════════════════════════ */
+.dark .app-own-colors,
 .dark {
   color-scheme: dark;
 
@@ -348,7 +421,7 @@
   --code-accent: #e8b48f;
   --code-type: #dcbc72;
   --code-number: #e6a86e;
-  --code-text: #f3ede6;
+  --code-text: #f5ecea;
   --code-string: #a9c48d;
   --code-comment: #8b8c92;
   --code-punct: #a0a1a6;
@@ -357,47 +430,50 @@
   /* Desktop shape: the main panel is the darkest
      surface, the sidebar sits one step lighter behind a hairline, and cards
      step clearly up with a lighter 1px border. Kept warm, not neutral gray. */
-  --background: #171411;
-  --foreground: #f3ede6;
-  --card: #2b2520;
-  --card-foreground: #f3ede6;
-  --popover: #312a24;
-  --popover-foreground: #f3ede6;
-  --primary: #e0935a;
+  --background: #1d1b1b;
+  --foreground: #f5ecea;
+  --card: #282626;
+  --card-foreground: #f5ecea;
+  --popover: #2f2b2b;
+  --popover-foreground: #f5ecea;
+  --primary: #f3725f;
   --primary-foreground: #ffffff;
-  /* Solid surfaces (buttons, bars, dots) keep the deep Light rufous with white on top and
-     brighten on hover; --primary is a lifted amber because it also colours text on dark. */
-  --primary-hover: #c9622a;
-  --primary-fill: #b4521f;
-  --secondary: #382f28;
-  --secondary-foreground: #f3ede6;
-  --muted: #382f28;
-  --muted-foreground: #a89a8c;
-  --accent: #3e342c;
-  --accent-foreground: #f3ede6;
-  --accent-muted: rgba(224, 147, 90, 0.06);
+  /* Solid surfaces (buttons, bars, dots) keep the tomato fill with white on top;
+     --primary is a lifted tomato because it also colours text on dark. */
+  --primary-hover: #d4402b;
+  --primary-fill: #ec4d36;
+  --ink-fill: #efefef;
+  --ink-fill-hover: #d7d7d7;
+  --on-ink-fill: #191919;
+  --secondary: #2f2b2b;
+  --secondary-foreground: #f5ecea;
+  --muted: #2f2b2b;
+  --muted-foreground: #9d9493;
+  --accent: #363131;
+  --accent-foreground: #f5ecea;
+  --accent-muted: rgba(242, 99, 77, 0.06);
   --destructive: #e66767;
-  --border: #483d34;
-  --input: #54483d;
-  --ring: #e0935a;
+  --border: #3a3535;
+  --input: #474141;
+  --ring: #f2634d;
   --effort-calm: oklch(0.52 0.012 70);
   --effort-volt: oklch(0.8 0.17 62);
   --effort-core: oklch(0.99 0.03 85);
   --effort-arc: oklch(0.99 0.03 85);
 
-  --bg: #1c1814;
-  --surface-1: #2b2520;
-  --surface-2: #27211d;
-  --surface-3: #382f28;
-  /* The setup splash sits on the page's near-black with pure white type, for full contrast. */
-  --splash-ground: var(--background);
+  --bg: #1d1b1b;
+  --surface-1: #282626;
+  --surface-2: #242222;
+  --surface-3: #2f2b2b;
+  /* The setup splash keeps its own near-black with pure white type, for full contrast. */
+  --splash-ground: #171515;
   --splash-ink: #ffffff;
-  --border-subtle: #2f2924;
-  --text-1: #f3ede6;
-  --text-2: #cdbfb1;
-  --text-3: #a0917f;
-  --blue: #e0935a;
-  --blue-light: rgba(224, 147, 90, 0.14);
+  --border-subtle: #2f2b2b;
+  --text-1: #f5ecea;
+  --text-2: #c9bebc;
+  --text-3: #9d9493;
+  --blue: #f3725f;
+  --blue-light: rgba(242, 99, 77, 0.14);
 
   --danger: #ef8a6a;
   --danger-dim: rgba(239, 138, 106, 0.15);
@@ -419,17 +495,18 @@
   --warning-border: rgba(224, 168, 74, 0.4);
   --info: #8cbdf0;
 
-  --shadow-float: 0 10px 28px -6px rgba(0, 0, 0, 0.6), 0 2px 8px -2px rgba(0, 0, 0, 0.45);
+  /* Flat like the setup screen: floating menus keep only their border in dark. */
+  --shadow-float: none;
 
-  /* Run-status palette (Dark): success is teal, failed red, running blue
-     so it never reads as failure; crest-tinted pending and paused sit apart by lightness. */
-  --status-success: var(--success);
+  /* Run-status palette (Dark): done, success, new result and working share one blue
+     (Gilad, 2026-12-20), failed is red; crest-tinted pending and paused sit apart by lightness. */
+  --status-success: var(--status-running);
   --status-running: #82b8e6;
   --status-failed: var(--danger);
-  --status-pending: #5a3e2c;
-  --status-pending-strong: #c99a76;
-  --status-paused: #c08a66;
-  --status-cancelled: #75695e;
+  --status-pending: #5a2f28;
+  --status-pending-strong: #d98476;
+  --status-paused: #c9786a;
+  --status-cancelled: #746c6b;
   --tree-pass: var(--primary);
   --tree-fail: var(--muted-foreground);
   --tree-winner: #d9a441;
@@ -437,35 +514,42 @@
   --tree-winner-fill: #8a6212;
   --tree-winner-number: #ffffff;
   --tree-winner-badge-ink: #2a1f08;
-  --tree-ghost-fill: #382f28;
+  --tree-ghost-fill: #2f2b2b;
   --tree-grid: rgba(255, 255, 255, 0.07);
   --mode-supervised: #7ba3dd;
   --mode-auto-accept-edits: #7fbf8e;
   --mode-auto: #e0b25c;
   --mode-full-access: #e8706a;
 
-  --chart-1: #e0935a;
-  --chart-2: #f0b98a;
-  --chart-3: #ddb27c;
+  --chart-1: #f2634d;
+  --chart-2: #f59a8a;
+  --chart-3: #f7b4a8;
   --chart-4: #82b8e6;
-  --chart-5: #8a7d70;
+  --chart-5: #8a807f;
+  --chart-6: #7fbf8e;
+  --chart-7: #b39ce6;
+  --chart-8: #6cc7bf;
+  --chart-9: #e58bb7;
+  --chart-10: #c3c76a;
+  --chart-11: #9fb0c3;
+  --chart-12: #e8706a;
 
-  --gradient-progress: linear-gradient(90deg, #b4521f, #e0935a, #f0b98a);
+  --gradient-progress: linear-gradient(90deg, #cc3d28, #ec4d36, #f2836f);
 
-  --sidebar: #1f1b17;
-  --sidebar-foreground: #f3ede6;
-  --sidebar-primary: #e0935a;
+  --sidebar: #1f1d1d;
+  --sidebar-foreground: #f5ecea;
+  --sidebar-primary: #f3725f;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #382f28;
-  --sidebar-accent-foreground: #f3ede6;
-  --sidebar-border: #3a322b;
-  --sidebar-ring: #e0935a;
+  --sidebar-accent: #2f2b2b;
+  --sidebar-accent-foreground: #f5ecea;
+  --sidebar-border: #2f2b2b;
+  --sidebar-ring: #f2634d;
 
   --skeleton-base: color-mix(in srgb, var(--text-1) 8%, transparent);
-  --skeleton-highlight: #3e342c;
+  --skeleton-highlight: #363131;
   --scrollbar-thumb: rgba(255, 255, 255, 0.16);
   --scrollbar-thumb-hover: rgba(255, 255, 255, 0.3);
-  --gold-tint: rgba(224, 147, 90, 0.14);
+  --gold-tint: rgba(242, 99, 77, 0.14);
   /* The page is already near-black, so the tour's dim goes deeper still to
      read as a dim. */
   --spotlight-dim: rgba(0, 0, 0, 0.62);
@@ -490,6 +574,11 @@
   --color-primary-foreground: var(--primary-foreground);
   --color-primary-hover: var(--primary-hover);
   --color-primary-fill: var(--primary-fill);
+  --color-ink-fill: var(--ink-fill);
+  --color-ink-fill-hover: var(--ink-fill-hover);
+  --color-on-ink-fill: var(--on-ink-fill);
+  --color-composer-send: var(--composer-send);
+  --color-composer-send-hover: var(--composer-send-hover);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
@@ -525,6 +614,11 @@
     @apply border-border outline-ring/50;
   }
   body {
+    @apply bg-background text-foreground;
+  }
+  /* Under a custom theme the area behind these parts takes the theme's
+     colors, so they paint their own ground. A bg utility on the part wins. */
+  html[data-custom-theme] .app-own-colors {
     @apply bg-background text-foreground;
   }
   /* Restore the pointer cursor on interactive buttons — the CSS reset leaves
@@ -588,6 +682,12 @@ body {
   overflow-x: hidden; /* Prevent decorative orbs and wide content from causing horizontal scroll */
 }
 
+/* Hidden makes body a scroll box of its own, and sticky headers then scroll away with it.
+   Clip both axes: out-of-flow text inside an inner scroller must not make the page longer. */
+body {
+  overflow: clip;
+}
+
 /* Per-locale UI font, keyed off <html lang>. Onest (Latin + Cyrillic) and Heebo
    (Hebrew) cover most locales; scripts Onest can't draw get a script-matched
    variable face prepended, with Onest kept after it so embedded English/code in
@@ -634,6 +734,23 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+/* No single word alone on the last line: titles get lines of even length, short text a full last
+   line. Text that streams in wraps the plain way, or words that stand already would jump. */
+@layer base {
+  h1,
+  h2,
+  h3,
+  h4 {
+    text-wrap-style: balance;
+  }
+  p {
+    text-wrap-style: pretty;
+  }
+  .md-root :is(h1, h2, h3, h4, p) {
+    text-wrap-style: auto;
+  }
+}
+
 /* Display font for titles; h3 stays in the UI face as the step below them. */
 h1,
 h2 {
@@ -672,6 +789,71 @@ h3 {
 body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] {
   bottom: max(5.5rem, env(safe-area-inset-bottom));
 }
+/* From md up the selection bar sits 1.5rem from the bottom; it can wrap. */
+body:has([data-toast-clearance="selection"]) .Toastify__toast-container[class*="--bottom-"] {
+  bottom: max(5.5rem, calc(1.5rem + var(--selection-bar-height, 58px)));
+}
+/* A phone: the library makes the container the full screen width, on the screen
+   edge and with no gap between toasts. Keep the desktop inset and gap. */
+@media only screen and (max-width: 480px) {
+  .Toastify__toast-container {
+    left: calc(1rem + env(safe-area-inset-left));
+    right: calc(1rem + env(safe-area-inset-right));
+    max-width: none !important;
+    align-items: flex-end;
+    pointer-events: none;
+  }
+  .Toastify__toast {
+    margin-bottom: 1rem;
+    pointer-events: auto;
+  }
+}
+/* The phone tab bar is 56px plus the safe area; a selection bar sits
+   12px above it. The margin of the last toast is the gap to the bar. */
+@media (max-width: 767px) {
+  body:has(nav[data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] {
+    bottom: calc(56px + env(safe-area-inset-bottom));
+  }
+  body:has(nav[data-toast-clearance]):has([data-toast-clearance="selection"])
+    .Toastify__toast-container[class*="--bottom-"] {
+    bottom: calc(
+      56px + 12px + var(--selection-bar-height, 58px) + env(safe-area-inset-bottom)
+    );
+  }
+}
+.Toastify__toast {
+  --toast-shift: 12px;
+}
+.Toastify__toast--rtl {
+  --toast-shift: -12px;
+}
+.toast-enter {
+  animation: toast-in var(--duration-dialog-in) var(--ease-snappy) both;
+}
+.toast-exit {
+  animation: toast-out var(--duration-dialog-out) ease-in both;
+}
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateX(var(--toast-shift));
+  }
+}
+@keyframes toast-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--toast-shift));
+  }
+}
+/* The same message again: its text pulses once in the open toast. */
+.toast-repeat {
+  animation: toast-repeat var(--duration-dialog-in) ease-out;
+}
+@keyframes toast-repeat {
+  from {
+    opacity: 0.25;
+  }
+}
 .Toastify__toast--success {
   background: var(--surface-3) !important;
   color: var(--text-1) !important;
@@ -690,13 +872,22 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
 }
 .Toastify__toast:has(.Toastify__spinner) {
   --toastify-spinner-color: var(--text-2);
-  --toastify-spinner-color-empty-area: var(--border);
+  --toastify-spinner-color-empty-area: color-mix(in srgb, currentColor 20%, transparent);
   background: var(--surface-3) !important;
   color: var(--text-1) !important;
 }
+/* The same half arc and speed as the app's Spinner. */
+.Toastify__toast .Toastify__spinner {
+  border-top-color: var(--toastify-spinner-color);
+  animation-duration: 900ms;
+}
 @media (prefers-reduced-motion: reduce) {
-  .Toastify__spinner {
+  .Toastify__toast .Toastify__spinner {
     animation: none;
+  }
+  .Toastify__toast {
+    --toast-shift: 0px;
+    transition: none !important;
   }
 }
 /* The bar is a quiet countdown, not a brand accent: a thin line in the
@@ -816,6 +1007,102 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
   }
 }
 
+/* The one edge fade of the app: a list that scrolls fades at the end that hides more, and not
+   at an end that is reached. It goes on the element that scrolls, and that element must have no
+   border or fill of its own, as the fade takes them too. Rows that the keyboard brings into
+   view stop clear of the fade. A list that fits has no scroll timeline, so it has no fade.
+   `[--edge-fade-start:0px]` keeps the start sharp, for a border or a fixed heading there. */
+@property --fade-start {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --fade-end {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@keyframes edge-fade-start {
+  to {
+    --fade-start: var(--edge-fade-start, 20px);
+  }
+}
+@keyframes edge-fade-end {
+  from {
+    --fade-end: 20px;
+  }
+}
+@utility edge-fade-y {
+  @supports (animation-timeline: scroll()) {
+    scroll-padding-block: 20px;
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      #000 var(--fade-start),
+      #000 calc(100% - var(--fade-end)),
+      transparent
+    );
+    animation:
+      edge-fade-start linear both,
+      edge-fade-end linear both;
+    animation-timeline: scroll(self), scroll(self);
+    animation-range:
+      0 20px,
+      calc(100% - 20px) 100%;
+  }
+}
+/* The rows of a menu come in one after the other (boardui.css), and a list in the menu counts
+   as one row. The menu itself unrolls, so the list keeps only its fade. */
+@supports (animation-timeline: scroll()) {
+  .bui-menu[data-state="open"] > .edge-fade-y {
+    animation:
+      edge-fade-start linear both,
+      edge-fade-end linear both !important;
+    animation-timeline: scroll(self), scroll(self) !important;
+    animation-range:
+      0 20px,
+      calc(100% - 20px) 100% !important;
+  }
+}
+/* The same for a row that scrolls sideways. Its end is on the left in Hebrew. */
+@utility edge-fade-x {
+  @supports (animation-timeline: scroll()) {
+    scroll-padding-inline: 20px;
+    mask-image: linear-gradient(
+      to right,
+      transparent,
+      #000 var(--fade-start),
+      #000 calc(100% - var(--fade-end)),
+      transparent
+    );
+    animation:
+      edge-fade-start linear both,
+      edge-fade-end linear both;
+    animation-timeline: scroll(self inline), scroll(self inline);
+    animation-range:
+      0 20px,
+      calc(100% - 20px) 100%;
+    &:where([dir="rtl"], [dir="rtl"] *) {
+      mask-image: linear-gradient(
+        to left,
+        transparent,
+        #000 var(--fade-start),
+        #000 calc(100% - var(--fade-end)),
+        transparent
+      );
+    }
+  }
+}
+
+/* X, + and - icons never move on hover. Shared buttons grow or turn the icon inside
+   them with Tailwind's rotate, scale and translate; this rule is outside every
+   layer, so it wins over those utilities. */
+svg[data-still-icon] {
+  rotate: none;
+  scale: none;
+  translate: none;
+}
+
 /* Close button — global style for all X dismiss buttons. Positioning is
    left to the consumer (e.g. ``absolute top-4 end-4`` for dialog corners,
    nothing for inline table cells) so the same visual treatment applies in
@@ -832,8 +1119,8 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
     color: var(--muted-foreground);
     cursor: pointer;
     transition:
-      color 100ms,
-      background-color 100ms;
+      color 150ms ease-out,
+      background-color 150ms ease-out;
   }
   .close-button:hover {
     color: var(--foreground);
@@ -843,16 +1130,18 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
   /* Only the glyph scales: a button that shrinks under the pointer can move
      its edge off the pointer between press and release and drop the click. */
   .close-button svg {
-    transition: transform 100ms;
+    transition: transform 200ms ease-out;
   }
-  .close-button:hover svg {
-    transform: scale(1.08);
-  }
-  .close-button:active svg {
+  .close-button:not(:disabled):active svg {
     transform: scale(0.9);
   }
+  @media (prefers-reduced-motion: reduce) {
+    .close-button:not(:disabled):active svg {
+      transform: none;
+    }
+  }
   .close-button:focus-visible {
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 30%, transparent);
+    box-shadow: 0 0 0 2px var(--ring);
   }
   .close-button:disabled {
     opacity: 0.5;
@@ -870,20 +1159,34 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
       --close-btn-size: 44px !important;
     }
   }
+  @media (prefers-reduced-motion: reduce) {
+    .close-button,
+    .close-button svg {
+      transition: none;
+    }
+  }
 }
 
-[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"]) {
+/* No layer, so these rules beat a caller's utilities. data-own-size keeps a button out. */
+[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"], [data-own-size]) {
   @apply h-8 gap-1.5 rounded-md border border-input bg-background px-3 text-sm font-medium text-foreground shadow-xs;
 }
-[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"]):has(> svg) {
+[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"], [data-own-size]):has(> svg) {
   @apply px-2.5;
 }
-[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"]):hover {
+[data-settings-text-buttons] [data-slot="button"]:not([data-size^="icon"], [data-own-size]):hover {
   @apply bg-accent text-accent-foreground;
 }
 /* Solid accent surface: text inside turns white, but controls that paint their own fill keep theirs. */
 .on-primary {
   @apply border-primary-fill bg-primary-fill text-primary-foreground;
+}
+/* Chosen answers use the ink fill, where Claude uses its dark neutral fill (Gilad, 2026-12-22). */
+.on-ink-fill {
+  /* Muted text can fade here. On the tomato fill, full white is only 3.70:1, so there it cannot. */
+  --on-fill-muted: 80%;
+  --primary-fill: var(--ink-fill);
+  --primary-foreground: var(--on-ink-fill);
 }
 .on-primary
   :is(.text-foreground, .text-primary, [class*="text-primary/"], [class*="text-foreground/"]):not(
@@ -897,18 +1200,11 @@ body:has([data-toast-clearance]) .Toastify__toast-container[class*="--bottom-"] 
     :is([data-slot="button"], [data-slot="number-input"], input, textarea, select, [role="menu"]) *,
     [data-slot="button"]
   ) {
-  color: color-mix(in srgb, var(--primary-foreground) 80%, transparent);
+  color: color-mix(in srgb, var(--primary-foreground) var(--on-fill-muted, 100%), transparent);
 }
 /* A number field paints its own light fill, so it keeps the normal text color on the solid surface. */
 .on-primary [data-slot="number-input"] {
   color: var(--foreground);
-}
-/* Opt-in (data-accent) actions keep the solid accent fill inside the outlined settings set. */
-[data-settings-text-buttons] [data-slot="button"][data-accent]:not([data-size^="icon"]) {
-  @apply border-transparent bg-primary-fill text-primary-foreground;
-}
-[data-settings-text-buttons] [data-slot="button"][data-accent]:not([data-size^="icon"]):hover {
-  @apply bg-primary-hover text-primary-foreground;
 }
 [data-settings-text-buttons]
   [data-slot="button"][data-variant="destructive"]:not([data-size^="icon"]) {
@@ -971,6 +1267,69 @@ table.no-copy-underline tbody tr td:hover {
   }
 }
 
+/* An image that an agent makes now: faint dots, and two lights that wander over them out of step. */
+.image-creating > span {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(circle, var(--foreground) 1px, transparent 1.5px) center / 14px 14px;
+  opacity: 0.14;
+}
+.image-creating > span + span {
+  opacity: 0.6;
+  mask: radial-gradient(closest-side, #000, transparent) 20% 25% / 80% 80% no-repeat;
+  animation: image-light 9s ease-in-out infinite;
+}
+.image-creating > span + span + span {
+  opacity: 0.4;
+  mask-position: 85% 80%;
+  mask-size: 60% 60%;
+  animation: image-light 13s ease-in-out -5s infinite reverse;
+}
+.image-creating[data-paused] > span {
+  animation-play-state: paused;
+}
+@keyframes image-light {
+  0%,
+  100% {
+    mask-position: -10% 10%;
+  }
+  27% {
+    mask-position: 95% 35%;
+  }
+  52% {
+    mask-position: 60% 115%;
+  }
+  78% {
+    mask-position: 5% 75%;
+  }
+}
+/* The finished image comes into focus from the top down. */
+.image-reveal {
+  mask: linear-gradient(#000 45%, transparent 55%) 0 0 / 100% 250% no-repeat;
+  animation: image-reveal 900ms var(--ease-snappy) both;
+}
+@keyframes image-reveal {
+  from {
+    filter: blur(12px);
+    mask-position: 0 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .image-creating > span + span,
+  .image-creating > span + span + span {
+    animation: none;
+  }
+  .image-reveal {
+    mask: none;
+    animation: image-fade 200ms ease-out both;
+  }
+  @keyframes image-fade {
+    from {
+      opacity: 0;
+    }
+  }
+}
+
 /* Smooth transitions for chart containers on data change */
 .recharts-wrapper {
   transition: opacity 0.3s ease;
@@ -1005,9 +1364,12 @@ table.no-copy-underline tbody tr td:hover {
    their own focus-visible rings). The previous global 2px outline was
    too loud and lingered on trigger buttons after popover/dialog close,
    because Radix returns focus programmatically and Chrome treats that
-   as keyboard focus. */
-:focus-visible {
-  outline: none;
+   as keyboard focus. In the base layer, so a component's own
+   focus-visible:outline-* utility still wins. */
+@layer base {
+  :focus-visible {
+    outline: none;
+  }
 }
 
 /* Smooth page transitions */
@@ -1015,6 +1377,30 @@ main {
   animation: fadeIn var(--duration-base) ease-out;
   /* Keep the same protection for routes that constrain <main> into the scroller. */
   scrollbar-gutter: stable;
+}
+
+/* The page steps back a little while a modal dialog is open; one or many open
+   dialogs make the same single step. Radix draws the overlay only for a modal
+   dialog, as a child of <body>. Sheets, menus and popovers do not match.
+   `scale` makes the page the containing block of its fixed children, so a page
+   that shows one (a selection bar, a full-screen graph) stays still.
+   page-step-back.ts sets the fixed point. */
+@media (prefers-reduced-motion: no-preference) {
+  .page-step-back {
+    transition:
+      scale var(--duration-dialog-out) ease-in,
+      box-shadow 0s var(--duration-dialog-out);
+  }
+  body:has(> [data-slot="dialog-overlay"][data-state="open"]) .page-step-back:not(:has(.fixed)) {
+    scale: 0.985;
+    transition: scale var(--duration-dialog-in) cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  /* The page color fills the seam between the smaller page and the sidebar and header;
+     without it, the ambient orbs shine through as a red line. */
+  body:has(> [data-slot="dialog-overlay"][data-state="open"])
+    .app-main.page-step-back:not(:has(.fixed)) {
+    box-shadow: 0 0 0 16px var(--background);
+  }
 }
 
 /* The desktop sidebar is position:fixed (a locked rail), so it's out of flow and
@@ -1118,7 +1504,26 @@ html body[data-scroll-locked] {
   margin-left: 0 !important;
   padding-right: 0 !important;
   padding-left: 0 !important;
+  /* Its overflow: hidden would make body a scroll box, and sticky headers would jump away. */
+  overflow: clip !important;
   --removed-body-scroll-bar-size: 0px;
+}
+
+/* A count confirms a new value with one small pulse. */
+@keyframes count-pulse {
+  50% {
+    scale: 1.15;
+  }
+}
+
+.count-pulse {
+  animation: count-pulse var(--duration-base) var(--ease-snappy);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .count-pulse {
+    animation: none;
+  }
 }
 
 /* A choice card's icon tile lands when the card is chosen: a press, then a soft overshoot. */
@@ -1168,22 +1573,6 @@ html body[data-scroll-locked] {
   }
 }
 
-/* A new repository: the plus pulses, as if it adds one. */
-@keyframes choice-icon-add {
-  0% {
-    transform: scale(1);
-  }
-  30% {
-    transform: scale(1.3);
-  }
-  60% {
-    transform: scale(0.9);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
 /* Remote: the globe turns once on its axis. */
 @keyframes choice-icon-spin {
   0% {
@@ -1222,6 +1611,13 @@ html body[data-scroll-locked] {
   100% {
     transform: scale(1.75);
     opacity: 0;
+  }
+}
+
+/* The band holds its items twice, so half its width is one full turn. */
+@keyframes logo-marquee {
+  to {
+    transform: translateX(calc(-50% * var(--marquee-dir, 1)));
   }
 }
 
@@ -1357,7 +1753,6 @@ code,
 
 /* (reduced-motion for orbs merged into main reduced-motion block above) */
 
-/* Spotlight radial glow on hover (follows mouse) */
 /* Gradient headings */
 h1 {
   background: linear-gradient(
@@ -1406,6 +1801,19 @@ button[data-slot="button"][data-variant="default"] {
 [data-slot="textarea"]:focus {
   border-color: color-mix(in srgb, var(--ring) 55%, transparent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--ring) 12%, transparent);
+}
+
+/* A refused field keeps its red state while it has the focus. */
+[data-slot="input"][aria-invalid="true"]:focus:not([data-field-bar] *),
+[data-slot="textarea"][aria-invalid="true"]:focus {
+  border-color: var(--destructive);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--destructive) 20%, transparent);
+}
+
+/* In a field bar the bar alone draws the red state. */
+[data-field-bar] [data-slot="input"][aria-invalid="true"] {
+  border-color: transparent;
+  box-shadow: none;
 }
 
 /* ── Sidebar glass effect ── */
@@ -1483,11 +1891,6 @@ aside {
   /* Disable 3D hover effects on mobile (no hover) */
   [data-slot="card"]:hover {
     transform: none;
-  }
-
-  /* Tighter header gaps on mobile */
-  header {
-    padding-inline: 0.5rem;
   }
 
   /* Hide ambient orbs on mobile for performance */
@@ -1974,6 +2377,13 @@ table {
   --model-panel-scale: 0.9;
   zoom: var(--model-panel-scale);
 }
+@media (any-pointer: coarse) {
+  /* The zoom shrinks the 44px touch minimum too. */
+  .model-panel button:not([role="checkbox"]):not([role="switch"]) {
+    min-width: calc(44px / var(--model-panel-scale));
+    min-height: calc(44px / var(--model-panel-scale));
+  }
+}
 .model-panel:has(.model-fold:not([hidden])) {
   border-top-left-radius: 0;
   border-top-right-radius: 0;
@@ -2443,6 +2853,15 @@ table {
   margin-right: 0;
 }
 
+/* Outside the layer, so they beat the global h2 and h3 rules. */
+.docs-prose h2 {
+  font-size: 1.5rem;
+}
+.docs-prose h3 {
+  font-size: 1.125rem;
+  text-wrap: balance;
+}
+
 /* Public docs (/docs) body text. Components outside the prose (code blocks,
    callouts, tabs, tables) carry their own Tailwind classes. */
 @layer components {
@@ -2461,19 +2880,12 @@ table {
   .docs-prose h2 {
     margin-top: 2.5rem;
     margin-bottom: 0.75rem;
-    font-family: var(--font-display);
-    font-size: 1.5rem;
-    font-weight: 600;
-    line-height: 1.3;
     letter-spacing: -0.01em;
     scroll-margin-top: 5rem;
   }
   .docs-prose h3 {
     margin-top: 2rem;
     margin-bottom: 0.5rem;
-    font-size: 1.125rem;
-    font-weight: 600;
-    line-height: 1.4;
     scroll-margin-top: 5rem;
   }
   .docs-prose ul {
@@ -2656,6 +3068,27 @@ table {
   .mode-pane-end {
     animation-name: docs-fade-in;
     animation-duration: 140ms;
+  }
+}
+
+/* A pane that scrolls has its entrance and its edge fade on one element. */
+@supports (animation-timeline: scroll()) {
+  .mode-pane-start.edge-fade-y {
+    animation:
+      mode-pane-in 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards,
+      edge-fade-start linear both,
+      edge-fade-end linear both;
+    animation-timeline: auto, scroll(self), scroll(self);
+    animation-range:
+      normal,
+      0 20px,
+      calc(100% - 20px) 100%;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .mode-pane-start.edge-fade-y {
+      animation-name: docs-fade-in, edge-fade-start, edge-fade-end;
+      animation-duration: 140ms, auto, auto;
+    }
   }
 }
 
@@ -2970,6 +3403,71 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
   --titlebar-inset: 68px;
 }
 
+/* Skynet for Windows draws its window buttons over the page. The app's own
+   language selects the side, not the page's text direction: at the top left
+   when the app starts in Hebrew, else at the top right. So the page keeps room
+   at each physical side, and one of the two is 0. The preload script puts
+   data-desktop-titlebar="overlay" on <html>, and Chromium gives the free area
+   in env(titlebar-area-*). In full screen the buttons go away and the
+   fallbacks apply. */
+html[data-desktop-titlebar="overlay"] {
+  --window-buttons-left: env(titlebar-area-x, 0px);
+  --window-buttons-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw));
+  --window-buttons-height: env(titlebar-area-height, 0px);
+}
+html[data-desktop-titlebar="overlay"] :is(.app-shell-header, .blog-header) {
+  padding-left: var(--window-buttons-left);
+  padding-right: calc(var(--window-buttons-right) + 16px);
+  -webkit-app-region: drag;
+}
+/* The app header has a padding of its own. The docs, legal and blog headers
+   have theirs on an inner box. */
+html[data-desktop-titlebar="overlay"] .app-shell-header.fixed {
+  padding-left: calc(var(--window-buttons-left) + 16px);
+}
+/* The blog text must not scroll under the window buttons. */
+html[data-desktop-titlebar="overlay"] .blog-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--background);
+}
+/* The search gives up width before the header's end group goes under the window
+   buttons. 249px is the rest of the header; shell-nav-layout.test.ts adds it up. */
+html[data-desktop-titlebar="overlay"] .app-shell-header [aria-controls="global-search-dialog"] {
+  max-width: calc(100vw - var(--window-buttons-left) - var(--window-buttons-right) - var(--app-sidebar-width, 291px) - 249px);
+}
+/* The Back and Forward buttons sit at the left end of the header, and in RTL at the right end. */
+html[data-desktop-titlebar="overlay"] {
+  --titlebar-inset: var(--window-buttons-left);
+}
+html[data-desktop-titlebar="overlay"][dir="rtl"] {
+  --titlebar-inset: var(--window-buttons-right);
+}
+/* Panels as high as the window start below the window buttons: side sheets,
+   full dialogs and the docs assistant. Their background still fills the strip. */
+html[data-desktop-titlebar="overlay"]
+  :is(
+    [data-slot="sheet-content"][style*="height: 100dvh"],
+    [role="dialog"].fixed.inset-0,
+    .fixed.end-0.inset-y-0.h-dvh
+  ) {
+  border-top: var(--window-buttons-height) solid transparent;
+}
+/* A maximized chart reads the pointer from its own box, so the box itself
+   moves down and a shadow fills the strip. */
+html[data-desktop-titlebar="overlay"] .fixed.inset-0.h-dvh.w-screen {
+  top: var(--window-buttons-height);
+  height: auto;
+  box-shadow: 0 calc(-1 * var(--window-buttons-height)) 0 var(--background);
+}
+/* The header's drag region also takes the presses on a panel above it. */
+html[data-desktop-titlebar="overlay"]
+  :is(.app-shell-header, .blog-header, .fixed.inset-0, .fixed.inset-y-0, [data-slot="sheet-content"], [data-slot="dialog-content"])
+  :is(button, a, input, [role="button"]) {
+  -webkit-app-region: no-drag;
+}
+
 /* A chat title changes as in the session list of the Claude desktop app:
    the old title fades out into a blur in 200 ms, then the new one shows
    one grapheme after the other, each from a blur. The values are Claude's. */
@@ -3051,4 +3549,19 @@ html[data-desktop-titlebar="inset"]:not([dir="rtl"]) {
   from {
     opacity: 0;
   }
+}
+/* Settings > Account > Reduce motion. The media rules above follow only the OS, so this rule
+   gives the same calm page to a user who asks for it in the app. The bar of a toast is its
+   clock: the toast closes when the bar ends, so the bar keeps its time. */
+html[data-reduce-motion] *:where(:not(.Toastify__progress-bar--animated)),
+html[data-reduce-motion] *::before,
+html[data-reduce-motion] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+  scroll-behavior: auto !important;
+}
+/* The band shows only with motion. Without it, it would stand still on the slider. */
+html[data-reduce-motion] .effort-sweep {
+  display: none;
 }

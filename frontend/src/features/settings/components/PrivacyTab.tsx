@@ -1,8 +1,10 @@
 "use client";
 
+import { clearAllDrafts } from "@/shared/lib/composer-draft-storage";
+import { endSession } from "@/shared/lib/end-session";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import * as React from "react";
-import { signOut, useSession } from "next-auth/react";
+import { useSession } from "next-auth/react";
 import { toast } from "react-toastify";
 import { Popover as PopoverPrimitive } from "radix-ui";
 import {
@@ -13,7 +15,7 @@ import {
   DownloadSimple,
   Eraser,
   Feather,
-  FileText,
+  FileCsv,
   Globe,
   Lock,
   Package,
@@ -22,9 +24,11 @@ import {
   Table,
   Trash,
   User,
+  type Icon,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 
+import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { msg, type MessageKey } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import {
@@ -37,7 +41,7 @@ import {
 } from "@/shared/lib/api";
 import type { ModelDataPolicy } from "@/shared/types/api";
 import { isTelemetryOptedOut, setTelemetryOptOut } from "@/shared/lib/telemetry/client";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import { SETTINGS_DESCRIPTION_CLASS, SettingsRow } from "@/shared/ui/settings-row";
 import { CopyButton } from "@/shared/ui/copy-button";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
@@ -49,6 +53,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { Separator } from "@/shared/ui/primitives/separator";
 import {
@@ -65,6 +70,7 @@ import { useLinkedAccount } from "@/shared/hooks/use-linked-account";
 import { hostedFeaturesAvailable } from "@/shared/lib/hosted-features";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { accountDeletionConfirmed } from "../lib/account-delete-confirmation";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 /** Localize a data-action failure: semantic backend codes when present. */
 function describeError(err: unknown, fallback: string): string {
@@ -123,15 +129,25 @@ const ACCOUNT_EXPORT_FORMATS: ReadonlyArray<{
   format: AccountExportFormat;
   label: string;
   ext: string;
-  Icon: typeof FileText;
+  Icon: Icon;
 }> = [
   { format: "json", label: "JSON", ext: ".json", Icon: BracketsCurly },
-  { format: "csv", label: "CSV", ext: ".zip", Icon: FileText },
+  { format: "csv", label: "CSV", ext: ".zip", Icon: FileCsv },
   { format: "xlsx", label: "Excel", ext: ".xlsx", Icon: Table },
   { format: "pkl", label: "Pickle", ext: ".pkl", Icon: Package },
   { format: "parquet", label: "Parquet", ext: ".zip", Icon: Stack },
   { format: "feather", label: "Feather", ext: ".zip", Icon: Feather },
 ];
+
+const MODEL_PRIVACY_KEY = "settings:model-privacy";
+// A signed-out tab reads nothing, under its own key, so it never shows an account's policy.
+const SIGNED_OUT_KEY = "settings:model-privacy:signed-out";
+const readNothing = () => Promise.resolve(null);
+
+/** Start the model policy read before the tab opens, so the tab shows it at once. */
+export function prefetchModelPrivacy(): void {
+  void prefetchResource(MODEL_PRIVACY_KEY, getModelPrivacy).catch(() => undefined);
+}
 
 /** Privacy & data settings: telemetry opt-out, cache clearing, data export, and account deletion. */
 export function PrivacyTab() {
@@ -142,12 +158,25 @@ export function PrivacyTab() {
   const [deleteOpen, setDeleteOpen] = React.useState(false);
   const [confirmation, setConfirmation] = React.useState("");
   const [deleting, setDeleting] = React.useState(false);
-  const [modelPolicy, setModelPolicy] = React.useState<ModelDataPolicy | null>(null);
-  const [modelPolicyLoading, setModelPolicyLoading] = React.useState(false);
-  const [modelPolicySaving, setModelPolicySaving] = React.useState(false);
-  const [modelPolicyLoadError, setModelPolicyLoadError] = React.useState(false);
-
   const signedOut = !session?.user;
+  const {
+    data: modelPolicyRead,
+    failed: modelPolicyLoadError,
+    loading: modelPolicyLoading,
+    reload: loadModelPolicy,
+    set: setModelPolicyRead,
+  } = useCachedResource<{ data_policy: ModelDataPolicy } | null>(
+    signedOut ? SIGNED_OUT_KEY : MODEL_PRIVACY_KEY,
+    signedOut ? readNothing : getModelPrivacy,
+  );
+  const [modelPolicy, setModelPolicy] = React.useState<ModelDataPolicy | null>(
+    modelPolicyRead?.data_policy ?? null,
+  );
+  const [modelPolicySaving, setModelPolicySaving] = React.useState(false);
+  React.useEffect(() => {
+    if (modelPolicyRead !== undefined) setModelPolicy(modelPolicyRead?.data_policy ?? null);
+  }, [modelPolicyRead]);
+
   const email = session?.user?.email ?? "";
   // The Mac app's local user is a placeholder, so the copy rows show the linked hosted account.
   const local = isLocalMode();
@@ -157,36 +186,21 @@ export function PrivacyTab() {
   const copyEmail = local ? (linked?.email ?? "") : email;
   const copySignedOut = local ? !linked : signedOut;
 
-  const loadModelPolicy = React.useCallback(async () => {
-    if (signedOut) return;
-    setModelPolicyLoading(true);
-    setModelPolicyLoadError(false);
-    try {
-      setModelPolicy((await getModelPrivacy()).data_policy);
-    } catch {
-      setModelPolicyLoadError(true);
-    } finally {
-      setModelPolicyLoading(false);
-    }
-  }, [signedOut]);
-
-  React.useEffect(() => {
-    void loadModelPolicy();
-  }, [loadModelPolicy]);
-
-  const saveModelPolicy = React.useCallback(async (policy: ModelDataPolicy) => {
-    setModelPolicySaving(true);
-    try {
-      const updated = await updateModelPrivacy({ data_policy: policy });
-      setModelPolicy(updated.data_policy);
-      setModelPolicyLoadError(false);
-      toast.success(msg("settings.model_privacy.saved"));
-    } catch (err) {
-      toast.error(describeError(err, msg("settings.model_privacy.save_error")));
-    } finally {
-      setModelPolicySaving(false);
-    }
-  }, []);
+  const saveModelPolicy = React.useCallback(
+    async (policy: ModelDataPolicy) => {
+      setModelPolicySaving(true);
+      try {
+        const updated = await updateModelPrivacy({ data_policy: policy });
+        setModelPolicyRead(updated);
+        toast.success(msg("settings.model_privacy.saved"));
+      } catch (err) {
+        toast.error(describeError(err, msg("settings.model_privacy.save_error")));
+      } finally {
+        setModelPolicySaving(false);
+      }
+    },
+    [setModelPolicyRead],
+  );
 
   // The first-login setup asks the model policy from its own card while this
   // tab is open behind it; its answer lands here and saves at once, since the
@@ -246,7 +260,10 @@ export function PrivacyTab() {
       await deleteAccount();
       // The account is gone; drop the local session and land on the sign-in page.
       setDeleteOpen(false);
-      await signOut({ callbackUrl: "/" });
+      // Its drafts go now: they must not stay when the sign-out fails.
+      clearAllDrafts();
+      // The account is deleted, so this failure must not say that it is not.
+      await endSession("/").catch(() => toast.error(msg("local_identity.sign_out_failed")));
     } catch (err) {
       toast.error(describeError(err, msg("settings.privacy.delete.error")));
     } finally {
@@ -260,6 +277,7 @@ export function PrivacyTab() {
     <div className="space-y-4">
       <div className="space-y-1">
         <SettingsRow
+          inline
           icon={ChartBar}
           label={msg("settings.privacy.analytics.label")}
           description={msg("settings.privacy.analytics.description")}
@@ -274,7 +292,7 @@ export function PrivacyTab() {
         </SettingsRow>
       </div>
 
-      <Separator />
+      <Separator className="bg-border/40" />
 
       <div className="space-y-2">
         {modelPolicyLoadError && (
@@ -284,8 +302,8 @@ export function PrivacyTab() {
             action={
               <RetryIconButton
                 label={msg("settings.model_privacy.retry")}
+                onClick={loadModelPolicy}
                 loading={modelPolicyLoading}
-                onClick={() => void loadModelPolicy()}
               />
             }
           />
@@ -300,7 +318,7 @@ export function PrivacyTab() {
               <span className="text-sm font-medium text-foreground">
                 {msg("settings.model_privacy.label")}
               </span>
-              <span className="text-xs text-muted-foreground/80">
+              <span className={SETTINGS_DESCRIPTION_CLASS}>
                 {msg("settings.model_privacy.description")}
               </span>
             </div>
@@ -320,10 +338,11 @@ export function PrivacyTab() {
         </div>
       </div>
 
-      <Separator />
+      <Separator className="bg-border/40" />
 
       <div className="space-y-1">
         <SettingsRow
+          inline
           icon={Database}
           label={msg("settings.privacy.clear_cache.label")}
           description={msg("settings.privacy.clear_cache.description")}
@@ -332,7 +351,6 @@ export function PrivacyTab() {
             variant="outline"
             size="icon-sm"
             onClick={handleClearCache}
-            autoTooltip={false}
             aria-label={msg("settings.privacy.clear_cache.action")}
           >
             <Eraser className="size-3.5" aria-hidden="true" />
@@ -358,10 +376,11 @@ export function PrivacyTab() {
         )}
       </div>
 
-      <Separator />
+      <Separator className="bg-border/40" />
 
       <div className="space-y-1">
         <SettingsRow
+          inline
           icon={DownloadSimple}
           label={msg("settings.privacy.export.label")}
           description={msg("settings.privacy.export.description")}
@@ -372,7 +391,6 @@ export function PrivacyTab() {
                 variant="outline"
                 size="icon-sm"
                 disabled={signedOut || exporting}
-                autoTooltip={false}
                 aria-label={msg("settings.privacy.export.action")}
               >
                 {exporting ? (
@@ -388,11 +406,13 @@ export function PrivacyTab() {
                 side="bottom"
                 sideOffset={6}
                 className={COMPACT_POPOVER_PANEL_CLASS}
+                onKeyDown={moveByMenuKeys}
               >
+                <SlidingHighlight />
                 {ACCOUNT_EXPORT_FORMATS.map(({ format, label, ext, Icon }) => (
                   <div key={format}>
                     {format === "parquet" && (
-                      <div className="mx-3.5 mt-1.5 mb-1 border-t border-border/40 pt-1.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground/50">
+                      <div className="mx-3.5 mt-1.5 mb-1 border-t border-border/40 pt-1.5 text-[0.625rem] font-medium uppercase tracking-wide text-muted-foreground">
                         {msg("export.table.columnar")}
                       </div>
                     )}
@@ -404,7 +424,8 @@ export function PrivacyTab() {
                       >
                         <Icon className={COMPACT_POPOVER_ICON_CLASS} />
                         <span className="flex-1 text-start">{label}</span>
-                        <span className="ms-auto font-mono text-[0.625rem] text-muted-foreground/60">
+                        {/* The muted color is 4.3:1 on the dark lit row. */}
+                        <span className="ms-auto font-mono text-[0.625rem] text-muted-foreground in-[.bui-menu-row:is(:hover,:focus-visible)]:text-foreground/70">
                           {ext}
                         </span>
                       </button>
@@ -417,6 +438,7 @@ export function PrivacyTab() {
         </SettingsRow>
 
         <SettingsRow
+          inline
           icon={Trash}
           label={msg("settings.privacy.delete.label")}
           description={msg("settings.privacy.delete.description")}

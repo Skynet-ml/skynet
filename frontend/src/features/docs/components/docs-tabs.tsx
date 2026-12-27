@@ -1,8 +1,9 @@
 "use client";
 
 import * as React from "react";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
 import { cn } from "@/shared/lib/utils";
-import { useIndicator } from "../lib/use-indicator";
+import { useIndicator } from "@/shared/hooks/use-indicator";
 
 /**
  * Tabs for docs content: code in several languages, or setup steps for
@@ -47,7 +48,7 @@ export function DocsTabs({
         role="tablist"
         aria-label={ariaLabel}
         onKeyDown={onKeyDown}
-        className="relative flex gap-1 overflow-x-auto border-b border-border [scrollbar-width:none]"
+        className="relative flex gap-1 overflow-x-auto edge-fade-x shadow-[inset_0_-1px_0_var(--border)] [scrollbar-width:none]"
       >
         {labels.map((label, i) => (
           <button
@@ -67,8 +68,9 @@ export function DocsTabs({
               setActive(i);
             }}
             className={cn(
-              "-mb-px shrink-0 cursor-pointer border-b-2 border-transparent px-3 py-2 text-sm font-medium transition-colors duration-200",
+              "shrink-0 cursor-pointer border-b-2 border-transparent px-3 py-2 text-sm font-medium transition-colors duration-200",
               i === active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
+              FOCUS_RING_INSET,
             )}
           >
             {label}

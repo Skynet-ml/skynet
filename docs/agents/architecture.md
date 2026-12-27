@@ -31,7 +31,7 @@ Reference facts for coding agents. The always-on rules are in `AGENTS.md`.
 │   ├── SANDBOX_RUNTIME.md       Pinned sandbox image build/publish contract
 │   ├── alembic/                 PostgreSQL schema migrations
 │   ├── sandbox-runtime/         Node harness runtime and lockfile
-│   ├── load_tests/              Locust/SLO release-gate tooling
+│   ├── load_tests/              In-process load and chaos gates of the run path
 │   ├── core/
 │   │   ├── api/
 │   │   │   ├── app.py           App factory, middleware, and router wiring
@@ -145,9 +145,8 @@ cd frontend && npm run build
 just check-i18n
 ```
 
-`backend/tests/test_llm_integration.py` requires a running server and paid model
-credentials; it is not part of the credential-free PR gate. Billing changes
-must also pass `core/billing/tests/test_budgets_postgres.py` against a real
+Billing changes must also pass
+`core/billing/tests/test_budgets_postgres.py` against a real
 PostgreSQL URL in `SKYNET_BUDGET_TEST_DB_URL`. Backend dependency/runtime
 changes must keep `uv.lock` and the pip requirements files aligned and pass both
 stable and preview Docker build paths.

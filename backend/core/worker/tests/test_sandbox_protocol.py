@@ -94,6 +94,8 @@ REQUEST_SHAPES: dict[int, dict[str, str]] = {
     43: {"blackbox": "83dbcf0a7c9956dd"},
     # bitbucket left target.repo.provider (SKY-1322).
     44: {"blackbox": "ed0710230d6244f1"},
+    # The proposer's CLI runs on the Mac: local_cli, subscription_effort, cli_setup and metric_model.
+    45: {"blackbox": "038966ef6babcb3a"},
 }
 
 

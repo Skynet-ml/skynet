@@ -6,6 +6,8 @@ Provides RemoteDBJobStore for persisting job state to a PostgreSQL database.
 from __future__ import annotations
 
 import contextlib
+import functools
+import hashlib
 import logging
 import threading
 from collections import defaultdict
@@ -15,12 +17,30 @@ from typing import Any, cast
 from urllib.parse import urlparse
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Engine, TextClause, and_, case, create_engine, func, or_, text, true
+from sqlalchemy import (
+    ColumnElement,
+    Engine,
+    Text,
+    TextClause,
+    and_,
+    case,
+    column,
+    create_engine,
+    func,
+    literal,
+    null,
+    or_,
+    select,
+    text,
+    true,
+)
+from sqlalchemy import cast as cast_column
+from sqlalchemy.dialects.postgresql import JSONB, JSONPATH
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import CursorResult, make_url
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session, defer, sessionmaker
+from sqlalchemy.orm import Query, Session, aliased, defer, load_only, sessionmaker
 
 from .. import run_log
 from ..billing.budgets import (
@@ -30,12 +50,15 @@ from ..billing.budgets import (
     BudgetInFlightError,
     BudgetService,
 )
+from ..billing.signals import STOP_CAUSE
 from ..config import settings
 from ..constants import (
     PAYLOAD_OVERVIEW_DATASET_ROWS,
     PAYLOAD_OVERVIEW_MODEL_NAME,
+    PAYLOAD_OVERVIEW_NAME,
     PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE,
     PAYLOAD_OVERVIEW_OPTIMIZER_NAME,
+    PAYLOAD_OVERVIEW_SOURCE_DATASET_ID,
     PROGRESS_CANDIDATE,
     PROGRESS_LANE_STARTED,
     PROGRESS_REJECTED,
@@ -45,14 +68,23 @@ from ..constants import (
 )
 from ..i18n import CANCELLATION_REASON, PAUSE_REASON
 from ..sandbox.pool import CLAIMABLE_TRIAL_STATUSES, TrialClaim, TrialFingerprintError, TrialStatus
-from ..worker.checkpoint_compat import CheckpointCompatibilityError, validate_checkpoint
+from ..worker.checkpoint_compat import (
+    CheckpointCompatibilityError,
+    configuration_hash,
+    supports_checkpoint,
+    validate_checkpoint,
+    validate_checkpoint_hashes,
+    worker_runtime,
+)
 from .agent_run_store import PostgresAgentRunStore
+from .artifacts import make_storable
 from .base import JobRecord, LogEntryRecord, ProgressEventRecord
 from .checkpoint_store import GepaCheckpoint, PostgresCheckpointBlobStore
 from .log_quota import LogQuotaGate
 from .migrate import stamp_if_unadopted, upgrade_if_adopted
 from .models import (
     EMBEDDING_DIM,
+    ENDED_WHILE_INTERRUPTED,
     PROGRESS_EVENT_KEY_SQL,
     AgentStagedDatasetModel,
     AgentStepModel,
@@ -76,7 +108,13 @@ from .models import (
     UserStorageQuotaOverrideModel,
     progress_event_key,
 )
-from .run_call_store import PROGRAM_EVENT_KEY, PostgresRunCallStore, event_candidate_key
+from .run_call_store import (
+    PROGRAM_EVENT_KEY,
+    PostgresRunCallStore,
+    close_run_candidates,
+    event_candidate_key,
+    reopen_run_candidates,
+)
 from .schema_lock import schema_bootstrap_lock
 from .shard_map import MAIN, ShardMap, UnroutableRunError
 from .tree_purge import delete_run_rows, mark_run_packs, purge_run_shards
@@ -90,9 +128,18 @@ from .usage import (
     json_byte_size,
 )
 
+# configuration_hash of a stored payload, by the SHA-256 that PostgreSQL computes of the payload text.
+# The key names the exact content, so an entry is never stale and holds no account data.
+_CONFIGURATION_HASHES: dict[str, str | None] = {}
+_CONFIGURATION_HASHES_MAX = 4096
+
 
 def _mark_resume_budget_stop(job: JobModel) -> None:
     """Stop a resume that the remaining authorized budget cannot fund.
+
+    The run's work ended when it lost its worker, not at this ``completed_at``.
+    ``ENDED_WHILE_INTERRUPTED`` keeps that apart from a live run that used its
+    whole budget, which has the same stop reason.
 
     Args:
         job: Locked run row to terminate.
@@ -101,10 +148,12 @@ def _mark_resume_budget_stop(job: JobModel) -> None:
     job.stop_reason = "budget_reached"
     job.result_availability = "none"
     job.terminal_evidence = {
-        **(job.terminal_evidence or {}),
+        # The budget stops the run now, so the cause of an earlier traffic stop is no longer true.
+        **{key: value for key, value in (job.terminal_evidence or {}).items() if key != STOP_CAUSE},
         "candidate_origin": None,
         "final_evaluation_completed": False,
         "final_evaluation_reason": "budget_reached",
+        ENDED_WHILE_INTERRUPTED: True,
     }
     job.completed_at = datetime.now(UTC)
     job.message = "The remaining authorized budget cannot cover resuming this run."
@@ -179,7 +228,8 @@ def _end_user_stopped_requeue(
         recovery: The marker the run keeps, from ``_interrupted_recovery``.
         reason: The user's stop reason on the closed budget.
     """
-    paused = reason == "user_paused"
+    status = "paused" if reason == "user_paused" else "cancelled"
+    now = datetime.now(UTC)
     ended = (
         session.query(JobModel)
         .filter(
@@ -189,9 +239,9 @@ def _end_user_stopped_requeue(
         )
         .update(
             {
-                JobModel.status: "paused" if paused else "cancelled",
-                JobModel.message: PAUSE_REASON if paused else CANCELLATION_REASON,
-                JobModel.completed_at: datetime.now(UTC),
+                JobModel.status: status,
+                JobModel.message: PAUSE_REASON if status == "paused" else CANCELLATION_REASON,
+                JobModel.completed_at: now,
                 JobModel.recovery: recovery,
                 JobModel.claimed_by: None,
                 JobModel.claimed_at: None,
@@ -203,6 +253,7 @@ def _end_user_stopped_requeue(
     if not ended:
         _leave_sweep_recovery(session, optimization_id, generation, recovery)
         return
+    close_run_candidates(session, optimization_id, status, now)
     session.commit()
 
 
@@ -481,57 +532,102 @@ def _json_float(value: Any) -> float | None:
         return None
 
 
-def _result_summary_columns() -> tuple[Any, ...]:
-    """SELECT expressions extracting the ``result`` scalars list rows carry.
-
-    These are the only ``result`` members any list surface reads — dashboard
-    cards (``build_summary``), the KPI rollups and the sidebar. Everything
-    else in the blob (per-example outputs, program artifacts, demos — the
-    multi-MB part) is only ever read off a single-job fetch, so the list
-    SELECTs project just these and leave the blob in the database. Positional
-    order is the contract with :func:`_assemble_result_summary`. Uses
-    SQLAlchemy's dialect-portable JSON operators so the same projection runs
-    on PostgreSQL (``->>``) and the SQLite test harness (``json_extract``).
-
-    Returns:
-        A ``result IS NULL`` flag followed by the extracted scalars.
-    """
-    result = JobModel.result
-    return (
-        result.is_(None),
-        result["baseline_test_metric"].as_string(),
-        result["optimized_test_metric"].as_string(),
-        result["runtime_seconds"].as_string(),
-        result["baseline_score"].as_string(),
-        result["best_score"].as_string(),
-        result["direction"].as_string(),
-    )
+# The only ``result`` members any list surface reads: dashboard cards
+# (``build_summary``) and the KPI rollups. Everything else in the blob
+# (per-example outputs, program artifacts, demos — the multi-MB part) is only
+# ever read off a single-job fetch.
+_RESULT_SUMMARY_KEYS = (
+    "baseline_test_metric",
+    "optimized_test_metric",
+    "runtime_seconds",
+    "baseline_score",
+    "best_score",
+    "direction",
+)
 
 
-def _repo_target_columns() -> tuple[Any, ...]:
-    """SELECT expressions extracting the ``payload.target`` repository fields list rows carry.
+def _join_record(query: Query, name: str, document: Any, columns: Sequence[Any]) -> tuple[Query, Any]:
+    """Join the members of one JSONB object to its row, read from the object once.
 
-    The sidebar groups runs by their repository or folder, and ``payload`` is
-    deferred on the list SELECTs, so only these scalars leave the database.
-    Positional order is the contract with :func:`_assemble_repo_target`.
+    PostgreSQL only. Each JSON path expression reads the whole out-of-line
+    value again, so several paths into a multi-MB blob multiply its reads.
+    ``jsonb_to_record`` reads it once, and gives the same text as ``->>``.
+
+    Args:
+        query: The query to join to.
+        name: Alias of the joined record.
+        document: The JSONB object expression, or SQL NULL.
+        columns: The typed members to return.
 
     Returns:
-        The target kind, then the repository's provider, ``owner/name`` and folder path.
+        The joined query and the record's columns.
     """
-    payload = JobModel.payload
-    return (
-        payload[("target", "kind")].as_string(),
-        payload[("target", "repo", "provider")].as_string(),
-        payload[("target", "repo", "repository")].as_string(),
-        payload[("target", "repo", "path")].as_string(),
+    record = (
+        func.jsonb_to_record(document)
+        .table_valued(*columns, name=name)
+        .render_derived(name=name, with_types=True)
+        .lateral(name)
     )
+    return query.outerjoin(record, true()), record.c
+
+
+def _with_result_summary(query: Query, job: Any, *, postgres: bool) -> tuple[Query, tuple[Any, ...]]:
+    """Add the ``result`` scalars that list rows carry to a page query.
+
+    The blob stays in the database. Positional order of the expressions is
+    the contract with :func:`_assemble_result_summary`.
+
+    Args:
+        query: The page query from :meth:`RemoteDBJobStore._newest_page`.
+        job: The page's job entity.
+        postgres: Whether the store runs on PostgreSQL, not SQLite.
+
+    Returns:
+        The query, and a ``result IS NULL`` flag followed by the extracted scalars.
+    """
+    if not postgres:
+        return query, (job.result.is_(None), *(job.result[key].as_string() for key in _RESULT_SUMMARY_KEYS))
+    # jsonb_to_record raises on an array or a scalar, where ``->>`` gives NULL.
+    # A jsonb_typeof guard would read the whole blob a second time.
+    document = func.jsonb_path_query_first(job.result, literal('strict $ ? (@.type() == "object")', JSONPATH))
+    query, members = _join_record(
+        query, "result_summary", document, [column(key, Text) for key in _RESULT_SUMMARY_KEYS]
+    )
+    return query, (job.result.is_(None), *(members[key] for key in _RESULT_SUMMARY_KEYS))
+
+
+def _with_repo_target(query: Query, job: Any, *, postgres: bool) -> tuple[Query, tuple[Any, ...]]:
+    """Add the ``payload.target`` repository fields that sidebar rows carry to a page query.
+
+    The sidebar groups runs by their repository or folder. The rest of
+    ``target`` can hold the draft files, so only these scalars leave the
+    database. Positional order of the expressions is the contract with
+    :func:`_assemble_repo_target`.
+
+    Args:
+        query: The page query from :meth:`RemoteDBJobStore._newest_page`.
+        job: The page's job entity.
+        postgres: Whether the store runs on PostgreSQL, not SQLite.
+
+    Returns:
+        The query, and the target kind followed by the repository's provider,
+        ``owner/name`` and folder path.
+    """
+    if postgres:
+        document = func.jsonb_build_object("target", job.payload["target"])
+        query, members = _join_record(query, "repo_target", document, [column("target", JSONB)])
+        target, prefix = members["target"], ()
+    else:
+        target, prefix = job.payload, ("target",)
+    paths = (("kind",), ("repo", "provider"), ("repo", "repository"), ("repo", "path"))
+    return query, tuple(target[(*prefix, *path)].as_string() for path in paths)
 
 
 def _assemble_repo_target(values: Any) -> dict[str, Any] | None:
-    """Rebuild a pruned ``target.repo`` dict from :func:`_repo_target_columns` scalars.
+    """Rebuild a pruned ``target.repo`` dict from :func:`_with_repo_target` scalars.
 
     Args:
-        values: The positional scalars, in :func:`_repo_target_columns` order.
+        values: The positional scalars, in :func:`_with_repo_target` order.
 
     Returns:
         The repository's ``provider``, ``repository`` and ``path``, or ``None``
@@ -544,14 +640,14 @@ def _assemble_repo_target(values: Any) -> dict[str, Any] | None:
 
 
 def _assemble_result_summary(values: Any) -> dict[str, Any] | None:
-    """Rebuild a pruned ``result`` dict from :func:`_result_summary_columns` scalars.
+    """Rebuild a pruned ``result`` dict from :func:`_with_result_summary` scalars.
 
     Keeps the shapes the readers rely on: a NULL ``result`` stays ``None``
     (the ``if not result_data`` guards), and absent or non-scalar keys stay
     absent (``.get`` → ``None``, as on the full blob).
 
     Args:
-        values: The positional scalars, in :func:`_result_summary_columns` order.
+        values: The positional scalars, in :func:`_with_result_summary` order.
 
     Returns:
         The pruned ``result`` dict, or ``None`` for a result-less row.
@@ -827,7 +923,140 @@ def _step_resume_at(session: Session, run_id: str) -> datetime | None:
     return session.query(func.min(newest_per_agent.c.newest)).scalar()
 
 
-class RemoteDBJobStore:
+def _stored_step_ids(session: Session, run_id: str) -> set[str]:
+    """Return the ids of the run's stored steps, which a resume replays.
+
+    Args:
+        session: A session on the run's step log shard.
+        run_id: The job id.
+
+    Returns:
+        The step ids.
+    """
+    return {step_id for (step_id,) in session.query(AgentStepModel.step_id).filter(AgentStepModel.run_id == run_id)}
+
+
+class ImageBuildStore:
+    """Store the builds of users' Dockerfiles, for runs and for chat sandboxes."""
+
+    def __init__(self, engine: Engine) -> None:
+        """Keep the engine that the store opens its sessions on.
+
+        Args:
+            engine: The SQLAlchemy engine.
+        """
+        self._session_factory = sessionmaker(bind=engine)
+
+    def _get_session(self) -> Session:
+        """Open a session.
+
+        Returns:
+            The session; the caller closes it.
+        """
+        return self._session_factory()
+
+    def find_image_build(self, username: str, input_hash: str) -> dict[str, Any] | None:
+        """Return the newest finished build of a user's Dockerfile with this input hash.
+
+        Args:
+            username: The run's owner; a build is never reused for another user.
+            input_hash: The ``sha256:`` hash of the build inputs.
+
+        Returns:
+            ``{"id", "image", "builder", "size_bytes"}``, or None when no finished build matches.
+        """
+        session = self._get_session()
+        try:
+            row = (
+                session.query(ImageBuildModel)
+                .filter(
+                    ImageBuildModel.username == username,
+                    ImageBuildModel.input_hash == input_hash,
+                    ImageBuildModel.image.isnot(None),
+                )
+                .order_by(ImageBuildModel.created_at.desc())
+                .first()
+            )
+            if row is None:
+                return None
+            return {"id": row.id, "image": row.image, "builder": row.builder, "size_bytes": row.size_bytes}
+        finally:
+            session.close()
+
+    def start_image_build(self, username: str, input_hash: str, *, builder: str, codebuild_id: str) -> str:
+        """Store a build of a user's Dockerfile that CodeBuild started, with no result yet (SKY-896).
+
+        Account deletion stops the build by its id when the worker dies before it records the result.
+
+        Args:
+            username: The run's owner.
+            input_hash: The ``sha256:`` hash of the build inputs.
+            builder: The builder kind, for example ``codebuild``.
+            codebuild_id: The CodeBuild build id.
+
+        Returns:
+            The row id, which :meth:`save_image_build` takes to record the result.
+        """
+        session = self._get_session()
+        try:
+            row = ImageBuildModel(
+                username=username, input_hash=input_hash, builder=builder, log="", codebuild_id=codebuild_id
+            )
+            session.add(row)
+            session.commit()
+            return str(row.id)
+        finally:
+            session.close()
+
+    def save_image_build(
+        self,
+        username: str,
+        input_hash: str,
+        *,
+        builder: str,
+        image: str | None,
+        size_bytes: int | None,
+        log: str,
+        row_id: str | None = None,
+    ) -> str:
+        """Store one build of a user's Dockerfile and its full log.
+
+        Args:
+            username: The run's owner.
+            input_hash: The ``sha256:`` hash of the build inputs.
+            builder: The builder kind, for example ``codebuild``.
+            image: The pinned image, or None for a failed build.
+            size_bytes: The image size, or None for a failed build.
+            log: The full build log.
+            row_id: The row of :meth:`start_image_build` to complete, or None for a new row.
+                A built image clears the row's CodeBuild id; a failed build keeps it.
+                A row that an account deletion removed stays removed.
+
+        Returns:
+            The row id, which the run record names as the build log reference.
+        """
+        session = self._get_session()
+        try:
+            row = session.get(ImageBuildModel, row_id) if row_id is not None else None
+            if row is None:
+                if row_id is not None:
+                    return row_id
+                row = ImageBuildModel(username=username, input_hash=input_hash, builder=builder)
+                session.add(row)
+            row.image = image
+            row.size_bytes = size_bytes
+            # A build prints any bytes, and PostgreSQL refuses a NUL and half a character.
+            row.log = make_storable(log)
+            # A failure can come from a wait that ended before CodeBuild did, so keep the id to stop it.
+            if image is not None:
+                row.codebuild_id = None
+            session.commit()
+            return str(row.id)
+        finally:
+            session.close()
+
+
+class RemoteDBJobStore(ImageBuildStore):
     """PostgreSQL-backed job storage using SQLAlchemy.
 
     No threading lock needed — PostgreSQL handles concurrent access natively.
@@ -1055,7 +1284,7 @@ class RemoteDBJobStore:
             include_payload: When ``False``, the (potentially multi-MB) ``payload``
                 JSONB is reported as ``None`` instead of being read off the row.
                 List/SSE paths pass ``False`` so the column is never materialized;
-                callers that defer it on the query (see :meth:`_list_query`)
+                callers that defer it on the query (see :meth:`_list_page`)
                 avoid the DB read entirely.
             include_result: When ``False``, ``result`` is likewise reported as
                 ``None`` instead of being read; the list paths defer the column
@@ -1361,7 +1590,8 @@ class RemoteDBJobStore:
         merging_metrics = "latest_metrics" in kwargs
         recompute_stored = bool(set(_STORED_BYTES_JSON_COLUMNS) & set(kwargs))
         update_values: dict[str, Any] = {}
-        for key, value in kwargs.items():
+        # A result holds text of the metric and the models, and one bad character would lose the whole result.
+        for key, value in make_storable(kwargs).items():
             if key in datetime_fields and isinstance(value, str):
                 value = datetime.fromisoformat(value)
             update_values[key] = value
@@ -1396,6 +1626,9 @@ class RemoteDBJobStore:
             )
             if rows == 0:
                 raise KeyError(f"Job '{optimization_id}' not found")
+            close_run_candidates(
+                session, optimization_id, update_values.get("status", ""), update_values.get("completed_at")
+            )
             session.commit()
         finally:
             session.close()
@@ -1441,7 +1674,8 @@ class RemoteDBJobStore:
             raise ValueError(f"Unknown field '{invalid_fields[0]}' on JobModel")
         datetime_fields = {"created_at", "started_at", "completed_at"}
         update_values: dict[str, Any] = {}
-        for key, value in kwargs.items():
+        # A result holds text of the metric and the models, and one bad character would lose the whole result.
+        for key, value in make_storable(kwargs).items():
             if key in datetime_fields and isinstance(value, str):
                 value = datetime.fromisoformat(value)
             update_values[key] = value
@@ -1473,6 +1707,10 @@ class RemoteDBJobStore:
                     session.query(JobModel).filter(JobModel.optimization_id == optimization_id).update(
                         {JobModel.recovery: _interrupted_recovery(recovery)}, synchronize_session=False
                     )
+            if rows:
+                close_run_candidates(
+                    session, optimization_id, update_values.get("status", ""), update_values.get("completed_at")
+                )
             session.commit()
             return rows > 0
         finally:
@@ -1506,7 +1744,41 @@ class RemoteDBJobStore:
         finally:
             session.close()
 
-    def get_job_status_fields(self, optimization_id: str) -> JobRecord:
+    def get_job_and_payload_username(
+        self, optimization_id: str, *, include_result: bool = True
+    ) -> tuple[JobRecord, Any]:
+        """Retrieve a job without its payload, plus the one payload member the access rules read.
+
+        Args:
+            optimization_id: ID of the job to fetch.
+            include_result: When ``False``, the (potentially multi-MB)
+                ``result`` also stays in the database and is reported as ``None``.
+
+        Returns:
+            The ``JobRecord`` with ``payload`` as ``None``, and the decoded
+            ``payload["username"]``, or ``None`` when the payload has none.
+
+        Raises:
+            KeyError: When the job does not exist.
+        """
+        session = self._get_session()
+        try:
+            deferred = (
+                [defer(JobModel.payload)] if include_result else [defer(JobModel.payload), defer(JobModel.result)]
+            )
+            row = (
+                session.query(JobModel, JobModel.payload["username"])
+                .options(*deferred)
+                .filter(JobModel.optimization_id == optimization_id)
+                .first()
+            )
+            if row is None:
+                raise KeyError(f"Job '{optimization_id}' not found")
+            return self._job_to_dict(row[0], include_payload=False, include_result=include_result), row[1]
+        finally:
+            session.close()
+
+    def get_job_status_fields(self, optimization_id: str, *, with_counts: bool = False) -> JobRecord:
         """Retrieve only the live-polling fields for a job.
 
         Selects the status columns plus the budget id and owner directly so the
@@ -1515,14 +1787,29 @@ class RemoteDBJobStore:
 
         Args:
             optimization_id: ID of the job to read.
+            with_counts: Also count the job's log entries and progress events
+                in the same statement.
 
         Returns:
             A partial ``JobRecord`` with ``status``, ``message`` and
-            ``latest_metrics``.
+            ``latest_metrics``, plus ``log_count`` and ``progress_count``
+            when ``with_counts``.
 
         Raises:
             KeyError: When the job does not exist.
         """
+        counts = (
+            [
+                select(func.count())
+                .select_from(model)
+                .where(model.optimization_id == optimization_id)
+                .scalar_subquery()
+                .label(label)
+                for model, label in ((LogEntryModel, "log_count"), (ProgressEventModel, "progress_count"))
+            ]
+            if with_counts
+            else []
+        )
         session = self._get_session()
         try:
             row = (
@@ -1536,6 +1823,7 @@ class RemoteDBJobStore:
                     JobModel.result_availability,
                     JobModel.execution_budget_id,
                     JobModel.username,
+                    *counts,
                 )
                 .filter(JobModel.optimization_id == optimization_id)
                 .first()
@@ -1554,6 +1842,7 @@ class RemoteDBJobStore:
                     "result_availability": row[6],
                     "execution_budget_id": row[7],
                     "username": row[8],
+                    **({"log_count": row[9], "progress_count": row[10]} if with_counts else {}),
                 },
             )
         finally:
@@ -1874,28 +2163,7 @@ class RemoteDBJobStore:
         Returns:
             Whether the current worker can restore every saved state blob.
         """
-        try:
-            job = self.get_job(optimization_id)
-            if job.get("execution_budget_id") is None:
-                return False
-            checkpoints = self._checkpoints.list_for_optimization(optimization_id)
-            if not checkpoints:
-                return False
-            # A run pinned to a sandbox image resumes on any worker version: its
-            # optimizer, code included, lives in that image, not in the worker.
-            if job.get("sandbox_image") is None and job.get("code_version") != self._current_code_version:
-                return False
-            for checkpoint in checkpoints:
-                validate_checkpoint(
-                    checkpoint.data,
-                    checkpoint.manifest,
-                    job.get("payload") or {},
-                    job.get("code_version"),
-                    sandbox_image=job.get("sandbox_image"),
-                )
-            return True
-        except (KeyError, CheckpointCompatibilityError):
-            return False
+        return bool(self._compatible_checkpoint_ids([optimization_id]))
 
     def resumable_state_ids(self, optimization_ids: list[str]) -> set[str]:
         """Return only jobs with fully compatible persisted recovery evidence.
@@ -1906,7 +2174,83 @@ class RemoteDBJobStore:
         Returns:
             The subset with a supported, intact checkpoint for this runtime.
         """
-        return {identifier for identifier in optimization_ids if self.has_compatible_gepa_checkpoint(identifier)}
+        return self._compatible_checkpoint_ids(optimization_ids)
+
+    def _compatible_checkpoint_ids(self, optimization_ids: list[str]) -> set[str]:
+        """Return the jobs whose every saved checkpoint this worker can restore.
+
+        Args:
+            optimization_ids: Candidate job ids; an unknown id is left out.
+
+        Returns:
+            The subset that passes the source, task, runtime, and integrity checks.
+        """
+        if not optimization_ids:
+            return set()
+        # PostgreSQL hashes the multi-MB columns itself, so only the hashes travel. SQLite has no sha256.
+        hashes = self._engine.dialect.name == "postgresql"
+        payload_key = func.encode(func.sha256(func.convert_to(cast_column(JobModel.payload, Text), "UTF8")), "hex")
+        state_hash = func.encode(func.sha256(GepaCheckpointModel.data), "hex")
+        session = self._get_session()
+        try:
+            rows = (
+                session.query(
+                    JobModel.optimization_id,
+                    JobModel.code_version,
+                    JobModel.sandbox_image,
+                    (payload_key if hashes else null()).label("payload_key"),
+                    GepaCheckpointModel.manifest,
+                    (state_hash if hashes else GepaCheckpointModel.data).label("state"),
+                )
+                .join(GepaCheckpointModel, GepaCheckpointModel.optimization_id == JobModel.optimization_id)
+                .filter(
+                    JobModel.optimization_id.in_(optimization_ids),
+                    JobModel.execution_budget_id.is_not(None),
+                    # A run pinned to a sandbox image resumes on any worker version: its
+                    # optimizer, code included, lives in that image, not in the worker.
+                    or_(JobModel.sandbox_image.is_not(None), JobModel.code_version == self._current_code_version),
+                )
+                .all()
+            )
+            configurations: dict[str, str | None] = {}
+            for row in rows:
+                identifier = row.optimization_id
+                if identifier in configurations:
+                    continue
+                # One lookup with a default: another thread can clear the memo between a test and a read.
+                known = _CONFIGURATION_HASHES.get(row.payload_key, "")
+                if known != "":
+                    configurations[identifier] = known
+                    continue
+                # The key comes with the payload it names, because the row can change after the first query.
+                loaded = (
+                    session.query(JobModel.payload, (payload_key if hashes else null()).label("payload_key"))
+                    .filter(JobModel.optimization_id == identifier)
+                    .first()
+                )
+                payload = (loaded.payload if loaded is not None else None) or {}
+                configurations[identifier] = configuration_hash(payload) if supports_checkpoint(payload) else None
+                if loaded is not None and loaded.payload_key is not None:
+                    if len(_CONFIGURATION_HASHES) >= _CONFIGURATION_HASHES_MAX:
+                        _CONFIGURATION_HASHES.clear()
+                    _CONFIGURATION_HASHES[loaded.payload_key] = configurations[identifier]
+        finally:
+            session.close()
+        runtime = functools.cache(worker_runtime)
+        compatible = set(configurations)
+        for row in rows:
+            try:
+                validate_checkpoint_hashes(
+                    row.state if hashes else hashlib.sha256(row.state).hexdigest(),
+                    row.manifest,
+                    configurations[row.optimization_id],
+                    row.code_version,
+                    sandbox_image=row.sandbox_image,
+                    runtime=runtime,
+                )
+            except CheckpointCompatibilityError:
+                compatible.discard(row.optimization_id)
+        return compatible
 
     def requeue_for_resume(
         self,
@@ -1979,7 +2323,8 @@ class RemoteDBJobStore:
                 and job.recovery.get("interrupted_budget_generation") is not None
             )
             # Each agent keeps its steps up to its own newest one, so the agent whose
-            # newest step is the oldest bounds the work that the run keeps. The
+            # newest step is the oldest bounds the work that the run keeps. An agent's
+            # lease names its steps, so the waiver matches it by step id. The other
             # operations carry no agent id, so the bound is the same for all agents:
             # - An agent with no committed step is not seen. Its work before the
             #   bound stays billed, though it runs again.
@@ -1997,9 +2342,11 @@ class RemoteDBJobStore:
                 )
             if shard == MAIN:
                 step_resume_at = _step_resume_at(session, optimization_id)
+                kept_steps = _stored_step_ids(session, optimization_id)
             else:
                 with Session(self.step_log_shards.engine(shard)) as shard_session:
                     step_resume_at = _step_resume_at(shard_session, optimization_id)
+                    kept_steps = _stored_step_ids(shard_session, optimization_id)
             fresh_restart = (automatic or resumes_interrupted) and not checkpoints and step_resume_at is None
             if not checkpoints and step_resume_at is None and not fresh_restart:
                 raise CheckpointCompatibilityError("No completed compatible checkpoint is available.")
@@ -2115,6 +2462,7 @@ class RemoteDBJobStore:
                         job.username,
                         generation=interrupted,
                         settled_after=resumed_from,
+                        kept_steps=kept_steps,
                     )
                     budget = budget_service.get(job.execution_budget_id, job.username)
                 if budget.state == "closed" and budget.available_cents > 0:
@@ -2146,7 +2494,10 @@ class RemoteDBJobStore:
                             reason="budget_reached",
                             session=session,
                         )
+                    # The rows that the previous end closed get this end's time, so a later resume finds them.
+                    reopen_run_candidates(session, optimization_id, job.completed_at)
                     _mark_resume_budget_stop(job)
+                    close_run_candidates(session, optimization_id, job.status, job.completed_at)
                     ended_generation = int(job.execution_generation or 0)
                     session.commit()
                     if automatic:
@@ -2222,6 +2573,7 @@ class RemoteDBJobStore:
                 },
                 synchronize_session=False,
             )
+            reopen_run_candidates(session, optimization_id, job.completed_at)
             job.status = "pending"  # type: ignore[assignment]
             job.claimed_by = None  # type: ignore[assignment]
             job.claimed_at = None  # type: ignore[assignment]
@@ -2261,6 +2613,7 @@ class RemoteDBJobStore:
                 if not counted:
                     budget_id, username = job.execution_budget_id, job.username
                     session.rollback()
+                    now = datetime.now(UTC)
                     # After the rollback this sweep may not end the run: it can see a
                     # moved generation, or a usage wait that has not expired, and the
                     # run would stay running until the next sweep. End it now with the
@@ -2280,7 +2633,7 @@ class RemoteDBJobStore:
                             {
                                 JobModel.status: "failed",
                                 JobModel.stop_reason: "interrupted",
-                                JobModel.completed_at: datetime.now(UTC),
+                                JobModel.completed_at: now,
                                 JobModel.message: (
                                     f"{ORPHANED_RUN_RECOVERY_FAILED_MESSAGE} "
                                     f"This run reached its limit of {MAX_AUTOMATIC_RESUMES} automatic resumes."
@@ -2310,6 +2663,7 @@ class RemoteDBJobStore:
                     # transaction as the failure, so a run that another sweep
                     # requeued keeps its admission open.
                     budget_service.stop_admission(budget_id, username, reason="job_failed", session=session)
+                    close_run_candidates(session, optimization_id, "failed", now)
                     session.commit()
                     self._note_ended_orphan(optimization_id, held_generation)
                     return None
@@ -2375,102 +2729,6 @@ class RemoteDBJobStore:
                 job.box_images = images  # type: ignore[assignment]
                 session.commit()
             return dict(job.box_images or {})
-        finally:
-            session.close()
-
-    def find_image_build(self, username: str, input_hash: str) -> dict[str, Any] | None:
-        """Return the newest finished build of a user's Dockerfile with this input hash.
-
-        Args:
-            username: The run's owner; a build is never reused for another user.
-            input_hash: The ``sha256:`` hash of the build inputs.
-
-        Returns:
-            ``{"id", "image", "builder", "size_bytes"}``, or None when no finished build matches.
-        """
-        session = self._get_session()
-        try:
-            row = (
-                session.query(ImageBuildModel)
-                .filter(
-                    ImageBuildModel.username == username,
-                    ImageBuildModel.input_hash == input_hash,
-                    ImageBuildModel.image.isnot(None),
-                )
-                .order_by(ImageBuildModel.created_at.desc())
-                .first()
-            )
-            if row is None:
-                return None
-            return {"id": row.id, "image": row.image, "builder": row.builder, "size_bytes": row.size_bytes}
-        finally:
-            session.close()
-
-    def start_image_build(self, username: str, input_hash: str, *, builder: str, codebuild_id: str) -> str:
-        """Store a build of a user's Dockerfile that CodeBuild started, with no result yet (SKY-896).
-
-        Account deletion stops the build by its id when the worker dies before it records the result.
-
-        Args:
-            username: The run's owner.
-            input_hash: The ``sha256:`` hash of the build inputs.
-            builder: The builder kind, for example ``codebuild``.
-            codebuild_id: The CodeBuild build id.
-
-        Returns:
-            The row id, which :meth:`save_image_build` takes to record the result.
-        """
-        session = self._get_session()
-        try:
-            row = ImageBuildModel(
-                username=username, input_hash=input_hash, builder=builder, log="", codebuild_id=codebuild_id
-            )
-            session.add(row)
-            session.commit()
-            return str(row.id)
-        finally:
-            session.close()
-
-    def save_image_build(
-        self,
-        username: str,
-        input_hash: str,
-        *,
-        builder: str,
-        image: str | None,
-        size_bytes: int | None,
-        log: str,
-        row_id: str | None = None,
-    ) -> str:
-        """Store one build of a user's Dockerfile and its full log.
-
-        Args:
-            username: The run's owner.
-            input_hash: The ``sha256:`` hash of the build inputs.
-            builder: The builder kind, for example ``codebuild``.
-            image: The pinned image, or None for a failed build.
-            size_bytes: The image size, or None for a failed build.
-            log: The full build log.
-            row_id: The row of :meth:`start_image_build` to complete, or None for a new row.
-                A built image clears the row's CodeBuild id; a failed build keeps it.
-
-        Returns:
-            The row id, which the run record names as the build log reference.
-        """
-        session = self._get_session()
-        try:
-            row = session.get(ImageBuildModel, row_id) if row_id is not None else None
-            if row is None:
-                row = ImageBuildModel(username=username, input_hash=input_hash, builder=builder)
-                session.add(row)
-            row.image = image
-            row.size_bytes = size_bytes
-            row.log = log
-            # A failure can come from a wait that ended before CodeBuild did, so keep the id to stop it.
-            if image is not None:
-                row.codebuild_id = None
-            session.commit()
-            return str(row.id)
         finally:
             session.close()
 
@@ -2944,6 +3202,15 @@ class RemoteDBJobStore:
         session = self._get_session()
         try:
             now = datetime.now(UTC)
+            # A judge session (SKY-696) runs on no worker and holds no lease, so
+            # a requeue would waive its budget; only its budget or stop_run ends it.
+            # The type function sees a JSON ``null`` member too, and it gives SQL
+            # ``NULL`` for a payload that is absent or is not an object.
+            judge_type = (
+                func.jsonb_typeof(JobModel.payload["judge"])
+                if self._engine.dialect.name == "postgresql"
+                else func.json_type(JobModel.payload, "$.judge")
+            )
             candidates = [
                 (
                     job.optimization_id,
@@ -2951,15 +3218,16 @@ class RemoteDBJobStore:
                     job.execution_budget_id is not None,
                     isinstance(job.recovery, dict) and job.recovery.get("cause") == WORKER_RESTART_CAUSE,
                 )
-                for job in session.query(JobModel)
-                .filter(
+                for job in session.query(
+                    JobModel.optimization_id,
+                    JobModel.execution_generation,
+                    JobModel.execution_budget_id,
+                    JobModel.recovery,
+                ).filter(
                     JobModel.status.in_(["running", "validating"]),
                     (JobModel.lease_expires_at.is_(None)) | (JobModel.lease_expires_at < now),
+                    judge_type.is_(None),
                 )
-                .all()
-                # A judge session (SKY-696) runs on no worker and holds no lease, so
-                # a requeue would waive its budget; only its budget or stop_run ends it.
-                if not (isinstance(job.payload, dict) and "judge" in job.payload)
             ]
         finally:
             session.close()
@@ -3097,6 +3365,8 @@ class RemoteDBJobStore:
                     synchronize_session=False,
                 )
             )
+            if ended:
+                close_run_candidates(session, optimization_id, "failed", now)
             session.commit()
             return ended > 0
         finally:
@@ -3156,6 +3426,8 @@ class RemoteDBJobStore:
                             synchronize_session=False,
                         )
                     )
+                    if ended:
+                        close_run_candidates(session, identifier, "failed", now)
                     session.commit()
                     if ended:
                         self._note_ended_orphan(identifier, generation)
@@ -3394,6 +3666,31 @@ class RemoteDBJobStore:
         finally:
             session.close()
 
+    def get_job_claim(self, optimization_id: str) -> tuple[str, str | None]:
+        """Read a job's status and the worker that holds its claim.
+
+        Args:
+            optimization_id: ID of the job to read.
+
+        Returns:
+            The status, and the claiming worker's identity or ``None``.
+
+        Raises:
+            KeyError: When the job does not exist.
+        """
+        session = self._get_session()
+        try:
+            row = (
+                session.query(JobModel.status, JobModel.claimed_by)
+                .filter(JobModel.optimization_id == optimization_id)
+                .first()
+            )
+            if row is None:
+                raise KeyError(f"Job '{optimization_id}' not found")
+            return row.status, row.claimed_by
+        finally:
+            session.close()
+
     def extend_lease(
         self,
         optimization_id: str,
@@ -3484,21 +3781,23 @@ class RemoteDBJobStore:
             optimization_id: ID of the job to update.
             overview: Summary fields to persist.
         """
+        # A name can hold a NUL or half a character, which PostgreSQL refuses.
+        overview = make_storable(overview or {})
         session = self._get_session()
         try:
             job = session.query(JobModel).filter(JobModel.optimization_id == optimization_id).first()
             if job:
-                job.payload_overview = overview or {}  # type: ignore[assignment]
-                if "username" in (overview or {}):
-                    job.username = (overview or {}).get("username")  # type: ignore[assignment]
-                if "optimization_type" in (overview or {}):
-                    job.optimization_type = (overview or {}).get("optimization_type")  # type: ignore[assignment]
-                if "composition" in (overview or {}):
-                    job.composition = (overview or {}).get("composition")  # type: ignore[assignment]
+                job.payload_overview = overview  # type: ignore[assignment]
+                if "username" in overview:
+                    job.username = overview.get("username")  # type: ignore[assignment]
+                if "optimization_type" in overview:
+                    job.optimization_type = overview.get("optimization_type")  # type: ignore[assignment]
+                if "composition" in overview:
+                    job.composition = overview.get("composition")  # type: ignore[assignment]
                 job.stored_bytes = (  # type: ignore[assignment]
                     json_byte_size(job.payload)
                     + json_byte_size(job.result)
-                    + json_byte_size(overview or {})
+                    + json_byte_size(overview)
                     + imported_job_extra_bytes(overview, job.latest_metrics, job.terminal_evidence)
                 )
                 session.commit()
@@ -3529,12 +3828,17 @@ class RemoteDBJobStore:
         Returns:
             Whether this still-current event was published.
         """
+        message, metrics = make_storable([message, metrics])
         session = self._get_session()
         try:
             # Both jobs lock in key order, as a run or account delete locks its jobs (SKY-733).
             jobs = {
                 job.optimization_id: job
                 for job in session.query(JobModel)
+                # A payload can hold megabytes, and each scored case comes here.
+                .options(
+                    load_only(JobModel.execution_generation, JobModel.status, JobModel.latest_metrics, raiseload=True)
+                )
                 .filter(JobModel.optimization_id.in_(sorted({source_optimization_id, optimization_id})))
                 .order_by(JobModel.optimization_id)
                 .with_for_update()
@@ -3570,6 +3874,7 @@ class RemoteDBJobStore:
             message: Human-readable event marker, or ``None``.
             metrics: Metric snapshot to store as ``latest_metrics``.
         """
+        message, metrics = make_storable([message, metrics])
         now = datetime.now(UTC)
         inserted = False
         try:
@@ -3940,6 +4245,9 @@ class RemoteDBJobStore:
         """
         if not entries:
             return
+        # Sandbox output can hold text that PostgreSQL refuses, and one such line would lose the whole batch.
+        entries = make_storable(entries)
+        admitted: list[dict[str, Any]] = []
         now = datetime.now(UTC)
         session = self._get_session()
         try:
@@ -3954,7 +4262,7 @@ class RemoteDBJobStore:
                 # Fail open: a usage lookup that errors must not lose the run's
                 # log, and logging the failure here would re-enter this method.
                 with contextlib.suppress(Exception):
-                    entries = self._log_quota.admit(optimization_id, owner.username, entries)
+                    entries = admitted = self._log_quota.admit(optimization_id, owner.username, entries)
             if not entries:
                 return
             session.add_all(
@@ -3963,8 +4271,7 @@ class RemoteDBJobStore:
                     timestamp=entry.get("timestamp") or now,
                     level=run_log.fit(str(entry.get("level") or "INFO"), run_log.LEVEL_CHARS),
                     logger=run_log.fit(str(entry.get("logger") or ""), run_log.LOGGER_CHARS),
-                    # Postgres TEXT rejects NUL, which sandbox output can carry.
-                    message=str(entry.get("message") or "").replace("\x00", ""),
+                    message=str(entry.get("message") or ""),
                     source=run_log.fit(entry.get("source"), run_log.SOURCE_CHARS),
                     event=run_log.fit(entry.get("event"), run_log.EVENT_CHARS),
                     fields=entry.get("fields"),
@@ -3974,6 +4281,10 @@ class RemoteDBJobStore:
                 for entry in entries
             )
             session.commit()
+        except Exception:
+            # The caller can store the same lines again, so the refused ones must not count twice.
+            self._log_quota.refund(optimization_id, admitted)
+            raise
         finally:
             session.close()
 
@@ -3985,6 +4296,7 @@ class RemoteDBJobStore:
         offset: int = 0,
         level: str | None = None,
         after_id: int | None = None,
+        exclude_ids: Sequence[int] = (),
     ) -> list[LogEntryRecord]:
         """Retrieve log entries for a job, ordered ascending.
 
@@ -3995,6 +4307,7 @@ class RemoteDBJobStore:
             level: When set, restricts results to the given level.
             after_id: When set, returns only entries written after the entry with this id,
                 in write order, which is what a live reader resumes from.
+            exclude_ids: Ids of entries to leave out; keep it short, each one is a bound parameter.
 
         Returns:
             Matching log entries in chronological order.
@@ -4004,6 +4317,8 @@ class RemoteDBJobStore:
             q = session.query(LogEntryModel).filter(LogEntryModel.optimization_id == optimization_id)
             if level:
                 q = q.filter(LogEntryModel.level == level)
+            if exclude_ids:
+                q = q.filter(LogEntryModel.id.not_in(exclude_ids))
             if after_id is not None:
                 q = q.filter(LogEntryModel.id > after_id).order_by(LogEntryModel.id.asc())
             else:
@@ -4035,6 +4350,64 @@ class RemoteDBJobStore:
         finally:
             session.close()
 
+    def list_jobs_by_status(
+        self, statuses: Sequence[str], *, username: str | None = None, limit_per_status: int = 100
+    ) -> list[dict[str, Any]]:
+        """List the runs in some statuses with the few fields the dashboard stream sends.
+
+        One statement gives one view of all statuses, so a run that changes
+        status during the read is not missed or listed twice. It never reads
+        ``payload`` or ``result``.
+
+        Args:
+            statuses: Statuses to list; the rows follow this order.
+            username: Restrict to jobs owned by this user when set.
+            limit_per_status: Maximum number of rows for each status.
+
+        Returns:
+            ``optimization_id``, ``status``, ``payload_overview``,
+            ``latest_metrics``, ``progress_count`` and ``log_count`` of each
+            run, by status and then newest first.
+        """
+        session = self._get_session()
+        try:
+            newest = func.row_number().over(partition_by=JobModel.status, order_by=JobModel.created_at.desc())
+            ranked = session.query(
+                JobModel.optimization_id,
+                JobModel.status,
+                JobModel.payload_overview,
+                JobModel.latest_metrics,
+                newest.label("place"),
+            ).filter(JobModel.status.in_(statuses))
+            if username:
+                ranked = ranked.filter(JobModel.username == username)
+            job = ranked.subquery("ranked").c
+            progress_count, log_count = (
+                session.query(func.count()).filter(model.optimization_id == job.optimization_id).scalar_subquery()
+                for model in (ProgressEventModel, LogEntryModel)
+            )
+            rows = (
+                session.query(
+                    job.optimization_id, job.status, job.payload_overview, job.latest_metrics, progress_count, log_count
+                )
+                .filter(job.place <= limit_per_status)
+                .order_by(case({name: place for place, name in enumerate(statuses)}, value=job.status), job.place)
+                .all()
+            )
+        finally:
+            session.close()
+        return [
+            {
+                "optimization_id": optimization_id,
+                "status": status,
+                "payload_overview": overview or {},
+                "latest_metrics": metrics or {},
+                "progress_count": progress,
+                "log_count": logs,
+            }
+            for optimization_id, status, overview, metrics, progress, logs in rows
+        ]
+
     def scan_jobs_for_analytics(
         self,
         *,
@@ -4049,9 +4422,7 @@ class RemoteDBJobStore:
         ``payload_overview`` and ``result`` dicts. The pruning happens in the
         SELECT itself — the full ``result`` blob (per-example outputs,
         often multi-MB) never leaves the database, which is what
-        keeps a 10k-row scan from spiking the API process. JSON paths are
-        extracted with SQLAlchemy's dialect-portable operators, so the same
-        query runs on PostgreSQL and the SQLite test harness.
+        keeps a 10k-row scan from spiking the API process.
 
         Args:
             status: Restrict to jobs with this status when set.
@@ -4061,63 +4432,106 @@ class RemoteDBJobStore:
         Returns:
             Skinny job rows in newest-first order.
         """
-        overview = JobModel.payload_overview
         session = self._get_session()
         try:
-            q = session.query(
-                JobModel.optimization_id,
-                JobModel.status,
-                overview[PAYLOAD_OVERVIEW_OPTIMIZER_NAME].as_string(),
-                overview[PAYLOAD_OVERVIEW_MODEL_NAME].as_string(),
-                overview[PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE].as_string(),
-                overview[PAYLOAD_OVERVIEW_DATASET_ROWS].as_string(),
-                *_result_summary_columns(),
-            ).order_by(JobModel.created_at.desc())
+            q = session.query(JobModel)
             if status:
                 q = q.filter(JobModel.status == status)
             if username:
                 q = q.filter(JobModel.username == username)
-            rows = q.limit(limit).all()
+            job, page = self._newest_page(session, q, limit=limit)
+            page, result_summary = _with_result_summary(page, job, postgres=self._is_postgres)
+            overview = job.payload_overview
+            rows = page.with_entities(
+                job.optimization_id,
+                job.status,
+                overview[PAYLOAD_OVERVIEW_OPTIMIZER_NAME].as_string(),
+                overview[PAYLOAD_OVERVIEW_MODEL_NAME].as_string(),
+                overview[PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE].as_string(),
+                overview[PAYLOAD_OVERVIEW_DATASET_ROWS].as_string(),
+                *result_summary,
+            ).all()
         finally:
             session.close()
         return [_assemble_analytics_row(row) for row in rows]
 
-    def _list_query(self, session: Session):
-        """Base SELECT shared by the list surfaces.
+    @property
+    def _is_postgres(self) -> bool:
+        """Return whether the store runs on PostgreSQL, not SQLite."""
+        return self._engine.dialect.name == "postgresql"
 
-        Every ``jobs`` column except the two JSON blobs, plus the ``result``
-        scalars from :func:`_result_summary_columns` and the repository
-        scalars from :func:`_repo_target_columns`. ``payload`` (the
-        training set) and ``result`` (per-example outputs, program artifacts)
-        are the multi-MB members of a row and no list reader looks past the
-        summary scalars, so neither leaves the database.
+    def _newest_page(self, session: Session, query: Query, *, limit: int, offset: int = 0) -> tuple[Any, Query]:
+        """Cut a filtered jobs query to one page, newest first, before any JSON is read.
+
+        PostgreSQL computes the SELECT expressions of every matching row before
+        a sort, so JSON reads next to the LIMIT cover far more rows than the
+        page. A subquery cuts the page first. SQLite keeps the plain query.
 
         Args:
             session: The open session to build the query on.
+            query: The filtered ``JobModel`` query.
+            limit: Maximum number of rows to return.
+            offset: Number of rows to skip from the start.
 
         Returns:
-            A query yielding ``(JobModel, *result scalars, *repository scalars)`` rows.
+            The job entity to select from, and the page query on it.
         """
-        return session.query(JobModel, *_result_summary_columns(), *_repo_target_columns()).options(
-            defer(JobModel.payload), defer(JobModel.result)
-        )
+        page = query.order_by(JobModel.created_at.desc()).offset(offset).limit(limit)
+        if not self._is_postgres:
+            return JobModel, page
+        job = aliased(JobModel, page.subquery("page"))
+        return job, session.query(job).order_by(job.created_at.desc())
 
-    def _list_row_to_dict(self, row: Any) -> JobRecord:
-        """Convert one :meth:`_list_query` row to a ``JobRecord`` carrying the pruned ``result``.
+    def _list_page(
+        self,
+        session: Session,
+        query: Query,
+        *,
+        limit: int,
+        offset: int,
+        with_counts: bool,
+        with_result: bool,
+        with_repo: bool,
+    ) -> list[JobRecord]:
+        """Load one page of list rows; shared by every list surface.
+
+        A row carries every ``jobs`` column except the two JSON blobs, which
+        never leave the database.
 
         Args:
-            row: A ``(JobModel, *result scalars, *repository scalars)`` row.
+            session: The open session ``query`` was built on.
+            query: The filtered ``JobModel`` query.
+            limit: Maximum number of rows to return.
+            offset: Number of rows to skip from the start.
+            with_counts: Fold in the counts and summary text (see :meth:`_rows_with_counts`).
+            with_result: Read the ``result`` scalars; ``result`` is ``None`` without them.
+            with_repo: Read the repository target; the row has no ``repo`` key without it.
 
         Returns:
-            The ``JobRecord`` with ``payload`` omitted, ``result`` summarized and
-            ``repo`` set from the run's repository target.
+            The page's rows, newest first.
         """
-        job, *scalars = row
-        split = len(scalars) - len(_repo_target_columns())
-        record = self._job_to_dict(job, include_payload=False, include_result=False)
-        record["result"] = _assemble_result_summary(scalars[:split])
-        record["repo"] = _assemble_repo_target(scalars[split:])
-        return record
+        job, page = self._newest_page(session, query, limit=limit, offset=offset)
+        result_summary: tuple[Any, ...] = ()
+        repo_target: tuple[Any, ...] = ()
+        if with_result:
+            page, result_summary = _with_result_summary(page, job, postgres=self._is_postgres)
+        if with_repo:
+            page, repo_target = _with_repo_target(page, job, postgres=self._is_postgres)
+        rows = (
+            page.with_entities(job, *result_summary, *repo_target)
+            .only_return_tuples(True)
+            .options(defer(job.payload), defer(job.result))
+            .all()
+        )
+        records: list[JobRecord] = []
+        for model, *scalars in rows:
+            record = self._job_to_dict(model, include_payload=False, include_result=False)
+            if with_result:
+                record["result"] = _assemble_result_summary(scalars[: len(result_summary)])
+            if with_repo:
+                record["repo"] = _assemble_repo_target(scalars[len(result_summary) :])
+            records.append(record)
+        return self._rows_with_counts(session, records) if with_counts else records
 
     def list_jobs(
         self,
@@ -4128,6 +4542,8 @@ class RemoteDBJobStore:
         limit: int = 50,
         offset: int = 0,
         with_counts: bool = True,
+        with_result: bool = True,
+        with_repo: bool = True,
     ) -> list[JobRecord]:
         """List jobs with optional filtering and pagination, newest first.
 
@@ -4145,6 +4561,10 @@ class RemoteDBJobStore:
                 aggregate folding entirely — analytics rollups scan up to 10k
                 rows and never read those fields, so the aggregates would run
                 a 10k-element ``IN (...)`` scan for nothing.
+            with_result: When ``False``, skip the ``result`` scalars; each row
+                then reports ``result`` as ``None``.
+            with_repo: When ``False``, skip the repository target; the rows
+                then have no ``repo`` key.
 
         Returns:
             Matching ``JobRecord`` rows in newest-first order, with
@@ -4155,17 +4575,22 @@ class RemoteDBJobStore:
         """
         session = self._get_session()
         try:
-            q = self._list_query(session).order_by(JobModel.created_at.desc())
+            q = session.query(JobModel)
             if status:
                 q = q.filter(JobModel.status == status)
             if username:
                 q = q.filter(JobModel.username == username)
             if optimization_type:
                 q = q.filter(JobModel.optimization_type == optimization_type)
-            records = [self._list_row_to_dict(row) for row in q.offset(offset).limit(limit).all()]
-            if not with_counts:
-                return records
-            return self._rows_with_counts(session, records)
+            return self._list_page(
+                session,
+                q,
+                limit=limit,
+                offset=offset,
+                with_counts=with_counts,
+                with_result=with_result,
+                with_repo=with_repo,
+            )
         finally:
             session.close()
 
@@ -4180,7 +4605,7 @@ class RemoteDBJobStore:
 
         Args:
             session: The open session the ``records`` were loaded on.
-            records: The page of :meth:`_list_row_to_dict` rows to enrich in place.
+            records: The page of :meth:`_list_page` rows to enrich in place.
 
         Returns:
             The same rows with the folded counts.
@@ -4231,7 +4656,16 @@ class RemoteDBJobStore:
             record["summary_text"] = summary_texts.get(oid)
         return records
 
-    def list_jobs_shared_with(self, username: str, *, limit: int = 50, offset: int = 0) -> list[JobRecord]:
+    def list_jobs_shared_with(
+        self,
+        username: str,
+        *,
+        limit: int = 50,
+        offset: int = 0,
+        with_counts: bool = True,
+        with_result: bool = True,
+        with_repo: bool = True,
+    ) -> list[JobRecord]:
         """List jobs shared with ``username`` via a member grant, newest first.
 
         Joins ``optimization_share_grants`` on ``grantee_username`` so a member
@@ -4245,6 +4679,12 @@ class RemoteDBJobStore:
             username: Grantee username (compared case-insensitively).
             limit: Maximum number of rows to return.
             offset: Number of rows to skip from the start.
+            with_counts: When ``False``, skip the progress/log/summary
+                aggregate folding, as in :meth:`list_jobs`.
+            with_result: When ``False``, skip the ``result`` scalars; each row
+                then reports ``result`` as ``None``.
+            with_repo: When ``False``, skip the repository target; the rows
+                then have no ``repo`` key.
 
         Returns:
             Matching ``JobRecord`` rows in newest-first order, with ``result``
@@ -4253,20 +4693,24 @@ class RemoteDBJobStore:
         normalized = username.strip().lower()
         session = self._get_session()
         try:
-            rows = (
-                self._list_query(session)
+            q = (
+                session.query(JobModel)
                 .join(
                     OptimizationShareGrantModel,
                     OptimizationShareGrantModel.optimization_id == JobModel.optimization_id,
                 )
                 .filter(OptimizationShareGrantModel.grantee_username == normalized)
                 .filter(OptimizationShareGrantModel.hidden_at.is_(None))
-                .order_by(JobModel.created_at.desc())
-                .offset(offset)
-                .limit(limit)
-                .all()
             )
-            return self._rows_with_counts(session, [self._list_row_to_dict(row) for row in rows])
+            return self._list_page(
+                session,
+                q,
+                limit=limit,
+                offset=offset,
+                with_counts=with_counts,
+                with_result=with_result,
+                with_repo=with_repo,
+            )
         finally:
             session.close()
 
@@ -4305,6 +4749,8 @@ class RemoteDBJobStore:
         limit: int = 50,
         offset: int = 0,
         with_counts: bool = True,
+        with_result: bool = True,
+        with_repo: bool = True,
     ) -> list[JobRecord]:
         """List jobs the caller owns or was granted access to, newest first.
 
@@ -4324,6 +4770,10 @@ class RemoteDBJobStore:
             with_counts: When ``False``, skip the progress/log/summary
                 aggregate folding, as in :meth:`list_jobs` — the dashboard
                 analytics scan never reads those fields.
+            with_result: When ``False``, skip the ``result`` scalars; each row
+                then reports ``result`` as ``None``.
+            with_repo: When ``False``, skip the repository target; the rows
+                then have no ``repo`` key.
 
         Returns:
             Matching ``JobRecord`` rows in newest-first order with
@@ -4338,18 +4788,73 @@ class RemoteDBJobStore:
                 OptimizationShareGrantModel.grantee_username == normalized,
                 OptimizationShareGrantModel.hidden_at.is_(None),
             )
-            q = self._list_query(session).filter(
+            q = session.query(JobModel).filter(
                 or_(JobModel.username == username, JobModel.optimization_id.in_(grant_ids))
             )
             if status:
                 q = q.filter(JobModel.status == status)
             if optimization_type:
                 q = q.filter(JobModel.optimization_type == optimization_type)
-            rows = q.order_by(JobModel.created_at.desc()).offset(offset).limit(limit).all()
-            records = [self._list_row_to_dict(row) for row in rows]
-            if not with_counts:
-                return records
-            return self._rows_with_counts(session, records)
+            return self._list_page(
+                session,
+                q,
+                limit=limit,
+                offset=offset,
+                with_counts=with_counts,
+                with_result=with_result,
+                with_repo=with_repo,
+            )
+        finally:
+            session.close()
+
+    def list_dataset_runs(self, username: str, dataset_id: str, *, limit: int) -> list[dict[str, Any]]:
+        """List the visible runs that a user submitted from one library dataset, newest first.
+
+        The match runs in the database and reads only the named fields. The
+        list SELECT of :meth:`list_jobs_visible_to` also opens the large
+        ``payload`` and ``result`` of every run.
+
+        Args:
+            username: The caller; the visibility rule is that of
+                :meth:`list_jobs_visible_to`.
+            dataset_id: The dataset that the runs recorded at submit time.
+            limit: Maximum number of runs to return.
+
+        Returns:
+            The id, name, status, type, owner and ISO creation time of each run.
+        """
+        overview = JobModel.payload_overview
+        session = self._get_session()
+        try:
+            grant_ids = session.query(OptimizationShareGrantModel.optimization_id).filter(
+                OptimizationShareGrantModel.grantee_username == username.strip().lower(),
+                OptimizationShareGrantModel.hidden_at.is_(None),
+            )
+            rows = (
+                session.query(
+                    JobModel.optimization_id,
+                    overview[PAYLOAD_OVERVIEW_NAME].as_string(),
+                    JobModel.status,
+                    overview[PAYLOAD_OVERVIEW_OPTIMIZATION_TYPE].as_string(),
+                    JobModel.username,
+                    JobModel.created_at,
+                )
+                .filter(or_(JobModel.username == username, JobModel.optimization_id.in_(grant_ids)))
+                .filter(overview[PAYLOAD_OVERVIEW_SOURCE_DATASET_ID].as_string() == dataset_id)
+                .order_by(JobModel.created_at.desc())
+                .limit(limit)
+            )
+            return [
+                {
+                    "optimization_id": run_id,
+                    "name": name,
+                    "status": status,
+                    "optimization_type": kind,
+                    "username": owner,
+                    "created_at": created_at.isoformat(),
+                }
+                for run_id, name, status, kind, owner, created_at in rows
+            ]
         finally:
             session.close()
 
@@ -4599,8 +5104,9 @@ class RemoteDBJobStore:
                 AgentStagedDatasetModel(
                     id=staged_id,
                     username=username,
-                    dataset_filename=dataset_filename,
-                    rows=rows,
+                    # PostgreSQL refuses a NUL and half a character.
+                    dataset_filename=make_storable(dataset_filename),
+                    rows=make_storable(rows),
                     row_count=len(rows),
                 )
             )

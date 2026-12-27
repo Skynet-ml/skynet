@@ -4,8 +4,9 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { AnimatedNumber } from "@/shared/ui/motion";
 import { ProgressBar } from "@/shared/ui/progress-bar";
 import { RangePicker } from "@/shared/ui/range-picker";
-import { modelDisplayName } from "@/shared/lib";
+import { modelDisplayName, shareText } from "@/shared/lib";
 import { msg } from "@/shared/lib/messages";
+import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
 import { ACCENT_DOT, ACCENT_TEXT, type StatAccent } from "../constants";
 import type { ModelRow, ShareBar } from "../lib/transform-chart-data";
@@ -28,6 +29,23 @@ export function kpiLabels(): readonly string[] {
   ];
 }
 
+/**
+ * The height of the bones of a chart with a legend row: the plot in px, and one legend line
+ * (0.6875rem type, the card's 20/14 line height) with its 0.5rem gap, which follow the phone type size.
+ */
+export function heightWithLegend(plot: number): string {
+  return `calc(${plot}px + 1.4821rem)`;
+}
+
+/** A count with the digit groups of the active language. */
+export function formatCount(value: number): string {
+  return new Intl.NumberFormat(getActiveIntlLocale()).format(value);
+}
+
+/** For the panel around the KPI cards' grid: the columns follow the panel, not the window. */
+export const KPI_PANEL_CLASS =
+  "@container [&_.auto-rows-fr]:grid-cols-2 [&_.auto-rows-fr]:gap-3 @min-[38rem]:[&_.auto-rows-fr]:grid-cols-3 @min-[38rem]:[&_.auto-rows-fr]:gap-4 @min-[65rem]:[&_.auto-rows-fr]:grid-cols-5";
+
 export function KpiCard({
   label,
   value,
@@ -46,14 +64,24 @@ export function KpiCard({
   return (
     <div
       className={cn(
-        "flex h-full min-w-0 flex-col rounded-2xl border border-border/40 bg-card/60 transition-colors duration-300 hover:border-border/70",
+        "@container/kpi flex h-full min-w-0 flex-col rounded-2xl border border-border/40 bg-card/60 transition-colors duration-300 hover:border-border/70",
         compact ? "gap-2 rounded-xl p-3" : "min-h-[9.5rem] gap-4 p-5 sm:p-6",
       )}
     >
-      <div className="flex min-w-0 items-center gap-2">
-        <span className={`size-1.5 shrink-0 rounded-full ${ACCENT_DOT[accent]}`} aria-hidden />
+      {/* The label wraps in place of the cut that its own class makes. Two lines are kept free in a
+          narrow card, so a label that wraps moves no value. */}
+      <div
+        className={cn(
+          "flex min-h-[2lh] min-w-0 items-start gap-2 text-[0.625rem] [&>p]:min-w-0 [&>p]:overflow-visible [&>p]:break-words [&>p]:whitespace-normal",
+          compact ? "@min-[10rem]/kpi:min-h-0" : "@min-[15rem]/kpi:min-h-0",
+        )}
+      >
+        <span
+          className={`mt-[calc((1lh-0.375rem)/2)] size-1.5 shrink-0 rounded-full ${ACCENT_DOT[accent]}`}
+          aria-hidden
+        />
         <p
-          className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/70"
+          className="truncate text-[0.625rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground"
           title={typeof label === "string" ? label : undefined}
         >
           {label}
@@ -61,10 +89,12 @@ export function KpiCard({
       </div>
       <div className="flex flex-1 flex-col items-center justify-center gap-2">
         <p
-          dir={valueDir}
+          dir={valueDir ?? "auto"}
           className={cn(
             "text-center font-bold leading-[0.9] tracking-tight tabular-nums",
-            compact ? "text-2xl" : "text-[2.5rem] sm:text-[3rem]",
+            compact
+              ? "text-xl @min-[7rem]/kpi:text-2xl"
+              : "text-2xl @min-[8rem]/kpi:text-[1.75rem] @min-[9rem]/kpi:text-[2rem] @min-[13.5rem]/kpi:text-[3rem]",
             ACCENT_TEXT[accent],
           )}
         >
@@ -92,14 +122,7 @@ function activateOnKey(e: KeyboardEvent, action: () => void) {
 
 export function pointsValue(value: number | null): ReactNode {
   if (value == null) return "—";
-  return (
-    <AnimatedNumber
-      value={parseFloat(value.toFixed(1))}
-      decimals={1}
-      prefix={value > 0 ? "+" : ""}
-      suffix="%"
-    />
-  );
+  return <AnimatedNumber value={parseFloat(value.toFixed(1))} format={pointsText} />;
 }
 
 function pointsText(value: number | null | undefined): string {
@@ -165,7 +188,7 @@ export function ShareBars({
             className={cn(
               "space-y-1.5 rounded-md py-1",
               interactive &&
-                "min-h-[44px] cursor-pointer transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 lg:min-h-0",
+                "min-h-[44px] cursor-pointer transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0",
             )}
             onClick={interactive ? () => onSelect(bar.key) : undefined}
             onKeyDown={interactive ? (e) => activateOnKey(e, () => onSelect(bar.key)) : undefined}
@@ -183,11 +206,11 @@ export function ShareBars({
               <span className="shrink-0 tabular-nums font-semibold">
                 {bar.value}
                 <span className="ms-1.5 text-[0.6875rem] font-normal text-muted-foreground">
-                  {Math.round(bar.pct)}%
+                  {shareText(bar.pct)}%
                 </span>
               </span>
             </div>
-            <ProgressBar value={bar.pct} color={fill} />
+            <ProgressBar value={bar.pct} color={fill} aria-hidden />
           </div>
         );
       })}
@@ -220,12 +243,12 @@ export function ModelBars({
           key={m.name}
           role="button"
           tabIndex={0}
-          className="min-h-[44px] cursor-pointer space-y-1.5 rounded-md py-1 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 lg:min-h-0"
+          className="min-h-[44px] cursor-pointer space-y-1.5 rounded-md py-1 transition-opacity hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
           onClick={() => onSelect(m.name)}
           onKeyDown={(e) => activateOnKey(e, () => onSelect(m.name))}
         >
           <div className="flex items-center gap-2 text-sm" dir="ltr">
-            <span className="w-4 shrink-0 text-end tabular-nums text-[0.6875rem] text-muted-foreground/70">
+            <span className="w-4 shrink-0 text-end tabular-nums text-[0.6875rem] text-muted-foreground">
               {i + 1}
             </span>
             <span className="min-w-0 truncate font-mono" title={m.name}>
@@ -249,6 +272,7 @@ export function ModelBars({
             </span>
           </div>
           <ProgressBar
+            aria-hidden
             dir="ltr"
             value={m.share}
             color={MODEL_RAMP[Math.min(i, MODEL_RAMP.length - 1)]}

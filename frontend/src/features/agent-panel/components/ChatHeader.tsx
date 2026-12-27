@@ -13,6 +13,7 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { Copy, DownloadSimple, Export, ShareNetwork, SidebarSimple } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
@@ -21,6 +22,7 @@ import type { AgentMessage } from "@/shared/ui/agent/types";
 
 import { ChatShareDialog } from "./ChatShareDialog";
 import { ClippedTitle, RevealTitle, TITLE_MAX_CHARS } from "./RevealTitle";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
 
 /**
  * Show the chat's title at the start, and the Share menu and the workspace toggle at the end.
@@ -187,6 +189,7 @@ function ShareMenu({
             sideOffset={6}
             collisionPadding={8}
             className={COMPACT_POPOVER_PANEL_CLASS}
+            onKeyDown={moveByMenuKeys}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               restoringFocus.current = true;
@@ -194,6 +197,7 @@ function ShareMenu({
               restoringFocus.current = false;
             }}
           >
+            <SlidingHighlight />
             {conversationId ? (
               <PopoverPrimitive.Close asChild>
                 <button

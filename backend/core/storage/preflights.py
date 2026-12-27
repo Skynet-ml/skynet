@@ -18,6 +18,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from ..billing.budgets import BudgetConflictError, BudgetNotFoundError, BudgetService
 from ..billing.operation_pricing import json_fingerprint
 from ..config import settings
+from .artifacts import make_storable
 from .models import JSON_STORE, Base, BillingProviderKeyModel, ExecutionBudgetModel, ExecutionOperationModel
 
 _COSMETIC_FIELDS = {
@@ -60,6 +61,7 @@ _EVALUATION_FIELDS = {
     "model_config",
     "token_source",
     "execution_runtime",
+    "metric_model",
 }
 
 
@@ -122,12 +124,15 @@ def verification_fingerprint(
     Returns:
         Digest only; credential values and authored input are never persisted here.
     """
+    proposer = payload.get("proposer")
+    # The run's CLI also answers its metric, so evaluation evidence for one CLI says nothing about another.
+    by_cli = isinstance(proposer, dict) and bool(proposer.get("subscription_cli"))
     inputs = {
         key: value
         for key, value in payload.items()
         if key not in _COSMETIC_FIELDS
         and not key.startswith("_")
-        and (scope != "evaluation" or key in _EVALUATION_FIELDS)
+        and (scope != "evaluation" or key in _EVALUATION_FIELDS or (by_cli and key == "proposer"))
     }
     connections = session.execute(
         select(BillingProviderKeyModel.id, BillingProviderKeyModel.updated_at, BillingProviderKeyModel.status)
@@ -510,6 +515,8 @@ class PreflightStore:
         """
         if status not in {"succeeded", "failed", "pending"}:
             raise ValueError("Invalid setup outcome.")
+        # The metric's feedback can hold text that PostgreSQL refuses, and the paid check would stay running.
+        result = make_storable(result)
         with self._transaction() as session:
             owner = session.execute(
                 select(WizardPreflightModel.budget_id, WizardPreflightModel.username).where(

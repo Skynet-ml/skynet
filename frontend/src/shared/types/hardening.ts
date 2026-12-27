@@ -4,7 +4,7 @@
  */
 
 import type { AgentMessage } from "../ui/agent/types";
-import type { BlackboxScorer, BlackboxTarget } from "./api";
+import type { BlackboxRunRequest, BlackboxScorer, BlackboxTarget } from "./api";
 
 export type HardeningStatus =
   | "preflight"
@@ -238,14 +238,17 @@ export interface CreateHardeningJobRequest {
   draft_id: string;
   rounds: number;
   round_cap_usd: number;
-  attacker_model: string;
-  judge_model: string;
+  /** Without a model, the CLI of `metric_model` answers. */
+  attacker_model?: string;
+  judge_model?: string;
   view: HardeningView;
   /** A repository target only; its secrets may only name saved secrets. */
   target?: BlackboxTarget | null;
   binding_id?: string | null;
   /** The run submit's scorer; the runner scores each round with it. */
   scorer?: BlackboxScorer | null;
+  /** The user's CLI that answers the metric's calls. */
+  metric_model?: BlackboxRunRequest["metric_model"];
   /** K, from 1 to 8; the server uses 3 when it is not given. */
   parallel_sessions?: number;
 }

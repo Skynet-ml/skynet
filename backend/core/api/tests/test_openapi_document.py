@@ -1,0 +1,47 @@
+"""Tests for how the API serves the OpenAPI document of all routes."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+from unittest.mock import patch
+
+import httpx
+
+from .test_app_integration import app_client, mock_job_store, mock_worker
+
+__all__ = ["app_client", "mock_job_store", "mock_worker"]
+
+
+async def test_the_full_document_is_built_one_time_and_not_on_the_event_loop(app_client) -> None:
+    """The first document requests share one build in a worker thread, so other requests can go on.
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    app = app_client[0].app
+    # The start can store the document already, for example to make the MCP tools.
+    app.openapi_schema = None
+    real = app.openapi
+    on_loop: list[bool] = []
+
+    def build() -> dict[str, Any]:
+        """Record if a real build runs on an event loop thread, then return the document."""
+        if app.openapi_schema is None:
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                on_loop.append(False)
+            else:
+                on_loop.append(True)
+        return real()
+
+    with patch.object(app, "openapi", build):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
+            paths = ("/openapi.json", "/openapi.public.json", "/openapi.json")
+            full, public, again = await asyncio.gather(*(client.get(path) for path in paths))
+            head = await client.head("/openapi.json")
+
+    assert on_loop == [False]
+    assert full.json() == again.json() == app.openapi()
+    assert [public.status_code, head.status_code] == [200, 200]

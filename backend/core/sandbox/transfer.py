@@ -120,6 +120,38 @@ def pack(paths: Iterable[str | os.PathLike[str]], exclude: Iterable[str] = ()) -
     return buffer.getvalue()
 
 
+def check_members(tar: tarfile.TarFile, root: Path, size: int) -> list[tarfile.TarInfo]:
+    """Check every member of an open archive and write nothing.
+
+    Args:
+        tar: The open archive.
+        root: The directory that the member names are relative to.
+        size: The size of the archive in bytes, the limit for the sum of the member sizes.
+
+    Returns:
+        The archive members, all safe to extract into ``root`` as it is now.
+
+    Raises:
+        UnsafeArchiveError: A member is unsafe, as ``unpack`` describes.
+        tarfile.ReadError: The archive is damaged.
+    """
+    members = tar.getmembers()
+    # A hardlink to a symlink member extracts as a second symlink, so both count.
+    links = {os.path.normpath(m.name) for m in members if m.issym() or m.islnk()}
+    files: set[str] = set()
+    total = 0
+    for member in members:
+        _check_member(member, root)
+        _check_no_link_parent(member, links)
+        _check_hardlink_target(member, files, links)
+        if member.isreg():
+            files.add(os.path.normpath(member.name))
+            total += member.size
+            if total > size:
+                raise UnsafeArchiveError(f"member sizes add up to more than the archive: {member.name!r}")
+    return members
+
+
 def unpack(data: bytes, dest: str | os.PathLike[str]) -> None:
     """Extract a tar archive into ``dest``, refusing any unsafe member.
 
@@ -151,20 +183,7 @@ def unpack(data: bytes, dest: str | os.PathLike[str]) -> None:
     root.mkdir(parents=True, exist_ok=True)
     root = root.resolve()
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as tar:
-        members = tar.getmembers()
-        # A hardlink to a symlink member extracts as a second symlink, so both count.
-        links = {os.path.normpath(m.name) for m in members if m.issym() or m.islnk()}
-        files: set[str] = set()
-        total = 0
-        for member in members:
-            _check_member(member, root)
-            _check_no_link_parent(member, links)
-            _check_hardlink_target(member, files, links)
-            if member.isreg():
-                files.add(os.path.normpath(member.name))
-                total += member.size
-                if total > len(data):
-                    raise UnsafeArchiveError(f"member sizes add up to more than the archive: {member.name!r}")
+        members = check_members(tar, root, len(data))
         try:
             if hasattr(tarfile, "data_filter"):
                 tar.extractall(root, filter=_checked_data_filter)

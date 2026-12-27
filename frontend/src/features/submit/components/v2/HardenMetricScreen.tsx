@@ -5,6 +5,7 @@ import { createPortal } from "react-dom";
 import { useWizardStateOptional } from "@/features/agent-panel";
 import { HardeningVerdictBar } from "@/features/artifacts";
 import { getModelCatalog, cachedCatalog } from "@/shared/lib/model-catalog";
+import { modelLogoSlug } from "@/shared/lib/model-provider";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import { cn } from "@/shared/lib/utils";
@@ -18,9 +19,14 @@ import type {
   HardeningView,
 } from "@/shared/types/hardening";
 import { hardeningSurvived } from "@/shared/types/hardening";
-import { ArrowLeft, Check, ShieldCheck, XCircle } from "@/shared/ui/icons";
+import { DrawnCheck, IconSwap } from "@/shared/ui/icon-swap";
+import { AnimatedNumber } from "@/shared/ui/motion";
+import { ArrowLeft, ShieldCheck, XCircle } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
 import { NumberInput } from "@/shared/ui/number-input";
+import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import { Button } from "@/shared/ui/primitives/button";
 import {
   Select,
@@ -30,6 +36,7 @@ import {
   SelectValue,
 } from "@/shared/ui/primitives/select";
 import { Textarea } from "@/shared/ui/primitives/textarea";
+import { Segmented } from "@/shared/ui/segmented";
 import { hardeningDefaultModel, type HardeningState } from "../../hooks/use-hardening";
 import { hardeningErrorKey } from "../../lib/hardening-error";
 import { v2Msg } from "./ArtifactConfirmCard";
@@ -58,19 +65,28 @@ const JEV_ROUTER = "openrouter/typesafe/jev-router";
 
 type T = (key: string, params?: Record<string, string | number>) => string;
 
+const viewOptions = (t: T) =>
+  (["black_box", "white_box"] as const).map((value) => ({
+    value,
+    label: t(`submit.v2.harden.view.${value}`),
+  }));
+
 // The job waits for the user only in these; the server stops no other status.
 const STOPPABLE: ReadonlySet<HardeningStatus> = new Set(["waiting_review", "waiting_fix"]);
 const NOTE_MAX = 4000;
 
 function CheckLine({ name, result, t }: { name: string; result: HardeningCheckResult; t: T }) {
-  const Icon = result === "pass" ? Check : XCircle;
   return (
     <li className="flex items-center gap-2 text-sm">
-      {result === "pending" ? (
-        <Spinner className="size-4 text-muted-foreground" />
-      ) : (
-        <Icon className="size-4" aria-hidden />
-      )}
+      <IconSwap id={result}>
+        {result === "pending" ? (
+          <Spinner className="size-4 text-muted-foreground" />
+        ) : result === "pass" ? (
+          <DrawnCheck className="size-4" />
+        ) : (
+          <XCircle className="size-4" aria-hidden />
+        )}
+      </IconSwap>
       <span>{t(`submit.v2.harden.check.${name}`)}</span>
       <span className="ms-auto text-xs text-muted-foreground">
         {t(`submit.v2.harden.check.result.${result}`)}
@@ -179,10 +195,15 @@ function LiveBar({
   t: T;
   usd: (n: number) => string;
 }) {
+  // The amount rolls inside a translated sentence, so the sentence splits where its place is.
+  const [beforeSpent, afterSpent] = t("submit.v2.harden.spend", {
+    spent: "\u0000",
+    reserved: usd(job.reserved_usd),
+  }).split("\u0000");
   const share = job.reserved_usd > 0 ? Math.min(1, job.spent_usd / job.reserved_usd) : 0;
   return (
     <div className="flex flex-wrap items-center gap-x-5 gap-y-2 rounded-xl border border-border/60 bg-card/60 px-4 py-3 text-sm">
-      <span className="font-medium">
+      <span className="font-medium tabular-nums">
         {t("submit.v2.harden.round", { k: liveRoundIndex(job), n: job.rounds })}
       </span>
       {job.place === "local" ? (
@@ -202,11 +223,11 @@ function LiveBar({
               style={{ width: `${share * 100}%` }}
             />
           </span>
-          <span className="shrink-0 text-muted-foreground">
-            {t("submit.v2.harden.spend", {
-              spent: usd(job.spent_usd),
-              reserved: usd(job.reserved_usd),
-            })}
+          <span className="shrink-0 tabular-nums text-muted-foreground">
+            {beforeSpent}
+            {/* As long as the bar's own move, so the two arrive together. */}
+            <AnimatedNumber value={job.spent_usd} duration={0.5} format={usd} />
+            {afterSpent}
           </span>
         </span>
       )}
@@ -228,6 +249,7 @@ function LiveBar({
 function SettingsForm({
   reflectionModel,
   local,
+  onCli,
   busy,
   hasScorer,
   onStart,
@@ -237,6 +259,8 @@ function SettingsForm({
 }: {
   reflectionModel: ModelConfig | null;
   local: boolean;
+  /** The user's CLI attacks and judges, so there is no API model to pick. */
+  onCli: boolean;
   busy: boolean;
   hasScorer: boolean;
   onStart: (s: {
@@ -319,39 +343,39 @@ function SettingsForm({
             onChange={setCap}
           />
         </div>
-        <ModelSelect
-          label={t("submit.v2.harden.attacker")}
-          value={pickedAttacker}
-          models={models}
-          onChange={setAttacker}
-        />
-        <ModelSelect
-          label={t("submit.v2.harden.judge")}
-          value={pickedJudge}
-          models={judgeModels}
-          onChange={setJudge}
-        />
+        {!onCli && (
+          <>
+            <ModelSelect
+              label={t("submit.v2.harden.attacker")}
+              value={pickedAttacker}
+              models={models}
+              onChange={setAttacker}
+            />
+            <ModelSelect
+              label={t("submit.v2.harden.judge")}
+              value={pickedJudge}
+              models={judgeModels}
+              onChange={setJudge}
+            />
+          </>
+        )}
         <div className="space-y-1 text-sm sm:col-span-2">
           <span className="text-muted-foreground">{t("submit.v2.harden.view")}</span>
-          <div className="flex gap-2">
-            {(["black_box", "white_box"] as const).map((v) => (
-              <Button
-                key={v}
-                size="sm"
-                variant={view === v ? "secondary" : "ghost"}
-                aria-pressed={view === v}
-                onClick={() => setView(v)}
-              >
-                {t(`submit.v2.harden.view.${v}`)}
-              </Button>
-            ))}
+          <div>
+            <Segmented<HardeningView>
+              size="sm"
+              label={t("submit.v2.harden.view")}
+              value={view}
+              onChange={setView}
+              options={viewOptions(t)}
+            />
           </div>
         </div>
       </div>
       {!hasScorer && <p className="text-sm text-destructive">{t("submit.v2.harden.no_scorer")}</p>}
       <div className="flex flex-wrap gap-2">
         <Button
-          disabled={busy || !hasScorer || !valid || !pickedAttacker || !pickedJudge}
+          disabled={busy || !hasScorer || !valid || (!onCli && (!pickedAttacker || !pickedJudge))}
           onClick={() =>
             onStart({ rounds, cap, attacker: pickedAttacker, judge: pickedJudge, view })
           }
@@ -364,6 +388,53 @@ function SettingsForm({
         </Button>
       </div>
     </section>
+  );
+}
+
+/** The bones of `SettingsForm`: its known labels are real, its values are not known yet. */
+function SettingsFormSkeleton({ t }: { t: T }) {
+  return (
+    <SkeletonStatus>
+      <div className="space-y-4">
+        <p className="text-sm">
+          <Skeleton width="70%" />
+        </p>
+        <div className="grid gap-3 rounded-xl border border-border/60 p-4 sm:grid-cols-2">
+          {(["rounds", "cap", "attacker", "judge"] as const).map((field) => (
+            <div key={field} className="space-y-1 text-sm">
+              <span className="text-muted-foreground">{t(`submit.v2.harden.${field}`)}</span>
+              <Skeleton height={36} borderRadius={12} containerClassName="block leading-none" />
+            </div>
+          ))}
+          <div className="space-y-1 text-sm sm:col-span-2">
+            <span className="text-muted-foreground">{t("submit.v2.harden.view")}</span>
+            <div inert>
+              <Ghost>
+                <Segmented<HardeningView>
+                  size="sm"
+                  value={null}
+                  onChange={() => {}}
+                  options={viewOptions(t)}
+                />
+              </Ghost>
+            </div>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Ghost>
+            <Button tabIndex={-1}>
+              <ShieldCheck aria-hidden />
+              {t("submit.v2.harden.start")}
+            </Button>
+          </Ghost>
+          <Ghost>
+            <Button variant="ghost" tabIndex={-1}>
+              {t("submit.v2.harden.skip")}
+            </Button>
+          </Ghost>
+        </div>
+      </div>
+    </SkeletonStatus>
   );
 }
 
@@ -391,7 +462,12 @@ function ModelSelect({
         <SelectContent>
           {models.map((m) => (
             <SelectItem key={m.value} value={m.value}>
-              {m.label}
+              <span className="flex min-w-0 items-center gap-2">
+                <ProviderLogo slug={modelLogoSlug(m.value)} size={16} />
+                <span className="truncate" dir="ltr">
+                  {m.label}
+                </span>
+              </span>
             </SelectItem>
           ))}
         </SelectContent>
@@ -496,11 +572,12 @@ export function HardenMetricScreen({
     return (
       <div className="mx-auto w-full max-w-5xl space-y-5 py-2">
         {h.loading ? (
-          <Spinner className="size-5 text-muted-foreground" />
+          <SettingsFormSkeleton t={t} />
         ) : (
           <SettingsForm
             reflectionModel={reflectionModel}
             local={isLocalMode()}
+            onCli={!!h.cli}
             busy={h.busy}
             hasScorer={h.hasScorer}
             t={t}
@@ -510,8 +587,7 @@ export function HardenMetricScreen({
               void h.start({
                 rounds: s.rounds,
                 round_cap_usd: s.cap,
-                attacker_model: s.attacker,
-                judge_model: s.judge,
+                ...(!h.cli && { attacker_model: s.attacker, judge_model: s.judge }),
                 view: s.view,
               })
             }

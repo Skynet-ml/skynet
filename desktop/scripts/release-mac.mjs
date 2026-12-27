@@ -181,11 +181,11 @@ const details = read("sh", ["-c", 'codesign -dv "$1" 2>&1', "sh", appPath]);
 if (!details.includes(`TeamIdentifier=${teamId}`)) fail(`the built app is not signed by team ${teamId}`);
 run("xcrun", ["stapler", "validate", appPath]);
 
-const zipPath = path.join(desktopDir, "dist", `${variant.productName}-${opts.version}-${ARCH}.zip`);
+const zipPath = path.join(desktopDir, "dist", `${variant.productName}-${opts.version}-mac-${ARCH}.zip`);
 if (!fs.existsSync(zipPath)) fail(`${zipPath} is missing`);
 const zip = fs.readFileSync(zipPath);
 // No space in the object key.
-const key = `darwin/${ARCH}/${variant.productName.replaceAll(" ", "-")}-${opts.version}-${ARCH}.zip`;
+const key = `darwin/${ARCH}/${variant.productName.replaceAll(" ", "-")}-${opts.version}-mac-${ARCH}.zip`;
 const manifest = {
   version: opts.version,
   key,

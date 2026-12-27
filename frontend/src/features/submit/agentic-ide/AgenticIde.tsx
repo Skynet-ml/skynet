@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { toast } from "react-toastify";
 
 import {
   queueAgentPrompt,
@@ -11,10 +12,12 @@ import {
   turnState,
   useGeneralistPanelStateOptional,
   useWizardStateOptional,
-  workspaceShortName,
   type DraftFiles,
+  type FileLinkHost,
 } from "@/features/agent-panel";
 import {
+  newPaneChat,
+  openPaneTab,
   PaneHost,
   parsePaneTabs,
   type FilePickerProps,
@@ -23,18 +26,26 @@ import {
 } from "@/features/artifacts";
 import { useIsPhone } from "@/shared/hooks/use-device-class";
 import { parseSourceKey } from "@/shared/lib/api-route";
+import { readDevicePrefs } from "@/shared/lib/device-prefs";
+import { resolveFileLink } from "@/shared/lib/file-links";
 import { msg } from "@/shared/lib/messages";
 import { cn } from "@/shared/lib/utils";
+import { FOCUS_RING_INSET } from "@/shared/lib/focus-ring";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
+import { openInDefaultApp, type FileTarget } from "@/shared/ui/agent/file-actions";
+import type { FileLinks } from "@/shared/ui/agent/markdown-media";
 import { lineCommentId } from "@/shared/ui/agent/line-comments";
+import { SlidingRow } from "@/shared/ui/sliding-row";
 
 import type { RepoSource } from "../lib/repo-files";
 import { repoBaseText } from "../lib/repo-run";
 import { METRIC_FILE, RUN_FILE } from "../lib/wizard-v2";
 import { isChanged, keepFiles, lineMap, turnChanges, type DraftFile } from "./draft-changes";
-import type { RepoFile } from "./review/lib";
+import { FileDialog } from "./review/file-dialog";
+import { dirName, type RepoFile } from "./review/lib";
 import type { PaneComment } from "./review/parts";
 import { OpenFilePicker } from "./review/open-file-picker";
-import { ReviewPane } from "./review/review-pane";
+import { ReviewPane, type FileMark } from "./review/review-pane";
 import { clampShare, shareRange, snapAt, type Snap } from "./split";
 
 const ASCENT_TOML = "ascent.toml";
@@ -48,6 +59,12 @@ const SAVE_TABS_MS = 600;
 type RepoRead = { text: string } | { issue: "binary" | "too_large" | "missing" };
 const NO_READS: ReadonlyMap<string, RepoRead | null> = new Map();
 const NO_FILES: readonly string[] = [];
+const NO_TREE = { files: NO_FILES, settled: false, failed: false };
+// The Chat and Pane tabs on touch: the bar holds a 44px touch area and its border. The tab and its
+// fill stay as high as with a mouse, and the area goes past them.
+const TOUCH_TABS_CLASS =
+  "any-pointer-coarse:[&>[role=tablist]]:h-[45px] any-pointer-coarse:[&>[role=tablist]>[role=tab]]:relative any-pointer-coarse:[&>[role=tablist]>[role=tab]]:min-h-0! any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:absolute any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:inset-x-0 any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:top-1/2 any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:h-[44px] any-pointer-coarse:[&>[role=tablist]>[role=tab]]:after:-translate-y-1/2";
+
 // Each chat keeps its own pane open state while the app runs; a chat not seen yet starts closed.
 const paneOpenByChat = new Map<string, boolean>();
 // The chats whose pane already opened by itself on the agent's first change.
@@ -64,6 +81,8 @@ type NewChatPane = {
   open: boolean;
   autoOpened: boolean;
   tabs: PaneTabsSnapshot | null;
+  /** The number that keys the new chat's shells. */
+  paneChat: number;
 };
 let newChatPane: NewChatPane | null = null;
 
@@ -139,25 +158,48 @@ function useRepoReads(
  *   repo: The run's repository, or null.
  *
  * Returns:
- *   The file paths, sorted; none while the tree loads or when it fails.
+ *   files: the file paths, sorted; none while the tree loads or when it fails.
+ *   settled: the tree arrived or failed.
+ *   failed: the tree did not load.
  */
-function useRepoTree(repo: RepoSource | null): readonly string[] {
-  const [tree, setTree] = React.useState<{ repo: RepoSource | null; files: readonly string[] }>({
-    repo,
-    files: [],
-  });
+function useRepoTree(repo: RepoSource | null): {
+  files: readonly string[];
+  settled: boolean;
+  failed: boolean;
+} {
+  const [tree, setTree] = React.useState<{
+    repo: RepoSource | null;
+    files: readonly string[];
+    settled: boolean;
+    failed: boolean;
+  }>({ repo, ...NO_TREE });
   React.useEffect(() => {
     if (!repo) return;
     let live = true;
     repo.tree.then(
-      (index) => live && setTree({ repo, files: [...index.files].sort() }),
-      () => undefined,
+      (index) =>
+        live &&
+        setTree({ repo, files: [...index.files].sort(), settled: true, failed: false }),
+      () => live && setTree({ repo, files: NO_FILES, settled: true, failed: true }),
     );
     return () => {
       live = false;
     };
   }, [repo]);
-  return tree.repo === repo ? tree.files : NO_FILES;
+  return tree.repo === repo ? tree : NO_TREE;
+}
+
+/** Two sources of the same project; another branch or commit of it is a new source. */
+function sameProject(a: RepoSource, b: RepoSource | null): boolean {
+  if (a === b) return true;
+  const [one, two] = [a.origin, b?.origin];
+  if (one?.kind === "local") return two?.kind === "local" && one.folder === two.folder;
+  return (
+    one !== undefined &&
+    two?.kind === "host" &&
+    one.host === two.host &&
+    one.repository === two.repository
+  );
 }
 
 function useWidth(): [(el: HTMLElement | null) => void, number] {
@@ -185,6 +227,7 @@ export function AgenticIde({
   texts,
   repo,
   busy,
+  loading = false,
   readOnly = false,
   onWrite,
   deleted,
@@ -200,6 +243,8 @@ export function AgenticIde({
   repo: RepoSource | null;
   /** The agent is on a turn; edits wait for it. */
   busy: boolean;
+  /** The chat's draft is still loading, so `texts` are not its files yet. */
+  loading?: boolean;
   /** Edits would not save now (the setup is locked or stale); they wait, as on a turn. */
   readOnly?: boolean;
   /** Write a draft file, or drop it with null. */
@@ -212,15 +257,6 @@ export function AgenticIde({
   const agent = useWizardStateOptional();
   const panelState = useGeneralistPanelStateOptional();
   const chatKey = panelState?.activeChatId ?? null;
-  // Overview always shows the environment row; a chat with no workspace reads "No environment".
-  const chatWorkspace = panelState?.chatWorkspace ?? null;
-  const paneWorkspace = React.useMemo(
-    () =>
-      chatWorkspace
-        ? { name: workspaceShortName(chatWorkspace), branch: chatWorkspace.branch ?? null }
-        : null,
-    [chatWorkspace],
-  );
   // The Background tab reads the local backend, so a hosted chat has no jobs there.
   const chatSource = chatKey ? parseSourceKey(chatKey) : null;
   const conversationId = chatSource?.source === "local" ? chatSource.id : null;
@@ -228,12 +264,13 @@ export function AgenticIde({
   const setRepoBase = agent?.setRepoBase;
   const setDraftFiles = agent?.setDraftFiles;
   const addLineComment = agent?.addLineComment;
-  const moveLineComments = agent?.moveLineComments;
+  const setCommentLine = agent?.setCommentLine;
   const removeLineComment = agent?.removeLineComment;
   const updateLineComment = agent?.updateLineComment;
   const lineComments = agent?.lineComments;
   const setChangesToggle = agent?.setChangesToggle;
   const setRepoPaths = agent?.setRepoPaths;
+  const setFileLinks = agent?.setFileLinks;
   const setChatFloat = agent?.setChatFloat;
 
   const [setRoot, width] = useWidth();
@@ -246,7 +283,7 @@ export function AgenticIde({
   const [self] = React.useState(() => ({}));
   // Read in render: the swapped-out IDE is still mounted now, and unmounts in this commit.
   // An auto-opened pane with no reported tabs starts clean: the auto-open runs again. A pane opened
-  // by hand shows the New tab page, which reports no tabs, so its open state alone makes it kept.
+  // by hand shows an Overview tab, which it does not report, so its open state alone makes it kept.
   const [kept] = React.useState(() =>
     newChat &&
     (newChatPane?.tabs || (newChatPane?.open && !newChatPane.autoOpened)) &&
@@ -255,6 +292,9 @@ export function AgenticIde({
       ? newChatPane
       : null,
   );
+  const [firstPaneChat] = React.useState(() => kept?.paneChat ?? newPaneChat());
+  // Each user open of the pane shows its Overview page.
+  const [overviewAsk, setOverviewAsk] = React.useState(0);
   const [paneOpen, setPaneOpen] = React.useState(() =>
     chatKey ? (paneOpenByChat.get(chatKey) ?? false) : (kept?.open ?? false),
   );
@@ -274,11 +314,12 @@ export function AgenticIde({
       open: false,
       autoOpened: kept?.autoOpened ?? false,
       tabs: kept?.tabs ?? null,
+      paneChat: firstPaneChat,
     };
     return () => {
       if (newChatPane?.owner === self) newChatPane = null;
     };
-  }, [newChat, self, phone, account, kept]);
+  }, [newChat, self, phone, account, kept, firstPaneChat]);
   React.useEffect(() => {
     if (chatKey) paneOpenByChat.set(chatKey, paneOpen);
     else if (newChatPane?.owner === self) newChatPane.open = paneOpen;
@@ -329,12 +370,13 @@ export function AgenticIde({
   );
   // A file of the tree that the draft does not hold is read when its tab opens.
   const [opened, setOpened] = React.useState<ReadonlySet<string>>(() => new Set());
-  const readPaths = React.useMemo(
-    () => [...basePaths, ...[...opened].filter((path) => !Object.hasOwn(texts, path))],
-    [basePaths, opened, texts],
-  );
+  // So is a commented file: its comments need its text to find their lines.
+  const readPaths = React.useMemo(() => {
+    const more = new Set([...opened, ...(lineComments ?? []).map((c) => c.path)]);
+    return [...basePaths, ...[...more].filter((path) => !Object.hasOwn(texts, path))];
+  }, [basePaths, opened, lineComments, texts]);
   const { reads, retry } = useRepoReads(repo, readPaths);
-  const treePaths = useRepoTree(repo);
+  const { files: treePaths, settled: treeSettled, failed: treeFailed } = useRepoTree(repo);
   // The base the draft changes: "" for a file the repository cannot give as text.
   // A failed or unreadable ascent.toml read maps to undefined: the repository
   // may have the file, so the Metric screen must not hold on it (SKY-693).
@@ -435,27 +477,44 @@ export function AgenticIde({
   // The chat header holds the pane's button beside the pane; narrow screens use the tabs.
   React.useEffect(() => {
     if (!setChangesToggle) return;
-    setChangesToggle(tabs ? null : { open: paneOpen, toggle: () => setPaneOpen((open) => !open) });
+    setChangesToggle(
+      tabs
+        ? null
+        : {
+            open: paneOpen,
+            toggle: () => {
+              if (!paneOpen) setOverviewAsk((n) => n + 1);
+              setPaneOpen(!paneOpen);
+            },
+          },
+    );
   }, [setChangesToggle, tabs, paneOpen]);
   React.useEffect(() => () => setChangesToggle?.(null), [setChangesToggle]);
 
-  // A write that moves lines moves the file's comments with them, so each
-  // stays on its line and the agent gets the right number. The agent's writes
-  // reach only `texts`, so the move follows `texts`, not the pane's writes. A
-  // layout effect moves them before the browser paints the old line.
-  const prevTexts = React.useRef(texts);
+  // The text of a file as the run has it now; undefined when it is deleted, unread or still loading.
+  const textNow = React.useCallback(
+    (path: string): string | undefined => {
+      if (loading || deleted?.includes(path)) return undefined;
+      if (Object.hasOwn(texts, path)) return texts[path];
+      const result = reads.get(path);
+      return result && "text" in result ? result.text : undefined;
+    },
+    [loading, deleted, texts, reads],
+  );
+  // Not from `lineComments`: the effect below changes them, so it would never settle.
+  const readFailed = React.useCallback(() => {
+    if ([...reads.values()].includes(null)) retry();
+  }, [reads, retry]);
+  // Each comment stays on its line, whoever moves it, and the agent gets the
+  // right number. A layout effect, so the browser never paints the old line.
   React.useLayoutEffect(() => {
-    const prev = prevTexts.current;
-    prevTexts.current = texts;
-    if (prev === texts || !moveLineComments) return;
-    for (const path of Object.keys(texts)) {
-      const before = prev[path];
-      const after = texts[path];
-      if (before === undefined || after === undefined || before === after) continue;
-      if (!(lineComments ?? []).some((c) => c.path === path)) continue;
-      moveLineComments(path, lineMap(before, after));
-    }
-  }, [texts, moveLineComments, lineComments]);
+    if (!setCommentLine) return;
+    setCommentLine((c) => {
+      const now = textNow(c.path);
+      return now === undefined || c.on === undefined ? null : lineMap(c.on, now)(c.line);
+    }, readFailed);
+    return () => setCommentLine(null);
+  }, [setCommentLine, textNow, readFailed]);
   // A file that was not in the draft before goes away when its change is
   // undone, and its comments go with it: no line is left for them.
   const write = React.useCallback(
@@ -508,11 +567,134 @@ export function AgenticIde({
     [reads, retry],
   );
 
+  // The files that chat links name. The dialog keeps the link as written: its
+  // path is known only when the tree arrives.
+  const [link, setLink] = React.useState<{
+    raw: string;
+    line: number | null;
+    from?: string;
+  } | null>(null);
+  const [mark, setMark] = React.useState<FileMark | null>(null);
+  const origin = repo?.origin;
+  const folder = origin?.kind === "local" ? origin.folder : null;
+  const known = React.useMemo(() => new Set(mentionPaths), [mentionPaths]);
+  const resolve = React.useCallback(
+    (raw: string, from?: string) =>
+      resolveFileLink(raw, { folder, has: (path) => known.has(path), from }),
+    [folder, known],
+  );
+  const fileTarget = React.useCallback(
+    (raw: string, from?: string): FileTarget => {
+      const { path, inside, full } = resolve(raw, from);
+      const read = reads.get(path);
+      const saved = read && "text" in read ? read.text : undefined;
+      return {
+        path,
+        inside,
+        full: full ?? (origin?.kind === "host" ? `${origin.repository}/${path}` : path),
+        source: origin ?? null,
+        // The draft's own text is newer than the repository's file.
+        text: Object.hasOwn(texts, path) && texts[path] !== saved ? texts[path] : undefined,
+      };
+    },
+    [resolve, reads, origin, texts],
+  );
+  const showInPanel = React.useCallback((path: string, line: number | null) => {
+    setMark(line === null ? null : { path, line });
+    openPaneTab({ kind: "file", ref: path, preview: false });
+  }, []);
+  // A panel click from before the tree arrives. It waits, because only the tree
+  // tells whether the panel can show the file; a newer click takes its place.
+  const [waiting, setWaiting] = React.useState<{
+    repo: RepoSource;
+    raw: string;
+    line: number | null;
+  } | null>(null);
+  // Another project never gets the click, also not when the reader comes back.
+  if (waiting && !sameProject(waiting.repo, repo)) setWaiting(null);
+  const openLink = (raw: string, line: number | null, reveal = false) => {
+    setWaiting(null);
+    if (reveal && folder) return openInDefaultApp(folder, raw, true);
+    const { path, inside } = resolve(raw);
+    if (readDevicePrefs().fileLinkTarget === "panel") {
+      if (inside && known.has(path)) return showInPanel(path, line);
+      if (repo && !treeSettled) return setWaiting({ repo, raw, line });
+      // The panel lists no ignored or outside file, but the Mac can still open it.
+      if (folder && !treeFailed && window.skynetDesktop?.openFile)
+        return openInDefaultApp(folder, raw);
+    }
+    setLink({ raw, line });
+  };
+  // The chat's messages redraw when their links change, so the links read the
+  // newest draft here and stay the same while the agent writes.
+  const newest = React.useRef({ openLink, fileTarget });
+  React.useEffect(() => {
+    newest.current = { openLink, fileTarget };
+  });
+  React.useEffect(() => {
+    if (!waiting) return;
+    if (treeSettled) return newest.current.openLink(waiting.raw, waiting.line);
+    const id = toast.loading(msg("submit.agentic_ide.loading_file"));
+    return () => toast.dismiss(id);
+  }, [waiting, treeSettled]);
+  const linkHost = React.useMemo<FileLinkHost>(
+    () => ({
+      folder,
+      has: (raw) => known.has(resolve(raw).path),
+      canOpen: (raw) => repo !== null || known.has(resolve(raw).path),
+      open: (raw, line, reveal) => newest.current.openLink(raw, line, reveal),
+      target: (raw) => newest.current.fileTarget(raw),
+    }),
+    [folder, known, resolve, repo],
+  );
+  React.useEffect(() => {
+    if (!setFileLinks) return;
+    setFileLinks(linkHost);
+    return () => setFileLinks(null);
+  }, [setFileLinks, linkHost]);
+
+  const linked = link && resolve(link.raw, link.from);
+  const linkedPath = linked?.inside ? linked.path : null;
+  React.useEffect(() => {
+    if (linkedPath !== null) openFile(linkedPath);
+    // Only a new path reads: `openFile` changes with each read, and a failed one must not loop.
+  }, [linkedPath]);
+  // Without the tree, a path in a hosted sandbox can be a file of the project.
+  const unresolved =
+    linked && !linked.inside && repo !== null && folder === null ? linked.path : null;
+  const linkedFile = React.useMemo((): RepoFile | null => {
+    if (linkedPath === null)
+      return unresolved !== null && !treeSettled
+        ? { path: unresolved, before: "", after: "", loading: true }
+        : null;
+    const listed = paneFiles.find((f) => f.path === linkedPath);
+    if (listed) return listed;
+    const none = { path: linkedPath, before: "", after: "" };
+    if (!repo) return { ...none, issue: "missing" };
+    const read = reads.get(linkedPath);
+    // Until the tree arrives, a link in a file can still name another path.
+    if (read === undefined || (!treeSettled && !known.has(linkedPath)))
+      return { ...none, loading: true };
+    if (read === null) return { ...none, issue: "unreadable" };
+    if ("issue" in read) return { ...none, issue: read.issue };
+    return { ...none, before: read.text, after: read.text };
+  }, [linkedPath, unresolved, treeSettled, known, paneFiles, repo, reads]);
+  const linkedFrom = linkedPath === null ? undefined : dirName(linkedPath);
+  const dialogLinks: FileLinks = {
+    local: folder !== null && typeof window !== "undefined" && !!window.skynetDesktop?.openFile,
+    canOpen: (raw) => repo !== null || known.has(resolve(raw, linkedFrom).path),
+    open: (raw, line, reveal) => {
+      if (reveal && folder) openInDefaultApp(folder, resolve(raw, linkedFrom).path, true);
+      else setLink({ raw, line, from: linkedFrom });
+    },
+    target: (raw) => fileTarget(raw, linkedFrom),
+  };
+
   const comments = React.useMemo<PaneComment[]>(
     () =>
-      (lineComments ?? []).map((c) => {
-        return { id: lineCommentId(c), path: c.path, line: c.line, text: c.text };
-      }),
+      (lineComments ?? [])
+        .filter((c) => !c.lost)
+        .map((c) => ({ id: lineCommentId(c), path: c.path, line: c.line, text: c.text })),
     [lineComments],
   );
   const byId = React.useMemo(() => {
@@ -523,9 +705,9 @@ export function AgenticIde({
     () =>
       addLineComment
         ? (c: Omit<PaneComment, "id">) =>
-            addLineComment({ path: c.path, line: c.line, text: c.text })
+            addLineComment({ path: c.path, line: c.line, text: c.text, on: textNow(c.path) })
         : undefined,
-    [addLineComment],
+    [addLineComment, textNow],
   );
   const removeComment = React.useMemo(
     () =>
@@ -588,12 +770,6 @@ export function AgenticIde({
     else setPaneOpen(true);
   }, [tabs, setTab]);
 
-  // The pane's last tab closed: the panel closes, or a narrow window shows the chat.
-  const hidePane = React.useCallback(() => {
-    if (tabs) setTab("chat");
-    else setPaneOpen(false);
-  }, [tabs, setTab]);
-
   // Each chat keeps its pane tabs (SKY-1150). The panel's conversation load notes
   // them. A chat whose load failed saves none, so a server error does not wipe them.
   const paneStore = React.useSyncExternalStore(subscribePaneTabs, readPaneTabs, readPaneTabs);
@@ -640,6 +816,11 @@ export function AgenticIde({
   // A chat switch or an unmount saves the last change at once.
   React.useEffect(() => flushSave, [chatKey, flushSave]);
   const chatTab = React.useRef<HTMLButtonElement>(null);
+  // The pane's last tab closed: the panel closes, or a narrow window shows the chat.
+  const hidePane = React.useCallback(() => {
+    if (tabs) setTab("chat");
+    else setPaneOpen(false);
+  }, [tabs, setTab]);
   const showChat = React.useCallback(() => {
     // A minimized floating chat hides its messages, so the card or the sent message shows only when it opens.
     setChatExpanded(true);
@@ -665,6 +846,8 @@ export function AgenticIde({
       full={full}
       onFull={tabs ? undefined : toggleFull}
       turn={turn}
+      target={fileTarget}
+      mark={mark}
     />
   );
   const renderPicker = React.useCallback(
@@ -675,15 +858,16 @@ export function AgenticIde({
     <PaneHost
       renderPicker={renderPicker}
       hasFiles={repo !== null}
-      workspace={paneWorkspace}
       changes={review}
       openChanges={changesAsk}
       onOpen={revealArtifact}
       onSendError={queueAgentPrompt}
       onShowChat={showChat}
       onEmpty={hidePane}
+      overviewAsk={overviewAsk}
       conversationId={conversationId}
       chatKey={chatKey}
+      firstPaneChat={firstPaneChat}
       adoptedChatKey={paneStore.adopted}
       onAdopted={takeAdopted}
       saved={saved?.tabs ?? null}
@@ -737,8 +921,9 @@ export function AgenticIde({
 
   const tabClass = (active: boolean) =>
     cn(
-      "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors",
-      active ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground",
+      FOCUS_RING_INSET,
+      "flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium press",
+      active ? "text-foreground" : "text-muted-foreground hover:text-foreground",
     );
   const showPane = tabs ? tab === "pane" : paneOpen;
   // The step docks the chat here only while the IDE is on screen. Off screen the
@@ -805,33 +990,40 @@ export function AgenticIde({
         rootRef.current = el;
         setRoot(el);
       }}
-      className="flex h-full min-h-0 flex-col"
+      className={cn("flex h-full min-h-0 flex-col", TOUCH_TABS_CLASS)}
     >
       {tabs && (
-        <div
+        <SlidingRow
+          activeKey={tab}
+          pillClassName="rounded-md bg-muted"
           className="flex h-10 shrink-0 items-center gap-1 border-b border-border/60 px-2"
           role="tablist"
+          onKeyDown={moveByArrowKeys}
         >
           <button
             ref={chatTab}
+            tabIndex={tab === "chat" ? 0 : -1}
             type="button"
             role="tab"
             aria-selected={tab === "chat"}
+            data-active={tab === "chat"}
             className={tabClass(tab === "chat")}
             onClick={() => setTab("chat")}
           >
             {msg("submit.agentic_ide.chat_tab")}
           </button>
           <button
+            tabIndex={tab === "pane" ? 0 : -1}
             type="button"
             role="tab"
             aria-selected={tab === "pane"}
+            data-active={tab === "pane"}
             className={tabClass(tab === "pane")}
             onClick={() => setTab("pane")}
           >
             {msg("submit.agentic_ide.pane_tab")}
           </button>
-        </div>
+        </SlidingRow>
       )}
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         {/* Full view keeps the same chat mounted, floating at the bottom center. It does not
@@ -859,7 +1051,11 @@ export function AgenticIde({
           {/* Floating, the dock joins the flow, so the chat's own content sets the box height.
               While the column eases in or out of the full view, its content keeps its open width. */}
           <div
-            className={cn(floating ? "[&>*]:static!" : "h-full")}
+            className={cn(
+              floating ? "[&>*]:static!" : "h-full",
+              // On touch the pane's tab row beside it is 45px high; the chat's header (h-10) keeps one bottom line with it.
+              !tabs && "any-pointer-coarse:[&_[data-agent-chat]>.h-10]:h-[45px]",
+            )}
             style={fullMove ? { width: Math.round(width * share), flex: "none" } : undefined}
           >
             {chat}
@@ -903,6 +1099,22 @@ export function AgenticIde({
           </div>
         </section>
       </div>
+      <FileDialog
+        shown={linked && link ? { ...linked, line: link.line } : null}
+        file={linkedFile}
+        treeFailed={unresolved !== null && treeFailed}
+        target={link && fileTarget(link.raw, link.from)}
+        links={dialogLinks}
+        onOpenInPanel={
+          linkedPath !== null && link && known.has(linkedPath)
+            ? () => {
+                setLink(null);
+                showInPanel(linkedPath, link.line);
+              }
+            : null
+        }
+        onClose={() => setLink(null)}
+      />
     </div>
   );
 }

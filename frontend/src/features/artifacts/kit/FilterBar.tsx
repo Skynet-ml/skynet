@@ -5,10 +5,9 @@
 import * as React from "react";
 
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { MagnifyingGlass } from "@/shared/ui/icons";
-import { Input } from "@/shared/ui/primitives/input";
 
 import type { KitState } from "./ComponentView";
+import { SearchInput } from "@/shared/ui/search-input";
 
 /**
  * Show the search field and the label filter.
@@ -21,22 +20,18 @@ export function FilterBar({ kit }: { kit: KitState }) {
   const left = kit.data.rows.length - kit.labeledCount;
   return (
     <div className="flex flex-col gap-2 @md:flex-row @md:items-center">
-      <div className="relative min-w-0 flex-1">
-        <MagnifyingGlass
-          className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-          aria-hidden
-        />
+      <div className="min-w-0 flex-1">
         <label htmlFor={searchId} className="sr-only">
           {msg("artifacts.kit.filter.search")}
         </label>
-        <Input
+        <SearchInput
+          size="sm"
+          onClear={() => kit.setFilter({ ...kit.filter, query: "" })}
           id={searchId}
           type="search"
-          dir="auto"
           value={kit.filter.query}
           placeholder={msg("artifacts.kit.filter.search")}
           onChange={(event) => kit.setFilter({ ...kit.filter, query: event.target.value })}
-          className="ps-8"
         />
       </div>
       {/* With no label column, every row counts as unlabeled, so the filter means nothing. */}

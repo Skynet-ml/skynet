@@ -14,33 +14,71 @@ chat pane's saved tabs (``pane_tabs``).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import signal
+import sys
+import time
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+from uuid import uuid4
 
 import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, event, update
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import create_engine, delete, event, update
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from ...config import settings
+from ...config import app_env, settings
+from ...constants import WAKE_MARK
+from ...local import cli_accounts
 from ...local.picked_folders import PICKED_FOLDERS_FILE
+from ...service_gateway.agents import attachment_sandbox, chat_stop, cli_turn, command_groups, host_shell
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...service_gateway.agents.cli_turn import CLI_FORK_FILE, CLI_SESSION_FILE
 from ...service_gateway.agents.generalist import WizardState, cli_scratch_folder
+from ...service_gateway.agents.local_command_runner import SessionTable
 from ...service_gateway.agents.scratch_tools import scratch_tools
-from ...storage.models import AgentConversationModel, AgentMessageModel, Base, ChatMediaModel, SetupDraftModel
+from ...service_gateway.embedding_pipeline.conversations import _load_conversation_text
+from ...storage.models import (
+    AgentCodeCallModel,
+    AgentCodeStateModel,
+    AgentConversationModel,
+    AgentMessageModel,
+    Base,
+    ChatMediaModel,
+    ChatShareGrantModel,
+    ChatWorkspaceModel,
+    SetupDraftModel,
+)
 from ...storage.remote import RemoteDBJobStore
 from ...storage.scratch_files import ScratchFiles
+from ...storage.tests.test_remote_jobstore_postgres import migrate_test_db
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from ..routers import agent_history
-from ..routers.agent_history import _fork_metadata, create_agent_history_router, ends_on_question, row_workspace
-from ..routers.generalist_agent import _change_chat_environment, _chat_environment, _plain_chat_state
+from ..routers.agent_history import (
+    _WHITESPACE,
+    ConversationWorkspace,
+    ExtraRepository,
+    _fetch_previews,
+    _fork_metadata,
+    create_agent_history_router,
+    ends_on_question,
+    row_workspace,
+)
+from ..routers.generalist_agent import (
+    _change_chat_environment,
+    _chat_environment,
+    _ensure_conversation,
+    _plain_chat_state,
+)
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 
@@ -58,8 +96,16 @@ def _foreign_keys_on(dbapi_connection: object, _record: object) -> None:
 class _MemStore(RemoteDBJobStore):
     """In-memory SQLite job store for agent-history tests (no pgvector)."""
 
-    def __init__(self) -> None:
-        """Build an in-memory SQLite engine and create the ORM tables."""
+    def __init__(self, engine: Engine | None = None) -> None:
+        """Build an in-memory SQLite engine and create the ORM tables.
+
+        Args:
+            engine: A database that already has the tables, used instead.
+        """
+        if engine is not None:
+            self._engine = engine
+            self._session_factory = sessionmaker(bind=engine)
+            return
         self._engine = create_engine(
             "sqlite:///:memory:",
             connect_args={"check_same_thread": False},
@@ -70,16 +116,17 @@ class _MemStore(RemoteDBJobStore):
         self._session_factory = sessionmaker(bind=self._engine)
 
 
-def _client(user: AuthenticatedUser) -> tuple[TestClient, _MemStore]:
+def _client(user: AuthenticatedUser, engine: Engine | None = None) -> tuple[TestClient, _MemStore]:
     """Mount the agent-history router on a fresh store, authed as ``user``.
 
     Args:
         user: Identity the auth dependency resolves to for every request.
+        engine: A database that already has the tables; None makes a new one in memory.
 
     Returns:
         A ``(client, store)`` pair sharing one in-memory store.
     """
-    store = _MemStore()
+    store = _MemStore(engine)
     app = FastAPI()
     app.include_router(create_agent_history_router(job_store=store))
     app.dependency_overrides[get_authenticated_user] = lambda: user
@@ -196,6 +243,100 @@ def _seed_turns(store: _MemStore, conversation_id: str, turns: list[tuple[str, s
         session.commit()
 
 
+def test_reload_marks_a_message_sent_into_a_running_turn() -> None:
+    """The to-do list view needs the mark: such a message starts no turn."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    start = datetime(2026, 1, 1, tzinfo=UTC)
+    rows = [("user", None), ("user", {"steer": True}), ("assistant", {"stats": {"cents": 1}})]
+    with store._session_factory() as session:
+        session.add_all(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role=role,
+                content="text",
+                router_metadata=meta,
+                created_at=start + timedelta(seconds=index),
+            )
+            for index, (role, meta) in enumerate(rows)
+        )
+        session.commit()
+
+    messages = client.get("/agent/conversations/c-1").json()["messages"]
+    assert [m["steer"] for m in messages] == [None, True, None]
+
+
+def test_reload_names_only_the_tools_that_the_chat_text_mentions() -> None:
+    """A shared chat must not list the owner's other connectors, so an unnamed tool stays out."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="I used `share_plan`.\nfetch_page was next.",
+                allowed_tools=["share_plan", "read_file"],
+                router_metadata={
+                    "thinking": [{"text": "resolve-library-id fits"}],
+                    "cli_tools": ["mcp__web__fetch_page", "mcp__ctx__resolve-library-id", "mcp__private__payroll"],
+                    "tools_user": "alice",
+                },
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
+        session.commit()
+
+    assert client.get("/agent/conversations/c-1").json()["tool_names"] == [
+        "mcp__ctx__resolve-library-id",
+        "mcp__web__fetch_page",
+        "share_plan",
+    ]
+
+
+def test_fork_keeps_the_names_of_the_tools_that_its_text_mentions() -> None:
+    """A fork shows the tool names that the source chat shows, also for a tool that no call used."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="Use `share_plan` or `fetch_page`.",
+                allowed_tools=["share_plan", "read_file"],
+                router_metadata={"cli_tools": ["mcp__web__fetch_page"], "tools_user": "alice"},
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
+        session.commit()
+
+    fork = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1}).json()
+    names = client.get(f"/agent/conversations/{fork['id']}").json()["tool_names"]
+    assert names == ["mcp__web__fetch_page", "share_plan"]
+
+
+def test_reload_sends_the_stored_calls_of_a_chat_with_no_tool_list() -> None:
+    """An old CLI chat has no stored tool list, so the client reads its tools from the calls."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="`fetch_page` worked.",
+                tool_calls=[{"id": "t-1", "tool": "mcp__web__fetch_page", "status": "done"}],
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
+        session.commit()
+
+    detail = client.get("/agent/conversations/c-1").json()
+    assert detail["tool_names"] == []
+    assert [call["tool"] for call in detail["messages"][0]["tool_calls"]] == ["mcp__web__fetch_page"]
+
+
 def test_reload_returns_the_media_of_a_user_turn() -> None:
     """A user turn's stored files come back on reload; a turn with none has no media."""
     client, store = _client(_ALICE)
@@ -227,6 +368,116 @@ def test_reload_returns_the_media_of_a_user_turn() -> None:
     assert [m["media"] for m in resp.json()["messages"]] == [media, None]
 
 
+def test_opening_a_chat_restores_the_changes_of_a_lost_script() -> None:
+    """A stopped worker leaves its records; the chat shows them after the turn is over, and never the full list."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first")])
+    with store._session_factory() as session:
+        session.add_all(
+            AgentCodeCallModel(
+                conversation_id="c-1",
+                run_id="code-1",
+                seq=seq,
+                title="Write files",
+                tool="write_workspace_file",
+                arguments={"path": f"{seq}.txt"},
+                status="ok",
+                created_at=datetime.now(UTC),
+            )
+            for seq in range(150)
+        )
+        chat = session.query(AgentConversationModel).filter_by(id="c-1")
+        chat.update({"activity": "working", "activity_at": datetime.now(UTC)})
+        session.commit()
+
+    assert len(client.get("/agent/conversations/c-1").json()["messages"]) == 1
+    with store._session_factory() as session:
+        session.query(AgentConversationModel).filter_by(id="c-1").update({"activity": None})
+        session.commit()
+    for _ in range(2):
+        messages = client.get("/agent/conversations/c-1").json()["messages"]
+        assert [m["role"] for m in messages] == ["user", "assistant"]
+        script, *rows = messages[1]["tool_calls"]
+        assert script["payload"]["outcome"] == {"state": "stopped", "more": {"changes": 50}}
+        assert len(rows) == 100
+    with store._session_factory() as session:
+        stored = session.query(AgentMessageModel).filter_by(role="assistant").one()
+        assert len((stored.tool_calls or [])[0]["payload"]["outcome"]["record"]) == 150
+
+
+def test_reload_and_fork_return_the_model_tags_of_a_user_turn() -> None:
+    """The models a user tagged come back on reload, and a fork of the chat keeps them."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "ask GPT"), ("assistant", "ok")])
+    tags = [{"value": "codex-cli/gpt", "label": "GPT"}]
+    with store._session_factory() as session:
+        row = session.query(AgentMessageModel).filter_by(conversation_id="c-1", role="user").one()
+        row.router_metadata = {"model_tags": tags}
+        session.commit()
+
+    messages = client.get("/agent/conversations/c-1").json()["messages"]
+
+    assert [message["model_tags"] for message in messages] == [tags, None]
+    assert _fork_metadata({"model_tags": tags}, {}) == {"model_tags": tags}
+
+
+def test_reload_and_fork_return_the_places_that_the_user_did_not_write() -> None:
+    """A quoted question stays the model's text after a reload and in a fork, so no name in it starts to work."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "> $deploy?\nYes"), ("assistant", "ok")])
+    with store._session_factory() as session:
+        row = session.query(AgentMessageModel).filter_by(conversation_id="c-1", role="user").one()
+        row.router_metadata = {"model_parts": [[2, 10]]}
+        session.commit()
+
+    messages = client.get("/agent/conversations/c-1").json()["messages"]
+
+    assert [message["model_parts"] for message in messages] == [[[2, 10]], None]
+    assert _fork_metadata({"model_parts": [[2, 10]]}, {}) == {"model_parts": [[2, 10]]}
+
+
+def test_a_subagent_of_a_turn_that_skynet_did_not_finish_shows_its_end(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a crash the chat shows the subagent as ended and lost, but not while the turn may still run."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "ask GPT"), ("user", "and now?"), ("assistant", "ok"), ("user", "again")])
+    call = {"id": "a" * 12, "tool": "subagent", "status": "running", "payload": {"arguments": {"task": "look"}}}
+    with store._session_factory() as session:
+        for row in session.query(AgentMessageModel).filter(AgentMessageModel.content.in_(["ask GPT", "again"])):
+            row.router_metadata = {"helpers": [call]}
+        session.commit()
+
+    def read() -> list[tuple[str, str, list[str]]]:
+        """Read the chat's rows: role, text and the states of the calls."""
+        messages = client.get("/agent/conversations/c-1").json()["messages"]
+        return [(m["role"], m["content"], [c["status"] for c in m["tool_calls"] or []]) for m in messages]
+
+    first = [("user", "ask GPT", []), ("assistant", "", ["error"]), ("user", "and now?", []), ("assistant", "ok", [])]
+    assert read() == [*first, ("user", "again", []), ("assistant", "", ["error"])]
+    monkeypatch.setattr(agent_history, "turn_may_run", lambda _row: True)
+    assert read() == [*first, ("user", "again", [])]
+    assert _fork_metadata({"helpers": [call]}, {}) == {}
+
+
+def test_the_start_of_the_sandbox_shows_on_its_turn_and_no_fork_takes_it() -> None:
+    """The owner reads the saved start steps again after a reload; a fork has its own sandbox."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "go")])
+    steps = [{"id": "setup", "state": "failed", "problem": "no such package"}]
+    with store._session_factory() as session:
+        session.query(AgentMessageModel).one().router_metadata = {"start_steps": steps}
+        session.commit()
+
+    messages = client.get("/agent/conversations/c-1").json()["messages"]
+
+    assert [message["start_steps"] for message in messages] == [steps]
+    assert _fork_metadata({"start_steps": steps}, {}) == {}
+
+
 def test_fork_saves_a_copy_that_loads_again() -> None:
     """A fork saves the turns before the chosen user turn in a new owned chat."""
     client, store = _client(_ALICE)
@@ -236,11 +487,17 @@ def test_fork_saves_a_copy_that_loads_again() -> None:
         "c-1",
         [("user", "first"), ("assistant", "one"), ("user", "second"), ("assistant", "two")],
     )
+    with store._session_factory() as session:
+        session.add(AgentCodeStateModel(conversation_id="c-1", name="", key="k", data=b"x"))
+        session.commit()
 
     resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
     assert resp.status_code == 200, resp.text
     forked = resp.json()
     assert forked["id"] != "c-1"
+    with store._session_factory() as session:
+        # The variables of the chat's scripts stay with the source.
+        assert [row.conversation_id for row in session.query(AgentCodeStateModel)] == ["c-1"]
     assert forked["title"] == "c-1"
     assert forked["pinned"] is False
     assert forked["preview"] == "first"
@@ -521,6 +778,81 @@ def test_fork_copies_the_cli_session_file_and_marks_it_on_the_mac_only(
         }
 
 
+@pytest.mark.parametrize("has_session", [True, False], ids=["session", "no-session"])
+def test_a_fork_keeps_the_cli_accounts_of_its_source(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_session: bool
+) -> None:
+    """A Mac fork uses its source's accounts; a session from before the accounts belongs to the first one.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+        has_session: Whether the source also has a Codex session with no recorded account.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    cli_accounts.remember("claude-code", "a" * 12, local_workspace("c-1"))
+    if has_session:
+        _source_session({"provider": "codex-cli", "cwd": "/repo", "resume_id": "t-1", "session": "k", "turns": 1})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one")])
+
+    resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
+
+    assert resp.status_code == 200, resp.text
+    fork = local_workspace(resp.json()["id"])
+    assert cli_accounts.recorded("claude-code", fork) == "a" * 12
+    assert cli_accounts.recorded("codex-cli", fork) == ("first" if has_session else None)
+
+
+@pytest.mark.parametrize("fault", ["unreadable", "disk_full"])
+def test_a_fork_that_cannot_copy_the_accounts_makes_no_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    """The fork would run on another account, so there is no fork, and the source stays as it is.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Sets the runtime and the state folder.
+        fault: Whether the source's file is damaged or the copy cannot be written.
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    source = local_workspace("c-1")
+    cli_accounts.remember("claude-code", "a" * 12, source)
+    if fault == "unreadable":
+        (source / cli_accounts.CHOICE_FILE).write_text("{")
+    else:
+
+        def full(_choices: dict[str, str], folder: Path) -> None:
+            """Fail as a full disk does, after the folder was made.
+
+            Args:
+                _choices: Unused.
+                folder: The fork's folder.
+
+            Raises:
+                OSError: Always.
+            """
+            folder.mkdir(parents=True)
+            raise OSError("no space")
+
+        monkeypatch.setattr(cli_accounts, "_write_choices", full)
+    before = (source / cli_accounts.CHOICE_FILE).read_bytes()
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _seed_turns(store, "c-1", [("user", "first"), ("assistant", "one")])
+
+    resp = client.post("/agent/conversations/c-1/fork", json={"user_turns": 1})
+
+    assert resp.status_code == 409, resp.text
+    assert "agent.conversation.fork_accounts" in resp.text
+    assert _ids(store) == {"c-1"}
+    assert [path.name for path in source.parent.iterdir()] == ["c-1"]
+    assert (source / cli_accounts.CHOICE_FILE).read_bytes() == before
+
+
 def test_fork_keeps_the_session_turns_of_its_last_kept_cli_turn(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -713,15 +1045,280 @@ def test_fork_metadata_keeps_each_document_original_card() -> None:
 
 
 def test_delete_and_bulk_delete_stop_the_chats_command_runner(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Deleting a chat stops its file workspace; a skipped id stops nothing."""
+    """Deleting a chat stops its file workspace and its Terminal tab shell; a skipped id stops nothing."""
     stopped: list[str] = []
-    monkeypatch.setattr(agent_history, "stop_chat_runner", stopped.append)
+    closed: list[str] = []
+    monkeypatch.setattr(chat_stop, "stop_chat_runner", stopped.append)
+    monkeypatch.setattr(chat_stop.app_terminal, "close", closed.append)
     client, store = _client(_ALICE)
     _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "bob"))
     assert client.delete("/agent/conversations/c-1").status_code < 300
     resp = client.post("/agent/conversations/bulk-delete", json={"ids": ["c-2", "c-3"]})
     assert resp.status_code == 200, resp.text
     assert stopped == ["c-1", "c-2"]
+    assert closed == ["c-1", "c-2"]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="the local shells run in the Mac app only")
+def test_a_delete_ends_the_child_of_a_command_whose_shell_ended(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A redirected child outlives its shell, and a chat delete still ends it (B-2)."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(command_groups, "_own_folder", None)
+    runner = host_shell.HostCommandRunner(tmp_path)
+    monkeypatch.setattr(host_shell, "_RUNNERS", {"c-1": runner})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    out = runner.exec_command("nohup sleep 300 > /dev/null 2>&1 & echo $! > pid", yield_time_ms=20_000)
+    assert (tmp_path / "pid").exists(), out
+    child = int((tmp_path / "pid").read_text())
+    try:
+        os.kill(child, 0)
+        assert client.delete("/agent/conversations/c-1").status_code < 300
+        deadline = time.monotonic() + 5.0
+        with pytest.raises(ProcessLookupError):
+            while time.monotonic() < deadline:
+                os.kill(child, 0)
+                time.sleep(0.05)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
+
+
+def _seed_image(store: _MemStore, chat: str) -> None:
+    """Give a chat a repository workspace with a sandbox image.
+
+    Args:
+        store: The store.
+        chat: The chat's id.
+    """
+    with store._session_factory() as session:
+        session.add(
+            ChatWorkspaceModel(
+                id=f"ws-{chat}",
+                conversation_id=chat,
+                repository="acme/shop",
+                ref="main",
+                commit="c" * 40,
+                snapshot={"id": f"snap-{chat}"},
+            )
+        )
+        session.commit()
+
+
+def test_delete_and_bulk_delete_drop_the_chats_sandbox_images(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A deleted chat's sandbox images go after the commit; a failed delete and a skipped chat keep theirs."""
+    client, store = _client(_ALICE)
+    dropped: list[tuple[list[dict[str, Any]], bool]] = []
+
+    def drop(snapshots: list[dict[str, Any]], _keeper: Any) -> None:
+        """Record the images, and whether the chat rows were gone by then.
+
+        Args:
+            snapshots: The images.
+            _keeper: Deletes them.
+        """
+        left = _ids(store)
+        dropped.append((snapshots, all(str(item["id"]).removeprefix("snap-") not in left for item in snapshots)))
+
+    monkeypatch.setattr(agent_history, "drop_snapshots", drop)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "bob"))
+    for chat in ("c-1", "c-2", "c-3"):
+        _seed_image(store, chat)
+
+    def fail(_session: Session) -> None:
+        """Make a commit fail.
+
+        Args:
+            _session: The session.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError("no commit")
+
+    event.listen(Session, "before_commit", fail)
+    try:
+        with pytest.raises(RuntimeError, match="no commit"):
+            client.delete("/agent/conversations/c-1")
+    finally:
+        event.remove(Session, "before_commit", fail)
+    assert dropped == []
+
+    assert client.delete("/agent/conversations/c-1").status_code == 204
+    client.post("/agent/conversations/bulk-delete", json={"ids": ["c-2", "c-3"]})
+    assert dropped == [([{"id": "snap-c-1"}], True), ([{"id": "snap-c-2"}], True)]
+
+
+def test_delete_and_bulk_delete_end_the_chats_kept_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Deleting a Mac app chat ends the CLI that its session file names, before the folder goes."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    ended: list[str] = []
+    monkeypatch.setattr(cli_turn, "end_session", ended.append)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"), ("c-2", "alice"), ("c-3", "alice"), ("c-4", "bob"))
+    for chat in ("c-1", "c-2", "c-4"):
+        file = local_workspace(chat) / CLI_SESSION_FILE
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(json.dumps({"resume_id": f"s-{chat}"}), encoding="utf-8")
+    assert client.delete("/agent/conversations/c-1").status_code < 300
+    client.post("/agent/conversations/bulk-delete", json={"ids": ["c-2", "c-3", "c-4"]})
+    assert ended == ["s-c-1", "s-c-2"]
+
+
+def test_a_reload_shows_background_work_as_lost_when_its_cli_is_gone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only work that no kept CLI runs, that has no end and that no running turn holds, reads as lost."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    monkeypatch.setattr(agent_history, "open_background_calls", lambda: {"open"})
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    shell = {"arguments": {"run_in_background": True}}
+    calls = [
+        {"id": "open", "tool": "Bash", "status": "done", "payload": shell},
+        {"id": "lost", "tool": "Bash", "status": "done", "payload": shell},
+        {"id": "agent", "tool": "Agent", "status": "done", "payload": {"background": True}},
+        {"id": "ended", "tool": "Bash", "status": "done", "payload": {**shell, "backgroundEnd": "completed"}},
+        {"id": "failed", "tool": "Bash", "status": "error", "payload": shell},
+        {"id": "plain", "tool": "Bash", "status": "done", "payload": {"arguments": {}}},
+    ]
+    with store._session_factory() as session:
+        session.add(AgentMessageModel(conversation_id="c-1", role="assistant", content="ok", tool_calls=calls))
+        session.commit()
+
+    def ends() -> dict[str, Any]:
+        """Read each call's end from the route."""
+        read = client.get("/agent/conversations/c-1").json()["messages"][0]["tool_calls"]
+        return {call["id"]: call["payload"].get("backgroundEnd") for call in read}
+
+    unknown = {"open": None, "failed": None, "plain": None, "ended": "completed"}
+    assert ends() == {**unknown, "lost": "lost", "agent": "lost"}
+    monkeypatch.setattr(agent_history, "cli_turn_running", lambda _file: True)
+    assert ends() == {**unknown, "lost": None, "agent": None}
+
+
+def _shell_ends(monkeypatch: pytest.MonkeyPatch, *tables: SessionTable, age: timedelta) -> dict[str, Any]:
+    """Read the ends of a chat's ``exec_command`` rows: ids 1, 2 and 3, then id 1 again after a restart.
+
+    Args:
+        monkeypatch: Pytest's patcher.
+        tables: The chat's live command tables: the file runner, then the host runner.
+        age: How long ago the turn was saved.
+
+    Returns:
+        Each row's ``backgroundEnd`` by call id.
+    """
+    for module, table in zip((attachment_sandbox, host_shell), tables, strict=False):
+        monkeypatch.setitem(cast(Any, module._RUNNERS), "c-1", table)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    calls = [
+        {
+            "id": call_id,
+            "tool": "exec_command",
+            "status": "done",
+            "payload": {"result": f"Wall time: 1.000 seconds\nProcess running with session ID {number}\nOutput:\n"},
+        }
+        for call_id, number in (("old", 1), ("two", 2), ("three", 3), ("new", 1))
+    ]
+    calls.append(
+        {"id": "quick", "tool": "exec_command", "status": "done", "payload": {"result": "Process exited with code 0"}}
+    )
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="ok",
+                tool_calls=calls,
+                created_at=datetime.now(UTC) - age,
+            )
+        )
+        session.commit()
+    read = client.get("/agent/conversations/c-1").json()["messages"][0]["tool_calls"]
+    return {call["id"]: call["payload"].get("backgroundEnd") for call in read}
+
+
+def _shells(*exits: int | None) -> SessionTable:
+    """Make a command table with one session per item.
+
+    Args:
+        exits: Each session's exit code, or ``None`` while it runs.
+
+    Returns:
+        The table.
+    """
+    table = SessionTable()
+    for call_id, code in zip(("old", "two", "three"), exits, strict=False):
+        session = table.open()
+        session.call_id = call_id
+        if code is not None:
+            session.finish(code)
+    return table
+
+
+def test_a_reload_ends_the_shells_that_the_chats_runner_no_longer_holds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On the Mac a shell row stays open only while the runner has that command, also when an id repeats after a restart."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    # A CLI that runs a turn holds its own shells only.
+    monkeypatch.setattr(agent_history, "cli_turn_running", lambda _file: True)
+    now = timedelta()
+    gone = dict.fromkeys(("old", "two", "three", "new"), "lost")
+    assert _shell_ends(monkeypatch, age=now) == {**gone, "quick": None}
+    assert _shell_ends(monkeypatch, _shells(None, 0, 2), age=now) == {
+        "old": None,
+        "two": "completed",
+        "three": "failed",
+        "new": "lost",
+        "quick": None,
+    }
+    both = _shell_ends(monkeypatch, _shells(None), _shells(None), age=now)
+    assert (both["old"], both["new"], both["two"]) == (None, "lost", "lost")
+
+
+def test_a_reload_dates_the_newest_output_of_a_running_shell(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The panel compares this time with the agent's reads, so an older read never replaces newer output."""
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    table = _shells(None)
+    table.held()[0].append("newest")
+    before = int(time.time() * 1000)
+    monkeypatch.setitem(cast(Any, attachment_sandbox._RUNNERS), "c-1", table)
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    payload = {"result": "Process running with session ID 1\nOutput:\n"}
+    with store._session_factory() as session:
+        session.add(
+            AgentMessageModel(
+                conversation_id="c-1",
+                role="assistant",
+                content="ok",
+                tool_calls=[{"id": "old", "tool": "exec_command", "status": "done", "payload": payload}],
+            )
+        )
+        session.commit()
+    read = client.get("/agent/conversations/c-1").json()["messages"][0]["tool_calls"][0]["payload"]
+    assert read["backgroundOutput"] == "newest"
+    assert before <= read["backgroundOutputAt"] <= time.time() * 1000
+
+
+def test_a_reload_on_the_web_ends_a_shell_only_when_its_box_is_surely_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another web process can hold the runner, so an unknown shell ends only after a whole box lifetime."""
+    monkeypatch.setattr(settings, "local_mode", False)
+    lifetime = timedelta(seconds=attachment_sandbox.sandbox_lifetime_seconds())
+    young = _shell_ends(monkeypatch, age=lifetime / 2)
+    assert set(young.values()) == {None}
+    late = _shell_ends(monkeypatch, age=lifetime * 2)
+    assert late == {**dict.fromkeys(("old", "two", "three", "new"), "lost"), "quick": None}
+    assert _shell_ends(monkeypatch, _shells(None, 0), age=lifetime / 2)["two"] == "completed"
 
 
 def test_fork_points_file_paths_at_its_own_copies() -> None:
@@ -971,6 +1568,73 @@ def test_fork_keeps_the_workspace() -> None:
     assert fork.json()["workspace"] == _REPO
 
 
+def _added(client: TestClient, *names: str, **fields: object) -> Any:
+    """Set the added repositories of chat ``c-1``.
+
+    Args:
+        client: The signed-in client.
+        *names: Each ``owner/name``.
+        **fields: Other fields of the request.
+
+    Returns:
+        The response.
+    """
+    extras = [{"repository": name, "repo_branch": None} for name in names]
+    return client.patch("/agent/conversations/c-1", json={"extra_repositories": extras, **fields})
+
+
+def test_added_repositories_are_stored_kept_and_copied_by_a_fork() -> None:
+    """An absent field keeps the list, a fork takes it, and an empty list clears it."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    want = [{"repository": "octo/lib", "repo_branch": None}]
+
+    assert _added(client, "octo/lib", workspace=_REPO).json()["extra_repositories"] == want
+    client.patch("/agent/conversations/c-1", json={"title": "Renamed"})
+    assert _listed(client)["c-1"]["extra_repositories"] == want
+    fork = client.post("/agent/conversations/c-1/fork", json={"user_turns": 0}).json()
+    assert fork["extra_repositories"] == want
+    assert _added(client).json()["extra_repositories"] is None
+
+
+def test_added_repositories_have_limits() -> None:
+    """Four at most, each one once, and only next to a GitHub repository of the chat."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+
+    alone = _added(client, "octo/lib")
+    assert (alone.status_code, alone.json()["code"]) == (400, "agent.conversation.extra_needs_github")
+    client.patch("/agent/conversations/c-1", json={"workspace": _REPO})
+    for names in (("octo/lib", "Octo/Lib"), ("OCTO/app",)):
+        twice = _added(client, *names)
+        assert (twice.status_code, twice.json()["code"]) == (400, "agent.conversation.extra_twice")
+    for names in (tuple(f"octo/lib{number}" for number in range(5)), ("../secrets",), ("octo/..",), ("octo/a/b",)):
+        assert _added(client, *names).status_code == 422, names
+    assert client.get("/agent/conversations/c-1").json()["extra_repositories"] is None
+
+
+def test_a_new_selection_takes_an_added_repository_out_of_the_list() -> None:
+    """The selected one is never there twice, and a chat with no GitHub repository keeps no added one."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    _added(client, "octo/lib", "octo/web", workspace=_REPO)
+
+    lib = {**_REPO, "repository": "octo/lib"}
+    moved = client.patch("/agent/conversations/c-1", json={"workspace": lib}).json()
+    assert [extra["repository"] for extra in moved["extra_repositories"]] == ["octo/web"]
+    assert client.patch("/agent/conversations/c-1", json={"workspace": None}).json()["extra_repositories"] is None
+
+
+def test_another_account_cannot_add_a_repository() -> None:
+    """The list belongs to the owner."""
+    alice, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+    alice.patch("/agent/conversations/c-1", json={"workspace": _REPO})
+    bob, _ = _client(AuthenticatedUser(username="bob", role="user", groups=()), store._engine)
+    assert _added(bob, "bob/lib").status_code in (403, 404)
+    assert alice.get("/agent/conversations/c-1").json()["extra_repositories"] is None
+
+
 def _set_row(store: _MemStore, conversation_id: str, **values: object) -> None:
     """Write column values on one seeded conversation row.
 
@@ -1022,6 +1686,169 @@ def test_list_reports_each_activity_state_and_ignores_a_stale_turn() -> None:
     }
 
 
+def _user_row(store: _MemStore, conversation_id: str, metadata: dict[str, Any] | None = None) -> int:
+    """Save one user message, as a turn does when it starts.
+
+    Args:
+        store: The store.
+        conversation_id: The chat of the message.
+        metadata: The message's metadata.
+
+    Returns:
+        The id of the message.
+    """
+    with store._session_factory() as session:
+        message = AgentMessageModel(
+            conversation_id=conversation_id, role="user", content="go", router_metadata=metadata
+        )
+        session.add(message)
+        session.commit()
+        return message.id
+
+
+def _save_steps(store: _MemStore, message_id: int, **states: str) -> None:
+    """Save the start steps of a turn on its user message.
+
+    Args:
+        store: The store.
+        message_id: The turn's user message.
+        **states: The state of each step; a failed step also gets a problem text.
+    """
+    steps = [
+        {"id": name, "state": state} | ({"problem": "secret-host refused"} if state == "failed" else {})
+        for name, state in states.items()
+    ]
+    with store._session_factory() as session:
+        message = session.get(AgentMessageModel, message_id)
+        assert message is not None
+        message.router_metadata = {**(message.router_metadata or {}), "start_steps": steps}
+        session.commit()
+
+
+def _check_start_mark(client: TestClient, store: _MemStore, chat: str) -> None:
+    """Follow the start mark of one chat through two turns.
+
+    Args:
+        client: The owner's client.
+        store: The store, which holds the chat.
+        chat: The owner's chat.
+    """
+
+    def mark() -> str | None:
+        """Read the chat's start mark from the list."""
+        return _listed(client)[chat]["start_mark"]
+
+    first = _user_row(store, chat)
+    _set_row(store, chat, activity="working", activity_at=datetime.now(UTC))
+    # No sandbox starts yet; a chat of a local CLI stays like this.
+    assert mark() is None
+    marks = []
+    for states in (
+        {"setup": "active", "sandbox": "waiting"},
+        {"setup": "failed", "sandbox": "waiting"},
+        {"setup": "active", "sandbox": "waiting"},
+        {"setup": "done", "sandbox": "done"},
+    ):
+        _save_steps(store, first, **states)
+        marks.append(mark())
+        assert mark() == marks[-1]
+    assert None not in marks
+    assert all(a != b for a, b in pairwise(marks))
+    assert not any("secret-host" in (m or "") or len(m or "") > 64 for m in marks)
+    # A steer joins the running turn, so the turn keeps its mark.
+    _user_row(store, chat, {"steer": True})
+    assert mark() == marks[-1]
+    # A rename answers with the same row as the list.
+    assert client.patch(f"/agent/conversations/{chat}", json={"title": "new"}).json()["start_mark"] == marks[-1]
+    _set_row(store, chat, activity=None)
+    assert mark() is None
+    # The next turn has no steps at first, and then the same states as the turn before it.
+    second = _user_row(store, chat)
+    _set_row(store, chat, activity="working", activity_at=datetime.now(UTC))
+    assert mark() is None
+    _save_steps(store, second, setup="done", sandbox="done")
+    assert mark() not in (None, marks[-1])
+
+
+def test_a_listed_chat_marks_each_change_of_its_sandbox_start() -> None:
+    """The mark changes with the steps of the running turn, and is absent without a sandbox start."""
+    client, store = _client(_ALICE)
+    _seed(store, ("c-1", "alice"))
+
+    _check_start_mark(client, store, "c-1")
+
+
+@pytest.mark.skipif(
+    not (app_env("APP_TEST_DB_URL") or "").startswith("postgresql"),
+    reason="Set APP_TEST_DB_URL to a disposable PostgreSQL database.",
+)
+def test_a_listed_chat_marks_each_change_on_postgresql() -> None:
+    """PostgreSQL reads the steps from its own JSON type."""
+    url = cast(str, app_env("APP_TEST_DB_URL"))
+    migrate_test_db(url)
+    engine = create_engine(url)
+    owner, chat = f"mark-{uuid4().hex[:8]}", str(uuid4())
+    client, store = _client(AuthenticatedUser(username=owner, role="user", groups=()), engine)
+    _seed(store, (chat, owner))
+    try:
+        _check_start_mark(client, store, chat)
+    finally:
+        with Session(engine) as session:
+            session.execute(delete(AgentConversationModel).where(AgentConversationModel.id == chat))
+            session.commit()
+        engine.dispose()
+
+
+def test_the_start_mark_shows_to_the_owner_only() -> None:
+    """An editor and an old owner get no mark, as the chat hides the steps from them."""
+    client, store = _client(_ALICE)
+    _seed(store, ("theirs", "bob"), ("mine", "alice"))
+    for chat in ("theirs", "mine"):
+        _save_steps(store, _user_row(store, chat), setup="active")
+        _set_row(store, chat, activity="working", activity_at=datetime.now(UTC))
+
+    with store._session_factory() as session:
+        rows = session.query(AgentConversationModel).all()
+        marks = agent_history._start_marks(session, rows, "alice")
+        assert marks.keys() == {"mine"}
+        theirs = next(row for row in rows if row.id == "theirs")
+        assert agent_history._row_to_summary(theirs, None, "alice", start_mark="m").start_mark is None
+        assert agent_history._row_to_summary(theirs, None, "bob", start_mark="m").start_mark == "m"
+    # The chat is now of another account.
+    _set_row(store, "mine", username="bob")
+    assert _listed(client) == {}
+
+
+def test_the_start_mark_costs_one_query_for_all_chats_and_loads_no_message() -> None:
+    """The list adds no query with no working chat, and one small query for any number of them."""
+    client, store = _client(_ALICE)
+    chats = [f"c-{n}" for n in range(5)]
+    _seed(store, *((chat, "alice") for chat in chats))
+    for chat in chats:
+        _save_steps(store, _user_row(store, chat), setup="active")
+    sent: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_rest: sent.append(sql))
+
+    def queries() -> list[str]:
+        """List the chats and return the queries that it sent."""
+        sent.clear()
+        _listed(client)
+        return list(sent)
+
+    idle = queries()
+    _set_row(store, chats[0], activity="working", activity_at=datetime.now(UTC))
+    one = queries()
+    for chat in chats[1:]:
+        _set_row(store, chat, activity="working", activity_at=datetime.now(UTC))
+    every = queries()
+
+    assert (len(one), len(every)) == (len(idle) + 1, len(idle) + 1)
+    assert not any("router_metadata" in sql for sql in idle)
+    added = next(sql for sql in every if "router_metadata" in sql)
+    assert "agent_messages.content" not in added
+    assert "tool_calls" not in added
+
+
 def test_seen_route_stores_the_read_time_for_the_owner_only() -> None:
     """``POST /seen`` stores ``last_seen_at`` on an owned chat and refuses other users' chats."""
     client, store = _client(_ALICE)
@@ -1036,6 +1863,45 @@ def test_seen_route_stores_the_read_time_for_the_owner_only() -> None:
     assert seen >= updated
     assert client.post("/agent/conversations/theirs/seen").status_code == 403
     assert client.post("/agent/conversations/nope/seen").status_code == 404
+
+
+def test_unseen_route_clears_the_read_time_for_the_owner_only() -> None:
+    """``DELETE /seen`` clears ``last_seen_at`` on an owned chat and refuses other users' chats."""
+    client, store = _client(_ALICE)
+    _seed(store, ("mine", "alice"), ("theirs", "bob"))
+    assert client.post("/agent/conversations/mine/seen").status_code == 204
+
+    res = client.delete("/agent/conversations/mine/seen")
+
+    assert res.status_code == 204
+    assert _listed(client)["mine"]["last_seen_at"] is None
+    assert client.delete("/agent/conversations/theirs/seen").status_code == 403
+    assert client.delete("/agent/conversations/nope/seen").status_code == 404
+
+
+@pytest.mark.parametrize("method", ["POST", "DELETE"])
+def test_an_editor_leaves_the_owners_read_mark(method: str) -> None:
+    """An editor may call ``/seen``, but the owner's ``last_seen_at`` stays.
+
+    Args:
+        method: The HTTP method: POST marks read, DELETE marks unread.
+    """
+    client, store = _client(_ALICE)
+    _seed(store, ("theirs", "bob"))
+    seen = datetime(2026, 1, 1)
+    _set_row(store, "theirs", last_seen_at=seen)
+    with store._session_factory() as session:
+        session.add(
+            ChatShareGrantModel(conversation_id="theirs", grantee_username="alice", role="editor", created_by="bob")
+        )
+        session.commit()
+
+    assert client.request(method, "/agent/conversations/theirs/seen").status_code == 204
+
+    with store._session_factory() as session:
+        row = session.get(AgentConversationModel, "theirs")
+        assert row is not None
+        assert row.last_seen_at == seen
 
 
 def test_patch_keeps_a_read_chat_read_and_an_unread_chat_unread() -> None:
@@ -1292,3 +2158,169 @@ def test_a_turn_on_a_retired_host_gets_no_repository() -> None:
     assert _chat_environment(store, "c-gh") == {"repo_provider": "github", "repository": "octo/app"}
     assert _chat_environment(store, "c-gl") == {"repo_provider": "gitlab", "repository": "group/app"}
     assert _chat_environment(store, "c-lo") == {"repo_provider": "local", "repo_path": "/tmp/app"}
+
+
+def test_search_skips_the_hidden_wake_row() -> None:
+    """A search finds the user's words, not the text of a turn that the app started."""
+    client, store = _client(_ALICE)
+    _seed(store, ("woken", _ALICE.username), ("typed", _ALICE.username))
+    _seed_turns(store, "woken", [("user", "hi"), ("assistant", "ok"), ("user", WAKE_MARK), ("assistant", "done")])
+    _seed_turns(store, "typed", [("user", "is the background work finished?")])
+    res = client.get("/agent/conversations", params={"q": "background work"})
+    assert [row["id"] for row in res.json()] == ["typed"]
+
+
+def test_the_search_embedding_skips_the_hidden_wake_row() -> None:
+    """A meaning search reads the chat's words, not the text of a turn that the app started."""
+    _, store = _client(_ALICE)
+    _seed(store, ("woken", _ALICE.username))
+    _seed_turns(store, "woken", [("user", "hi"), ("assistant", "ok"), ("user", WAKE_MARK), ("assistant", "done")])
+    with Session(store.engine) as session:
+        assert _load_conversation_text(session, "woken") == ("alice", "user: hi\nassistant: ok\nassistant: done")
+
+
+def test_a_new_chat_keeps_the_repositories_of_its_first_message() -> None:
+    """The first turn stores them; a later turn of the chat does not change them."""
+    client, store = _client(_ALICE)
+    lib, web = (ExtraRepository(repository=name, repo_branch=None) for name in ("octo/lib", "octo/web"))
+
+    def turn(chat_id: str | None, *extras: ExtraRepository) -> str:
+        """Start one turn.
+
+        Args:
+            chat_id: The chat, or None for a new one.
+            *extras: The repositories that the request names.
+
+        Returns:
+            The chat's id.
+        """
+        return _ensure_conversation(
+            store,
+            conversation_id=chat_id,
+            username="alice",
+            user_message="hi",
+            workspace=ConversationWorkspace.model_validate(_REPO),
+            extra_repositories=extras,
+        )[0]
+
+    chat_id = turn(None, lib)
+    turn(chat_id, web)
+
+    stored = client.get(f"/agent/conversations/{chat_id}").json()["extra_repositories"]
+    assert stored == [{"repository": "octo/lib", "repo_branch": None}]
+
+
+def _check_previews(engine: Engine) -> None:
+    """Check that each preview equals ``content.strip()[:200]`` and that the full text stays in the database.
+
+    Args:
+        engine: A database that has the chat tables.
+    """
+    spaces = "".join(char for char in map(chr, range(sys.maxunicode + 1)) if char.isspace())
+    assert spaces == _WHITESPACE
+    chats: dict[str, list[tuple[str, str]]] = {
+        "long": [("user", "x" * 5000), ("user", "later")],
+        "space-at-cut": [("user", " " + "a" * 199 + " tail")],
+        "emoji": [("user", "\U0001f600" * 250)],
+        "blank-first": [("assistant", "reply"), ("user", ""), ("user", spaces), ("user", "real")],
+        "blank-only": [("user", spaces)],
+        "no-user": [("assistant", "reply")],
+        "inner": [("user", "a\u200b \n b\u200b")],
+        "empty": [],
+        **{f"space-{ord(char):x}": [("user", f"{char} text{char}{char}")] for char in spaces},
+    }
+    ids = {name: str(uuid4()) for name in chats}
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        session.add_all(AgentConversationModel(id=chat, username="alice", title="t") for chat in ids.values())
+        session.flush()
+        for name, turns in chats.items():
+            for place, (role, content) in reversed(list(enumerate(turns))):
+                session.add(
+                    AgentMessageModel(
+                        conversation_id=ids[name],
+                        role=role,
+                        content=content,
+                        created_at=now + timedelta(seconds=place),
+                    )
+                )
+                session.flush()
+        statements: list[str] = []
+        loaded: list[str] = []
+
+        def note_statement(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+            """Keep each statement that the lookup sends."""
+            statements.append(statement)
+
+        def note_load(message: AgentMessageModel, _context: object) -> None:
+            """Keep each full message that the lookup loads."""
+            loaded.append(message.content)
+
+        session.expunge_all()
+        event.listen(engine, "before_cursor_execute", note_statement)
+        event.listen(AgentMessageModel, "load", note_load)
+        try:
+            previews = _fetch_previews(session, list(ids.values()))
+        finally:
+            event.remove(AgentMessageModel, "load", note_load)
+            event.remove(engine, "before_cursor_execute", note_statement)
+        session.rollback()
+
+    expected = {
+        ids[name]: next(text.strip()[:200] for role, text in turns if role == "user" and text.strip())
+        for name, turns in chats.items()
+        if any(role == "user" and text.strip() for role, text in turns)
+    }
+    assert previews == expected
+    assert len(statements) == 1
+    assert loaded == []
+
+
+def test_previews_are_trimmed_and_cut_by_the_database() -> None:
+    """The list's preview lookup loads no full message and trims as Python does."""
+    _, store = _client(_ALICE)
+    _check_previews(store._engine)
+
+
+@pytest.mark.skipif(
+    not (app_env("APP_TEST_DB_URL") or "").startswith("postgresql"),
+    reason="Set APP_TEST_DB_URL to a disposable PostgreSQL database.",
+)
+def test_previews_are_trimmed_and_cut_by_postgres() -> None:
+    """PostgreSQL gives the same previews as SQLite and Python."""
+    db_url = app_env("APP_TEST_DB_URL")
+    assert db_url is not None
+    migrate_test_db(db_url)
+    engine = create_engine(db_url)
+    try:
+        _check_previews(engine)
+    finally:
+        engine.dispose()
+
+
+def test_a_list_without_previews_reads_no_message() -> None:
+    """``previews=false`` skips the message lookup, and no list reads the saved pane tabs."""
+    client, store = _client(_ALICE)
+    chat = str(uuid4())
+    with Session(store._engine) as session:
+        session.add(AgentConversationModel(id=chat, username="alice", title="t", pane_tabs={"tabs": []}))
+        session.flush()
+        session.add(AgentMessageModel(conversation_id=chat, role="user", content="first"))
+        session.commit()
+    statements: list[str] = []
+
+    def note_statement(_conn: object, _cursor: object, statement: str, *_rest: object) -> None:
+        """Keep each statement that a list sends."""
+        statements.append(statement)
+
+    event.listen(store._engine, "before_cursor_execute", note_statement)
+    (full,) = client.get("/agent/conversations").json()
+    with_previews = statements.copy()
+    statements.clear()
+    (short,) = client.get("/agent/conversations", params={"previews": False}).json()
+
+    assert full["preview"] == "first"
+    assert short == {**full, "preview": None}
+    assert len(statements) == len(with_previews) - 1
+    assert not any("agent_messages" in sql for sql in statements)
+    assert not any("pane_tabs" in sql for sql in with_previews + statements)

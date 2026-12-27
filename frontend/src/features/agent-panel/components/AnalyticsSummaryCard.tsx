@@ -4,7 +4,7 @@ import * as React from "react";
 import { formatMsg, msg } from "@/shared/lib/messages";
 
 import { TERMS } from "@/shared/lib/terms";
-import { formatElapsed, formatImprovement, formatPercent } from "@/shared/lib/formatters";
+import { formatBlackboxDelta, formatElapsed, formatPercent } from "@/shared/lib/formatters";
 import { getStatusLabel } from "@/shared/constants/job-status";
 import { StatusBadge } from "@/shared/ui/status-badge";
 
@@ -104,7 +104,7 @@ export function AnalyticsSummaryCard({ call }: AnalyticsSummaryCardProps) {
           label={msg("auto.features.agent.panel.components.analyticssummarycard.avg_improvement")}
           value={
             improvement == null ? null : (
-              <span style={{ color: improvementColor }}>{formatImprovement(improvement)}</span>
+              <span style={{ color: improvementColor }}>{formatBlackboxDelta(improvement)}</span>
             )
           }
           valueDir="ltr"

@@ -9,8 +9,15 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
-type ToolSpec = { name: string; description: string; parameters: Record<string, unknown> };
-type CallReply = { ok: boolean; text?: string; error?: string; terminate?: boolean };
+type ToolSpec = { name: string; description: string; parameters: Record<string, unknown>; concurrent?: boolean };
+type CallReply = {
+  ok: boolean;
+  text?: string;
+  error?: string;
+  terminate?: boolean;
+  // Only for a model that takes images; Pi sends them after the text.
+  images?: { data: string; mimeType: string }[];
+};
 
 export default async function (pi: ExtensionAPI) {
   const base = process.env.SKYNET_BRIDGE_URL;
@@ -26,8 +33,9 @@ export default async function (pi: ExtensionAPI) {
       label: spec.name,
       description: spec.description,
       parameters: Type.Unsafe(spec.parameters),
-      // The backend runs one call at a time, as the old loop did.
-      executionMode: "sequential",
+      // The backend runs one call at a time, except for a read-only tool or a subagent (SKY-1348). Pi runs a
+      // reply's calls at the same time only when every one of them is concurrent.
+      executionMode: spec.concurrent ? "parallel" : "sequential",
       async execute(_toolCallId, params) {
         const response = await fetch(`${base}/call`, {
           method: "POST",
@@ -39,7 +47,10 @@ export default async function (pi: ExtensionAPI) {
         const reply = JSON.parse(await response.text()) as CallReply;
         if (!reply.ok) throw new Error(reply.error ?? `${spec.name} failed`);
         return {
-          content: [{ type: "text", text: reply.text ?? "" }],
+          content: [
+            { type: "text" as const, text: reply.text ?? "" },
+            ...(reply.images ?? []).map((image) => ({ type: "image" as const, data: image.data, mimeType: image.mimeType })),
+          ],
           details: undefined,
           terminate: reply.terminate === true,
         };

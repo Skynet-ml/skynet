@@ -475,8 +475,9 @@ def _tool_call(
             on_output=sink,
         )
         sink.flush()
-    except ServiceError as error:
+    except (ServiceError, UnicodeEncodeError) as error:
         # The broker refuses a bad call, such as an absolute path or one with ``..``.
+        # The sandbox client cannot send half a character (UnicodeEncodeError).
         # The model can correct it; budget and transport errors are not ServiceError
         # and still end the job.
         return f"The tool failed: {error}"
@@ -613,8 +614,9 @@ def run_claimed_job(
     except AccountFundsError:
         # A subclass of the cap error: the wallet is empty, not the artifact's cap.
         status, reason = "stopped", "no_funds"
-    except CAP_ERRORS:
-        status, reason = "stopped", "cap_reached"
+    except CAP_ERRORS as error:
+        # A higher cap does not prevent a stop that has its own cause, such as the box's network traffic.
+        status, reason = "stopped", getattr(error, "stop_cause", None) or "cap_reached"
     except DomainError as error:
         # The reason is the last part of the code, such as ``budget_needed``.
         status, reason = "failed", error.code.rsplit(".", 1)[-1]
@@ -865,6 +867,8 @@ def sweep_lost_artifact_jobs(engine: Engine, settings: Settings) -> list[str]:
         The ids of the lost jobs.
     """
     jobs = ArtifactJobStore(engine)
+    if not jobs.has_sweep_work():
+        return []
     lost = jobs.sweep_stale()
     for job_id in lost:
         logger.warning("Artifact job %s lost its worker", job_id)
@@ -907,6 +911,7 @@ def run_next_artifact_job(
     *,
     open_box: BoxOpener | None = None,
     heartbeat_seconds: float = HEARTBEAT_SECONDS,
+    on_claim: Callable[[], None] = lambda: None,
 ) -> bool:
     """Claim and run one queued job.
 
@@ -915,6 +920,8 @@ def run_next_artifact_job(
         settings: The deployment settings.
         open_box: Opens a job's box; the protected sandbox when None.
         heartbeat_seconds: Seconds between heartbeats.
+        on_claim: Called after a claim, before the job runs, so an idle slot
+            can look for the next job at once.
 
     Returns:
         Whether a job was claimed.
@@ -923,6 +930,7 @@ def run_next_artifact_job(
     claimed = jobs.claim()
     if claimed is None:
         return False
+    on_claim()
     record, token = claimed
     opener = open_box or (lambda job, secret: open_job_box(engine, settings, job, secret))
     run_claimed_job(jobs, record, token, opener, heartbeat_seconds=heartbeat_seconds)

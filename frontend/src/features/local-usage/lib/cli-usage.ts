@@ -1,5 +1,4 @@
 import type { CliProvider } from "@/features/billing";
-import type { ApiSource } from "@/shared/lib/api-route";
 import type { MessageKey } from "@/shared/lib/messages";
 
 /** One window's totals, as `GET /local/cli-usage` sends them. */
@@ -15,9 +14,14 @@ export type CliUsageWindow = "5h" | "7d";
 
 export const CLI_USAGE_WINDOWS: readonly CliUsageWindow[] = ["5h", "7d"];
 
+/** A limit window: the run totals use 5h and 7d; a provider's plan can also have a month window. */
+export type CliQuotaWindowKey = CliUsageWindow | "month";
+
+export const CLI_QUOTA_WINDOWS: readonly CliQuotaWindowKey[] = ["5h", "7d", "month"];
+
 /** How much of one subscription window the whole account used, as the CLI reports it. */
 export interface CliQuotaWindow {
-  window: CliUsageWindow;
+  window: CliQuotaWindowKey;
   used_percent: number;
   resets_at: string | null;
 }
@@ -51,51 +55,7 @@ export type CliLoginResult =
   | { status: "error"; url: null; seconds_left: null };
 
 /** What `POST /local/cli-usage/{cli}/logout` answers. */
-export type CliLogoutStatus = "signed_out" | "error";
-
-// While a sign-in runs, the panel reads the status this often, so it turns green soon after the browser step.
-export const SIGN_IN_POLL_MS = 3_000;
-
-/** A sign-in the app started; `endsAt` is when the backend stops it, in epoch milliseconds. */
-export interface CliSignIn {
-  cli: CliProvider;
-  endsAt: number;
-}
-
-/** The sign-in that a `started` answer describes, ending when the backend stops it. */
-export function signInFrom(cli: CliProvider, result: { seconds_left: number }, now: number): CliSignIn {
-  return { cli, endsAt: now + result.seconds_left * 1_000 };
-}
-
-/** Whether the panel still polls fast: the read does not show the CLI's usage yet, and the time is not over. */
-export function signInPollActive(report: CliUsageReport | null, signIn: CliSignIn, now: number): boolean {
-  if (now >= signIn.endsAt) return false;
-  return report?.clis.find((item) => item.cli === signIn.cli)?.quota.status !== "ok";
-}
-
-/** The sign-in that is left after a sign-out of `cli`: the backend stops only that CLI's sign-in. */
-export function afterSignOut(current: CliSignIn | null, cli: CliProvider): CliSignIn | null {
-  return current?.cli === cli ? null : current;
-}
-
-/** The report with `cli` shown as signed out, so the panel shows a sign-out before the next read. */
-export function markSignedOut(
-  report: CliUsageReport | null,
-  cli: CliProvider,
-): CliUsageReport | null {
-  if (report === null) return null;
-  return {
-    ...report,
-    clis: report.clis.map((item) =>
-      item.cli === cli ? { ...item, quota: { status: "reconnect", windows: [] } } : item,
-    ),
-  };
-}
-
-/** Whether Settings' Usage tab can grow to full screen: only the web ledger needs the room. */
-export function usageTabExpands(mode: ApiSource): boolean {
-  return mode !== "local";
-}
+export type CliLogoutStatus = "signed_out" | "mac_signed_in" | "error";
 
 /**
  * What the CLI answered when the user used a limit reset; `error` means no
@@ -141,7 +101,39 @@ export interface CliUsageEntry {
   cli: CliProvider;
   last_used_at: string | null;
   windows: Record<CliUsageWindow, CliUsageTotals>;
+  /** The plan use of the CLI's first account, the CLI's own sign-in on this computer. */
   quota: CliQuota;
+  /** The email of the first account; empty when it is not known. */
+  account_name?: string;
+  /** The plan use of each account the user added. Absent in a report stored before the app read them. */
+  accounts?: CliAccountUsage[];
+}
+
+/** The plan use of one account the user added to a CLI. */
+export interface CliAccountUsage {
+  id: string;
+  /** The email of its sign-in; empty when it is not known. */
+  name: string;
+  quota: CliQuota;
+}
+
+/**
+ * The plan use of a provider the user added. `none`: no plan limit to read.
+ * `needs_access`: the app reads the provider's stored key only after the user allows it.
+ */
+export interface ProviderQuota {
+  status: "ok" | "none" | "needs_access" | "unavailable";
+  windows: CliQuotaWindow[];
+  models?: CliModelLimit[];
+}
+
+/** A provider the user added, with its plan use; `usage_key` names its rows in the token report. */
+export interface ProviderUsageEntry {
+  id: string;
+  name: string;
+  usage_key: string | null;
+  needs_access: boolean;
+  quota: ProviderQuota;
 }
 
 /** The read-only report of the CLI calls the user's Skynet runs made. */
@@ -149,21 +141,41 @@ export interface CliUsageReport {
   generated_at: string;
   windows: CliUsageWindow[];
   clis: CliUsageEntry[];
+  /** Absent in a report stored before the app listed added providers. */
+  providers?: ProviderUsageEntry[];
 }
 
-/** Keep the shown quota of a CLI whose first backend read still runs, marked as refreshing. */
+/** The shown quota marked as refreshing while its first backend read still runs, else the new one. */
+function keepShown(next: CliQuota, before: CliQuota | undefined): CliQuota {
+  return next.status === "loading" && before && before.status !== "loading" ? { ...before, refreshing: true } : next;
+}
+
+/** Keep the shown quota of each account whose first backend read still runs, marked as refreshing. */
 export function mergeLoadingQuotas(next: CliUsageReport, previous: CliUsageReport | null): CliUsageReport {
   if (!previous) return next;
   return {
     ...next,
     clis: next.clis.map((entry) => {
-      if (entry.quota.status !== "loading") return entry;
       const before = previous.clis.find((item) => item.cli === entry.cli);
-      return before && before.quota.status !== "loading"
-        ? { ...entry, quota: { ...before.quota, refreshing: true } }
-        : entry;
+      return {
+        ...entry,
+        quota: keepShown(entry.quota, before?.quota),
+        ...(entry.accounts && {
+          accounts: entry.accounts.map((account) => ({
+            ...account,
+            quota: keepShown(account.quota, before?.accounts?.find((item) => item.id === account.id)?.quota),
+          })),
+        }),
+      };
     }),
   };
+}
+
+/** Whether a backend read of any account still runs, so a read again soon gets its answer. */
+export function isRefreshing(report: CliUsageReport | null): boolean {
+  return (
+    report?.clis.some((entry) => [entry, ...(entry.accounts ?? [])].some((item) => item.quota.refreshing)) ?? false
+  );
 }
 
 /** Format a count in the active locale. */

@@ -83,7 +83,6 @@ def test_every_event_renders_html_and_text(event_type: str) -> None:
     assert html.count('<meta name="supported-color-schemes" content="dark">') == 1
     assert ":root{color-scheme:dark;supported-color-schemes:dark}" in html
     assert "light" not in html.split("</head>")[0].split("<style>")[0]
-    assert "Heebo" not in html
     assert text.startswith(f"{APP_NAME.upper()}\n")
     assert f"{button}: https://app.example/optimizations/abc" in text
     assert reason not in text

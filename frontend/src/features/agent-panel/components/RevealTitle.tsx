@@ -147,18 +147,28 @@ export function RevealTitle({ text, from = text }: { text: string; from?: string
 }
 
 /**
- * A one-line chat title that clips at the row's end with a fade, and no "…".
+ * A one-line title that clips at its end with a fade, and no "…". The sidebar's chat and
+ * optimization rows and the chat header use it.
  *
  * CSS `text-overflow` jumps one letter at a time and cannot animate. Here the text
  * fades out over a short gradient at the end, so the letters a wider sidebar
- * uncovers fade in pixel by pixel. The chat header uses it too. The fade comes and goes with the sidebar
- * toggle's settle curve when the title starts or stops overflowing.
+ * uncovers fade in pixel by pixel. The fade comes and goes with the sidebar toggle's
+ * settle curve when the title starts or stops overflowing.
  *
  * Args:
  *   title: The full title, for the hover tooltip when the title is clipped.
+ *   className: Extra classes for the title box.
  *   children: The rendered title.
  */
-export function ClippedTitle({ title, children }: { title: string; children: React.ReactNode }) {
+export function ClippedTitle({
+  title,
+  className,
+  children,
+}: {
+  title: string;
+  className?: string;
+  children: React.ReactNode;
+}) {
   const boxRef = React.useRef<HTMLSpanElement>(null);
   const textRef = React.useRef<HTMLSpanElement>(null);
   const [clipped, setClipped] = React.useState(false);
@@ -188,6 +198,7 @@ export function ClippedTitle({ title, children }: { title: string; children: Rea
           "transition-[mask-size] duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none",
           // A wider mask pushes the fade past the end, so a title that fits shows whole.
           clipped ? "[mask-size:100%_100%]" : "[mask-size:calc(100%+2em)_100%]",
+          className,
         )}
       >
         <span ref={textRef} className="inline-block">

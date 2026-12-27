@@ -35,8 +35,10 @@ module "env" {
 
   services = var.services
 
-  # Staging-only name from the Railway export.
-  app_secret_keys_extra    = ["PREVIEW_GRANT_CENTS"]
+  # PREVIEW_GRANT_CENTS: staging-only name from the Railway export.
+  # CHAT_SANDBOX_IMAGE: the web chat machine (backend/SANDBOX_RUNTIME.md).
+  # HUGGING_FACE_TOKEN: downloads the tokenizer files of gated open models.
+  app_secret_keys_extra    = ["CHAT_SANDBOX_IMAGE", "HUGGING_FACE_TOKEN", "PREVIEW_GRANT_CENTS"]
   worker_secret_keys_extra = ["PREVIEW_GRANT_CENTS"]
 
   log_retention_days = 14

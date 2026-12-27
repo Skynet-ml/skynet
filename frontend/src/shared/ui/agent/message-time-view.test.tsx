@@ -33,6 +33,13 @@ Object.assign(globalThis, {
   },
   IS_REACT_ACT_ENVIRONMENT: true,
 });
+dom.window.matchMedia = (query: string) =>
+  ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} }) as never;
+// The provider-logo styles read these from the global scope when they load.
+Object.assign(globalThis, {
+  matchMedia: dom.window.matchMedia,
+  customElements: dom.window.customElements,
+});
 after(() => dom.window.close());
 const { createRoot } = await import("react-dom/client");
 const { MessageTime } = await import("./message-actions");
@@ -84,7 +91,7 @@ void it("keeps the tooltip closed when a focus is not from the keyboard", async 
   const matches = Element.prototype.matches;
   Element.prototype.matches = function (this: Element, selector: string) {
     return selector === ":focus-visible" ? false : matches.call(this, selector);
-  };
+  } as typeof matches;
   await React.act(async () =>
     root.render(
       <TooltipProvider>

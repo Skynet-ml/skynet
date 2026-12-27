@@ -226,7 +226,6 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Harnes
     monkeypatch.setattr(submissions.settings, "worker_enabled", False)
     monkeypatch.setattr(submissions.settings, "submissions_paused", False)
     monkeypatch.setattr(submissions.settings, "max_concurrent_jobs_per_user", 0)
-    monkeypatch.setattr(submissions.settings, "global_daily_spend_ceiling_cents", 0)
     monkeypatch.setattr(submissions.settings, "rate_limit_submissions_per_minute", 0)
     monkeypatch.setattr(submissions.settings, "openrouter_api_key", SecretStr("fixture-only"))
     monkeypatch.setattr(submissions.settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))

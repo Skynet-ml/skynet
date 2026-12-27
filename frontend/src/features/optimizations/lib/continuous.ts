@@ -65,14 +65,15 @@ export function modelLabels(from: string | null, to: string): [string | null, st
 }
 
 /**
- * The score change as shown (three decimals), or null without both scores.
+ * The score change as shown at `decimals`, or null without both scores.
  * Each score is rounded first, so the gain always matches the two scores shown beside it.
  */
-export function scoreGain(cycle: ContinuousCycle): number | null {
+export function scoreGain(cycle: ContinuousCycle, decimals: number): number | null {
   if (cycle.incumbent_score == null || cycle.candidate_score == null) return null;
-  // toFixed, not Math.round(x * 1000): the two disagree on half-way scores such as 0.1235.
-  const shown = (score: number) => Math.round(Number(score.toFixed(3)) * 1000);
-  return (shown(cycle.candidate_score) - shown(cycle.incumbent_score)) / 1000;
+  const unit = 10 ** decimals;
+  // toFixed, not Math.round(x * unit): the two disagree on half-way scores such as 0.1235.
+  const shown = (score: number) => Math.round(Number(score.toFixed(decimals)) * unit);
+  return (shown(cycle.candidate_score) - shown(cycle.incumbent_score)) / unit;
 }
 
 /**

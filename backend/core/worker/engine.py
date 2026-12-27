@@ -53,6 +53,7 @@ from ..billing.protected_credentials import (
 )
 from ..billing.protected_execution import bind_protected_sandbox, protected_image
 from ..billing.runtime import BudgetRuntime, UsagePendingError
+from ..billing.signals import STOP_CAUSE
 from ..billing.vercel_usage import PACKAGE_REGISTRY_HOSTS
 from ..config import settings
 from ..constants import (
@@ -70,9 +71,12 @@ from ..exceptions import INFRASTRUCTURE_INTERRUPTION, InfrastructureInterruption
 from ..i18n import CANCELLATION_REASON, SAMPLE_DATASETS
 from ..models import BlackboxRunRequest, ModelConfig, OptimizationStatus
 from ..models.blackbox import (
+    BLACKBOX_HARNESS_LOCAL_CLI,
     BLACKBOX_LOCAL_HARNESSES,
     BLACKBOX_TARGET_REPO,
+    BOX_LOGIN_RETIRED,
     CLAUDE_CODE_LOCAL_ONLY,
+    LOCAL_CLI_LOCAL_ONLY,
     STORED_PAYLOAD_CONTEXT,
     TARGET_RETIRED,
 )
@@ -81,15 +85,20 @@ from ..notifications import notify_job_completed
 from ..notifications.run_watcher import RunNotificationWatcher
 from ..sandbox.image_build import ImageBuildCancelledError
 from ..sandbox.image_registry import image_registry
-from ..sandbox.sweep import remove_idle_sandbox_networks, remove_orphan_container_sandboxes, stop_job_sandboxes
+from ..sandbox.sweep import (
+    remove_idle_sandbox_networks,
+    remove_orphan_container_sandboxes,
+    remove_orphan_docker_sandboxes,
+    stop_job_sandboxes,
+)
 from ..service_gateway.embedding_pipeline import embed_finished_job
 from ..service_gateway.optimization.blackbox import sandbox_log
 from ..service_gateway.optimization.blackbox.loop_tools import runs_harness_step
 from ..service_gateway.optimization.blackbox.repo_tree import REPO_SNAPSHOT_KEY
-from ..service_gateway.optimization.blackbox.sandbox_broker import login_cli
 from ..service_gateway.optimization.blackbox.service import has_loop_route, validate_blackbox_payload
 from ..service_gateway.optimization.trajectory import GEPA_STATE_FILENAME
 from ..storage import JobStore
+from ..storage.artifacts import make_storable
 from ..storage.models import JobModel
 from ..telemetry import record_server_event
 from ..telemetry.run_outcome import completed_properties, failed_properties
@@ -234,21 +243,21 @@ def _raise_if_cancelled(cancel_event: threading.Event | None, optimization_id: s
 
 
 def _reflection_api_bases(
-    engine: Any, username: str, model: ModelConfig, token_source: str, novelty: bool
+    engine: Any, username: str, model: ModelConfig | None, token_source: str, novelty: bool
 ) -> dict[str, str | None]:
     """Resolve the saved reflection endpoint for novelty validation.
 
     Args:
         engine: The job store database engine, if available.
         username: The owner of the provider connection.
-        model: The reflection model settings.
+        model: The reflection model settings; ``None`` when the user's own CLI answers.
         token_source: The run's default token source.
         novelty: Whether novelty is enabled.
 
     Returns:
         The verified provider endpoint, if one is needed and available.
     """
-    if engine is None or not novelty or (model.token_source or token_source) != TOKEN_SOURCE_BYOK:
+    if engine is None or model is None or not novelty or (model.token_source or token_source) != TOKEN_SOURCE_BYOK:
         return {}
     prefix = provider_slug_for_model(model.name)
     provider = model.byok_provider or (byok_provider_for_litellm(prefix) if prefix else "")
@@ -259,6 +268,49 @@ def _reflection_api_bases(
         username, provider, model.normalized_identifier(), verified_only=True
     )
     return {provider: connection.api_base} if connection is not None else {}
+
+
+class _PollGate:
+    """Let one idle thread of a pool poll the database for all of them.
+
+    An empty queue then costs one claim in each interval, not one for each
+    thread. The claim itself runs outside the gate, so a slow one does not
+    hold up the next poll.
+    """
+
+    def __init__(self, interval: float) -> None:
+        """Start open, so the first poll runs at once.
+
+        Args:
+            interval: Seconds between two polls while nothing opens the gate.
+        """
+        self._interval = interval
+        self._turn = threading.Condition()
+        self._next_poll = 0.0
+
+    def wait(self, stopped: Callable[[], bool]) -> bool:
+        """Block until this thread may poll or the worker stops.
+
+        Args:
+            stopped: Whether the worker stopped.
+
+        Returns:
+            ``True`` when this thread must poll now, ``False`` on a stop.
+        """
+        with self._turn:
+            while not stopped():
+                now = time.monotonic()
+                if now >= self._next_poll:
+                    self._next_poll = now + self._interval
+                    return True
+                self._turn.wait(self._next_poll - now)
+        return False
+
+    def open(self) -> None:
+        """Make the next poll due now and wake the waiting threads."""
+        with self._turn:
+            self._next_poll = 0.0
+            self._turn.notify_all()
 
 
 class BackgroundWorker:
@@ -286,20 +338,25 @@ class BackgroundWorker:
         Args:
             job_store: Backend used to load and persist job state.
             num_workers: Number of worker threads to spawn on ``start``.
-            poll_interval: Seconds the loop sleeps between empty-queue checks.
+            poll_interval: Seconds between two empty-queue checks of one idle
+                thread. Two or more threads share one check in each half of it.
             pod_name: Identifier written to ``jobs.claimed_by`` so claim
                 ownership survives a process restart and is observable across
                 the fleet. Defaults to ``$POD_NAME`` (set via the Kubernetes
                 downward API in the Helm chart) or, failing that, the
                 hostname.
             lease_seconds: Initial lease window granted by ``claim_next_job``.
-                The worker loop renews it via ``_touch_activity`` on every
-                cancel-poll tick; should comfortably exceed
-                ``cancel_poll_interval × 3``.
+                While a run's child process lives, ``_watch_run`` renews it
+                after each sixth of the window; should comfortably exceed
+                ``cancel_poll_interval × 6``.
         """
         self._job_store = job_store
         self._num_workers = num_workers
         self._poll_interval = poll_interval
+        # Half the interval keeps the pickup as fast as separate polls. One
+        # thread alone must not poll more often than the interval.
+        self._run_gate = _PollGate(poll_interval / max(1, min(num_workers, 2)))
+        self._artifact_gate = _PollGate(poll_interval / min(ARTIFACT_JOB_SLOTS, 2))
         self._running = False
         self._threads: list[threading.Thread] = []
         self._pod_name = pod_name or os.environ.get("POD_NAME") or socket.gethostname()
@@ -325,6 +382,8 @@ class BackgroundWorker:
 
         self._last_activity: dict[int, float] = {}
         self._activity_lock = threading.Lock()
+        # Worker id -> (run id, wall time) of the last lease renewal that succeeded.
+        self._lease_renewals: dict[int, tuple[str, float]] = {}
         self._sweep_stop = threading.Event()
         # Background box stops that still run after their jobs ended.
         self._sandbox_stops: set[threading.Thread] = set()
@@ -350,6 +409,7 @@ class BackgroundWorker:
             if optimization_id not in self._pending_jobs and optimization_id not in self._processing_jobs:
                 self._pending_jobs.append(optimization_id)
                 logger.info("Optimization %s enqueued (local hint)", optimization_id)
+        self._run_gate.open()
 
     def submit_job(
         self,
@@ -442,9 +502,9 @@ class BackgroundWorker:
         Raises:
             KeyError: When the job no longer exists.
         """
-        read_status = getattr(self._job_store, "get_job_status_fields", None)
-        if callable(read_status):
-            return read_status(optimization_id).get("status")
+        read_statuses = getattr(self._job_store, "get_jobs_status_by_ids", None)
+        if callable(read_statuses):
+            return read_statuses([optimization_id])[optimization_id]
         return self._job_store.get_job(optimization_id).get("status")
 
     def _raise_if_interrupted(
@@ -703,25 +763,25 @@ class BackgroundWorker:
         # the worker thread die silently — health checks would still report
         # the thread alive while no jobs got picked up.
         try:
-            idle_cycles = 0
             self._touch_activity(worker_id)
-            while self._running:
+            last_beat = time.monotonic()
+            while self._run_gate.wait(lambda: not self._running):
                 optimization_id = self._get_next_job()
 
                 if optimization_id is None:
                     if self._run_hardening_job(worker_id):
-                        idle_cycles = 0
-                        continue
-                    time.sleep(self._poll_interval)
-                    idle_cycles += 1
+                        self._run_gate.open()
+                        last_beat = time.monotonic()
                     # Heartbeat every ~5 min so observability dashboards
                     # can distinguish "idle but alive" from "stuck".
-                    if idle_cycles % 150 == 0:
-                        logger.info("Worker %d heartbeat, idle cycles: %d", worker_id, idle_cycles)
+                    elif time.monotonic() - last_beat >= 150 * self._poll_interval:
+                        logger.info("Worker %d heartbeat, idle", worker_id)
                         self._touch_activity(worker_id)
+                        last_beat = time.monotonic()
                     continue
 
-                idle_cycles = 0
+                # More runs can wait behind this one.
+                self._run_gate.open()
                 with self._activity_lock:
                     self._thread_current_job[worker_id] = optimization_id
                 self._touch_activity(worker_id)
@@ -734,6 +794,8 @@ class BackgroundWorker:
                     with self._activity_lock:
                         self._thread_current_job.pop(worker_id, None)
                     self._mark_job_done(optimization_id, worker_id)
+                    self._run_gate.open()
+                    last_beat = time.monotonic()
         except Exception:
             logger.exception("Worker %d died unexpectedly", worker_id)
 
@@ -758,6 +820,7 @@ class BackgroundWorker:
                 lease_seconds=self._lease_seconds,
                 local_mode=settings.local_mode,
                 settings=settings,
+                on_claim=self._run_gate.open,
                 on_renew=lambda: self._touch_activity(worker_id),
             )
         except Exception:  # isolation boundary: a hardening failure must not kill the worker thread
@@ -828,8 +891,14 @@ class BackgroundWorker:
                 raise ValueError(TARGET_RETIRED)
             # A stored payload skips the Mac app check (the guest preflight needs that),
             # so an old cloud Claude Code run is refused here before any box starts (SKY-1218).
-            if execution_payload.proposer.harness in BLACKBOX_LOCAL_HARNESSES and not settings.local_mode:
-                raise ValueError(CLAUDE_CODE_LOCAL_ONLY)
+            proposer = execution_payload.proposer
+            if proposer.harness in BLACKBOX_LOCAL_HARNESSES and not settings.local_mode:
+                raise ValueError(
+                    LOCAL_CLI_LOCAL_ONLY if proposer.harness == BLACKBOX_HARNESS_LOCAL_CLI else CLAUDE_CODE_LOCAL_ONLY
+                )
+            # A run stored when a box still held the user's sign-in cannot run again.
+            if proposer.uses_box_login:
+                raise ValueError(BOX_LOGIN_RETIRED)
 
             self._update_owned_job(
                 optimization_id,
@@ -984,7 +1053,9 @@ class BackgroundWorker:
                 )
                 run_gateway = budget_gateway
                 budget_gateway.run_log = partial(_connector_notice, optimization_id)
-                current_image = protected_image(settings)
+                # The first run after an install can load the image into Docker for many minutes (SKY-1472).
+                with self._renewing_lease(worker_id):
+                    current_image = protected_image(settings)
                 sandbox_image = (
                     self._job_store.pin_sandbox_image(optimization_id, current_image)
                     if current_image is not None
@@ -997,7 +1068,6 @@ class BackgroundWorker:
                     image=sandbox_image,
                     provider=payload_dict.get("sandbox_provider"),
                     parent_hosts=(PACKAGE_REGISTRY_HOSTS if is_repo_payload(payload_dict) else ()),
-                    login_cli=login_cli(payload_dict, local_mode=settings.local_mode),
                 )
                 checkpoint_tracker.update(sandbox_image=sandbox_image)
                 parent_payload = resolve_execution_credentials(
@@ -1194,8 +1264,8 @@ class BackgroundWorker:
                 execution_username = execution_payload.username
                 execution_payload = None  # type: ignore[assignment]
 
-                # Stall watchdog: the lease heartbeat (_touch_activity) renews
-                # on every tick regardless of progress, so a child wedged on a
+                # Stall watchdog: the lease heartbeat (_watch_run) renews
+                # regardless of progress, so a child wedged on a
                 # timeout-less blocking call (e.g. a hung LLM socket read) would
                 # otherwise be kept "running" forever. Track the last time the
                 # child emitted any event and fail the run if it goes silent past
@@ -1205,8 +1275,7 @@ class BackgroundWorker:
                 last_event_at = time.monotonic()
                 while run_process.is_alive():
                     self._raise_if_interrupted(cancel_event, optimization_id)
-                    self._touch_activity(worker_id)
-                    self._raise_if_store_cancelled(optimization_id)
+                    self._watch_run(worker_id, optimization_id)
                     run_process.join(timeout=self._cancel_poll_interval)
                     drained_result, drained_error, drained_count = self._drain_subprocess_events(
                         optimization_id,
@@ -1367,6 +1436,7 @@ class BackgroundWorker:
                             baseline_score=_baseline,
                             optimized_score=_optimized,
                             direction=result_dict.get("direction") if isinstance(result_dict, dict) else None,
+                            stop_cause=terminal.evidence.get(STOP_CAUSE) if terminal is not None else None,
                         )
                         self._record_run_outcome(
                             optimization_id,
@@ -1458,7 +1528,8 @@ class BackgroundWorker:
                 logger.exception("Optimization %s failed: %s", optimization_id, error_message)
             else:
                 final_status = "failed"
-                error_message = str(exc)
+                # PostgreSQL refuses a NUL or a lone surrogate, and then the run keeps no final status.
+                error_message = make_storable(str(exc))
                 logger.exception("Optimization %s failed: %s", optimization_id, error_message)
             _username = overview.get(PAYLOAD_OVERVIEW_USERNAME, "") if isinstance(overview, dict) else ""
             if is_cancelled:
@@ -1753,6 +1824,8 @@ class BackgroundWorker:
 
         self._running = False
         self._sweep_stop.set()
+        self._run_gate.open()
+        self._artifact_gate.open()
 
         # Request cooperative cancellation for pending/running jobs so workers
         # can terminate subprocess execution promptly during shutdown.
@@ -1958,8 +2031,11 @@ class BackgroundWorker:
             self._last_activity[worker_id] = time.monotonic()
             current_job = self._thread_current_job.get(worker_id)
         if current_job is not None and current_job in self._claimed_jobs:
+            started = time.time()
             try:
                 still_owned = self._job_store.extend_lease(current_job, self._pod_name, self._lease_seconds)
+                if still_owned:
+                    self._lease_renewals[worker_id] = (current_job, started)
             except AttributeError:
                 still_owned = True
             except Exception:
@@ -1977,6 +2053,56 @@ class BackgroundWorker:
                     event = self._cancel_events.get(current_job)
                 if event is not None:
                     event.set()
+
+    def _watch_run(self, worker_id: int, optimization_id: str) -> None:
+        """Do one tick of the watch on a run: renew its lease when due, and see a lost claim or a cancel.
+
+        A renewal rewrites the row and all its indexes, so most ticks only
+        read the status and the claim. A claim that is gone goes to the
+        renewal at once, which cancels the run.
+
+        Args:
+            worker_id: Index of the worker thread that owns the run.
+            optimization_id: The run whose child process lives.
+
+        Raises:
+            CancellationError: When the persisted status is cancelled/paused.
+        """
+        read_claim = getattr(self._job_store, "get_job_claim", None)
+        if read_claim is None or self._lease_renewal_due(worker_id, optimization_id):
+            self._touch_activity(worker_id)
+            self._raise_if_store_cancelled(optimization_id)
+            return
+        with self._activity_lock:
+            self._last_activity[worker_id] = time.monotonic()
+        try:
+            status, claimed_by = read_claim(optimization_id)
+        except KeyError:
+            status = claimed_by = None
+        except Exception:
+            # A transient read failure must not abort an otherwise-healthy run;
+            # the next tick retries.
+            return
+        if claimed_by != self._pod_name:
+            self._touch_activity(worker_id)
+        if status in ("cancelled", "paused"):
+            raise CancellationError()
+
+    def _lease_renewal_due(self, worker_id: int, optimization_id: str) -> bool:
+        """Tell whether a sixth of the lease window passed since the run's last renewal.
+
+        Wall time, as in the stored lease: monotonic time stops while a Mac
+        sleeps, so after the wake it would call an expired lease fresh.
+
+        Args:
+            worker_id: Index of the worker thread that owns the run.
+            optimization_id: The run that holds the lease.
+
+        Returns:
+            ``True`` when a renewal is due, also when the clock moved back.
+        """
+        renewed_job, renewed_at = self._lease_renewals.get(worker_id, (None, 0.0))
+        return renewed_job != optimization_id or not 0 <= time.time() - renewed_at < self._lease_seconds / 6
 
     def _pace_run_budget(
         self,
@@ -2089,11 +2215,11 @@ class BackgroundWorker:
         Raises:
             CancellationError: When the persisted status is cancelled/paused.
         """
-        status_fields = getattr(self._job_store, "get_job_status_fields", None)
-        if status_fields is None:
+        read_statuses = getattr(self._job_store, "get_jobs_status_by_ids", None)
+        if read_statuses is None:
             return
         try:
-            status = status_fields(optimization_id).get("status")
+            status = read_statuses([optimization_id]).get(optimization_id)
         except Exception:
             # A transient read failure must not abort an otherwise-healthy run;
             # the next tick retries.
@@ -2216,14 +2342,12 @@ class BackgroundWorker:
             stop_event: Set by ``stop`` to end this loop.
         """
         engine = self._job_store.engine
-        while not stop_event.is_set():
+        while self._artifact_gate.wait(stop_event.is_set):
             try:
-                ran = run_next_artifact_job(engine, settings)
+                if run_next_artifact_job(engine, settings, on_claim=self._artifact_gate.open):
+                    self._artifact_gate.open()
             except Exception:  # isolation boundary: a failed pass must not end the job thread
                 logger.warning("Artifact job pass failed", exc_info=True)
-                ran = False
-            if not ran:
-                stop_event.wait(self._poll_interval)
 
     def _artifact_job_sweep_loop(self, stop_event: threading.Event) -> None:
         """End the artifact jobs whose worker died and stop their boxes, every poll interval (SKY-1053).
@@ -2714,6 +2838,9 @@ def get_worker(
                 if _worker is None:
                     remove_orphan_container_sandboxes(settings.container_bin)
             elif settings.local_mode:
+                # The same for Docker on Windows; without it they run until their lifetime ends (SKY-1472).
+                if _worker is None:
+                    remove_orphan_docker_sandboxes(settings.docker_bin)
                 # A killed backend leaves setup networks behind; each holds a /16
                 # of Docker's small pool, so clear idle ones before any box opens.
                 remove_idle_sandbox_networks(settings.docker_bin)

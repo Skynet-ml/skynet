@@ -31,15 +31,16 @@ import hashlib
 import logging
 import os
 import re
-import shutil
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from ...config import settings
+from ...connectors.github_repo import remove_tree as remove_own_folder
 from ...connectors.saved_secrets import SavedSecretStore
 from ...local.folder_tree import (
     EXEC_MARKER,
@@ -54,8 +55,20 @@ from ...local.folder_tree import (
 )
 from ...local.picked_folders import is_picked
 from ...models.blackbox import DRAFT_FILE_BYTES, clean_draft_path
+from ...platform_compat import IS_WINDOWS
+from ...safe_paths import (
+    check_links,
+    create_file,
+    is_redirect,
+    make_folder,
+    open_folder,
+    parent_of,
+    remove_folder,
+    remove_tree,
+    set_mode,
+)
 from .apply_patch import apply_patch, remove_inside, write_inside
-from .local_command_runner import LocalCommandRunner
+from .local_command_runner import LOST_CHAT_CLOSED, LocalCommandRunner, chat_deleted, clamp_yield_ms
 from .local_egress_proxy import LocalEgressProxy, SetupSecret
 from .repo_browser import LOCAL_FOLDER_READ_BYTES
 
@@ -113,7 +126,16 @@ class _CopyRunner(LocalCommandRunner):
         Returns:
             The directory, or None when it leaves the copy.
         """
-        path = (self.folder / (workdir or ".")).resolve()
+        path = self.folder / (workdir or ".")
+        if IS_WINDOWS:
+            # ``check_links`` refuses "..". Windows itself removes it from the text of a path before it follows a link.
+            path = Path(os.path.normpath(path))
+        try:
+            # A command can make a link in the copy. Windows would send the user's login to the server of a link.
+            check_links(path)
+        except OSError:
+            return None
+        path = path.resolve()
         return path if path == self.folder or self.folder in path.parents else None
 
 
@@ -129,23 +151,13 @@ def _write_new(root: Path, rel: str, chunks: Iterable[bytes], mode: int) -> None
     Raises:
         OSError: When a part of the path is a link, or the file exists.
     """
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    *folders, name = rel.split("/")
-    fd = os.open(root, flags)
-    try:
-        for folder in folders:
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(folder, dir_fd=fd)
-            child = os.open(folder, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-        out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=fd)
-        with os.fdopen(out, "wb") as handle:
-            for chunk in chunks:
-                handle.write(chunk)
-            os.fchmod(handle.fileno(), mode)
-    finally:
-        os.close(fd)
+    with (
+        parent_of(root, rel, create=True) as (folder, name),
+        os.fdopen(create_file(folder, name, mode), "wb") as handle,
+    ):
+        for chunk in chunks:
+            handle.write(chunk)
+        set_mode(handle.fileno(), mode)
 
 
 def copy_folder(source: Path, folder: Path, entries: list[dict[str, Any]]) -> dict[str, bytes]:
@@ -254,17 +266,10 @@ def _make_folder(root: Path, rel: str) -> None:
         root: The copy's root.
         rel: The folder's ``/``-joined path.
     """
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(root, flags)
-    try:
-        for part in rel.split("/"):
-            with contextlib.suppress(FileExistsError):
-                os.mkdir(part, dir_fd=fd)
-            child = os.open(part, flags, dir_fd=fd)
-            os.close(fd)
-            fd = child
-    finally:
-        os.close(fd)
+    with parent_of(root, rel, create=True) as (folder, name):
+        with contextlib.suppress(FileExistsError):
+            make_folder(folder, name)
+        os.close(open_folder(folder, name))
 
 
 class FolderWorkspace:
@@ -294,13 +299,16 @@ class FolderWorkspace:
         self.session = session
         self.folder = session / COPY_DIR
         self._lock = threading.Lock()
+        self._stops: list[threading.Thread] = []
+        # Not ``_lock``: a patch or a file load holds that one too long for the event loop.
+        self._stops_lock = threading.Lock()
         self.closed = False
         self._attachments = attachments
         self._held: set[str] = set()
         entries, _ = folder_entries(source, limit=None)
         # The same id the folder browser gives, so the drafts' workspace_base compares with it.
         self.base = folder_source_id(source, entries)
-        shutil.rmtree(session, ignore_errors=True)
+        remove_own_folder(session)
         self.folder.mkdir(parents=True)
         try:
             self.snapshot = copy_folder(source, self.folder, entries)
@@ -316,7 +324,7 @@ class FolderWorkspace:
                 self._egress.stop()
                 raise
         except BaseException:
-            shutil.rmtree(session, ignore_errors=True)
+            remove_own_folder(session)
             raise
 
     def source_changed(self) -> bool:
@@ -377,13 +385,14 @@ class FolderWorkspace:
         path = self.folder
         for part in rel.split("/"):
             try:
+                check_links(path)
                 names = {child.name for child in path.iterdir()}
             except OSError:
                 return True
             if part not in names:
                 return True
             path = path / part
-        return path.is_dir() and not path.is_symlink()
+        return not is_redirect(path) and path.is_dir()
 
     def reset(self, files: Mapping[str, str], deleted: Iterable[str] = ()) -> None:
         """Make the copy hold the user's folder with the setup draft on top, as the run will see it.
@@ -414,10 +423,10 @@ class FolderWorkspace:
                 rel = clean_draft_path(path)
                 remove_inside(self.folder, rel)
                 # The run keeps no folder that the deletes empty, so a draft file can take its path.
-                parent = (self.folder / rel).parent
-                while parent != self.folder:
-                    parent.rmdir()
-                    parent = parent.parent
+                while "/" in rel:
+                    rel = rel.rpartition("/")[0]
+                    with parent_of(self.folder, rel) as (folder, name):
+                        remove_folder(folder, name)
         for path, text in files.items():
             with contextlib.suppress(ValueError, OSError):
                 write_inside(self.folder, clean_draft_path(path), text.encode("utf-8", "surrogatepass"))
@@ -456,6 +465,10 @@ class FolderWorkspace:
             The text, ``""`` when the folder has no such file, or None when
             the file cannot be read as UTF-8 text.
         """
+        try:
+            check_links(self.source / rel)
+        except OSError:
+            return None
         if not os.path.lexists(self.source / rel):
             return ""
         found = _read_source(self.source, rel)
@@ -532,20 +545,36 @@ class FolderWorkspace:
             return "The file is not UTF-8 text."
         return ""
 
-    def exec_command(self, *args: Any) -> str:
+    def exec_command(
+        self,
+        cmd: str,
+        workdir: str | None = None,
+        yield_time_ms: int | None = None,
+        max_output_tokens: int | None = None,
+    ) -> str:
         """Run a command in the copy.
 
         Args:
-            args: The :meth:`.LocalCommandRunner.exec_command` arguments.
+            cmd: The shell command.
+            workdir: The directory to run in, relative to the copy.
+            yield_time_ms: The longest wait for output.
+            max_output_tokens: The token budget of the output.
 
         Returns:
             The result text for the model.
         """
+        started = time.monotonic()
+        # The lock holds until the process starts, so a close() that waits on it then ends that process too.
         with self._lock:
             if self.closed:
                 return CLOSED
             self._sync_attachments()
-        return self.runner.exec_command(*args)
+            session = self.runner.start(cmd, workdir)
+        if isinstance(session, str):
+            return session
+        return self.runner.collect(
+            session, started=started, yield_ms=clamp_yield_ms(yield_time_ms), max_output_tokens=max_output_tokens
+        )
 
     def _sync_attachments(self) -> None:
         """Write the chat's new attached files next to the copy, and remove the ones that left the chat."""
@@ -553,12 +582,13 @@ class FolderWorkspace:
             return
         try:
             held, new = self._attachments(set(self._held))
-            root = self.session.resolve()
             for media_id in self._held - held:
-                gone = (self.session / ATTACHMENTS_DIR / media_id).resolve()
                 # A command can make ``attachments`` a link; never delete outside the session.
-                if root in gone.parents:
-                    shutil.rmtree(gone, ignore_errors=True)
+                with (
+                    contextlib.suppress(OSError),
+                    parent_of(self.session, f"{ATTACHMENTS_DIR}/{media_id}") as (folder, name),
+                ):
+                    remove_tree(folder, name)
             self._held &= held
             for file in new:
                 name = "file" if file.name in ("", ".", "..") else file.name
@@ -603,24 +633,50 @@ class FolderWorkspace:
             return "\n".join(apply_patch(self.folder, patch))
 
     def stop_commands(self) -> None:
-        """End every running command of the chat, for the Stop button."""
-        self.runner.close()
+        """End every running command of the chat, for the Stop button, without a wait for the end.
+
+        :meth:`wait_stops` waits for it.
+        """
+
+        def end() -> None:
+            """End the commands."""
+            for session in sessions:
+                self.runner.stop(session, LOST_CHAT_CLOSED)
+
+        # Each kill lists the processes, which must not hold the event loop.
+        thread = threading.Thread(target=end, name="folder-stop", daemon=True)
+        # One step for wait_stops: the commands are in the table, or their thread is in the list.
+        with self._stops_lock:
+            # Taken out here, not on the thread, so a command that the next turn starts is never one of them.
+            sessions = self.runner.all()
+            thread.start()
+            self._stops = [*(stop for stop in self._stops if stop.is_alive()), thread]
+
+    def wait_stops(self) -> None:
+        """Wait until the commands of every earlier :meth:`stop_commands` got their kill."""
+        with self._stops_lock:
+            stops = self._stops
+        for stop in stops:
+            stop.join()
 
     def close(self) -> None:
         """End the commands, stop the proxy and delete the copy."""
         with self._lock:
             self.closed = True
-        self.runner.close()
+        # Not runner.close(): a second close at the same time must find these kills to wait for them.
+        self.stop_commands()
+        self.wait_stops()
         self._egress.stop()
-        shutil.rmtree(self.session, ignore_errors=True)
+        remove_own_folder(self.session)
 
 
 _WORKSPACES: dict[str, FolderWorkspace] = {}
 _LOCK = threading.Lock()
-# One lock for each chat, so a slow copy of one folder never holds up another chat.
+# One lock for each chat, so a slow copy of one folder never holds up another chat. An open and a close
+# both hold it, because every copy of a chat uses the same folder.
 _KEY_LOCKS: dict[str, threading.Lock] = {}
-# Chats closed while their copy was made; that copy is thrown away, not kept.
-_ABORTED: set[str] = set()
+# Chats whose copy is made now, and whether the chat closed since; that copy is thrown away, not kept.
+_COPYING: dict[str, bool] = {}
 
 
 def _state_root() -> Path:
@@ -655,11 +711,11 @@ def sweep_stale_copies() -> None:
     The app's start calls this before any setup chat opens a copy.
     """
     root = _state_root()
-    shutil.rmtree(root / SESSIONS_DIR, ignore_errors=True)
+    remove_own_folder(root / SESSIONS_DIR)
     egress = root / EGRESS_DIR
-    if egress.is_dir() and not egress.is_symlink():
+    if not is_redirect(egress) and egress.is_dir():
         for stale in egress.glob("egress-*"):
-            shutil.rmtree(stale, ignore_errors=True)
+            remove_own_folder(stale)
 
 
 def open_workspace(
@@ -683,7 +739,7 @@ def open_workspace(
         FolderTreeError: When ``source`` is not a folder, or the user did not
             pick it (or a folder above it) in the app.
         ValueError: For a chat id that is not a safe folder name, or a chat
-            that closed while its copy was made.
+            that is deleted, or that closed while its copy was made.
     """
     session = session_folder(key)
     folder = Path(source)
@@ -692,22 +748,30 @@ def open_workspace(
     with _LOCK:
         key_lock = _KEY_LOCKS.setdefault(key, threading.Lock())
     with key_lock:
+        # A delete marks the chat before it closes the copy, so a delete after this check still finds this copy.
+        if chat_deleted(key):
+            raise ValueError("The chat is deleted.")
         with _LOCK:
-            _ABORTED.discard(key)
             found = _WORKSPACES.get(key)
         if found is not None and not found.closed and found.source == folder and not found.source_changed():
+            # A stopped command of the last turn must not write into the copy that this turn reads.
+            found.wait_stops()
             return found, False
-        if found is not None:
-            with _LOCK:
-                if _WORKSPACES.get(key) is found:
-                    del _WORKSPACES[key]
-            found.close()
-        workspace = FolderWorkspace(
-            folder, session, _state_root() / EGRESS_DIR, secrets() if secrets else (), attachments
-        )
         with _LOCK:
-            aborted = key in _ABORTED
-            _ABORTED.discard(key)
+            _WORKSPACES.pop(key, None)
+            _COPYING[key] = False
+        try:
+            if found is not None:
+                found.close()
+            workspace = FolderWorkspace(
+                folder, session, _state_root() / EGRESS_DIR, secrets() if secrets else (), attachments
+            )
+        except BaseException:
+            with _LOCK:
+                del _COPYING[key]
+            raise
+        with _LOCK:
+            aborted = _COPYING.pop(key)
             if not aborted:
                 _WORKSPACES[key] = workspace
         if aborted:
@@ -732,23 +796,31 @@ def live_workspace(key: str) -> FolderWorkspace | None:
 def close_workspace(key: str) -> None:
     """Delete a chat's folder copy, when the chat is deleted or its run is submitted.
 
+    This waits for the end of the chat's commands, so never call it on the event loop.
+
     Args:
         key: The chat id.
     """
     with _LOCK:
-        workspace = _WORKSPACES.pop(key, None)
-        key_lock = _KEY_LOCKS.get(key)
-        copying = key_lock is not None and key_lock.locked()
-        if copying:
-            _ABORTED.add(key)
-    try:
-        if workspace is not None:
-            workspace.close()
-        elif settings.local_mode and not copying:
-            # A copy in progress deletes its own folder when it sees the abort.
-            shutil.rmtree(session_folder(key), ignore_errors=True)
-    except Exception:
-        logger.exception("A setup folder copy failed to close")
+        if key in _COPYING:
+            # The copy in progress deletes its own folder when it sees this, so a slow copy holds up no close.
+            _COPYING[key] = True
+            return
+        if key not in _KEY_LOCKS and key not in _WORKSPACES and not settings.local_mode:
+            # The web server never makes a copy, so its chats leave no lock behind.
+            return
+        key_lock = _KEY_LOCKS.setdefault(key, threading.Lock())
+    # Held until the folder is gone, so a new turn cannot make its copy in a folder that this deletes.
+    with key_lock:
+        with _LOCK:
+            workspace = _WORKSPACES.pop(key, None)
+        try:
+            if workspace is not None:
+                workspace.close()
+            elif settings.local_mode:
+                remove_own_folder(session_folder(key))
+        except Exception:
+            logger.exception("A setup folder copy failed to close")
 
 
 def saved_setup_secrets(engine: Any, username: str) -> list[SetupSecret]:

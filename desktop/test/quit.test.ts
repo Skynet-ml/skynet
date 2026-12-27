@@ -62,8 +62,9 @@ describe("stopServices", () => {
     const sb = pendingStop("sandboxes", calls);
     const all = stopServices({ frontend: fe.stop, api: api.stop, postgres: pg.stop, sandboxes: sb.stop });
     await flush();
-    // A slow web server must not delay the API stop.
-    expect(calls).toEqual(["start frontend", "start api"]);
+    // A slow web server must not delay the API stop. The API is first, so it knows that the app closes before
+    // the web server's end breaks its open connections.
+    expect(calls).toEqual(["start api", "start frontend"]);
     fe.done();
     api.done();
     pg.done();

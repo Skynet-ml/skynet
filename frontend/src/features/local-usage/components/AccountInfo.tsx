@@ -1,42 +1,66 @@
 "use client";
 
-import type { CliProvider } from "@/features/billing";
-import { cliLabel } from "@/features/local-runtime";
+import { useEffect, useSyncExternalStore } from "react";
+
+import { SUBSCRIPTION_CLIS } from "@/shared/lib/cli-providers";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveDir } from "@/shared/lib/runtime-locale";
 import { msg } from "@/shared/lib/messages";
+import { CliLogo } from "@/shared/ui/cli-logo";
 import { Crown, Envelope, Info } from "@/shared/ui/icons";
 import { InfoRows } from "@/shared/ui/info-rows";
+import { Button } from "@/shared/ui/primitives/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { ProviderLogo } from "@/shared/ui/provider-logo";
+import { updateId } from "../lib/cli-update";
 import type { CliAccount } from "../lib/cli-usage";
+import { loadUpdates, readUpdates, subscribeUpdates } from "../lib/update-store";
 
-/** An info icon whose tooltip names the account and plan the CLI is signed in as, or says the CLI does not report them. */
-export function AccountInfo({ cli, account }: { cli: CliProvider; account: CliAccount | null }) {
+/** The size of the row icons. */
+const LOGO_SIZE = 14;
+
+/** An info icon whose tooltip gives the account, the plan and the installed version of the CLI of one Usage tab. */
+export function AccountInfo({ tab, account }: { tab: string; account: CliAccount | null }) {
+  const { updates } = useSyncExternalStore(subscribeUpdates, readUpdates, readUpdates);
+  const version = updates.find((item) => item.id === updateId(tab))?.current;
+  // The card also shows where no Usage panel loads the versions, such as the connect terminal.
+  useEffect(() => {
+    if (isLocalMode()) void loadUpdates();
+  }, [tab]);
+  // "Unknown" is a word of the page's language, so it takes no direction of its own.
+  const row = (value: string | null | undefined, dir: "ltr" | "auto") =>
+    value ? { value, dir } : { value: msg("localUsage.valueUnknown") };
+  const cli = SUBSCRIPTION_CLIS.find((each) => each === tab);
+  const logo = cli ? (
+    <CliLogo cli={cli} size={LOGO_SIZE} />
+  ) : (
+    // The local logs call the CLI "grok"; its mark is under the agent's id.
+    <ProviderLogo slug={tab === "grok" ? "acp:grok-build" : tab} size={LOGO_SIZE} />
+  );
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <button
-          type="button"
+        <Button
+          variant="ghost"
+          size="icon-xs"
+          className="text-muted-foreground hover:text-foreground"
           aria-label={msg("localUsage.accountInfo")}
-          className="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45"
         >
           <Info className="size-4" aria-hidden="true" />
-        </button>
+        </Button>
       </TooltipTrigger>
       <TooltipContent
         side="top"
         dir={getActiveDir()}
         className="max-w-(--radix-tooltip-content-available-width) text-start"
       >
-        {account ? (
-          <InfoRows
-            rows={[
-              { icon: Envelope, label: msg("localUsage.account"), value: account.email, dir: "ltr" },
-              ...(account.plan ? [{ icon: Crown, label: msg("localUsage.plan"), value: account.plan, dir: "auto" as const }] : []),
-            ]}
-          />
-        ) : (
-          msg("localUsage.accountUnknown", { cli: cliLabel(cli) })
-        )}
+        <InfoRows
+          rows={[
+            { icon: Envelope, label: msg("localUsage.account"), ...row(account?.email, "ltr") },
+            { icon: Crown, label: msg("localUsage.plan"), ...row(account?.plan, "auto") },
+            { icon: logo, label: msg("localUsage.cliVersion"), ...row(version, "ltr") },
+          ]}
+        />
       </TooltipContent>
     </Tooltip>
   );

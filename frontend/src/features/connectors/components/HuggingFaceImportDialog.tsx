@@ -1,10 +1,12 @@
 "use client";
 
 import { EmptyState } from "@/shared/ui/empty-state";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { ChartSkeleton, SkeletonStatus } from "@/shared/ui/rows-skeleton";
+import { Skeleton } from "@/shared/ui/skeleton";
+import { useStepSlide } from "@/shared/ui/use-step-slide";
 import { Badge } from "@/shared/ui/primitives/badge";
 import * as React from "react";
-import { HuggingFace } from "@lobehub/icons";
+import HuggingFace from "@lobehub/icons/es/HuggingFace";
 import { toast } from "react-toastify";
 import {
   ArrowLeft,
@@ -46,7 +48,7 @@ import {
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { cn } from "@/shared/lib/utils";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import { DatasetPreviewPanel } from "@/features/datasets";
 import { useConnectors } from "../hooks/use-connectors";
 import { BROWSE_CARET_CLASS, BROWSE_LIST_CLASS, BROWSE_ROW_CLASS } from "./browse-list";
@@ -95,7 +97,7 @@ export function HuggingFaceImportDialog({
   onPick,
 }: HuggingFaceImportDialogProps) {
   const { huggingFace, loading: connectorsLoading } = useConnectors(open);
-  const settingsModal = useSettingsModal();
+  const settingsModal = useSettingsActions();
 
   const [query, setQuery] = React.useState("");
   const [results, setResults] = React.useState<HubDataset[]>([]);
@@ -103,6 +105,7 @@ export function HuggingFaceImportDialog({
   const [searchFailed, setSearchFailed] = React.useState(false);
 
   const [repoId, setRepoId] = React.useState<string | null>(null);
+  const slide = useStepSlide(repoId === null ? 0 : 1, open);
   const [splits, setSplits] = React.useState<HubSplit[]>([]);
   const [splitsLoading, setSplitsLoading] = React.useState(false);
   const [splitKey, setSplitKey] = React.useState<string>("");
@@ -274,7 +277,7 @@ export function HuggingFaceImportDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         className={cn(
-          "flex flex-col gap-0 overflow-hidden p-0 transition-[max-width,width] duration-200 ease-out motion-reduce:transition-none",
+          "flex flex-col gap-0 overflow-hidden p-0 [--dialog-close-y:1.967rem] transition-[max-width,width] duration-200 ease-out motion-reduce:transition-none",
           // Same footprint as the dataset detail dialog so the two read as one family.
           previewExpanded
             ? "max-h-[85dvh] w-[96vw] max-w-[96vw] sm:max-w-[96vw]"
@@ -296,8 +299,9 @@ export function HuggingFaceImportDialog({
         </DialogHeader>
 
         {repoId === null ? (
-          <div className="flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4">
+          <div key="list" className={cn("flex min-h-0 flex-1 flex-col px-5 pb-5 pt-4", slide)}>
             <SearchInput
+              onClear={() => setQuery("")}
               dir="ltr"
               autoFocus
               placeholder={msg("hf_import.search_placeholder")}
@@ -382,7 +386,7 @@ export function HuggingFaceImportDialog({
             </div>
           </div>
         ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div key="preview" className={cn("flex min-h-0 flex-1 flex-col", slide)}>
             <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4 pt-4">
               <div className="flex items-center gap-2">
                 <Button
@@ -404,7 +408,6 @@ export function HuggingFaceImportDialog({
                   asChild
                   variant="ghost"
                   size="icon-sm"
-                  autoTooltip={false}
                   aria-label={msg("hf_import.view_on_hub")}
                   className="shrink-0 text-muted-foreground hover:text-foreground"
                 >
@@ -413,13 +416,37 @@ export function HuggingFaceImportDialog({
                     target="_blank"
                     rel="noreferrer noopener"
                   >
-                    <ArrowSquareOut className="size-4" />
+                    <ArrowSquareOut className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5" />
                   </a>
                 </Button>
               </div>
 
               {splitsLoading ? (
-                <LoadingState />
+                <SkeletonStatus>
+                  <div className="grid gap-3">
+                    {(onPick
+                      ? ["hf_import.split_label" as const]
+                      : ["hf_import.split_label" as const, "hf_import.name_label" as const]
+                    ).map((label) => (
+                      <div key={label} className="flex flex-col gap-1.5">
+                        <Label className="text-xs">{msg(label)}</Label>
+                        <div className="h-9 any-pointer-coarse:h-[44px]">
+                          <Skeleton
+                            height="100%"
+                            borderRadius={10}
+                            containerClassName="block h-full leading-none"
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-3 text-xs">
+                    <Skeleton width="45%" />
+                  </div>
+                  <div className="mt-1.5">
+                    <ChartSkeleton height={320} />
+                  </div>
+                </SkeletonStatus>
               ) : (
                 <>
                   <div className="grid gap-3">

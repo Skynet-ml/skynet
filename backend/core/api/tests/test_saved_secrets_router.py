@@ -408,3 +408,129 @@ def test_import_refuses_a_bad_replace_name(tmp_path: Path) -> None:
     folder = _env_folder(tmp_path, "A=1\n")
     response = _client(_MemStore(), _ALICE).post("/secrets/local-env/import", json={"path": folder, "replace": ["a b"]})
     assert response.status_code == 422
+
+
+def _network_secret(**fields: object) -> dict[str, object]:
+    """Make the body of a network secret.
+
+    Args:
+        **fields: The changes.
+
+    Returns:
+        The body.
+    """
+    return {
+        "name": "TRACKER",
+        "value": "Bearer tr-998877665544",
+        "allowed_hosts": ["api.tracker.example.com"],
+        "header": "Authorization",
+        **fields,
+    }
+
+
+def test_a_network_secret_has_a_header_and_no_run_can_read_it() -> None:
+    """The value never comes back, and only the network layer's read gets it (SKY-1408)."""
+    store = _MemStore()
+    client = _client(store, _ALICE)
+
+    saved = client.put("/secrets", json=_network_secret())
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["header"] == "Authorization"
+    listed = client.get("/secrets").text
+    assert "Authorization" in listed
+    assert "998877665544" not in saved.text + listed
+    secrets = SavedSecretStore(store.engine)
+    with pytest.raises(DomainError) as refused:
+        secrets.resolve("alice", saved.json()["id"], ["api.tracker.example.com"])
+    assert refused.value.code == "secrets.network_only"
+    assert [(view.name, value) for view, value in secrets.network_values("alice")] == [
+        ("TRACKER", "Bearer tr-998877665544")
+    ]
+    assert secrets.network_values("bob") == []
+
+
+def test_a_plain_secret_is_no_network_secret() -> None:
+    """A secret that runs read never goes to a chat's network, and a save without a header ends a network secret."""
+    store = _MemStore()
+    client = _client(store, _ALICE)
+    client.put("/secrets", json={"name": "NPM_TOKEN", "value": "v", "allowed_hosts": ["api.example.com"]})
+    client.put("/secrets", json=_network_secret())
+    secrets = SavedSecretStore(store.engine)
+    assert [view.name for view, _value in secrets.network_values("alice")] == ["TRACKER"]
+
+    assert client.put("/secrets", json=_network_secret(header=None, value="new")).json()["header"] is None
+
+    assert secrets.network_values("alice") == []
+
+
+@pytest.mark.parametrize(
+    ("fields", "code"),
+    [
+        ({"allowed_hosts": []}, "secrets.network_host"),
+        ({"allowed_hosts": ["*.example.com"]}, "secrets.network_host"),
+        ({"allowed_hosts": ["api.example.com", "api.github.com"]}, "secrets.network_host"),
+        ({"allowed_hosts": ["registry.npmjs.org"]}, "secrets.network_host"),
+        ({"allowed_hosts": ["api.openai.com"]}, "secrets.network_host"),
+        ({"header": "Host"}, "secrets.network_header"),
+        ({"header": ""}, "secrets.network_header"),
+        ({"header": "X-Key\r\nX-Other"}, "secrets.network_header"),
+        ({"value": "one\r\nX-Other: two-998877665544"}, "secrets.network_header"),
+    ],
+)
+def test_a_network_secret_with_a_bad_host_or_header_is_refused(fields: dict[str, object], code: str) -> None:
+    """Nothing is stored, and the answer does not repeat the value."""
+    store = _MemStore()
+    client = _client(store, _ALICE)
+
+    refused = client.put("/secrets", json=_network_secret(**fields))
+
+    assert (refused.status_code, refused.json()["code"]) == (422, code)
+    assert "998877665544" not in refused.text
+    assert client.get("/secrets").json()["secrets"] == []
+
+
+def test_an_agent_cannot_change_a_network_secret() -> None:
+    """The two writes that agent tools use refuse it, so its value never gets a new host or an env variable."""
+    store = SavedSecretStore(_MemStore().engine)
+    store.save("alice", "TRACKER", "secret-value", ["api.example.com"], "X-Key")
+
+    for write in (
+        lambda: store.save_if_hosts("alice", "TRACKER", "other", ["evil.example.com"], ["api.example.com"]),
+        lambda: store.set_allowed_hosts("alice", "TRACKER", ["evil.example.com"], ["api.example.com"]),
+    ):
+        with pytest.raises(DomainError) as refused:
+            write()
+        assert refused.value.code == "secrets.network_only"
+
+    ((view, value),) = store.network_values("alice")
+    assert (view.allowed_hosts, view.header, value) == (("api.example.com",), "X-Key", "secret-value")
+
+
+def test_one_unreadable_network_secret_does_not_hide_the_others(caplog: pytest.LogCaptureFixture) -> None:
+    """A row of an old vault key is left out, and the log has no value."""
+    engine = _MemStore().engine
+    store = SavedSecretStore(engine)
+    store.save("alice", "A_KEY", "first-value", ["a.example.com"], "X-Key")
+    store.save("alice", "B_KEY", "second-value", ["b.example.com"], "X-Key")
+    with Session(engine) as session:
+        session.query(UserSecretModel).filter(UserSecretModel.name == "A_KEY").update({"secret_ciphertext": b"old"})
+        session.commit()
+
+    assert [view.name for view, _value in store.network_values("alice")] == ["B_KEY"]
+    assert "value" not in caplog.text
+
+
+@pytest.mark.usefixtures("local_mode")
+def test_import_never_changes_a_network_secret(tmp_path: Path) -> None:
+    """A .env file cannot turn a network secret into one that runs read."""
+    store = _MemStore()
+    client = _client(store, _ALICE)
+    client.put("/secrets", json=_network_secret())
+    folder = _env_folder(tmp_path, "TRACKER=other\n")
+
+    answer = client.post("/secrets/local-env/import", json={"path": folder, "replace": ["TRACKER"]}).json()
+
+    assert (answer["kept"], answer["replaced"]) == (["TRACKER"], [])
+    ((view, value),) = SavedSecretStore(store.engine).network_values("alice")
+    assert (view.header, value) == ("Authorization", "Bearer tr-998877665544")

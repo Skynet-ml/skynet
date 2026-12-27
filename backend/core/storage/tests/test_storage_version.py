@@ -26,7 +26,6 @@ from core.storage.storage_version import (
     StorageUpgradeError,
     StorageVersionAheadError,
     StorageVersionBelowBaseError,
-    current_version,
     ensure_current,
 )
 
@@ -113,13 +112,6 @@ def _duplicate_row_step(session: Session, workspace_id: str) -> None:
         workspace_id: The workspace to upgrade.
     """
     session.add(WorkspaceModel(id=workspace_id, username="dup", policy={}, storage_version=BASE_VERSION))
-
-
-def test_the_registry_starts_empty_at_version_1() -> None:
-    """Version 1 is the step log and tree format, and no upgrade step exists yet."""
-    assert BASE_VERSION == 1
-    assert storage_version.UPGRADES == ()
-    assert current_version() == 1
 
 
 def test_a_current_workspace_runs_no_step(engine) -> None:

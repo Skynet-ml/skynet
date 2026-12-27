@@ -14,6 +14,7 @@ import type {
 } from "@/shared/types/api";
 import type { DataMode, OptimizerCatalogResponse } from "@/shared/types/unified-run";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { queueLogo } from "@/shared/lib/logo-queue";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { I18N_KEY, tI18n } from "@/shared/lib/i18n";
 import { reportHandledError } from "@/shared/lib/report-error";
@@ -45,6 +46,8 @@ import type { ApiSource } from "@/shared/lib/api-route";
 import { wasLinked } from "@/shared/hooks/use-linked-account";
 import { readResourcePick, resolveResourceMode } from "@/shared/lib/resource-mode";
 import { getActiveLocale } from "@/shared/lib/runtime-locale";
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+import { asWritten, partsToWire, type Message } from "../ui/agent/model-parts.ts";
 import {
   gitPickerPath,
   // @ts-expect-error TS5097: node strip-types tests need the .ts extension.
@@ -148,6 +151,18 @@ export function setApiAuthToken(token: string | undefined) {
   _authToken = token;
 }
 
+let _authAccount = "";
+
+/** Record whose bearer token the API layer holds (`sessionIdentity`; "" when signed out). */
+export function setApiAuthAccount(account: string) {
+  _authAccount = account;
+}
+
+/** The account that a request sent now acts for; also right after a component unmounts. */
+export function getApiAuthAccount(): string {
+  return _authAccount;
+}
+
 let _authTokenRefresher: (() => Promise<string | undefined>) | undefined;
 
 /**
@@ -173,10 +188,12 @@ let _refreshInFlight: Promise<string | undefined> | null = null;
 
 function refreshAuthTokenOn401(): Promise<string | undefined> {
   if (!_authTokenRefresher) return Promise.resolve(undefined);
+  const account = _authAccount;
   _refreshInFlight ??= (async () => {
     try {
       const fresh = await _authTokenRefresher!();
-      if (!fresh) return undefined;
+      // A late token of the previous account must not replace the new account's token.
+      if (!fresh || account !== _authAccount) return undefined;
       _authToken = fresh;
       return fresh;
     } catch {
@@ -195,6 +212,7 @@ function refreshAuthTokenOn401(): Promise<string | undefined> {
  * stale while a long run keeps the tab idle/backgrounded.
  */
 export async function fetchWithAuthRetry(url: string, init: RequestInit): Promise<Response> {
+  const account = _authAccount;
   const send = (token: string | undefined) =>
     fetch(url, {
       ...init,
@@ -212,7 +230,8 @@ export async function fetchWithAuthRetry(url: string, init: RequestInit): Promis
     return res;
   }
   const fresh = await refreshAuthTokenOn401();
-  const final = fresh ? await send(fresh) : res;
+  // Never repeat one user's request as another user.
+  const final = fresh && account === _authAccount ? await send(fresh) : res;
   if (final.status === 401) {
     if (final !== res && (await isHostedLinkRevoked(url, final))) {
       announceHostedLinkChange();
@@ -222,7 +241,10 @@ export async function fetchWithAuthRetry(url: string, init: RequestInit): Promis
       .clone()
       .text()
       .catch(() => "");
-    if (isAccountMissingResponse(final.status, body)) announceAccountMissing();
+    // The old account's answer must not sign out the new one.
+    if (account === _authAccount && isAccountMissingResponse(final.status, body)) {
+      announceAccountMissing();
+    }
   }
   return final;
 }
@@ -369,6 +391,7 @@ function endpointTag(path: string): string {
 async function request<T>(path: string, init?: RequestInit, source?: ApiSource): Promise<T> {
   const routed = routedPath(path, source);
   const hosted = isHostedPath(routed);
+  const account = _authAccount;
   const send = (token: string | undefined) =>
     fetch(`${apiBase()}${routed}`, {
       ...init,
@@ -388,7 +411,8 @@ async function request<T>(path: string, init?: RequestInit, source?: ApiSource):
     // (also through the hosted proxy) is the local session expiring.
     if (res.status === 401 && !(await isHostedLinkRevoked(routed, res))) {
       const fresh = await refreshAuthTokenOn401();
-      if (fresh) res = await send(fresh);
+      // Never repeat one user's request as another user.
+      if (fresh && account === _authAccount) res = await send(fresh);
     }
   } catch (err) {
     // A caller's own abort is not a network drop: pass it on unreported.
@@ -437,8 +461,9 @@ async function request<T>(path: string, init?: RequestInit, source?: ApiSource):
       window.dispatchEvent(new CustomEvent(INSUFFICIENT_FUNDS_EVENT));
     }
     // A missing account cannot recover by refreshing the bearer; the session
-    // provider signs the browser out instead of letting every call fail.
-    if (res.status === 401 && parsed.code === ACCOUNT_MISSING_CODE) {
+    // provider signs the browser out instead of letting every call fail. The
+    // old account's answer must not sign out the new one.
+    if (res.status === 401 && parsed.code === ACCOUNT_MISSING_CODE && account === _authAccount) {
       announceAccountMissing();
     }
     if (hosted && res.status === 401 && parsed.code === HOSTED_LINK_REVOKED_CODE) {
@@ -501,6 +526,12 @@ function parseError(text: string): {
     }
     const raw = body.detail ?? body.error;
     if (typeof raw === "string") return { message: raw, code, params: body.params };
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const nested = raw as Record<string, unknown>;
+      if (typeof nested.code === "string") {
+        return { message: JSON.stringify(raw), code: nested.code, params: nested };
+      }
+    }
     if (raw != null) return { message: JSON.stringify(raw), code, params: body.params };
     return { code, params: body.params };
   } catch {
@@ -567,7 +598,7 @@ export function submitRepoRun(
 export function getOptimizerCatalog(mode: DataMode, signal?: AbortSignal, source?: ApiSource) {
   return request<OptimizerCatalogResponse>(
     `/optimizers?data_mode=${encodeURIComponent(mode)}`,
-    { signal },
+    { signal, headers: { "Accept-Language": getActiveLocale() } },
     source,
   );
 }
@@ -1211,6 +1242,265 @@ export function unlinkLocalHostedLink() {
   return request<{ hosted_revoked: boolean }>("/local/hosted-link/unlink", { method: "POST" });
 }
 
+/** One side of the skills sync. */
+type SkillsSyncSide = "mac" | "web";
+
+/** A version from the account that needs an approval before it comes to this Mac. */
+export type LocalSkillVersion = {
+  id: string;
+  name: string;
+  digest: string;
+  /** Who wrote it: "mac", "this_mac", "api_token" or "unknown". */
+  source: string;
+  /** The digest of the files it replaces on this Mac: "" without them, null when an item such as a link is in the way. */
+  replaces: string | null;
+};
+
+/** The skills sync of this Mac (SKY-1407), as the local API reports it. */
+export type LocalSkillsSync = {
+  /** The kept copies stay while the sync is off. One that is not `trusted` came from another device and needs an approval of its digest. */
+  copies: Array<
+    { side: SkillsSyncSide; kept_at: string } & (
+      | { id: string; name: string; trusted: true }
+      | (LocalSkillVersion & { trusted: false })
+    )
+  >;
+} & (
+  | {
+      on: false;
+      /** This Mac holds kept copies, but the linked account is not proven to be the one that made them. */
+      copies_hidden: boolean;
+    }
+  | {
+      on: true;
+      syncing: boolean;
+      synced_at: string | null;
+      error: "offline" | "failed" | "folder" | null;
+      /** Versions that wait for the user: a possible secret on this Mac, or another device's change. */
+      waiting: Array<
+        { name: string; digest: string; side: "mac" } | (LocalSkillVersion & { side: "web" })
+      >;
+      skipped: Array<{ name: string; reason: string }>;
+    }
+);
+
+/** Read the state of the skills sync. */
+export function getLocalSkillsSync() {
+  return request<LocalSkillsSync>("/local/skills-sync");
+}
+
+/** List the skills that the first sync sends to the account; `secret` marks a possible key. */
+export function previewLocalSkillsSync() {
+  return request<{
+    send: Array<{ name: string; digest: string; secret: boolean }>;
+    skipped: Array<{ name: string; reason: string }>;
+  }>("/local/skills-sync/preview");
+}
+
+/**
+ * Read how one exact version differs from this Mac. `text` is null for a removed file and for a
+ * file that is not text, `cut` marks a text that is longer, and `runs` a file that can run.
+ */
+export function getLocalSkillVersionFiles(id: string, digest: string) {
+  return request<{
+    replaces: string | null;
+    files: Array<{
+      path: string;
+      change: "added" | "changed" | "removed";
+      text: string | null;
+      cut: boolean;
+      runs: boolean;
+    }>;
+  }>(`/local/skills-sync/files/${encodeURIComponent(id)}?digest=${encodeURIComponent(digest)}`);
+}
+
+/** Turn the skills sync on or off, or approve the exact versions that wait. */
+export function updateLocalSkillsSync(
+  on: boolean,
+  approved: Array<{ name: string; digest: string; side: SkillsSyncSide }> = [],
+) {
+  return request<LocalSkillsSync>("/local/skills-sync", {
+    method: "PUT",
+    body: JSON.stringify({ on, approved }),
+  });
+}
+
+/** Put a kept copy of a skill back; `approved` is the digest that the user agreed to add to this Mac. */
+export function restoreLocalSkillCopy(id: string, approved?: string) {
+  return request<LocalSkillsSync>(
+    `/local/skills-sync/copies/${encodeURIComponent(id)}/restore`,
+    { method: "POST", body: JSON.stringify({ approved }) },
+  );
+}
+
+/** A skill of one or more CLIs on this Mac; each source is a `ProviderLogo` slug and the CLI's name. */
+export interface InstalledSkill {
+  id: string;
+  name: string;
+  description: string;
+  path: string;
+  sources: Array<{ slug: string; name: string }>;
+  enabled: boolean;
+  /** False for a skill that the user cannot turn off, such as one from a company policy. */
+  editable: boolean;
+  /** False for a skill that belongs to a plugin or a CLI, not to the user. */
+  deletable: boolean;
+}
+
+/** List the skills of every CLI on this Mac. */
+export function getInstalledSkills() {
+  return request<{ skills: InstalledSkill[] }>("/local/skills/installed").then((r) => r.skills);
+}
+
+/** List the files of one skill, its own Markdown file first. */
+export function getInstalledSkillFiles(id: string) {
+  return request<{ files: string[] }>(`/local/skills/installed/${id}`).then((r) => r.files);
+}
+
+/** Read one file of a skill; null when it is not text or is too large to show. `raw` keeps the whole file text. */
+export function getInstalledSkillFile(id: string, path: string, raw = false) {
+  return request<{ text: string | null }>(
+    `/local/skills/installed/${id}/file?path=${encodeURIComponent(path)}&raw=${raw}`,
+  ).then((r) => r.text);
+}
+
+/** Turn a skill on or off in every CLI that has it. */
+export function setInstalledSkillEnabled(id: string, value: boolean) {
+  return request<{ enabled: boolean }>(`/local/skills/installed/${id}/enabled?value=${value}`, {
+    method: "PUT",
+  });
+}
+
+/** Move a skill to the Trash. */
+export function deleteInstalledSkill(id: string) {
+  return request<{ deleted: boolean }>(`/local/skills/installed/${id}`, { method: "DELETE" });
+}
+
+/** Open a skill in the user's editor, or show it in Finder. */
+export function openInstalledSkill(id: string, reveal: boolean) {
+  return request<{ opened: boolean }>(`/local/skills/installed/${id}/open?reveal=${reveal}`, {
+    method: "POST",
+  }).then((r) => r.opened);
+}
+
+/** One copy of a plugin: the CLI that has it (`slug` is a `ProviderLogo` slug) and what the user can do with it. */
+export interface PluginCopy {
+  id: string;
+  slug: string;
+  cli: string;
+  marketplace: string | null;
+  version: string | null;
+  enabled: boolean;
+  can_switch: boolean;
+  can_uninstall: boolean;
+}
+
+/** A skill of a plugin; the installed-skill file and open routes take its id. */
+export type PluginSkill = Pick<InstalledSkill, "id" | "name" | "description" | "sources">;
+
+/** An MCP server that a plugin brings, with the name that the plugin gives it. */
+export interface PluginServer {
+  name: string;
+  type: "http" | "stdio";
+  address: string | null;
+}
+
+/** A plugin of one or more CLIs on this Mac; it is on when one of its copies is on. */
+export interface InstalledPlugin {
+  id: string;
+  name: string;
+  description: string;
+  author: string | null;
+  has_logo: boolean;
+  enabled: boolean;
+  copies: PluginCopy[];
+  skills: PluginSkill[];
+  servers: PluginServer[];
+}
+
+/** One place that a directory plugin can come from, and the CLI that it installs in. */
+export interface PluginOffer {
+  id: string;
+  slug: string;
+  cli: string;
+  marketplace: string;
+}
+
+/** A plugin of the user's marketplaces that is not on this Mac yet. */
+export interface PluginDirectoryEntry {
+  id: string;
+  name: string;
+  description: string;
+  author: string | null;
+  category: string | null;
+  homepage: string | null;
+  has_logo: boolean;
+  offers: PluginOffer[];
+}
+
+const pluginPath = (id: string) => `/local/plugins/${encodeURIComponent(id)}`;
+const copyParam = (copy?: string) => (copy ? `copy=${encodeURIComponent(copy)}` : "");
+
+/** List the plugins of every CLI on this Mac. */
+export function getInstalledPlugins() {
+  return request<{ plugins: InstalledPlugin[] }>("/local/plugins").then((r) => r.plugins);
+}
+
+/** Turn a plugin on or off in every CLI that has it, or in the CLI of one copy. */
+export function setInstalledPluginEnabled(id: string, value: boolean, copy?: string) {
+  return request<InstalledPlugin>(`${pluginPath(id)}/enabled?value=${value}&${copyParam(copy)}`, {
+    method: "PUT",
+  });
+}
+
+/** Uninstall every copy of a plugin, or one copy. Null when no copy is left. */
+export function uninstallPlugin(id: string, copy?: string) {
+  return request<{ plugin: InstalledPlugin | null }>(`${pluginPath(id)}?${copyParam(copy)}`, {
+    method: "DELETE",
+  }).then((r) => r.plugin);
+}
+
+/** List the plugins that the CLIs on this Mac can install from their marketplaces. */
+export function getPluginDirectory() {
+  return request<{ plugins: PluginDirectoryEntry[] }>("/local/plugins/directory").then(
+    (r) => r.plugins,
+  );
+}
+
+/** Install a directory plugin from each of the named offers. */
+export function installPlugin(id: string, offers: string[]) {
+  return request<InstalledPlugin>(`/local/plugins/directory/${encodeURIComponent(id)}/install`, {
+    method: "POST",
+    body: JSON.stringify({ offers }),
+  });
+}
+
+/** Add a plugin marketplace to one CLI, and get the new directory. */
+export function addPluginMarketplace(source: string, slug: "claude-code" | "codex") {
+  return request<{ plugins: PluginDirectoryEntry[] }>("/local/plugins/marketplaces", {
+    method: "POST",
+    body: JSON.stringify({ source, slug }),
+  }).then((r) => r.plugins);
+}
+
+const pluginLogos = new Map<string, Promise<string | null>>();
+
+/** Read a plugin's logo as an object URL, one time per theme; null when it has none. An `<img>` cannot send the sign-in. */
+export function getPluginLogo(id: string, dark: boolean, directory: boolean) {
+  const path = `/local/plugins/${directory ? "directory/" : ""}${encodeURIComponent(id)}/logo?dark=${dark}`;
+  const started = pluginLogos.get(path);
+  if (started) return started;
+  const load = queueLogo(() => fetchWithAuthRetry(apiUrl(path), {}))
+    .then(async (res) => (res.ok ? URL.createObjectURL(await res.blob()) : null))
+    .catch(() => null)
+    .then((url) => {
+      if (!url) pluginLogos.delete(path);
+      return url;
+    });
+  pluginLogos.set(path, load);
+  return load;
+}
+
 /**
  * Lease the queued macOS notifications in the UI locale. A lease that is not
  * confirmed runs out, and the server hands those notifications out again.
@@ -1236,6 +1526,8 @@ interface NotificationFacts {
   score?: number | null;
   /** A finished run whose final version has no score (SKY-751). */
   no_score?: boolean | null;
+  /** Why a stopped run ended when its own budget is not the reason (SKY-1408). */
+  stop_cause?: string | null;
   /** Score change versus the run's baseline. */
   delta?: number | null;
   /** Dollars spent. */
@@ -1426,6 +1718,19 @@ export function updateAccountExperience(patch: AccountExperiencePatch) {
   });
 }
 
+/** Fetch what the caller wants the agent to know in every chat. */
+export function getAgentInstructions() {
+  return request<{ instructions: string }>("/account/agent-instructions");
+}
+
+/** Save the caller's agent instructions; an empty text clears them. */
+export function updateAgentInstructions(instructions: string) {
+  return request<{ instructions: string }>("/account/agent-instructions", {
+    method: "PUT",
+    body: JSON.stringify({ instructions }),
+  });
+}
+
 /** Fetch which providers may serve the caller's platform-paid model calls. */
 export function getModelPrivacy() {
   return request<ModelPrivacySettings>("/account/model-privacy");
@@ -1437,6 +1742,94 @@ export function updateModelPrivacy(settings: ModelPrivacySettings) {
     method: "PUT",
     body: JSON.stringify(settings),
   });
+}
+
+/**
+ * Read the account's custom color theme. The backend that serves the app
+ * answers; a linked Mac app's backend reads the hosted account's theme.
+ * The value is unchecked: pass it through `parseCustomTheme`.
+ */
+export function getAppTheme() {
+  return request<{ custom_theme: unknown }>("/account/app-theme");
+}
+
+/** Remove the account's custom color theme (Settings → Appearance → Remove colors). */
+export function deleteAppTheme() {
+  return request<{ custom_theme: null }>("/account/app-theme", { method: "DELETE" });
+}
+
+/** One saved look mod, as Settings → Mods lists it. */
+export interface LookMod {
+  name: string;
+  version: string;
+  description: string;
+  label: string | null;
+  on: boolean;
+  updated_at: string | null;
+}
+
+/** A mod change; `client_patch.custom_theme` comes back when the app's colors change. */
+export interface LookModResult {
+  ok: boolean;
+  client_patch?: { custom_theme: unknown };
+}
+
+/** List the account's look mods. A mod is on while the app's colors come from it. */
+export function listMods() {
+  return request<{ mods: LookMod[]; limit: number }>("/agent/mods");
+}
+
+/** Turn a look mod on (apply its colors) or off (clear them when it is on). */
+export function setModEnabled(name: string, enabled: boolean) {
+  return request<LookModResult>("/agent/mods/enabled", {
+    method: "POST",
+    body: JSON.stringify({ name, enabled }),
+  });
+}
+
+/** Delete a look mod; deleting the mod that is on also clears the colors. */
+export function deleteMod(name: string) {
+  return request<LookModResult>("/agent/mods/delete", {
+    method: "POST",
+    body: JSON.stringify({ name }),
+  });
+}
+
+/** One skill of the account, without its files (SKY-1404). */
+export interface AccountSkill {
+  id: string;
+  name: string;
+  description: string;
+  enabled: boolean;
+  /** False when the agent loads the skill only after the user types `$name`. */
+  listed: boolean;
+}
+
+/** List the skills of the account, by name. */
+export function listAccountSkills() {
+  return request<{ skills: AccountSkill[] }>("/agent/skills");
+}
+
+/** Add one skill from its files; each path starts with the skill's folder, or is `SKILL.md`. */
+export function addAccountSkill(files: ReadonlyArray<{ path: string; file: File }>) {
+  const body = new FormData();
+  for (const { file } of files) body.append("files", file);
+  // A multipart filename keeps only its last part, so the paths go apart.
+  body.append("paths", JSON.stringify(files.map(({ path }) => path)));
+  return request<AccountSkill>("/agent/skills", { method: "POST", body });
+}
+
+/** Turn a skill on or off. */
+export function setAccountSkillEnabled(id: string, enabled: boolean) {
+  return request<AccountSkill>(`/agent/skills/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ enabled }),
+  });
+}
+
+/** Delete a skill with its files. */
+export function deleteAccountSkill(id: string) {
+  return request<void>(`/agent/skills/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 /** How one BYOK key routes a run (SKY-959, SKY-960). */
@@ -1531,9 +1924,11 @@ export interface BillingUsageEntry {
   kind: string;
 }
 
-/** The backend's live pricing terms (markup, BYOK fee, top-up fee). */
+/** The backend's live pricing terms (markups, BYOK fee, top-up fee). */
 interface BillingPricingTerms {
   usage_markup: number;
+  /** Absent from an older backend, which applies `usage_markup` to sandbox usage too. */
+  sandbox_markup?: number;
   byok_fee_fraction: number;
   purchase_fee_rate: number;
   purchase_fee_fixed_cents: number;
@@ -1552,25 +1947,37 @@ export function getWallet() {
   return cachedGet<BillingWalletResponse>("/billing/wallet", 0);
 }
 
-/** One day's billed run spend, calls and tokens (the usage dashboard's time series). */
-interface BillingUsageDay {
+/** The token types and billed cost by type of a usage bucket or model. */
+export interface BillingUsageSplit {
+  input_tokens?: number;
+  output_tokens?: number;
+  /** The token types and billed cost by type behind the spend; absent from an older backend.
+   *  The costs are micro-USD. Rows written before the split count as zero. */
+  cache_read_tokens?: number;
+  cache_write_tokens?: number;
+  reasoning_tokens?: number;
+  input_cost_micro_usd?: number;
+  cache_read_cost_micro_usd?: number;
+  cache_write_cost_micro_usd?: number;
+  output_cost_micro_usd?: number;
+  cache_savings_micro_usd?: number;
+}
+
+/** One day's (or hour's) billed run spend, calls and tokens (the usage dashboard's time series). */
+export interface BillingUsageDay extends BillingUsageSplit {
   date: string;
   billed_cents: number;
   // Optional: a backend older than this frontend sends only date and cents.
   runs?: number;
-  input_tokens?: number;
-  output_tokens?: number;
+  /** The hour start (ISO, UTC) of an hour bucket; absent on a day bucket. */
+  hour_start?: string | null;
 }
 
 /** One model's share of run spend over the window. */
-interface BillingUsageModel {
+export interface BillingUsageModel extends BillingUsageSplit {
   model: string | null;
   cents: number;
   runs: number;
-  /** Measured token counts behind the billed runs; absent on the client-side
-   *  ledger fallback, which has no per-row token data. */
-  input_tokens?: number;
-  output_tokens?: number;
 }
 
 /** A date-ranged usage rollup for the Usage dashboard (snake_case mirrors the API). */
@@ -1582,6 +1989,10 @@ export interface BillingUsageResponse {
   by_day: BillingUsageDay[];
   by_model: BillingUsageModel[];
   entries: BillingUsageEntry[];
+  /** "hour" for a window of one day or less; absent from an older backend. */
+  resolution?: "hour" | "day";
+  /** One bucket per hour from ``start`` when ``resolution`` is "hour". */
+  by_hour?: BillingUsageDay[];
 }
 
 /**
@@ -1589,11 +2000,13 @@ export interface BillingUsageResponse {
  * `start`/`end` are ISO-8601; omit both for the backend's default 30-day window.
  * A linked Mac reads the hosted account's usage; otherwise the local backend's.
  */
-/** Usage for a time range: the web account's by default, or this server's own with `source` "local". */
-export function getUsage(start?: string, end?: string, source: ApiSource = "hosted") {
+/** Usage for a time range: the web account's by default, or this server's own with `source` "local".
+ *  `tz` (IANA) picks the calendar days of the per-day series; the backend uses UTC without it. */
+export function getUsage(start?: string, end?: string, source: ApiSource = "hosted", tz?: string) {
   const params = new URLSearchParams();
   if (start) params.set("start", start);
   if (end) params.set("end", end);
+  if (tz) params.set("tz", tz);
   const qs = params.toString();
   const path = `/billing/usage${qs ? `?${qs}` : ""}`;
   return source === "hosted"
@@ -1729,6 +2142,8 @@ export interface ProviderKeyResponse {
   provider: string;
   label?: string | null;
   last4: string;
+  /** How long the masked key looks: rounded down and capped. Absent from older backends. */
+  shown_length?: number;
   api_base?: string | null;
   status: "verified" | "unverified" | "invalid";
   added_at: string;
@@ -1809,8 +2224,8 @@ export function retryHardeningJob(jobId: string) {
   });
 }
 
-export function getByokModels(source?: ApiSource) {
-  return request<ModelCatalogResponse>("/billing/byok/models", undefined, source);
+export function getByokModels(source?: ApiSource, chat = false) {
+  return request<ModelCatalogResponse>(`/billing/byok/models${chat ? "?chat=true" : ""}`, undefined, source);
 }
 
 /**
@@ -1950,6 +2365,8 @@ export interface SavedSecret {
   name: string;
   /** The only hosts a run may send this secret to. The server enforces the list; empty means no host. */
   allowed_hosts: string[];
+  /** A network secret's header: only the network of a web chat's sandbox adds it, and no run can use the secret. */
+  header: string | null;
   created_at: string;
   updated_at: string;
 }
@@ -1968,12 +2385,18 @@ function announceSavedSecretsChange(): void {
 /**
  * Save a secret under `name`, replacing the value and hosts of one already
  * saved under it. `allowedHosts` are the hosts the user approves; a run may
- * send the secret to no other host.
+ * send the secret to no other host. A `header` makes it a network secret;
+ * without one the saved secret has no header.
  */
-export async function saveSecret(name: string, value: string, allowedHosts: string[]) {
+export async function saveSecret(
+  name: string,
+  value: string,
+  allowedHosts: string[],
+  header?: string,
+) {
   const saved = await request<SavedSecret>("/secrets", {
     method: "PUT",
-    body: JSON.stringify({ name, value, allowed_hosts: allowedHosts }),
+    body: JSON.stringify({ name, value, allowed_hosts: allowedHosts, ...(header ? { header } : {}) }),
   });
   announceSavedSecretsChange();
   return saved;
@@ -2222,6 +2645,156 @@ export async function listGithubBranches(repo: string, host: RepoHost = "github"
 /** The picker list path; only the Mac app lists GitHub with its own git. */
 function pickerPath(list: "repos" | "branches", host: RepoHost) {
   return gitPickerPath(list, host, isLocalMode());
+}
+
+/** What a web chat loads from its repository. Hooks and MCP servers run code from it. */
+export interface ChatRepositoryConfig {
+  instructions: boolean;
+  skills: boolean;
+  hooks: boolean;
+  mcp_servers: boolean;
+}
+
+/** What a web chat's sandbox starts with (SKY-1406). */
+export interface ChatEnvironmentBody {
+  name: string;
+  setup_script: string;
+  /** The variables as `.env` text. */
+  variables: string;
+  network_level: "none" | "limited" | "full";
+  /** The user's own hosts; only the level `limited` uses them. */
+  allowed_hosts: string[];
+  /** Whether `limited` also allows the package and container registries. */
+  allow_package_managers: boolean;
+  image: string | null;
+  dockerfile: string | null;
+  repository_config: ChatRepositoryConfig;
+}
+
+export interface ChatEnvironment extends ChatEnvironmentBody {
+  id: string;
+  is_default: boolean;
+  /** When the files after the setup were saved; null when no copy can start a chat. */
+  saved_at: string | null;
+  setup: {
+    state: "running" | "done" | "failed" | "stopped";
+    reason: string | null;
+    output: string;
+    at: string;
+  } | null;
+}
+
+const CHAT_ENVIRONMENTS_PATH = "/agent/environments";
+
+/** List the user's environments, the default one included. */
+export async function listChatEnvironments(signal?: AbortSignal): Promise<ChatEnvironment[]> {
+  const list = await request<{ environments: ChatEnvironment[] }>(CHAT_ENVIRONMENTS_PATH, { signal });
+  return list.environments;
+}
+
+/** Create an environment, or replace the one with this id. */
+export async function saveChatEnvironment(id: string | null, body: ChatEnvironmentBody) {
+  const path = id ? `${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}` : CHAT_ENVIRONMENTS_PATH;
+  return request<ChatEnvironment>(path, { method: id ? "PUT" : "POST", body: JSON.stringify(body) });
+}
+
+/** Take an environment out of the list. Chats that use it go on. */
+export async function archiveChatEnvironment(id: string) {
+  return request<void>(`${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}/archive`, { method: "POST" });
+}
+
+/** Start only the setup of an environment, to test it. The list shows how it goes. */
+export async function runChatEnvironmentSetup(id: string) {
+  return request<ChatEnvironment>(`${CHAT_ENVIRONMENTS_PATH}/${encodeURIComponent(id)}/setup`, { method: "POST" });
+}
+
+/** One changed file of a web chat's repository copy (SKY-1409). */
+export interface ChatChangedFile {
+  path: string;
+  /** Its path before a rename. */
+  old_path: string | null;
+  change: "added" | "edited" | "removed" | "renamed";
+  /** Null when the file is too large to compare. */
+  added: number | null;
+  removed: number | null;
+  /** Why there are no lines to show. */
+  note: "too_large" | "binary" | "link" | "mode" | null;
+  /** Some changed lines are left out. */
+  cut: boolean;
+  /** Neighboring lines; the first character of a line is " ", "+" or "-", as in git's patch. */
+  hunks: Array<{ old_start: number; new_start: number; lines: string[] }>;
+}
+
+/** What a web chat changed since its copy left its branch. */
+export interface ChatChanges {
+  repository: string | null;
+  /** The repository's folder in the sandbox. */
+  folder: string;
+  /** The chat's branch; null is the default branch. */
+  branch: string | null;
+  commit: string | null;
+  /** All changed files; `files` holds only the first ones. */
+  file_count: number;
+  added: number;
+  removed: number;
+  /** Changed files that are in no total. */
+  uncounted: number;
+  max_files: number;
+  max_lines: number;
+  files: ChatChangedFile[];
+}
+
+/** Compare the chat's copy of `repository` with its own branch, or with the branch `against`. */
+export function getChatChanges(
+  chatId: string,
+  repository: string,
+  against: string,
+  source: ApiSource,
+  signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({ repository, ...(against ? { against } : {}) });
+  return request<ChatChanges>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/changes?${query}`,
+    { signal },
+    source,
+  );
+}
+
+/** A pull request that a web chat opened. */
+export interface ChatPullRequest {
+  id: string;
+  repository: string;
+  number: number;
+  url: string;
+  branch: string;
+  /** Whether failed checks and review comments start turns that push to `branch`. */
+  follow_up: boolean;
+  /** Why Skynet turned follow-up off, or null. */
+  stopped: string | null;
+}
+
+/** What the follow-up turns of a pull request run with. */
+export interface FollowUpOptions {
+  model?: string;
+  reasoning_effort?: string;
+  locale: string;
+}
+
+/** List the pull requests that the chat opened, the newest first. */
+export function getChatPullRequests(chatId: string, signal?: AbortSignal) {
+  return request<{ items: ChatPullRequest[] }>(
+    `/agent/conversations/${encodeURIComponent(chatId)}/pull-requests`,
+    { signal },
+  );
+}
+
+/** Turn follow-up on, which approves later pushes to the pull request's branch, or off. */
+export function setPullRequestFollowUp(id: string, followUp: boolean, options: FollowUpOptions) {
+  return request<ChatPullRequest>(`/agent/pull-requests/${encodeURIComponent(id)}/follow-up`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ follow_up: followUp, ...options }),
+  });
 }
 
 /** One recent commit of a repository branch, for the commit picker. */
@@ -2513,6 +3086,15 @@ export function enableContinuous(
 export function setContinuousPaused(planId: string, paused: boolean, source?: ApiSource) {
   return request<ContinuousPlan>(
     `/continuous/${encodeURIComponent(planId)}/${paused ? "pause" : "resume"}`,
+    { method: "POST" },
+    source,
+  );
+}
+
+/** Check a plan once now; its state and its times stay as they are. */
+export function runContinuousNow(planId: string, source?: ApiSource) {
+  return request<ContinuousPlan>(
+    `/continuous/${encodeURIComponent(planId)}/run`,
     { method: "POST" },
     source,
   );
@@ -2815,8 +3397,8 @@ export interface SharedOptimizationData {
 }
 
 /** Fetch the current sharing config (general access + members) for an optimization. */
-export function getSharing(optimizationId: string) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing`);
+export function getSharing(optimizationId: string, source?: ApiSource) {
+  return request<SharingState>(`/optimizations/${optimizationId}/sharing`, undefined, source);
 }
 
 /**
@@ -2827,11 +3409,13 @@ export function getSharing(optimizationId: string) {
 export function putSharing(
   optimizationId: string,
   body: { general_access: GeneralAccess; general_role?: LinkRole },
+  source?: ApiSource,
 ) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing`, {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/sharing`,
+    { method: "PUT", body: JSON.stringify(body) },
+    source,
+  );
 }
 
 /**
@@ -2839,22 +3423,29 @@ export function putSharing(
  * true` hides it from the public corpus; `false` lists it. Independent of the
  * share link's general access. Returns the refreshed sharing state.
  */
-export function setOptimizationVisibility(optimizationId: string, isPrivate: boolean) {
-  return request<SharingState>(`/optimizations/${optimizationId}/visibility`, {
-    method: "PUT",
-    body: JSON.stringify({ is_private: isPrivate }),
-  });
+export function setOptimizationVisibility(
+  optimizationId: string,
+  isPrivate: boolean,
+  source?: ApiSource,
+) {
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/visibility`,
+    { method: "PUT", body: JSON.stringify({ is_private: isPrivate }) },
+    source,
+  );
 }
 
 /** Invite a user (add or replace a member grant). */
 export function addShareMember(
   optimizationId: string,
   body: { username: string; role: MemberRole },
+  source?: ApiSource,
 ) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing/members`, {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/sharing/members`,
+    { method: "POST", body: JSON.stringify(body) },
+    source,
+  );
 }
 
 /** Change an existing member's tier role. */
@@ -2862,18 +3453,21 @@ export function updateShareMember(
   optimizationId: string,
   username: string,
   body: { role: MemberRole },
+  source?: ApiSource,
 ) {
   return request<SharingState>(
     `/optimizations/${optimizationId}/sharing/members/${encodeURIComponent(username)}`,
     { method: "PATCH", body: JSON.stringify(body) },
+    source,
   );
 }
 
 /** Remove a member's grant from the optimization. */
-export function removeShareMember(optimizationId: string, username: string) {
+export function removeShareMember(optimizationId: string, username: string, source?: ApiSource) {
   return request<SharingState>(
     `/optimizations/${optimizationId}/sharing/members/${encodeURIComponent(username)}`,
     { method: "DELETE" },
+    source,
   );
 }
 
@@ -2884,16 +3478,17 @@ export function removeShareMember(optimizationId: string, username: string) {
  * with the optimization, so this moves control, not billing. Returns the
  * refreshed sharing state (`owner` is now the new owner).
  */
-export function transferOwnership(optimizationId: string, username: string) {
-  return request<SharingState>(`/optimizations/${optimizationId}/sharing/transfer`, {
-    method: "POST",
-    body: JSON.stringify({ username }),
-  });
+export function transferOwnership(optimizationId: string, username: string, source?: ApiSource) {
+  return request<SharingState>(
+    `/optimizations/${optimizationId}/sharing/transfer`,
+    { method: "POST", body: JSON.stringify({ username }) },
+    source,
+  );
 }
 
 /** Autocomplete distinct known usernames by prefix (any authed caller). */
-export function searchUsers(q: string) {
-  return request<UserSearchResponse>(`/users/search?q=${encodeURIComponent(q)}`);
+export function searchUsers(q: string, source?: ApiSource) {
+  return request<UserSearchResponse>(`/users/search?q=${encodeURIComponent(q)}`, undefined, source);
 }
 
 // ── Personal dataset library ────────────────────────────────────────────────
@@ -2984,6 +3579,11 @@ export interface DatasetSharingState {
 /** List the caller's saved datasets plus those shared with them, with usage. */
 export function listDatasets() {
   return cachedGet<DatasetListResponse>("/datasets/library", 0);
+}
+
+/** List the same datasets without the usage meter, which costs the server a full storage scan. */
+export function listDatasetEntries() {
+  return cachedGet<Pick<DatasetListResponse, "datasets">>("/datasets/library?include_usage=false", 0);
 }
 
 /** Fetch one saved dataset's rows and saved column schema (viewer+). */
@@ -3166,46 +3766,69 @@ function chatSharingPath(conversationId: string, suffix = ""): string {
   return `/agent/conversations/${encodeURIComponent(conversationId)}/sharing${suffix}`;
 }
 
-export function getChatSharing(conversationId: string) {
-  return request<ChatSharingState>(chatSharingPath(conversationId));
+export function getChatSharing(conversationId: string, source?: ApiSource) {
+  return request<ChatSharingState>(chatSharingPath(conversationId), undefined, source);
 }
 
 export function putChatSharing(
   conversationId: string,
   body: { general_access: GeneralAccess; general_role?: LinkRole },
+  source?: ApiSource,
 ) {
-  return request<ChatSharingState>(chatSharingPath(conversationId), {
-    method: "PUT",
-    body: JSON.stringify(body),
-  });
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId),
+    { method: "PUT", body: JSON.stringify(body) },
+    source,
+  );
 }
 
-export function addChatShareMember(conversationId: string, body: { username: string; role: MemberRole }) {
-  return request<ChatSharingState>(chatSharingPath(conversationId, "/members"), {
-    method: "POST",
-    body: JSON.stringify(body),
-  });
+export function addChatShareMember(
+  conversationId: string,
+  body: { username: string; role: MemberRole },
+  source?: ApiSource,
+) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, "/members"),
+    { method: "POST", body: JSON.stringify(body) },
+    source,
+  );
 }
 
-export function updateChatShareMember(conversationId: string, username: string, body: { role: MemberRole }) {
+export function updateChatShareMember(
+  conversationId: string,
+  username: string,
+  body: { role: MemberRole },
+  source?: ApiSource,
+) {
   return request<ChatSharingState>(
     chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
     { method: "PATCH", body: JSON.stringify(body) },
+    source,
   );
 }
 
-export function removeChatShareMember(conversationId: string, username: string) {
+export function removeChatShareMember(
+  conversationId: string,
+  username: string,
+  source?: ApiSource,
+) {
   return request<ChatSharingState>(
     chatSharingPath(conversationId, `/members/${encodeURIComponent(username)}`),
     { method: "DELETE" },
+    source,
   );
 }
 
-export function transferChatOwnership(conversationId: string, username: string) {
-  return request<ChatSharingState>(chatSharingPath(conversationId, "/transfer"), {
-    method: "POST",
-    body: JSON.stringify({ username }),
-  });
+export function transferChatOwnership(
+  conversationId: string,
+  username: string,
+  source?: ApiSource,
+) {
+  return request<ChatSharingState>(
+    chatSharingPath(conversationId, "/transfer"),
+    { method: "POST", body: JSON.stringify({ username }) },
+    source,
+  );
 }
 
 /** Result of redeeming a dataset share link — the target id and granted tier. */
@@ -3368,6 +3991,21 @@ export async function transcribeAudio(
     body: form,
     signal: options?.signal,
   });
+}
+
+/** Where one live dictation streams its audio, and the single-use key for it. */
+export interface LiveTranscriptionSession {
+  url: string;
+  model: string;
+  api_key: string;
+  max_seconds: number;
+}
+
+/** Ask for one live dictation stream; it fails where live dictation is not set up. */
+export async function startLiveTranscription(
+  signal?: AbortSignal,
+): Promise<LiveTranscriptionSession> {
+  return request<LiveTranscriptionSession>("/transcribe/live", { method: "POST", signal });
 }
 
 /** Bulk-delete the caller's pending (staged) uploads. */
@@ -3585,6 +4223,8 @@ export interface McpConnection {
   /** An i18n error key, or null. */
   last_error: string | null;
   tool_approvals: Record<string, McpToolApproval>;
+  /** True when the connection uses an access key that the user gave, so it has no sign-in. */
+  uses_key?: boolean;
   /** Set by the Mac app: an old remote row in the Mac's own database, to connect again on the hosted account. */
   legacy?: boolean;
 }
@@ -3604,6 +4244,8 @@ export interface McpDirectoryEntry {
   title: string;
   url: string;
   connected: boolean;
+  /** The directory group; an older backend sends none. */
+  category?: string;
 }
 
 /** One tool that an MCP server lists, with its approval mode. */
@@ -3629,11 +4271,17 @@ export function getMcpDirectory(source?: ApiSource) {
   return request<{ presets: McpDirectoryEntry[] }>("/mcp/connections/directory", undefined, source);
 }
 
-/** Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in. */
+/**
+ * Add a connection from a preset, or from a name and an HTTPS URL, and start its sign-in.
+ * An access key in ``credentials`` connects at once, with no sign-in.
+ * ``tool_approvals`` gives a new connection its first tool modes; ``*`` is the mode of every other tool.
+ * ``must_be_new`` refuses a name that a connection has already, and changes nothing.
+ */
 export function addMcpConnection(
-  body:
+  body: (
     | { preset: string; client: McpClientApp }
-    | { name: string; url: string; client: McpClientApp },
+    | { name: string; url: string; client: McpClientApp; credentials?: { token: string } }
+  ) & { tool_approvals?: Record<string, McpToolApproval>; must_be_new?: boolean },
   source?: ApiSource,
 ) {
   return request<McpConnectionStart>(
@@ -3691,6 +4339,11 @@ export function deleteMcpConnection(id: string, source?: ApiSource) {
   return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" }, source);
 }
 
+/** What a plugin's server runs and which values go where; a part that it does not have is left out. */
+export type LocalMcpApproval = Partial<
+  Record<"command" | "headers_helper" | "cwd" | "url" | "environment" | "values", string[]>
+>;
+
 /** One MCP server that the Mac app runs itself (``GET /local/mcp/servers``); never a secret. */
 export interface LocalMcpServer {
   name: string;
@@ -3701,6 +4354,28 @@ export interface LocalMcpServer {
   env: string[];
   url: string | null;
   enabled: boolean;
+  /** The CLI on this Mac that the server came from, or null for one the user added. */
+  source?: string | null;
+  /** The plugin that brings the server, and the server's name in it; null for the user's own. */
+  plugin?: string | null;
+  plugin_server?: string | null;
+  /** Names what a plugin's server runs now; "turn on" sends it, so it is for the command that the user saw. */
+  plugin_revision?: string | null;
+  /** The user did not approve yet what the plugin's server runs, so it is off until the user turns it on. */
+  waits_for_user?: boolean;
+  /** What the user approves with "turn on"; only for a server that waits. */
+  approval?: LocalMcpApproval | null;
+  /** The variables or headers whose values the Keychain holds. */
+  secret_names?: string[];
+  bearer_token_env_var?: string | null;
+  headers?: Record<string, string>;
+  headers_helper?: string | null;
+  scopes?: string[] | null;
+  oauth_resource?: string | null;
+  oauth?: { client_id: string | null } | null;
+  /** The only tools that a run can use, or null for all. */
+  enabled_tools?: string[] | null;
+  disabled_tools?: string[];
   tool_approvals: Record<string, McpToolApproval>;
   /** ``connected``, ``needs_auth``, ``failed``, ``disabled``, or null before the first probe. */
   status: string | null;
@@ -3723,6 +4398,60 @@ export function listLocalMcpServers() {
   return request<{ servers: LocalMcpServer[] }>("/local/mcp/servers");
 }
 
+/** The logo of an MCP server as a data URL, or null: by name on this Mac, by host for an account server. */
+export function getMcpServerIcon(server: { name: string } | { host: string }) {
+  return request<{ icon: string | null }>(
+    "name" in server
+      ? `${localMcpPath(server.name)}/icon`
+      : `/local/mcp/icon?host=${encodeURIComponent(server.host)}`,
+  );
+}
+
+/** One vendor setting of a CLI on this Mac. A secret's value is never sent: `stored` tells if there is one. */
+export type CliSettingsField = {
+  key: string;
+  kind: "toggle" | "number" | "text" | "path" | "folder" | "paths" | "flags" | "choice" | "secret";
+  group: "settings" | "sign_in";
+  value: boolean | number | string | string[] | null;
+  stored: boolean;
+  options: string[] | null;
+  min: number | null;
+  max: number | null;
+  available: boolean;
+  default: boolean | number | string | string[] | null;
+};
+
+export type CliSettings = {
+  provider_id: string;
+  /** The user's path to the program; null lets Skynet find it. */
+  program: string | null;
+  found_program: string | null;
+  env: Array<{ name: string; value: string }>;
+  fields: CliSettingsField[];
+};
+
+/** `env` replaces the whole set; a null in `values` clears that field. */
+export type CliSettingsChange = {
+  program?: string | null;
+  env?: Record<string, string>;
+  values?: Record<string, CliSettingsField["value"]>;
+};
+
+const cliSettingsPath = (id: string) => `/local/host-cli/providers/${encodeURIComponent(id)}/settings`;
+
+/** Read the settings of one CLI on this Mac. */
+export function getCliSettings(id: string) {
+  return request<CliSettings>(cliSettingsPath(id));
+}
+
+/** Change the settings of one CLI. A refused value rejects with `ApiError.code`, such as `env_credential`. */
+export function updateCliSettings(id: string, change: CliSettingsChange) {
+  return request<CliSettings>(cliSettingsPath(id), {
+    method: "PUT",
+    body: JSON.stringify(change),
+  });
+}
+
 /** Add one local MCP server. */
 export function addLocalMcpServer(body: LocalMcpServerInput) {
   return request<LocalMcpServer>("/local/mcp/servers", {
@@ -3734,7 +4463,11 @@ export function addLocalMcpServer(body: LocalMcpServerInput) {
 /** Replace some fields of one local server; ``tool_approvals`` replaces the whole map. */
 export function updateLocalMcpServer(
   name: string,
-  patch: { enabled?: boolean; tool_approvals?: Record<string, McpToolApproval> },
+  patch: {
+    enabled?: boolean;
+    plugin_revision?: string | null;
+    tool_approvals?: Record<string, McpToolApproval>;
+  },
 ) {
   return request<LocalMcpServer>(localMcpPath(name), {
     method: "PATCH",
@@ -3867,15 +4600,20 @@ export async function removeSharedAccess(kind: SharedItemKind, id: string) {
  *  the message's id, which a later `steer_applied` event or withdraw names. */
 export async function postAgentSteer(
   steerKey: string,
-  text: string,
+  message: Message,
   source?: ApiSource,
 ): Promise<string> {
+  const written = asWritten(message);
   const res = await request<{ id: string }>(
     "/optimizations/agent-steer",
     {
       method: "POST",
       signal: AbortSignal.timeout(30_000),
-      body: JSON.stringify({ steer_key: steerKey, text }),
+      body: JSON.stringify({
+        steer_key: steerKey,
+        text: written.text,
+        model_parts: partsToWire(written),
+      }),
     },
     source,
   );
@@ -3934,23 +4672,6 @@ export async function withdrawAgentSteers(
 export interface InterviewOption {
   label: string;
   description: string;
-}
-
-/** Coerce a raw `interview_done` options payload into typed, non-empty picks. */
-export function parseInterviewOptions(raw: unknown): InterviewOption[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((item) => {
-      if (item && typeof item === "object") {
-        const record = item as Record<string, unknown>;
-        return {
-          label: String(record.label ?? "").trim(),
-          description: String(record.description ?? "").trim(),
-        };
-      }
-      return { label: String(item ?? "").trim(), description: "" };
-    })
-    .filter((option) => option.label);
 }
 
 export interface PublicDashboardPoint {

@@ -7,10 +7,7 @@ Assumed environment:
     - Backend running on localhost:8000 (single Uvicorn worker is fine,
       use multiple workers for realistic load numbers)
     - PostgreSQL reachable from the backend
-    - The two POST /run write tests submit a real job (model from
-      ``LOAD_TEST_MODEL``, default ``openai/gpt-5.4-nano``) and cancel it
-      immediately to keep API spend negligible; the rest of the suite only
-      hits read/validation paths.
+    - The tests only read; they start no job and cost no model call.
 
 Latency thresholds assume a local dev machine with no network hop.
 Scale them up proportionally for remote deployments.
@@ -22,19 +19,15 @@ Run:
 from __future__ import annotations
 
 import asyncio
-import contextlib
-import os
 import statistics
 import time
 
 import httpx
 import pytest
-import requests  # type: ignore[import-untyped]
 
-from .conftest import backend_auth_headers, fund_account, requires_server, wait_for_terminal
+from .conftest import backend_auth_headers, requires_server
 
 BASE_URL = "http://localhost:8000"
-LOAD_TEST_MODEL = os.getenv("LOAD_TEST_MODEL", "openai/gpt-5.4-nano")
 
 
 async def _hammer(
@@ -161,159 +154,6 @@ class TestReadEndpointLoad:
         assert r["errors"] == 0, f"Errors: {r['errors']} — status codes: {r['status_codes']}"
         assert r["rps"] > 50, f"RPS too low: {r['rps']:.1f} (threshold 50)"
         assert r["p50"] < 0.5, f"p50 too high under rapid fire: {r['p50'] * 1000:.0f}ms"
-
-
-def _optimize_payload(username: str) -> dict:
-    """Build a minimal valid ``/optimize`` body: a prompt optimized on six pairs.
-
-    Args:
-        username: Owner the run is submitted for.
-
-    Returns:
-        A dict matching ``UnifiedRunRequest``.
-    """
-    return {
-        "name": "load-test-run",
-        "username": username,
-        "task": {
-            "objective": "Answer in one word.",
-            "artifact": {"kind": "dspy_program", "starting_version": "Answer briefly: "},
-        },
-        "data": {
-            "mode": "pairs",
-            "cases": [{"input": {"q": f"Q{i}?"}, "expected": f"A{i}"} for i in range(6)],
-            "input_fields": ["q"],
-        },
-        "optimizer": {"choice": "gepa"},
-        "models": {"reflection_model": {"name": LOAD_TEST_MODEL}},
-        "workspace": {
-            "run_code": 'def run(artifact, input):\n    return artifact + input["q"]\n',
-            "metric_code": "def score(input, output, expected=None):\n    return float(output == expected)\n",
-        },
-    }
-
-
-@pytest.mark.load
-@requires_server
-class TestWriteEndpointLoad:
-    """Concurrency tests for the mutating endpoints."""
-
-    def test_10_rapid_submissions_all_accepted(self):
-        """Verify 10 rapid valid submissions are all accepted with 201."""
-        fund_account("load-test-submit")
-        payload = _optimize_payload("load-test-submit")
-        r = asyncio.run(
-            _hammer(
-                "POST",
-                f"{BASE_URL}/optimize",
-                n=10,
-                concurrency=5,
-                json_body=payload,
-                username="load-test-submit",
-            ),
-        )
-        _print_results("POST /optimize (10 rapid submissions)", r)
-        assert r["status_codes"].get(201, 0) == 10, f"Expected all 10 accepted (201), got: {r['status_codes']}"
-
-        headers = backend_auth_headers("load-test-submit")
-        jobs = requests.get(
-            f"{BASE_URL}/optimizations?username=load-test-submit&limit=50",
-            headers=headers,
-            timeout=10,
-        ).json()
-        for job in jobs.get("items", []):
-            with contextlib.suppress(Exception):
-                requests.post(
-                    f"{BASE_URL}/optimizations/{job['optimization_id']}/cancel",
-                    headers=headers,
-                    timeout=5,
-                )
-                wait_for_terminal(job["optimization_id"], timeout=30, username="load-test-submit")
-                requests.delete(
-                    f"{BASE_URL}/optimizations/{job['optimization_id']}",
-                    headers=headers,
-                    timeout=5,
-                )
-
-    def test_50_invalid_submissions_all_rejected_as_422(self):
-        """Verify 50 malformed submissions are uniformly rejected with 422."""
-        bad_payload = {"username": "load-test-bad"}
-        r = asyncio.run(_hammer("POST", f"{BASE_URL}/optimize", n=50, concurrency=20, json_body=bad_payload))
-        _print_results("POST /optimize invalid (50 reqs, 20 concurrent)", r)
-        assert r["status_codes"].get(422, 0) == 50, f"Expected all 50 to be 422, got: {r['status_codes']}"
-        assert r["p50"] < 0.5, f"p50 too high for validation path: {r['p50'] * 1000:.0f}ms"
-        assert r["p99"] < 2.0, f"p99 too high for validation path: {r['p99'] * 1000:.0f}ms"
-
-
-@pytest.mark.load
-@requires_server
-class TestMixedWorkload:
-    """Mixed read/write load while a real background job is in flight."""
-
-    def test_read_endpoints_stay_healthy_while_job_runs(self):
-        """Verify read endpoints remain error-free while a real job is running."""
-        fund_account("load-test-mixed")
-        payload = _optimize_payload("load-test-mixed")
-        headers = backend_auth_headers("load-test-mixed")
-        r = requests.post(f"{BASE_URL}/optimize", headers=headers, json=payload, timeout=10)
-        assert r.status_code == 201, f"Background job submit failed: {r.status_code}"
-        job_id = r.json()["optimization_id"]
-
-        try:
-
-            async def mixed_load() -> dict:
-                """Hammer the read endpoints in parallel and return the per-route stats."""
-                return {
-                    "health": await _hammer(
-                        "GET",
-                        f"{BASE_URL}/health",
-                        n=50,
-                        concurrency=20,
-                        username="load-test-mixed",
-                    ),
-                    "queue": await _hammer(
-                        "GET",
-                        f"{BASE_URL}/queue",
-                        n=50,
-                        concurrency=20,
-                        username="load-test-mixed",
-                    ),
-                    "jobs": await _hammer(
-                        "GET",
-                        f"{BASE_URL}/optimizations?limit=5",
-                        n=50,
-                        concurrency=20,
-                        username="load-test-mixed",
-                    ),
-                    "detail": await _hammer(
-                        "GET",
-                        f"{BASE_URL}/optimizations/{job_id}",
-                        n=30,
-                        concurrency=10,
-                        username="load-test-mixed",
-                    ),
-                    "summary": await _hammer(
-                        "GET",
-                        f"{BASE_URL}/optimizations/{job_id}/summary",
-                        n=30,
-                        concurrency=10,
-                        username="load-test-mixed",
-                    ),
-                }
-
-            results = asyncio.run(mixed_load())
-            for name, result in results.items():
-                _print_results(f"Mixed: {name}", result)
-                assert result["errors"] == 0, f"{name} had {result['errors']} errors — codes: {result['status_codes']}"
-        finally:
-            with contextlib.suppress(Exception):
-                requests.post(
-                    f"{BASE_URL}/optimizations/{job_id}/cancel",
-                    headers=headers,
-                    timeout=5,
-                )
-                wait_for_terminal(job_id, timeout=30, username="load-test-mixed")
-                requests.delete(f"{BASE_URL}/optimizations/{job_id}", headers=headers, timeout=5)
 
 
 @pytest.mark.load

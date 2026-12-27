@@ -1,0 +1,50 @@
+
+<--- Last few GCs --->
+
+[40488:0x790240c000]       93 ms: Scavenge 38.8 (56.1) -> 38.6 (71.6) MB, pooled: 0 MB, 11.29 / 0.00 ms  (average mu = 0.919, current mu = 0.919) allocation failure; 
+[40488:0x790240c000]      106 ms: Mark-Compact (reduce) 40.0 (71.6) -> 39.9 (42.3) MB, pooled: 0 MB, 11.33 / 0.00 ms  (+ 0.2 ms in 0 steps since start of marking, biggest step 0.0 ms, walltime since start of marking 13 ms) (average mu = 0.842, current mu 
+
+<--- JS stacktrace --->
+
+FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory
+----- Native stack trace -----
+
+ 1: 0x102a9bf14 node::OOMErrorHandler(char const*, v8::OOMDetails const&) [/usr/local/bin/node]
+ 2: 0x102c794c4 v8::internal::V8::FatalProcessOutOfMemory(v8::internal::Isolate*, char const*, v8::OOMDetails const&) [/usr/local/bin/node]
+ 3: 0x102e88ad8 v8::internal::Heap::stack() [/usr/local/bin/node]
+ 4: 0x102e86e78 v8::internal::Heap::CollectGarbage(v8::internal::AllocationSpace, v8::internal::GarbageCollectionReason, v8::GCCallbackFlags) [/usr/local/bin/node]
+ 5: 0x102e10248 v8::internal::StackGuard::HandleInterrupts(v8::internal::StackGuard::InterruptLevel) [/usr/local/bin/node]
+ 6: 0x10327ae58 v8::internal::Runtime_StackGuard(int, unsigned long*, v8::internal::Isolate*) [/usr/local/bin/node]
+ 7: 0x10373ddf4 Builtins_CEntry_Return1_ArgvOnStack_NoBuiltinExit [/usr/local/bin/node]
+ 8: 0x1036e120c Builtins_ArrayPrototypePush [/usr/local/bin/node]
+ 9: 0x1036a8ef0 Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+10: 0x1036e7724 Builtins_GeneratorPrototypeNext [/usr/local/bin/node]
+11: 0x1036a6c0c Builtins_JSEntryTrampoline [/usr/local/bin/node]
+12: 0x1036a68f4 Builtins_JSEntry [/usr/local/bin/node]
+13: 0x102de08c4 v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&) [/usr/local/bin/node]
+14: 0x102de112c v8::internal::(anonymous namespace)::InvokeWithTryCatch(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&) [/usr/local/bin/node]
+15: 0x102de11f8 v8::internal::Execution::TryCall(v8::internal::Isolate*, v8::internal::Handle<v8::internal::Object>, v8::internal::Handle<v8::internal::Object>, int, v8::internal::Handle<v8::internal::Object>*, v8::internal::Execution::MessageHandling, v8::internal::MaybeHandle<v8::internal::Object>*) [/usr/local/bin/node]
+16: 0x103183f60 v8::internal::SourceTextModule::ExecuteModule(v8::internal::Isolate*, v8::internal::Handle<v8::internal::SourceTextModule>, v8::internal::MaybeHandle<v8::internal::Object>*) [/usr/local/bin/node]
+17: 0x1031837ac v8::internal::SourceTextModule::InnerModuleEvaluation(v8::internal::Isolate*, v8::internal::Handle<v8::internal::SourceTextModule>, v8::internal::ZoneForwardList<v8::internal::Handle<v8::internal::SourceTextModule>>*, unsigned int*) [/usr/local/bin/node]
+18: 0x1031832a4 v8::internal::SourceTextModule::Evaluate(v8::internal::Isolate*, v8::internal::Handle<v8::internal::SourceTextModule>) [/usr/local/bin/node]
+19: 0x10313f838 v8::internal::Module::Evaluate(v8::internal::Isolate*, v8::internal::Handle<v8::internal::Module>) [/usr/local/bin/node]
+20: 0x102c7fde4 v8::Module::Evaluate(v8::Local<v8::Context>) [/usr/local/bin/node]
+21: 0x102a4deac node::loader::ModuleWrap::Evaluate(v8::FunctionCallbackInfo<v8::Value> const&) [/usr/local/bin/node]
+22: 0x1036aaf98 Builtins_CallApiCallbackGeneric [/usr/local/bin/node]
+23: 0x1036a8ef0 Builtins_InterpreterEntryTrampoline [/usr/local/bin/node]
+24: 0x1036e5410 Builtins_AsyncFunctionAwaitResolveClosure [/usr/local/bin/node]
+25: 0x1037b0f78 Builtins_PromiseFulfillReactionJob [/usr/local/bin/node]
+26: 0x1036d56f4 Builtins_RunMicrotasks [/usr/local/bin/node]
+27: 0x1036a6af4 Builtins_JSRunMicrotasksEntry [/usr/local/bin/node]
+28: 0x102de0884 v8::internal::(anonymous namespace)::Invoke(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&) [/usr/local/bin/node]
+29: 0x102de112c v8::internal::(anonymous namespace)::InvokeWithTryCatch(v8::internal::Isolate*, v8::internal::(anonymous namespace)::InvokeParams const&) [/usr/local/bin/node]
+30: 0x102de1264 v8::internal::Execution::TryRunMicrotasks(v8::internal::Isolate*, v8::internal::MicrotaskQueue*) [/usr/local/bin/node]
+31: 0x102e0e4e4 v8::internal::MicrotaskQueue::RunMicrotasks(v8::internal::Isolate*) [/usr/local/bin/node]
+32: 0x102e0ec68 v8::internal::MicrotaskQueue::PerformCheckpoint(v8::Isolate*) [/usr/local/bin/node]
+33: 0x10299a878 node::InternalCallbackScope::Close() [/usr/local/bin/node]
+34: 0x10299a338 node::InternalCallbackScope::~InternalCallbackScope() [/usr/local/bin/node]
+35: 0x102a534bc node::StartExecution(node::Environment*, std::__1::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>) [/usr/local/bin/node]
+36: 0x10299eefc node::LoadEnvironment(node::Environment*, std::__1::function<v8::MaybeLocal<v8::Value> (node::StartExecutionCallbackInfo const&)>, std::__1::function<void (node::Environment*, v8::Local<v8::Value>, v8::Local<v8::Value>)>) [/usr/local/bin/node]
+37: 0x102ae66c8 node::NodeMainInstance::Run() [/usr/local/bin/node]
+38: 0x102a5707c node::Start(int, char**) [/usr/local/bin/node]
+39: 0x181f44d7c start [/usr/lib/dyld]

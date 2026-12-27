@@ -2,22 +2,19 @@
  * What blocks each wizard step, and so what blocks Run. Pure, so the gate the
  * wizard enforces is the gate the tests check, at every experience level.
  */
-import type { ModelConfig } from "@/shared/types/api";
 import { optimizersFor, type OptimizerCatalogResponse } from "@/shared/types/unified-run";
 
 import { inputsIssue } from "./inputs-mode";
 import {
   WIZARD_V2_STEPS,
   inputsRowCount,
+  optimizerModelsReady,
   repoCheckIssue,
   taskIssue,
   type RepoCheck,
   type WizardStepId,
   type WizardV2State,
 } from "./wizard-v2";
-
-const hasModel = (config: ModelConfig | null | undefined): config is ModelConfig =>
-  Boolean(config?.name.trim());
 
 /** The catalog entry for the current choice, when the catalog matches the setup. */
 function catalogOption(state: WizardV2State, catalog: OptimizerCatalogResponse | null) {
@@ -65,7 +62,7 @@ export function computeStepIssue(
       const option = catalogOption(state, catalog);
       if (option === null) return "submit.v2.optimizer.issue.choice";
       if (option && !option.available) return "submit.v2.optimizer.issue.unavailable";
-      if (!hasModel(optimizer.reflectionModel))
+      if (!optimizerModelsReady(state))
         return "submit.v2.optimizer.models.reflection.required";
       return null;
     }

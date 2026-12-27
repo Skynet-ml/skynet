@@ -13,7 +13,6 @@ import {
   GitBranch,
   Globe,
   Lock,
-  MagnifyingGlass,
   Plus,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
@@ -49,6 +48,7 @@ import { v2Msg } from "./ArtifactConfirmCard";
 import { ChoiceIconTile, type ChoiceIconGesture } from "./ChoiceIconTile";
 import { HostMark, RepoPicker } from "./RepoPicker";
 import { InfoTip, RepoSecretsField } from "./RepoSecretsField";
+import { SearchInput } from "@/shared/ui/search-input";
 
 /** GitHub's repository-name rule, the same one the create route checks. */
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
@@ -190,9 +190,9 @@ function SearchPick({
           inputRef.current?.focus();
         }}
       >
-        <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-3 py-2">
-          <MagnifyingGlass className="size-4 shrink-0 text-muted-foreground" />
-          <input
+        <div className="shrink-0 border-b border-border/50 p-2">
+          <SearchInput
+            size="sm"
             ref={inputRef}
             value={query}
             role="combobox"
@@ -228,9 +228,6 @@ function SearchPick({
               }
             }}
             placeholder={msg("submit.v2.repo.search_placeholder")}
-            autoComplete="off"
-            spellCheck={false}
-            className="min-h-[44px] flex-1 bg-transparent text-start text-base outline-none placeholder:text-muted-foreground/90 lg:min-h-0 lg:text-sm"
           />
         </div>
         <div
@@ -238,7 +235,7 @@ function SearchPick({
           id={`${id}-list`}
           role="listbox"
           aria-labelledby={`${id}-label`}
-          className="max-h-60 min-h-0 overflow-y-auto p-1"
+          className="max-h-60 min-h-0 overflow-y-auto edge-fade-y p-1"
         >
           {shown.map((o, i) => (
             <button
@@ -300,6 +297,8 @@ declare global {
     skynetDesktop?: {
       /** Open the native folder picker; null when the user cancels. */
       pickFolder?: () => Promise<string | null>;
+      /** Open Finder for the path of a settings field; null when the user cancels. */
+      pickPath?: (kind: "file" | "folder") => Promise<string | null>;
       /** Make ~/Documents/Skynet/<name>; null when the name is refused or taken. */
       createFolder?: (name: string) => Promise<string | null>;
       /** Tell the Mac app that the user signed out, so it shows its sign-in step at once. */
@@ -308,6 +307,12 @@ declare global {
       clisOnHost?: () => Promise<string[]>;
       /** Open a file inside a picked folder; `reveal` shows it in Finder. False when refused. */
       openFile?: (folder: string, file: string, reveal: boolean) => Promise<boolean>;
+      /** Put a file inside a picked folder on the clipboard. False when refused. */
+      copyFile?: (folder: string, file: string) => Promise<boolean>;
+      /** Put a file from another machine on the clipboard. False when refused. */
+      copyReceivedFile?: (name: string, bytes: Uint8Array) => Promise<boolean>;
+      /** Show a picked folder in Finder. False when refused. */
+      revealFolder?: (folder: string) => Promise<boolean>;
     };
   }
 }
@@ -705,7 +710,6 @@ export function RepoTargetCard({
           }}
           title={t("submit.v2.repo.source.new")}
           desc={t("submit.v2.repo.source.new_desc")}
-          gesture="add"
           icon={<NewRepoIcon className="size-5" />}
         />
         {offerFolder && (
@@ -739,13 +743,7 @@ export function RepoTargetCard({
             }}
             title={t("submit.v2.repo.source.new_folder")}
             desc={t("submit.v2.repo.source.new_folder_desc")}
-            gesture="add"
-            icon={
-              <FolderPlus
-                className="size-5 transition-transform duration-300 ease-out motion-safe:group-hover:scale-110 motion-reduce:transition-none"
-                aria-hidden="true"
-              />
-            }
+            icon={<FolderPlus className="size-5" aria-hidden="true" />}
           />
         )}
       </div>
@@ -1178,10 +1176,7 @@ function NewRepoIcon({ className }: { className?: string }) {
   return (
     <span
       aria-hidden="true"
-      className={cn(
-        "relative inline-flex transition-transform duration-300 ease-out motion-safe:group-hover:scale-110 motion-reduce:transition-none",
-        className,
-      )}
+      className={cn("relative inline-flex", className)}
     >
       <GitBranch className="size-full" />
       {/* GitBranch keeps its bottom-right corner empty and does not mirror in RTL. */}
@@ -1193,7 +1188,8 @@ function NewRepoIcon({ className }: { className?: string }) {
 /**
  * One way to start: a wide pressable row. Hover lifts it, lights a
  * glow under the cursor side and animates its icon; the chosen card keeps a primary
- * border, and its icon tile pops and sends out one ring.
+ * border, and its icon tile pops and sends out one ring. A card without a gesture
+ * shows a plus icon: it lifts like the others, but its icon has no motion of its own.
  */
 function SourceCard({
   selected,
@@ -1209,7 +1205,7 @@ function SourceCard({
   title: string;
   desc: string;
   icon: ReactNode;
-  gesture: ChoiceIconGesture;
+  gesture?: ChoiceIconGesture;
   disabled?: boolean;
 }) {
   return (
@@ -1222,7 +1218,7 @@ function SourceCard({
         "group relative isolate flex min-h-20 flex-1 cursor-pointer items-center gap-4 overflow-hidden rounded-xl border bg-card px-5 py-4 text-start outline-none",
         "transition-[translate,scale,border-color,box-shadow,background-color] duration-300 ease-out motion-reduce:transition-none",
         "hover:-translate-y-0.5 hover:shadow-[0_10px_30px_-12px] hover:shadow-primary-fill/40 active:translate-y-0 active:scale-[0.99] motion-reduce:hover:translate-y-0",
-        "focus-visible:ring-[3px] focus-visible:ring-ring/50",
+        "focus-visible:ring-2 focus-visible:ring-ring",
         "disabled:pointer-events-none disabled:opacity-60",
         selected
           ? "border-primary-fill bg-primary-fill/5 shadow-[0_0_0_1px] shadow-primary-fill/40"

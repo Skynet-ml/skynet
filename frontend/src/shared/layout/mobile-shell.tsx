@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChatsCircle, Compass, House, UserCircle, type Icon } from "@/shared/ui/icons";
+import { ChatsCircle, Compass, House, UserCircle, type FillableIcon } from "@/shared/ui/icons";
 import { GlobalSearch } from "@/shared/layout/global-search";
 import { AccountMenu } from "@/shared/layout/account-menu";
 import { PageContainer } from "@/shared/layout/page-container";
@@ -37,7 +37,7 @@ function TabLink({
   setupAnchor,
 }: {
   href: string;
-  icon: Icon;
+  icon: FillableIcon;
   label: string;
   active: boolean;
   /** ``data-setup`` anchor for the tab a first-login setup stop points at. */
@@ -79,12 +79,12 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
       }}
     >
       <header
-        className="fixed inset-x-0 top-0 z-30 flex h-[var(--header-height)] items-center justify-between border-b border-border/40 bg-background/80 px-3 backdrop-blur-xl"
+        className="fixed inset-x-0 top-0 z-30 flex h-[var(--header-height)] items-center justify-between border-b border-border/40 bg-background/80 px-2 backdrop-blur-xl"
         dir="ltr"
       >
         <Link
           href="/"
-          className="text-sm font-bold uppercase tracking-[0.14em] text-foreground"
+          className="inline-flex items-center text-sm font-bold uppercase tracking-[0.14em] text-foreground"
           style={{ fontFamily: "var(--font-ui)" }}
         >
           {APP_NAME}
@@ -98,7 +98,7 @@ export function MobileShell({ children }: { children: React.ReactNode }) {
       </header>
 
       <main
-        className="min-w-0 flex-1 pt-[var(--header-height)] pb-[var(--tabbar-height)]"
+        className="page-step-back min-w-0 flex-1 pt-[var(--header-height)] pb-[var(--tabbar-height)]"
         dir={dir}
       >
         {/* The chat fills the whole area, as in the desktop shell. */}

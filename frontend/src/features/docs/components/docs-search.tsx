@@ -13,6 +13,7 @@ import {
 import type { Icon } from "@/shared/ui/icons";
 import { Kbd } from "@/shared/ui/kbd";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
+import { useIsMac } from "@/shared/hooks/use-is-mac";
 import { buildBm25Index, isStrongMatch, searchBm25, type Bm25Field } from "@/shared/lib/bm25";
 import { cn } from "@/shared/lib/utils";
 import {
@@ -24,6 +25,7 @@ import {
 } from "@/shared/ui/primitives/dialog";
 import { fillChrome, type DocsChrome } from "../lib/chrome";
 import { DocsAgentPanel, type DocsAgentRequest } from "./docs-agent-panel";
+import { SEARCH_BAR_CLASS } from "@/shared/ui/search-input";
 
 interface SearchEntry {
   href: string;
@@ -96,6 +98,12 @@ function toItems(entries: SearchEntry[]): SearchItem[] {
   ]);
 }
 
+/** Scroll the list to a row. The first row has its group label above it, so it shows the top. */
+function showRow(list: HTMLElement | null, position: number) {
+  if (position === 0 && list) list.scrollTop = 0;
+  else document.getElementById(`docs-search-${position}`)?.scrollIntoView({ block: "nearest" });
+}
+
 /**
  * The docs search and ask box: Cmd/Ctrl+K opens a palette that ranks pages and
  * headings with BM25, and its last row sends the text to the docs agent.
@@ -127,6 +135,7 @@ export function DocsSearch({
     | "agentSend"
   >;
 }) {
+  const modKey = useIsMac() ? "⌘" : "Ctrl";
   const router = useRouter();
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
@@ -136,6 +145,7 @@ export function DocsSearch({
   const [panelOpen, setPanelOpen] = React.useState(false);
   const [request, setRequest] = React.useState<DocsAgentRequest | null>(null);
   const inputRef = React.useRef<HTMLInputElement | null>(null);
+  const listRef = React.useRef<HTMLDivElement | null>(null);
 
   React.useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -206,7 +216,18 @@ export function DocsSearch({
 
   React.useEffect(() => {
     setActiveIndex(defaultIndex);
+    // Enter acts on this row, so it must be in view, also when the index loads late.
+    showRow(listRef.current, defaultIndex);
   }, [defaultIndex, query]);
+
+  const activeId = filteredItems[activeIndex] ? `docs-search-${activeIndex}` : undefined;
+  // Only the arrow keys and a new query scroll to a row. The rows listen to mousemove, not
+  // mouseenter: a scroll moves rows under a still pointer, and mouseenter would then take the
+  // selection back.
+  const moveTo = (position: number) => {
+    setActiveIndex(position);
+    showRow(listRef.current, position);
+  };
 
   const selectItem = (item: SearchItem) => {
     setOpen(false);
@@ -222,10 +243,10 @@ export function DocsSearch({
     const count = Math.max(filteredItems.length, 1);
     if (event.key === "ArrowDown") {
       event.preventDefault();
-      setActiveIndex((index) => (index + 1) % count);
+      moveTo((activeIndex + 1) % count);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
-      setActiveIndex((index) => (index - 1 + count) % count);
+      moveTo((activeIndex - 1 + count) % count);
     } else if (event.key === "Enter" && filteredItems[activeIndex]) {
       event.preventDefault();
       selectItem(filteredItems[activeIndex]);
@@ -243,7 +264,10 @@ export function DocsSearch({
             type="button"
             onClick={() => setOpen(true)}
             dir={dir}
-            className="group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 rounded-xl border border-border/70 bg-background/80 px-2.5 text-muted-foreground shadow-none transition-[background-color,border-color,color,box-shadow] duration-150 hover:border-border hover:bg-accent/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/35 lg:h-8 lg:w-64 lg:justify-between"
+            className={cn(
+              SEARCH_BAR_CLASS,
+              "group inline-flex size-[44px] shrink-0 items-center justify-center gap-3 px-2.5 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:h-8 lg:w-64 lg:justify-between",
+            )}
             aria-label={labels.searchPlaceholder}
             aria-keyshortcuts="Control+K Meta+K"
             aria-haspopup="dialog"
@@ -267,7 +291,7 @@ export function DocsSearch({
               className="hidden shrink-0 items-center gap-1 lg:flex"
               aria-hidden="true"
             >
-              <Kbd>{"⌘"}</Kbd>
+              <Kbd>{modKey}</Kbd>
               <Kbd>{"K"}</Kbd>
             </span>
           </button>
@@ -287,9 +311,9 @@ export function DocsSearch({
             <DialogTitle>{labels.search}</DialogTitle>
             <DialogDescription>{labels.searchPlaceholder}</DialogDescription>
           </DialogHeader>
-          <div className="group flex h-[58px] items-center gap-3 border-b border-border/60 px-4 focus-within:bg-white/50 dark:focus-within:bg-white/5">
+          <div className="flex h-12 items-center gap-2.5 border-b border-border/60 px-4">
             <MagnifyingGlass
-              className="size-5 shrink-0 text-primary/60 transition-colors group-focus-within:text-primary"
+              className="size-4 shrink-0 text-muted-foreground"
               aria-hidden="true"
             />
             <input
@@ -301,23 +325,22 @@ export function DocsSearch({
               placeholder={labels.searchPlaceholder}
               aria-label={labels.searchPlaceholder}
               aria-controls="docs-search-results"
-              aria-activedescendant={
-                filteredItems[activeIndex] ? `docs-search-${activeIndex}` : undefined
-              }
+              aria-activedescendant={activeId}
               role="combobox"
               aria-expanded="true"
               autoComplete="off"
               spellCheck={false}
               dir={dir}
-              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.95rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground/90"
+              className="h-full min-w-0 flex-1 bg-transparent text-start text-[0.9rem] text-foreground outline-none placeholder:text-start placeholder:text-muted-foreground/90"
             />
           </div>
 
           <div
+            ref={listRef}
             id="docs-search-results"
             role="listbox"
             aria-label={labels.search}
-            className="max-h-[min(28rem,60vh)] overflow-y-auto p-2"
+            className="max-h-[min(28rem,60vh)] overflow-y-auto edge-fade-y p-2"
           >
             {status === null ? (
               [...groups, ...(askItem ? [ASK_ID] : [])].map((group) => {
@@ -332,7 +355,7 @@ export function DocsSearch({
                     )}
                   >
                     {!isAsk && (
-                      <p className="px-2 pb-1.5 pt-2 text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/65">
+                      <p className="px-2 pb-1.5 pt-2 text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
                         {group}
                       </p>
                     )}
@@ -348,10 +371,10 @@ export function DocsSearch({
                             type="button"
                             role="option"
                             aria-selected={selected}
-                            onMouseEnter={() => setActiveIndex(position)}
+                            onMouseMove={() => setActiveIndex(position)}
                             onClick={() => selectItem(item)}
                             className={cn(
-                              "group/item flex w-full items-center gap-3 rounded-xl px-2.5 py-2 text-start outline-none transition-[background-color,color] duration-100",
+                              "group/item flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-start outline-none transition-[background-color,color] duration-100",
                               selected
                                 ? "bg-primary-fill/[0.09] text-foreground"
                                 : "text-foreground/80 hover:bg-accent/55",
@@ -359,7 +382,7 @@ export function DocsSearch({
                           >
                             <span
                               className={cn(
-                                "flex size-9 shrink-0 items-center justify-center rounded-xl transition-colors duration-100",
+                                "flex size-9 shrink-0 items-center justify-center rounded-lg transition-colors duration-100",
                                 selected
                                   ? "bg-primary-fill/[0.12] text-primary"
                                   : "bg-muted/70 text-muted-foreground group-hover/item:text-primary",
@@ -373,7 +396,7 @@ export function DocsSearch({
                               </span>
                               <span
                                 dir="auto"
-                                className="mt-0.5 block truncate text-start text-xs text-muted-foreground/75"
+                                className="mt-0.5 block truncate text-start text-xs text-muted-foreground"
                               >
                                 {item.description}
                               </span>

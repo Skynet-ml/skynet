@@ -36,8 +36,9 @@ function isWordStart(text: string, index: number): boolean {
  *   A positive score for a match (higher is better), or 0 for no match.
  */
 export function fuzzyScore(query: string, text: string): number {
-  const q = query.toLowerCase();
-  const t = text.toLowerCase();
+  // The Turkish "İ" becomes two characters in lower case; "I" keeps the length and gives the same letter.
+  const q = query.replaceAll("İ", "I").toLowerCase();
+  const t = text.replaceAll("İ", "I").toLowerCase();
   // Some characters change length in lower case; then the indexes do not line up.
   if (!q || q.length > t.length || t.length !== text.length) return 0;
 

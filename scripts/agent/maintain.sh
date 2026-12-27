@@ -128,7 +128,10 @@ fi
 
 # --- Database migrations -----------------------------------------------------
 echo "--> alembic heads"
-heads="$(cd backend && uv run --frozen alembic heads 2>/dev/null | grep -c '(head)' || true)"
+# A sync through a symlinked env would change it for every other worktree.
+sync_flag=--frozen
+[ -L backend/.venv ] && sync_flag=--no-sync
+heads="$(cd backend && uv run "$sync_flag" alembic heads 2>/dev/null | grep -c '(head)' || true)"
 case "$heads" in
   1) record OK "alembic heads" "one head" ;;
   0) record WARN "alembic heads" "could not read heads" ;;

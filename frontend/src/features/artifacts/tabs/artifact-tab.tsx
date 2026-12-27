@@ -2,6 +2,7 @@
 
 import * as React from "react";
 
+import type { Message } from "@/shared/ui/agent/model-parts";
 import { msg } from "@/shared/lib/messages";
 import { Dialog, DialogContent, DialogTitle } from "@/shared/ui/primitives/dialog";
 
@@ -27,7 +28,7 @@ export function ArtifactDialog({
   onClose: () => void;
   onVersion: (version: number | null) => void;
   onTitle?: (title: string) => void;
-  onSendError?: (prompt: string) => void;
+  onSendError?: (prompt: Message) => void;
   /** Bring the chat on screen for "Show in chat" and "Send to agent". */
   onShowChat?: () => void;
 }) {

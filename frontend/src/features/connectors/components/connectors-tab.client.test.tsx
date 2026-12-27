@@ -204,7 +204,9 @@ void test("a sign-in deep link frames the preset connect button until the first 
       await React.act(() => new Promise((done) => setTimeout(done, 50)));
       const button = container.querySelector<HTMLButtonElement>('[data-mcp-connect="notion"]');
       assert.ok(button, "the Notion connect button shows");
-      assert.match(button.className, /ring-2/);
+      // The whole card gets the frame, and the button is inside it.
+      const card = button.closest("li")!;
+      assert.match(card.className, /ring-2/);
       const mask = () => document.body.querySelector(':scope > div[aria-hidden="true"].fixed');
       assert.ok(mask(), "the spotlight dims the page");
       // A boolean check: a failed equal on two jsdom nodes prints both trees and does not finish.
@@ -219,7 +221,7 @@ void test("a sign-in deep link frames the preset connect button until the first 
         );
       });
       assert.ok(!mask(), `${end} leaves the page dimmed`);
-      assert.doesNotMatch(button.className, /ring-2/, end);
+      assert.doesNotMatch(card.className, /ring-2/, end);
     } finally {
       await React.act(async () => root.unmount());
       container.remove();
@@ -248,11 +250,9 @@ void test("the import menu lists linked providers from the link status, and alwa
   );
 });
 
-void test("the Mac app shows Remote and Local tabs, Remote open first, also after a deep link", async () => {
+void test("the Mac app shows one list with no tabs, also after a deep link", async () => {
   const env = dom.window as unknown as { __APP_ENV__?: unknown };
   env.__APP_ENV__ = { apiUrl: "https://api.example.test", localMode: true };
-  const selected = (container: HTMLElement) =>
-    container.querySelector('[role="tab"][aria-selected="true"]')?.textContent ?? "";
   try {
     for (const deepLink of [false, true]) {
       gets.length = 0;
@@ -274,9 +274,7 @@ void test("the Mac app shows Remote and Local tabs, Remote open first, also afte
         await React.act(async () => root.render(tree(false)));
         if (deepLink) await React.act(async () => settings!.openTo("connectors", "github"));
         await React.act(async () => root.render(tree(true)));
-        const tabs = [...container.querySelectorAll('[role="tab"]')].map((t) => t.textContent);
-        assert.deepEqual(tabs, ["Remote servers", "Local servers"]);
-        assert.equal(selected(container), "Remote servers");
+        assert.equal(container.querySelectorAll('[role="tab"]').length, 0);
         assert.ok(container.querySelector('[data-setup="connectors"]'), "the tour marker shows");
       } finally {
         await React.act(async () => root.unmount());

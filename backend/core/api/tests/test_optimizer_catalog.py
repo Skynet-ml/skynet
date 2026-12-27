@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+from ...i18n import t, t_locale
+from ...service_gateway.optimization.blackbox import container_sandbox, sandbox
 from ...service_gateway.optimization.blackbox import service as _bb_service
+from ..remote_mcp_repo import engine_choices, engine_issues
 from .test_submissions_router import _FakeJobStore, make_client
 
 
@@ -94,6 +97,95 @@ def test_missing_sandbox_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert body["sandbox_available"] is False
     assert body["sandbox_reason"] == "no sandbox here"
+
+
+def test_a_hosted_sandbox_problem_does_not_block_the_engines_without_a_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a local run needs the sandbox for GEPA and Best-of-N, so a hosted deployment still offers both."""
+    client = make_client(_FakeJobStore(), monkeypatch=monkeypatch)
+    monkeypatch.setattr(_bb_service.settings, "local_mode", False)
+    monkeypatch.setattr(_bb_service, "agent_target_unavailable_reason", lambda _settings: "no sandbox here")
+    monkeypatch.setattr(_bb_service, "native_runtime_unavailable_reason", lambda _runtime, _settings: "no sandbox here")
+
+    body = client.get("/optimizers", params={"data_mode": "pairs"}).json()
+
+    available = {option["id"]: option["available"] for option in body["options"]}
+    assert available["gepa"] is True
+    assert available["best_of_n"] is True
+    assert available["autoresearch"] is False
+
+
+@pytest.mark.parametrize("provider", ["docker", "apple_container"])
+def test_each_request_asks_the_local_sandbox_again(monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    """A user who starts Docker and comes back at once sees every engine, and one request asks Docker once.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        provider: The local sandbox provider.
+    """
+    answers = [t("sandbox.docker_unavailable"), None]
+    probe = (sandbox, "_probe_docker") if provider == "docker" else (container_sandbox, "_probe_container")
+    client = make_client(_FakeJobStore(), monkeypatch=monkeypatch)
+    monkeypatch.setattr(_bb_service.settings, "local_mode", True)
+    monkeypatch.setattr(_bb_service.settings, "local_sandbox_provider", provider)
+    monkeypatch.setattr(*probe, lambda _settings: answers.pop(0))
+
+    before, after = (client.get("/optimizers", params={"data_mode": "pairs"}).json() for _ in range(2))
+
+    assert {option["available"] for option in before["options"]} == {False}
+    assert {option["available"] for option in after["options"]} == {True}
+    assert answers == []
+
+
+@pytest.mark.parametrize("locale", ["en", "he"])
+def test_the_engine_list_and_the_agent_tools_word_the_docker_step(monkeypatch: pytest.MonkeyPatch, locale: str) -> None:
+    """The engine list follows the caller's language, and the agent tools always speak English.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        locale: The language of the caller.
+    """
+    reason = t("sandbox.docker_not_installed")
+    client = make_client(_FakeJobStore(), monkeypatch=monkeypatch)
+    monkeypatch.setattr(_bb_service.settings, "local_mode", True)
+    monkeypatch.setattr(_bb_service, "agent_target_unavailable_reason", lambda _settings: reason)
+    monkeypatch.setattr(_bb_service, "native_runtime_unavailable_reason", lambda _runtime, _settings: reason)
+
+    body = client.get("/blackbox/engines", headers={"Accept-Language": locale}).json()
+
+    assert body["sandbox_reason"] == t_locale(locale, "sandbox.docker_not_installed")
+    (issue,) = engine_issues({"engine": {"engine": "gepa"}})
+    assert issue.endswith(t_locale("en", "sandbox.docker_not_installed"))
+    assert not any(choice["available"] for choice in engine_choices())
+
+
+@pytest.mark.parametrize("locale", ["en", "he"])
+def test_a_local_run_without_docker_blocks_every_engine_in_the_screen_language(
+    monkeypatch: pytest.MonkeyPatch, locale: str
+) -> None:
+    """Each engine opens a local box, so each one shows the Docker step in the language of the screen.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        locale: The language of the screen.
+    """
+    reason = t("sandbox.docker_not_installed")
+    client = make_client(_FakeJobStore(), monkeypatch=monkeypatch)
+    monkeypatch.setattr(_bb_service.settings, "local_mode", True)
+    monkeypatch.setattr(_bb_service, "agent_target_unavailable_reason", lambda _settings: reason)
+    monkeypatch.setattr(_bb_service, "native_runtime_unavailable_reason", lambda _runtime, _settings: reason)
+
+    body = client.get("/optimizers", params={"data_mode": "pairs"}, headers={"Accept-Language": locale}).json()
+
+    expected = t_locale(locale, "sandbox.docker_not_installed")
+    assert body["sandbox_reason"] == expected
+    assert {option["id"] for option in body["options"]} == {
+        "auto",
+        "gepa",
+        "best_of_n",
+        "autoresearch",
+        "shinka_evolve",
+    }
+    assert {(option["available"], option["unavailable_reason"]) for option in body["options"]} == {(False, expected)}
 
 
 @pytest.mark.parametrize(

@@ -195,6 +195,45 @@ def test_vercel_pending_reason_logs_once_per_operation_and_reason(
     assert "op-2" not in sweeper._logged_pending_reasons
 
 
+def test_the_usage_job_settles_ended_chat_images_without_a_provider_token(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """End the charge for saved chat sandboxes in each tick, also after a failed one.
+
+    Args:
+        monkeypatch: Test-owned dependency and settings replacements.
+        caplog: Captured log records.
+    """
+    answers: list[Any] = [ConnectionError("no database"), 2]
+
+    def settle(_engine: Any) -> int:
+        """Fail once, then settle two images.
+
+        Args:
+            _engine: The database.
+
+        Returns:
+            The number of images.
+        """
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(obs, "BudgetService", lambda **kwargs: object())
+    monkeypatch.setattr(obs, "OpenRouterUsageReconciler", _paged_reconciler([[], []]))
+    monkeypatch.setattr(obs, "settle_ended_storage", settle)
+    monkeypatch.setattr(obs.settings, "vercel_token", None)
+    caplog.set_level(logging.INFO, logger=obs.logger.name)
+    sweeper = obs.OrphanRecoverySweeper(_OrphanStore())
+
+    for _ in range(2):
+        sweeper._reconcile_sandbox_usage(object())
+
+    assert "Ended chat sandbox images were not settled: ConnectionError" in caplog.messages
+    assert "Settled the storage of 2 ended chat sandbox image(s)" in caplog.messages
+
+
 def test_model_pending_reason_logs_once_per_operation_and_reason(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:

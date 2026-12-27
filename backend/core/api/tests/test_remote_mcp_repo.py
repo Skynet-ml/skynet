@@ -30,9 +30,10 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.budgets import CHUNK_CENTS, BudgetConflictError
 from ...config import settings
-from ...connectors.github_repo import RepoFetchError
+from ...connectors.github_repo import LoadedToken, RepoFetchError
 from ...models.hardening import HardeningJobModel
 from ...service_gateway.agents.workspace_tools import ASCENT_TOML_EXAMPLE, METRIC_GUIDE
+from ...service_gateway.optimization.blackbox import service as _bb_service
 from ...service_gateway.optimization.blackbox.repo_constraints import CONSTRAINTS_REQUIRED
 from ...storage.models import Base, BillingProviderKeyModel, JobModel, McpRunDraftModel, UserModel
 from .. import remote_mcp_repo, submission_idempotency
@@ -76,7 +77,7 @@ def harness(monkeypatch: pytest.MonkeyPatch) -> Any:
     _seed_token(engine, WRITE_TOKEN, "runs:read runs:write", "mg_write")
     calls: dict[str, Any] = {"submits": []}
     tree = {"entries": [{"path": "src", "type": "dir"}, {"path": "src/app.py", "type": "file"}], "truncated": False}
-    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda job_store, username: "gh")
+    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda job_store, username: LoadedToken("gh"))
     monkeypatch.setattr(remote_mcp_repo.github, "tree_entries", lambda token, name, ref: tree)
     # A Mac app test reads the same tree with the Mac's git.
     monkeypatch.setattr(remote_mcp_repo.git_access, "tree_entries", lambda method, name, ref: tree)
@@ -915,6 +916,8 @@ def test_local_preflight_with_a_limit_makes_a_capped_budget(preflight: Any, monk
     """Cap a Mac app run's budget at the limit the agent gives, as the wizard submit does (SKY-1144)."""
     client, engine, record = preflight
     monkeypatch.setattr(settings, "local_mode", True)
+    # A local run of any engine needs the Docker of the computer, and this test is about the budget.
+    monkeypatch.setattr(_bb_service, "agent_target_unavailable_reason", lambda _settings: None)
     monkeypatch.setattr(remote_mcp_repo.git_access, "method_for", lambda provider: "gh")
     key = Fernet.generate_key()
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(key.decode("utf-8")))
@@ -1806,19 +1809,22 @@ def test_the_drain_waits_for_a_background_score_and_the_registry_releases_it(
     _wait_for_thread("repo-judge-score")
 
 
-def test_the_drain_stops_at_its_bound_when_a_score_hangs(judge: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Return at the bound with the count of scores that still run, so the shutdown is not stuck."""
+@pytest.mark.parametrize(("bound", "waited"), [(0.2, 0.0), (60, 59.8), (60, 90.0)])
+def test_the_drain_stops_at_its_bound_when_a_score_hangs(
+    judge: Any, monkeypatch: pytest.MonkeyPatch, bound: float, waited: float
+) -> None:
+    """Return at the bound with the count of scores that still run, so the shutdown is not stuck; earlier waiting counts."""
     client, _engine, _record = judge
     draft_id = _complete_draft(client)
     monkeypatch.setattr(remote_mcp_repo, "_IN_FLIGHT", set())
     monkeypatch.setattr(remote_mcp_repo, "_JUDGE_ANSWER_SECONDS", 0.2)
-    monkeypatch.setattr(remote_mcp_repo, "_DRAIN_SECONDS", 0.2)
+    monkeypatch.setattr(remote_mcp_repo, "_DRAIN_SECONDS", bound)
     slow = _SlowJudge({"status": "scored", "score": 0.75})
     monkeypatch.setattr(remote_mcp_repo, "judge_call", slow)
     assert _payload(_judge(client, draft_id))["status"] == "in_progress"
     assert slow.started.wait(10)
     started = time.monotonic()
-    assert remote_mcp_repo.drain_judge_scores() == 1
+    assert remote_mcp_repo.drain_judge_scores(waited) == 1
     assert time.monotonic() - started < 5
     slow.release.set()
     _wait_for_thread("repo-judge-score")
@@ -1956,7 +1962,9 @@ def _refuse_every_tree_read(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
         host: The host's display name.
     """
     monkeypatch.setattr(settings, "local_mode", True)
-    monkeypatch.setattr(remote_mcp_repo, "_github_token", lambda job_store, username, provider="github": None)
+    monkeypatch.setattr(
+        remote_mcp_repo, "_github_token", lambda job_store, username, provider="github": LoadedToken(None)
+    )
 
     def refused(token: str | None, name: str, ref: str) -> dict[str, Any]:
         """Answer like a host that hides a private repository."""

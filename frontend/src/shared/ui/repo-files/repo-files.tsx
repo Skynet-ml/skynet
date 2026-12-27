@@ -18,10 +18,8 @@ import {
   type CSSProperties,
   type ReactNode,
 } from "react";
-import { DotsThree, Folders, MagnifyingGlass } from "@/shared/ui/icons";
+import { DotsThree, Folders } from "@/shared/ui/icons";
 import { Button } from "@/shared/ui/primitives/button";
-import { Input } from "@/shared/ui/primitives/input";
-import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { FileTreeList, type FileTreeRowLook } from "@/shared/ui/file-tree";
 import type { FileTreeNode } from "@/shared/ui/file-tree-model";
 import { CODE_HIGHLIGHT_SPECS } from "@/shared/ui/code-highlight-style";
@@ -37,6 +35,7 @@ import {
 } from "./diff-colors";
 import { foldRows, mergeLineSpans, splitRows, type FoldedGap, type NumberedRow } from "./diff-rows";
 import type { HighlightToken } from "./highlight";
+import { SearchInput } from "@/shared/ui/search-input";
 
 // Unchanged lines kept on each side of a change.
 const DIFF_CONTEXT_LINES = 3;
@@ -111,7 +110,8 @@ const SPEC_STYLE: CSSProperties[] = CODE_HIGHLIGHT_SPECS.map((spec) => ({
   fontStyle: spec.fontStyle,
 }));
 
-/** The added and removed line counts of a change, in green and red. */
+/** The added and removed line counts of a change, in green and red. A selected row
+    is a tomato fill that hides both colors, so there they take the row's text color. */
 export function ChangeCounts({ added, removed }: { added: number; removed: number }) {
   if (!added && !removed) return null;
   return (
@@ -122,9 +122,9 @@ export function ChangeCounts({ added, removed }: { added: number; removed: numbe
         {formatMsg("optimization.blackbox.repo.browser.counts_aria", { added, removed })}
       </span>
       <span aria-hidden="true" dir="ltr">
-        {added > 0 && <span style={{ color: ADDED_FG }}>+{added}</span>}
+        {added > 0 && <span className="text-[var(--diff-added-text)] in-[.on-primary]:text-inherit">+{added}</span>}
         {added > 0 && removed > 0 && " "}
-        {removed > 0 && <span style={{ color: REMOVED_FG }}>−{removed}</span>}
+        {removed > 0 && <span className="text-[var(--diff-removed-text)] in-[.on-primary]:text-inherit">−{removed}</span>}
       </span>
     </span>
   );
@@ -454,7 +454,7 @@ export const DiffView = memo(function DiffView({
         });
       }}
       className={cn(
-        "relative max-h-[32rem] overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45 rounded-lg border border-border/50 bg-muted/30 py-2 font-mono text-[0.8125rem] leading-relaxed",
+        "relative max-h-[32rem] overflow-auto outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring rounded-lg border border-border/50 bg-muted/30 py-2 font-mono text-[0.8125rem] leading-relaxed",
         className,
       )}
       dir="ltr"
@@ -473,7 +473,7 @@ export const DiffView = memo(function DiffView({
                   ? formatMsg("optimization.blackbox.repo.browser.fold_aria", { from, to })
                   : undefined
               }
-              className="my-0.5 flex min-h-8 w-full cursor-pointer items-center gap-2 bg-muted/60 ps-4 pe-3 text-start font-sans text-[0.6875rem] text-foreground/70 transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/45 lg:min-h-6"
+              className="my-0.5 flex min-h-8 w-full cursor-pointer items-center gap-2 bg-muted/60 ps-4 pe-3 text-start font-sans text-[0.6875rem] text-foreground/70 transition-colors duration-150 hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring lg:min-h-6"
             >
               <DotsThree className="size-3.5 shrink-0" aria-hidden="true" />
               <span dir="auto">
@@ -559,26 +559,21 @@ function FileTree<N extends FileTreeNode>({
   const [filter, setFilter] = useState("");
   return (
     <div className={cn("flex min-h-0 flex-col gap-2", fill && "h-full")}>
-      <div className="relative">
-        <MagnifyingGlass
-          className="pointer-events-none absolute start-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-          aria-hidden="true"
-        />
-        <Input
-          type="search"
-          value={filter}
-          onChange={(event) => setFilter(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Escape" && filter) {
-              event.stopPropagation();
-              setFilter("");
-            }
-          }}
-          placeholder={msg("optimization.blackbox.repo.browser.filter")}
-          aria-label={msg("optimization.blackbox.repo.browser.filter_aria")}
-          className={cn(TOUCH_FIELD_SM, "ps-8 text-xs md:text-xs")}
-        />
-      </div>
+      <SearchInput
+        size="sm"
+        type="search"
+        onClear={() => setFilter("")}
+        value={filter}
+        onChange={(event) => setFilter(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && filter) {
+            event.stopPropagation();
+            setFilter("");
+          }
+        }}
+        placeholder={msg("optimization.blackbox.repo.browser.filter")}
+        aria-label={msg("optimization.blackbox.repo.browser.filter_aria")}
+      />
       <div
         className={cn(
           "min-h-0 overflow-auto rounded-md",

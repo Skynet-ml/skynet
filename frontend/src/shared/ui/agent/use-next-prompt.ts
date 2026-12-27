@@ -3,6 +3,7 @@
 import * as React from "react";
 
 import { fetchNextPromptSuggestion } from "@/shared/lib/api";
+import { useDevicePrefs } from "@/shared/lib/device-prefs";
 import { useLocale } from "@/shared/providers";
 
 import {
@@ -71,6 +72,7 @@ export function useNextPrompt({
   provided,
 }: UseNextPromptOptions) {
   const { locale } = useLocale();
+  const { suggestions } = useDevicePrefs();
   const chat = chatId ?? null;
   const [held, setHeld] = React.useState<{ chat: string | null; state: SuggestState | null }>(
     () => ({ chat, state: loadSuggestion(browserStorage(), chat) }),
@@ -122,7 +124,8 @@ export function useNextPrompt({
     Record<string, { text: string; signature: string }>
   >({});
   const dismissedHere = dismissedProvided[chat ?? ""];
-  const due = Boolean(messages) && !hasProvided && !streaming && !disabled && !draft.trim();
+  const due =
+    suggestions && Boolean(messages) && !hasProvided && !streaming && !disabled && !draft.trim();
   React.useEffect(() => {
     const thread = messagesRef.current;
     if (!due || !thread || !sawTurn.current || fetched.current === signature) return;
@@ -163,5 +166,5 @@ export function useNextPrompt({
     setHeld({ chat, state: next });
     saveSuggestion(browserStorage(), chat, next);
   }, [chat, state, hasProvided, provided, signature]);
-  return { suggestion, dismiss };
+  return { suggestion: suggestions ? suggestion : "", dismiss };
 }

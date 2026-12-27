@@ -13,11 +13,11 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 // faster on its snappy curve, so a fold reads as crisp, not slow.
 const OPEN_EASE = [0.19, 1, 0.22, 1] as const;
 const CLOSE_EASE = [0.23, 1, 0.32, 1] as const;
-const OPEN_S = 0.3;
+export const OPEN_S = 0.3;
 export const CLOSE_S = 0.15;
 const RISE_PX = 8;
 
-const DISCLOSURE = { duration: OPEN_S, ease: OPEN_EASE };
+export const DISCLOSURE = { duration: OPEN_S, ease: OPEN_EASE };
 const HISTORY_CLOSE = { duration: CLOSE_S, ease: CLOSE_EASE };
 // Reduced motion keeps the history's fade but drops the drop and unroll.
 const REDUCED_HISTORY = { duration: CLOSE_S };

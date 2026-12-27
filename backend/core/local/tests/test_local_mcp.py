@@ -11,6 +11,7 @@ import logging
 import os
 import signal
 import socket
+import subprocess
 import sys
 import textwrap
 import threading
@@ -22,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
+from mcp.types import Implementation
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
@@ -33,8 +35,9 @@ from ...billing.mcp_oauth_client import McpOAuthError
 from ...billing.model_gateway import ModelGateway
 from ...billing.runtime import BudgetRuntime
 from ...config import settings
+from ...platform_compat import IS_WINDOWS
 from ...storage.models import Base, BillingCustomerModel
-from .. import keychain, local_mcp
+from .. import keychain, local_mcp, server_icons
 from .test_keychain import FakeSecurity
 
 MCP_URL = "http://mcp.test/mcp"
@@ -85,7 +88,7 @@ ERROR_SERVER = textwrap.dedent(
             schema = {"type": "object", "properties": {}}
             answer["result"] = {"tools": [{"name": name, "inputSchema": schema} for name in ("pid", "fail")]}
         elif method == "tools/call" and message["params"]["name"] == "fail":
-            answer["error"] = {"code": -32000, "message": "busy"}
+            answer["error"] = {"code": -32000, "message": "busy with " + str(os.environ.get("NOTES_KEY"))}
         else:
             answer["result"] = {"content": [{"type": "text", "text": str(os.getpid())}]}
         print(json.dumps(answer), flush=True)
@@ -583,18 +586,27 @@ def test_a_stdio_server_that_fails_to_start_waits_for_the_backoff(
 def test_a_json_rpc_error_from_a_live_stdio_server_keeps_the_server(
     tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A JSON-RPC error with code -32000 fails only that call; the same server answers the next one."""
+    """A JSON-RPC error with code -32000 fails only that call, in the server's words without its secrets."""
     script = tmp_path / "error_server.py"
     script.write_text(ERROR_SERVER)
-    manager = _manager(tmp_path, security)
-    manager.add_server({"name": "error", "type": "stdio", "command": sys.executable, "args": [str(script)]})
+    manager = _manager(tmp_path, security, environ={"NOTES_KEY": "fake-value-of-the-key"})
+    manager.add_server(
+        {
+            "name": "error",
+            "type": "stdio",
+            "command": sys.executable,
+            "args": [str(script)],
+            "env": ["NOTES_KEY"],
+        }
+    )
     broker = manager.run_broker("error", check_admission=lambda: None, authorize_tool=None)
     assert isinstance(broker, local_mcp.LocalStdioBroker)
     starts = _counted_starts(monkeypatch)
     try:
         first = broker._run_request("tools/call", {"name": "pid"})["content"][0]["text"]
-        with pytest.raises(ValueError, match="could not complete"):
+        with pytest.raises(mcp_broker.McpServerError) as raised:
             broker._run_request("tools/call", {"name": "fail"})
+        assert raised.value.words == "busy with [REDACTED]"
         assert broker._run_request("tools/call", {"name": "pid"})["content"][0]["text"] == first
         assert len(starts) == 1
     finally:
@@ -786,29 +798,42 @@ def test_the_listener_binds_loopback_and_skips_a_wrong_state(
     assert bound[0][0] == "127.0.0.1"
 
 
-def test_cimd_is_used_when_advertised_with_the_shared_callback_when_iss_is_supported(
-    tmp_path: Path, security: FakeSecurity
-) -> None:
-    """CIMD comes before DCR; with RFC 9207 the callback is the shared ``/callback``."""
-    auth = FakeAuthServer(cimd=True, iss_supported=True)
+@pytest.mark.parametrize("site", [SITE, "http://localhost:3000"])
+def test_registration_comes_before_a_client_document(tmp_path: Path, security: FakeSecurity, site: str) -> None:
+    """Register dynamically where the server can, also when it would refuse the client document.
+
+    Args:
+        tmp_path: The state folder.
+        security: The fake Keychain.
+        site: The site that hosts the document.
+    """
+    auth = FakeAuthServer(cimd=True)
     manager = _manager(tmp_path, security, auth, browser=auth.browser())
+    manager.site_url = site
     manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
 
     assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
 
-    params = auth.authorizations[0]
-    assert params["client_id"] == f"{SITE}/oauth/client.json"
-    assert urlsplit(params["redirect_uri"]).path == "/callback"
-    assert auth.registrations == []
+    assert auth.authorizations[0]["client_id"] == "dcr-client"
+    assert len(auth.registrations) == 1
 
 
-def test_cimd_without_iss_uses_the_per_callback_document(tmp_path: Path, security: FakeSecurity) -> None:
-    """Without RFC 9207 the CIMD client id and the callback path name the server."""
-    auth = FakeAuthServer(cimd=True)
+@pytest.mark.parametrize("iss_supported", [False, True])
+def test_a_server_without_registration_gets_the_document_of_that_server(
+    tmp_path: Path, security: FakeSecurity, iss_supported: bool
+) -> None:
+    """Send the document that lists only this server's callback, never the shared one.
+
+    Args:
+        tmp_path: The state folder.
+        security: The fake Keychain.
+        iss_supported: Whether the server sends the RFC 9207 ``iss``.
+    """
+    auth = FakeAuthServer(cimd=True, dcr=False, iss_supported=iss_supported)
     manager = _manager(tmp_path, security, auth, browser=auth.browser())
     manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
 
-    _sign_in(manager)
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
 
     callback = local_mcp.callback_id(MCP_URL)
     params = auth.authorizations[0]
@@ -893,7 +918,7 @@ def test_configured_scopes_do_not_retry(tmp_path: Path, security: FakeSecurity) 
     view = _sign_in(manager)
 
     assert view["status"] == local_mcp.STATUS_FAILED
-    assert view["error"] == "mcp_connection.declined"
+    assert view["error"] == "mcp_connection.request_refused"
     assert len(auth.authorizations) == 1
 
 
@@ -1153,6 +1178,43 @@ def test_a_new_url_drops_the_client_secret(tmp_path: Path, security: FakeSecurit
     assert renewed["oauth"]["client_secret_set"] is True
     manager.remove_server("docs")
     assert security.items == {}
+
+
+def test_a_failed_save_of_a_new_client_secret_keeps_the_old_one(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list keeps the old client when the store does not take the new secret, so the old secret stays too."""
+    manager = _manager(tmp_path, security)
+    manager.add_server(
+        {
+            "name": "docs",
+            "type": "http",
+            "url": MCP_URL,
+            "oauth": {"client_id": "pre-client", "client_secret": "pre-secret"},
+        }
+    )
+    before = dict(security.items)
+
+    def refuse(*_args: Any, **_kwargs: Any) -> bool:
+        """Fail as a store that cannot encrypt the secret.
+
+        Args:
+            *_args: Unused.
+            **_kwargs: Unused.
+
+        Raises:
+            OSError: Always.
+        """
+        raise OSError
+
+    monkeypatch.setattr(manager.secrets, "save", refuse)
+    with pytest.raises(OSError):
+        manager.update_server("docs", {"oauth": {"client_id": "new-client", "client_secret": "new-secret"}})
+
+    assert before
+    assert security.items == before
+    view = manager.list_servers(probe=False)[0]
+    assert (view["oauth"]["client_id"], view["oauth"]["client_secret_set"]) == ("pre-client", True)
 
 
 @pytest.mark.parametrize(
@@ -1482,3 +1544,445 @@ def test_an_edit_between_the_list_read_and_the_probe_records_no_state(
 
     assert edited
     assert "a" not in manager._states
+
+
+# Logos
+
+
+def _subjects(monkeypatch: pytest.MonkeyPatch) -> list[server_icons.IconSubject]:
+    """Replace the logo search with a record of what it gets.
+
+    Args:
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The subjects, in order.
+    """
+    seen: list[server_icons.IconSubject] = []
+
+    def find(state_dir: Path, subject: server_icons.IconSubject, environ: Any = None) -> str:
+        """Record one search.
+
+        Args:
+            state_dir: The state folder.
+            subject: The server.
+            environ: The app's environment.
+
+        Returns:
+            A logo.
+        """
+        seen.append(subject)
+        return "data:image/png;base64,AAAA"
+
+    monkeypatch.setattr(local_mcp, "find_icon", find)
+    return seen
+
+
+def test_a_stdio_logo_uses_the_server_info_of_the_last_probe(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The icons and the website of ``serverInfo`` count after a connect; the logo itself starts nothing."""
+    script = tmp_path / "server.py"
+    script.write_text(
+        FAKE_SERVER.replace(
+            'FastMCP("fake")',
+            'FastMCP("fake", website_url="https://acme.com", icons=[Icon(src="https://acme.com/a.png")])',
+        ).replace("import os\n", "import os\nfrom mcp.types import Icon\n", 1)
+    )
+    seen = _subjects(monkeypatch)
+    manager = _manager(tmp_path, security, environ={"PICKED": "private-value"})
+    manager.add_server(
+        {"name": "fake", "type": "stdio", "command": sys.executable, "args": [str(script)], "env": ["PICKED"]}
+    )
+    try:
+        starts = _counted_starts(monkeypatch)
+        assert manager.server_icon("fake") == "data:image/png;base64,AAAA"
+        assert starts == []
+        manager.connect("fake")
+        manager.server_icon("fake")
+    finally:
+        manager.close()
+
+    assert (seen[0].declared, seen[0].website) == ((), None)
+    assert (seen[1].declared, seen[1].website) == (("https://acme.com/a.png",), "https://acme.com")
+    assert (seen[1].command, seen[1].args) == (sys.executable, (str(script),))
+    assert "private-value" not in repr(seen)
+
+
+def test_an_http_logo_uses_the_server_info_and_an_edit_drops_it(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The info of an old address never names the logo of a new one."""
+    seen = _subjects(monkeypatch)
+    manager = _manager(tmp_path, security)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    info = Implementation(name="docs", version="1", websiteUrl="https://acme.com")
+
+    async def tools(*_args: Any, **_kwargs: Any) -> tuple[list[str], Implementation]:
+        """Answer the probe.
+
+        Returns:
+            The tools and the info.
+        """
+        return ["search"], info
+
+    monkeypatch.setattr(manager, "_http_tools", tools)
+    assert manager.connect("docs")["tools"] == ["search"]
+    manager.server_icon("docs")
+    manager.update_server("docs", {"url": "http://other.test/mcp"})
+    manager.server_icon("docs")
+
+    assert (seen[0].url, seen[0].website) == (MCP_URL, "https://acme.com")
+    assert (seen[1].url, seen[1].website) == ("http://other.test/mcp", None)
+
+
+def test_the_logo_of_an_unknown_server_is_a_404(tmp_path: Path, security: FakeSecurity) -> None:
+    """A name that the list does not have is refused."""
+    with pytest.raises(McpOAuthError) as raised:
+        _manager(tmp_path, security).server_icon("none")
+
+    assert raised.value.status == 404
+
+
+def test_an_account_server_gives_only_its_host(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The host is all that the search knows."""
+    seen = _subjects(monkeypatch)
+    _manager(tmp_path, security).host_icon("mcp.acme.com")
+
+    assert seen == [server_icons.IconSubject(url="https://mcp.acme.com")]
+
+
+def test_the_logo_search_gets_the_environment_of_the_app(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``HOME`` and ``PATH`` come from the manager, not from the process."""
+    seen: list[Any] = []
+    monkeypatch.setattr(local_mcp, "find_icon", lambda _folder, _subject, environ=None: seen.append(environ))
+    environ = {"HOME": str(tmp_path / "home"), "PATH": "/picked"}
+    manager = _manager(tmp_path, security, environ=environ)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+
+    manager.server_icon("docs")
+    manager.host_icon("mcp.acme.com")
+
+    assert seen == [environ, environ]
+
+
+@pytest.fixture
+def opened(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Simulate Windows, and record the addresses that it opens.
+
+    Args:
+        monkeypatch: Pytest fixture.
+
+    Returns:
+        The addresses that reached ``os.startfile``.
+    """
+
+    def no_process(*_args: Any, **_kwargs: Any) -> None:
+        """Refuse the Mac command."""
+        raise AssertionError("the browser needs no process on Windows")
+
+    addresses: list[str] = []
+    monkeypatch.setattr(local_mcp, "IS_WINDOWS", True)
+    # A Mac does not know the Windows option.
+    monkeypatch.setattr(local_mcp, "_SO_EXCLUSIVEADDRUSE", socket.SO_KEEPALIVE)
+    monkeypatch.setattr(os, "startfile", addresses.append, raising=False)
+    monkeypatch.setattr(subprocess, "run", no_process)
+    return addresses
+
+
+@pytest.mark.parametrize("url", ["https://login.test/authorize?a=1&b=%20", "HTTP://127.0.0.1:8080/x"])
+def test_windows_opens_a_sign_in_page_with_the_default_browser(opened: list[str], url: str) -> None:
+    """A web address goes to the browser as it is."""
+    local_mcp._open_in_browser(url)
+    assert opened == [url]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "file:///C:/Windows/System32/calc.exe",
+        "skynet://open",
+        r"C:\Windows\System32\calc.exe",
+        r"\\host\share\run.exe",
+        "",
+        'https://login.test/" --load-extension=x',
+        "https://login.test/a b",
+        "https://login.test/\nfile:///C:/x",
+    ],
+)
+def test_windows_opens_only_web_addresses(opened: list[str], url: str) -> None:
+    """Windows would start a program for another address, so none reaches ``os.startfile``."""
+    with pytest.raises(McpOAuthError):
+        local_mcp._open_in_browser(url)
+    assert opened == []
+
+
+def test_a_windows_sign_in_waits_when_no_browser_opens(
+    tmp_path: Path,
+    security: FakeSecurity,
+    opened: list[str],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The user can open the shown address by hand, as on a Mac, and the log does not hold the address."""
+    tried = threading.Event()
+
+    def no_browser(url: str) -> None:
+        """Fail like Windows when no app opens web addresses.
+
+        Args:
+            url: The address.
+
+        Raises:
+            OSError: Always.
+        """
+        tried.set()
+        raise OSError(1155, "No application is associated", url)
+
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setattr(os, "startfile", no_browser, raising=False)
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=local_mcp._open_in_browser)
+    manager.add_server({"name": "docs", "type": "http", "url": MCP_URL})
+    url = manager.connect("docs")["authorization_url"]
+    assert tried.wait(5)
+    manager.wait_for_login("docs", timeout=0.3)
+    view = manager.server_view("docs")
+    assert (view["status"], view["authorization_url"]) == (local_mcp.STATUS_NEEDS_AUTH, url)
+    assert "did not open" in caplog.text
+    assert url not in caplog.text
+
+    auth.browser()(url)
+    manager.wait_for_login("docs", timeout=10)
+    assert manager.server_view("docs")["status"] == local_mcp.STATUS_CONNECTED
+
+
+@pytest.mark.parametrize("error", [McpOAuthError("mcp_connection.invalid_request", 400), OSError("no browser")])
+def test_a_sign_in_that_cannot_start_the_browser_frees_its_port(
+    tmp_path: Path, security: FakeSecurity, error: Exception
+) -> None:
+    """The listener closes with the failed sign-in, so the next one can use the same fixed port."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+
+    def refuse(_url: str) -> None:
+        """Fail in place of the browser.
+
+        Args:
+            _url: Unused.
+
+        Raises:
+            Exception: Always.
+        """
+        raise error
+
+    auth = FakeAuthServer()
+    manager = _manager(tmp_path, security, auth, browser=refuse)
+    manager.add_server(
+        {"name": "docs", "type": "http", "url": MCP_URL, "oauth": {"client_id": "pre", "callback_port": port}}
+    )
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_FAILED
+    assert manager._listeners == {}
+    with socket.socket() as probe:
+        assert probe.connect_ex(("127.0.0.1", port)) != 0
+
+    manager.open_browser = auth.browser()
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
+
+
+class _FakeHelper:
+    """Stand in for the ``cmd.exe`` process of a header helper."""
+
+    returncode = 0
+
+    def __init__(self, line: str, **options: Any) -> None:
+        """Record the start.
+
+        Args:
+            line: The command line.
+            **options: The options of ``Popen``.
+        """
+        self.line = line
+        self.options = options
+        self.slow = False
+        self.ended: list[str] = []
+
+    def communicate(self, timeout: float) -> tuple[str, None]:
+        """Return the headers, or run out of time.
+
+        Args:
+            timeout: The time limit.
+
+        Returns:
+            The output.
+        """
+        if self.slow:
+            raise subprocess.TimeoutExpired(self.line, timeout)
+        return '{"X-Helper": "yes"}', None
+
+    def wait(self) -> int:
+        """Record the wait for the end.
+
+        Returns:
+            The exit code.
+        """
+        self.ended.append("wait")
+        return 1
+
+
+@pytest.mark.parametrize("slow", [False, True])
+def test_windows_runs_the_header_helper_with_cmd(monkeypatch: pytest.MonkeyPatch, slow: bool) -> None:
+    """The user's command keeps its quotes, and a slow helper ends with all that it started."""
+    started: list[_FakeHelper] = []
+
+    def popen(line: str, **options: Any) -> _FakeHelper:
+        """Start the fake.
+
+        Args:
+            line: The command line.
+            **options: The options of ``Popen``.
+
+        Returns:
+            The fake process.
+        """
+        process = _FakeHelper(line, **options)
+        process.slow = slow
+        started.append(process)
+        return process
+
+    monkeypatch.setenv("SYSTEMROOT", r"D:\Win")
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(local_mcp, "kill_tree", lambda process: process.ended.append("kill"))
+    monkeypatch.setattr(local_mcp, "new_group_kwargs", lambda: {"creationflags": 7})
+    command = r'"C:\My Tools\token.exe" --for "a & b"'
+    if slow:
+        with pytest.raises(subprocess.TimeoutExpired):
+            local_mcp._run_windows_helper(command, {"A": "1"})
+    else:
+        done = local_mcp._run_windows_helper(command, {"A": "1"})
+        assert (done.returncode, done.stdout) == (0, '{"X-Helper": "yes"}')
+    [process] = started
+    assert process.line == rf'"D:\Win\System32\cmd.exe" /d /s /c "{command}"'
+    assert process.options["env"] == {"A": "1"}
+    assert process.options["creationflags"] == 7
+    assert (process.options["stdin"], process.options["stderr"]) == (subprocess.DEVNULL, subprocess.DEVNULL)
+    assert process.ended == (["kill", "wait"] if slow else [])
+
+
+def test_windows_uses_the_header_helper_of_a_server(
+    tmp_path: Path, security: FakeSecurity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The headers of the ``cmd.exe`` helper reach the server's requests, and ``/bin/sh`` never runs."""
+    ran: list[str] = []
+
+    def helper(command: str, _env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        """Answer in place of ``cmd.exe``.
+
+        Args:
+            command: The user's command.
+            _env: Unused.
+
+        Returns:
+            The headers.
+        """
+        ran.append(command)
+        return subprocess.CompletedProcess(command, 0, '{"X-Helper": "yes"}')
+
+    monkeypatch.setattr(local_mcp, "IS_WINDOWS", True)
+    monkeypatch.setattr(local_mcp, "_run_windows_helper", helper)
+    manager = _manager(tmp_path, security)
+    config = local_mcp.ServerConfig(name="docs", type="http", url=MCP_URL, headers_helper="token.exe")
+    assert manager._helper_headers(config) == {"X-Helper": "yes"}
+    assert ran == ["token.exe"]
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_the_listener_takes_its_port_alone_on_windows(monkeypatch: pytest.MonkeyPatch, windows: bool) -> None:
+    """On Windows, SO_REUSEADDR lets another program use the same port; Mac and Linux keep it for a quick retry."""
+    options: list[tuple[int, int, int, int]] = []
+
+    def record(server: socket.socket, level: int, option: int, value: int) -> None:
+        """Record an option in place of the system call, because a Mac does not know the Windows option.
+
+        Args:
+            server: The listener's socket.
+            level: The protocol level.
+            option: The option.
+            value: Its value.
+        """
+        options.append((level, option, value, server.getsockname()[1]))
+
+    monkeypatch.setattr(local_mcp, "IS_WINDOWS", windows)
+    monkeypatch.setattr(socket.socket, "setsockopt", record, raising=False)
+    local_mcp._CallbackServer(0, "/callback", "state").server_close()
+    # ``~4`` is the Windows SO_EXCLUSIVEADDRUSE. Port 0 shows that the bind comes later.
+    option = ~4 if windows else socket.SO_REUSEADDR
+    assert options == [(socket.SOL_SOCKET, option, 1, 0)]
+
+
+_real_windows = pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_cmd_runs_a_quoted_helper(tmp_path: Path) -> None:
+    """A program path and an argument with spaces and ``&`` arrive as the user wrote them."""
+    script = tmp_path / "my helper.py"
+    script.write_text("import json, sys\nprint(json.dumps({'X-Arg': sys.argv[1]}))\n", encoding="utf-8")
+    done = local_mcp._run_windows_helper(f'"{sys.executable}" "{script}" "a & b"', dict(os.environ))
+    assert done.returncode == 0
+    assert json.loads(done.stdout) == {"X-Arg": "a & b"}
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_slow_helper_ends_with_its_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the time limit the program behind ``cmd.exe`` ends too, and the call does not wait for it."""
+    monkeypatch.setattr(local_mcp, "_HELPER_TIMEOUT_SECONDS", 4.0)
+    beats, script = tmp_path / "beats", tmp_path / "slow.py"
+    script.write_text(
+        "import sys, time\n"
+        "for _ in range(600):\n"
+        "    with open(sys.argv[1], 'a') as file:\n"
+        "        file.write('x')\n"
+        "    time.sleep(0.1)\n",
+        encoding="utf-8",
+    )
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        local_mcp._run_windows_helper(f'"{sys.executable}" "{script}" "{beats}"', dict(os.environ))
+    assert time.monotonic() - start < 30
+    size = beats.stat().st_size
+    assert size > 0
+    time.sleep(1)
+    assert beats.stat().st_size == size
+
+
+@pytest.mark.windows
+@_real_windows
+def test_real_busy_callback_port_is_refused(tmp_path: Path, security: FakeSecurity) -> None:
+    """A port that another program uses gives the 409 answer and no browser; a free one works again and again."""
+    auth = FakeAuthServer()
+    opened: list[str] = []
+    manager = _manager(tmp_path, security, auth, browser=opened.append)
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        manager.add_server(
+            {"name": "docs", "type": "http", "url": MCP_URL, "oauth": {"client_id": "pre", "callback_port": port}}
+        )
+        with pytest.raises(McpOAuthError) as error:
+            manager.connect("docs")
+    assert (error.value.code, error.value.status) == ("mcp_connection.invalid_request", 409)
+    assert opened == []
+
+    manager.open_browser = auth.browser()
+    assert _sign_in(manager)["status"] == local_mcp.STATUS_CONNECTED
+    # The connections of the first sign-in must not keep the port busy.
+    local_mcp._CallbackServer(port, "/callback", "state").server_close()

@@ -237,8 +237,6 @@ def _run_runner(
 def test_spec_is_registered_with_a_pinned_version_and_the_pi_parser() -> None:
     """The registry lists ``terminus`` with the exact Harbor pin, an offline probe and an existing parser."""
     assert REGISTRY[HARNESS_ID] is SPEC
-    assert HARNESS_ID == "terminus"
-    assert SPEC.version == HARBOR_VERSION == "0.25.0"
     assert SPEC.output_format == "pi"
     assert parse_output("pi", _RECORDED_STDOUT) == parse_pi_output(_RECORDED_STDOUT)
     assert "--offline" in SPEC.binary

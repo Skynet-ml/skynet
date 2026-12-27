@@ -9,6 +9,8 @@ type AutomationFilter = "all" | "automated" | "manual";
 /** Runs the caller owns against runs others shared with them. */
 export type OwnerFilter = "all" | "mine" | "shared";
 export type SortBy = "recent" | "name";
+/** Z or A first; a date sort is always newest first ("desc"). */
+export type SortDirection = "desc" | "asc";
 /** One list, or one group for each repository or folder. */
 export type RunOrganize = "recent" | "workspace";
 
@@ -19,6 +21,7 @@ export interface RunView {
   status: StatusFilter;
   automation: AutomationFilter;
   sort: SortBy;
+  direction: SortDirection;
   organize: RunOrganize;
 }
 
@@ -28,6 +31,7 @@ export const DEFAULT_RUN_VIEW: RunView = {
   status: "all",
   automation: "all",
   sort: "recent",
+  direction: "desc",
   organize: "recent",
 };
 
@@ -37,6 +41,7 @@ const VIEW_OPTIONS: { [K in keyof RunView]: ReadonlyArray<RunView[K]> } = {
   status: ["all", "active", "success", "stopped"],
   automation: ["all", "automated", "manual"],
   sort: ["recent", "name"],
+  direction: ["desc", "asc"],
   organize: ["recent", "workspace"],
 };
 
@@ -52,6 +57,11 @@ export function parseRunView(raw: string | null): RunView {
         (view as Record<keyof RunView, unknown>)[key] = value;
       }
     }
+    // Only names have a direction choice: the server pages runs newest first.
+    if (view.sort === "recent") view.direction = "desc";
+    // A view stored before the direction choice sorted names A to Z.
+    else if (!VIEW_OPTIONS.direction.includes(parsed.direction as SortDirection))
+      view.direction = "asc";
     return view;
   } catch {
     return DEFAULT_RUN_VIEW;
@@ -65,6 +75,13 @@ export function isFiltered(view: RunView): boolean {
     view.activity !== "all" ||
     view.status !== "all" ||
     view.automation !== "all"
+  );
+}
+
+/** True when the view is the default: no filter, and the default sort and grouping. */
+export function isDefaultRunView(view: RunView): boolean {
+  return (Object.keys(DEFAULT_RUN_VIEW) as Array<keyof RunView>).every(
+    (key) => view[key] === DEFAULT_RUN_VIEW[key],
   );
 }
 
@@ -316,8 +333,10 @@ export function applyRunView(
     }
     return true;
   });
+  // The runs come newest first, so only the name sort orders them here.
   if (view.sort === "name") {
-    kept.sort((a, b) => runDisplayName(a).localeCompare(runDisplayName(b)));
+    const sign = view.direction === "asc" ? 1 : -1;
+    kept.sort((a, b) => sign * runDisplayName(a).localeCompare(runDisplayName(b)));
   }
   return kept;
 }

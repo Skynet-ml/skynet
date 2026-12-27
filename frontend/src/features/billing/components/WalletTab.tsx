@@ -1,5 +1,6 @@
 "use client";
 
+import { AnimatedNumber } from "@/shared/ui/motion";
 import { InlineErrorRow } from "@/shared/ui/inline-error-row";
 import { EmptyState } from "@/shared/ui/empty-state";
 import * as React from "react";
@@ -15,24 +16,37 @@ import {
   UserCircle,
   Wallet,
 } from "@/shared/ui/icons";
-import { LoadingState } from "@/shared/ui/loading-state";
+import { HIGHLIGHT_TRANSITION } from "@/shared/ui/motion";
+// The bare package, not shared/ui/skeleton: the root layout already loads the bone
+// styles and theme, and the stylesheet import would break the node tests that load this file.
+import Skeleton from "react-loading-skeleton";
 import { Spinner } from "@/shared/ui/spinner";
 import { toast } from "react-toastify";
+import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
+import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { cn } from "@/shared/lib/utils";
 import { useLocale } from "@/shared/providers";
-import { SettingsRow } from "@/shared/ui/settings-row";
+import {
+  SETTINGS_DESCRIPTION_CLASS,
+  SETTINGS_ICON_CLASS,
+  SETTINGS_TITLE_CLASS,
+  SettingsHeading,
+  SettingsRow,
+} from "@/shared/ui/settings-row";
 import { Button } from "@/shared/ui/primitives/button";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { StatusPill } from "@/shared/ui/status-badge";
 import { Badge } from "@/shared/ui/primitives/badge";
 import { Dialog, DialogContent, DialogFooter } from "@/shared/ui/primitives/dialog";
+import { FieldMessage } from "@/shared/ui/field-error";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
+import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import {
   ApiError,
   createBillingPortalSession,
@@ -59,14 +73,8 @@ import {
   CUSTOM_CENTS_MIN,
   formatCentsUsd,
   formatResetDate,
-  formatUsd,
-  purchaseTotalUsd,
   type TopUpPack,
 } from "../lib/wallet";
-
-// Slide transition for the top-up pack selector's shared-layout pill — matches the
-// runs-source segmented control in explore/SearchBar so the two read identically.
-const PILL_TRANSITION = { type: "tween", duration: 0.18, ease: [0.22, 1, 0.36, 1] } as const;
 
 const TRANSACTION_STATUS_LABEL: Record<BillingTransaction["status"], MessageKey> = {
   paid: "billing.transactions.status.paid",
@@ -76,7 +84,7 @@ const TRANSACTION_STATUS_LABEL: Record<BillingTransaction["status"], MessageKey>
   disputed: "billing.transactions.status.disputed",
 };
 
-/** Whole-dollar USD (no cents) for the buy button — "$20", not "$20.00". */
+/** Whole-dollar USD (no cents) for the pack prices — "$20", not "$20.00". */
 function formatUsdWhole(usd: number, locale: string): string {
   return new Intl.NumberFormat(locale, {
     style: "currency",
@@ -136,12 +144,6 @@ function AddFundsControls() {
   // in cents.
   const customCents = Number(customDraft || "0") * 100;
   const customValid = customCents >= CUSTOM_CENTS_MIN && customCents <= CUSTOM_CENTS_MAX;
-  // The buy button quotes what the buyer is charged: top-up amount plus the
-  // backend's platform fee, itemized as its own line on Stripe checkout. The
-  // row description names the fee up front, so the first price shown is all-in.
-  const cents = pack ? pack.cents : customCents;
-  const usd = purchaseTotalUsd(cents, wallet.pricing);
-  const priceLabel = Number.isInteger(usd) ? formatUsdWhole(usd, locale) : formatUsd(usd, locale);
 
   const onBuy = async () => {
     setBuying(true);
@@ -176,21 +178,20 @@ function AddFundsControls() {
   };
 
   const customActive = pack === undefined;
-  const description =
-    customActive && !customValid
-      ? formatMsg("billing.plans.topup.custom_range", {
-          p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
-          p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
-        })
-      : undefined;
+  // Always shown: a help text that comes and goes moves the title and the rows below.
+  const description = formatMsg("billing.plans.topup.custom_range", {
+    p1: formatUsdWhole(CUSTOM_CENTS_MIN / 100, locale),
+    p2: formatUsdWhole(CUSTOM_CENTS_MAX / 100, locale),
+  });
   return (
-    <SettingsRow icon={Coins} label={msg("billing.action.add_funds")} description={description}>
+    <SettingsRow wide icon={Coins} label={msg("billing.action.add_funds")} description={description}>
       <div
-        role="group"
+        role="radiogroup"
         aria-label={msg("billing.plans.topup.pack_aria")}
-        className="relative flex w-full max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5 sm:w-auto sm:flex-nowrap"
+        onKeyDown={moveByArrowKeys}
+        className="relative flex w-full max-w-full flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5 sm:w-auto sm:flex-nowrap [&>[role=radio]]:min-h-[24px] [&>[role=radio]:focus-visible]:ring-ring"
       >
-        {TOP_UP_PACKS.map((p) => {
+        {TOP_UP_PACKS.map((p, index) => {
           const active = p.id === selection;
           return (
             <button
@@ -198,10 +199,12 @@ function AddFundsControls() {
               type="button"
               role="radio"
               aria-checked={active}
+              // With a custom amount no pack is chosen, so the first one takes Tab.
+              tabIndex={active || (customActive && index === 0) ? 0 : -1}
               onClick={() => setSelection(p.id)}
               className={cn(
-                "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums transition-colors duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
-                active ? "text-foreground" : "text-foreground/60 hover:text-foreground",
+                "relative rounded-md px-2.5 py-1 text-xs font-medium tabular-nums press duration-200 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/45",
+                active ? "text-foreground" : "text-foreground/70 hover:text-foreground",
               )}
             >
               {/* Shared-layout pill slides between segments instead of the selected
@@ -210,11 +213,11 @@ function AddFundsControls() {
                 <motion.span
                   layoutId="credit-pack-pill"
                   className="absolute inset-0 rounded-md bg-background"
-                  transition={PILL_TRANSITION}
+                  transition={HIGHLIGHT_TRANSITION}
                   aria-hidden="true"
                 />
               )}
-              <span dir="ltr" className="relative z-10">
+              <span className="relative z-10">
                 {formatUsdWhole(p.usd, locale)}
               </span>
             </button>
@@ -227,7 +230,7 @@ function AddFundsControls() {
             <motion.span
               layoutId="credit-pack-pill"
               className="absolute inset-0 rounded-md bg-background"
-              transition={PILL_TRANSITION}
+              transition={HIGHLIGHT_TRANSITION}
               aria-hidden="true"
             />
           )}
@@ -244,7 +247,7 @@ function AddFundsControls() {
             placeholder={msg("billing.plans.topup.custom")}
             aria-label={msg("billing.plans.topup.custom_amount_aria")}
             className={cn(
-              "relative z-10 h-[44px] w-16 rounded-md bg-transparent px-2.5 py-1 text-center text-xs font-medium tabular-nums outline-none transition-colors duration-200 placeholder:font-normal placeholder:text-muted-foreground/90 lg:h-auto [@media(hover:none)_and_(pointer:coarse)]:h-[44px]",
+              "relative z-10 h-[44px] w-16 rounded-md bg-transparent px-2.5 py-1 text-center text-xs font-medium tabular-nums outline-none transition-colors duration-200 placeholder:font-normal placeholder:text-muted-foreground/90 lg:h-auto [@media(hover:none)_and_(pointer:coarse)]:h-[44px] focus-visible:ring-2 focus-visible:ring-ring",
               customActive ? "text-foreground" : "text-foreground/60",
             )}
           />
@@ -257,16 +260,16 @@ function AddFundsControls() {
           size="sm"
           onClick={onBuy}
           data-telemetry="wallet-buy-credits"
-          data-accent
+          data-own-size
           disabled={buying || (!pack && !customValid)}
-          className="h-[44px] rounded-full px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
+          className="h-[44px] rounded-md px-2.5 text-[0.6875rem] font-semibold sm:h-6 [@media(hover:none)_and_(pointer:coarse)]:h-[44px] [&_svg:not([class*='size-'])]:size-3"
         >
           {buying ? (
             <Spinner />
           ) : (
             <Coins aria-hidden="true" />
           )}
-          {formatMsg("billing.upgrade.buy", { p1: priceLabel })}
+          {msg("billing.upgrade.buy")}
         </Button>
       </div>
       {dialog}
@@ -298,6 +301,32 @@ function formatTransactionAmount(amount: number, currency: string, locale: strin
   }
 }
 
+const TRANSACTIONS_KEY = "billing:transactions";
+const PAYMENT_METHODS_KEY = "billing:payment-methods";
+
+/** The purchase list while it loads: bones in the shape of a purchase row. */
+function TransactionsSkeleton() {
+  const rows = useSkeletonRows(TRANSACTIONS_KEY, 56, 3);
+  return (
+    <div role="status">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <ul aria-hidden="true" className="divide-y divide-border/40 border-y border-border/40 empty:hidden">
+        {Array.from({ length: rows }, (_, row) => (
+          <li key={row} className="flex items-center gap-3 py-3">
+            <Skeleton width={16} height={16} borderRadius={4} />
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <Skeleton width="40%" height={14} containerClassName="flex h-5 items-center" />
+              <Skeleton width="25%" height={12} containerClassName="flex h-4 items-center" />
+            </div>
+            <Skeleton width={56} height={18} borderRadius={9} />
+            <Skeleton width={48} height={14} />
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** Render Stripe purchase history within the billing settings tab. */
 function TransactionHistory() {
   const { locale } = useLocale();
@@ -305,6 +334,7 @@ function TransactionHistory() {
   const [loading, setLoading] = React.useState(true);
   const [failed, setFailed] = React.useState(false);
   const requestId = React.useRef(0);
+  useRememberedCount(TRANSACTIONS_KEY, data && !failed ? data.entries.length : null);
 
   const load = React.useCallback(() => {
     const id = ++requestId.current;
@@ -338,10 +368,9 @@ function TransactionHistory() {
       aria-labelledby="transaction-history-heading"
     >
       <div className="flex items-center justify-between gap-3">
-        <h3 id="transaction-history-heading" className="flex items-center gap-2 text-sm font-semibold text-foreground">
-          <ClockCounterClockwise className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
+        <SettingsHeading id="transaction-history-heading" icon={ClockCounterClockwise}>
           {msg("billing.transactions.title")}
-        </h3>
+        </SettingsHeading>
         {loading && data != null && <Spinner size="sm" className="text-muted-foreground" />}
       </div>
       {failed ? (
@@ -352,7 +381,7 @@ function TransactionHistory() {
           <RetryIconButton label={msg("billing.wallet.retry")} onClick={load} />
         </div>
       ) : data == null ? (
-        <LoadingState className="border-y border-border/40 py-6" />
+        <TransactionsSkeleton />
       ) : data.entries.length === 0 ? (
         <EmptyState
           variant="list"
@@ -384,30 +413,38 @@ function TransactionHistory() {
                           p1: formatCentsUsd(transaction.cents, locale),
                         })}
                   </span>
-                  <span dir="ltr" className="text-xs text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     {formatResetDate(transaction.at, locale)}
                   </span>
                 </span>
-                <span className="ms-11 flex w-[calc(100%_-_2.75rem)] min-w-0 items-center justify-between gap-2 sm:ms-auto sm:w-auto sm:shrink-0 sm:justify-start">
+                <span className="ms-11 flex w-[calc(100%_-_2.75rem)] min-w-0 items-center gap-2 sm:ms-auto sm:w-auto sm:shrink-0">
                   <StatusPill tone={statusTone}>
                     {msg(TRANSACTION_STATUS_LABEL[transaction.status])}
                   </StatusPill>
-                  <span dir="ltr" className="text-sm font-semibold tabular-nums text-foreground">
+                  <span className="ms-auto text-sm font-semibold tabular-nums text-foreground">
                     {formatTransactionAmount(transaction.amount, transaction.currency, locale)}
                   </span>
-                  {transaction.document_url && (
+                  {transaction.document_url ? (
                     <Button
                       asChild
                       variant="ghost"
                       size="icon-sm"
                       className="text-muted-foreground hover:text-foreground"
-                      autoTooltip={false}
                       aria-label={msg("billing.transactions.receipt")}
                     >
                       <a href={transaction.document_url} target="_blank" rel="noreferrer">
-                        <ArrowSquareOut className="size-4" aria-hidden="true" />
+                        <ArrowSquareOut
+                          className="size-4 rtl:-scale-x-100 group-hover/btn:translate-x-0.5 group-hover/btn:-translate-y-0.5 rtl:group-hover/btn:-translate-x-0.5"
+                          aria-hidden="true"
+                        />
                       </a>
                     </Button>
+                  ) : (
+                    // The receipt's place stays, so every amount ends on one line.
+                    <span
+                      aria-hidden="true"
+                      className="w-8 shrink-0 any-pointer-coarse:w-[44px]"
+                    />
                   )}
                 </span>
               </li>
@@ -442,6 +479,8 @@ function EditPaymentMethodDialog({
   const [holderName, setHolderName] = React.useState("");
   const [month, setMonth] = React.useState("");
   const [year, setYear] = React.useState("");
+  // The expiry shows its error when the user leaves the field or presses Enter, not at each key.
+  const [typing, setTyping] = React.useState(false);
   const [makeDefault, setMakeDefault] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
 
@@ -450,6 +489,7 @@ function EditPaymentMethodDialog({
     setHolderName(method.holder_name ?? "");
     setMonth(method.exp_month != null ? String(method.exp_month) : "");
     setYear(method.exp_year != null ? String(method.exp_year) : "");
+    setTyping(false);
     setMakeDefault(false);
     setBusy(false);
   }, [method]);
@@ -468,6 +508,7 @@ function EditPaymentMethodDialog({
       Number.isInteger(yearNumber) &&
       yearNumber >= thisYear &&
       yearNumber <= thisYear + 30);
+  const showExpiryError = !expiryValid && !typing;
 
   async function save(e: React.FormEvent) {
     e.preventDefault();
@@ -528,12 +569,18 @@ function EditPaymentMethodDialog({
                 <Input
                   id="payment-method-month"
                   value={month}
-                  onChange={(e) => setMonth(e.target.value.replace(/\D/g, "").slice(0, 2))}
+                  onChange={(e) => {
+                    setMonth(e.target.value.replace(/\D/g, "").slice(0, 2));
+                    setTyping(true);
+                  }}
+                  onBlur={() => setTyping(false)}
+                  onKeyDown={(e) => e.key === "Enter" && setTyping(false)}
                   placeholder="MM"
                   inputMode="numeric"
                   autoComplete="cc-exp-month"
                   dir="ltr"
-                  aria-invalid={!expiryValid || undefined}
+                  aria-invalid={showExpiryError || undefined}
+                  aria-describedby={showExpiryError ? "payment-method-expiry-error" : undefined}
                   className={cn(TOUCH_FIELD, "text-left")}
                 />
               </div>
@@ -544,15 +591,33 @@ function EditPaymentMethodDialog({
                 <Input
                   id="payment-method-year"
                   value={year}
-                  onChange={(e) => setYear(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                  onChange={(e) => {
+                    setYear(e.target.value.replace(/\D/g, "").slice(0, 4));
+                    setTyping(true);
+                  }}
+                  onBlur={() => setTyping(false)}
+                  onKeyDown={(e) => e.key === "Enter" && setTyping(false)}
                   placeholder="YYYY"
                   inputMode="numeric"
                   autoComplete="cc-exp-year"
                   dir="ltr"
-                  aria-invalid={!expiryValid || undefined}
+                  aria-invalid={showExpiryError || undefined}
+                  aria-describedby={showExpiryError ? "payment-method-expiry-error" : undefined}
                   className={cn(TOUCH_FIELD, "text-left")}
                 />
               </div>
+              <FieldMessage
+                id="payment-method-expiry-error"
+                message={
+                  showExpiryError
+                    ? formatMsg("billing.payment_methods.expiry_invalid", {
+                        from: thisYear,
+                        to: thisYear + 30,
+                      })
+                    : null
+                }
+                className="col-span-2 -mt-1.5"
+              />
             </div>
           )}
           {!method.is_default && (
@@ -648,9 +713,47 @@ function RemovePaymentMethodDialog({
   );
 }
 
+/** The billing details while they load: bones for the profile rows and the payment methods. */
+function BillingDetailsSkeleton() {
+  const methods = useSkeletonRows(PAYMENT_METHODS_KEY, 56, 1);
+  return (
+    <div role="status" className="border-t border-border/40 pt-5">
+      <span className="sr-only">{msg("share.loading")}</span>
+      <div aria-hidden="true" className="flex flex-col gap-6">
+        <div className="flex flex-col gap-2">
+          <Skeleton width={120} height={16} />
+          <div className="divide-y divide-border/40 border-y border-border/40">
+            {Array.from({ length: 4 }, (_, row) => (
+              <div
+                key={row}
+                className="grid grid-cols-1 gap-1 py-2.5 ps-7 sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
+              >
+                <Skeleton width="60%" height={12} />
+                <Skeleton width="45%" height={12} />
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="flex flex-col gap-2">
+          <Skeleton width={140} height={16} />
+          <div className="divide-y divide-border/40 border-t border-border/40 empty:hidden">
+            {Array.from({ length: methods }, (_, row) => (
+              <div key={row} className="flex items-center gap-3 py-3">
+                <Skeleton width={16} height={16} borderRadius={4} />
+                <Skeleton containerClassName="flex-1" width="35%" height={14} />
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** Stripe-backed billing identity and masked saved payment methods. */
 function BillingDetails() {
   const [profile, setProfile] = React.useState<BillingProfileResponse | null>(null);
+  useRememberedCount(PAYMENT_METHODS_KEY, profile ? profile.payment_methods.length : null);
   const [loadError, setLoadError] = React.useState(false);
   const [portalFlow, setPortalFlow] = React.useState<"manage" | "payment_method" | null>(null);
   const [editing, setEditing] = React.useState<PaymentMethod | null>(null);
@@ -703,7 +806,7 @@ function BillingDetails() {
   }
 
   if (profile == null) {
-    return <LoadingState className="border-t border-border/40" />;
+    return <BillingDetailsSkeleton />;
   }
 
   const address = formatAddress(profile.address);
@@ -713,17 +816,15 @@ function BillingDetails() {
     <div className="flex flex-col gap-6 border-t border-border/40 pt-5">
       <section className="flex flex-col gap-2" aria-labelledby="billing-profile-heading">
         <div className="flex items-center justify-between gap-3">
-          <h3 id="billing-profile-heading" className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <UserCircle className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
+          <SettingsHeading id="billing-profile-heading" icon={UserCircle}>
             {msg("billing.profile.title")}
-          </h3>
+          </SettingsHeading>
           <Button
             variant="ghost"
             size="icon-sm"
             disabled={unavailable || portalFlow !== null}
             onClick={() => void openPortal("manage")}
             className="text-muted-foreground hover:text-foreground"
-            autoTooltip={false}
             aria-label={msg("billing.profile.edit")}
           >
             {portalFlow === "manage" ? (
@@ -742,30 +843,32 @@ function BillingDetails() {
           ].map(([label, value]) => (
             <div
               key={label}
-              className="grid grid-cols-1 gap-1 py-2.5 text-xs sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
+              className="grid grid-cols-1 gap-1 py-2.5 ps-7 text-xs sm:grid-cols-[minmax(7rem,0.4fr)_1fr] sm:gap-4"
             >
               <dt className="text-muted-foreground">{label}</dt>
-              <dd dir="auto" className="min-w-0 break-words text-foreground">
-                {value || msg("billing.profile.empty")}
+              <dd className="min-w-0 break-words text-foreground">
+                <bdi>{value || msg("billing.profile.empty")}</bdi>
               </dd>
             </div>
           ))}
         </dl>
       </section>
 
-      <section className="flex flex-col gap-2" aria-labelledby="payment-methods-heading">
+      {/* The purchases below start with a line, so this list ends with none. */}
+      <section
+        className="flex flex-col gap-2 [&>ul]:border-b-0"
+        aria-labelledby="payment-methods-heading"
+      >
         <div className="flex items-center justify-between gap-3">
-          <h3 id="payment-methods-heading" className="flex items-center gap-2 text-sm font-semibold text-foreground">
-            <CreditCard className="size-[1em] shrink-0 text-primary" aria-hidden="true" />
+          <SettingsHeading id="payment-methods-heading" icon={CreditCard}>
             {msg("billing.payment_methods.title")}
-          </h3>
+          </SettingsHeading>
           <Button
             variant="ghost"
             size="icon-sm"
             disabled={unavailable || portalFlow !== null}
             onClick={() => void openPortal("payment_method")}
             className="text-muted-foreground hover:text-foreground"
-            autoTooltip={false}
             aria-label={msg("billing.payment_methods.add")}
           >
             {portalFlow === "payment_method" ? (
@@ -784,12 +887,12 @@ function BillingDetails() {
                 ? msg("billing.profile.unavailable")
                 : msg("billing.payment_methods.empty")
             }
-            className="border-y border-border/40"
+            className="border-t border-border/40"
           />
         ) : (
-          <ul className="divide-y divide-border/40 border-y border-border/40">
+          <RowList className="divide-y divide-border/40 border-y border-border/40">
             {profile.payment_methods.map((method) => (
-              <li key={method.id} className="flex items-center gap-3 py-3">
+              <RemovableRow key={method.id} className="flex items-center gap-3 py-3">
                 <CreditCard className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <span className="flex flex-wrap items-center gap-2 text-sm font-medium text-foreground">
@@ -804,7 +907,7 @@ function BillingDetails() {
                     )}
                   </span>
                   {method.exp_month != null && method.exp_year != null && (
-                    <span dir="ltr" className="text-xs text-muted-foreground">
+                    <span className="text-xs text-muted-foreground">
                       {formatMsg("billing.payment_methods.expires", {
                         p1: `${String(method.exp_month).padStart(2, "0")}/${String(method.exp_year).slice(-2)}`,
                       })}
@@ -818,7 +921,6 @@ function BillingDetails() {
                     disabled={unavailable}
                     onClick={() => isLocalMode() ? openWebBilling() : setEditing(method)}
                     className="text-muted-foreground hover:text-foreground"
-                    autoTooltip={false}
                     aria-label={`${msg("billing.payment_methods.edit")} ${paymentMethodLabel(method)}`}
                   >
                     <PencilSimple className="size-4" aria-hidden="true" />
@@ -829,15 +931,14 @@ function BillingDetails() {
                     disabled={unavailable}
                     onClick={() => isLocalMode() ? openWebBilling() : setRemoving(method)}
                     className="text-muted-foreground hover:text-destructive"
-                    autoTooltip={false}
                     aria-label={`${msg("billing.payment_methods.remove")} ${paymentMethodLabel(method)}`}
                   >
                     <Trash className="size-4" aria-hidden="true" />
                   </Button>
                 </span>
-              </li>
+              </RemovableRow>
             ))}
-          </ul>
+          </RowList>
         )}
       </section>
       <EditPaymentMethodDialog
@@ -884,27 +985,33 @@ export function WalletTab() {
       <section data-setup="wallet" className="flex flex-col gap-5">
         <div className="flex flex-col gap-2">
           <div
-            className="flex items-center justify-between gap-4 border-b border-border/60 pb-3"
+            className="flex items-center justify-between gap-4 border-b border-border/40 pb-3"
             aria-busy={syncing || undefined}
           >
-            <span className="flex items-center gap-3 text-3xl font-semibold tracking-tight text-muted-foreground">
-              <Wallet aria-hidden="true" className="size-[1em] shrink-0 text-primary" />
-              {msg("billing.popover.title")}
+            <span className="flex min-w-0 items-center gap-3">
+              <Wallet aria-hidden="true" className={SETTINGS_ICON_CLASS} />
+              <span className={SETTINGS_TITLE_CLASS}>{msg("billing.popover.title")}</span>
             </span>
             {/* Keep the prior balance visible until the checkout webhook arrives. */}
             <span
-              dir="ltr"
               className={cn(
-                "text-3xl font-semibold tracking-tight text-foreground tabular-nums",
+                "text-sm font-medium text-foreground tabular-nums",
                 syncing && "animate-pulse text-muted-foreground",
               )}
             >
-              {available ? formatCentsUsd(totalCents, locale) : "—"}
+              {available ? (
+                <AnimatedNumber
+                  value={totalCents}
+                  format={(value) => formatCentsUsd(value, locale)}
+                />
+              ) : (
+                "—"
+              )}
             </span>
           </div>
           {linkNeeded && <LinkAccountPrompt />}
           {available && status === "low" && (
-            <span className="text-xs text-muted-foreground/80">{msg("billing.chip.low_note")}</span>
+            <span className={SETTINGS_DESCRIPTION_CLASS}>{msg("billing.chip.low_note")}</span>
           )}
         </div>
 

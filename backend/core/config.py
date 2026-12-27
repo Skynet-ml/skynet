@@ -25,7 +25,7 @@ from .local.vault_key import load_or_create_vault_key
 _ENV_FILE = Path(__file__).parent.parent / ".env"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# With CODE_AGENT_MODEL / GENERALIST_AGENT_MODEL unset, both agents follow
+# With GENERALIST_AGENT_MODEL unset, the generalist agent follows
 # the model catalog's best-value default (see
 # ``model_catalog.agent_model_id``). This id only runs until the boot-time
 # catalog build lands, or when the catalog flags no default. Requires
@@ -168,8 +168,8 @@ def _csv_lower_set(raw: str) -> frozenset[str]:
 # environment through KERN_PROCARGS2, and no sandbox profile blocks that (SKY-1182).
 SECRETS_FILE_ENV = "APP_SECRETS_FILE"
 # The settings that the file may set. The Mac app's file also holds the web
-# app's AUTH_SECRET, which the backend does not read.
-SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET")
+# app's AUTH_SECRET, which the backend does not read. Only a dev run adds SONIOX_API_KEY.
+SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "SONIOX_API_KEY")
 
 
 def read_secrets_file(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -267,8 +267,15 @@ class Settings(BaseSettings):
         default=None,
         description=(
             "OpenRouter API key for dictation speech-to-text (Whisper large-v3-turbo "
-            "through OpenRouter) — the platform's sole STT provider. Unset disables "
-            "dictation with a typed 503."
+            "through OpenRouter) for recorded clips and the live fallback. Unset makes "
+            "the clip path answer a typed 503; live dictation uses SONIOX_API_KEY."
+        ),
+    )
+    soniox_api_key: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Soniox API key for live dictation. The backend only uses it to issue single-use "
+            "browser keys. Unset disables live dictation with a typed 503."
         ),
     )
 
@@ -399,6 +406,66 @@ class Settings(BaseSettings):
         alias="MCP_GOOGLE_DRIVE_CLIENT_SECRET",
         description="Client secret of the Google Drive MCP OAuth app. Required with the client id. Never stored in the database.",
     )
+    mcp_asana_client_id: str | None = Field(
+        default=None,
+        alias="MCP_ASANA_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Asana MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_asana_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_ASANA_CLIENT_SECRET",
+        description="Client secret of the Asana MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_slack_client_id: str | None = Field(
+        default=None,
+        alias="MCP_SLACK_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Slack MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_slack_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_SLACK_CLIENT_SECRET",
+        description="Client secret of the Slack MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_hubspot_client_id: str | None = Field(
+        default=None,
+        alias="MCP_HUBSPOT_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the HubSpot MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_hubspot_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_HUBSPOT_CLIENT_SECRET",
+        description="Client secret of the HubSpot MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_box_client_id: str | None = Field(
+        default=None,
+        alias="MCP_BOX_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Box MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_box_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_BOX_CLIENT_SECRET",
+        description="Client secret of the Box MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_dropbox_client_id: str | None = Field(
+        default=None,
+        alias="MCP_DROPBOX_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Dropbox MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_dropbox_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_DROPBOX_CLIENT_SECRET",
+        description="Client secret of the Dropbox MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
+    mcp_canva_client_id: str | None = Field(
+        default=None,
+        alias="MCP_CANVA_CLIENT_ID",
+        description="Client id of the deployment's own OAuth app for the Canva MCP preset. The vendor accepts only an app that it knows, so the preset stays hidden until this and the secret are set.",
+    )
+    mcp_canva_client_secret: SecretStr | None = Field(
+        default=None,
+        alias="MCP_CANVA_CLIENT_SECRET",
+        description="Client secret of the Canva MCP OAuth app. Required with the client id. Never stored in the database.",
+    )
     app_environment: str = Field(
         default="",
         alias="APP_ENVIRONMENT",
@@ -419,7 +486,7 @@ class Settings(BaseSettings):
     local_mode: bool = Field(
         default=False,
         validation_alias=AliasChoices("APP_LOCAL_MODE", "SKYNET_LOCAL_MODE"),
-        description="Run as a single-user app on this machine (the Mac app). Never valid on a hosted deployment.",
+        description="Run as a single-user app on this machine (the desktop app). Never valid on a hosted deployment.",
     )
     local_state_dir: str = Field(
         default="",
@@ -440,18 +507,18 @@ class Settings(BaseSettings):
     hosted_target: str = Field(
         default="",
         validation_alias="APP_HOSTED_TARGET",
-        description="Hosted Skynet the Mac app links to: production or staging. Unset reads the build stamp; "
+        description="Hosted Skynet the desktop app links to: production or staging. Unset reads the build stamp; "
         "no stamp means production. Dev builds set staging.",
     )
     hosted_app_url: str = Field(
         default="",
         validation_alias="APP_HOSTED_APP_URL",
-        description="Hosted web app origin for the Mac account link. Unset uses the hosted target default.",
+        description="Hosted web app origin for the desktop app's account link. Unset uses the hosted target default.",
     )
     hosted_api_url: str = Field(
         default="",
         validation_alias="APP_HOSTED_API_URL",
-        description="Hosted API origin for the Mac account link. Unset uses the hosted target default.",
+        description="Hosted API origin for the desktop app's account link. Unset uses the hosted target default.",
     )
     hosted_allow_insecure_url: bool = Field(
         default=False,
@@ -465,6 +532,12 @@ class Settings(BaseSettings):
         description="Image of the local proposer sandbox: a Docker image id (sha256:<64 hex>) for docker, or "
         "skynet-local-sandbox:<tag> or skynet-local-sandbox@sha256:<64 hex> for apple_container. "
         "Empty means not built.",
+    )
+    local_sandbox_image_dir: str = Field(
+        default="",
+        validation_alias="APP_LOCAL_SANDBOX_IMAGE_DIR",
+        description="Folder with the desktop app's Docker sandbox images: amd64/ and arm64/, each with image.tar and "
+        "image.json. The docker provider loads the image from it when APP_LOCAL_SANDBOX_IMAGE is empty.",
     )
     # A pattern, not a Literal: ty checks ``Settings(**dict_of_str)`` calls
     # field by field, and a Literal field fails each of them.
@@ -655,6 +728,11 @@ class Settings(BaseSettings):
         alias="VERCEL_SANDBOX_IMAGE",
         description="Immutable container image the protected optimization sandbox boots from. The SDK's universal default does not contain Skynet's pinned optimizer, harness, and offline dependency set.",
     )
+    chat_sandbox_image: str | None = Field(
+        default=None,
+        alias="CHAT_SANDBOX_IMAGE",
+        description="Immutable image of a web chat's machine, built from backend/chat-sandbox. Unset uses VERCEL_SANDBOX_IMAGE, which lacks many of its tools. Optimization runs never use it.",
+    )
     vercel_sandbox_max_lifetime_seconds: float = Field(
         default=2_700.0,
         alias="VERCEL_SANDBOX_MAX_LIFETIME_SECONDS",
@@ -722,10 +800,16 @@ class Settings(BaseSettings):
         description="OpenRouter key-management (provisioning) API key. When set, managed runs authenticate with a per-user OpenRouter runtime key whose spend limit is synced to the account's balance before each dispatch, capping upstream spend at the provider itself. Unset (the default) sends managed runs through the shared gateway key. Requires BYOK_VAULT_KEY to encrypt the minted secrets at rest.",
     )
     usage_markup: float = Field(
-        default=1.15,
+        default=1.055,
         ge=1.0,
         alias="USAGE_MARKUP",
-        description="Multiplier applied to the provider cost of every platform-paid metered charge (managed LLM tokens and Vercel sandbox compute) before converting to cents. 1.15 bills cost plus 15%. BYOK model calls carry no Skynet fee. Holds, pre-run estimates and displayed model prices include it.",
+        description="Multiplier applied to the provider cost of managed LLM tokens before converting to cents. 1.055 bills cost plus OpenRouter's 5.5% credit purchase fee. BYOK model calls carry no Skynet fee. Holds, pre-run estimates and displayed model prices include it.",
+    )
+    sandbox_markup: float = Field(
+        default=1.0,
+        ge=1.0,
+        alias="SANDBOX_MARKUP",
+        description="Multiplier applied to the vendor cost of sandbox usage before converting to cents. 1.0 bills the vendor cost, because sandbox vendors add no purchase fee. Holds include it.",
     )
     openrouter_api_key: SecretStr | None = Field(
         default=None,
@@ -746,6 +830,41 @@ class Settings(BaseSettings):
         default=None,
         alias="BROWSERBASE_PROJECT_ID",
         description="Optional Browserbase project ID sent with the `browser` connector's requests.",
+    )
+    anthropic_count_api_key: SecretStr | None = Field(
+        default=None,
+        alias="ANTHROPIC_COUNT_API_KEY",
+        description="Skynet-owned Anthropic API key, used only to count the tokens of each context part of a managed chat that Anthropic itself served. Unset keeps the local estimate.",
+    )
+    openai_count_api_key: SecretStr | None = Field(
+        default=None,
+        alias="OPENAI_COUNT_API_KEY",
+        description="Skynet-owned OpenAI API key, used only to count the tokens of each context part of a managed chat that OpenAI itself served. Unset keeps the local estimate.",
+    )
+    gemini_count_api_key: SecretStr | None = Field(
+        default=None,
+        alias="GEMINI_COUNT_API_KEY",
+        description="Skynet-owned Google Gemini API key, used only to count the tokens of each context part of a managed chat that Google Gemini itself served. Unset keeps the local estimate. Use a key of a paid project: Google can train on the prompts of a free one.",
+    )
+    meta_count_api_key: SecretStr | None = Field(
+        default=None,
+        alias="META_COUNT_API_KEY",
+        description="Skynet-owned Meta API key, used only to count the tokens of each context part of a managed chat that Meta itself served. Unset keeps the local estimate.",
+    )
+    xai_count_api_key: SecretStr | None = Field(
+        default=None,
+        alias="XAI_COUNT_API_KEY",
+        description="Skynet-owned xAI API key, used only to count the tokens of each context part of a managed chat that xAI itself served. Unset keeps the local estimate.",
+    )
+    vendor_count_limits: dict[str, int] = Field(
+        default_factory=dict,
+        alias="VENDOR_COUNT_LIMITS",
+        description='Token count requests that all servers together may send to a vendor in one minute with Skynet\'s keys, as JSON, for example {"openai": 1000}. The names are anthropic, openai, google, meta and x-ai. A missing name keeps the built-in limit; 0 stops the counts at that vendor.',
+    )
+    hugging_face_token: SecretStr | None = Field(
+        default=None,
+        alias="HUGGING_FACE_TOKEN",
+        description="Read-only Hugging Face token of an account that accepted the terms of gated models. The hosted API uses it only to download the tokenizer files of those models from huggingface.co. Unset leaves gated models on the local estimate.",
     )
     # Every *_CENTS variable still reads its pre-rename *_CREDITS name so existing deployments keep their values.
     openrouter_balance_floor_cents: int = Field(
@@ -1200,13 +1319,11 @@ class Settings(BaseSettings):
     code_agent_model: str = Field(
         default="",
         description=(
-            "LiteLLM model id used by the submit-wizard code agent. Empty "
-            "follows the model catalog's best-value default."
+            "LiteLLM model id for job task summaries (explore search) when "
+            "EMBEDDINGS_SUMMARY_MODEL is empty, and the last fallback of the "
+            "small-model pick. Empty follows the model catalog's best-value "
+            "default."
         ),
-    )
-    code_agent_base_url: str = Field(
-        default="",
-        description="Optional custom base URL for the code agent LM (an OpenAI-compatible gateway)",
     )
 
     generalist_agent_mcp_url: str = Field(
@@ -1228,6 +1345,8 @@ class Settings(BaseSettings):
         default="",
         description="Optional custom base URL for the generalist agent LM (an OpenAI-compatible gateway)",
     )
+    # The Mac app sets PI_BINARY to the launcher of its bundled Pi (SKY-1343),
+    # so a user's own ``pi`` is not needed. Other runs find ``pi`` on PATH.
     pi_binary: str = Field(default="pi", description="Name or path of the Pi agent harness executable")
     github_mcp_binary: str = Field(
         default="github-mcp-server",
@@ -1237,9 +1356,10 @@ class Settings(BaseSettings):
     interview_agent_model: str = Field(
         default="",
         description=(
-            "LiteLLM model id every agent interview runs when the user picks "
-            "none (onboarding and code interview). Empty "
-            "follows the catalog's measured fastest small featured model."
+            "LiteLLM model id for the docs agent's answers and the generalist "
+            "agent's thinking labels; GET /models flags it as "
+            "is_interview_default. Empty follows the catalog's measured "
+            "fastest small featured model."
         ),
     )
 
@@ -1418,31 +1538,14 @@ class Settings(BaseSettings):
             "refused once the cap is reached. 0 disables the cap."
         ),
     )
+    # Claude and Codex publish no count or per-minute caps: plan usage is their
+    # bound. A run here is bounded by the wallet, so these caps are off by default.
     max_concurrent_jobs_per_user: int = Field(
-        default=5,
+        default=0,
         ge=0,
         description=(
             "Cap on a single user's concurrently active runs (pending/validating/running/"
             "paused); further submissions are refused until one finishes. 0 disables the cap."
-        ),
-    )
-    global_daily_spend_ceiling_cents: int = Field(
-        validation_alias=AliasChoices("GLOBAL_DAILY_SPEND_CEILING_CENTS", "GLOBAL_DAILY_SPEND_CEILING_CREDITS"),
-        default=5000,
-        ge=0,
-        description=(
-            "Platform-wide spend backstop over a trailing 24h ($50 at the default); new "
-            "submissions are refused with a 503 and an ERROR alert once reached. 0 disables the "
-            "kill-switch (per-user balance gate still applies)."
-        ),
-    )
-    wizard_agent_daily_turns: int = Field(
-        default=50,
-        ge=0,
-        description=(
-            "Turns of the black-box wizard agent (its interview and chat) one account may start per "
-            "UTC day. The wizard agent is free, so this cap replaces the credit charge. 0 disables "
-            "the cap."
         ),
     )
     interactive_min_balance_cents: int = Field(
@@ -1451,7 +1554,7 @@ class Settings(BaseSettings):
         ge=0,
         description=(
             "Minimum spendable balance, in cents, an account must hold before an interactive LLM turn "
-            "(agent chat or interview) starts. A turn is billed after it finishes, so a "
+            "(an agent chat) starts. A turn is billed after it finishes, so a "
             "1-cent balance would otherwise buy an arbitrarily expensive turn. Values below 1 "
             "still require a positive balance."
         ),
@@ -1472,35 +1575,19 @@ class Settings(BaseSettings):
         ),
     )
     rate_limit_submissions_per_minute: int = Field(
-        default=30,
+        default=0,
         ge=0,
         description=(
             "Per-account cap on run submissions per rolling minute, enforced across "
             "replicas via Redis. Bounds a runaway script or abusive key. 0 disables the cap."
         ),
     )
-    rate_limit_transcriptions_per_hour: int = Field(
-        default=120,
-        ge=0,
-        description=(
-            "Per-account cap on dictation clips per hour, enforced across replicas via Redis. "
-            "Dictation runs on the platform's transcription key and is not billed to user balances. 0 disables the cap."
-        ),
-    )
     rate_limit_attachments_per_hour: int = Field(
-        default=300,
+        default=0,
         ge=0,
         description=(
             "Per-account cap on agent chat media uploads per hour, enforced across replicas via Redis. "
-            "0 disables the cap."
-        ),
-    )
-    transcription_monthly_budget_usd: float = Field(
-        default=10.0,
-        ge=0,
-        description=(
-            "Platform-wide monthly cap on dictation spend in dollars, counted in Redis from the "
-            "cost OpenRouter reports for each clip. Dictation answers a typed 503 once it is reached. 0 disables the cap."
+            "0 disables the cap; the storage quota still bounds the total."
         ),
     )
     docs_agent_monthly_budget_usd: float = Field(
@@ -1557,7 +1644,7 @@ class Settings(BaseSettings):
         ge=0,
         le=1,
         description=(
-            "Share of each platform budget (dictation, embeddings, per-account embeddings) a single "
+            "Share of each platform budget (docs agent, embeddings, per-account embeddings) a single "
             "process may spend per month when Redis is unset or unreachable, counted in memory. 0 refuses "
             "every budgeted call without Redis."
         ),

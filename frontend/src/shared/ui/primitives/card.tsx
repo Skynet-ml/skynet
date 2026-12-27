@@ -1,35 +1,10 @@
-"use client";
-
 import * as React from "react";
-import { useRef, useCallback } from "react";
 import { cn } from "@/shared/lib/utils";
 
 function Card({ className, ...props }: React.ComponentProps<"div">) {
-  const cardRef = useRef<HTMLDivElement>(null);
-
-  const handleMouseMove = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
-    const el = cardRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    el.style.setProperty("--spotlight-x", `${x}px`);
-    el.style.setProperty("--spotlight-y", `${y}px`);
-  }, []);
-
-  const handleMouseLeave = useCallback(() => {
-    const el = cardRef.current;
-    if (!el) return;
-    el.style.removeProperty("--spotlight-x");
-    el.style.removeProperty("--spotlight-y");
-  }, []);
-
   return (
     <div
-      ref={cardRef}
       data-slot="card"
-      onMouseMove={handleMouseMove}
-      onMouseLeave={handleMouseLeave}
       className={cn(
         "group/card relative flex flex-col gap-4 rounded-2xl",
         "py-5 text-card-foreground",

@@ -27,7 +27,13 @@ import { userErrorMessage } from "@/shared/lib/user-error";
 import { DATASET_UPLOAD_ACCEPT, parseDatasetFile } from "@/shared/lib/parse-dataset";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
 import { cn } from "@/shared/lib/utils";
-import { PANE_INPUT_CLASS } from "@/shared/ui/list-row";
+import {
+  LIST_TOOLBAR_ACTIONS_CLASS,
+  LIST_TOOLBAR_BUTTON_CLASS,
+  LIST_TOOLBAR_CLASS,
+  LIST_TOOLBAR_SEARCH_CLASS,
+} from "@/shared/ui/list-page-skeleton";
+import { Spinner } from "@/shared/ui/spinner";
 import { ImportFromMenu } from "@/features/connectors";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { useDatasets } from "../hooks/use-datasets";
@@ -37,6 +43,8 @@ import { DatasetShareDialog } from "./DatasetShareDialog";
 import { DATASETS_LAYOUT_KEY, DatasetsSkeleton } from "./DatasetsSkeleton";
 import { rememberLayout } from "@/shared/lib/layout-hint";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
+import { SearchInput } from "@/shared/ui/search-input";
+import { RemovableRow, RowList, useListEntrance } from "@/shared/ui/list-motion";
 
 /** What the library shows while it has no datasets to list. */
 export type DatasetsViewState =
@@ -239,13 +247,18 @@ export function DatasetsView({
     if (datasetCount != null) rememberLayout(DATASETS_LAYOUT_KEY, datasetCount);
   }, [datasetCount]);
 
+  // A refetch, for example after a delete, keeps the list on screen.
+  const bones = loading && datasets.length === 0;
+  const listRef = React.useRef<HTMLElement>(null);
+  useListEntrance(listRef, bones);
+
   if (renderState && datasets.length === 0) {
     if (loading) return renderState({ kind: "loading" });
     if (error) return renderState({ kind: "error", retry: refetch });
     return renderState({ kind: "empty" });
   }
 
-  if (loading && !renderState) {
+  if (bones && !renderState) {
     return (
       <div className={cn("pb-16", className)}>
         <DatasetsSkeleton />
@@ -268,12 +281,9 @@ export function DatasetsView({
 
       {datasets.length > 0 && compact ? (
         <div className="flex items-center gap-2">
-          <input
-            type="text"
-            inputMode="search"
-            autoComplete="off"
-            spellCheck={false}
-            dir="auto"
+          <SearchInput
+            size="sm"
+            onClear={() => setSearch("")}
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             onKeyDown={(e) => {
@@ -281,7 +291,7 @@ export function DatasetsView({
             }}
             placeholder={msg("datasets.search.placeholder")}
             aria-label={msg("datasets.search.placeholder")}
-            className={cn(PANE_INPUT_CLASS, "flex-1")}
+            className="flex-1"
           />
           <ImportFromMenu
             variant="ghost"
@@ -294,35 +304,39 @@ export function DatasetsView({
             size="xs"
             onClick={() => fileInputRef.current?.click()}
             disabled={uploading}
+            aria-busy={uploading || undefined}
             data-telemetry="datasets-upload"
           >
-            <UploadSimple aria-hidden />
+            {uploading ? <Spinner /> : <UploadSimple aria-hidden />}
             {msg("datasets.upload")}
           </Button>
         </div>
       ) : datasets.length > 0 ? (
-        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+        <div className={LIST_TOOLBAR_CLASS}>
           <SearchField
             value={search}
             onValueChange={setSearch}
             placeholder={msg("datasets.search.placeholder")}
-            className="flex-1"
+            className={LIST_TOOLBAR_SEARCH_CLASS}
           />
-          <ImportFromMenu
-            onImported={handleImported}
-            data-telemetry="datasets-connector-import"
-            className="!h-[44px] w-full shrink-0 rounded-2xl sm:w-auto"
-          />
-          <Button
-            variant="outline"
-            onClick={() => fileInputRef.current?.click()}
-            disabled={uploading}
-            data-telemetry="datasets-upload"
-            className="!h-[44px] w-full shrink-0 rounded-2xl sm:w-auto"
-          >
-            <UploadSimple className="size-4" />
-            {msg("datasets.upload")}
-          </Button>
+          <div className={LIST_TOOLBAR_ACTIONS_CLASS}>
+            <ImportFromMenu
+              onImported={handleImported}
+              data-telemetry="datasets-connector-import"
+              className={LIST_TOOLBAR_BUTTON_CLASS}
+            />
+            <Button
+              variant="outline"
+              onClick={() => fileInputRef.current?.click()}
+              disabled={uploading}
+              aria-busy={uploading || undefined}
+              data-telemetry="datasets-upload"
+              className={LIST_TOOLBAR_BUTTON_CLASS}
+            >
+              {uploading ? <Spinner /> : <UploadSimple className="size-4" />}
+              {msg("datasets.upload")}
+            </Button>
+          </div>
         </div>
       ) : null}
 
@@ -370,24 +384,31 @@ export function DatasetsView({
         ) : filtered.length === 0 ? (
           <EmptyState icon={MagnifyingGlass} title={msg("datasets.search.empty")} />
         ) : (
-          <div className={cn("flex flex-col", compact ? "gap-2" : "gap-2.5 p-0.5")}>
+          <RowList
+            as="div"
+            ref={listRef}
+            // The search filter hides rows at once; only a deleted row fades out.
+            gone={(id) => !datasets.some((d) => d.id === id)}
+            className={cn("flex flex-col", compact ? "gap-2" : "gap-2.5 p-0.5")}
+          >
             {dragging && (
-              <p className="pointer-events-none py-2 text-center text-sm font-medium text-primary/70">
+              <p key="drop" className="pointer-events-none py-2 text-center text-sm font-medium text-primary/70">
                 {msg("datasets.upload.drop")}
               </p>
             )}
             {filtered.map((dataset) => (
-              <DatasetCard
-                key={dataset.id}
-                dataset={dataset}
-                onOpen={openDataset}
-                onChanged={refetch}
-                compact={compact}
-                selected={selectedIds.has(dataset.id)}
-                onToggleSelect={(shiftKey) => toggleSelected(dataset.id, shiftKey)}
-              />
+              <RemovableRow as="div" key={dataset.id} rowId={dataset.id}>
+                <DatasetCard
+                  dataset={dataset}
+                  onOpen={openDataset}
+                  onChanged={refetch}
+                  compact={compact}
+                  selected={selectedIds.has(dataset.id)}
+                  onToggleSelect={(shiftKey) => toggleSelected(dataset.id, shiftKey)}
+                />
+              </RemovableRow>
             ))}
-          </div>
+          </RowList>
         )}
       </div>
 

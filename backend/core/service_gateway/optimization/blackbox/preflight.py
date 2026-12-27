@@ -11,7 +11,7 @@ from ....i18n_en import t_en
 from ....models import BlackboxRunRequest
 from ....models.blackbox import BLACKBOX_TARGET_REPO, STORED_PAYLOAD_CONTEXT, TARGET_RETIRED, BlackboxScorer
 from ....provider_registry import LITELLM_TO_BYOK_PROVIDER
-from ..unified.metric_model import resolve_blackbox_metric_model_dict, scan_metric_llm
+from ..unified.metric_model import cli_metric_model, resolve_blackbox_metric_model_dict, scan_metric_llm
 from .repo_scorer import REPO_SCORER_URL, SETUP_ALLOWANCE_SECONDS
 from .sandbox_contract import SandboxRuntime
 from .sandbox_runtime import sandbox_runtime_context
@@ -23,11 +23,13 @@ def _reflection_bases(config: Any) -> dict[str, str | None]:
     """Retain an available reflection endpoint for setup validation.
 
     Args:
-        config: Reflection model configuration.
+        config: Reflection model configuration; ``None`` when the user's own CLI answers the optimizer's calls.
 
     Returns:
         The provider's endpoint when available, otherwise an empty mapping.
     """
+    if config is None:
+        return {}
     name = config.name.split("/", 1)[0]
     provider = config.byok_provider or LITELLM_TO_BYOK_PROVIDER.get(name, name)
     base = config.base_url or config.extra.get("api_base") or config.extra.get("base_url")
@@ -148,7 +150,12 @@ def verify_anything_in_sandbox(
     scorer = BlackboxScorer.model_validate(payload.get("scorer") or {})
     if (payload.get("target") or {}).get("kind") != BLACKBOX_TARGET_REPO:
         raise ValueError(TARGET_RETIRED)
-    if scorer.kind != "remote" and scorer.model is None and _needs_model(str(scorer.metric_code)):
+    if (
+        scorer.kind != "remote"
+        and scorer.model is None
+        and cli_metric_model(payload) is None
+        and _needs_model(str(scorer.metric_code))
+    ):
         return {
             "checks": [
                 _check(

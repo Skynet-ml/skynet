@@ -9,16 +9,19 @@ reverse link and saving a run's dataset round-trip through real rows.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
+import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy import create_engine, event
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from ...config import app_env
 from ...constants import (
     PAYLOAD_OVERVIEW_DATASET_FILENAME,
     PAYLOAD_OVERVIEW_NAME,
@@ -26,8 +29,9 @@ from ...constants import (
     PAYLOAD_OVERVIEW_SOURCE_DATASET_ID,
     PAYLOAD_OVERVIEW_USERNAME,
 )
-from ...storage.models import Base
+from ...storage.models import Base, JobModel, OptimizationShareGrantModel
 from ...storage.remote import RemoteDBJobStore
+from ...storage.tests.test_remote_jobstore_postgres import migrate_test_db
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import overview_to_base_fields
 from ..errors import DomainError
@@ -117,7 +121,7 @@ def _save(client: TestClient, *, name: str = "Math", rows: list[dict[str, Any]] 
 
 
 def _seed_run(
-    store: _MemStore,
+    store: RemoteDBJobStore,
     *,
     username: str = "alice",
     name: str = "inline-run",
@@ -165,6 +169,105 @@ def test_reverse_link_lists_runs_that_used_dataset() -> None:
     assert [r["optimization_id"] for r in refs] == [optimization_id]
     assert refs[0]["name"] == "ref-run"
     assert refs[0]["optimization_type"] == "blackbox"
+
+
+def test_reverse_link_reads_only_the_fields_it_returns() -> None:
+    """The reverse link reads no progress or log table and no payload or result of a run."""
+    store = _MemStore()
+    client = _client(store, _ALICE)
+    dataset_id = _save(client)
+    optimization_id = _seed_run(store, name="busy-run", source_dataset_id=dataset_id)
+    _seed_run(store, username="bob", name="private-run", source_dataset_id=dataset_id)
+    store.record_progress(optimization_id, "step", {"score": 1})
+    store.append_log(optimization_id, level="INFO", logger_name="run", message="hello")
+    statements: list[str] = []
+    event.listen(store.engine, "before_cursor_execute", lambda _c, _cur, sql, *_: statements.append(sql))
+
+    listing = client.get(f"/datasets/library/{dataset_id}/optimizations")
+
+    assert listing.status_code == 200, listing.text
+    (ref,) = listing.json()["optimizations"]
+    assert ref.pop("created_at")
+    assert ref == {
+        "optimization_id": optimization_id,
+        "name": "busy-run",
+        "status": "pending",
+        "optimization_type": "blackbox",
+        "username": "alice",
+    }
+    (jobs_read,) = [sql for sql in statements if "FROM jobs" in sql]
+    assert "jobs.payload," not in jobs_read
+    assert "jobs.result" not in jobs_read
+    assert "latest_metrics" not in jobs_read
+    assert not any("job_progress_events" in sql or "job_logs" in sql for sql in statements)
+
+
+def _check_visible_runs(store: RemoteDBJobStore) -> None:
+    """Check which runs of a dataset each caller gets, and their order.
+
+    Args:
+        store: An empty job store with every table.
+    """
+    own = [_seed_run(store, name=f"own-{n}", source_dataset_id="ds-1") for n in range(3)]
+    _seed_run(store, name="other-dataset", source_dataset_id="ds-2")
+    _seed_run(store, name="no-dataset")
+    shared = _seed_run(store, username="Carol", name="shared", source_dataset_id="ds-1")
+    hidden = _seed_run(store, username="Carol", name="hidden", source_dataset_id="ds-1")
+    _seed_run(store, username="Carol", name="private", source_dataset_id="ds-1")
+    now = datetime.now(UTC)
+    with Session(store.engine) as session:
+        for run_id, hidden_at in ((shared, None), (hidden, now)):
+            session.add(
+                OptimizationShareGrantModel(
+                    optimization_id=run_id,
+                    grantee_username="alice",
+                    role="viewer",
+                    created_by="carol",
+                    created_at=now,
+                    hidden_at=hidden_at,
+                )
+            )
+        session.commit()
+
+    runs = store.list_dataset_runs("alice", "ds-1", limit=10)
+    assert [run["optimization_id"] for run in runs] == [shared, *reversed(own)]
+    assert runs[0]["name"] == "shared"
+    assert runs[0]["username"] == "Carol"
+    # The same rule and values as the full list read.
+    listed = {row["optimization_id"]: row for row in store.list_jobs_visible_to("alice")}
+    assert hidden not in listed
+    for run in runs:
+        assert {key: listed[run["optimization_id"]][key] for key in ("status", "username", "created_at")} == {
+            key: run[key] for key in ("status", "username", "created_at")
+        }
+    assert [run["name"] for run in store.list_dataset_runs("alice", "ds-1", limit=2)] == ["shared", "own-2"]
+    assert store.list_dataset_runs("bob", "ds-1", limit=10) == []
+
+
+def test_dataset_runs_follow_the_visibility_rule() -> None:
+    """A caller gets own and shared runs of the dataset, newest first, and no hidden or private one."""
+    _check_visible_runs(_MemStore())
+
+
+@pytest.mark.skipif(
+    not (app_env("APP_TEST_DB_URL") or "").startswith("postgresql"),
+    reason="Set APP_TEST_DB_URL to a disposable PostgreSQL database.",
+)
+def test_dataset_runs_follow_the_visibility_rule_on_postgres() -> None:
+    """PostgreSQL applies the same match and visibility rule as SQLite."""
+    db_url = app_env("APP_TEST_DB_URL")
+    assert db_url is not None
+    migrate_test_db(db_url)
+    store = RemoteDBJobStore.__new__(RemoteDBJobStore)
+    store._engine = create_engine(db_url)
+    store._session_factory = sessionmaker(bind=store._engine)
+    try:
+        _check_visible_runs(store)
+    finally:
+        with Session(store._engine) as session:
+            session.query(JobModel).filter(JobModel.username.in_(("alice", "Carol"))).delete()
+            session.commit()
+        store._engine.dispose()
 
 
 def test_reverse_link_excludes_runs_that_used_other_datasets() -> None:

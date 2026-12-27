@@ -14,13 +14,13 @@ import hashlib
 import json
 import math
 import secrets
-from collections.abc import Collection, Mapping
+from collections.abc import Callable, Collection, Hashable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, cast
 from uuid import uuid4
 
-from sqlalchemy import ColumnElement, Select, case, delete, false, func, or_, select, text, update
+from sqlalchemy import ColumnElement, Select, and_, case, delete, false, func, or_, select, text, update
 from sqlalchemy.engine import CursorResult, Engine, Row
 from sqlalchemy.orm import Session, defer
 
@@ -126,6 +126,14 @@ class ArtifactRecord:
     network_enabled: bool = False
 
 
+@dataclass(frozen=True)
+class ArtifactBindingRecord:
+    """The dataset and the budget an artifact binds to, with no content."""
+
+    dataset_id: str | None
+    budget_id: str | None
+
+
 # The most artifacts one workspace list returns.
 WORKSPACE_LIST_LIMIT = 200
 
@@ -188,6 +196,18 @@ def is_storable(value: str | None) -> bool:
     return True
 
 
+def storable_text(text: str) -> str:
+    """Return a text without what a PostgreSQL text column cannot hold.
+
+    Args:
+        text: The text, for example the output of a program.
+
+    Returns:
+        The text with no NUL, and with a question mark in place of each lone surrogate.
+    """
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
 def _check_storable(*values: str | None) -> None:
     """Refuse text that a PostgreSQL text column cannot hold.
 
@@ -199,6 +219,108 @@ def _check_storable(*values: str | None) -> None:
     """
     if not all(is_storable(value) for value in values):
         raise ArtifactTextUnstorableError
+
+
+def _map_text(value: Any, change: Callable[[str], str]) -> Any:
+    """Change each string of a JSON value.
+
+    Args:
+        value: A decoded JSON value.
+        change: Makes the new string.
+
+    Returns:
+        The value with the new strings, keys included.
+    """
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, dict):
+        return {_map_text(key, change): _map_text(item, change) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_map_text(item, change) for item in value]
+    return value
+
+
+def _join_halves(text: str) -> str:
+    """Join each character that is split into its two halves, and replace each half that is alone.
+
+    Args:
+        text: The text.
+
+    Returns:
+        Text that UTF-8 can hold; correct text comes back unchanged.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        joined = text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "surrogatepass")
+        return joined.encode("utf-8", "replace").decode("utf-8")
+    return text
+
+
+def make_well_formed(value: Any) -> Any:
+    """Join or replace each half character in a JSON value, for a client that sends the text on.
+
+    Args:
+        value: A decoded JSON value.
+
+    Returns:
+        The value with strings that UTF-8 can hold, keys included. A NUL stays, unlike in :func:`make_storable`.
+    """
+    return _map_text(value, _join_halves)
+
+
+class HalfCharacterJoiner:
+    """Make streamed text well-formed when a sender cuts a character between two parts.
+
+    A first half at the end of a part waits for the next part of the same text.
+    A half that is still alone when the text ends is dropped.
+    """
+
+    def __init__(self) -> None:
+        """Start with no half that waits."""
+        self._held: dict[Hashable, str] = {}
+
+    def take(self, key: Hashable) -> str:
+        """Forget the half that waits in one text.
+
+        Args:
+            key: Names the text.
+
+        Returns:
+            The half, or an empty string.
+        """
+        return self._held.pop(key, "")
+
+    def join(self, key: Hashable, part: str) -> str:
+        """Return the text to send for one part.
+
+        Args:
+            key: Names the text that the part belongs to.
+            part: The new part.
+
+        Returns:
+            The text that is complete now.
+        """
+        if not part:
+            return part
+        text = self.take(key) + part
+        if "\ud800" <= text[-1] <= "\udbff":
+            self._held[key] = text[-1]
+            text = text[:-1]
+        return _join_halves(text)
+
+
+def make_storable(value: Any) -> Any:
+    """Drop each NUL and replace each lone surrogate in a JSON value, which PostgreSQL and UTF-8 cannot hold.
+
+    Args:
+        value: A decoded JSON value.
+
+    Returns:
+        The value with clean strings, keys included.
+    """
+    # A character split into its two halves reads back whole from a JSON column, so join it before the replace.
+    return _map_text(value, lambda text: _join_halves(text.replace("\x00", "")))
 
 
 def is_json_storable(value: Any) -> bool:
@@ -490,7 +612,12 @@ class ArtifactStore:
         """
         now = datetime.now(UTC)
         row.updated_at = now
-        latest = session.get(ArtifactVersionModel, (row.id, row.latest_version)) if message_id is not None else None
+        latest = None
+        if message_id is not None:
+            # Only the message id is compared, and the code can be 1 MiB, so do not read it.
+            latest = session.get(
+                ArtifactVersionModel, (row.id, row.latest_version), options=[defer(ArtifactVersionModel.content)]
+            )
         if latest is not None and latest.message_id == message_id:
             latest.content = content
             session.commit()
@@ -629,6 +756,22 @@ class ArtifactStore:
             _check_size(content)
             return self._append(session, row, content, message_id)
 
+    def bound_dataset(self, username: str, artifact_id: str) -> str | None:
+        """Read which dataset an artifact is bound to, without its content.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+
+        Returns:
+            The dataset's id, or None when no dataset is bound.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner.
+        """
+        with Session(self._engine) as session:
+            return self._owned(session, username, artifact_id).dataset_id
+
     def get(self, username: str, artifact_id: str) -> ArtifactRecord:
         """Read an artifact with its newest content.
 
@@ -646,6 +789,28 @@ class ArtifactStore:
             row = self._owned(session, username, artifact_id)
             return _to_record(row, self._content(session, row.id, row.latest_version))
 
+    def bindings_after_setup(self, username: str, artifact_id: str) -> ArtifactBindingRecord:
+        """Read what an artifact binds to, once it is not waiting for its setup stage.
+
+        The bridge reads this on every call, so it leaves out the content.
+
+        Args:
+            username: The owner.
+            artifact_id: The artifact.
+
+        Returns:
+            The dataset and the budget.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this owner, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
+        """
+        with Session(self._engine) as session:
+            row = self._owned(session, username, artifact_id)
+            if row.setup_state == SETUP_PENDING:
+                raise ArtifactSetupPendingError
+            return ArtifactBindingRecord(dataset_id=row.dataset_id, budget_id=row.budget_id)
+
     def require_setup_done(self, username: str, artifact_id: str) -> None:
         """Check that the artifact exists for this owner and is not waiting for its setup stage.
 
@@ -657,9 +822,7 @@ class ArtifactStore:
             ArtifactNotFoundError: When it does not exist for this owner, or (as
                 :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
         """
-        with Session(self._engine) as session:
-            if self._owned(session, username, artifact_id).setup_state == SETUP_PENDING:
-                raise ArtifactSetupPendingError
+        self.bindings_after_setup(username, artifact_id)
 
     def list_summaries(self, username: str, *, limit: int = WORKSPACE_LIST_LIMIT) -> list[ArtifactSummaryRecord]:
         """List the owner's artifacts from every chat, newest change first, with no content.
@@ -733,7 +896,7 @@ class ArtifactStore:
                 raise ArtifactNotFoundError
             return _to_version(row)
 
-    def bind_dataset(self, username: str, artifact_id: str, dataset_id: str) -> ArtifactRecord:
+    def bind_dataset(self, username: str, artifact_id: str, dataset_id: str) -> ArtifactBindingRecord:
         """Bind the artifact to a dataset; the caller checks that the owner owns the dataset.
 
         Args:
@@ -742,7 +905,7 @@ class ArtifactStore:
             dataset_id: The dataset the Data block reads and writes.
 
         Returns:
-            The artifact after the change.
+            The dataset and the budget after the change.
 
         Raises:
             ArtifactNotFoundError: When it does not exist for this owner.
@@ -753,9 +916,9 @@ class ArtifactStore:
             row = self._owned(session, username, artifact_id, lock=True)
             row.dataset_id = dataset_id
             row.updated_at = datetime.now(UTC)
+            bindings = ArtifactBindingRecord(dataset_id=row.dataset_id, budget_id=row.budget_id)
             session.commit()
-            session.refresh(row)
-            return _to_record(row, self._content(session, row.id, row.latest_version))
+            return bindings
 
     def rename(self, username: str, artifact_id: str, title: str) -> ArtifactRecord:
         """Rename an artifact. The content and the versions do not change.
@@ -834,10 +997,12 @@ class ArtifactStore:
             Whether the key exists, and its value (``None`` when it does not).
 
         Raises:
-            ArtifactNotFoundError: When the artifact does not exist for this owner.
+            ArtifactNotFoundError: When the artifact does not exist for this owner, or (as
+                :class:`ArtifactSetupPendingError`) when its setup stage is not confirmed.
         """
         with Session(self._engine) as session:
-            self._owned(session, username, artifact_id)
+            if self._owned(session, username, artifact_id).setup_state == SETUP_PENDING:
+                raise ArtifactSetupPendingError
             if not is_storable(key):
                 return False, None
             row = session.get(ArtifactStorageModel, (artifact_id, _storage_key(username, key)))
@@ -1221,19 +1386,38 @@ class ArtifactLibraryStore:
         """
         return session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
 
-    def _record(self, session: Session, row: ArtifactLibraryEntryModel, role: str = "owner") -> LibraryEntryRecord:
-        """Project an entry row and its newest manifest into a record.
+    @staticmethod
+    def _latest_manifest(session: Session, row: ArtifactLibraryEntryModel) -> dict[str, Any] | None:
+        """Read the manifest of an entry's newest version, and not its code, which can be 1 MiB.
 
         Args:
             session: An open session.
             row: The entry row.
+
+        Returns:
+            The manifest, or None when the entry has no version.
+        """
+        return session.scalar(
+            select(ArtifactLibraryVersionModel.manifest).where(
+                ArtifactLibraryVersionModel.entry_id == row.id,
+                ArtifactLibraryVersionModel.number == row.latest_version,
+            )
+        )
+
+    @staticmethod
+    def _record(
+        row: ArtifactLibraryEntryModel, manifest: Mapping[str, Any] | None, role: str = "owner"
+    ) -> LibraryEntryRecord:
+        """Project an entry row and its newest manifest into a record.
+
+        Args:
+            row: The entry row.
+            manifest: The newest version's manifest; None when the entry has no version.
             role: The reader's tier; a member sees the owner as the sharer.
 
         Returns:
             The record.
         """
-        latest = self._latest(session, row)
-        manifest = latest.manifest if latest else None
         return LibraryEntryRecord(
             id=row.id,
             username=row.username,
@@ -1274,7 +1458,12 @@ class ArtifactLibraryStore:
             .with_for_update()
         ).one()
         if manifest.get("message_id") is not None:
-            latest = session.get(ArtifactLibraryVersionModel, (row.id, row.latest_version))
+            # A match replaces the stored code, so do not read it.
+            latest = session.get(
+                ArtifactLibraryVersionModel,
+                (row.id, row.latest_version),
+                options=[defer(ArtifactLibraryVersionModel.content)],
+            )
             if (
                 latest is not None
                 and (latest.manifest or {}).get("artifact_id") == manifest.get("artifact_id")
@@ -1360,8 +1549,16 @@ class ArtifactLibraryStore:
                     )
                 )
             }
-            rows = session.scalars(
-                select(ArtifactLibraryEntryModel)
+            # The version's code can be 1 MiB, so read only its manifest.
+            rows = session.execute(
+                select(ArtifactLibraryEntryModel, ArtifactLibraryVersionModel.manifest)
+                .outerjoin(
+                    ArtifactLibraryVersionModel,
+                    and_(
+                        ArtifactLibraryVersionModel.entry_id == ArtifactLibraryEntryModel.id,
+                        ArtifactLibraryVersionModel.number == ArtifactLibraryEntryModel.latest_version,
+                    ),
+                )
                 .where(
                     or_(
                         ArtifactLibraryEntryModel.username == username,
@@ -1371,8 +1568,26 @@ class ArtifactLibraryStore:
                 .order_by(ArtifactLibraryEntryModel.updated_at.desc(), ArtifactLibraryEntryModel.id)
             )
             return [
-                self._record(session, row, "owner" if row.username == username else granted[row.id]) for row in rows
+                self._record(row, manifest, "owner" if row.username == username else granted[row.id])
+                for row, manifest in rows
             ]
+
+    def entry(self, username: str, entry_id: str) -> LibraryEntryRecord:
+        """Read one entry without its code.
+
+        Args:
+            username: The account.
+            entry_id: The entry.
+
+        Returns:
+            The entry.
+
+        Raises:
+            ArtifactNotFoundError: When it does not exist for this account, owned or shared.
+        """
+        with Session(self._engine) as session:
+            row, role = self._entry(session, username, entry_id, "viewer")
+            return self._record(row, self._latest_manifest(session, row), role)
 
     def get(self, username: str, entry_id: str) -> tuple[LibraryEntryRecord, str]:
         """Read one entry with the code of its newest version.
@@ -1390,7 +1605,7 @@ class ArtifactLibraryStore:
         with Session(self._engine) as session:
             row, role = self._entry(session, username, entry_id, "viewer")
             latest = self._latest(session, row)
-            return self._record(session, row, role), latest.content if latest else ""
+            return self._record(row, latest.manifest if latest else None, role), latest.content if latest else ""
 
     def save(
         self,
@@ -1432,7 +1647,8 @@ class ArtifactLibraryStore:
             artifact = self._artifacts._owned(session, username, artifact_id, lock=True)
             if artifact.setup_state == SETUP_PENDING:
                 raise ArtifactSetupPendingError
-            content = ArtifactStore._content(session, artifact.id, artifact.latest_version)
+            written = session.get(ArtifactVersionModel, (artifact.id, artifact.latest_version))
+            content = written.content if written is not None else ""
             source = None
             source_role = None
             if artifact.library_entry_id is not None:
@@ -1471,7 +1687,6 @@ class ArtifactLibraryStore:
                 row.title = title
             if row.shared_by is None and role == "owner":
                 row.shared_by = shared_by
-            written = session.get(ArtifactVersionModel, (artifact.id, artifact.latest_version))
             manifest = {
                 **_manifest(columns),
                 # The author makes the owner's next open run the setup stage when a member wrote the code.
@@ -1481,8 +1696,10 @@ class ArtifactLibraryStore:
             }
             self._add_version(session, row, content, manifest)
             artifact.library_entry_id = row.id
+            # The commit expires the rows, so a record built after it reads them back.
+            record = self._record(row, manifest, role)
             session.commit()
-            return self._record(session, row, role)
+            return record
 
     def rename(self, username: str, entry_id: str, title: str) -> LibraryEntryRecord:
         """Rename one entry.
@@ -1505,7 +1722,7 @@ class ArtifactLibraryStore:
             row.title = title
             row.updated_at = datetime.now(UTC)
             session.commit()
-            return self._record(session, row)
+            return self._record(row, self._latest_manifest(session, row))
 
     def delete(self, username: str, entry_id: str) -> None:
         """Delete one entry and its versions. Artifacts opened from it stay.
@@ -1570,7 +1787,25 @@ class ArtifactLibraryStore:
         return artifact, record
 
     @staticmethod
-    def _update_target(session: Session, share: ArtifactShareModel, username: str) -> ArtifactLibraryEntryModel | None:
+    def _updates(share: ArtifactShareModel | type[ArtifactShareModel], username: str) -> ColumnElement[bool]:
+        """Match the receiver's entries that an accept of a share updates.
+
+        Args:
+            share: One share, or the model to match each share of a query.
+            username: The receiver.
+
+        Returns:
+            The condition: the entry comes from the same owner and artifact.
+        """
+        return and_(
+            ArtifactLibraryEntryModel.username == username,
+            ArtifactLibraryEntryModel.shared_by == share.created_by,
+            ArtifactLibraryEntryModel.source_artifact_id == share.artifact_id,
+        )
+
+    def _update_target(
+        self, session: Session, share: ArtifactShareModel, username: str
+    ) -> ArtifactLibraryEntryModel | None:
         """Find the receiver's entry that an accept of this share updates.
 
         Args:
@@ -1583,29 +1818,25 @@ class ArtifactLibraryStore:
         """
         return session.scalar(
             select(ArtifactLibraryEntryModel)
-            .where(
-                ArtifactLibraryEntryModel.username == username,
-                ArtifactLibraryEntryModel.shared_by == share.created_by,
-                ArtifactLibraryEntryModel.source_artifact_id == share.artifact_id,
-            )
+            .where(self._updates(share, username))
             .order_by(ArtifactLibraryEntryModel.created_at)
             .limit(1)
         )
 
-    def _share_record(self, session: Session, row: ArtifactShareModel, receiver: str | None = None) -> ShareRecord:
+    @staticmethod
+    def _share_record(row: ArtifactShareModel, update: bool | None = None) -> ShareRecord:
         """Project a share row into a record.
 
         Args:
-            session: An open session.
             row: The share row.
-            receiver: The receiver's username, which sets ``update``; None for the owner's view.
+            update: For the receiver, whether an accept updates an entry; None for the owner's view.
 
         Returns:
             The record.
         """
         # The owner sees a decline as a share that waits, the same as a share to an
         # unknown email, so neither the status nor the answer time tells that an account exists.
-        masked = receiver is None and row.status == "declined"
+        masked = update is None and row.status == "declined"
         return ShareRecord(
             id=row.id,
             artifact_id=row.artifact_id,
@@ -1616,9 +1847,7 @@ class ArtifactLibraryStore:
             title=row.title,
             columns=_manifest_columns(row.manifest),
             status="pending" if masked else row.status,
-            update=receiver is not None
-            and row.status == "pending"
-            and self._update_target(session, row, receiver) is not None,
+            update=bool(update),
             created_at=row.created_at,
             responded_at=None if masked else row.responded_at,
         )
@@ -1681,8 +1910,10 @@ class ArtifactLibraryStore:
                 created_at=now,
             )
             session.add(row)
+            # The commit expires the row, so a record built after it reads the code back.
+            record = self._share_record(row)
             session.commit()
-            return self._share_record(session, row)
+            return record
 
     def sent(self, username: str, artifact_id: str) -> list[ShareRecord]:
         """List the owner's shares of one artifact, newest first.
@@ -1701,10 +1932,11 @@ class ArtifactLibraryStore:
             self._artifacts._owned(session, username, artifact_id)
             rows = session.scalars(
                 select(ArtifactShareModel)
+                .options(defer(ArtifactShareModel.content))
                 .where(ArtifactShareModel.artifact_id == artifact_id, ArtifactShareModel.created_by == username)
                 .order_by(ArtifactShareModel.created_at.desc())
             )
-            return [self._share_record(session, row) for row in rows]
+            return [self._share_record(row) for row in rows]
 
     def received(self, username: str) -> list[ShareRecord]:
         """List the pending shares sent to the account, oldest first.
@@ -1716,19 +1948,23 @@ class ArtifactLibraryStore:
             The shares that wait for an answer.
         """
         with Session(self._engine) as session:
-            rows = session.scalars(
-                select(ArtifactShareModel)
+            updates_entry = (
+                select(ArtifactLibraryEntryModel.id).where(self._updates(ArtifactShareModel, username)).exists()
+            )
+            rows = session.execute(
+                select(ArtifactShareModel, updates_entry)
+                .options(defer(ArtifactShareModel.content))
                 .where(
                     ArtifactShareModel.recipient_username == normalize_username(username),
                     ArtifactShareModel.status == "pending",
                 )
                 .order_by(ArtifactShareModel.created_at)
             )
-            return [self._share_record(session, row, username) for row in rows]
+            return [self._share_record(row, updates) for row, updates in rows]
 
     @staticmethod
     def _pending_share(
-        session: Session, share_id: str, *, states: tuple[str, ...] = ("pending",), **owner: str
+        session: Session, share_id: str, *, states: tuple[str, ...] = ("pending",), code: bool = False, **owner: str
     ) -> ArtifactShareModel:
         """Load one pending share of the receiver or the owner, locked.
 
@@ -1736,6 +1972,7 @@ class ArtifactLibraryStore:
             session: An open session.
             share_id: The share.
             states: The stored states that count as pending.
+            code: Load the code too, which can be 1 MiB; only an accept needs it.
             **owner: ``recipient_username`` or ``created_by``, with the account.
 
         Returns:
@@ -1749,6 +1986,8 @@ class ArtifactLibraryStore:
         query = select(ArtifactShareModel).where(
             ArtifactShareModel.id == share_id, ArtifactShareModel.status.in_(states)
         )
+        if not code:
+            query = query.options(defer(ArtifactShareModel.content))
         for column, account in owner.items():
             query = query.where(getattr(ArtifactShareModel, column) == account)
         row = session.scalar(query.with_for_update())
@@ -1774,7 +2013,7 @@ class ArtifactLibraryStore:
             ArtifactLibraryFullError: When a new entry goes above the limit.
         """
         with Session(self._engine) as session:
-            share = self._pending_share(session, share_id, recipient_username=normalize_username(username))
+            share = self._pending_share(session, share_id, code=True, recipient_username=normalize_username(username))
             # Two accepts of two shares of one artifact must not both miss the
             # target and both add an entry. The lock is re-entrant in one transaction.
             _lock_user_library(session, username)
@@ -1788,12 +2027,15 @@ class ArtifactLibraryStore:
                     source_artifact_id=share.artifact_id,
                     shared_by=share.created_by,
                 )
-            self._add_version(session, row, share.content, dict(share.manifest or {}))
+            manifest = dict(share.manifest or {})
+            self._add_version(session, row, share.content, manifest)
             share.status = "accepted"
             share.entry_id = row.id
             share.responded_at = datetime.now(UTC)
+            # The commit expires the rows, so a record built after it reads them back.
+            record = self._record(row, manifest)
             session.commit()
-            return self._record(session, row)
+            return record
 
     def decline(self, username: str, share_id: str) -> None:
         """Decline a share; its notice goes away.
@@ -1830,8 +2072,10 @@ class ArtifactLibraryStore:
             share = self._pending_share(session, share_id, states=("pending", "declined"), created_by=username)
             share.status = "stopped"
             share.responded_at = datetime.now(UTC)
+            # The commit expires the row, so a record built after it reads it back.
+            record = self._share_record(share)
             session.commit()
-            return self._share_record(session, share)
+            return record
 
     def setup(self, username: str, artifact_id: str) -> SetupRecord:
         """Read the setup stage of one artifact.
@@ -2698,7 +2942,7 @@ class ArtifactJobStore:
             job_id: The job.
             text: The new output.
         """
-        clean = text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+        clean = storable_text(text)
         if not clean:
             return
         with Session(self._engine) as session:
@@ -2771,7 +3015,7 @@ class ArtifactJobStore:
                 row.error_code = reason
                 result = dict(row.result or {})
                 if summary:
-                    clean = summary.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+                    clean = storable_text(summary)
                     result["summary"] = clean[:MAX_JOB_SUMMARY_CHARS]
                 row.result = result
             now = datetime.now(UTC)
@@ -2781,6 +3025,29 @@ class ArtifactJobStore:
             record = _job_record(row, request=_view_keys(session, row.id))
             session.commit()
             return record
+
+    def has_sweep_work(self) -> bool:
+        """Tell in one read whether :meth:`sweep_stale` or :meth:`settle_costs` can find a job.
+
+        Both select a subset of these rows: the running jobs, and the ended
+        jobs whose cost is not final.
+
+        Returns:
+            Whether a job runs or waits for its final cost.
+        """
+        with Session(self._engine) as session:
+            open_job = session.scalar(
+                select(ArtifactJobModel.id)
+                .where(
+                    or_(
+                        ArtifactJobModel.status == "running",
+                        ArtifactJobModel.status.in_(TERMINAL_JOB_STATES)
+                        & (ArtifactJobModel.result["cost_final"].as_boolean() == false()),
+                    )
+                )
+                .limit(1)
+            )
+            return open_job is not None
 
     def sweep_stale(self, now: datetime | None = None) -> list[str]:
         """End the jobs whose worker died, so the caller can close their boxes.
@@ -3081,6 +3348,7 @@ def save_runtime_job(
     Returns:
         The row id. A changed row that the artifact's delete removed returns its id too.
     """
+    result = make_storable(result)
     now = datetime.now(UTC)
     with Session(engine) as session:
         if job_id is not None:

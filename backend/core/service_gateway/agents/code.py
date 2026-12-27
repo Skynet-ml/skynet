@@ -1,34 +1,19 @@
-"""Shared streaming and model helpers for Skynet's ReAct agents.
+"""Shared streaming and error helpers for Skynet's ReAct agents.
 
-The generalist agent, the Pi bridge and the interviews build on these
-pieces: the reasoning stream listener
-(:class:`ReasoningStreamListener`), the native ``submit`` argument
-extractor, the error formatting for a failed turn, the reply-language
-lookup and :func:`_build_agent_lm`.
-
-The agents run on whatever LiteLLM-compatible model is configured via
-``settings.code_agent_model`` (default: the model catalog's best-value
-pick). Users can point it at an internal gateway via
-``CODE_AGENT_BASE_URL``.
+The generalist agent, the docs agent and the Pi bridge build on these
+pieces: the reasoning-token extractor, the native ``submit`` argument
+extractor, the error formatting for a failed turn and the reply-language
+lookup.
 """
 
 from __future__ import annotations
 
+import io
 import logging
 import re
 
 import dspy
 import jiter
-
-from ...api.model_catalog import agent_model_id
-from ...config import settings
-from ...models import ModelConfig
-from ..language_models import (
-    apply_model_reasoning_config,
-    apply_reasoning_effort,
-    build_language_model,
-)
-from .constants import REASONING_FIELD
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +23,14 @@ _ANSWERED_TERMINATIONS = frozenset({"submit", "forced_submit"})
 
 class AgentStoppedError(RuntimeError):
     """The agent loop ended without calling ``submit`` and without a reply."""
+
+
+class ModelToolsUnsupportedError(RuntimeError):
+    """The model's host rejected the tool calls that every Pi turn sends.
+
+    The message is the host's own error text. The chat puts a translated
+    sentence before it (code ``model_tools_unsupported``).
+    """
 
 
 def _require_answer(
@@ -95,6 +88,8 @@ def _format_agent_error(exc: BaseException) -> str:
         return name or "code agent failed"
     if isinstance(leaf, AgentStoppedError):
         return text
+    if isinstance(leaf, ModelToolsUnsupportedError):
+        return _PROVIDER_ERROR_PREFIX.sub("", text, count=1).strip() or text
     if "Cannot connect to host" in text or "nodename nor servname" in text:
         return "Can't reach the model provider. Check your network and try again."
     provider_text = _PROVIDER_ERROR_PREFIX.sub("", text, count=1).strip()
@@ -130,7 +125,9 @@ def _agent_error_payload(exc: BaseException) -> dict[str, str]:
     frontend maps to a localized message. Currently classified:
     ``context_too_long`` — the turn overflowed the model's context window
     (litellm's ``ContextWindowExceededError`` or an equivalent provider
-    message anywhere in the exception chain).
+    message anywhere in the exception chain), and
+    ``model_tools_unsupported`` — the model's host rejected the turn's tool
+    calls (:class:`ModelToolsUnsupportedError`). A context overflow wins.
 
     Args:
         exc: The exception (possibly a ``BaseExceptionGroup``) raised by the agent.
@@ -152,6 +149,8 @@ def _agent_error_payload(exc: BaseException) -> dict[str, str]:
         ):
             payload["code"] = "context_too_long"
             break
+        if isinstance(leaf, ModelToolsUnsupportedError):
+            payload["code"] = "model_tools_unsupported"
         if isinstance(leaf, BaseExceptionGroup):
             stack.extend(leaf.exceptions)
         stack.extend(linked for linked in (leaf.__cause__, leaf.__context__) if linked is not None)
@@ -239,27 +238,41 @@ def _extract_reasoning_token(chunk: object) -> str | None:
     return None
 
 
+# The part of an open JSON string that decodes on its own. It stops before the
+# closing quote, before a half-received escape, and before a high surrogate
+# whose low half did not arrive.
+_JSON_STRING_BODY = re.compile(
+    r"""(?:[^"\\]++|\\[^u]|\\u(?![dD][89abAB])[0-9a-fA-F]{4}|\\u[dD][89abAB][0-9a-fA-F]{2}\\u[0-9a-fA-F]{4})*+"""
+)
+# The longest wait for the rest of an escape: a surrogate pair without its last digit.
+_JSON_ESCAPE_WAIT = len(r"\ud83d\ude0")
+# The same part of a string that nobody decodes: only its closing quote matters.
+_JSON_STRING_SKIP = re.compile(r"""(?:[^"\\]++|\\.)*+""", re.DOTALL)
+_JSON_MARK = re.compile(r"""["{}\[\]:,]""")
+
+
 class _NativeSubmitArgExtractor:
     """Recover token-level streaming of a submit argument under native function calling.
 
     With native function calling the provider streams the ``submit`` tool's
     arguments directly, as raw JSON of the shape ``{<arg>: "..."}``. This
-    parses the partial JSON and returns the new characters of
-    ``parsed[target_arg]`` as they arrive.
+    walks the JSON once to find where the target argument's value opens, then
+    decodes only the new characters as they arrive. It never reads the
+    arguments again from their start: that cost grew with the square of their
+    length, on the event loop.
 
     One instance per agent turn; call ``reset`` between loop iterations.
     """
 
-    def __init__(self, target_arg: str):
+    def __init__(self, target_arg: str) -> None:
         """Bind the extractor to a specific submit argument name.
 
         Args:
-            target_arg: Name of the ``submit`` arg to extract — e.g. ``reply``
+            target_arg: JSON key whose value should be streamed — ``reply``
                 for the code agent or ``assistant_message`` for the generalist.
         """
         self._target_arg = target_arg
-        self._buffer = ""
-        self._emitted_chars = 0
+        self.reset()
 
     def feed(self, chunk: str) -> str | None:
         """Append a chunk and return the newly streamed slice of the target arg.
@@ -268,163 +281,108 @@ class _NativeSubmitArgExtractor:
             chunk: Latest fragment of the submit call's ``arguments`` JSON.
 
         Returns:
-            The new characters of ``parsed[target_arg]`` since the last
+            The new characters of the target argument since the last
             successful feed, or ``None`` when the partial JSON has not yet
             exposed any additional content for the target arg.
         """
-        if not chunk:
+        if not chunk or self._closed:
             return None
         self._buffer += chunk
+        if not self._open:
+            self._seen.write(chunk)
+            if not self._find_value():
+                return None
+        body = _JSON_STRING_BODY.match(self._buffer)
+        end = body.end() if body else 0
+        raw, self._buffer = self._buffer[:end], self._buffer[end:]
+        # A longer rest is a broken escape, which no later text can repair.
+        self._closed = self._buffer.startswith('"') or len(self._buffer) > _JSON_ESCAPE_WAIT
+        return self._decode(raw) or None
+
+    def _decode(self, raw: str) -> str | None:
+        """Decode the inside of a JSON string, and close the stream when it is invalid.
+
+        Args:
+            raw: Whole characters and escapes, without the quotes.
+
+        Returns:
+            The text, or ``None`` when it is not valid JSON.
+        """
         try:
-            parsed = jiter.from_json(
-                self._buffer.encode("utf-8"),
-                partial_mode="trailing-strings",
-            )
+            return jiter.from_json(f'"{raw}"'.encode())
         except ValueError:
+            self._closed = True
             return None
-        if not isinstance(parsed, dict):
-            return None
-        value = parsed.get(self._target_arg)
-        if not isinstance(value, str):
-            return None
-        if len(value) <= self._emitted_chars:
-            return None
-        delta = value[self._emitted_chars :]
-        self._emitted_chars = len(value)
-        return delta
+
+    def _find_value(self) -> bool:
+        """Walk the new text up to the target argument's opening quote.
+
+        The buffer keeps only a half-received escape. An open top-level key
+        collects apart from it, so the walk never reads a part of a key again.
+
+        Returns:
+            Whether the target argument's value is open.
+        """
+        text, at = self._buffer, 0
+        while not self._closed:
+            if self._in_string:
+                body = _JSON_STRING_SKIP.match(text, at)
+                end = body.end() if body else at
+                if self._in_key:
+                    self._key.write(text[at:end])
+                at = end
+                if not text.startswith('"', at):
+                    break
+                if self._in_key:
+                    self._is_target = self._decode(self._key.getvalue()) == self._target_arg
+                    self._key = io.StringIO()
+                self._in_string = self._in_key = False
+                at += 1
+                continue
+            mark = _JSON_MARK.search(text, at)
+            if mark is None:
+                at = len(text)
+                break
+            at = mark.end()
+            if mark[0] == '"':
+                if self._depth == 1 and self._mark == ":" and self._is_target:
+                    self._buffer = text[at:]
+                    self._open = self._prefix_is_valid()
+                    self._closed = not self._open
+                    return self._open
+                self._in_string = True
+                self._in_key = self._depth == 1 and self._mark in ("{", ",")
+                continue
+            self._mark = mark[0]
+            self._depth += {"{": 1, "[": 1, "}": -1, "]": -1}.get(self._mark, 0)
+        self._buffer = text[at:]
+        return False
+
+    def _prefix_is_valid(self) -> bool:
+        """Parse the text up to the opening quote, once, so damaged JSON streams nothing.
+
+        Returns:
+            Whether the text so far is the start of a valid object.
+        """
+        seen = self._seen.getvalue()
+        self._seen = io.StringIO()
+        try:
+            parsed = jiter.from_json(seen[: len(seen) - len(self._buffer)].encode(), partial_mode="trailing-strings")
+        except ValueError:
+            return False
+        # The partial parser stops at a missing comma without an error, so the
+        # value itself must be there.
+        return isinstance(parsed, dict) and parsed.get(self._target_arg) == ""
 
     def reset(self) -> None:
         """Drop accumulated state between ReAct loop iterations."""
         self._buffer = ""
-        self._emitted_chars = 0
-
-
-class ReasoningStreamListener(dspy.streaming.StreamListener):
-    """StreamListener subclass that harvests provider reasoning tokens.
-
-    DSPy's built-in ``StreamListener`` only reads ``delta.content``. For
-    reasoning-capable providers (Fireworks/MiniMax/DeepSeek/o-series) the
-    model's thinking arrives on ``delta.reasoning_content`` or, for native
-    MiniMax, on ``delta.reasoning_details`` — channels DSPy drops on the
-    floor. This subclass intercepts those and emits them as synthetic
-    ``StreamResponse`` events with ``signature_field_name = REASONING_FIELD``.
-
-    The listener is manually bound to a specific ``Predict`` via the
-    ``predict=...`` constructor arg so DSPy's auto-resolution never tries
-    to find the synthetic field on the signature (it doesn't exist there).
-    ``allow_reuse=True`` is required when bound to ReAct's inner predict
-    because that predict fires once per loop iteration.
-    """
-
-    def __init__(self, predict: dspy.Predict, allow_reuse: bool = False):
-        """Bind the listener to a specific Predict and mark the synthetic reasoning field.
-
-        Args:
-            predict: The :class:`dspy.Predict` whose reasoning chunks should be intercepted.
-            allow_reuse: Whether the listener can fire more than once (required for
-                ReAct's inner predict, which fires per loop iteration).
-        """
-        super().__init__(
-            signature_field_name=REASONING_FIELD,
-            predict=predict,
-            allow_reuse=allow_reuse,
-        )
-        self.predict_name = REASONING_FIELD
-
-    def receive(self, chunk: object) -> dspy.streaming.StreamResponse | None:
-        """Extract a reasoning token from a LiteLLM chunk and re-emit it as a stream response.
-
-        Args:
-            chunk: A raw LiteLLM streaming chunk.
-
-        Returns:
-            A synthetic :class:`dspy.streaming.StreamResponse` carrying the
-            reasoning token, or ``None`` when no token is present.
-        """
-        token = _extract_reasoning_token(chunk)
-        if not token:
-            return None
-        return dspy.streaming.StreamResponse(
-            predict_name=self.predict_name,
-            signature_field_name=REASONING_FIELD,
-            chunk=token,
-            is_last_chunk=False,
-        )
-
-    def finalize(self) -> None:
-        """No-op — reasoning has no terminal aggregate event.
-
-        Kept as an explicit method so the listener satisfies the streamer's
-        aggregator protocol alongside peers that do emit a final summary.
-        """
-        return
-
-
-def _build_agent_lm(
-    model_name_override: str | None = None,
-    reasoning_effort: str | None = None,
-    max_tokens: int = 32000,
-    model_config: ModelConfig | None = None,
-) -> dspy.LM:
-    """Construct the LM used by the code agent from global settings.
-
-    Args:
-        model_name_override: Optional LiteLLM id chosen by the caller (the
-            interview composer's model menu); ``None`` runs the configured
-            code-agent model.
-        reasoning_effort: Explicit effort level for the chosen model; ``None``
-            keeps the model's default.
-        max_tokens: Completion budget, reasoning included; short-answer
-            callers (the onboarding intake) lower it to bound latency and cost.
-        model_config: Optional fully resolved config that wins over
-            ``model_name_override``. The Mac app passes a vault-backed BYOK
-            copy here, so the key stays out of the model id the turn reports.
-
-    Reasoning knobs we send, by provider:
-
-    - **Native MiniMax** (``minimax/...`` or a MiniMax base_url): forward
-      ``extra_body={"reasoning_split": true}`` so the provider emits its
-      interleaved ``<think>`` reasoning in a clean ``reasoning_details``
-      channel. Thinking depth is always max on this endpoint — no knob.
-    - **OpenRouter MiniMax** (``openrouter/minimax/...``, the shipped default)
-      **and Fireworks-hosted MiniMax** (``fireworks_ai/.../minimax-*``):
-      reasoning arrives inline in the assistant content as ``<think>…</think>``
-      blocks. Neither host honours ``reasoning_split``, so we send nothing.
-    - **Everything else** (``openai/gpt-4o-mini`` etc.): no reasoning knob.
-
-    Returns:
-        A configured :class:`dspy.LM` instance for the code agent.
-    """
-    if model_config is not None:
-        config = model_config.model_copy(update={"max_tokens": max_tokens})
-        config = apply_reasoning_effort(config, reasoning_effort)
-        return build_language_model(apply_model_reasoning_config(config), disable_cache=True)
-    model_name = model_name_override or agent_model_id(settings.code_agent_model)
-    lower = model_name.lower()
-    extra: dict = {}
-    is_native_minimax = lower.startswith("minimax/") or (
-        "minimax" in lower and "fireworks" not in lower and "openrouter" not in lower
-    )
-    if is_native_minimax:
-        extra["extra_body"] = {"reasoning_split": True}
-    config = ModelConfig(
-        name=model_name,
-        base_url=settings.code_agent_base_url or None,
-        # Reasoning models spend their thinking tokens against this same
-        # budget, and on real datasets the reasoning alone can run
-        # thousands of tokens; keep enough headroom that code is never cut
-        # off mid-artifact (a truncation costs a repair LLM call plus two
-        # more multi-second subprocess validations). A chat step that rewrites
-        # a whole scorer often drafts it in its reasoning first and then emits
-        # it again as the tool argument, which overran 16000.
-        max_tokens=max_tokens,
-        extra=extra,
-    )
-    config = apply_reasoning_effort(config, reasoning_effort)
-    # A caller-chosen model can be anything in the catalog — run it through
-    # the generic reasoning-model knobs (mandatory temperature/effort for
-    # OpenAI reasoning models); the configured default keeps its hand-tuned
-    # MiniMax setup untouched.
-    if model_name_override:
-        config = apply_model_reasoning_config(config)
-    return build_language_model(config, disable_cache=True)
+        self._seen = io.StringIO()
+        self._key = io.StringIO()
+        self._depth = 0
+        self._mark = ""
+        self._in_string = False
+        self._in_key = False
+        self._is_target = False
+        self._open = False
+        self._closed = False

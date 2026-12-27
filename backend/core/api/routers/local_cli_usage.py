@@ -3,7 +3,8 @@
 ``GET /local/cli-usage`` exists only in local mode. Hosted deployments answer
 404 and leave it out of the OpenAPI schema. The read never changes credits,
 balances or wallet numbers. Each CLI entry also carries the subscription's
-used percent from :func:`read_cli_quotas`.
+used percent from :func:`read_cli_quotas`, and ``accounts``: the same for each
+account that the user added to that CLI (:func:`read_account_quotas`).
 
 ``POST /local/cli-usage/{cli}/reset`` uses one of the user's own free limit
 resets of that CLI when the user asks for it. Only Codex has one; the other
@@ -31,6 +32,11 @@ sends nothing but a fetch of LiteLLM's public price table.
 writes the first message, as Claude Desktop does for a draft. The body has
 the composer's ``model``, ``trust_mode``, ``reasoning_effort``, ``fast_mode``
 and ``interaction_mode``; the answer is ``{ready}``.
+
+``GET /local/cli-usage/updates`` compares every installed host CLI with its
+newest version, apart from the report so that a slow check never holds it.
+``POST /local/cli-usage/providers/{provider_id}/update`` starts the update that
+the user asked for, and ``GET`` on the same path reads its progress.
 """
 
 from __future__ import annotations
@@ -41,13 +47,15 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
+from ...async_tasks import log_failure
 from ...config import settings
-from ...local.chat_providers.claude import stop_kept_clis
-from ...local.cli_catalog import CliProvider
+from ...local import cli_session, cli_update, provider_usage
+from ...local.chat_providers import antigravity_sign_in, kept_clis
+from ...local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
 from ...local.cli_login_folders import install_cli, login_state, submit_login_code
 from ...local.cli_models import read_cli_models
-from ...local.cli_quota import read_cli_quotas, use_cli_reset
+from ...local.cli_quota import read_account_quotas, read_cli_quotas, use_cli_reset
 from ...local.cli_token_usage import ALLOWED_DAYS, MAX_SPAN_DAYS, read_token_usage
 from ...local.cli_usage import local_cli_usage
 from ...service_gateway.agents.cli_turn import CliTurnSettings, prewarm_host_cli
@@ -70,25 +78,118 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         ``POST /local/cli-usage/{cli}/reset``, ``POST /local/cli-usage/{cli}/login``,
         ``POST /local/cli-usage/{cli}/logout``, ``GET /local/cli-usage/{cli}/login-folder``,
         ``POST /local/cli-usage/{cli}/install``, ``POST /local/cli-usage/{cli}/login/code``,
-        ``GET /local/cli-usage/{cli}/models`` and ``POST /local/cli-usage/prewarm``.
+        ``GET /local/cli-usage/{cli}/models``, ``POST /local/cli-usage/prewarm``,
+        ``POST /local/cli-usage/providers/{provider_id}/allow``, ``GET /local/cli-usage/updates`` and
+        ``POST`` and ``GET /local/cli-usage/providers/{provider_id}/update``.
     """
     router = APIRouter()
 
     @router.get("/local/cli-usage", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    def cli_usage(user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def cli_usage(user: AuthenticatedUserDep) -> dict[str, Any]:
         """Report each CLI's subscription percent, and its calls and tokens from Skynet runs.
 
         Args:
             user: The signed-in local user.
 
         Returns:
-            The document from :func:`local_cli_usage`, with a ``quota`` on each CLI.
+            The document from :func:`local_cli_usage`, with a ``quota`` on each CLI, which is
+            its first account, ``account_name`` of that account, ``accounts`` with a quota for each added account, and
+            ``providers``: every other added provider with its token log key and its limits.
         """
-        report = local_cli_usage(job_store.engine, user.username)
-        quotas = read_cli_quotas(settings)
+        report = await asyncio.to_thread(local_cli_usage, job_store.engine, user.username)
+        quotas = await asyncio.to_thread(read_cli_quotas, settings)
+        accounts = await asyncio.to_thread(read_account_quotas)
         for entry in report["clis"]:
             entry["quota"] = quotas[entry["cli"]]
+            entry.update(accounts.get(entry["cli"], {"account_name": "", "accounts": []}))
+        providers = await provider_usage.providers()
+        limits = await asyncio.to_thread(provider_usage.read_quotas, [entry["id"] for entry in providers])
+        for entry in providers:
+            entry["quota"] = limits[entry["id"]]
+        report["providers"] = providers
         return report
+
+    @router.post(
+        "/local/cli-usage/providers/{provider_id}/allow",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    def allow_provider_usage(provider_id: str, user: AuthenticatedUserDep) -> dict[str, bool]:
+        """Let Skynet read a provider's own stored key to show its plan limits.
+
+        Args:
+            provider_id: The provider id, such as ``opencode``.
+            user: The signed-in local user.
+
+        Returns:
+            ``{"allowed": true}``.
+
+        Raises:
+            HTTPException: 404 when the provider needs no allow.
+        """
+        del user
+        if not provider_usage.allow(provider_id):
+            raise HTTPException(status_code=404, detail="this provider needs no usage access")
+        return {"allowed": True}
+
+    @router.get("/local/cli-usage/updates", include_in_schema=False, dependencies=[Depends(require_local_mode)])
+    async def cli_updates(user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Compare every installed host CLI with its newest version.
+
+        Args:
+            user: The signed-in local user.
+
+        Returns:
+            ``{"updates": [...]}`` from :func:`cli_update.read_updates`.
+        """
+        del user
+        return {"updates": await cli_update.read_updates()}
+
+    @router.post(
+        "/local/cli-usage/providers/{provider_id}/update",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def start_cli_update(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Update a host CLI through the owner of its install.
+
+        Args:
+            provider_id: The provider id, such as ``codex-cli``.
+            user: The signed-in local user.
+
+        Returns:
+            The progress from :func:`cli_update.start_update`; ``busy`` while the CLI works in a chat.
+
+        Raises:
+            HTTPException: 404 when no host CLI has the id.
+        """
+        del user
+        if not cli_update.supports(provider_id):
+            raise HTTPException(status_code=404, detail="no CLI has this id")
+        return await cli_update.start_update(provider_id)
+
+    @router.get(
+        "/local/cli-usage/providers/{provider_id}/update",
+        include_in_schema=False,
+        dependencies=[Depends(require_local_mode)],
+    )
+    async def read_cli_update(provider_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Read the progress of a host CLI's update.
+
+        Args:
+            provider_id: The provider id.
+            user: The signed-in local user.
+
+        Returns:
+            The progress from :func:`cli_update.read_update`.
+
+        Raises:
+            HTTPException: 404 when no host CLI has the id.
+        """
+        del user
+        if not cli_update.supports(provider_id):
+            raise HTTPException(status_code=404, detail="no CLI has this id")
+        return cli_update.read_update(provider_id)
 
     @router.get("/local/cli-usage/tokens", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_token_usage(
@@ -138,13 +239,14 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         return {"outcome": use_cli_reset(cli, settings)}
 
     @router.post("/local/cli-usage/{cli}/login", include_in_schema=False, dependencies=[Depends(require_local_mode)])
-    def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
+    async def cli_login(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, Any]:
         """Start the CLI's own sign-in in a helper VM.
 
         The CLI runs in a helper VM (``claude setup-token``, ``codex login
         --device-auth`` or ``agy login --no-browser``), nothing opens a browser
         on the host, and the app must open the returned ``url``. With no login
-        folder, the answer is ``error``.
+        folder, the answer is ``error``. A sign-in that works also stops the
+        processes that the CLI's chats keep, because they hold the old login.
 
         Args:
             cli: The CLI to sign in.
@@ -154,7 +256,14 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             ``{status, url, user_code, seconds_left}`` from :func:`start_cli_login`.
         """
         del user
-        return start_cli_login(cli, settings)
+        loop = asyncio.get_running_loop()
+
+        def stop_kept() -> None:
+            """Stop the provider's kept CLIs on the API loop, which owns their timers and locks."""
+            stop = asyncio.run_coroutine_threadsafe(kept_clis.stop_provider(CLI_PROVIDER_IDS[cli]), loop)
+            stop.add_done_callback(log_failure)
+
+        return await asyncio.to_thread(start_cli_login, cli, settings, on_signed_in=stop_kept)
 
     @router.post("/local/cli-usage/{cli}/logout", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
@@ -164,41 +273,53 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         the token stays valid at Anthropic until the user revokes it there.
         Codex and Antigravity run their sign-out in a helper VM, and a status
         check in a separate helper VM decides the result. With no login
-        folder, the answer is ``error``. A Claude Code sign-out also stops the
-        spare and the kept ``claude`` processes, because they hold the old login.
+        folder, the answer is ``error``. A sign-out also stops the processes that
+        the CLI's chats keep, because they hold the old login.
+
+        The user's own CLI on this computer stays signed in. For Antigravity the
+        chats' Google sign-in, which only Skynet uses, goes too.
 
         Args:
             cli: The CLI to sign out.
             user: The signed-in local user.
 
         Returns:
-            ``{status}`` from :func:`sign_out_cli`.
+            ``{status}`` from :func:`sign_out_cli`, or ``mac_signed_in`` when chats and
+            runs can still use a sign-in on this computer.
         """
         del user
+        if cli == "antigravity":
+            # A chat's agy that still runs could write its token file again.
+            await kept_clis.stop_provider(CLI_PROVIDER_IDS[cli])
         try:
-            return await asyncio.to_thread(sign_out_cli, cli, settings)
+            return await asyncio.to_thread(cli_session.sign_out_state, cli, settings, sign_out_cli)
         finally:
+            if cli == "antigravity":
+                antigravity_sign_in.SIGN_IN.lost(signed_out=True)
             # After the token files are gone: a turn or prewarm that read the old token before
             # then has an older sign-out count and keeps no CLI.
-            if cli == "claude":
-                await stop_kept_clis()
+            await kept_clis.stop_provider(CLI_PROVIDER_IDS[cli])
 
     @router.get(
         "/local/cli-usage/{cli}/login-folder", include_in_schema=False, dependencies=[Depends(require_local_mode)]
     )
-    def cli_login_folder(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
-        """Report the CLI's state in its Mac login folder.
+    def cli_login_folder(
+        cli: CliProvider, user: AuthenticatedUserDep, runs: Annotated[bool, Query()] = False
+    ) -> dict[str, str]:
+        """Report the sign-in that local runs can use.
 
         Args:
             cli: The CLI to check.
             user: The signed-in local user.
+            runs: Ask about the default account, which a run uses, not about the first account.
 
         Returns:
-            ``{status}`` from :func:`login_state`. A signed-in Claude Code login
+            ``signed_in`` with ``source`` ``mac`` when runs can use the sign-in on this computer,
+            else ``{status}`` from :func:`login_state`. A Claude Code login made in Skynet
             also has ``expires_at``.
         """
         del user
-        return login_state(cli, settings)
+        return cli_session.login_folder_state(cli, settings, login_state, runs=runs)
 
     @router.post("/local/cli-usage/{cli}/install", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     def cli_install(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:
@@ -255,6 +376,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         reasoning_effort: Annotated[str | None, Body(embed=True)] = None,
         fast_mode: Annotated[bool, Body(embed=True)] = False,
         interaction_mode: Annotated[Literal["default", "plan"], Body(embed=True)] = "default",
+        code_mode: Annotated[bool, Body(embed=True)] = False,
+        cli_account: Annotated[str | None, Body(embed=True)] = None,
     ) -> dict[str, bool]:
         """Start the CLI of a new chat's draft, so its first message skips the CLI's start-up.
 
@@ -265,6 +388,8 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             reasoning_effort: The effort pick, or ``None``.
             fast_mode: Whether fast mode is on.
             interaction_mode: ``plan`` or ``default``.
+            code_mode: Whether the CLI's own code mode is on.
+            cli_account: The CLI account pick, or ``None`` for the default account.
 
         Returns:
             ``{ready}``: whether a CLI for these options waits for the first message.
@@ -277,7 +402,13 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
             mode = chat_mode_of(trust_mode)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail="Unknown chat mode.") from exc
-        turn = CliTurnSettings(effort=reasoning_effort, fast_mode=fast_mode, interaction_mode=interaction_mode)
+        turn = CliTurnSettings(
+            effort=reasoning_effort,
+            fast_mode=fast_mode,
+            interaction_mode=interaction_mode,
+            code_mode=code_mode,
+            account=cli_account,
+        )
         return {"ready": await prewarm_host_cli(model, mode, turn)}
 
     return router

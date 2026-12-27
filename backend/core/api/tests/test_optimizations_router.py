@@ -64,13 +64,6 @@ def test_list_jobs_returns_empty_when_store_is_empty(opt_client: TestClient) -> 
     assert resp.json()["items"] == []
 
 
-def test_compare_endpoint_is_not_registered(opt_client: TestClient) -> None:
-    """Keep the removed cross-optimization comparison API out of OpenAPI."""
-    schema = opt_client.get("/openapi.json").json()
-
-    assert "/optimizations/compare" not in schema["paths"]
-
-
 def test_list_jobs_invalid_status_returns_422(opt_client: TestClient) -> None:
     """Unknown ``status`` query values are rejected with 422."""
     resp = opt_client.get("/optimizations?status=bogus")
@@ -83,6 +76,16 @@ def test_list_jobs_invalid_optimization_type_returns_422(opt_client: TestClient)
     resp = opt_client.get("/optimizations?optimization_type=bad_type")
 
     assert resp.status_code == 422
+
+
+def test_list_jobs_blackbox_type_filter_returns_the_run(opt_client: TestClient, store: _ExtendedFakeJobStore) -> None:
+    """The ``blackbox`` type filter is accepted and keeps the run."""
+    store.seed_job("j1", payload_overview={"optimization_type": "blackbox"})
+
+    resp = opt_client.get("/optimizations?optimization_type=blackbox")
+
+    assert resp.status_code == 200
+    assert [item["optimization_id"] for item in resp.json()["items"]] == ["j1"]
 
 
 def test_list_jobs_valid_status_filter_returns_matching_jobs(
@@ -553,15 +556,6 @@ def test_cancel_job_returns_404_for_unknown_id(opt_client: TestClient) -> None:
     assert resp.status_code == 404
 
 
-def test_cancel_job_returns_409_when_already_terminal(opt_client: TestClient, store: _ExtendedFakeJobStore) -> None:
-    """Cancelling a job already in a terminal state returns 409."""
-    store.seed_job("done", status="success")
-
-    resp = opt_client.post("/optimizations/done/cancel")
-
-    assert resp.status_code == 409
-
-
 @pytest.mark.parametrize("terminal_status", ["success", "failed", "cancelled"])
 def test_cancel_job_returns_409_for_all_terminal_statuses(
     opt_client: TestClient,
@@ -602,15 +596,6 @@ def test_delete_job_returns_404_for_unknown_id(opt_client: TestClient) -> None:
     resp = opt_client.delete("/optimizations/ghost")
 
     assert resp.status_code == 404
-
-
-def test_delete_job_returns_409_for_active_job(opt_client: TestClient, store: _ExtendedFakeJobStore) -> None:
-    """Deleting a still-running job returns 409."""
-    store.seed_job("live", status="running")
-
-    resp = opt_client.delete("/optimizations/live")
-
-    assert resp.status_code == 409
 
 
 @pytest.mark.parametrize("active_status", ["pending", "validating", "running"])
@@ -954,12 +939,10 @@ def test_dashboard_stream_returns_text_event_stream_content_type(opt_client: Tes
 def test_dashboard_stream_first_event_has_active_jobs_key(opt_client: TestClient) -> None:
     """The first SSE event includes ``active_jobs`` and ``active_count`` fields."""
     with opt_client.stream("GET", "/optimizations/stream") as resp:
-        for chunk in resp.iter_lines():
-            if chunk.startswith("data:"):
-                payload = json.loads(chunk[len("data:") :].strip())
-                assert "active_jobs" in payload
-                assert "active_count" in payload
-                break
+        first = next(line for line in resp.iter_lines() if line.startswith("data:"))
+    payload = json.loads(first.removeprefix("data:"))
+    assert "active_jobs" in payload
+    assert "active_count" in payload
 
 
 def test_dashboard_stream_empty_store_sends_idle_event(opt_client: TestClient) -> None:
@@ -1004,15 +987,13 @@ def test_job_stream_first_event_contains_expected_fields(opt_client: TestClient,
     store.seed_job("done_job2", status="success")
 
     with opt_client.stream("GET", "/optimizations/done_job2/stream") as resp:
-        for chunk in resp.iter_lines():
-            if chunk.startswith("data:"):
-                payload = json.loads(chunk[len("data:") :].strip())
-                assert payload["optimization_id"] == "done_job2"
-                assert "status" in payload
-                assert "latest_metrics" in payload
-                assert "log_count" in payload
-                assert "progress_count" in payload
-                break
+        first = next(line for line in resp.iter_lines() if line.startswith("data:"))
+    payload = json.loads(first.removeprefix("data:"))
+    assert payload["optimization_id"] == "done_job2"
+    assert payload["status"] == "success"
+    assert "latest_metrics" in payload
+    assert "log_count" in payload
+    assert "progress_count" in payload
 
 
 def test_status_surfaces_blackbox_results_under_blackbox_result(

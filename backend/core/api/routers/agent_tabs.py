@@ -30,7 +30,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from ...constants import PAYLOAD_OVERVIEW_NAME
-from ...models.blackbox import BlackboxProposer
+from ...models.blackbox import BLACKBOX_ENGINE_SHINKA_EVOLVE, BlackboxProposer
+from ...service_gateway.optimization.blackbox.repo_constraints import (
+    CONSTRAINTS_FILE,
+    ConstraintsError,
+    parse_constraints,
+)
+from ...service_gateway.optimization.unified.metric_model import scan_metric_llm
 from ...storage.artifacts import ArtifactNotFoundError, ArtifactStore, is_storable, owns_chat
 from ...storage.models import SetupDraftModel
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -43,7 +49,7 @@ from .optimizations_meta import _sanitize_payload
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
-TAB_KINDS = ("setup", "data", "tasks", "changes", "library", "artifact")
+TAB_KINDS = ("setup", "data", "tasks", "optimizations", "changes", "library", "artifact")
 _REF_KINDS = ("data", "artifact")
 # The setup draft keys of ``frontend/src/features/submit/lib/session-state.ts``.
 WIZARD_SESSION_KEY = "skynet.wizard.session.v1"
@@ -63,7 +69,9 @@ _START_REFUSALS = {
 # The body of ``POST /agent/tabs/open``.
 class OpenTabRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=36, description="The chat that opens the tab.")
-    kind: str = Field(max_length=40, description="The tab: setup, data, tasks, changes, library or artifact.")
+    kind: str = Field(
+        max_length=40, description="The tab: setup, data, tasks, optimizations, changes, library or artifact."
+    )
     ref: str | None = Field(
         default=None,
         max_length=200,
@@ -204,17 +212,22 @@ def _declared_metric_models(code: str) -> set[str] | None:
     return names
 
 
-def _retained_metric_model(metric: dict[str, Any] | None, code: str, run_models: list[dict[str, Any] | None]) -> Any:
+def _retained_metric_model(
+    metric: dict[str, Any] | None, code: str, run_models: list[dict[str, Any] | None], *, on_cli: bool
+) -> Any:
     """Keep a stored metric model by the outcome of the wizard's ``retainedMetricModel``, in a simpler form.
 
     The model stays when the code cannot be read, or when its only ``model=``
     name is that model and no run model is the same. Otherwise the metric
     uses the reflection model or a run model, so the stored copy is dropped.
+    On a CLI run the user can pick the model of a metric that names none, so
+    that model stays too.
 
     Args:
         metric: The scorer's stored model.
         code: The metric code.
         run_models: The run's task, reflection and extra reflection models.
+        on_cli: Whether the user's own CLI writes the run's versions.
 
     Returns:
         The metric model, or ``None``.
@@ -223,6 +236,8 @@ def _retained_metric_model(metric: dict[str, Any] | None, code: str, run_models:
         return None
     names = _declared_metric_models(code)
     if names is None:
+        return metric
+    if on_cli and (scan := scan_metric_llm(code)).uses_llm and not scan.names:
         return metric
     if names != {metric["name"]} or metric in run_models:
         return None
@@ -304,9 +319,15 @@ def clone_slices(payload: dict[str, Any], job_name: str | None = None) -> dict[s
     code = scorer.get("metric_code")
     workspace: dict[str, Any] = {
         "metricModel": _retained_metric_model(
-            _model_config(scorer.get("model")), code if isinstance(code, str) else "", [task_model, reflection, *extras]
+            _model_config(scorer.get("model")),
+            code if isinstance(code, str) else "",
+            [task_model, reflection, *extras],
+            on_cli=bool((_record(payload.get("proposer")) or {}).get("subscription_cli")),
         )
     }
+    picked = _record(payload.get("metric_model"))
+    if picked is not None and (cli := _text(picked.get("cli"))):
+        workspace["metricCli"] = {"cli": cli, "model": _text(picked.get("model"))}
     if isinstance(code, str):
         workspace["metricCode"] = code
     timeout = scorer.get("timeout_seconds")
@@ -498,12 +519,35 @@ def draft_wizard_state(draft: dict[str, Any] | None) -> dict[str, Any] | None:
     return _record(session_value.get("state")) if session_value is not None else None
 
 
+def _names_metric_command(contract: str | None) -> bool:
+    """Tell whether an ``ascent.toml`` text scores with a command, which needs no ``metric.py`` (SKY-770).
+
+    Args:
+        contract: The file text from the draft, if it has one.
+
+    Returns:
+        True when the text is valid and its ``[metric] entry`` is a command.
+    """
+    if contract is None:
+        return False
+    try:
+        # A lone surrogate from JSON cannot encode as UTF-8; let the parser refuse it instead of a 500.
+        constraints = parse_constraints(contract.encode("utf-8", "surrogatepass"))
+    except ConstraintsError:
+        return False
+    return isinstance(constraints.metric.entry, tuple)
+
+
 def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     """List what a setup still lacks before a launch, by the agent's field names.
 
-    Mirrors the generalist's screen checks: a name, an objective, a repository
-    (or a local folder), a reflection model and a metric, plus a dataset for a
-    run on input and output pairs.
+    Mirrors the start slider's checks: an objective, a repository (or a local
+    folder), a reflection model (not when the user's own CLI stands in for
+    it, which ShinkaEvolve does not allow) and a metric, plus a dataset when the task
+    needs data and runs on input and output pairs. A task that needs no data
+    ignores its inputs. The name is optional there, so it is not listed. The
+    draft holds only the ``ascent.toml`` it changes: a metric command in the
+    repository's own file is not seen here, and ``metric_code`` is listed.
 
     Args:
         state: The wizard state of the chat's draft.
@@ -516,10 +560,8 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
     inputs = _record(state.get("inputs")) or {}
     optimizer = _record(state.get("optimizer")) or {}
     workspace = _record(state.get("workspace")) or {}
-    meta = _record(state.get("meta")) or {}
+    files = _record(workspace.get("files")) or {}
     missing: list[str] = []
-    if not _text(meta.get("name")):
-        missing.append("job_name")
     if not _text(task.get("objective")):
         missing.append("task_objective")
     if "localPath" in repo:
@@ -527,13 +569,17 @@ def missing_launch_fields(state: dict[str, Any]) -> list[str]:
             missing.append("repo_path")
     elif not _text(repo.get("repository")):
         missing.append("repository")
-    if inputs.get("mode") == "pairs" and not (
-        inputs.get("stagedDatasetId") or inputs.get("sourceDatasetId") or inputs.get("cases")
+    if (
+        task.get("needsData")
+        and inputs.get("mode") == "pairs"
+        and not (inputs.get("stagedDatasetId") or inputs.get("sourceDatasetId") or inputs.get("cases"))
     ):
         missing.append("dataset")
-    if not _text((_record(optimizer.get("reflectionModel")) or {}).get("name")):
+    cli = _text((_record(optimizer.get("proposer")) or {}).get("subscription_cli"))
+    cli_reflects = cli and optimizer.get("choice") != BLACKBOX_ENGINE_SHINKA_EVOLVE
+    if not cli_reflects and not _text((_record(optimizer.get("reflectionModel")) or {}).get("name")):
         missing.append("reflection_model_config")
-    if not _text(workspace.get("metricCode")):
+    if not _text(workspace.get("metricCode")) and not _names_metric_command(_text(files.get(CONSTRAINTS_FILE))):
         missing.append("metric_code")
     return missing
 
@@ -653,7 +699,7 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
         tags=["agent"],
     )
     def open_tab(req: OpenTabRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Open a tab beside the chat: setup, data (ref: dataset id), tasks, changes, library or artifact (ref: artifact id).
+        """Open a tab beside the chat: setup, data (ref: dataset id), tasks, optimizations, changes, library or artifact (ref: artifact id).
 
         Args:
             req: The chat, the tab kind, its optional ref and the preview flag.
@@ -744,7 +790,7 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
         tags=["agent"],
     )
     def launch_optimization(req: LaunchOptimizationRequest, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Launch the chat's setup, as the Setup tab's Run button does. It spends the user's balance.
+        """Launch the chat's setup, as the Setup tab's start slider does. It spends the user's balance.
 
         Args:
             req: The chat.

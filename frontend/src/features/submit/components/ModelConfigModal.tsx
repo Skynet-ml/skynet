@@ -4,7 +4,7 @@ import * as React from "react";
 import { Key } from "@/shared/ui/icons";
 import { useByokKeys, litellmProviderForByok, runKeysByProvider } from "@/features/billing";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { useSettingsModal } from "@/features/settings";
+import { useSettingsActions } from "@/features/settings";
 import {
   getByokModelCatalog,
   cachedByokCatalog,
@@ -21,7 +21,7 @@ import { Separator } from "@/shared/ui/primitives/separator";
 import { ModelPicker, modelSupportsThinking } from "./ModelPicker";
 import { effortsFor, unpickedEffort } from "@/shared/lib/model-efforts";
 import { NumberInput } from "@/shared/ui/number-input";
-import { Disclosure } from "./Disclosure";
+import { Disclosure } from "@/shared/ui/disclosure";
 import { cnGrid } from "./blackbox/shared";
 import { ReasoningEffortControl } from "./ReasoningEffortControl";
 import { startingParams, temperatureMax } from "../lib/model-config";
@@ -108,7 +108,7 @@ export function ModelConfigModal({
   noneLabel,
 }: ModelConfigModalProps) {
   const { keys, loading: keysLoading } = useByokKeys();
-  const { openTo } = useSettingsModal();
+  const { openTo } = useSettingsActions();
   // Two of these modals coexist (generation + reflection); the sliding-pill
   // layoutId must be unique per instance or Framer pairs them up.
   const parametersId = React.useId();
@@ -377,7 +377,7 @@ export function ModelConfigModal({
                         openTo("providers");
                       }}
                       aria-label={msg("billing.mode.manage_keys")}
-                      className="size-8 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
+                      className="group/btn [&_svg]:transition-[translate,rotate,scale] [&_svg]:duration-200 [&_svg]:ease-out motion-reduce:[&_svg]:transition-none motion-safe:enabled:hover:[&_svg:not([class*='group-hover/btn']):not([class*='scale-x'])]:scale-110 size-8 inline-flex shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors duration-150 ease-out hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
                     >
                       <Key className="size-4" aria-hidden="true" />
                     </button>

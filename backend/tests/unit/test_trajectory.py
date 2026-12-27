@@ -13,6 +13,7 @@ import dataclasses
 import pickle
 import tempfile
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import cloudpickle
 import dspy
@@ -23,6 +24,7 @@ from gepa.proposer.reflective_mutation.reflective_mutation import (
 )
 
 from core.constants import PROGRESS_CANDIDATE
+from core.service_gateway.optimization import trajectory
 from core.service_gateway.optimization.trajectory import (
     GEPA_STATE_FILENAME,
     CandidateEvent,
@@ -325,10 +327,13 @@ class TestTrajectoryWatchNoop:
             pass
         assert events == []
 
-    def test_skips_when_callback_none(self) -> None:
-        """Runs without a progress callback have nothing to forward to."""
-        with tempfile.TemporaryDirectory() as tmp, trajectory_watch(tmp, None):
+    def test_skips_when_callback_none(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        """Runs without a progress callback have nothing to forward to, so no watcher starts."""
+        watcher = MagicMock()
+        monkeypatch.setattr(trajectory, "TrajectoryWatcher", watcher)
+        with trajectory_watch(str(tmp_path), None):
             pass
+        watcher.assert_not_called()
 
 
 class TestCaptureProposalPrompts:
@@ -336,8 +341,9 @@ class TestCaptureProposalPrompts:
 
     def test_noop_for_non_gepa_optimizer(self) -> None:
         """Non-GEPA optimizers don't have a reflective proposer — context is a no-op."""
+        original = ReflectiveMutationProposer.propose
         with capture_proposal_prompts("bootstrap_fewshot"):
-            pass
+            assert ReflectiveMutationProposer.propose is original
 
     def test_writes_snapshots_after_proposer_returns(self) -> None:
         """A captured ``propose`` call leaves parent + proposed prompt in the trace."""

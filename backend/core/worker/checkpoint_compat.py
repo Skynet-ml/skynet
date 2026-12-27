@@ -8,6 +8,7 @@ import json
 import math
 import pickletools
 import platform
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -54,7 +55,7 @@ def supports_checkpoint(payload: dict[str, Any]) -> bool:
     )
 
 
-def _configuration_hash(payload: dict[str, Any]) -> str:
+def configuration_hash(payload: dict[str, Any]) -> str:
     """Hash execution inputs while permitting funding and presentation updates.
 
     Args:
@@ -237,7 +238,7 @@ def _state_metadata(data: bytes) -> dict[str, Any]:
     raise CheckpointCompatibilityError("The checkpoint is incomplete.")
 
 
-def _worker_runtime(code_version: str | None) -> dict[str, Any]:
+def worker_runtime(code_version: str | None) -> dict[str, Any]:
     """Describe the worker process that ran GEPA itself, outside any sandbox image.
 
     Args:
@@ -290,8 +291,8 @@ def checkpoint_manifest(
         "manifest_version": 1 if sandbox_image is None else 2,
         "state_schema": GEPA_SCHEMA,
         "checkpoint_sha256": hashlib.sha256(data).hexdigest(),
-        "configuration_sha256": _configuration_hash(payload),
-        **(_worker_runtime(code_version) if sandbox_image is None else {"sandbox_image": sandbox_image}),
+        "configuration_sha256": configuration_hash(payload),
+        **(worker_runtime(code_version) if sandbox_image is None else {"sandbox_image": sandbox_image}),
         "iteration": int(state.get("i", 0)),
         "metric_calls": int(state.get("total_num_evals", 0)),
     }
@@ -411,7 +412,41 @@ def validate_checkpoint(
     Raises:
         CheckpointCompatibilityError: When integrity, source, task, or runtime does not match.
     """
-    if not supports_checkpoint(payload) or not manifest:
+    supported = supports_checkpoint(payload) and bool(manifest)
+    validate_checkpoint_hashes(
+        hashlib.sha256(data).hexdigest(),
+        manifest,
+        configuration_hash(payload) if supported else None,
+        code_version,
+        sandbox_image=sandbox_image,
+    )
+
+
+def validate_checkpoint_hashes(
+    checkpoint_sha256: str,
+    manifest: dict[str, Any] | None,
+    configuration_sha256: str | None,
+    code_version: str | None,
+    *,
+    sandbox_image: str | None = None,
+    runtime: Callable[[str | None], dict[str, Any]] = worker_runtime,
+) -> None:
+    """Apply the rules of :func:`validate_checkpoint` to hashes, without the state or the request.
+
+    Args:
+        checkpoint_sha256: Hash of the persisted state bytes.
+        manifest: Compatibility evidence captured when those bytes were written.
+        configuration_sha256: The :func:`configuration_hash` of the request, or
+            None when the request has no supported restore contract.
+        code_version: Adapter version available on the replacement worker.
+        sandbox_image: The image the run is pinned to, which the resume boots from.
+        runtime: Describes this worker for a code version. It hashes every
+            backend module, so a caller with many checkpoints passes a memoized one.
+
+    Raises:
+        CheckpointCompatibilityError: When integrity, source, task, or runtime does not match.
+    """
+    if configuration_sha256 is None or not manifest:
         raise CheckpointCompatibilityError(
             "No verified compatible checkpoint is available; a fresh restart is required."
         )
@@ -421,9 +456,9 @@ def validate_checkpoint(
     expected = {
         "manifest_version": 2 if in_image else 1,
         "state_schema": GEPA_SCHEMA,
-        "checkpoint_sha256": hashlib.sha256(data).hexdigest(),
-        "configuration_sha256": _configuration_hash(payload),
-        **({"sandbox_image": sandbox_image} if in_image else _worker_runtime(code_version)),
+        "checkpoint_sha256": checkpoint_sha256,
+        "configuration_sha256": configuration_sha256,
+        **({"sandbox_image": sandbox_image} if in_image else runtime(code_version)),
     }
     for key, value in expected.items():
         if manifest.get(key) != value:

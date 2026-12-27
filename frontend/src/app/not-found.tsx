@@ -1,8 +1,10 @@
 import { MagnifyingGlassMinus } from "@/shared/ui/icons";
 import { LinkButton } from "@/shared/ui/link-button";
 import { msg } from "@/shared/lib/messages";
+import { pinRequestLocale } from "./request-locale";
 
-export default function NotFound() {
+export default async function NotFound() {
+  await pinRequestLocale();
   return (
     <div className="flex flex-col items-center justify-center min-h-[60dvh] gap-5 text-center px-4">
       <MagnifyingGlassMinus className="size-14 text-muted-foreground/40" />

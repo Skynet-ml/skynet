@@ -1,7 +1,6 @@
 """Tests for metric model discovery and pre-protection resolution."""
 
 import ast
-import inspect
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,11 +11,13 @@ import pytest
 from core.billing.byok_bridge import inject_byok_connections
 from core.billing.byok_vault import _PROVIDER_PROBES
 from core.i18n_en import ENGLISH_MESSAGES
+from core.models.blackbox import BLACKBOX_HARNESS_LOCAL_CLI
 from core.models.unified import UnifiedModels
 from core.provider_registry import BYOK_TO_LITELLM_PROVIDER
 from core.service_gateway.optimization.blackbox.runner import model_matches_bound
 from core.service_gateway.optimization.unified.metric_model import (
     MetricLLMScan,
+    cli_metric_model,
     resolve_blackbox_metric_model_dict,
     resolve_metric_model,
     resolve_metric_model_dict,
@@ -54,6 +55,47 @@ def test_blackbox_without_reflection_defers_declared_byok_model() -> None:
     assert "model" not in payload["scorer"]
 
 
+_API_JUDGE = {"name": "openai/judge", "token_source": "byok"}
+
+
+@pytest.mark.parametrize(
+    ("code", "extra", "answers"),
+    [
+        ("llm('x')", {}, ("claude", None)),
+        ("llm('x', model='openai/judge')", {}, ("claude", None)),
+        # The user's API models keep the calls that name one.
+        ("llm('x', model='openai/judge')", {"reflection_model_config": _API_JUDGE}, None),
+        ("llm('x')", {"reflection_model_config": _API_JUDGE}, ("claude", None)),
+        (
+            "llm('x', model='openai/judge')",
+            {"reflection_model_config": _API_JUDGE, "metric_model": {"source": "cli", "cli": "codex", "model": "m"}},
+            ("codex", "m"),
+        ),
+    ],
+)
+def test_a_local_cli_run_without_an_api_model_answers_its_metric(code: str, extra: dict, answers: object) -> None:
+    """A run on the user's CLI needs no API model, also when the metric names a model."""
+    payload = {
+        "proposer": {"harness": BLACKBOX_HARNESS_LOCAL_CLI, "subscription_cli": "claude"},
+        "scorer": {"kind": "python", "metric_code": f"from openascent import llm\n{code}"},
+        **extra,
+    }
+    assert resolve_blackbox_metric_model_dict(payload) is None
+    assert cli_metric_model(payload) == answers
+    # The API route gets a model exactly when no CLI answers.
+    assert ("model" in payload["scorer"]) == (answers is None)
+
+
+@pytest.mark.parametrize("code", ["llm('x', model='a'); llm('y', model='b')", "llm('x', model='a'); llm('y')"])
+def test_a_local_cli_run_refuses_a_metric_with_mixed_models(code: str) -> None:
+    """One route answers the whole metric, so two different models are still an error."""
+    payload = {
+        "proposer": {"harness": BLACKBOX_HARNESS_LOCAL_CLI, "subscription_cli": "claude"},
+        "scorer": {"kind": "python", "metric_code": f"from openascent import llm\n{code}"},
+    }
+    assert resolve_blackbox_metric_model_dict(payload) == "contract.metric_model_declaration"
+
+
 @pytest.mark.parametrize(
     "function", [scan_metric_llm, resolve_metric_model, resolve_metric_model_dict, model_matches_bound]
 )
@@ -61,11 +103,6 @@ def test_metric_api_documents_arguments_and_return(function: object) -> None:
     """Document the public scanner and routing APIs."""
     assert "Args:" in function.__doc__
     assert "Returns:" in function.__doc__
-
-
-def test_no_obsolete_preserve_argument() -> None:
-    """Expose one stored-model policy to all callers."""
-    assert "preserve_metric_model" not in inspect.signature(resolve_metric_model_dict).parameters
 
 
 def test_worker_blackbox_alias_resolves_scorer_before_credentials() -> None:

@@ -19,7 +19,8 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
+from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -28,8 +29,9 @@ from sqlalchemy.orm import Session
 from vercel.sandbox import SandboxApiError, SandboxFilesystemWriteError
 
 from ...billing.budgets import BudgetFencedError, BudgetInsufficientError, BudgetService
+from ...billing.operation_pricing import UnpricedOperationError
 from ...billing.runtime import UsagePendingError
-from ...billing.signals import BudgetReached
+from ...billing.signals import TRAFFIC_UNMEASURED, TRAFFIC_USED, BudgetReached
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError, RepoRateLimitError
 from ...exceptions import InfrastructureInterruptionError, ServiceError
@@ -447,7 +449,7 @@ def test_a_candidate_commit_in_the_mac_app_is_fetched_with_the_macs_git(
     with pytest.raises(repo_judge.JudgeError) as refused:
         repo_judge._candidate_patch({"provider": "github", "repository": "acme/app"}, base, "c" * 40, None, None)
     assert refused.value.code == "judge.candidate_refused"
-    assert "This Mac's git used" in refused.value.detail
+    assert "This computer's git used" in refused.value.detail
 
 
 def test_a_mac_judge_refusal_gives_the_sign_in_advice_once(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -674,6 +676,41 @@ def test_a_call_that_reaches_the_budget_still_ends_with_the_held_out_score(store
     assert details["judge"]["ended_by"] == "budget"
     assert details["judge"]["held_out"] is True
     assert details["record"]["held_out"] is True
+
+
+@pytest.mark.parametrize("cause", [TRAFFIC_USED, TRAFFIC_UNMEASURED])
+def test_a_call_that_its_traffic_stops_ends_the_session_for_that_reason(
+    store: SQLiteJobStore, boxes: Any, cause: str
+) -> None:
+    """Record the traffic, and not the budget, as the end of a session that still has money."""
+    session_id = _session(store, _cases(10))
+    _call(store, session_id)
+    boxes["raise"] = BudgetReached("over", cause)
+    assert _call(store, session_id, OTHER_PATCH)["status"] == "ended"
+    row = cast(dict[str, Any], store.get_job(session_id))
+    assert row["result"]["details"]["judge"]["ended_by"] == "traffic"
+
+
+@pytest.mark.parametrize(
+    ("cause", "text"),
+    [
+        (TRAFFIC_USED, "network traffic that was reserved"),
+        (TRAFFIC_UNMEASURED, "could not measure its network traffic"),
+        (None, "The budget ran out"),
+    ],
+)
+def test_a_final_score_that_stops_tells_the_true_cause(
+    store: SQLiteJobStore, boxes: Any, cause: str | None, text: str
+) -> None:
+    """Name the traffic, and not the budget, when the traffic stops the final score."""
+    session_id = _session(store, _cases(3))
+    _call(store, session_id)
+    boxes["raise"] = BudgetReached("over", cause)
+    row = cast(dict[str, Any], store.get_job(session_id))
+    assert repo_judge.end_session(store, row, ended_by="stop_run").status == "stopped"
+    message = str(store.get_job(session_id)["message"])
+    assert text in message
+    assert message.endswith("so the session has no held-out score.")
 
 
 def _three_calls(job_store: SQLiteJobStore, session_id: str) -> list[dict[str, Any]]:
@@ -2061,6 +2098,47 @@ def _open_request() -> repo_judge.BlackboxRunRequest:
     )
 
 
+def test_a_failed_image_load_opens_nothing_and_a_retry_opens_the_session(
+    store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sandbox image that Docker cannot load leaves no row and no budget, so the same call works later (SKY-1472)."""
+    _fake_open_gates(monkeypatch)
+    image = MagicMock(side_effect=UnpricedOperationError("Start Docker."))
+    monkeypatch.setattr(repo_judge, "protected_image", image)
+    key = repo_judge.judge_key("d1", "e" * 16)
+
+    def open_once() -> str:
+        """Open the session with the same arguments each time.
+
+        Returns:
+            The session id.
+        """
+        return repo_judge.open_session(
+            _open_request(),
+            key,
+            "budget-key",
+            AuthenticatedUser(username=USER, role="user", groups=()),
+            job_store=store,
+            token=None,
+            floor_cents=100,
+            draft_id="d1",
+        )
+
+    with pytest.raises(repo_judge.JudgeError, match="Start Docker") as refused:
+        open_once()
+    assert refused.value.code == "judge.sandbox_unavailable"
+    assert store.find_job_by_idempotency_key(USER, key) is None
+    assert BudgetService(engine=store.engine).find_by_creation_key(USER, "budget-key") is None
+
+    image.side_effect = None
+    image.return_value = "sha256:" + "a" * 64
+    pinned: list[tuple[str, str]] = []
+    monkeypatch.setattr(store, "pin_sandbox_image", lambda *args: pinned.append(args), raising=False)
+    session_id = open_once()
+    assert pinned == [(session_id, image.return_value)]
+    assert not repo_judge.is_opening(cast(dict[str, Any], store.get_job(session_id)))
+
+
 def test_open_session_refuses_an_empty_wallet(store: SQLiteJobStore, monkeypatch: pytest.MonkeyPatch) -> None:
     """An account with no balance cannot open a judge session on a managed model (SKY-960)."""
     _fake_open_gates(monkeypatch)
@@ -2622,76 +2700,6 @@ def test_a_judge_session_runs_setup_in_the_image_with_the_setup_packages(
         assert gateway.runtime.charges == []
         assert [(staged.box_sources, staged.box_user_images) for staged in bound] == [({}, {})] * 2
         assert runtime.checks == []
-
-
-@pytest.mark.parametrize(
-    ("proposer", "local_mode", "expected"),
-    [({"subscription_cli": "antigravity"}, True, "antigravity"), ({}, True, None), ({}, False, None)],
-    ids=["local-proposer", "local-task-only", "cloud"],
-)
-def test_a_judge_session_binds_only_the_proposer_login_in_local_mode(
-    monkeypatch: pytest.MonkeyPatch, proposer: dict[str, str], local_mode: bool, expected: str | None
-) -> None:
-    """A local judge session binds the proposer's CLI login, never a task subscription's (SKY-1217, SKY-1247).
-
-    Args:
-        monkeypatch: Replaces the credential, gateway and sandbox steps.
-        proposer: The run's proposer.
-        local_mode: Whether the server runs on the Mac app.
-        expected: The CLI login the bind must get.
-    """
-    bound: list[dict[str, Any]] = []
-
-    def bind(*args: Any, **kwargs: Any) -> None:
-        """Keep the bind arguments, then stop the attempt before staging.
-
-        Args:
-            *args: Not used.
-            **kwargs: The bind arguments.
-
-        Raises:
-            _Crash: Always, so that nothing stages.
-        """
-        bound.append(kwargs)
-        raise _Crash
-
-    for name, value in {
-        "alias_blackbox_metric_model": lambda payload: None,
-        "resolve_execution_credentials": lambda payload, **kwargs: payload,
-        "prepare_protected_credentials": lambda payload, **kwargs: payload,
-        "ProtectedCredentialVault": lambda **kwargs: None,
-        "ProviderKeyVault": lambda **kwargs: None,
-        "payload_uses_token_source": lambda *args, **kwargs: False,
-        "BudgetService": lambda **kwargs: None,
-        "BudgetRuntime": lambda *args, **kwargs: None,
-        "ModelGateway": lambda budget_runtime: SimpleNamespace(close=lambda: None),
-        "judge_lifetime_seconds": lambda payload, case_count: 60.0,
-        "bind_protected_sandbox": bind,
-    }.items():
-        monkeypatch.setattr(preflight_execution, name, value)
-    monkeypatch.setattr(preflight_execution.settings, "local_mode", local_mode)
-    payload = {
-        "target": {"kind": "repo", "repo": {"repository": "o/r"}},
-        "proposer": proposer,
-        "task_subscription_cli": "antigravity",
-    }
-
-    with (
-        pytest.raises(_Crash),
-        preflight_execution.judge_scorer(
-            payload,
-            username=USER,
-            budget_id="budget",
-            generation=0,
-            owner_id="judge-s-0",
-            image=_DEFAULT_IMAGE,
-            engine=None,
-            case_count=1,
-        ),
-    ):
-        pass
-
-    assert [kwargs["login_cli"] for kwargs in bound] == [expected]
 
 
 def test_a_train_only_split_searches_and_scores_every_case() -> None:

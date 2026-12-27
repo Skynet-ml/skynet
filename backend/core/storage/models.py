@@ -210,6 +210,23 @@ class McpTokenModel(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class McpCallApprovalModel(Base):
+    """One person's approval of one connector tool call from a chat on the Mac.
+
+    The hosted MCP proxy deletes the row when it accepts the call, so an
+    approval works once. ``token_hash`` is the SHA-256 of the secret that the
+    Mac sends with the call. ``call_hash`` is one digest of the chat, the
+    connection, the tool and the arguments.
+    """
+
+    __tablename__ = "mcp_call_approvals"
+
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    call_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class AgentApprovalModel(Base):
     """Cross-replica handoff for a generalist-agent tool approval decision.
 
@@ -270,51 +287,6 @@ class AgentSteerMessageModel(Base):
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
-class AgentTurnModel(Base):
-    """One resumable wizard-agent turn, shared across backend replicas.
-
-    The turn runs as a server-side task on the replica that started it, while
-    the browser's stream connection is capped by the hosting edge and may
-    reconnect to any replica. This row carries what those other replicas need:
-    the owner (resume/cancel authorization), the run status, a cancel request
-    for the owning replica to act on, the owner's liveness heartbeat, and the
-    last time any reader was attached. Rows (and their events) are purged an
-    hour after their last heartbeat.
-    """
-
-    __tablename__ = "agent_turns"
-
-    turn_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    owner: Mapped[str] = mapped_column(String(255), nullable=False)
-    status: Mapped[str] = mapped_column(String(16), nullable=False, default="running")
-    cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-    heartbeat_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True
-    )
-    last_read_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
-    )
-
-
-class AgentTurnEventModel(Base):
-    """One SSE event of an :class:`AgentTurnModel`, in emission order.
-
-    ``seq`` is the turn's monotonic event number (the SSE ``id``); a
-    reconnecting stream replays every row after the last ``seq`` it saw.
-    ``data`` is the event payload as JSON text, exactly as it was streamed.
-    """
-
-    __tablename__ = "agent_turn_events"
-
-    turn_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    seq: Mapped[int] = mapped_column(Integer, primary_key=True)
-    event: Mapped[str] = mapped_column(String(64), nullable=False)
-    data: Mapped[str] = mapped_column(Text, nullable=False)
-
-
 class UserModel(Base):
     """A Skynet account row, keyed by the cross-app identity.
 
@@ -356,6 +328,8 @@ class UserModel(Base):
     # rerun) the onboarding intake, so every pre-existing account sees it once.
     intake_completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     intake_profile: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    # What the user wants the agent to know in every chat; NULL means nothing.
+    agent_instructions: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Two-factor state for password sign-ins. A non-null ``totp_secret`` means
     # TOTP is enabled; ``totp_pending_secret`` holds the secret between setup
     # and the first verified code, so an abandoned setup never locks the
@@ -403,20 +377,6 @@ class MonthlyActiveUserModel(Base):
     first_seen_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
-
-
-class WizardAgentUsageModel(Base):
-    """How many black-box wizard agent turns an identity started on one UTC day.
-
-    The wizard agent is free to use, so instead of a credit charge each turn
-    counts against a daily cap (``settings.wizard_agent_daily_turns``).
-    """
-
-    __tablename__ = "wizard_agent_usage"
-
-    day: Mapped[date] = mapped_column(Date, primary_key=True)
-    username: Mapped[str] = mapped_column(String(255), primary_key=True)
-    turns: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class NotificationPreferenceModel(Base):
@@ -614,6 +574,55 @@ class AgentEnginePreferenceModel(Base):
 
     username: Mapped[str] = mapped_column(String(255), primary_key=True)
     engine: Mapped[str] = mapped_column(String(16), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+class AppThemePreferenceModel(Base):
+    """The custom color theme the assistant set for one identity.
+
+    One row per identity: setting a theme replaces it, and Remove colors
+    deletes it. ``theme`` holds the derived CSS variables for each mode.
+    ``mod_name`` names the look mod that set the theme, or is null.
+    """
+
+    __tablename__ = "app_theme_preferences"
+
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
+    theme: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False)
+    mod_name: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(UTC),
+        onupdate=lambda: datetime.now(UTC),
+    )
+
+
+class UserModModel(Base):
+    """One look mod that the assistant saved for one identity.
+
+    A mod is on when the custom theme row names it in ``mod_name``, so there
+    is no on/off column: a new theme or Remove colors turns it off.
+    """
+
+    __tablename__ = "user_mods"
+    __table_args__ = (UniqueConstraint("username", "name", name="uq_user_mods_username_name"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(40), nullable=False)
+    version: Mapped[str] = mapped_column(String(32), nullable=False)
+    description: Mapped[str] = mapped_column(String(200), nullable=False, default="")
+    manifest: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False)
+    derived_look: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
@@ -849,6 +858,30 @@ class WalletLedgerModel(Base):
     # debt). Kept so revenue lost to the balance floor is queryable instead of
     # only living in a log line. None/0 when the full amount was collected.
     uncollected_cents: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), nullable=True)
+    # SKY-1360: the token types and the cost split behind a run row's charge,
+    # for the web Usage tab. Only managed model usage counts. The costs are
+    # integer micro-USD of the charged cents, so SQL sums stay exact and a
+    # sub-cent part keeps its value. None on rows written before this split.
+    cache_read_tokens: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), nullable=True)
+    cache_write_tokens: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    reasoning_tokens: Mapped[int | None] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"), nullable=True)
+    input_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    cache_read_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    cache_write_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    output_cost_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
+    cache_savings_micro_usd: Mapped[int | None] = mapped_column(
+        BigInteger().with_variant(Integer(), "sqlite"), nullable=True
+    )
     stripe_event_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     # The PaymentIntent behind a top-up (``pi_…``), the join key a refund or
     # dispute webhook uses to find the account and the cents to claw back —
@@ -1033,6 +1066,14 @@ class BillingProviderKeyModel(Base):
     # SKY-960: the model ids this key serves. ``None`` means every model; a
     # run never sends a model that is not in the list through this key.
     allowed_models: Mapped[list[str] | None] = mapped_column(JSON_STORE, nullable=True)
+    # SKY-1363, Mac app only: the linked hosted key this key mirrors, a
+    # digest of the key's synced fields at the last sync, and a tag of the
+    # hosted account that holds the pair. A key that changed since then has
+    # another digest, so the sync knows which side changed. The tag keeps a
+    # pair from one account from reading as a delete on another account.
+    hosted_key_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    hosted_sync_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    hosted_account: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         Index("ix_billing_provider_keys_username_provider", "username", "provider"),
@@ -1102,6 +1143,9 @@ class UserSecretModel(Base):
     allowed_hosts: Mapped[list[str]] = mapped_column(
         JSON_STORE, nullable=False, default=list, server_default=text("'[]'")
     )
+    # Set for a network secret (SKY-1408): the firewall of the chat sandboxes adds the value under this header,
+    # and nothing may give the value to a run or a sandbox.
+    header: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -1429,6 +1473,8 @@ class JobModel(Base):
     )
 
 
+# The ``terminal_evidence`` key of a run that recovery ended: it did no work between its last event and that end.
+ENDED_WHILE_INTERRUPTED = "ended_while_interrupted"
 # An engine that replays its committed steps on a resume sends their progress
 # events again (SKY-808). A unique partial index keeps one row per job and
 # string value under this metrics key, so a replayed keyed event adds no row.
@@ -1958,9 +2004,19 @@ class AgentConversationModel(Base):
     repository: Mapped[str | None] = mapped_column(String(255), nullable=True)
     repo_path: Mapped[str | None] = mapped_column(Text, nullable=True)
     repo_branch: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # The owner's ``chat_environments`` row; NULL, or a row of another user, means the owner's default (SKY-1406).
+    environment_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # The repositories that the user added to ``repository``, as [{repository, repo_branch}] (SKY-1409).
+    extra_repositories: Mapped[list[dict[str, Any]] | None] = mapped_column(JSON_STORE, nullable=True)
+    # Never cleared: a message has no author, so the chat keeps what a former editor or owner wrote (SKY-1409).
+    had_other_writers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    # Never cleared: a command of the agent can have written a saved variable to a file of the box (SKY-1409).
+    had_variables: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
     activity: Mapped[str | None] = mapped_column(String(16), nullable=True)
     activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Whether the chat runs in code mode. The first message fixes it, so the tools of a chat never change.
+    code_mode: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # The chat pane's open tabs as {"tabs": [{id, kind, ref, pinned, preview}], "active": id}
     # (SKY-1148). A kind this server does not know stays, so a newer client keeps its tabs.
     pane_tabs: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
@@ -1975,6 +2031,196 @@ class AgentConversationModel(Base):
         Index("ix_agent_conversations_user_updated", "username", "updated_at"),
         Index("ix_agent_conversations_user_pinned", "username", "pinned"),
     )
+
+
+class ChatWorkspaceModel(Base):
+    """The saved files of one chat's repository copy, so a new sandbox can start with them (SKY-1403).
+
+    One row for each repository and branch that the chat worked on. The files
+    are the tree ``tree_id`` over the repository at ``commit``, without the
+    paths in ``deleted``; a ``NULL`` tree means that nothing was changed yet.
+    The tree objects belong to :func:`chat_owner`, not to the account's name,
+    so they go away with the chat. ``left_out`` names the ignored folders that
+    were too large to save. ``box_id`` is the sandbox that may save now, so a
+    second sandbox of the same chat never overwrites newer files. ``commands``
+    lists the commands that started and did not finish. ``snapshot`` names the
+    provider's image of the last sandbox that closed, for a fast return; the
+    saved tree stays the truth, because an image can expire.
+    """
+
+    __tablename__ = "chat_workspaces"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    ref: Mapped[str] = mapped_column(String(255), nullable=False)
+    commit: Mapped[str] = mapped_column(String(64), nullable=False)
+    tree_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    deleted: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    left_out: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    box_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    commands: Mapped[list[dict[str, Any]]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (UniqueConstraint("conversation_id", "repository", "ref", name="uq_chat_workspaces_source"),)
+
+
+class ChatPullRequestModel(Base):
+    """A pull request that a web chat opened, and whether the agent follows it up (SKY-1409).
+
+    ``repository``, ``ref`` and ``commit`` name the chat's repository copy that
+    the pull request came from. ``head_sha`` is the last commit that Skynet
+    pushed to ``branch``: another one on GitHub means that someone else changed
+    the branch. ``follow_up`` is the user's approval for later pushes to that one
+    branch. ``stopped`` tells why Skynet turned it off, or, while it is on, which
+    events start no turn. ``seen`` lists the checks and comments that Skynet
+    already used, so one never starts two turns. ``turns`` counts the turns since
+    the user turned it on. ``options`` holds the model, the effort and the
+    language of these turns.
+    """
+
+    __tablename__ = "chat_pull_requests"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False
+    )
+    repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    ref: Mapped[str] = mapped_column(String(255), nullable=False)
+    commit: Mapped[str] = mapped_column(String(64), nullable=False)
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    branch: Mapped[str] = mapped_column(String(255), nullable=False)
+    base: Mapped[str] = mapped_column(String(255), nullable=False)
+    head_sha: Mapped[str] = mapped_column(String(64), nullable=False)
+    follow_up: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    stopped: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    seen: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    turns: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    options: Mapped[dict[str, Any]] = mapped_column(JSON_STORE, nullable=False, default=dict)
+    next_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (
+        UniqueConstraint("conversation_id", "repository", "number", name="uq_chat_pull_requests_number"),
+        Index("ix_chat_pull_requests_due", "follow_up", "next_check_at"),
+    )
+
+
+class ChatEnvironmentModel(Base):
+    """What a user's chat sandboxes start with: setup script, variables, hosts and image (SKY-1406).
+
+    Each user has a default environment, whose id comes from the username, so
+    two requests cannot create two defaults. ``variables`` is the encrypted
+    ``.env`` text. ``saved_copy`` names the provider's image of the file
+    system after the setup script ran, with the key of the inputs that made
+    it. ``setup`` is the state and the output of the last setup.
+    ``repository_config`` says which agent configuration a chat uses from its
+    repository; NULL means the defaults.
+    """
+
+    __tablename__ = "chat_environments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    setup_script: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    variables: Mapped[str | None] = mapped_column(Text, nullable=True)
+    allowed_hosts: Mapped[list[str]] = mapped_column(JSON_STORE, nullable=False, default=list)
+    # ``none``, ``limited`` or ``full``. A row that names no level stays closed (SKY-1408).
+    network_level: Mapped[str] = mapped_column(String(16), nullable=False, default="none", server_default="none")
+    allow_package_managers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default="false")
+    image: Mapped[str | None] = mapped_column(Text, nullable=True)
+    dockerfile: Mapped[str | None] = mapped_column(Text, nullable=True)
+    saved_copy: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    setup: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    repository_config: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class AccountSkillModel(Base):
+    """A skill that a user added for the web chat (SKY-1404).
+
+    ``name_key`` is the case-folded name, so two names cannot meet in one
+    folder on a Mac. ``archive`` is a gzip tar that the backend built from the
+    checked files, ``SKILL.md`` included. ``digest`` names the paths and the
+    contents of those files. ``listed`` is false for a skill that only the
+    user may start. ``written_by`` names who wrote these files: ``web``
+    for the web session, the link of a Mac, or ``api_token``. Null is not
+    known, and the Mac sync asks its user about such files (SKY-1407).
+    """
+
+    __tablename__ = "account_skills"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    name: Mapped[str] = mapped_column(String(64), nullable=False)
+    name_key: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    listed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    instructions: Mapped[str] = mapped_column(Text, nullable=False)
+    archive: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    written_by: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False)
+    file_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+    __table_args__ = (UniqueConstraint("username", "name_key", name="uq_account_skills_name"),)
+
+
+class AccountSkillDeletionModel(Base):
+    """The time at which a skill left an account, for the sync with the Mac app (SKY-1407).
+
+    A Mac that changed the skill compares the two times, so the later action
+    wins. The row holds no name and no text of the skill.
+    """
+
+    __tablename__ = "account_skill_deletions"
+
+    skill_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    deleted_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+# The name space of the chat workspaces in ``tree_objects.username``. An account's name is an email address.
+CHAT_OWNER_PREFIX = "chat:"
+
+
+def chat_owner(workspace_id: str) -> str:
+    """Return the ``tree_objects`` owner of one chat workspace's files.
+
+    Args:
+        workspace_id: The ``chat_workspaces`` id.
+
+    Returns:
+        The owner name.
+    """
+    return CHAT_OWNER_PREFIX + workspace_id
 
 
 class AgentFeedbackReportModel(Base):
@@ -2031,6 +2277,51 @@ class AgentScratchFileModel(Base):
     )
 
 
+# What a chat's scripts leave behind in code mode: the memory of their machine
+# (the row with an empty name), the full text of results that were cut, and a mark
+# (``unsaved``) for each script whose changes are not in that memory and for each cut of the
+# chat's history, until the model knows it.
+# The machine's ``key`` is null until a first save, and its ``data`` is empty when there are
+# no variables, and null when they were lost.
+class AgentCodeStateModel(Base):
+    __tablename__ = "agent_code_state"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    name: Mapped[str] = mapped_column(String(200), primary_key=True)
+    key: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    # In the machine's row, the newest turn, the only one that may write it, until it ends. In a mark, its turn,
+    # or none when the chat's history was cut.
+    turn: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # Whether the row is a mark.
+    unsaved: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True
+    )
+
+
+class AgentCodeCallModel(Base):
+    # A call of a script that can change something, from before it runs until its turn is stored.
+    __tablename__ = "agent_code_calls"
+
+    conversation_id: Mapped[str] = mapped_column(
+        String(36),
+        ForeignKey("agent_conversations.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    run_id: Mapped[str] = mapped_column(String(100), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    tool: Mapped[str] = mapped_column(String(200), nullable=False)
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class AgentMessageModel(Base):
     """Single turn inside an :class:`AgentConversationModel`.
 
@@ -2072,10 +2363,10 @@ class ConversationEmbeddingModel(Base):
 
     Mirrors :class:`JobEmbeddingModel` so the search dispatch and the
     backfill / purge plumbing can be lifted from the optimization corpus
-    with a different source table. The ``summary_text`` column holds the
-    exact prose that was embedded — concatenated user turns (and a slice
-    of assistant replies) capped to a budget — so lexical fallback can hit
-    the same text the vector was built from.
+    with a different source table. The ``summary_text`` column holds a
+    ``model: <id>`` line, then the exact prose that was embedded with that
+    model — concatenated user turns (and a slice of assistant replies)
+    capped to a budget — so an embed can tell whether the vector is current.
     """
 
     __tablename__ = "conversation_embeddings"
@@ -2383,6 +2674,20 @@ class ChatShareGrantModel(Base):
     __table_args__ = (Index("ix_chat_share_grants_grantee", "grantee_username"),)
 
 
+class LeaseMixin:
+    """The lease of a row that one worker at a time runs (``core.worker.schedule_core``).
+
+    A row with a ``lease_token`` belongs to one worker until ``lease_until``.
+    ``started_at`` is set right before the run can cost money: a lease that
+    never started is free again, and a started run is never started twice.
+    """
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    lease_token: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ContinuousPlanModel(Base):
     """A schedule that keeps one successful run improving with fresh, linked runs.
 
@@ -2424,7 +2729,7 @@ class ContinuousPlanModel(Base):
     __table_args__ = (UniqueConstraint("source_optimization_id", name="uq_continuous_plans_source_optimization_id"),)
 
 
-class ContinuousCycleModel(Base):
+class ContinuousCycleModel(LeaseMixin, Base):
     """One scheduled check of a continuous plan and the fresh run it started, if any.
 
     ``slot`` is the scheduled time the check claimed. The unique
@@ -2436,7 +2741,6 @@ class ContinuousCycleModel(Base):
 
     __tablename__ = "continuous_cycles"
 
-    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     plan_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
     slot: Mapped[str] = mapped_column(String(40), nullable=False)
     month: Mapped[str] = mapped_column(String(7), nullable=False)
@@ -2450,7 +2754,6 @@ class ContinuousCycleModel(Base):
     incumbent_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     candidate_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     spent_cents: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
@@ -2459,6 +2762,33 @@ class ContinuousCycleModel(Base):
     )
 
     __table_args__ = (UniqueConstraint("plan_id", "slot", name="uq_continuous_cycles_plan_slot"),)
+
+
+class ScheduleRunModel(Base):
+    """One start of a schedule: what the hourly limits count, and the run history of a chat schedule.
+
+    ``schedule_id`` is a chat schedule or a continuous plan. ``trigger`` is
+    ``schedule``, ``loop``, ``manual`` for Run now, or ``rerun`` when the user gave
+    a finished single run a new time. ``token`` is the lease of the run, and empty
+    while a manual run waits. A plan keeps its results in its own checks, so its
+    rows have no ``outcome``. A row outlives its schedule: a new schedule must not
+    reset the count.
+    """
+
+    __tablename__ = "schedule_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    username: Mapped[str] = mapped_column(String(255), nullable=False)
+    schedule_id: Mapped[str] = mapped_column(String(36), nullable=False, index=True)
+    trigger: Mapped[str] = mapped_column(String(16), nullable=False)
+    token: Mapped[str | None] = mapped_column(String(36), nullable=True, index=True)
+    outcome: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    cents: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    __table_args__ = (Index("ix_schedule_runs_username_created_at", "username", "created_at"),)
 
 
 class McpServerConnectionModel(Base):
@@ -2753,3 +3083,118 @@ class ArtifactConnectorGrantModel(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
     )
+
+
+# The tokens that a vendor counted for a request with no user text (SKY-1456).
+# ``key`` is a hash of the request, from ``vendor_count_store.count_key``.
+class VendorCountModel(Base):
+    __tablename__ = "vendor_count_cache"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    vendor: Mapped[str] = mapped_column(String(16), nullable=False)
+    model: Mapped[str] = mapped_column(String(128), nullable=False)
+    tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    counted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+# The count requests that all servers together sent to a vendor in the current
+# minute (SKY-1456). No request goes out before ``paused_until``.
+class VendorCountLimitModel(Base):
+    __tablename__ = "vendor_count_limits"
+
+    vendor: Mapped[str] = mapped_column(String(16), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    used: Mapped[int] = mapped_column(Integer, nullable=False)
+    paused_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class ChatScheduleModel(LeaseMixin, Base):
+    """A prompt that an agent chat runs by itself: a loop, a calendar rule or one later run.
+
+    ``kind`` is ``interval``, ``calendar``, ``self_paced`` or ``once``; ``target``
+    is ``chat`` for a run in the home chat, or ``new_chat`` for a new chat for
+    each run. A row with a lease belongs to one worker. ``started_at`` is set, and
+    ``next_at`` moves, in one write right before the turn starts: a claim that
+    never started costs nothing and is free again, and a crash never runs a
+    started slot twice. ``reason`` says why the row is paused or ended, or what an active
+    row waits for. ``trust_mode`` is the chat's permission mode at creation; a
+    later user turn may only narrow it. ``run_now_at`` is set while a run that the
+    user started by hand waits for its turn; the schedule's own times stay.
+    """
+
+    __tablename__ = "chat_schedules"
+
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    conversation_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("agent_conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    prompt: Mapped[str] = mapped_column(Text, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    target: Mapped[str] = mapped_column(String(16), nullable=False, default="chat")
+    interval_seconds: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rule: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC")
+    model: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    reasoning_effort: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    trust_mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    locale: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+    reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    next_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    anchor_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    run_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    run_now_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # When a calendar schedule became a loop; the life of the loop starts then.
+    loop_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    total_cents: Mapped[float] = mapped_column(Float, nullable=False, default=0.0)
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    needs_user: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    stop_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+
+
+class StoredTokenizerModel(Base):
+    """What the tokenizer job found for one open model that has no packed tokenizer (SKY-1456).
+
+    ``state`` is ``ready``, ``skipped`` or ``failed``, and ``reason`` is a fixed code for the last two.
+    The object store holds the file of a ready row under ``tokenizers/<sha256>.json``.
+    """
+
+    __tablename__ = "stored_tokenizers"
+
+    model: Mapped[str] = mapped_column(String(255), primary_key=True)
+    repo: Mapped[str] = mapped_column(String(255), nullable=False)
+    commit: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    sha256: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    license: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    state: Mapped[str] = mapped_column(String(16), nullable=False)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class TokenCountCheckModel(Base):
+    """How well one tokenizer counts one public model (SKY-1456). Numbers only: no user, no chat and no text.
+
+    ``checks`` are the turns that compared the count with the provider's own, and ``bad`` those that missed it.
+    """
+
+    __tablename__ = "token_count_checks"
+
+    model: Mapped[str] = mapped_column(String(255), primary_key=True)
+    method: Mapped[str] = mapped_column(String(16), primary_key=True)
+    tokenizer: Mapped[str] = mapped_column(String(80), primary_key=True)
+    turns: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    checks: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    bad: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    last_gap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    warned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

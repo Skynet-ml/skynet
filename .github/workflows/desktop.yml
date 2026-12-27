@@ -8,8 +8,8 @@ on:
     paths: ["desktop/**", "backend/**", "frontend/**", ".github/workflows/desktop.yml"]
   pull_request:
     branches: [main]
-    # The renderer imports the shared letter file, so a change there must run the desktop checks.
-    paths: ["desktop/**", "frontend/src/shared/ui/wordmark-alphabet.ts", ".github/workflows/desktop.yml"]
+    # The renderer imports the shared letters, animals and offline game, so a change there must run the desktop checks.
+    paths: ["desktop/**", "frontend/src/shared/ui/wordmark-alphabet.ts", "frontend/src/shared/ui/evolution-*.ts", "frontend/src/shared/ui/evolution-runner/**", ".github/workflows/desktop.yml"]
   workflow_dispatch:
 
 permissions:
@@ -90,6 +90,36 @@ jobs:
           CSC_FOR_PULL_REQUEST: "true"
           SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
         run: npm run build:mac
+      - name: Run the bundled Pi
+        env:
+          PI_OFFLINE: "1"
+        run: |
+          # The app runs Pi's CLI with its own Helper in Node mode (desktop/src/main/pi.ts).
+          # The version must match the pin that bundle-resources.mjs checks (SKY-1343).
+          app=desktop/dist/mac-arm64/Skynet.app/Contents
+          pin=$(jq -r '.dependencies["@earendil-works/pi-coding-agent"]' desktop/pi/package.json)
+          got=$(HOME="$RUNNER_TEMP" ELECTRON_RUN_AS_NODE=1 "$app/Frameworks/Skynet Helper.app/Contents/MacOS/Skynet Helper" \
+            "$app/Resources/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" --version)
+          echo "pinned $pin, bundled $got"
+          test "$got" = "$pin"
+      - name: Run a command in the bundled sandbox runtime
+        run: |
+          # The same call as the app's launcher (desktop/src/main/sandbox-runtime.ts).
+          app=$PWD/desktop/dist/mac-arm64/Skynet.app/Contents
+          work=$(mktemp -d "$RUNNER_TEMP/sandbox.XXXX")
+          mkdir "$work/in"
+          jq -n --arg dir "$work/in" '{network: {allowedDomains: [], deniedDomains: []},
+            filesystem: {denyRead: [], allowWrite: [$dir], denyWrite: []}}' > "$work/settings.json"
+          in_sandbox() {
+            ELECTRON_RUN_AS_NODE=1 "$app/Frameworks/Skynet Helper.app/Contents/MacOS/Skynet Helper" \
+              --import 'data:text/javascript,delete process.env.ELECTRON_RUN_AS_NODE;process.defaultApp=true' \
+              "$app/Resources/sandbox-runtime/node_modules/@anthropic-ai/sandbox-runtime/dist/cli.js" \
+              --settings "$work/settings.json" -- "$@"
+          }
+          in_sandbox /usr/bin/touch "$work/in/allowed"
+          test -e "$work/in/allowed"
+          if in_sandbox /usr/bin/touch "$work/denied"; then exit 1; fi
+          test ! -e "$work/denied"
       - name: Verify signatures
         run: |
           # The Electron binary already has a linker ad-hoc signature, so also check
@@ -109,14 +139,178 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: skynet-desktop-mac
-          path: desktop/dist/Skynet-arm64.dmg
+          path: desktop/dist/Skynet-*-mac-arm64.dmg
           if-no-files-found: error
           retention-days: 14
+
+  sandbox-image-amd64:
+    # The Windows app loads this image into Docker (SKY-1477). There is no arm64 image:
+    # the installer is for x64, and by our estimate two images pass the NSIS limit of about 2 GB.
+    name: desktop · amd64 sandbox image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image tar
+        run: node desktop/scripts/build-sandbox-image.mjs "$RUNNER_TEMP/sandbox-image" --arch amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sandbox-image-amd64
+          # The folder, so the artifact keeps amd64/ in its paths.
+          path: ${{ runner.temp }}/sandbox-image
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    # The Windows signal for the desktop app and the backend (SKY-1462), and the installer (SKY-1477).
+    name: desktop · windows tests + installer
+    needs: sandbox-image-amd64
+    # The tests do not use the image, so they also run when its build fails.
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            desktop/package-lock.json
+            frontend/package-lock.json
+      # Two desktop tests load jsdom from the frontend's node_modules.
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci --no-audit --no-fund
+      - name: Install desktop dependencies
+        working-directory: desktop
+        run: npm ci --no-audit --no-fund
+      - name: Typecheck
+        working-directory: desktop
+        run: npm run typecheck
+      - name: Unit tests
+        working-directory: desktop
+        run: npm test
+      # The backend steps also run when a desktop step fails, so one run shows both results.
+      # Same uv and Python as ci.yml.
+      - name: Install uv
+        if: ${{ !cancelled() }}
+        uses: astral-sh/setup-uv@v7
+        with:
+          version: "0.13.11"
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install the backend
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        run: uv sync --frozen --extra dev
+      - name: Backend tests with the windows marker
+        if: ${{ !cancelled() }}
+        working-directory: backend
+        shell: bash
+        run: |
+          # pytest imports each file that it collects, and many backend files import Unix-only modules.
+          # So pytest gets only the marked files. It also always loads backend/conftest.py.
+          # git grep exits 1 for no match. Any other failure must fail the step.
+          found=$(git grep -l 'pytest\.mark\.windows' -- '*.py') || [ $? -eq 1 ]
+          if [ -z "$found" ]; then
+            echo "No backend test file has pytest.mark.windows."
+            exit 0
+          fi
+          mapfile -t files <<<"$found"
+          uv run --no-sync pytest -m windows "${files[@]}"
+      - uses: actions/download-artifact@v4
+        with:
+          name: sandbox-image-amd64
+          path: ${{ runner.temp }}/sandbox-image
+      - name: Set the version from the tag
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        working-directory: desktop
+        shell: bash
+        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#desktop-v}"
+      - name: Build the installer
+        working-directory: desktop
+        env:
+          SKYNET_SANDBOX_IMAGE_DIR: ${{ runner.temp }}/sandbox-image
+        run: npm run build:win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: skynet-desktop-windows
+          path: desktop/dist/Skynet-*-win-x64.exe
+          if-no-files-found: error
+          retention-days: 14
+      - name: Install without a window
+        run: |
+          $setup = Get-Item desktop/dist/Skynet-*-win-x64.exe
+          "Installer: $($setup.Length) bytes" | Tee-Object -Append $env:GITHUB_STEP_SUMMARY
+          $run = Start-Process $setup.FullName -ArgumentList "/S" -Wait -PassThru
+          if ($run.ExitCode -ne 0) { throw "the installer ended with $($run.ExitCode)" }
+          # An entry in HKCU, and a folder in LOCALAPPDATA, show an install for the current user only.
+          $entry = Get-ItemProperty HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\* |
+            Where-Object DisplayName -like "Skynet *"
+          if (-not $entry) { throw "no uninstall entry for the current user" }
+          $exe = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Recurse -Depth 1 -Filter Skynet.exe
+          if (-not $exe) { throw "Skynet.exe is not in LOCALAPPDATA\Programs" }
+          "APP_DIR=$($exe.DirectoryName)" >> $env:GITHUB_ENV
+      - name: Check that the installed files have no Mac or Linux binary
+        shell: bash
+        run: |
+          node --input-type=module -e '
+            import { foreignBinaries } from "./desktop/scripts/prune-prebuilds.mjs";
+            const found = foreignBinaries(process.env.APP_DIR, "win32");
+            if (found.length) throw new Error(found.join(", "));
+          '
+      - name: Start the app with its own Postgres and no Docker
+        run: |
+          Stop-Service docker -ErrorAction SilentlyContinue
+          # The runner has git, Postgres, Python and Docker on PATH. A user's computer does not.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $env:SKYNET_DESKTOP_NO_UPDATE = "1"
+          $app = Start-Process "$env:APP_DIR\Skynet.exe" -PassThru
+          $log = "$env:APPDATA\Skynet\logs\desktop.log"
+          $healthy = $false
+          # The first start downloads Python and the packages.
+          $end = (Get-Date).AddMinutes(20)
+          while (-not $healthy -and (Get-Date) -lt $end -and -not $app.HasExited) {
+            Start-Sleep 5
+            $ports = Select-String -Path $log -Pattern "ports api=(\d+)" -ErrorAction SilentlyContinue | Select-Object -Last 1
+            if (-not $ports) { continue }
+            $url = "http://127.0.0.1:$($ports.Matches[0].Groups[1].Value)/health"
+            try { $healthy = (Invoke-WebRequest $url -TimeoutSec 5).StatusCode -eq 200 } catch { }
+          }
+          if (-not $healthy) { throw "the API did not become healthy" }
+          $postgres = Get-Process postgres -ErrorAction SilentlyContinue | Where-Object Path -like "$env:APP_DIR\*"
+          if (-not $postgres) { throw "the included Postgres does not run" }
+          # Close the window, as a user does, so the app stops Postgres before the uninstall.
+          $app.Refresh()
+          $null = $app.CloseMainWindow()
+          if (-not $app.WaitForExit(60000)) { throw "the app did not close in 60 seconds" }
+          if (Get-Process postgres -ErrorAction SilentlyContinue | Where-Object Path -like "$env:APP_DIR\*") {
+            throw "Postgres still runs after the app closed"
+          }
+      - name: Uninstall, and keep the user data
+        run: |
+          # The uninstaller continues in a copy of itself, so wait for the folder and not for the process.
+          Start-Process "$env:APP_DIR\Uninstall Skynet.exe" -ArgumentList "/currentuser", "/S" -Wait
+          $end = (Get-Date).AddMinutes(3)
+          while ((Test-Path "$env:APP_DIR\Skynet.exe") -and (Get-Date) -lt $end) { Start-Sleep 2 }
+          if (Test-Path "$env:APP_DIR\Skynet.exe") { throw "the uninstaller left the program files" }
+          if (-not (Test-Path "$env:APPDATA\Skynet\logs\desktop.log")) { throw "the uninstaller deleted the user data" }
+          if (-not (Test-Path "$env:LOCALAPPDATA\Skynet\postgres\PG_VERSION")) { throw "the uninstaller deleted the database" }
+          if (Test-Path HKCU:\Software\Classes\skynet) { throw "the uninstaller left the skynet:// key" }
+          if (Test-Path "$env:LOCALAPPDATA\skynet-desktop-updater") { throw "the uninstaller left the copy of the installer" }
+      - name: Show the app logs
+        if: failure()
+        run: Get-ChildItem "$env:APPDATA\Skynet\logs" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { "== $($_.Name)"; Get-Content $_ -Tail 200 }
 
   release:
     name: desktop · publish release
     if: startsWith(github.ref, 'refs/tags/desktop-v')
-    needs: [sandbox-image, build]
+    needs: [sandbox-image, build, windows]
     runs-on: macos-15
     timeout-minutes: 60
     permissions:
@@ -137,10 +331,12 @@ jobs:
       - name: Install desktop dependencies
         working-directory: desktop
         run: npm ci --no-audit --no-fund
-      - name: Build and publish
+      - name: Set the version from the tag
+        working-directory: desktop
+        run: npm version --no-git-tag-version --allow-same-version "${GITHUB_REF_NAME#desktop-v}"
+      - name: Build
         working-directory: desktop
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -153,10 +349,23 @@ jobs:
           # certificate exist. Without them the release stays ad-hoc signed.
           if [ -n "$APPLE_ID" ] && [ -n "$APPLE_APP_SPECIFIC_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$CSC_LINK" ]; then
             npm run build && npm run bundle:stack
-            npx electron-builder --mac --publish always "-c.mac.identity=$APPLE_TEAM_ID" -c.mac.notarize=true
+            npx electron-builder --mac --publish never "-c.mac.identity=$APPLE_TEAM_ID" -c.mac.notarize=true
           else
             # A missing secret becomes an empty CSC_LINK variable, and
             # electron-builder treats an explicitly empty CSC_LINK as a
             # certificate path. Remove both variables for the ad-hoc path.
-            env -u CSC_LINK -u CSC_KEY_PASSWORD CSC_IDENTITY_AUTO_DISCOVERY=false npm run release:mac
+            env -u CSC_LINK -u CSC_KEY_PASSWORD CSC_IDENTITY_AUTO_DISCOVERY=false npm run build:mac
           fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: skynet-desktop-windows
+          path: desktop/dist
+      # One release holds the files of all platforms (desktop/README.md, Releases).
+      - name: Create the draft release
+        working-directory: desktop/dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${GITHUB_REF_NAME#desktop-v}"
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --generate-notes --title "Skynet $version" \
+            "Skynet-$version-mac-arm64.dmg" "Skynet-$version-mac-arm64.zip" "Skynet-$version-win-x64.exe"

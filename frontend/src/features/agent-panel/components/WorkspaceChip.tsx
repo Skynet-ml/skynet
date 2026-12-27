@@ -9,33 +9,47 @@ import {
   COMPACT_POPOVER_ICON_CLASS,
   COMPACT_POPOVER_ITEM_CLASS,
   COMPACT_POPOVER_PANEL_CLASS,
+  moveByMenuKeys,
 } from "@/shared/ui/compact-popover-menu";
 import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import {
-  CaretUp,
   Check,
+  Cloud,
   Desktop,
-  Folder,
   FolderOpen,
   GitBranch,
   GithubLogo,
-  MinusCircle,
+  Plus,
+  X,
 } from "@/shared/ui/icons";
 import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
-import { listGithubBranches } from "@/shared/lib/api";
+import { listGithubBranches, type ChatEnvironment } from "@/shared/lib/api";
 import { msg } from "@/shared/lib/messages";
+import { isLocalMode } from "@/shared/lib/runtime-env";
+import { FOCUS_RING } from "@/shared/lib/focus-ring";
 import { cn } from "@/shared/lib/utils";
 
 import type { ConversationSummary } from "../lib/conversation-api";
+import { ChatEnvironmentDialog } from "./ChatEnvironmentDialog";
+import { EnvironmentMenu, type EnvironmentChoice } from "./EnvironmentMenu";
 import {
   workspaceFullName,
   workspaceKey,
+  MAX_EXTRA_REPOSITORIES,
+  withExtras,
   workspaceShortName,
   type ChatWorkspace,
+  type ExtraRepository,
 } from "../lib/chat-workspace";
+import { WORKSPACE_ICONS } from "../lib/workspace-icons";
+import { menuSeparatorClass } from "@/shared/ui/primitives/menu-surface";
+import { SlidingHighlight } from "@/shared/ui/primitives/sliding-highlight";
+import { SearchInput } from "@/shared/ui/search-input";
 
 const RECENT_LIMIT = 5;
+// The Claude app adds a search field once a list is longer than this.
+const SEARCH_FROM = 8;
 
 // A tooltip takes the page's direction, so in an RTL page a path's leading "/"
 // moves to its far end. The left-to-right mark keeps the path in LTR order.
@@ -66,18 +80,25 @@ function recentWorkspaces(
     const key = workspaceKey(workspace);
     if (seen.has(key)) continue;
     seen.add(key);
-    recent.push(workspace);
+    // The added repositories belong to that chat, not to this one.
+    recent.push(withExtras(workspace)!);
     if (recent.length === RECENT_LIMIT) break;
   }
   return recent;
 }
+
+/** One labeled chip in the new chat's bar. */
+const CHIP_CLASS = `${FOCUS_RING} inline-flex h-7 min-w-0 shrink cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground press duration-150 hover:bg-accent/60 hover:text-foreground [@media(hover:none)_and_(pointer:coarse)]:h-11`;
 
 /**
  * The composer's environment picker: it binds a chat to a local folder or a GitHub repository.
  *
  * Its layout follows the Codex and Claude desktop pickers: one menu, the current choice checked.
  * A local chat works in a folder on this computer or in a GitHub repository; a web chat works
- * only in a GitHub repository. A repository's branch is picked in the same menu.
+ * only in a GitHub repository. A repository's branch is picked in the branch chip's own menu.
+ *
+ * With no project the chip names the place where the chat runs, as the Claude app does: this
+ * computer, or the cloud for a web chat and for every chat in the web app.
  *
  * `allowFolder` is true only for a local chat; folders also need the desktop bridge, so a
  * browser tab shows only repositories.
@@ -85,17 +106,28 @@ function recentWorkspaces(
  */
 export function WorkspaceChip({
   value,
-  onChange,
+  onChange: onChangeAll,
   allowFolder,
   chats,
+  environment,
 }: {
   value: ChatWorkspace | null;
   onChange: (workspace: ChatWorkspace | null) => void;
   allowFolder: boolean;
   chats: readonly ConversationSummary[];
+  /** Only a web chat runs in an environment; without this the menu has no environments. */
+  environment?: EnvironmentChoice;
 }) {
   const [menuOpen, setMenuOpen] = React.useState(false);
-  const [pickerOpen, setPickerOpen] = React.useState(false);
+  // What the open repository list picks: the chat's own repository, or one more.
+  const [picker, setPicker] = React.useState<"own" | "extra" | null>(null);
+  const extras = value?.extras ?? [];
+  // Another own repository or branch keeps the added repositories.
+  const onChange = (next: ChatWorkspace | null) => onChangeAll(withExtras(next, extras));
+  const changeExtras = (next: ExtraRepository[]) => onChangeAll(withExtras(value, next));
+  const [editedEnvironment, setEditedEnvironment] = React.useState<{
+    environment: ChatEnvironment | null;
+  } | null>(null);
   // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState(false);
   React.useEffect(() => setBridge(desktopFolderBridge()), []);
@@ -112,39 +144,49 @@ export function WorkspaceChip({
 
   // The open menu lists the bound repository's branches; a failed list leaves the default branch.
   const repository = value && value.provider !== "local" ? value.repository : null;
-  const [branches, setBranches] = React.useState<{ repo: string; names: string[]; main: string | null } | null>(
-    null,
-  );
+  const [branches, setBranches] = React.useState<{
+    repo: string;
+    names: string[];
+    main: string | null;
+  } | null>(null);
   React.useEffect(() => {
-    if (!menuOpen || !repository || branches?.repo === repository) return;
+    // Loaded as soon as a repository is bound: the branch chip names its default branch.
+    if (!repository || branches?.repo === repository) return;
     let cancelled = false;
     listGithubBranches(repository)
       .then((res) => {
-        if (!cancelled) setBranches({ repo: repository, names: res.branches, main: res.default_branch });
+        if (!cancelled)
+          setBranches({ repo: repository, names: res.branches, main: res.default_branch });
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [menuOpen, repository, branches?.repo]);
+  }, [repository, branches?.repo]);
   const shownBranches = branches?.repo === repository ? branches : null;
   const currentBranch = value?.branch || shownBranches?.main || null;
 
   const folders = allowFolder && bridge;
-  const Icon = !value ? Desktop : value.provider === "local" ? Folder : GithubLogo;
   // Only the open menu reads the chats.
   const recent = menuOpen ? recentWorkspaces(chats, value, folders) : [];
   const localRecent = recent.filter((w) => w.provider === "local");
   const repoRecent = recent.filter((w) => w.provider !== "local");
   const currentKey = value ? workspaceKey(value) : null;
+  const onComputer = allowFolder && isLocalMode();
+  const PlaceIcon = onComputer ? Desktop : Cloud;
+  const placeName = onComputer
+    ? msg("agent.workspace.this_computer")
+    : msg("sidebar.chats.env_cloud");
+  const chipName = value ? workspaceShortName(value) : placeName;
+  const ChipIcon = value ? WORKSPACE_ICONS[value.provider] : PlaceIcon;
 
   const sectionLabel = (text: string) => (
-    <div className="px-3 pb-1 pt-2 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
+    <div className="px-2.5 pb-1 pt-2 text-[0.625rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground/60">
       {text}
     </div>
   );
   const recentItem = (workspace: ChatWorkspace) => {
-    const RecentIcon = workspace.provider === "local" ? Folder : GithubLogo;
+    const RecentIcon = WORKSPACE_ICONS[workspace.provider];
     const current = workspaceKey(workspace) === currentKey;
     return (
       <button
@@ -168,129 +210,358 @@ export function WorkspaceChip({
   };
   return (
     <>
-      <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
-        <TooltipButton
-          side="top"
-          tooltip={
-            value
-              ? `${ltrTitle(value)}${value.branch ? ` @ ${value.branch}` : ""}`
-              : msg("agent.workspace.environment")
-          }
-        >
-          <PopoverPrimitive.Trigger asChild>
-            <button
-              type="button"
-              aria-label={msg("agent.workspace.menu_label")}
-              className={cn(
-                "inline-flex h-9 min-h-[44px] shrink-0 cursor-pointer items-center gap-1 rounded-lg px-2 text-xs transition-all duration-150 hover:bg-accent/60 active:scale-[0.97] md:min-h-0 [@media(hover:none)_and_(pointer:coarse)]:min-h-[44px]",
-                value ? "text-foreground" : "text-muted-foreground",
-                menuOpen && "bg-accent/60",
-              )}
-            >
-              <Icon className="size-3.5 shrink-0" aria-hidden="true" />
-              <CaretUp
-                className={cn(
-                  "size-3 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none",
-                  menuOpen && "rotate-180",
-                )}
-                aria-hidden="true"
-              />
-            </button>
-          </PopoverPrimitive.Trigger>
-        </TooltipButton>
-        <PopoverPrimitive.Portal>
-          <PopoverPrimitive.Content
-            align="start"
+      {/* Like the Claude app: the project, where the chat runs, then the branch. */}
+      <div className="flex min-w-0 flex-wrap items-center gap-0.5">
+        <PopoverPrimitive.Root open={menuOpen} onOpenChange={setMenuOpen}>
+          <TooltipButton
             side="top"
-            sideOffset={6}
-            collisionPadding={8}
-            className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(18rem,90vw)]")}
+            tooltip={value ? ltrTitle(value) : msg("agent.workspace.environment")}
           >
-            {folders && (
-              <>
-                {sectionLabel(msg("agent.workspace.this_computer"))}
-                {localRecent.map(recentItem)}
-                <button type="button" onClick={() => void pickFolder()} className={COMPACT_POPOVER_ITEM_CLASS}>
-                  <FolderOpen className={COMPACT_POPOVER_ICON_CLASS} />
-                  {msg("agent.workspace.choose_folder")}
-                </button>
-              </>
-            )}
-            {sectionLabel(msg("agent.workspace.repositories"))}
-            {repoRecent.map(recentItem)}
-            <button
-              type="button"
-              onClick={() => {
-                setMenuOpen(false);
-                setPickerOpen(true);
-              }}
-              className={COMPACT_POPOVER_ITEM_CLASS}
+            <PopoverPrimitive.Trigger asChild>
+              <button
+                type="button"
+                aria-label={`${msg("agent.workspace.menu_label")}: ${chipName}`}
+                className={cn(CHIP_CLASS, menuOpen && "bg-accent/60 text-foreground")}
+              >
+                <ChipIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 max-w-40 truncate" dir="auto">
+                  {chipName}
+                </span>
+              </button>
+            </PopoverPrimitive.Trigger>
+          </TooltipButton>
+          <PopoverPrimitive.Portal>
+            <PopoverPrimitive.Content
+              onKeyDown={moveByMenuKeys}
+              align="start"
+              side="top"
+              sideOffset={6}
+              collisionPadding={8}
+              className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(18rem,90vw)] [&>.uppercase]:text-muted-foreground")}
             >
-              <GithubLogo className={COMPACT_POPOVER_ICON_CLASS} />
-              {msg("agent.workspace.choose_repo")}
-            </button>
-            {value && repository && shownBranches && shownBranches.names.length > 0 && (
-              <>
-                {sectionLabel(msg("submit.blackbox.repo.branch_label"))}
-                <div className="max-h-48 overflow-y-auto">
-                  {shownBranches.names.map((name) => {
-                    const current = name === currentBranch;
-                    return (
-                      <button
-                        key={name}
-                        type="button"
-                        aria-current={current || undefined}
-                        onClick={() => {
-                          setMenuOpen(false);
-                          // The default branch is stored as none, so the chat follows it if it changes.
-                          if (!current) onChange({ ...value, branch: name === shownBranches.main ? null : name });
-                        }}
-                        className={COMPACT_POPOVER_ITEM_CLASS}
-                      >
-                        <GitBranch className={COMPACT_POPOVER_ICON_CLASS} />
-                        <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem]" dir="ltr">
-                          {name}
-                        </span>
-                        {current && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-            {value && (
-              <>
-                <div role="separator" className="mx-3.5 my-1 border-t border-border/40" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMenuOpen(false);
-                    onChange(null);
-                  }}
-                  className={COMPACT_POPOVER_ITEM_CLASS}
-                >
-                  <MinusCircle className={COMPACT_POPOVER_ICON_CLASS} />
-                  {msg("agent.workspace.no_environment")}
-                </button>
-              </>
-            )}
-          </PopoverPrimitive.Content>
-        </PopoverPrimitive.Portal>
-      </PopoverPrimitive.Root>
-      <Dialog open={pickerOpen} onOpenChange={setPickerOpen}>
+              <SlidingHighlight />
+              {/* The place with no project is the first choice, checked when it is the current one. */}
+              <button
+                type="button"
+                aria-current={!value || undefined}
+                onClick={() => {
+                  setMenuOpen(false);
+                  if (value) onChange(null);
+                }}
+                className={COMPACT_POPOVER_ITEM_CLASS}
+              >
+                <PlaceIcon className={COMPACT_POPOVER_ICON_CLASS} />
+                <span className="min-w-0 flex-1 truncate">{placeName}</span>
+                {!value && <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
+              </button>
+              <div role="separator" className={menuSeparatorClass} />
+              {folders && (
+                <>
+                  {sectionLabel(msg("agent.workspace.folders"))}
+                  {localRecent.map(recentItem)}
+                  <button
+                    type="button"
+                    onClick={() => void pickFolder()}
+                    className={COMPACT_POPOVER_ITEM_CLASS}
+                  >
+                    <FolderOpen className={COMPACT_POPOVER_ICON_CLASS} />
+                    {msg("agent.workspace.choose_folder")}
+                  </button>
+                </>
+              )}
+              {sectionLabel(msg("agent.workspace.repositories"))}
+              {repoRecent.map(recentItem)}
+              <button
+                type="button"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setPicker("own");
+                }}
+                className={COMPACT_POPOVER_ITEM_CLASS}
+              >
+                <GithubLogo className={COMPACT_POPOVER_ICON_CLASS} />
+                {msg("agent.workspace.choose_repo")}
+              </button>
+              {!allowFolder &&
+                value?.provider === "github" &&
+                extras.length < MAX_EXTRA_REPOSITORIES && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setPicker("extra");
+                    }}
+                    className={COMPACT_POPOVER_ITEM_CLASS}
+                  >
+                    <Plus className={COMPACT_POPOVER_ICON_CLASS} />
+                    {msg("agent.workspace.add_repo")}
+                  </button>
+                )}
+              {environment && (
+                <>
+                  {sectionLabel(msg("agent.workspace.environment.heading"))}
+                  <EnvironmentMenu
+                    value={environment.value}
+                    onPick={(id) => {
+                      setMenuOpen(false);
+                      environment.onChange(id);
+                    }}
+                    onEdit={(edited) => {
+                      setMenuOpen(false);
+                      setEditedEnvironment({ environment: edited });
+                    }}
+                  />
+                </>
+              )}
+              {/* The web chat has no other computer to run on, so its commands cost sandbox time. */}
+              {!allowFolder && (
+                <p className="max-w-64 px-3 pb-2 pt-1 text-xs text-muted-foreground">
+                  {msg("agent.workspace.cloud_cost")}
+                </p>
+              )}
+            </PopoverPrimitive.Content>
+          </PopoverPrimitive.Portal>
+        </PopoverPrimitive.Root>
+        {/* With no project the chip itself names the place. */}
+        {value && onComputer && (
+          <span className="inline-flex h-9 shrink-0 items-center gap-1.5 px-2 text-xs text-muted-foreground md:h-auto">
+            <Desktop className="size-3.5 shrink-0" aria-hidden="true" />
+            {placeName}
+          </span>
+        )}
+        {value && repository && currentBranch && (
+          <BranchChip
+            current={currentBranch}
+            branches={shownBranches}
+            onPick={(name) =>
+              // The default branch is stored as none, so the chat follows it if it changes.
+              onChange({ ...value, branch: name === shownBranches?.main ? null : name })
+            }
+          />
+        )}
+        {extras.map((extra) => (
+          <ExtraRepositoryChip
+            key={extra.repository}
+            extra={extra}
+            onBranch={(branch) =>
+              changeExtras(extras.map((other) => (other === extra ? { ...extra, branch } : other)))
+            }
+            onRemove={() => changeExtras(extras.filter((other) => other !== extra))}
+          />
+        ))}
+      </div>
+      <Dialog open={picker !== null} onOpenChange={(open) => !open && setPicker(null)}>
         <DialogContent className="w-[min(32rem,92vw)] max-w-[min(32rem,92vw)] sm:max-w-lg">
           <DialogTitleRow title={msg("agent.workspace.picker_title")} />
-          {pickerOpen && (
+          {picker && (
             <RepoPicker
               value=""
               onPick={(repo) => {
-                setPickerOpen(false);
+                setPicker(null);
+                const name = repo.full_name.toLowerCase();
+                if (picker === "extra") {
+                  if (!extras.some((extra) => extra.repository.toLowerCase() === name))
+                    changeExtras([...extras, { repository: repo.full_name, branch: null }]);
+                  return;
+                }
                 onChange({ provider: "github", repository: repo.full_name, path: null });
               }}
             />
           )}
         </DialogContent>
       </Dialog>
+      {environment && editedEnvironment && (
+        <ChatEnvironmentDialog
+          environment={editedEnvironment.environment}
+          onClose={() => setEditedEnvironment(null)}
+          onSaved={(saved) => {
+            // The user made it for this chat, so the chat takes it.
+            if (!editedEnvironment.environment) environment.onChange(saved.id);
+          }}
+          onArchived={(id) => {
+            if (environment.value === id) environment.onChange(null);
+          }}
+        />
+      )}
     </>
+  );
+}
+
+/** One added repository of a web chat: its name, its branches, and the way to remove it. */
+function ExtraRepositoryChip({
+  extra,
+  onBranch,
+  onRemove,
+}: {
+  extra: ExtraRepository;
+  onBranch: (branch: string | null) => void;
+  onRemove: () => void;
+}) {
+  const [branches, setBranches] = React.useState<{ names: string[]; main: string | null } | null>(
+    null,
+  );
+  React.useEffect(() => {
+    let gone = false;
+    listGithubBranches(extra.repository)
+      .then((list) => {
+        if (!gone) setBranches({ names: list.branches, main: list.default_branch });
+      })
+      // The user can still remove the repository; only its branches are missing.
+      .catch(() => undefined);
+    return () => {
+      gone = true;
+    };
+  }, [extra.repository]);
+  return (
+    <BranchChip
+      name={extra.repository}
+      current={extra.branch || branches?.main || ""}
+      branches={branches}
+      label={extra.repository}
+      // The default branch is stored as none, so the chat follows it if it changes.
+      onPick={(name) => onBranch(name === branches?.main ? null : name)}
+      onRemove={onRemove}
+    />
+  );
+}
+
+/**
+ * The branch chip: it opens the repository's branch list, with a search field for a long list.
+ *
+ * Args:
+ *   current: The branch the chat uses now; it shows checked.
+ *   branches: The repository's branches and its default branch, or null while they load.
+ *   onPick: Called with the picked branch name.
+ *   label: What the branch is for; without it, the chat's branch.
+ *   name: An added repository, `owner/name`; the chip shows it before the branch.
+ *   onRemove: Removes the added repository from the chat.
+ *
+ * Returns:
+ *   The chip and its menu.
+ */
+export function BranchChip({
+  current,
+  branches,
+  onPick,
+  label = msg("submit.blackbox.repo.branch_label"),
+  name: repository,
+  onRemove,
+}: {
+  current: string;
+  branches: { names: string[]; main: string | null } | null;
+  onPick: (name: string) => void;
+  label?: string;
+  name?: string;
+  onRemove?: () => void;
+}) {
+  const [open, setOpen] = React.useState(false);
+  const [query, setQuery] = React.useState("");
+  const names = branches?.names ?? [];
+  const needle = query.trim().toLowerCase();
+  const shown = needle ? names.filter((name) => name.toLowerCase().includes(needle)) : names;
+  return (
+    <PopoverPrimitive.Root
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next);
+        if (!next) setQuery("");
+      }}
+    >
+      <TooltipButton side="top" tooltip={label}>
+        <PopoverPrimitive.Trigger asChild>
+          <button
+            type="button"
+            aria-label={current ? `${label}: ${current}` : label}
+            className={cn(CHIP_CLASS, open && "bg-accent/60 text-foreground")}
+          >
+            {repository && (
+              <>
+                <GithubLogo className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 max-w-32 truncate" dir="ltr">
+                  {repository.split("/").pop()}
+                </span>
+              </>
+            )}
+            {current && (
+              <>
+                <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 max-w-32 truncate" dir="ltr">
+                  {current}
+                </span>
+              </>
+            )}
+          </button>
+        </PopoverPrimitive.Trigger>
+      </TooltipButton>
+      <PopoverPrimitive.Portal>
+        <PopoverPrimitive.Content
+          align="start"
+          side="top"
+          sideOffset={6}
+          collisionPadding={8}
+          className={cn(COMPACT_POPOVER_PANEL_CLASS, "min-w-56 max-w-[min(18rem,90vw)]")}
+          onKeyDown={moveByMenuKeys}
+        >
+          <SlidingHighlight />
+          {names.length > SEARCH_FROM && (
+            <div className="mb-1 border-b border-border/40 p-1.5">
+              <SearchInput
+                size="sm"
+                onClear={() => setQuery("")}
+                autoFocus
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder={msg("shared.excel_filter.search_placeholder")}
+                aria-label={msg("shared.excel_filter.search_placeholder")}
+              />
+            </div>
+          )}
+          <div className="max-h-64 overflow-y-auto edge-fade-y">
+            {shown.map((name) => {
+              const isCurrent = name === current;
+              return (
+                <button
+                  key={name}
+                  type="button"
+                  aria-current={isCurrent || undefined}
+                  onClick={() => {
+                    setOpen(false);
+                    setQuery("");
+                    if (!isCurrent) onPick(name);
+                  }}
+                  className={COMPACT_POPOVER_ITEM_CLASS}
+                >
+                  <GitBranch className={COMPACT_POPOVER_ICON_CLASS} />
+                  <span className="min-w-0 flex-1 truncate font-mono text-[0.6875rem]" dir="ltr">
+                    {name}
+                  </span>
+                  {isCurrent && (
+                    <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                  )}
+                </button>
+              );
+            })}
+            {shown.length === 0 && (
+              <div className="px-2.5 py-2 text-sm text-muted-foreground">
+                {msg("app.shell.search.no_matches")}
+              </div>
+            )}
+          </div>
+          {onRemove && (
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false);
+                onRemove();
+              }}
+              className={cn(COMPACT_POPOVER_ITEM_CLASS, "border-t border-border/40")}
+            >
+              <X className={COMPACT_POPOVER_ICON_CLASS} />
+              {msg("agent.workspace.remove_repo")}
+            </button>
+          )}
+        </PopoverPrimitive.Content>
+      </PopoverPrimitive.Portal>
+    </PopoverPrimitive.Root>
   );
 }

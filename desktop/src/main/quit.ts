@@ -32,10 +32,12 @@ export interface StackStops {
 
 /**
  * Stop the web server and the API together, then Postgres and the sandbox
- * VMs together. Postgres waits for the API: the API's graceful stop can
+ * VMs together. The API gets its signal first: when the web server ends, the
+ * API's open connections break, and a chat then looks like it lost only its
+ * connection. Postgres waits for the API: the API's graceful stop can
  * still write job state to the database.
  */
 export async function stopServices(stops: StackStops): Promise<void> {
-  await Promise.all([stops.frontend(), stops.api()]);
+  await Promise.all([stops.api(), stops.frontend()]);
   await Promise.all([stops.postgres(), stops.sandboxes()]);
 }

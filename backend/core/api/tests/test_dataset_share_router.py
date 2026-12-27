@@ -192,6 +192,9 @@ def test_shared_dataset_appears_in_grantee_library() -> None:
     assert shared[0]["owner_username"] == "alice"
     assert listing["usage"]["used_bytes"] == 0
 
+    lean = bob.get("/datasets/library", params={"include_usage": "false"}).json()
+    assert lean == {"datasets": listing["datasets"], "usage": None}
+
 
 def test_cannot_grant_self() -> None:
     """Inviting the owner is rejected with the self-grant code."""

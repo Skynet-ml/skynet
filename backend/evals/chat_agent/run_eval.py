@@ -342,6 +342,7 @@ async def run_turn(
         locale="en",
         usage_sink=lms,
         feedback_target=chat,
+        command_variables=True,
     )
     # A task timeout cancels this coroutine; the turn must stop with it.
     async with aclosing(events):

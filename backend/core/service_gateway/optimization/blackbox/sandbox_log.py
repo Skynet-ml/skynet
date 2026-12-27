@@ -26,7 +26,7 @@ import logging
 import re
 import threading
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from typing import Any
 
 from .... import run_log
@@ -57,6 +57,44 @@ _CHAINED = ("Caused by", "During handling of the above exception", "The above ex
 # What the host knows about the command running now: the source its events
 # come from and the candidate and case it serves. Unset, stderr is plain output.
 _scope: contextvars.ContextVar[dict[str, Any] | None] = contextvars.ContextVar("sandbox_event_scope", default=None)
+
+
+_RecordWriter = Callable[[list[logging.LogRecord]], None]
+# The records of the stderr chunk that this thread reads now, by the writer that takes them.
+_chunk: contextvars.ContextVar[dict[_RecordWriter, list[logging.LogRecord]] | None] = contextvars.ContextVar(
+    "sandbox_chunk", default=None
+)
+
+
+@contextlib.contextmanager
+def _one_write() -> Generator[None]:
+    """Give each writer the records of the block in one call, when the block ends or raises.
+
+    Yields:
+        Nothing; the records are written before the block returns.
+    """
+    held: dict[_RecordWriter, list[logging.LogRecord]] = {}
+    token = _chunk.set(held)
+    try:
+        yield
+    finally:
+        _chunk.reset(token)
+        for write, records in held.items():
+            write(records)
+
+
+def write_with_chunk(record: logging.LogRecord, write: _RecordWriter) -> None:
+    """Write ``record`` with the rest of its stderr chunk, or at once outside a chunk.
+
+    Args:
+        record: A sandbox output record.
+        write: Stores records, oldest first. It gets its records also when its handler is detached mid-chunk.
+    """
+    held = _chunk.get()
+    if held is None:
+        write([record])
+    else:
+        held.setdefault(write, []).append(record)
 
 
 @contextlib.contextmanager
@@ -308,7 +346,7 @@ class SandboxOutputLog:
         Args:
             text: Newly written stderr.
         """
-        with self._lock:
+        with self._lock, _one_write():
             self._pending += text
             *lines, self._pending = self._pending.split("\n")
             for line in lines:
