@@ -926,7 +926,7 @@ class SkynetCi:
     @function
     @check
     async def locale_drift(self) -> None:
-        """Verify that the generated i18n artefacts match the catalog."""
+        """Verify that the i18n artefacts match the catalog and the design tokens match the web CSS."""
         await (
             core()
             .container()
@@ -936,5 +936,6 @@ class SkynetCi:
             .with_workdir("/src")
             .with_directory("/src", self.source)
             .with_exec(["python", "scripts/generate_i18n.py", "--check"])
+            .with_exec(["python", "scripts/generate_design_tokens.py", "--check"])
             .sync()
         )
