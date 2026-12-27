@@ -49,7 +49,7 @@ from ..api.phone_auth import is_phone
 from ..config import settings
 from ..i18n import CATALOG_PATH, t_locale
 from ..storage.models import DesktopLinkModel, MobileDeviceModel
-from .catalog import INBOX_ONLY_EVENTS, PUSH_TEXTS
+from .catalog import CHAT_EVENTS, INBOX_ONLY_EVENTS, PUSH_TEXTS
 from .email_render import _format_number
 from .inbox import unread_counts
 from .preferences import notification_engine
@@ -280,7 +280,9 @@ def _payload(push: _Push, locale: str, badge: int) -> bytes:
         title = t_locale(locale, f"{prefix}.headline", title=push.name)
     else:
         title = t_locale(locale, f"{prefix}.status")
-    if push.score is not None:
+    if push.event_type in CHAT_EVENTS:
+        body = t_locale(locale, f"{prefix}.headline")
+    elif push.score is not None:
         body = f"{t_locale(locale, 'email.fact.score')}: {_format_number(push.score)}"
     else:
         body = t_locale(locale, f"{prefix}.button")

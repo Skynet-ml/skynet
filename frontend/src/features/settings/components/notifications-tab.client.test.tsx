@@ -166,7 +166,7 @@ void test("focus keeps the grid; late saves cannot replace a newly linked accoun
       await React.act(async () => window.dispatchEvent(new Event(HOSTED_LINK_CHANGED_EVENT)));
       await React.act(async () => gets.at(-1)!.resolve(prefs(20)));
       assert.equal(hold().value, "20");
-      assert.deepEqual(phoneCells(container), Array(6).fill("false locked"), "a Mac's own grid never reaches a phone");
+      assert.deepEqual(phoneCells(container), Array(9).fill("false locked"), "a Mac's own grid never reaches a phone");
       const before: number = gets.length;
       await React.act(async () => pending.resolve(status === 200 ? prefs(99) : { detail: "invalid" }, status));
       assert.equal(hold().value, "20", "old account save must not replace current account hold");
@@ -250,7 +250,7 @@ void test("the web grid opens the iPhone column only when the server can send to
           </SessionProvider>,
         ));
         await React.act(async () => gets.at(-1)!.resolve({ ...prefs(10), ios_configured }));
-        assert.deepEqual(phoneCells(container), Array(6).fill(cell));
+        assert.deepEqual(phoneCells(container), Array(9).fill(cell));
       } finally {
         await React.act(async () => root.unmount());
         container.remove();

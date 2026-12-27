@@ -28,6 +28,9 @@ FINISHED: Final = "finished"
 NEW_BEST: Final = "new_best"
 STUCK: Final = "stuck"
 SHARED: Final = "shared"
+APPROVAL_NEEDED: Final = "approval_needed"
+QUESTION: Final = "question"
+ANSWER_READY: Final = "answer_ready"
 PRODUCT_NEWS: Final = "product_news"
 
 EVENT_TYPES: Final[tuple[str, ...]] = (
@@ -37,20 +40,39 @@ EVENT_TYPES: Final[tuple[str, ...]] = (
     NEW_BEST,
     STUCK,
     SHARED,
+    APPROVAL_NEEDED,
+    QUESTION,
+    ANSWER_READY,
     PRODUCT_NEWS,
 )
 
+# What a chat sends; :func:`core.notifications.dispatch.notify_chat` is their only sender. Their text is fixed.
+CHAT_EVENTS: Final[frozenset[str]] = frozenset({APPROVAL_NEEDED, QUESTION, ANSWER_READY})
+# The app path of a chat, before its id.
+CHAT_PATH: Final = "/chat?chat="
 # The inbox's Focused tab: what the user has to act on or wants to know at once.
-FOCUSED_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR, FAILED, FINISHED})
-# Urgent events skip the hold and go out at once on every enabled channel.
-URGENT_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR})
+FOCUSED_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR, FAILED, FINISHED}) | CHAT_EVENTS
+# Urgent events skip the hold and go out at once on every enabled channel. An approval waits only 15 minutes.
+URGENT_EVENTS: Final[frozenset[str]] = frozenset({BUDGET_NEAR, APPROVAL_NEEDED})
 # Events that only ever land in the inbox, whatever the grid says.
 INBOX_ONLY_EVENTS: Final[frozenset[str]] = frozenset({PRODUCT_NEWS})
 # The closed list of the events that a phone may get, with the message prefix of their
 # fixed texts: ``.headline`` (with ``{title}`` for a name), ``.status`` without a name, and
-# ``.button`` without a score. A message must not hold a prompt, an answer or a chat title.
+# ``.button`` without a score. A chat event always shows ``.status`` over ``.headline``.
+# A message must not hold a prompt, an answer or a chat title.
 PUSH_TEXTS: Final[dict[str, str]] = {
-    event: f"email.event.{event}" for event in (BUDGET_NEAR, FAILED, FINISHED, NEW_BEST, STUCK, SHARED)
+    event: f"email.event.{event}"
+    for event in (
+        BUDGET_NEAR,
+        FAILED,
+        FINISHED,
+        NEW_BEST,
+        STUCK,
+        SHARED,
+        APPROVAL_NEEDED,
+        QUESTION,
+        ANSWER_READY,
+    )
 }
 
 
@@ -81,6 +103,9 @@ DEFAULT_GRID: Final[dict[str, dict[str, bool]]] = {
     NEW_BEST: _row(True, False, False, False, False),
     STUCK: _row(True, False, False, False, False),
     SHARED: _row(True, False, False, False, False),
+    APPROVAL_NEEDED: _row(True, False, True, False, True),
+    QUESTION: _row(True, False, True, False, True),
+    ANSWER_READY: _row(True, False, True, False, True),
     PRODUCT_NEWS: _row(True, False, False, False, False),
 }
 
