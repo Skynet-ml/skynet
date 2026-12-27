@@ -31,7 +31,7 @@ from ...service_gateway.agents.chat_stop import (
     stoppable_turn,
 )
 from ...service_gateway.agents.subagents import SubagentCatalog, SubagentPickError
-from ...storage.models import AgentConversationModel, AgentMessageModel, BillingCustomerModel
+from ...storage.models import AgentConversationModel, AgentMessageModel, BillingCustomerModel, ChatShareGrantModel
 from ..routers import _helpers as helpers_mod
 from ..routers import generalist_agent as agent_mod
 from ..routers import turn_events
@@ -890,6 +890,33 @@ async def test_a_new_turn_ends_the_mark_of_a_turn_whose_process_died(chat: _Runn
     chat.gate.set()
     await client.end()
     assert _marked_rows(chat) == []
+
+
+@pytest.mark.usefixtures("store")
+async def test_an_editors_turn_goes_on_and_names_no_id(chat: _RunningChat) -> None:
+    """Only the owner of the chat can follow a turn, so the editor gets no id that never works."""
+    editor = "mallory@example.com"
+    with Session(chat.engine) as session:
+        session.add(BillingCustomerModel(username=editor, stripe_customer_id="cus_2", balance_cents=10_000))
+        session.add(
+            ChatShareGrantModel(
+                conversation_id=chat.conversation_id,
+                grantee_username=editor,
+                role="editor",
+                created_by="alice@example.com",
+            )
+        )
+        session.commit()
+    body = {"user_message": "slow", "conversation_id": chat.conversation_id, "steer_key": _KEY, "detach": True}
+    client = _Stream(chat.app, "POST", _POST, name=editor, json=body)
+    await client.until("partial")
+    await client.leave()
+    assert "event: conversation_meta" in client.text
+    assert "turn_id" not in client.text
+    chat.gate.set()
+    await _ended()
+    assert _last_reply(chat) == (1, "re: slow")
+    assert chat.charged == [editor]
 
 
 @pytest.mark.usefixtures("store")
