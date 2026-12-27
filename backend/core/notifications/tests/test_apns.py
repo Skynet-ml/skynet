@@ -200,8 +200,14 @@ def _tokens(engine: Engine) -> list[str]:
 
 def _send(**over: Any) -> str:
     """Send a finished run to Alice and wait for the sender threads."""
-    call: dict[str, Any] = {"username": ALICE, "event_type": "finished", "path": f"/optimizations/{RUN}"}
-    state = apns.send_push(**(call | {"thread_id": RUN} | over))
+    call: dict[str, Any] = {
+        "username": ALICE,
+        "event_type": "finished",
+        "path": f"/optimizations/{RUN}",
+        "thread_id": RUN,
+    }
+    call.update(over)
+    state = apns.send_push(**call)
     apns._queue.join()
     return state
 
