@@ -1,7 +1,7 @@
 """add agent_messages.client_turn_id
 
 Revision ID: c9e2a7b4d135
-Revises: a8c3f1e7d264
+Revises: c2e7b9d4f1a6
 Create Date: 2026-12-27 12:00:00.000000
 
 The id that the client gave a send (SKY-1714). It is unique for each chat, so
@@ -20,7 +20,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c9e2a7b4d135"
-down_revision: str | None = "a8c3f1e7d264"
+down_revision: str | None = "c2e7b9d4f1a6"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
