@@ -225,6 +225,19 @@ struct ProviderKeysChatTests {
         #expect(notices.filter { $0 != .keyTurnFailed("OpenAI") } == [])
     }
 
+    @Test(arguments: ["billing.insufficient_funds", "capacity", "context_too_long"])
+    func aFailureWithAnotherCauseDoesNotBlameTheKey(code: String) async {
+        let composer = await composer()
+        saved.keys = [Self.key("a")]
+        composer.setModel(onKey)
+        composer.setText("Hello")
+        await composer.tap()
+        server.emit("error", #"{"error":"Server text","code":"\#(code)"}"#)
+        await chatEventually("failed") { !composer.chat.state.isWorking }
+        #expect(composer.state.notice == nil)
+        composer.stop()
+    }
+
     @Test func aFailedTurnOnCreditNamesNoKey() async {
         let composer = await composer()
         saved.keys = [Self.key("a")]
