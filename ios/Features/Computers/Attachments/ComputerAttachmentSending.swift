@@ -6,7 +6,7 @@ enum ComputerAttachmentLimits {
     static let fileBytes = 20 * 1024 * 1024
     /// The chat on the computer takes no larger image, because a model cannot read it.
     static let imageBytes = 3 * 1024 * 1024
-    static let partBytes = 192 * 1024
+    static let partBytes = 128 * 1024
 }
 
 /// A file in the temporary folder of the app. The uploads own it and delete it.

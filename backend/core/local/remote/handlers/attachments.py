@@ -33,7 +33,7 @@ from ....api.routers.chat_media import (
     sniff_media,
 )
 
-MAX_PART_BYTES = 192 * 1024
+MAX_PART_BYTES = 128 * 1024
 TRANSFER_SECONDS = 600
 _FOLDER = "remote-attachments"
 _SHA256 = re.compile(r"[0-9a-f]{64}")

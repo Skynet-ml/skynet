@@ -124,7 +124,7 @@ private func bytes(_ count: Int) -> Data {
 }
 
 /// Four parts: three full ones and a short one.
-private let fourParts = bytes(3 * 192 * 1024 + 7)
+private let fourParts = bytes(3 * 128 * 1024 + 7)
 
 @MainActor
 private func wait(
@@ -179,7 +179,7 @@ private func wait(
         uploads.add([try makeFile("build.log", fourParts)])
         await computer.waitUntilHeld()
         #expect(uploads.items[0].phase == .sending)
-        #expect(uploads.items[0].progress == Double(2 * 192 * 1024) / Double(fourParts.count))
+        #expect(uploads.items[0].progress == Double(2 * 128 * 1024) / Double(fourParts.count))
         await computer.release()
         try await wait { uploads.isReady }
     }

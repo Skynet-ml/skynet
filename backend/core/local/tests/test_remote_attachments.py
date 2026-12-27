@@ -234,9 +234,9 @@ def test_more_bytes_than_the_phone_named_leave_no_file(computer: SimpleNamespace
 
 @pytest.mark.parametrize("size", [0, MAX_PART_BYTES + 1])
 def test_a_part_with_a_wrong_size_leaves_no_file(computer: SimpleNamespace, size: int) -> None:
-    """Refuse an empty part and a part over 192 KB."""
+    """Refuse an empty part and a part over 128 KB."""
     begun = _begin(computer.transfers, _JPEG)
-    assert MAX_PART_BYTES == 192 * 1024
+    assert MAX_PART_BYTES == 128 * 1024
     assert (
         _refused(lambda: computer.transfers.part("phone-a", begun["transfer_id"], index=0, data=_JPEG[:size]))
         == "invalid_part"
