@@ -1074,6 +1074,25 @@ def test_a_replay_in_an_open_title_brings_all_of_it(phones: _Phones, tmp_path: P
     assert phones.read("phone-1", info.id, out.position).data == ";ef"
 
 
+@pytest.mark.parametrize("start", ["\x1b_", "\x1b^", "\x1bX", "\x9f"])
+def test_a_note_that_never_ends_does_not_stop_the_output(phones: _Phones, tmp_path: Path, start: str) -> None:
+    """A view leaves it at the first letter that is not ASCII. So must the app, or a phone after a gap gets nothing.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        start: The start of the note.
+    """
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    shell.feed(f"{start}\u00e9 seen\r\n".encode() + b"plain text\r\n" * 5_000)
+    out = phones.read("phone-1", info.id, since)
+    assert out.skipped > 0
+    assert out.data.endswith("plain text\r\n")
+
+
 @pytest.mark.parametrize("opened", ["\x1b]0;", "\x1bP1$r", "\x1b[1"])
 @pytest.mark.parametrize(("half", "rest"), [("\x1b[6", "n"), ("\x9b6", "n"), ("\x90$q", "m\x9c"), ("\x1b\x9b6", "n")])
 def test_a_question_that_starts_in_an_open_sequence_stays_out(
