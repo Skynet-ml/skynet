@@ -71,6 +71,8 @@ public struct ChatApprovalCard: Sendable, Equatable, Identifiable {
     var attempts: Set<Bool> = []
     /// The newest answer that this phone sent.
     var answer: Bool?
+    /// The server does not know the question any more. The turn's event can still say how it ended.
+    var isForgotten = false
 
     public var id: String { approval.id }
 

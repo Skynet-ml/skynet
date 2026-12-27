@@ -31,6 +31,9 @@ public final class ChatComposer {
         case compacting
         /// The turn started on another device or before the app started, and only its starter has its key.
         case turnOfAnotherDevice
+        /// The draft has a message that can be with the running turn already. The turn shows if the agent reads it.
+        /// Only `sendAgain` sends it into the turn a second time.
+        case notConfirmed
         case tooLong(limit: Int)
     }
 
@@ -72,6 +75,10 @@ public final class ChatComposer {
         public let id: String
         public let text: String
         public internal(set) var isTakingBack = false
+        /// The key of its own turn. A newer turn can run when an answer comes.
+        let key: String
+        /// The server did not take it back when its turn ended.
+        var isLeft = false
     }
 
     public struct State: Sendable, Equatable {
@@ -109,15 +116,21 @@ public final class ChatComposer {
 
     /// The newest message that is not accepted. A send with the same content is the same message.
     private var unsent: Unsent?
-    /// The key of the turn that this phone started.
-    private var turn: (id: String?, key: String)?
+    /// The keys of the turns that this phone started, by the turn's id. A turn can come back after its stop failed
+    /// on the server, so no key goes.
+    private var turnKeys: [String: String] = [:]
     private var isSettling = false
     /// The tools that the person allowed in this chat.
     private var allowedTools: Set<String> = []
     /// Messages that the agent read before their own request had its answer.
     private var readSteers: Set<String> = []
-    /// The text of a steer whose request got no answer.
-    private var unsureSteer: String?
+    /// The texts of the messages that this phone sent into its turn, by the server's id.
+    private var steerTexts: [String: String] = [:]
+    /// Messages into a turn whose request got no answer. The server has no id to know a second one by, so a tap
+    /// does not send one again. The turn's events show if the agent read it.
+    private var unsureSteers: [(key: String, text: String)] = []
+    /// Texts that came back while a message was on its way. They wait, so that its own words can leave the draft.
+    private var held: [(texts: [String], notice: Notice?)] = []
     private var uploads: [UUID: (file: ChatFile, task: Task<Void, Never>)] = [:]
     private var cards: [UUID: String] = [:]
     private var outcomes: [String: ChatApprovalCard.Outcome] = [:]
@@ -137,6 +150,14 @@ public final class ChatComposer {
         var isMissing = false
         /// What the draft held.
         var draft: String?
+    }
+
+    /// What the person picked at the time of the tap.
+    private struct Options {
+        var model: String?
+        var effort: String?
+        var trustMode: ChatTrustMode
+        var place: ChatPlace
     }
 
     /// `locale` is the app's language. Without it, the server answers in Hebrew.
@@ -181,7 +202,9 @@ public final class ChatComposer {
     }
 
     /// Whether the chat is new, so that the person can still pick its place.
-    public var isNewChat: Bool { chat.state.conversationID == nil && chat.state.phase == .ready }
+    public var isNewChat: Bool {
+        chat.state.conversationID == nil && chat.state.phase == .ready && !state.isSending
+    }
 
     public func setRepository(_ repository: String?) {
         guard isNewChat, repository != state.place.repository else { return }
@@ -199,8 +222,14 @@ public final class ChatComposer {
 
     // MARK: Question
 
-    public func pick(_ label: String, question index: Int) { state.question?.pick(label, question: index) }
-    public func answer(_ text: String, question index: Int) { state.question?.write(text, question: index) }
+    // Answers that are on their way do not change: the card goes when the server has them.
+    public func pick(_ label: String, question index: Int) {
+        if !state.isSending { state.question?.pick(label, question: index) }
+    }
+
+    public func answer(_ text: String, question index: Int) {
+        if !state.isSending { state.question?.write(text, question: index) }
+    }
 
     /// Say that the person does not answer. The draft stays.
     public func declineQuestion() async {
@@ -219,9 +248,12 @@ public final class ChatComposer {
         if state.isCompacting { return .none(.compacting) }
         let hasText = !typed.isEmpty
         if chat.state.isWorking || chat.state.turnID != nil {
-            guard liveKey != nil else { return .none(.turnOfAnotherDevice) }
+            guard let key = liveKey else { return .none(.turnOfAnotherDevice) }
             if !state.files.isEmpty { return .none(.filesDuringTurn) }
             guard hasText else { return .stop }
+            if unsureSteers.contains(where: { $0.key == key && typed.contains($0.text) }) {
+                return .none(.notConfirmed)
+            }
             return typed.unicodeScalars.count > Self.longestSteer ? .none(.tooLong(limit: Self.longestSteer)) : .steer
         }
         if state.files.contains(where: { if case .failed = $0.status { true } else { false } }) {
@@ -233,13 +265,17 @@ public final class ChatComposer {
         return mustLook ? .check : .send
     }
 
-    /// Whether `sendAgain` can send: the message can have arrived, but the person's chats do not have it.
-    public var canSendAgain: Bool { action == .check && unsent?.isMissing == true }
+    /// Whether `sendAgain` can send: the message can have arrived, and nothing shows that it did.
+    public var canSendAgain: Bool {
+        action == .none(.notConfirmed) || (action == .check && unsent?.isMissing == true)
+    }
 
-    /// Send the draft although an earlier first message can still arrive. That can start a second paid turn, so
-    /// it needs its own control, with words that say so. It looks for the message one more time first.
+    /// Send the draft although the earlier message can have arrived. The agent can then get it two times, and in a
+    /// new chat that can be a second paid turn. So it needs its own control, with words that say so.
+    /// For a new chat it looks for the message one more time first.
     public func sendAgain() async {
-        if canSendAgain { await sendDraft(isAgain: true) }
+        guard canSendAgain else { return }
+        if action == .check { await sendDraft(isAgain: true) } else { await steer() }
     }
 
     /// A server that does not know the id of a message would make a second chat and a second paid turn.
@@ -264,8 +300,7 @@ public final class ChatComposer {
 
     private var typed: String { state.text.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var liveKey: String? {
-        guard let turn, let id = turn.id, id == chat.state.turnID else { return nil }
-        return turn.key
+        chat.state.turnID.flatMap { turnKeys[$0] }
     }
     private var canStartTurn: Bool {
         !state.isSending && !state.isStopping && !state.isCompacting && chat.state.phase == .ready
@@ -279,16 +314,16 @@ public final class ChatComposer {
     ) async {
         state.isSending = true
         state.notice = nil
-        defer {
-            state.isSending = false
-            chatChanged()
-        }
+        defer { endSending() }
+        // Everything of the tap is read here, before the first wait. The person can go on with the next message.
+        let draft = clearsDraft ? state.text : nil
+        let options = Options(
+            model: state.model?.id, effort: state.effort, trustMode: state.trustMode, place: state.place)
         var before: Date?
         if chat.state.conversationID == nil, !client.repeatsSends {
             before = await lookForLostMessage(isAgain: isAgain)
             if before == nil { return }
         }
-        let draft = clearsDraft ? state.text : nil
         let message = withCards(text, files)
         let mediaIDs = files.compactMap(\.stored?.id)
         var sent: Unsent
@@ -303,13 +338,18 @@ public final class ChatComposer {
         unsent = sent
         if sent.canHaveArrived, !client.repeatsSends, chat.state.conversationID != nil {
             // This server would start a second paid turn, so the stored chat must say first that it has no message.
-            await chat.refresh()
-            if chat.loadFailure != nil {
+            let newest = chat.newestMessageID
+            guard await chat.reload() else {
                 state.notice = .notConfirmed
                 return
             }
             if chat.hasMessage(message.text, after: sent.after) {
-                accept(sent)
+                // The turn that runs can belong to a newer message of another device.
+                accept(sent, turnID: chat.newestTurnText == message.text ? chat.state.turnID : nil)
+                return
+            }
+            guard chat.newestMessageID == newest, chat.state.turnID == nil else {
+                state.notice = .newerMessages
                 return
             }
         }
@@ -323,10 +363,9 @@ public final class ChatComposer {
         }
         let isNew = chat.state.conversationID == nil
         do {
-            let isRunning = try await chat.send(row, client.send(request(sent, files)))
-            accept(sent)
-            if !isRunning {
-                turn = nil
+            let turnID = try await chat.send(row, client.send(request(sent, files, options)))
+            accept(sent, turnID: turnID)
+            if turnID == nil {
                 if isNew { state.notice = .sentBefore } else { await chat.refresh() }
             }
         } catch {
@@ -334,8 +373,19 @@ public final class ChatComposer {
         }
     }
 
-    /// The time of the newest change in the person's chats, when the draft may go. Nil when it must stay: the lost message is found, nobody can
-    /// say where it is, or the person did not ask to send again.
+    private func endSending() {
+        state.isSending = false
+        let held = held
+        self.held = []
+        for item in held {
+            // What the send says is more important.
+            returnToDraft(item.texts, state.notice == nil ? item.notice : nil)
+        }
+        chatChanged()
+    }
+
+    /// The time of the newest change in the person's chats, when the draft may go. Nil when it must stay: the lost
+    /// message is found, nobody can say where it is, or the person did not ask to send again.
     private func lookForLostMessage(isAgain: Bool) async -> Date? {
         let lost = unsent.flatMap { $0.canHaveArrived ? $0 : nil }
         do {
@@ -355,7 +405,7 @@ public final class ChatComposer {
             // Two chats with the same words are no proof: another device can have made one of them.
             if found.count == 1 {
                 chat.openStored(found[0])
-                accept(lost)
+                accept(lost, turnID: chat.state.turnID)
                 return nil
             }
             unsent?.isMissing = true
@@ -367,15 +417,15 @@ public final class ChatComposer {
         return nil
     }
 
-    private func request(_ sent: Unsent, _ files: [ChatDraftFile]) -> ChatTurnRequest {
+    private func request(_ sent: Unsent, _ files: [ChatDraftFile], _ options: Options) -> ChatTurnRequest {
         var mediaCards: [String: String] = [:]
         for file in files { if let id = file.stored?.id, let card = cards[file.id] { mediaCards[id] = card } }
         return ChatTurnRequest(
             message: sent.message.text, conversationID: chat.state.conversationID, clientTurnID: sent.turnID,
-            steerKey: sent.steerKey, model: state.model?.id, reasoningEffort: state.effort,
-            trustMode: state.trustMode.rawValue, allowedTools: allowedTools, locale: locale(), timeZone: timeZone(),
+            steerKey: sent.steerKey, model: options.model, reasoningEffort: options.effort,
+            trustMode: options.trustMode.rawValue, allowedTools: allowedTools, locale: locale(), timeZone: timeZone(),
             mediaIDs: sent.mediaIDs, mediaCards: mediaCards, modelParts: sent.message.parts,
-            seenMessageID: chat.newestMessageID, place: state.place)
+            seenMessageID: chat.newestMessageID, place: options.place)
     }
 
     /// Each document gets a card in the text, which names its path in the chat's workspace, as on the web.
@@ -396,11 +446,10 @@ public final class ChatComposer {
     }
 
     /// The server has the message, so the draft can go. Text that the person wrote in the meantime stays.
-    private func accept(_ sent: Unsent) {
+    private func accept(_ sent: Unsent, turnID: String?) {
         unsent = nil
-        turn = (chat.state.turnID, sent.steerKey)
-        unsureSteer = nil
-        readSteers = []
+        if let turnID { turnKeys[turnID] = sent.steerKey }
+        (unsureSteers, readSteers, steerTexts) = ([], [], [:])
         state.approvals = []
         state.question = nil
         state.files.removeAll { file in
@@ -437,30 +486,61 @@ public final class ChatComposer {
         state.notice = nil
         do {
             let id = try await client.steer(text, steerKey: key)
-            unsureSteer = nil
+            steerTexts[id] = text
+            unsureSteers.removeAll { text.contains($0.text) }
             if state.text == draft { state.text = "" }
-            if !readSteers.contains(id) { state.steers.append(Steer(id: id, text: text)) }
+            // The turn can be over. The end of its messages asks for this one too.
+            if !readSteers.contains(id) { state.steers.append(Steer(id: id, text: text, key: key)) }
         } catch {
             let failure = ChatFailure(error)
             if case .refused = failure {
                 state.notice = .refused(failure)
-            } else if state.text == draft {
-                // When the agent reads it after all, the event takes it out of the draft.
-                unsureSteer = text
+            } else {
+                unsureSteers.append((key, text))
                 state.notice = .notConfirmed
             }
         }
-        state.isSending = false
-        chatChanged()
+        endSending()
+    }
+
+    /// The agent read a message whose request got no answer, so it leaves the draft.
+    private func confirmSteer(_ index: Int) {
+        let text = unsureSteers.remove(at: index).text
+        if typed == text { state.text = "" }
+        if state.notice == .notConfirmed { state.notice = nil }
+    }
+
+    /// Whether `text`, which the agent read, has the message `lost` beside the ones in `known`. The server joins
+    /// messages with an empty line.
+    private static func has(_ lost: String, in text: String, beside known: some Sequence<String>) -> Bool {
+        var rest = text
+        for text in known { if let place = rest.range(of: text) { rest.removeSubrange(place) } }
+        return "\n\n\(rest)\n\n".contains("\n\n\(lost)\n\n")
+    }
+
+    /// The turn of these messages is over, so no event tells about them any more.
+    private func endUnsureSteers() {
+        guard !state.isSending else { return }
+        for index in unsureSteers.indices.reversed() where unsureSteers[index].key != liveKey {
+            let lost = unsureSteers[index].text
+            if chat.newestTurnSteers.contains(where: { Self.has(lost, in: $0, beside: steerTexts.values) }) {
+                confirmSteer(index)
+            } else {
+                unsureSteers.remove(at: index)
+                if typed.contains(lost), state.notice == nil || state.notice == .notConfirmed {
+                    state.notice = .messagesReturned(isSure: false)
+                }
+            }
+        }
     }
 
     /// Stop the turn. Its text so far stays.
     public func stopTurn() async {
-        guard canStop, let turn, let id = turn.id else { return }
+        guard canStop, let id = chat.state.turnID, let key = liveKey else { return }
         state.isStopping = true
         state.notice = nil
         do {
-            try await client.stop(steerKey: turn.key)
+            try await client.stop(steerKey: key)
             chat.turnWasStopped(id)
         } catch {
             // A turn that ended in the meantime needs no stop.
@@ -472,59 +552,73 @@ public final class ChatComposer {
 
     /// Take a message back into the draft, when the agent did not read it yet.
     public func takeBack(_ id: String) async {
-        guard let key = turn?.key, let index = state.steers.firstIndex(where: { $0.id == id }),
-            !state.steers[index].isTakingBack, !isSettling
+        guard let index = state.steers.firstIndex(where: { $0.id == id }), !state.steers[index].isTakingBack
         else { return }
+        let key = state.steers[index].key
+        // The end of its turn asks for it already.
+        if isSettling, key != liveKey { return }
         state.steers[index].isTakingBack = true
         state.notice = nil
+        // A notice of the meantime belongs to something newer.
+        func tell(_ notice: Notice) { if state.notice == nil { state.notice = notice } }
         // The turn can have ended in the meantime.
         defer { chatChanged() }
         do {
             let answer = try await client.withdraw([id], steerKey: key)
             // The turn's event can say first that the agent read it.
-            guard let index = state.steers.firstIndex(where: { $0.id == id }) else {
-                state.notice = .alreadyRead
-                return
-            }
+            guard let index = state.steers.firstIndex(where: { $0.id == id }) else { return tell(.alreadyRead) }
             if answer.ids.contains(id) {
-                returnToDraft([state.steers.remove(at: index).text])
+                returnToDraft([state.steers.remove(at: index).text], nil)
             } else if answer.delivered.contains(id) {
-                state.notice = .alreadyRead
+                tell(.alreadyRead)
                 state.steers.remove(at: index)
             } else {
                 // The agent takes it now, or an earlier request with a lost answer took it back. It stays here
                 // until the event or the end of the turn tells, so that it never goes both ways.
-                state.notice = .takeBackNotSure
+                tell(.takeBackNotSure)
                 state.steers[index].isTakingBack = false
             }
         } catch {
             guard let index = state.steers.firstIndex(where: { $0.id == id }) else { return }
             state.steers[index].isTakingBack = false
-            state.notice = .takeBackFailed(ChatFailure(error))
+            tell(.takeBackFailed(ChatFailure(error)))
         }
     }
 
-    private func returnToDraft(_ texts: [String]) {
+    private func returnToDraft(_ texts: [String], _ notice: Notice?) {
+        guard !state.isSending else { return held.append((texts, notice)) }
         state.text = (texts + (typed.isEmpty ? [] : [state.text])).joined(separator: "\n\n")
+        if let notice { state.notice = notice }
     }
 
-    /// The turn ended. The server still holds the messages that the agent did not read.
-    private func settle(_ key: String) async {
+    /// Ask for the messages that the agent did not read before their turn ended. The server still holds them.
+    private func settle() {
+        guard isStarted, !chat.state.isOffline, !isSettling else { return }
+        // After a failure, the quiet chat asks again, and not each event of a newer turn.
+        let left = state.steers.filter {
+            $0.key != liveKey && !$0.isTakingBack && !($0.isLeft && chat.state.isWorking)
+        }
+        guard let key = left.first?.key else { return }
         isSettling = true
-        defer { isSettling = false }
-        let steers = state.steers
-        guard let answer = try? await client.withdraw(steers.map(\.id), steerKey: key) else {
-            // The next start or change of the chat asks again.
-            return
+        let ids = left.filter { $0.key == key }.map(\.id)
+        Task {
+            let answer = try? await client.withdraw(ids, steerKey: key)
+            isSettling = false
+            guard let answer else {
+                for index in state.steers.indices where ids.contains(state.steers[index].id) {
+                    state.steers[index].isLeft = true
+                }
+                return
+            }
+            // An event can say in the meantime that the agent read one of them.
+            let unread = state.steers.filter { ids.contains($0.id) && !answer.delivered.contains($0.id) }
+            state.steers.removeAll { ids.contains($0.id) }
+            if !unread.isEmpty {
+                returnToDraft(
+                    unread.map(\.text), .messagesReturned(isSure: unread.allSatisfy { answer.ids.contains($0.id) }))
+            }
+            chatChanged()
         }
-        let left = steers.filter { steer in
-            state.steers.contains { $0.id == steer.id } && !answer.delivered.contains(steer.id)
-        }
-        state.steers = []
-        turn = nil
-        guard !left.isEmpty else { return }
-        returnToDraft(left.map(\.text))
-        state.notice = .messagesReturned(isSure: left.allSatisfy { answer.ids.contains($0.id) })
     }
 
     // MARK: Approvals
@@ -578,12 +672,15 @@ public final class ChatComposer {
         state.approvals[index].attempts.insert(choice.approves)
         state.approvals[index].answer = choice.approves
         let result: ChatApprovalCard.Phase
+        var isForgotten = false
         do {
             let isTaken = try await client.approve(
                 id, approved: choice.approves, forChat: choice == .forChat, note: note.isEmpty ? nil : note)
             result = isTaken ? .sent(choice) : .closed(.turnEnded)
+            isForgotten = !isTaken
         } catch ChatFailure.refused(404, _) {
             result = .closed(.turnEnded)
+            isForgotten = true
         } catch {
             result = .failed(ChatFailure(error))
         }
@@ -592,6 +689,7 @@ public final class ChatComposer {
             case .sending = state.approvals[index].phase
         else { return }
         state.approvals[index].phase = result
+        state.approvals[index].isForgotten = isForgotten
         chatChanged()
     }
 
@@ -605,13 +703,13 @@ public final class ChatComposer {
             let card = state.approvals[index]
             let isWaiting = waiting.contains { $0.id == card.id }
             switch card.phase {
-            case .closed(.turnEnded) where isWaiting && outcomes[card.id] == nil:
+            case .closed(.turnEnded) where outcomes[card.id] == nil:
                 // The turn came again from its first event.
-                state.approvals[index].phase = .open
-            case .closed:
+                if isWaiting, !card.isForgotten { state.approvals[index].phase = .open }
+            case let .closed(end) where end != .turnEnded:
                 break
             default:
-                // A lost turn can still run, so its cards stay.
+                // The turn's word is the truth, also for a card that closed without it.
                 if let outcome = outcomes[card.id] {
                     if case let .answered(approved) = outcome, card.answer == approved {
                         // The feed shows it already.
@@ -620,6 +718,7 @@ public final class ChatComposer {
                         // Also an earlier answer of this phone that seemed to fail, and that the person changed.
                         state.approvals[index].phase = .closed(outcome)
                     }
+                    // A lost turn can still run, so its cards stay.
                 } else if !isWaiting, chat.state.turnID == nil {
                     state.approvals[index].phase = .closed(.turnEnded)
                 }
@@ -646,11 +745,9 @@ public final class ChatComposer {
         case let .steerApplied(ids, text, _):
             readSteers.formUnion(ids)
             state.steers.removeAll { ids.contains($0.id) }
-            if let unsureSteer, text.contains(unsureSteer) {
-                self.unsureSteer = nil
-                if typed == unsureSteer { state.text = "" }
-                if state.notice == .notConfirmed { state.notice = nil }
-            }
+            let known = ids.compactMap { steerTexts[$0] }
+            let index = unsureSteers.firstIndex { Self.has($0.text, in: text, beside: known) }
+            if let index { confirmSteer(index) }
         case let .mediaNotice(ids) where !ids.isEmpty:
             state.notice = .filesNotSeen
         default:
@@ -664,15 +761,8 @@ public final class ChatComposer {
         if chat.state.question?.id != state.question?.id {
             state.question = chat.state.question.map(ChatQuestionCard.init)
         }
-        guard let turn, !state.isSending, !state.isStopping, !isSettling,
-            !state.steers.contains(where: \.isTakingBack), chat.state.turnID != turn.id || turn.id == nil
-        else { return }
-        if state.steers.isEmpty {
-            self.turn = nil
-        } else if isStarted, !chat.state.isOffline {
-            isSettling = true
-            Task { await self.settle(turn.key) }
-        }
+        endUnsureSteers()
+        settle()
     }
 
     // MARK: Files
@@ -769,7 +859,7 @@ public final class ChatComposer {
             if notice != nil { notice = Self.compactNotice(ChatFailure(error)) }
         }
         await chat.refresh()
-        state.notice = notice
+        if let notice { state.notice = notice }
         state.isCompacting = false
         chatChanged()
     }

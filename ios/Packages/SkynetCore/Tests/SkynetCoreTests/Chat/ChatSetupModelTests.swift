@@ -82,6 +82,17 @@ struct ChatSetupModelTests {
         #expect(repositories.map(\.id) == ["acme/2"])
     }
 
+    /// The page closed in the middle of a search. That is no failure to show when it opens again.
+    @Test func aCancelledSearchIsNoFailure() async {
+        let model = model()
+        let search = Task { await model.loadRepositories(search: "app") }
+        await chatEventually("types") { clock.sleeps == [0.3] }
+        search.cancel()
+        clock.wake()
+        await search.value
+        #expect(model.state.repositories == .none)
+    }
+
     @Test func branchesAndEnvironments() async {
         answer("/connectors/github/branches", #"{"default_branch":"main","branches":["main","dev"]}"#)
         answer(

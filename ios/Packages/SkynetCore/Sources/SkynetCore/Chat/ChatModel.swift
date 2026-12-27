@@ -160,9 +160,16 @@ public final class ChatModel {
 
     /// Pull to refresh, and the retry of a failed first load. A turn that is live here goes on.
     public func refresh() async {
+        _ = await reload()
+    }
+
+    /// Load the stored chat again. False when it did not load, or when something newer took the place of this load.
+    func reload() async -> Bool {
         dropWork()
         requestLoad()
+        let epoch = epoch
         await loadTask?.value
+        return epoch == self.epoch && loadFailure == nil
     }
 
     /// The view calls this when the feed's first row comes near.
@@ -198,9 +205,17 @@ public final class ChatModel {
         chat.messages.contains { $0.startsTurn && $0.text == text && ($0.id ?? 0) > (id ?? 0) }
     }
 
-    /// Show and follow the turn that `updates` starts. Until the server accepts it, nothing changes here and
-    /// a failure throws. False means that the server has the message already, and its turn is over.
-    func send(_ message: ChatMessage, _ updates: AsyncThrowingStream<ChatUpdate, any Error>) async throws -> Bool {
+    /// The text of the message that began the newest turn.
+    var newestTurnText: String? { chat.messages.last(where: \.startsTurn)?.text }
+
+    /// What went into the newest turn while it ran.
+    var newestTurnSteers: [String] {
+        chat.messages.reversed().prefix { !$0.startsTurn }.filter(\.isSteer).map(\.text)
+    }
+
+    /// Show and follow the turn that `updates` starts, and give its id. Until the server accepts it, nothing
+    /// changes here and a failure throws. Nil means that the server has the message already, and its turn is over.
+    func send(_ message: ChatMessage, _ updates: AsyncThrowingStream<ChatUpdate, any Error>) async throws -> String? {
         try await withCheckedThrowingContinuation { answer in
             let send = SendTask()
             send.task = Task { await self.readSend(message, updates, answer, send) }
@@ -214,7 +229,7 @@ public final class ChatModel {
 
     private func readSend(
         _ message: ChatMessage, _ updates: AsyncThrowingStream<ChatUpdate, any Error>,
-        _ answer: CheckedContinuation<Bool, any Error>, _ send: SendTask
+        _ answer: CheckedContinuation<String?, any Error>, _ send: SendTask
     ) async {
         var started: (id: String, epoch: Int)?
         do {
@@ -230,7 +245,8 @@ public final class ChatModel {
                     }
                     let id = begin(message, frame)
                     if let id { started = (id, epoch) }
-                    answer.resume(returning: true)
+                    // Without a new id, the chat follows this turn already.
+                    answer.resume(returning: id ?? turnID)
                     guard let id else { return }
                     followTask = send.task
                     guard await take(update, id, epoch) else { return }
@@ -240,7 +256,7 @@ public final class ChatModel {
                         return
                     }
                 case .gone:
-                    answer.resume(returning: false)
+                    answer.resume(returning: nil)
                     return
                 case .lost:
                     throw ChatFailure.unreachable
@@ -297,6 +313,8 @@ public final class ChatModel {
         chat.stop()
         if unseenTurn == id { unseenTurn = nil }
         stoppedTurn = (id, false)
+        // A load from before the stop still names the turn.
+        dropWork()
         endFollow()
     }
 
@@ -468,7 +486,8 @@ public final class ChatModel {
     }
 
     private func follow() {
-        guard let turnID else { return }
+        // In the background nobody follows. `start()` goes on.
+        guard let turnID, isStarted else { return }
         let epoch = epoch
         state.connection = place == nil ? .live : .reconnecting
         followTask = Task { await self.readTurn(turnID, epoch) }

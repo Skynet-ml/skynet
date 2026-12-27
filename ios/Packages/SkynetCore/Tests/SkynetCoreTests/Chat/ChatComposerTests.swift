@@ -469,6 +469,8 @@ struct ChatComposerTests {
         await chatEventually("waits") { clock.sleeps.last == 5 }
         clock.wake()
         await chatEventually("again") { composer.chat.state.isWorking }
+        // The person can stop it again.
+        #expect(composer.action == .stop)
         composer.stop()
     }
 

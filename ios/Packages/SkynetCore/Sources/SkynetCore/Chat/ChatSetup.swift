@@ -200,6 +200,8 @@ public final class ChatSetupModel {
         } catch {
             result =
                 switch ChatFailure(error) {
+                // A page that closed is no failure of the server.
+                case _ where Task.isCancelled: .none
                 case .refused(_, "connectors.not_connected"): .notConnected
                 case .refused(_, "connectors.expired"), .refused(_, "connectors.reconnect_required"): .expired
                 case let failure: .failed(failure)
