@@ -41,7 +41,8 @@ const stubs: Record<string, string> = {
     "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` :" +
     " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
-  "@/shared/lib/runtime-env": "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
+  "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
+  "@/shared/lib/runtime-env": "export const isLocalMode = () => globalThis.hostedApp !== true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
   "@/shared/lib/api":
     "export const webPicked = () => globalThis.onWeb === true; export const hostedRunsAvailable = () => false;" +
     "export const apiUrl = (p) => p; export const fetchWithAuthRetry = async () => Response.json(globalThis.storedChat);" +
@@ -4864,6 +4865,182 @@ test("a background chat's tool names go to that chat, not to the one on screen",
     assert.equal(agent().conversationId, "names-2");
     assert.deepEqual([...knownTools("names-1").keys()], ["tool_one"]);
     assert.deepEqual([...knownTools("names-2").keys()], ["tool_two"]);
+  } finally {
+    await unmount();
+  }
+});
+
+const KEY_PICK = "openai::openai/gpt-4o";
+
+/** Mount the hook as the web app, where a chat brings its own key's model. */
+async function mountHosted() {
+  Object.assign(globalThis, { hostedApp: true });
+  const chat = await mount();
+  return {
+    ...chat,
+    unmount: async () => {
+      await chat.unmount();
+      delete (globalThis as { hostedApp?: boolean }).hostedApp;
+    },
+  };
+}
+
+test("a chat's key pick leaves the composer with the chat", async () => {
+  const { agent, act, unmount } = await mountHosted();
+  try {
+    await act(() => {
+      agent().setModel("openrouter/acme/credit");
+      agent().setReasoningEffort("high");
+    });
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    assert.equal(agent().model, KEY_PICK);
+    assert.equal(agent().reasoningEffort, null);
+    await act(() => agent().openConversation("b", []));
+    assert.equal(agent().model, "openrouter/acme/credit");
+    assert.equal(agent().reasoningEffort, "high");
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    await act(() => agent().newSession());
+    assert.equal(agent().model, "openrouter/acme/credit");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a pick made by hand in a chat with a key pick goes on to the next chat", async () => {
+  const { agent, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    await act(() => agent().setModel("openrouter/acme/other"));
+    await act(() => agent().newSession());
+    assert.equal(agent().model, "openrouter/acme/other");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a chat that sent a turn on a key gets the key pick back when it opens again", async () => {
+  const { agent, calls, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().openConversation("a", []));
+    await act(() => agent().setModel(KEY_PICK));
+    await act(() => void agent().send("one"));
+    assert.equal(calls.length, 1);
+    await act(() => agent().openConversation("b", []));
+    await act(() => agent().setModel("openrouter/acme/credit"));
+    await act(() => void agent().activateConversation("a"));
+    assert.equal(agent().model, KEY_PICK);
+  } finally {
+    await unmount();
+  }
+});
+
+const CREDIT_PICK = "openrouter/acme/credit";
+const askedModel = () => (globalThis as any).modelAsks.at(-1)[0];
+
+/** Chat "a" streams with a follow-up in its queue, the user opens chat "b", and "a" then ends its turn. */
+async function followUpBehind(chatA: { keyPick?: string }, chatB: { keyPick?: string }) {
+  const { agent, calls, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().setModel(CREDIT_PICK));
+    await act(() => agent().openConversation("a", [], chatA));
+    await act(() => void agent().send("one"));
+    await act(() => void agent().midTurn.queue("follow-up"));
+    await act(() => agent().openConversation("b", [], chatB));
+    const composer = agent().model;
+    await act(() =>
+      calls[0]!.handlers.onDone!({ assistant_message: "hi", model: null, served_model: null, stats: null } as any),
+    );
+    await act(() => calls[0]!.close());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)) as any);
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1]!.req.conversation_id, "a");
+    return { composer, followUp: askedModel() };
+  } finally {
+    await unmount();
+  }
+}
+
+test("a queued follow-up of a chat on a key stays on the key when a chat on credit is open", async () => {
+  assert.deepEqual(await followUpBehind({ keyPick: KEY_PICK }, {}), { composer: CREDIT_PICK, followUp: KEY_PICK });
+});
+
+test("a queued follow-up of a chat on credit stays on credit when a chat on a key is open", async () => {
+  assert.deepEqual(await followUpBehind({}, { keyPick: KEY_PICK }), { composer: KEY_PICK, followUp: CREDIT_PICK });
+});
+
+/** Chat "b" waits for a free stream after a send on `sentOn`; the user then picks `later` in `pickedIn`. */
+async function waitsForAStream(sentOn: string, later: string, pickedIn: "b" | "d") {
+  const { agent, calls, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().setModel(sentOn));
+    for (const id of ["s1", "s2", "s3", "s4"]) {
+      await act(() => agent().openConversation(id, []));
+      await act(() => void agent().send("x"));
+    }
+    await act(() => agent().openConversation("b", []));
+    await act(() => void agent().send("waits"));
+    assert.equal(agent().status, "queued");
+    if (pickedIn === "d") await act(() => agent().openConversation("d", []));
+    await act(() => agent().setModel(later));
+    if (pickedIn === "d") await act(() => void agent().activateConversation("b"));
+    await act(() =>
+      calls[0]!.handlers.onDone!({ assistant_message: "hi", model: null, served_model: null, stats: null } as any),
+    );
+    await act(() => calls[0]!.close());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)) as any);
+    assert.equal(calls.length, 5);
+    assert.equal(calls[4]!.req.conversation_id, "b");
+    const ranOn = askedModel();
+    await act(() => agent().openConversation("e", []));
+    await act(() => void agent().activateConversation("b"));
+    return { ranOn, composer: agent().model };
+  } finally {
+    await unmount();
+  }
+}
+
+test("a message that waits for a free stream runs on the pick it was sent with", async () => {
+  assert.equal((await waitsForAStream(KEY_PICK, CREDIT_PICK, "d")).ranOn, KEY_PICK);
+  assert.equal((await waitsForAStream(CREDIT_PICK, KEY_PICK, "d")).ranOn, CREDIT_PICK);
+});
+
+test("a pick made while a message waits is for the next message and stays in the chat", async () => {
+  assert.deepEqual(await waitsForAStream(KEY_PICK, CREDIT_PICK, "b"), { ranOn: KEY_PICK, composer: CREDIT_PICK });
+  assert.deepEqual(await waitsForAStream(CREDIT_PICK, KEY_PICK, "b"), { ranOn: CREDIT_PICK, composer: KEY_PICK });
+});
+
+test("a key picked by hand stays in the composer for a new chat", async () => {
+  const { agent, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().openConversation("a", []));
+    await act(() => agent().setModel(KEY_PICK));
+    await act(() => void agent().send("one"));
+    await act(() => agent().newSession());
+    assert.equal(agent().model, KEY_PICK);
+  } finally {
+    await unmount();
+  }
+});
+
+test("a chat on a key that the user moves to credit does not take the key back", async () => {
+  const { agent, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    await act(() => void agent().send("one"));
+    await act(() => agent().setModel(CREDIT_PICK));
+    await act(() => agent().openConversation("b", []));
+    await act(() => void agent().activateConversation("a"));
+    assert.equal(agent().model, CREDIT_PICK);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the Mac app keeps one pick for all chats", async () => {
+  const { agent, act, unmount } = await mount();
+  try {
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    assert.equal(agent().model, null);
   } finally {
     await unmount();
   }
