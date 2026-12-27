@@ -2619,6 +2619,8 @@ async def test_a_sign_in_without_the_approval_never_looks_ready(world: World, mo
     world.relay.frames_in.put_nowait(None)
     await until(lambda: world.bridge.connection == "offline")
     assert await connection() == "unapproved"
+    monkeypatch.setattr(hosted_link, "_OTHER_ACCOUNT", {USER})
+    assert (await desk_answers(world.app, "/local/remote-control", method="GET"))[1]["other_account"] is True
     await on_thread(link, f"{hosted_link.SCOPES} remote")
     world.relay.is_down = False
     assert await connection() == "offline"
@@ -2628,6 +2630,29 @@ async def test_a_sign_in_without_the_approval_never_looks_ready(world: World, mo
     await world.change(enabled=False)
     await on_thread(link, hosted_link.SCOPES)
     assert await connection() == "off"
+
+
+async def test_an_early_retry_does_not_skip_a_later_wait(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An approval that comes during a try is used up when that try connects."""
+    await until(lambda: world.bridge.connection == "online")
+    relay = world.bridge.relay
+    keep = world.bridge.paired_ids
+
+    def approved() -> list[str]:
+        """Hear of the approval just before the connection is up."""
+        relay.retry()
+        return keep()
+
+    monkeypatch.setattr(world.bridge, "paired_ids", approved)
+    world.relay.frames_in.put_nowait(None)
+    before = world.relay.connections
+    await until(lambda: world.relay.connections > before and world.bridge.connection == "online")
+    monkeypatch.setattr(relay, "_first_delay", 60.0)
+    count = world.relay.connections
+    world.relay.frames_in.put_nowait(None)
+    await until(lambda: world.bridge.connection == "offline")
+    await asyncio.sleep(0.2)
+    assert (world.relay.connections, world.bridge.connection) == (count, "offline")
 
 
 async def test_a_held_queue_does_not_keep_the_computer_awake(world: World) -> None:

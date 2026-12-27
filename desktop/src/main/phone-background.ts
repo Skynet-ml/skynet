@@ -10,7 +10,7 @@ import { isWindows, type Platform } from "./platform";
 
 const POLL_MS = 15_000;
 
-type Texts = Record<"open" | "quit" | "status", string>;
+type Texts = Record<"open" | "quit" | "status" | "waiting", string>;
 
 /** The texts of the tray in the language of the web app, as the catalogs have them. English for an unknown language. */
 export function trayTexts(language: string, appName: string): Texts {
@@ -20,7 +20,7 @@ export function trayTexts(language: string, appName: string): Texts {
   // The system names Chinese by country, and the web app has one catalog for it.
   const texts = catalogs[find(tag) ?? find(tag.split("-")[0]) ?? (tag.startsWith("zh") ? "zh-Hans" : "en")];
   const text = (key: keyof Texts) => texts[`desktop.tray.${key}`].replaceAll("{term.appName}", appName);
-  return { open: text("open"), quit: text("quit"), status: text("status") };
+  return { open: text("open"), quit: text("quit"), status: text("status"), waiting: text("waiting") };
 }
 
 /** Cut the app icon out of its Dock picture, sharp also on a screen with two pixels for each point. */
@@ -36,6 +36,12 @@ export function trayIcon(images: Pick<typeof nativeImage, "createEmpty" | "creat
   return icon;
 }
 
+/** The app in the menu bar or the tray. `setWaiting` says that phone control has no approval yet. */
+export interface AppTray {
+  setWaiting: (waiting: boolean) => void;
+  destroy: () => void;
+}
+
 /** Put the app in the menu bar or the tray. A click opens the window on Windows, and the menu on a Mac. */
 export function createTray(
   electron: { Tray: new (image: NativeImage) => Tray; Menu: Pick<typeof Menu, "buildFromTemplate"> },
@@ -43,19 +49,23 @@ export function createTray(
   texts: Texts,
   actions: { open: () => void; quit: () => void },
   platform?: Platform,
-): Pick<Tray, "destroy"> {
+): AppTray {
   const tray = new electron.Tray(icon);
-  const items: MenuItemConstructorOptions[] = [
-    { label: texts.status, enabled: false },
-    { type: "separator" },
-    { label: texts.open, click: actions.open },
-    { label: texts.quit, click: actions.quit },
-  ];
-  tray.setToolTip(texts.status);
-  tray.setContextMenu(electron.Menu.buildFromTemplate(items));
+  const setWaiting = (waiting: boolean) => {
+    const label = waiting ? texts.waiting : texts.status;
+    const items: MenuItemConstructorOptions[] = [
+      { label, enabled: false },
+      { type: "separator" },
+      { label: texts.open, click: actions.open },
+      { label: texts.quit, click: actions.quit },
+    ];
+    tray.setToolTip(label);
+    tray.setContextMenu(electron.Menu.buildFromTemplate(items));
+  };
+  setWaiting(false);
   // A Mac opens the menu with the same click, so there the window must not open too.
   if (isWindows(platform)) tray.on("click", actions.open);
-  return tray;
+  return { setWaiting, destroy: () => tray.destroy() };
 }
 
 export type AppWindow = Pick<BrowserWindow, "close" | "focus" | "hide" | "isFullScreen" | "isMinimized" | "once" | "restore" | "setFullScreen" | "show">;
@@ -64,7 +74,7 @@ export interface BackgroundDeps {
   window: () => AppWindow | null;
   /** Read the state of phone control. Null while the backend does not run. It throws when the backend does not answer. */
   read: () => Promise<{ enabled?: unknown; connection?: unknown } | null>;
-  showTray: (actions: { open: () => void; quit: () => void }) => Promise<Pick<Tray, "destroy">>;
+  showTray: (actions: { open: () => void; quit: () => void }) => Promise<AppTray>;
   /** Runs when the window hides, for what must go with it. */
   onHide: () => void;
   quit: () => void;
@@ -75,8 +85,10 @@ export interface BackgroundDeps {
 export class PhoneBackground {
   // Phone control goes on only with a dialog of this process, so "off" is sure. "On" can be old: the page turns it off.
   private on = false;
+  // Phone control has no approval yet, so no phone reaches this computer.
+  private waiting = false;
   private state: "open" | "hiding" | "hidden" | "ended" = "open";
-  private tray: Pick<Tray, "destroy"> | null = null;
+  private tray: AppTray | null = null;
   private next: NodeJS.Timeout | undefined;
   private run = 0;
 
@@ -91,11 +103,9 @@ export class PhoneBackground {
     // A later question, or a quit, makes this answer old.
     if (run !== this.run) return;
     // No answer changes nothing: the phone control of a busy backend is still on.
-    // Without the approval no phone reaches this computer, so the tray must not say that phone control is on.
-    const isUnapproved = state?.enabled === true && state.connection === "unapproved";
-    if (state !== undefined) this.on = state?.enabled === true && !isUnapproved;
+    if (state !== undefined) this.on = state?.enabled === true;
+    this.setWaiting(state ? state.connection === "unapproved" : this.waiting);
     if (this.state === "open") return;
-    if (isUnapproved) return this.open();
     if (state && !this.on) {
       // Nothing holds the app now, and an app with no window quits.
       this.deps.log("phone control is off and no window is open: quitting");
@@ -118,6 +128,7 @@ export class PhoneBackground {
       // The app quits, or a link opened the window again, while the tray was on its way.
       if (this.state !== "hiding") return tray.destroy();
       this.tray = tray;
+      if (this.waiting) tray.setWaiting(true);
     } catch (err) {
       this.deps.log(`no tray, so the closed window quits the app: ${err instanceof Error ? err.message : String(err)}`);
       // Without a tray nobody could see that the app runs.
@@ -160,6 +171,13 @@ export class PhoneBackground {
   end(): void {
     this.state = "ended";
     this.dropTray();
+  }
+
+  private setWaiting(waiting: boolean): void {
+    // Not at each poll: a new menu closes the one that is open.
+    if (waiting === this.waiting) return;
+    this.waiting = waiting;
+    this.tray?.setWaiting(waiting);
   }
 
   private dropTray(): void {

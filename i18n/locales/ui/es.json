@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "Listo para tu teléfono",
   "settings.phone.state.offline": "Sin conexión. Tu teléfono no puede acceder a este ordenador ahora.",
   "settings.phone.state.unapproved": "Sin aprobación. Este ordenador necesita tu aprobación antes de que tu teléfono pueda acceder a él.",
+  "settings.phone.state.other_account": "Sin aprobación. La aprobación vino de otra cuenta. En el navegador, usa la cuenta de este ordenador.",
   "settings.phone.approve": "Aprobar en el navegador",
   "settings.phone.approve_failed": "No se pudo abrir la página de aprobación. Inténtalo de nuevo.",
   "settings.phone.connected": "Conectado: {name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "seguridad control desde el teléfono remoto móvil vincular terminal archivos reposo security phone remote pair terminal",
   "desktop.tray.open": "Abrir {term.appName}",
   "desktop.tray.quit": "Salir de {term.appName}",
-  "desktop.tray.status": "El control desde el teléfono está activado, así que {term.appName} funciona sin ventana"
+  "desktop.tray.status": "El control desde el teléfono está activado, así que {term.appName} funciona sin ventana",
+  "desktop.tray.waiting": "El control desde el teléfono espera tu aprobación. {term.appName} funciona sin ventana"
 }

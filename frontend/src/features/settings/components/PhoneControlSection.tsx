@@ -170,7 +170,13 @@ function Section({
         <>
           {state.connection && (
             <div className="flex flex-col items-start gap-2 py-2 ps-7 text-xs text-muted-foreground">
-              <span role="status">{msg(CONNECTION_KEYS[state.connection])}</span>
+              <span role="status">
+                {msg(
+                  unapproved && state.other_account
+                    ? "settings.phone.state.other_account"
+                    : CONNECTION_KEYS[state.connection],
+                )}
+              </span>
               {unapproved ? (
                 <Button size="sm" variant="outline" onClick={() => void approve()}>
                   {msg("settings.phone.approve")}

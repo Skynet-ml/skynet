@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "Ready for your phone",
   "settings.phone.state.offline": "Offline. Your phone cannot reach this computer now.",
   "settings.phone.state.unapproved": "Not approved. This computer needs your approval before your phone can reach it.",
+  "settings.phone.state.other_account": "Not approved. The approval came from another account. In the browser, use the account of this computer.",
   "settings.phone.approve": "Approve in the browser",
   "settings.phone.approve_failed": "Could not open the approval page. Try again.",
   "settings.phone.connected": "Connected: {name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "security phone control remote mobile pair terminal files awake sleep",
   "desktop.tray.open": "Open {term.appName}",
   "desktop.tray.quit": "Quit {term.appName}",
-  "desktop.tray.status": "Phone control is on, so {term.appName} runs with no window"
+  "desktop.tray.status": "Phone control is on, so {term.appName} runs with no window",
+  "desktop.tray.waiting": "Phone control waits for your approval. {term.appName} runs with no window"
 }

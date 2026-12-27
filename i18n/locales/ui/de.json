@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "Bereit für Ihr Telefon",
   "settings.phone.state.offline": "Offline. Ihr Telefon kann diesen Computer gerade nicht erreichen.",
   "settings.phone.state.unapproved": "Nicht genehmigt. Dieser Computer braucht Ihre Genehmigung, bevor Ihr Telefon ihn erreichen kann.",
+  "settings.phone.state.other_account": "Nicht genehmigt. Die Genehmigung kam von einem anderen Konto. Verwenden Sie im Browser das Konto dieses Computers.",
   "settings.phone.approve": "Im Browser genehmigen",
   "settings.phone.approve_failed": "Die Genehmigungsseite konnte nicht geöffnet werden. Versuchen Sie es erneut.",
   "settings.phone.connected": "Verbunden: {name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "Sicherheit Steuerung per Telefon Fernsteuerung Handy koppeln Terminal Dateien Ruhezustand security phone remote pair terminal",
   "desktop.tray.open": "{term.appName} öffnen",
   "desktop.tray.quit": "{term.appName} beenden",
-  "desktop.tray.status": "Die Steuerung per Telefon ist an, daher läuft {term.appName} ohne Fenster"
+  "desktop.tray.status": "Die Steuerung per Telefon ist an, daher läuft {term.appName} ohne Fenster",
+  "desktop.tray.waiting": "Die Steuerung per Telefon wartet auf Ihre Genehmigung. {term.appName} läuft ohne Fenster"
 }

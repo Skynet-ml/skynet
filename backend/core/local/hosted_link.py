@@ -101,6 +101,8 @@ _USED_STATES_LOCK = threading.Lock()
 _ON_SIGN_OUT: Callable[[str], None] | None = None
 # Learns that a browser approval made a new link, so that phone control tries it at once.
 _ON_NEW_LINK: Callable[[str], None] | None = None
+# The local users whose last approval of phone control came from another account.
+_OTHER_ACCOUNT: set[str] = set()
 
 
 def clear_used_states() -> None:
@@ -127,6 +129,18 @@ def on_new_link(hook: Callable[[str], None] | None) -> None:
     """
     global _ON_NEW_LINK
     _ON_NEW_LINK = hook
+
+
+def was_other_account(username: str) -> bool:
+    """Tell whether the last approval of phone control came from another account.
+
+    Args:
+        username: The local user.
+
+    Returns:
+        True until the next approval page opens.
+    """
+    return username in _OTHER_ACCOUNT
 
 
 @contextmanager
@@ -222,6 +236,7 @@ def start_link(
     device_hash: str | None = None,
     provider: str | None = None,
     remote: bool = False,
+    account: str | None = None,
 ) -> str:
     """Begin a link and return the hosted consent URL to open in the browser.
 
@@ -231,6 +246,7 @@ def start_link(
         device_hash: Hashed hardware id of this Mac; hosted keeps one link per hash.
         provider: ``"google"`` or ``"github"``: sign in with that provider.
         remote: Also ask for the scope of phone control, which the person approves in the browser.
+        account: The account that is linked now, when only this one may answer. ``None`` lets any account in.
 
     Returns:
         The hosted URL with PKCE and an encrypted state: ``/desktop/link``, or
@@ -245,6 +261,9 @@ def start_link(
     verifier = secrets.token_urlsafe(64)
     redirect_uri = app_callback_uri()
     payload = {"t": _STATE_PURPOSE, "v": verifier, "n": secrets.token_urlsafe(16), "r": redirect_uri, "u": username}
+    if account:
+        payload["a"] = account
+        _OTHER_ACCOUNT.discard(username)
     state = vault_cipher().encrypt(json.dumps(payload).encode("utf-8")).decode("ascii")
     params = {
         "response_type": "code",
@@ -376,10 +395,30 @@ def finish_link(engine: Engine, *, code: str, state: str) -> ConnectorView:
             refuses the code, 503 when hosted is unreachable or not configured.
     """
     payload = _open_state(state)
-    return _exchange_and_save(engine, payload["u"], code=code, verifier=payload["v"], redirect_uri=payload["r"])
+    return _exchange_and_save(
+        engine, payload["u"], code=code, verifier=payload["v"], redirect_uri=payload["r"], account=payload.get("a")
+    )
 
 
-def _exchange_and_save(engine: Engine, username: str, *, code: str, verifier: str, redirect_uri: str) -> ConnectorView:
+def _revoke(token: str) -> bool:
+    """Revoke the link of a token on hosted.
+
+    Args:
+        token: A refresh or access token of the link.
+
+    Returns:
+        Whether hosted confirmed it.
+    """
+    try:
+        with _client() as client:
+            return client.post("/desktop/link/revoke", json={"token": token}).status_code == 200
+    except (httpx.HTTPError, DomainError):
+        return False
+
+
+def _exchange_and_save(
+    engine: Engine, username: str, *, code: str, verifier: str, redirect_uri: str, account: str | None = None
+) -> ConnectorView:
     """Trade a hosted link code for a token pair and save it for ``username``.
 
     Args:
@@ -388,12 +427,13 @@ def _exchange_and_save(engine: Engine, username: str, *, code: str, verifier: st
         code: The single-use link code from hosted.
         verifier: The PKCE verifier whose challenge hosted holds.
         redirect_uri: The redirect the code was issued for.
+        account: The only account that may answer, or ``None`` for any.
 
     Returns:
         The masked view of the saved link.
 
     Raises:
-        DomainError: 400 ``hosted_link.failed`` when hosted refuses the code,
+        DomainError: 400 ``hosted_link.failed`` when hosted refuses the code, or when another account answers,
             503 when hosted is unreachable or not configured.
     """
     request = {
@@ -414,7 +454,15 @@ def _exchange_and_save(engine: Engine, username: str, *, code: str, verifier: st
         if response.status_code != 200:
             logger.info("Hosted refused the link code (status %s, %s)", response.status_code, _hosted_code(response))
             raise DomainError("hosted_link.failed", status=400)
-        view = _save_pair(engine, username, response.json())
+        body = response.json()
+        if account is not None and (body.get("account") or {}).get("email") != account:
+            # The browser is signed in to another account. The present link stays, and with it the paired phones.
+            _OTHER_ACCOUNT.add(username)
+            revoked = _revoke(str(body.get("refresh_token")))
+            logger.warning("Another account approved phone control (hosted revoke confirmed: %s)", revoked)
+            raise DomainError("hosted_link.failed", status=400)
+        view = _save_pair(engine, username, body)
+    _OTHER_ACCOUNT.discard(username)
     logger.info("Linked the desktop app to a hosted account")
     if _ON_NEW_LINK is not None:
         _ON_NEW_LINK(username)
@@ -818,12 +866,14 @@ def hosted_request(
     if response.status_code == 401 and _hosted_code(response) in _REFRESH_CODES:
         token = refresh_after(engine, username, stale_access_token=token)
         response = _send(method, path, token, body, files)
-    if response.status_code == 401 and _hosted_code(response) in _DEAD_CODES:
-        # Only reached after a refresh, so a fresh token that hosted does not know means a dead link.
+    while response.status_code == 401 and _hosted_code(response) in _DEAD_CODES:
+        # Hosted revoked the link of this token, or does not know a token that it just gave. The link is dead, unless
+        # another call saved a newer token.
         newer = newer_token(engine, username, token)
         if newer is None:
             raise _gone(engine, username)
-        response = _send(method, path, newer, body, files)
+        token = newer
+        response = _send(method, path, token, body, files)
     if 200 <= response.status_code < 300:
         return response.json() if response.content else None
     hosted_code = _hosted_code(response)
@@ -919,14 +969,7 @@ def unlink(engine: Engine, username: str) -> bool:
             logger.warning("Cannot read the stored hosted link, so hosted is not told of the unlink (%s)", exc.code)
             secret, revoked = None, False
         if secret is not None:
-            try:
-                with _client() as client:
-                    response = client.post(
-                        "/desktop/link/revoke", json={"token": secret.refresh_token or secret.access_token}
-                    )
-                revoked = response.status_code == 200
-            except (httpx.HTTPError, DomainError):
-                revoked = False
+            revoked = _revoke(secret.refresh_token or secret.access_token)
         clear_link(engine, username)
     logger.info("Unlinked the desktop app (hosted revoke confirmed: %s)", revoked)
     return revoked

@@ -339,6 +339,8 @@ class RelayConnection:
                     if not self._online.is_set():
                         await self.transport.keep_phones(self._host.paired_ids())
                         self._online.set()
+                        # A retry that came during this try is done, so it must not skip a later wait.
+                        self._again.clear()
                         self._set("online")
                 elif self._online.is_set():
                     self._host.relay_frame(frame)

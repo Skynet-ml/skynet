@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "आपके फ़ोन के लिए तैयार",
   "settings.phone.state.offline": "ऑफ़लाइन। आपका फ़ोन अभी इस कंप्यूटर तक नहीं पहुँच सकता।",
   "settings.phone.state.unapproved": "मंज़ूरी नहीं है। आपका फ़ोन इस कंप्यूटर तक पहुँच सके, इससे पहले इसे आपकी मंज़ूरी चाहिए।",
+  "settings.phone.state.other_account": "मंज़ूरी नहीं है। मंज़ूरी किसी दूसरे खाते से आई थी। ब्राउज़र में इस कंप्यूटर का खाता इस्तेमाल करें।",
   "settings.phone.approve": "ब्राउज़र में मंज़ूरी दें",
   "settings.phone.approve_failed": "मंज़ूरी का पेज नहीं खुल सका। फिर से कोशिश करें।",
   "settings.phone.connected": "कनेक्ट है: {name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "सुरक्षा फ़ोन से नियंत्रण रिमोट मोबाइल जोड़ना टर्मिनल फ़ाइलें स्लीप security phone remote pair terminal",
   "desktop.tray.open": "{term.appName} खोलें",
   "desktop.tray.quit": "{term.appName} बंद करें",
-  "desktop.tray.status": "फ़ोन से नियंत्रण चालू है, इसलिए {term.appName} बिना विंडो के चल रहा है"
+  "desktop.tray.status": "फ़ोन से नियंत्रण चालू है, इसलिए {term.appName} बिना विंडो के चल रहा है",
+  "desktop.tray.waiting": "फ़ोन से नियंत्रण को आपकी मंज़ूरी का इंतज़ार है। {term.appName} बिना विंडो के चल रहा है"
 }

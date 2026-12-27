@@ -112,10 +112,11 @@ let power: Power;
 let powerAnswers: Array<(value: Power) => void> | null = null;
 let keepAwakeFails = false;
 let approvals = 0;
+let approve = async () => true;
 const bridge = {
   approve: async () => {
     approvals += 1;
-    return true;
+    return approve();
   },
   confirm: async (id: string) => {
     confirmed.push(id);
@@ -136,6 +137,7 @@ const bridge = {
 };
 
 const { createRoot } = await import("react-dom/client");
+const { toast } = await import("react-toastify");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
 const { msg } = await import("@/shared/lib/messages");
@@ -277,6 +279,22 @@ void test("a computer without the approval of the server says so", async () => {
   // One press opens one page, and a page that does not open says so.
   await click(button(msg("settings.phone.approve")));
   assert.equal(approvals, 1);
+  const errors: unknown[] = [];
+  const { error } = toast;
+  toast.error = ((text: unknown) => errors.push(text)) as unknown as typeof toast.error;
+  try {
+    for (const answer of [async () => false, () => Promise.reject(new Error("gone"))]) {
+      approve = answer;
+      await click(button(msg("settings.phone.approve")));
+    }
+  } finally {
+    toast.error = error;
+    approve = async () => true;
+  }
+  assert.deepEqual(errors, [msg("settings.phone.approve_failed"), msg("settings.phone.approve_failed")]);
+  await mount({ connection: "unapproved", other_account: true });
+  assert.ok(document.body.textContent!.includes(msg("settings.phone.state.other_account")));
+  assert.ok(button(msg("settings.phone.approve")));
   await mount({ connection: "online" });
   assert.equal(button(msg("settings.phone.approve")), undefined);
 });

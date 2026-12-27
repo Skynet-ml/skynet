@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "可以連接你嘅手機",
   "settings.phone.state.offline": "離線。你嘅手機而家連唔到呢部電腦。",
   "settings.phone.state.unapproved": "未批准。你要批准咗呢部電腦，手機先連到佢。",
+  "settings.phone.state.other_account": "未批准。批准嚟自另一個帳戶。請喺瀏覽器用呢部電腦嘅帳戶。",
   "settings.phone.approve": "喺瀏覽器批准",
   "settings.phone.approve_failed": "開唔到批准頁面。請再試一次。",
   "settings.phone.connected": "已連線：{name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "安全 手機控制 遙距 流動裝置 配對 終端機 檔案 睡眠 security phone remote pair terminal",
   "desktop.tray.open": "打開 {term.appName}",
   "desktop.tray.quit": "結束 {term.appName}",
-  "desktop.tray.status": "手機控制已開啟，所以 {term.appName} 喺冇視窗嘅情況下運行"
+  "desktop.tray.status": "手機控制已開啟，所以 {term.appName} 喺冇視窗嘅情況下運行",
+  "desktop.tray.waiting": "手機控制等緊你批准。{term.appName} 喺冇視窗嘅情況下運行"
 }

@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "可以连接手机",
   "settings.phone.state.offline": "离线。你的手机现在无法访问这台电脑。",
   "settings.phone.state.unapproved": "未批准。你需要先批准这台电脑，手机才能访问它。",
+  "settings.phone.state.other_account": "未批准。批准来自另一个账户。请在浏览器中使用这台电脑的账户。",
   "settings.phone.approve": "在浏览器中批准",
   "settings.phone.approve_failed": "无法打开批准页面。请重试。",
   "settings.phone.connected": "已连接：{name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "安全 手机控制 远程 移动设备 配对 终端 文件 睡眠 security phone remote pair terminal",
   "desktop.tray.open": "打开 {term.appName}",
   "desktop.tray.quit": "退出 {term.appName}",
-  "desktop.tray.status": "手机控制已开启，{term.appName} 在无窗口状态下运行"
+  "desktop.tray.status": "手机控制已开启，{term.appName} 在无窗口状态下运行",
+  "desktop.tray.waiting": "手机控制正在等待你的批准。{term.appName} 在无窗口状态下运行"
 }

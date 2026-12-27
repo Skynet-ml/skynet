@@ -31,7 +31,7 @@ function setup(first: unknown = ON) {
     once: (_event: string, run: () => void) => void (win.leave = run),
   };
   const trays = new Set<object>();
-  const tray = { actions: { open: () => {}, quit: () => {} }, fails: false, gate: Promise.resolve() };
+  const tray = { actions: { open: () => {}, quit: () => {} }, fails: false, waiting: undefined as boolean | undefined, gate: Promise.resolve() };
   const quit = vi.fn();
   const onHide = vi.fn();
   const read = vi.fn(async () => {
@@ -45,7 +45,7 @@ function setup(first: unknown = ON) {
       await tray.gate;
       if (tray.fails) throw new Error("no tray");
       tray.actions = actions;
-      const shown = { destroy: () => void trays.delete(shown) };
+      const shown = { destroy: () => void trays.delete(shown), setWaiting: (on: boolean) => void (tray.waiting = on) };
       trays.add(shown);
       return shown;
     },
@@ -61,21 +61,19 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 describe("PhoneBackground", () => {
-  it("never says that phone control is on without the approval", async () => {
-    const unapproved = { ...ON, connection: "unapproved" };
-    const first = setup(unapproved);
-    await first.background.refresh();
-    expect(first.win.close()).toBe(false);
-
-    // A person removes the computer on the web while the app is in the tray.
-    const { background, backend, win, trays, quit } = setup();
+  it("stays in the tray while phone control waits for the approval, and the tray says so", async () => {
+    const waiting = { ...ON, connection: "unapproved" };
+    const { background, backend, win, tray, trays, quit } = setup(waiting);
     await background.refresh();
     expect(win.close()).toBe(true);
     await wait();
-    expect(trays.size).toBe(1);
-    backend.answer = unapproved;
-    await wait(15_000);
-    expect([win.visible, trays.size]).toEqual([true, 0]);
+    expect([win.visible, trays.size, tray.waiting]).toEqual([false, 1, true]);
+    // The browser answer connects the computer, and later a person removes it on the web.
+    for (const [answer, says] of [[{ ...ON, connection: "online" }, false], [new Error("no answer"), false], [waiting, true]] as const) {
+      backend.answer = answer;
+      await wait(15_000);
+      expect([trays.size, tray.waiting]).toEqual([1, says]);
+    }
     expect(quit).not.toHaveBeenCalled();
   });
 
@@ -248,14 +246,18 @@ describe("the tray", () => {
       destroy = () => {};
     }
     const actions = { open: vi.fn(), quit: vi.fn() };
-    createTray({ Tray: FakeTray as unknown as new () => Tray, Menu: { buildFromTemplate: (items) => items as never } }, {} as NativeImage, trayTexts("en", "Skynet"), actions, platform);
-    return { made, actions };
+    const tray = createTray({ Tray: FakeTray as unknown as new () => Tray, Menu: { buildFromTemplate: (items) => items as never } }, {} as NativeImage, trayTexts("en", "Skynet"), actions, platform);
+    return { made, actions, tray };
   };
 
   it("has a way to open the window and a Quit, and says why the app still runs", () => {
-    const { made, actions } = show("darwin");
+    const { made, actions, tray } = show("darwin");
     expect(made.menu.map(({ label }) => label)).toEqual(["Phone control is on, so Skynet runs with no window", undefined, "Open Skynet", "Quit Skynet"]);
     expect(made.tip).toBe(made.menu[0].label);
+    // The rest of the menu stays.
+    tray.setWaiting(true);
+    expect(made.tip).toBe("Phone control waits for your approval. Skynet runs with no window");
+    expect(made.menu.map(({ label }) => label)).toEqual([made.tip, undefined, "Open Skynet", "Quit Skynet"]);
     made.menu[2].click?.();
     made.menu[3].click?.();
     expect([actions.open.mock.calls.length, actions.quit.mock.calls.length]).toEqual([1, 1]);

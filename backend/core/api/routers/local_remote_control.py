@@ -165,6 +165,7 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
             ],
             "supported_groups": bridge.supported_groups if bridge else [],
             "connection": connection(username, limits.enabled),
+            "other_account": hosted_link.was_other_account(username),
             "connected": bridge.connected() if bridge else [],
             # The CLI of a stopped turn can still work after the stream of the turn ended.
             "turn_running": turn_runs(but_not=waiting) or any(turn.is_stopping() for turn in live_turns.all_running()),

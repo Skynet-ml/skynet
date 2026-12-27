@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "جاهز لهاتفك",
   "settings.phone.state.offline": "لا يوجد اتصال. لا يمكن لهاتفك الوصول إلى هذا الكمبيوتر الآن.",
   "settings.phone.state.unapproved": "لا توجد موافقة. يحتاج هذا الكمبيوتر إلى موافقتك قبل أن يتمكن هاتفك من الوصول إليه.",
+  "settings.phone.state.other_account": "لا توجد موافقة. جاءت الموافقة من حساب آخر. استخدم في المتصفح حساب هذا الكمبيوتر.",
   "settings.phone.approve": "الموافقة في المتصفح",
   "settings.phone.approve_failed": "تعذر فتح صفحة الموافقة. حاول مرة أخرى.",
   "settings.phone.connected": "متصل: {name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "الأمان التحكم من الهاتف عن بُعد جوال إقران الطرفية الملفات السكون security phone remote pair terminal",
   "desktop.tray.open": "فتح {term.appName}",
   "desktop.tray.quit": "إنهاء {term.appName}",
-  "desktop.tray.status": "التحكم من الهاتف قيد التشغيل، لذا يعمل {term.appName} بلا نافذة"
+  "desktop.tray.status": "التحكم من الهاتف قيد التشغيل، لذا يعمل {term.appName} بلا نافذة",
+  "desktop.tray.waiting": "التحكم من الهاتف في انتظار موافقتك. يعمل {term.appName} بلا نافذة"
 }

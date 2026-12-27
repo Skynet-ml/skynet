@@ -241,12 +241,14 @@ def forward(
             return answer
         code, raw = _error_code(answer)
         answer.close()
-    # Only reached after a refresh, so a fresh token that hosted does not know means a dead link.
-    if code in hosted_link._DEAD_CODES:
+    while code in hosted_link._DEAD_CODES:
+        # Hosted revoked the link of this token, or does not know a token that it just gave. The link is dead, unless
+        # another call saved a newer token.
         newer = hosted_link.newer_token(engine, username, token)
         if newer is None:
             raise hosted_link._gone(engine, username)
-        answer = _open(method, path, query, sent, body, newer)
+        token = newer
+        answer = _open(method, path, query, sent, body, token)
         if answer.status != 401:
             return answer
         code, raw = _error_code(answer)

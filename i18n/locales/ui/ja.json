@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "スマートフォンの接続を待っています",
   "settings.phone.state.offline": "オフラインです。現在、スマートフォンからこのコンピューターに接続できません。",
   "settings.phone.state.unapproved": "承認されていません。スマートフォンから接続するには、このコンピューターの承認が必要です。",
+  "settings.phone.state.other_account": "承認されていません。別のアカウントで承認されました。ブラウザーでは、このコンピューターのアカウントを使ってください。",
   "settings.phone.approve": "ブラウザーで承認",
   "settings.phone.approve_failed": "承認ページを開けませんでした。もう一度お試しください。",
   "settings.phone.connected": "接続中: {name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "セキュリティ スマートフォンからの操作 リモート 携帯 ペアリング ターミナル ファイル スリープ security phone remote pair terminal",
   "desktop.tray.open": "{term.appName} を開く",
   "desktop.tray.quit": "{term.appName} を終了",
-  "desktop.tray.status": "スマートフォンからの操作がオンのため、{term.appName} はウィンドウなしで動作しています"
+  "desktop.tray.status": "スマートフォンからの操作がオンのため、{term.appName} はウィンドウなしで動作しています",
+  "desktop.tray.waiting": "スマートフォンからの操作は承認待ちです。{term.appName} はウィンドウなしで動作しています"
 }

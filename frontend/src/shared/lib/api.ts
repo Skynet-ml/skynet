@@ -1259,6 +1259,8 @@ export interface RemoteControlState extends Record<RemoteSwitch, boolean> {
   // A backend that cannot answer a phone yet sends none of these.
   supported_groups?: string[];
   connection?: "off" | "connecting" | "online" | "offline" | "unapproved";
+  /** The last approval came from another account, so the computer did not take it. */
+  other_account?: boolean;
   connected?: Array<{ phone_id: string; name: string; conversation_id: string | null }>;
 }
 

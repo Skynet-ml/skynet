@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "Telefonunuz için hazır",
   "settings.phone.state.offline": "Çevrimdışı. Telefonunuz şu anda bu bilgisayara ulaşamıyor.",
   "settings.phone.state.unapproved": "Onaylanmadı. Telefonunuzun bu bilgisayara ulaşabilmesi için önce onayınız gerekiyor.",
+  "settings.phone.state.other_account": "Onaylanmadı. Onay başka bir hesaptan geldi. Tarayıcıda bu bilgisayarın hesabını kullanın.",
   "settings.phone.approve": "Tarayıcıda onayla",
   "settings.phone.approve_failed": "Onay sayfası açılamadı. Tekrar deneyin.",
   "settings.phone.connected": "Bağlı: {name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "güvenlik telefondan kontrol uzaktan mobil eşleştirme terminal dosyalar uyku security phone remote pair terminal",
   "desktop.tray.open": "{term.appName}’i aç",
   "desktop.tray.quit": "{term.appName}’ten çık",
-  "desktop.tray.status": "Telefondan kontrol açık, bu yüzden {term.appName} penceresiz çalışıyor"
+  "desktop.tray.status": "Telefondan kontrol açık, bu yüzden {term.appName} penceresiz çalışıyor",
+  "desktop.tray.waiting": "Telefondan kontrol onayınızı bekliyor. {term.appName} penceresiz çalışıyor"
 }

@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "מוכן לטלפון שלכם",
   "settings.phone.state.offline": "אין חיבור. הטלפון לא יכול להגיע למחשב הזה עכשיו.",
   "settings.phone.state.unapproved": "אין אישור. המחשב הזה צריך את האישור שלכם לפני שהטלפון יוכל להגיע אליו.",
+  "settings.phone.state.other_account": "אין אישור. האישור הגיע מחשבון אחר. השתמשו בדפדפן בחשבון של המחשב הזה.",
   "settings.phone.approve": "אישור בדפדפן",
   "settings.phone.approve_failed": "לא הצלחנו לפתוח את דף האישור. נסו שוב.",
   "settings.phone.connected": "מחובר: {name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "אבטחה שליטה מהטלפון מרחוק נייד צימוד טרמינל קבצים ער שינה security phone remote pair terminal",
   "desktop.tray.open": "פתיחת {term.appName}",
   "desktop.tray.quit": "יציאה מ־{term.appName}",
-  "desktop.tray.status": "השליטה מהטלפון פועלת, ולכן {term.appName} פועל בלי חלון"
+  "desktop.tray.status": "השליטה מהטלפון פועלת, ולכן {term.appName} פועל בלי חלון",
+  "desktop.tray.waiting": "השליטה מהטלפון ממתינה לאישור שלכם. {term.appName} פועל בלי חלון"
 }

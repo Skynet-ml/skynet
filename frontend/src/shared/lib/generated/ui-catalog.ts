@@ -4026,6 +4026,7 @@ export type MessageKey =
   | "settings.phone.state.off"
   | "settings.phone.state.offline"
   | "settings.phone.state.online"
+  | "settings.phone.state.other_account"
   | "settings.phone.state.unapproved"
   | "settings.phone.terminal.description"
   | "settings.phone.terminal.label"

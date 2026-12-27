@@ -5945,6 +5945,7 @@
   "settings.phone.state.online": "Готов к работе с телефоном",
   "settings.phone.state.offline": "Не в сети. Телефон сейчас не может связаться с этим компьютером.",
   "settings.phone.state.unapproved": "Нет одобрения. Этому компьютеру нужно ваше одобрение, прежде чем телефон сможет с ним связаться.",
+  "settings.phone.state.other_account": "Нет одобрения. Одобрение пришло из другого аккаунта. Используйте в браузере аккаунт этого компьютера.",
   "settings.phone.approve": "Одобрить в браузере",
   "settings.phone.approve_failed": "Не удалось открыть страницу одобрения. Повторите попытку.",
   "settings.phone.connected": "Подключён: {name}",
@@ -6009,5 +6010,6 @@
   "app.shell.search.kw.phone_control": "безопасность управление с телефона удалённо мобильный сопряжение терминал файлы сон security phone remote pair terminal",
   "desktop.tray.open": "Открыть {term.appName}",
   "desktop.tray.quit": "Завершить {term.appName}",
-  "desktop.tray.status": "Управление с телефона включено, поэтому {term.appName} работает без окна"
+  "desktop.tray.status": "Управление с телефона включено, поэтому {term.appName} работает без окна",
+  "desktop.tray.waiting": "Управление с телефона ожидает вашего одобрения. {term.appName} работает без окна"
 }
