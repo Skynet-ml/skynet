@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...storage.models import NotificationPreferenceModel
-from ..catalog import CHROME, DEFAULT_GRID, EMAIL, FAILED, FINISHED, INBOX, PRODUCT_NEWS, SLACK
+from ..catalog import CHROME, DEFAULT_GRID, EMAIL, FAILED, FINISHED, INBOX, IOS, PRODUCT_NEWS, SLACK
 from ..preferences import (
     NotificationSettings,
     clamp_hold_minutes,
@@ -104,9 +104,9 @@ def test_stored_opt_outs_win_over_the_chrome_default() -> None:
 
 def test_product_news_is_forced_inbox_only() -> None:
     """No stored grid can route product news outside the inbox."""
-    grid = merge_grid({PRODUCT_NEWS: {"email": True, "inbox": False}})
+    grid = merge_grid({PRODUCT_NEWS: {"email": True, "inbox": False, "ios": True}})
 
-    assert grid[PRODUCT_NEWS] == {"inbox": True, "email": False, "chrome": False, "slack": False}
+    assert grid[PRODUCT_NEWS] == {"inbox": True, "email": False, "chrome": False, "slack": False, "ios": False}
 
 
 def test_merge_grid_ignores_unknown_and_malformed_cells() -> None:
@@ -129,3 +129,12 @@ def test_hold_and_held_channel_cleaning() -> None:
 def test_unconfigured_engine_falls_back_to_defaults() -> None:
     """Without storage the settings are the defaults, never an error."""
     assert notification_settings("anyone@example.com") == NotificationSettings()
+
+
+def test_the_iphone_follows_the_chrome_defaults() -> None:
+    """A phone gets the events that matter at once, and a stored opt-out wins."""
+    assert {event: row[IOS] for event, row in DEFAULT_GRID.items()} == {
+        event: row[CHROME] for event, row in DEFAULT_GRID.items()
+    }
+    assert merge_grid({FINISHED: {IOS: False}})[FINISHED][IOS] is False
+    assert clean_held_channels(["ios", "email"]) == (EMAIL, IOS)
