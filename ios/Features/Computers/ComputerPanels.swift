@@ -39,6 +39,10 @@ final class ComputerPanelContext {
     fileprivate(set) var status: ComputerChatStatus?
     fileprivate(set) var hasConsent: Bool
 
+    /// The requests that this phone answered and that the computer still shows as waiting. A panel
+    /// that answers a request adds its id before it sends, and removes it when the answer failed.
+    var answeredHere: Set<String> = []
+
     /// The attachments panel sets it. The composer sends the files with the next text.
     var draftFiles: (any ComputerDraftFiles)?
 
@@ -71,6 +75,12 @@ protocol ComputerPanelEntry: AnyObject {
     #if canImport(SwiftUI)
     /// The content of the panel. It is in a `NavigationStack`.
     var view: AnyView { get }
+
+    /// A card in the chat above the requests, such as a plan that waits.
+    var card: AnyView? { get }
+
+    /// What the panel adds below the buttons of a request, such as "Allow for this session".
+    func accessory(for approval: ComputerChatApproval) -> AnyView?
     #endif
 
     /// Runs after the connection, the limits, the consent, the mode or the running turn changed,
@@ -85,6 +95,8 @@ extension ComputerPanelEntry {
     var badge: Int { 0 }
     #if canImport(SwiftUI)
     var view: AnyView { AnyView(ComputerEmptyPanel()) }
+    var card: AnyView? { nil }
+    func accessory(for approval: ComputerChatApproval) -> AnyView? { nil }
     #endif
     func contextChanged() {}
     func show(_ item: String) {}

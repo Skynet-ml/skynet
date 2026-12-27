@@ -1,5 +1,6 @@
 #if canImport(SwiftUI)
 import SkynetCore
+import SkynetUI
 import SwiftUI
 
 /// The chats of one computer. The title is always the name of the computer.
@@ -34,7 +35,7 @@ struct ComputerChatsView<Destination: View>: View {
         List {
             if let failure = model.failure {
                 Section {
-                    Text(computerText(failure.textKey))
+                    Text(Localized.text(failure.textKey))
                     if model.needsPairing {
                         Button("mobile.computers.pair_again", action: pairAgain)
                     } else {
@@ -64,7 +65,7 @@ struct ComputerChatRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(verbatim: chat.title)
-            Label(computerText(chat.mark.textKey), systemImage: symbol)
+            Label(Localized.text(chat.mark.textKey), systemImage: symbol)
                 .font(.subheadline)
                 .foregroundStyle(chat.mark == .needsYou ? Color.orange : Color.secondary)
         }
