@@ -1,14 +1,38 @@
 #if canImport(SwiftUI)
+import SkynetUI
 import SwiftUI
 
 /// The panel with the changed files of a computer chat. It is read-only.
 ///
-/// `diffBlock` draws the hunks of a unified diff. The app passes the diff block of SkynetUI.
+/// `diffBlock` draws the hunks of a unified diff. `openFile` shows a file in the files panel; it is `nil`
+/// while that panel is off.
 struct ComputerChangesPanel<DiffBlock: View>: View {
     let changes: ComputerChanges
+    let openFile: ((String) -> Void)?
     @ViewBuilder let diffBlock: (String) -> DiffBlock
 
     var body: some View {
+        Group {
+            if case .locked(let reason) = changes.listFailure {
+                ContentUnavailableView {
+                    Label("mobile.computers.locked.title", systemImage: "lock")
+                } description: {
+                    Text(reason.changesText)
+                } actions: {
+                    Button("mobile.computers.locked.unlock") { Task { await changes.load() } }
+                }
+            } else {
+                files
+            }
+        }
+        .navigationTitle("mobile.computer_changes.title")
+        .task { await changes.load() }
+        .navigationDestination(isPresented: isOpen) {
+            ComputerDiffView(changes: changes, openFile: openFile, diffBlock: diffBlock)
+        }
+    }
+
+    private var files: some View {
         List {
             if let failure = changes.listFailure {
                 // The texts for a refused file do not fit the list.
@@ -30,18 +54,15 @@ struct ComputerChangesPanel<DiffBlock: View>: View {
                     }
                 }
                 if list.hidden > 0 {
-                    LabeledContent("mobile.computer_changes.hidden", value: list.hidden, format: .number)
+                    LabeledContent(
+                        "mobile.computer_changes.hidden",
+                        value: list.hidden.formatted(.number.locale(Localized.locale)))
                 }
             } else if changes.listFailure == nil {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .navigationTitle("mobile.computer_changes.title")
-        .task { await changes.load() }
         .refreshable { await changes.load() }
-        .navigationDestination(isPresented: isOpen) {
-            ComputerDiffView(changes: changes, diffBlock: diffBlock)
-        }
     }
 
     private var isOpen: Binding<Bool> {
@@ -67,10 +88,10 @@ private struct ComputerChangedFileRow: View {
                 HStack {
                     Text(verbatim: "+\(file.added)").foregroundStyle(.green)
                         .accessibilityLabel(Text("mobile.computer_changes.added_lines"))
-                        .accessibilityValue(Text(file.added, format: .number))
+                        .accessibilityValue(Text(verbatim: file.added.formatted(.number.locale(Localized.locale))))
                     Text(verbatim: "−\(file.removed)").foregroundStyle(.red)
                         .accessibilityLabel(Text("mobile.computer_changes.removed_lines"))
-                        .accessibilityValue(Text(file.removed, format: .number))
+                        .accessibilityValue(Text(verbatim: file.removed.formatted(.number.locale(Localized.locale))))
                 }
                 .monospacedDigit()
                 .environment(\.layoutDirection, .leftToRight)
@@ -93,6 +114,7 @@ private struct ComputerChangedFileRow: View {
 
 private struct ComputerDiffView<DiffBlock: View>: View {
     let changes: ComputerChanges
+    let openFile: ((String) -> Void)?
     @ViewBuilder let diffBlock: (String) -> DiffBlock
 
     var body: some View {
@@ -103,6 +125,12 @@ private struct ComputerDiffView<DiffBlock: View>: View {
                 }
                 if let diff = changes.diff {
                     ComputerChangedFileRow(file: diff.file)
+                    if let openFile, diff.file.change != .deleted {
+                        Button("mobile.computer_changes.open_file", systemImage: "doc.text") {
+                            openFile(diff.file.path)
+                        }
+                        .frame(minHeight: 44)
+                    }
                     switch diff.file.note {
                     case .binary: Text("mobile.computer_changes.binary").foregroundStyle(.secondary)
                     case .noDiff: Text("mobile.computer_changes.no_diff").foregroundStyle(.secondary)
@@ -141,7 +169,7 @@ private struct ComputerChangesFailureRow: View {
     var body: some View {
         VStack(alignment: .leading) {
             Text(text)
-            Button("mobile.computer_changes.try_again") { Task { await tryAgain() } }
+            Button(button) { Task { await tryAgain() } }
                 .buttonStyle(.borderless)
                 .frame(minHeight: 44)
         }
@@ -150,10 +178,21 @@ private struct ComputerChangesFailureRow: View {
     private var text: LocalizedStringKey {
         switch failure {
         case .offline: "mobile.computer_changes.error.offline"
+        case .locked(let reason): reason.changesText
         case .notAllowed: "mobile.computer_changes.error.not_allowed"
         case .notFound: "mobile.computer_changes.error.not_found"
         case .other: "mobile.computer_changes.error.other"
         }
+    }
+
+    private var button: LocalizedStringKey {
+        if case .locked = failure { "mobile.computers.locked.unlock" } else { "mobile.computer_changes.try_again" }
+    }
+}
+
+extension UnlockFailure {
+    fileprivate var changesText: LocalizedStringKey {
+        self == .noPasscode ? "mobile.computers.locked.no_passcode" : "mobile.computers.locked.text"
     }
 }
 #endif

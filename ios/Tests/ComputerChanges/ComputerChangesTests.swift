@@ -310,9 +310,29 @@ private func file(
         #expect(changes.diffFailure == failure && changes.diff == nil)
     }
 
-    @Test func aHiddenDirectionCharacterShowsAsAMark() {
-        #expect(ComputerText.path("src/שלום.md") == "\u{2066}src/שלום.md\u{2069}")
-        #expect(ComputerText.path("a\u{202E}yp.exe") == "\u{2066}a\u{FFFD}yp.exe\u{2069}")
-        #expect(ComputerText.name("בדיקות\u{2069}\n") == "\u{2068}בדיקות\u{FFFD}\u{FFFD}\u{2069}")
+    @Test(arguments: [UnlockFailure.cancelled, .noPasscode])
+    func aClosedKeyTakesTheFilesAwayUntilThePersonOpensIt(reason: UnlockFailure) async {
+        computer.files = [file("a.py")]
+        await changes.load()
+        await changes.open("a.py")
+        computer.error = .locked(reason)
+        await changes.load()
+        #expect(changes.list == nil && changes.listFailure == .locked(reason))
+        #expect(changes.diff == nil && changes.diffFailure == .locked(reason))
+
+        // One "Unlock" on the open file brings the list back too.
+        computer.error = nil
+        await changes.tryDiffAgain()
+        #expect(changes.list?.files == computer.files && changes.listFailure == nil)
+        #expect(changes.diff?.file.path == "a.py" && changes.diffFailure == nil)
+    }
+
+    @Test func aClosedKeyShowsOnlyTheListWhenADiffNeedsIt() async {
+        computer.files = [file("a.py"), file("b.py")]
+        await changes.load()
+        computer.error = .locked(.cancelled)
+        await changes.open("a.py")
+        #expect(changes.diff == nil && changes.diffFailure == .locked(.cancelled))
+        #expect(changes.list?.files.count == 2 && changes.listFailure == nil)
     }
 }

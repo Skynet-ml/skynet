@@ -32,6 +32,8 @@ enum ComputerTasksError: Error, Equatable {
     case connectionLost
     /// The computer refused the command with this code.
     case refused(String)
+    /// The person did not open the command key, so nothing was sent.
+    case locked(UnlockFailure)
 }
 
 /// Lists and stops the tasks of one chat on the computer. Each error is a `ComputerTasksError`.
@@ -39,11 +41,4 @@ protocol ComputerTasksControlling: Sendable {
     func list() async throws -> ComputerTaskList
     /// Stops one task and returns how it ended. A task that ended before keeps its own end.
     func stop(_ id: String) async throws -> ComputerTask.State
-}
-
-/// The subagent that sent an approval or a question to the chat.
-struct ComputerApprovalSubagent: Equatable, Sendable {
-    let id: String
-    /// Empty when the computer knows no name.
-    let name: String
 }

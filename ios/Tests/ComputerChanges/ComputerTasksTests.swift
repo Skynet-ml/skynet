@@ -17,9 +17,11 @@ private final class FakeComputer: ComputerTasksControlling {
     var holdsLists = false
     private var lists: [CheckedContinuation<Void, Never>] = []
     private(set) var stopped: [String] = []
+    private(set) var loads = 0
     private var waiting: CheckedContinuation<Void, Never>?
 
     func list() async throws -> ComputerTaskList {
+        loads += 1
         let answer = ComputerTaskList(tasks: tasks, isCut: false)
         if holdsLists { await withCheckedContinuation { lists.append($0) } }
         if let listError { throw listError }
@@ -213,6 +215,24 @@ private func task(
         await tasks.load()
         #expect(tasks.listFailure == .other && tasks.list == nil)
         #expect(tasks.runningCount == 0 && tasks.toConfirm == nil)
+    }
+
+    @Test func aClosedKeyHidesTheListAndTheCount() async {
+        await tasks.load()
+        tasks.askToStop(task("dev"))
+        computer.listError = .locked(.cancelled)
+        await tasks.load()
+        #expect(tasks.list == nil && tasks.listFailure == .locked(.cancelled))
+        #expect(tasks.runningCount == 0 && tasks.toConfirm == nil)
+    }
+
+    @Test func aStopWithAClosedKeyDoesNotAskAgain() async {
+        await tasks.load()
+        computer.stopError = .locked(.noPasscode)
+        let loads = computer.loads
+        await tasks.stop(task("dev"))
+        #expect(tasks.stopFailures == ["dev": .locked(.noPasscode)] && tasks.stopping.isEmpty)
+        #expect(computer.loads == loads && tasks.runningCount == 3)
     }
 
     @Test func eachFailedStopKeepsItsReason() async {

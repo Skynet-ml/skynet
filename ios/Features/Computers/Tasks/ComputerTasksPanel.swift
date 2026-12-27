@@ -1,4 +1,5 @@
 #if canImport(SwiftUI)
+import SkynetUI
 import SwiftUI
 
 /// The panel with the subagents and background commands of a computer chat.
@@ -6,6 +7,33 @@ struct ComputerTasksPanel: View {
     let tasks: ComputerTasks
 
     var body: some View {
+        Group {
+            if case .locked(let reason) = tasks.listFailure {
+                ContentUnavailableView {
+                    Label("mobile.computers.locked.title", systemImage: "lock")
+                } description: {
+                    Text(reason == .noPasscode ? "mobile.computers.locked.no_passcode" : "mobile.computers.locked.text")
+                } actions: {
+                    Button("mobile.computers.locked.unlock") { Task { await tasks.load() } }
+                }
+            } else {
+                list
+            }
+        }
+        .navigationTitle("mobile.computer_tasks.title")
+        .task { await tasks.load() }
+        .confirmationDialog(
+            "mobile.computer_tasks.confirm.title", isPresented: asksToStop, titleVisibility: .visible,
+            presenting: tasks.toConfirm
+        ) { task in
+            Button("mobile.computer_tasks.stop", role: .destructive) { Task { await tasks.stop(task) } }
+            Button("mobile.computer_tasks.confirm.keep", role: .cancel) { tasks.keepRunning() }
+        } message: { task in
+            ComputerTaskName(task: task)
+        }
+    }
+
+    private var list: some View {
         List {
             if let failure = tasks.listFailure {
                 VStack(alignment: .leading) {
@@ -42,18 +70,7 @@ struct ComputerTasksPanel: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .navigationTitle("mobile.computer_tasks.title")
-        .task { await tasks.load() }
         .refreshable { await tasks.load() }
-        .confirmationDialog(
-            "mobile.computer_tasks.confirm.title", isPresented: asksToStop, titleVisibility: .visible,
-            presenting: tasks.toConfirm
-        ) { task in
-            Button("mobile.computer_tasks.stop", role: .destructive) { Task { await tasks.stop(task) } }
-            Button("mobile.computer_tasks.confirm.keep", role: .cancel) { tasks.keepRunning() }
-        } message: { task in
-            ComputerTaskName(task: task)
-        }
     }
 
     private var asksToStop: Binding<Bool> {
@@ -98,9 +115,9 @@ private struct ComputerTaskRow: View {
                     Text(state)
                     if let startedAt = task.startedAt {
                         if task.state == .running {
-                            Text(startedAt, style: .relative)
+                            Text(startedAt, style: .relative).environment(\.locale, Localized.locale)
                         } else {
-                            Text(startedAt, format: .dateTime.hour().minute())
+                            Text(verbatim: startedAt.formatted(.dateTime.hour().minute().locale(Localized.locale)))
                         }
                     }
                 }
@@ -137,6 +154,7 @@ extension ComputerTasks.ListFailure {
     fileprivate var text: LocalizedStringKey {
         switch self {
         case .offline: "mobile.computer_tasks.error.offline"
+        case .locked: "mobile.computers.locked.text"
         case .other: "mobile.computer_tasks.error.list"
         }
     }
@@ -147,25 +165,11 @@ extension ComputerTasks.StopFailure {
         switch self {
         case .cannotStop: "mobile.computer_tasks.error.cannot_stop"
         case .notConfirmed, .notKnown: "mobile.computer_tasks.error.not_known"
+        case .locked(.noPasscode): "mobile.computers.locked.no_passcode"
+        case .locked(.cancelled): "mobile.computer_chat.notice.not_confirmed"
         case .notFound: "mobile.computer_tasks.error.not_found"
         case .other: "mobile.computer_tasks.error.other"
         }
-    }
-}
-
-/// The line on an approval card that names the subagent. The approval card of the chat shows it.
-struct ComputerApprovalSubagentLabel: View {
-    let subagent: ComputerApprovalSubagent
-
-    var body: some View {
-        LabeledContent("mobile.computer_tasks.approval_from") {
-            if subagent.name.isEmpty {
-                Text("mobile.computer_tasks.kind.subagent")
-            } else {
-                Text(verbatim: ComputerText.name(subagent.name))
-            }
-        }
-        .font(.footnote)
     }
 }
 #endif

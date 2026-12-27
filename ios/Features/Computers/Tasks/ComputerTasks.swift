@@ -7,6 +7,7 @@ import Observation
 final class ComputerTasks {
     enum ListFailure: Equatable {
         case offline
+        case locked(UnlockFailure)
         case other
     }
 
@@ -16,12 +17,14 @@ final class ComputerTasks {
         case notFound
         /// The answer got lost, so the task may still run.
         case notKnown
+        case locked(UnlockFailure)
         case other
 
         fileprivate init(_ error: any Error) {
             self =
                 switch error as? ComputerTasksError {
                 case .connectionLost: .notKnown
+                case .locked(let reason): .locked(reason)
                 case .refused("cannot_stop"): .cannotStop
                 case .refused("not_confirmed"): .notConfirmed
                 case .refused("not_found"): .notFound
@@ -30,7 +33,7 @@ final class ComputerTasks {
         }
     }
 
-    /// `nil` until the first list is here, and after a refusal. Offline keeps the last list.
+    /// `nil` until the first list is here, after a refusal, and while the key is closed. Offline keeps the last list.
     private(set) var list: ComputerTaskList?
     private(set) var listFailure: ListFailure?
     /// The task that the person must confirm to stop.
@@ -75,13 +78,15 @@ final class ComputerTasks {
         } catch {
             guard request > answer else { return }
             answer = request
-            if error as? ComputerTasksError == .connectionLost {
+            switch error as? ComputerTasksError {
+            case .connectionLost:
                 listFailure = .offline
-            } else {
-                listFailure = .other
-                list = nil
-                toConfirm = nil
+                return
+            case .locked(let reason): listFailure = .locked(reason)
+            case .refused, nil: listFailure = .other
             }
+            list = nil
+            toConfirm = nil
             return
         }
         if let id = toConfirm?.id, !canStop(id) { toConfirm = nil }
@@ -111,6 +116,11 @@ final class ComputerTasks {
         } catch {
             stopFailures[task.id] = StopFailure(error)
             failedTasks[task.id] = task
+            if case ComputerTasksError.locked = error {
+                // Nothing went out, and a new list would ask the person again.
+                stopping.remove(task.id)
+                return
+            }
         }
         stopping.remove(task.id)
         await load()

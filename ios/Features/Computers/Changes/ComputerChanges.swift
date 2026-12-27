@@ -7,6 +7,7 @@ import Observation
 final class ComputerChanges {
     enum Failure: Equatable {
         case offline
+        case locked(UnlockFailure)
         case notAllowed
         case notFound
         case other
@@ -15,6 +16,7 @@ final class ComputerChanges {
             self =
                 switch error as? ComputerChangesError {
                 case .connectionLost: .offline
+                case .locked(let reason): .locked(reason)
                 case .refused("not_allowed"): .notAllowed
                 case .refused("not_found"): .notFound
                 case .refused, nil: .other
@@ -22,7 +24,7 @@ final class ComputerChanges {
         }
     }
 
-    /// `nil` until the first list is here, and after a refusal. Offline keeps the last list.
+    /// `nil` until the first list is here, after a refusal, and while the key is closed. Offline keeps the last list.
     private(set) var list: ComputerChangeList?
     private(set) var listFailure: Failure?
     private(set) var openPath: String?
@@ -86,7 +88,9 @@ final class ComputerChanges {
     }
 
     func tryDiffAgain() async {
-        if let openPath { await read(openPath) }
+        guard let openPath else { return }
+        // A list that the computer or the person refused took the diff with it.
+        if list == nil { await load() } else { await read(openPath) }
     }
 
     func close() {

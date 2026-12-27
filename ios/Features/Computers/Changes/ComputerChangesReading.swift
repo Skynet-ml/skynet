@@ -34,7 +34,7 @@ struct ComputerChangeList: Equatable, Sendable {
 
 struct ComputerFileDiff: Equatable, Sendable {
     var file: ComputerChangedFile
-    /// The hunks of a unified diff, at most 256 KB.
+    /// The hunks of a unified diff, at most 160 KB.
     var text: String
     /// The diff goes on after `text`.
     var isCut: Bool
@@ -45,6 +45,8 @@ enum ComputerChangesError: Error, Equatable {
     case connectionLost
     /// The computer refused the command with this code.
     case refused(String)
+    /// The person did not open the command key, so nothing was sent.
+    case locked(UnlockFailure)
 }
 
 /// Reads the changes of one chat from the computer. Each error is a `ComputerChangesError`.
