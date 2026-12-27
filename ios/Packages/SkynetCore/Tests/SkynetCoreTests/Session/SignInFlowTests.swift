@@ -18,7 +18,7 @@ import Testing
         #expect(sent.step == .code)
         #expect(sent.email == "person@example.com")
         #expect(await flow.submitCode("123 456").step == .signedIn)
-        #expect(try await session.start() == .signedIn(SessionAccount(email: "person@example.com", name: "Person")))
+        #expect(try await session.start() == .signedIn(SessionAccount(id: "dl_1", email: "person@example.com", name: "Person")))
         #expect(store.session?.refreshToken == "refresh-2")
     }
 

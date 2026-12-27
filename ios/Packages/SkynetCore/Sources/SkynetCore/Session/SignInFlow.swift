@@ -3,6 +3,23 @@ import Foundation
 public enum SecondFactor: Equatable, Sendable {
     case authenticator(String)
     case recovery(String)
+
+    /// The factor as the server wants it, or nil when it cannot be right.
+    var normalized: SecondFactor? {
+        switch self {
+        case .authenticator(let code):
+            return sixDigits(code).map(SecondFactor.authenticator)
+        case .recovery(let code):
+            let code = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            return code.isEmpty ? nil : .recovery(code)
+        }
+    }
+}
+
+/// Keeps only the digits, and changes the digits of other scripts, such as Arabic, to ASCII.
+func sixDigits(_ text: String) -> String? {
+    let digits = text.compactMap(\.wholeNumberValue).filter { $0 < 10 }.map(String.init).joined()
+    return digits.count == 6 ? digits : nil
 }
 
 public enum SignInFailure: Equatable, Sendable {
@@ -22,7 +39,7 @@ public enum SignInFailure: Equatable, Sendable {
     init(_ problem: ServerProblem) {
         switch problem.code {
         case "accounts.invalid_email": self = .invalidEmail
-        case "desktop.invalid_code": self = .invalidCode
+        case "desktop.invalid_code", "accounts.invalid_verification_code": self = .invalidCode
         case "accounts.invalid_second_factor": self = .invalidSecondFactor
         case "rate_limit.exceeded": self = .tooManyRequests(retryAfter: problem.retryAfter)
         case "desktop.email_unavailable", "accounts.email_send_failed": self = .emailUnavailable
@@ -30,6 +47,12 @@ public enum SignInFailure: Equatable, Sendable {
         case "accounts.monthly_capacity_reached": self = .monthlyCapacityReached
         default: self = .other
         }
+    }
+}
+
+extension ServerProblem {
+    var needsSecondFactor: Bool {
+        code == "desktop.two_factor_required" || code == "accounts.two_factor_required"
     }
 }
 
@@ -44,6 +67,8 @@ public struct SignInState: Equatable, Sendable {
     public internal(set) var step = Step.email
     public internal(set) var email = ""
     public internal(set) var failure: SignInFailure?
+
+    public init() {}
 }
 
 /// Signs in with an email code. The same steps create a new account: the server does not say which one
@@ -91,7 +116,7 @@ public actor SignInFlow {
     public func submitCode(_ code: String) async -> SignInState {
         await work {
             guard state.step == .code else { return }
-            guard let digits = Self.sixDigits(code) else {
+            guard let digits = sixDigits(code) else {
                 state.failure = .invalidCode
                 return
             }
@@ -103,21 +128,11 @@ public actor SignInFlow {
     public func submitSecondFactor(_ factor: SecondFactor) async -> SignInState {
         await work {
             guard state.step == .secondFactor else { return }
-            switch factor {
-            case .authenticator(let code):
-                guard let digits = Self.sixDigits(code) else {
-                    state.failure = .invalidSecondFactor
-                    return
-                }
-                await verify(factor: .authenticator(digits))
-            case .recovery(let code):
-                let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !trimmed.isEmpty else {
-                    state.failure = .invalidSecondFactor
-                    return
-                }
-                await verify(factor: .recovery(trimmed))
+            guard let factor = factor.normalized else {
+                state.failure = .invalidSecondFactor
+                return
             }
+            await verify(factor: factor)
         }
     }
 
@@ -158,7 +173,7 @@ public actor SignInFlow {
         }
         guard response.status == 200 else {
             let problem = ServerProblem(body: response.body)
-            if problem.code == "desktop.two_factor_required" {
+            if problem.needsSecondFactor {
                 state.step = .secondFactor
                 return
             }
@@ -180,11 +195,5 @@ public actor SignInFlow {
             state.failure = .interrupted
         }
         emailCode = ""
-    }
-
-    /// Keeps only the digits, and changes the digits of other scripts, such as Arabic, to ASCII.
-    private static func sixDigits(_ text: String) -> String? {
-        let digits = text.compactMap(\.wholeNumberValue).filter { $0 < 10 }.map(String.init).joined()
-        return digits.count == 6 ? digits : nil
     }
 }

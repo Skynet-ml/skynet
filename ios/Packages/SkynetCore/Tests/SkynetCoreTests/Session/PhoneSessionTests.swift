@@ -3,7 +3,7 @@ import Testing
 @testable import SkynetCore
 
 private let tokenPath = "/desktop/link/token"
-private let person = SessionAccount(email: "person@example.com", name: "Person")
+private let person = SessionAccount(id: "dl_1", email: "person@example.com", name: "Person")
 
 /// One phone: a new `PhoneSession` with the same store is the app after a kill.
 private struct Phone {
@@ -28,10 +28,10 @@ private struct Phone {
 
     @Test func aFreshTokenNeedsNoRefreshAndASecondStartKeepsTheSession() async throws {
         let session = try await phone.signIn()
-        #expect(try await session.accessToken() == "access-1")
+        #expect(try await session.accessToken(of: "dl_1") == "access-1")
         let next = phone.launch()
         #expect(try await next.start() == .signedIn(person))
-        #expect(try await next.accessToken() == "access-1")
+        #expect(try await next.accessToken(of: "dl_1") == "access-1")
         #expect(await phone.server.count(tokenPath) == 0)
     }
 
@@ -39,7 +39,7 @@ private struct Phone {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
         let tokens = try await withThrowingTaskGroup(of: String.self) { group in
-            for _ in 0..<10 { group.addTask { try await session.accessToken() } }
+            for _ in 0..<10 { group.addTask { try await session.accessToken(of: "dl_1") } }
             return try await group.reduce(into: Set<String>()) { $0.insert($1) }
         }
         #expect(tokens == ["access-2"])
@@ -51,23 +51,23 @@ private struct Phone {
         let tokens = try await withThrowingTaskGroup(of: String.self) { group in
             for _ in 0..<10 {
                 group.addTask {
-                    try await session.accessToken(replacing: "access-1", code: "desktop.token_expired")
+                    try await session.accessToken(of: "dl_1", replacing: "access-1", code: "desktop.token_expired")
                 }
             }
             return try await group.reduce(into: Set<String>()) { $0.insert($1) }
         }
         #expect(tokens == ["access-2"])
-        #expect(try await session.accessToken(replacing: "access-1", code: "desktop.token_expired") == "access-2")
+        #expect(try await session.accessToken(of: "dl_1", replacing: "access-1", code: "desktop.token_expired") == "access-2")
         #expect(await phone.server.count(tokenPath) == 1)
     }
 
     @Test func aCancelledCallerDoesNotStopTheRefreshOfTheOthers() async throws {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
-        let first = Task { try await session.accessToken() }
+        let first = Task { try await session.accessToken(of: "dl_1") }
         while await phone.server.count(tokenPath) == 0 { await Task.yield() }
         first.cancel()
-        #expect(try await session.accessToken() == "access-2")
+        #expect(try await session.accessToken(of: "dl_1") == "access-2")
         #expect(await phone.server.count(tokenPath) == 1)
     }
 
@@ -77,7 +77,7 @@ private struct Phone {
         let store = phone.store
         let saved = Saved()
         await phone.server.beforeAnswer { _ in await saved.set(store.session?.pendingRefreshID) }
-        _ = try await session.accessToken()
+        _ = try await session.accessToken(of: "dl_1")
         let sent = await phone.server.bodies(tokenPath)[0]["refresh_id"]
         #expect(sent != nil)
         #expect(await saved.value == sent)
@@ -89,14 +89,14 @@ private struct Phone {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
         await phone.server.fail(tokenPath, .answerIsLost)
-        await #expect(throws: NoAnswer.self) { try await session.accessToken() }
+        await #expect(throws: NoAnswer.self) { try await session.accessToken(of: "dl_1") }
 
         let next = phone.launch()
-        #expect(try await next.accessToken() == "access-3")
+        #expect(try await next.accessToken(of: "dl_1") == "access-3")
         let ids = await phone.server.bodies(tokenPath).map { $0["refresh_id"] }
         #expect(ids[0] == ids[1])
         phone.clock.advance(3600)
-        #expect(try await next.accessToken() == "access-4")
+        #expect(try await next.accessToken(of: "dl_1") == "access-4")
         #expect(await !phone.server.linkIsRevoked)
     }
 
@@ -104,22 +104,22 @@ private struct Phone {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
         phone.store.allowSaves(1)
-        await #expect(throws: StoreLocked.self) { try await session.accessToken() }
+        await #expect(throws: StoreLocked.self) { try await session.accessToken(of: "dl_1") }
         phone.store.allowSaves(.max)
 
         let next = phone.launch()
-        #expect(try await next.accessToken() == "access-3")
+        #expect(try await next.accessToken(of: "dl_1") == "access-3")
         phone.clock.advance(3600)
-        #expect(try await next.accessToken() == "access-4")
+        #expect(try await next.accessToken(of: "dl_1") == "access-4")
         #expect(await !phone.server.linkIsRevoked)
     }
 
     @Test func aKillAfterTheSaveKeepsTheSession() async throws {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
-        _ = try await session.accessToken()
+        _ = try await session.accessToken(of: "dl_1")
         let next = phone.launch()
-        #expect(try await next.accessToken() == "access-2")
+        #expect(try await next.accessToken(of: "dl_1") == "access-2")
         #expect(await phone.server.count(tokenPath) == 1)
     }
 
@@ -127,8 +127,8 @@ private struct Phone {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
         phone.store.allowSaves(1)
-        await #expect(throws: StoreLocked.self) { try await session.accessToken() }
-        await #expect(throws: StoreLocked.self) { try await session.accessToken() }
+        await #expect(throws: StoreLocked.self) { try await session.accessToken(of: "dl_1") }
+        await #expect(throws: StoreLocked.self) { try await session.accessToken(of: "dl_1") }
         #expect(phone.store.session?.refreshToken == "refresh-1")
     }
 
@@ -136,7 +136,7 @@ private struct Phone {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
         phone.store.isLocked = true
-        await #expect(throws: StoreLocked.self) { try await session.accessToken() }
+        await #expect(throws: StoreLocked.self) { try await session.accessToken(of: "dl_1") }
         #expect(await phone.server.count(tokenPath) == 0)
     }
 
@@ -149,16 +149,16 @@ private struct Phone {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
         await phone.server.fail(tokenPath, .answer(status, body))
-        await #expect(throws: SessionError.server(status: status, code: code)) { try await session.accessToken() }
-        #expect(try await session.accessToken() == "access-2")
+        await #expect(throws: SessionError.server(status: status, code: code)) { try await session.accessToken(of: "dl_1") }
+        #expect(try await session.accessToken(of: "dl_1") == "access-2")
     }
 
     @Test func aMalformedAnswerKeepsTheSession() async throws {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
         await phone.server.fail(tokenPath, .answer(200, "{}"))
-        await #expect(throws: DecodingError.self) { try await session.accessToken() }
-        #expect(try await session.accessToken() == "access-2")
+        await #expect(throws: DecodingError.self) { try await session.accessToken(of: "dl_1") }
+        #expect(try await session.accessToken(of: "dl_1") == "access-2")
     }
 
     @Test func aRevokedLinkGoesToSignInAtTheRefresh() async throws {
@@ -167,7 +167,7 @@ private struct Phone {
         #expect(await states.next() == .signedIn(person))
         phone.clock.advance(3600)
         await phone.server.revokeLink()
-        await #expect(throws: SessionError.signedOut) { try await session.accessToken() }
+        await #expect(throws: SessionError.signedOut) { try await session.accessToken(of: "dl_1") }
         #expect(await states.next() == .signedOut(.revoked))
         #expect(phone.store.isEmpty)
     }
@@ -175,26 +175,37 @@ private struct Phone {
     @Test func aRevokedLinkGoesToSignInAtAnyCall() async throws {
         let session = try await phone.signIn()
         await #expect(throws: SessionError.signedOut) {
-            try await session.accessToken(replacing: "access-1", code: "desktop.link_revoked")
+            try await session.accessToken(of: "dl_1", replacing: "access-1", code: "desktop.link_revoked")
         }
         #expect(try await session.start() == .signedOut(.revoked))
         #expect(phone.store.isEmpty)
         #expect(await phone.server.count(tokenPath) == 0)
     }
 
-    @Test func aLateRevokedAnswerForAnOlderTokenDoesNotEndANewSession() async throws {
+    @Test func aLateRevokedAnswerForAnOlderTokenDoesNotEndTheSession() async throws {
+        let session = try await phone.signIn()
+        phone.clock.advance(3600)
+        _ = try await session.accessToken(of: "dl_1")
+        let token = try await session.accessToken(of: "dl_1", replacing: "access-1", code: "desktop.link_revoked")
+        #expect(token == "access-2")
+    }
+
+    @Test func anEarlierSignInGetsNoTokenOfTheNewOne() async throws {
         let session = try await phone.signIn()
         try await session.signOut()
         try await session.begin(phone.server.mintTokens())
-        let token = try await session.accessToken(replacing: "access-1", code: "desktop.link_revoked")
-        #expect(token == "access-2")
+        await #expect(throws: SessionError.signedOut) { try await session.accessToken(of: "dl_1") }
+        await #expect(throws: SessionError.signedOut) {
+            try await session.accessToken(of: "dl_1", replacing: "access-1", code: "desktop.link_revoked")
+        }
+        #expect(try await session.accessToken(of: "dl_2") == "access-2")
     }
 
     @Test func anExpiredLinkGoesToSignIn() async throws {
         let session = try await phone.signIn()
         phone.clock.advance(3600)
         await phone.server.fail(tokenPath, .answer(400, #"{"code": "desktop.invalid_grant"}"#))
-        await #expect(throws: SessionError.signedOut) { try await session.accessToken() }
+        await #expect(throws: SessionError.signedOut) { try await session.accessToken(of: "dl_1") }
         #expect(try await session.start() == .signedOut(.expired))
     }
 
@@ -204,7 +215,7 @@ private struct Phone {
         #expect(await phone.server.linkIsRevoked)
         #expect(phone.store.isEmpty)
         #expect(try await session.start() == .signedOut(nil))
-        await #expect(throws: SessionError.signedOut) { try await session.accessToken() }
+        await #expect(throws: SessionError.signedOut) { try await session.accessToken(of: "dl_1") }
     }
 
     @Test func signOutWithNoNetworkStillClearsThePhone() async throws {
@@ -220,7 +231,7 @@ private struct Phone {
         await phone.server.beforeAnswer { request in
             if request.path == tokenPath { _ = try? await session.signOut() }
         }
-        await #expect(throws: SessionError.signedOut) { try await session.accessToken() }
+        await #expect(throws: SessionError.signedOut) { try await session.accessToken(of: "dl_1") }
         #expect(phone.store.isEmpty)
         #expect(try await session.start() == .signedOut(nil))
         #expect(await phone.server.linkIsRevoked)
@@ -257,7 +268,7 @@ private struct Phone {
     @Test func aDeletedAccountEndsTheSessionWithoutARevoke() async throws {
         let session = try await phone.signIn()
         await session.accountWasDeleted()
-        #expect(try await session.start() == .signedOut(nil))
+        #expect(try await session.start() == .signedOut(.accountDeleted))
         #expect(phone.store.isEmpty)
         #expect(await phone.server.requests.isEmpty)
     }

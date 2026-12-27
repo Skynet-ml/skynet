@@ -10,6 +10,15 @@ public enum BalanceState: Equatable, Sendable, Decodable {
 
     private enum CodingKeys: String, CodingKey { case balanceCents = "balance_cents" }
 
+    /// The number to show, or nil when it is unknown.
+    public var amount: Decimal? {
+        switch self {
+        case .unknown: nil
+        case .empty: 0
+        case .available(let amount): amount
+        }
+    }
+
     public init(cents: Int) {
         self = cents > 0 ? .available(Decimal(cents) / 100) : .empty
     }

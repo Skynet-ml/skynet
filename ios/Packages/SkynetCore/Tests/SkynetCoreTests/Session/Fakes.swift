@@ -93,6 +93,7 @@ actor FakeServer: SessionTransport {
     private var refreshTokens: [String: Refresh] = [:]
     private var linkCode: (code: String, challenge: String)?
     private var minted = 0
+    private var links = 0
     private var onRequest: (@Sendable (SessionRequest) async -> Void)?
 
     func set(totpCode: String) { self.totpCode = totpCode }
@@ -100,6 +101,8 @@ actor FakeServer: SessionTransport {
     /// Applies once, to the next call of `path`.
     func fail(_ path: String, _ fault: Fault) { faults[path] = fault }
     func beforeAnswer(_ action: @escaping @Sendable (SessionRequest) async -> Void) { onRequest = action }
+    /// The server no longer knows the access token of the phone.
+    func forgetAccessToken() { liveAccessToken = nil }
     func revokeLink() { linkIsRevoked = true }
     func count(_ path: String) -> Int { requests.filter { $0.path == path }.count }
     func bodies(_ path: String) -> [[String: String]] {
@@ -109,6 +112,7 @@ actor FakeServer: SessionTransport {
     /// Makes a signed-in phone without the sign-in steps.
     func mintTokens() throws -> LinkTokens {
         linkIsRevoked = false
+        links += 1
         return try JSONDecoder().decode(LinkTokens.self, from: mint().body)
     }
 
@@ -145,9 +149,30 @@ actor FakeServer: SessionTransport {
             return Self.json(200, #"{"ok": true}"#)
         case "/mobile/config":
             return Self.json(200, #"{"minimum_version": \#(minimumVersion.map { "\"\($0)\"" } ?? "null")}"#)
+        case "/billing/wallet":
+            guard isSigned(request) else { return Self.problem(401, tokenProblem) }
+            return Self.json(200, #"{"balance_cents": 250}"#)
+        case "/account/delete":
+            guard isSigned(request) else { return Self.problem(401, tokenProblem) }
+            return delete(body)
         default:
             return Self.problem(404, "not_found")
         }
+    }
+
+    private func isSigned(_ request: SessionRequest) -> Bool {
+        !linkIsRevoked && request.headers["Authorization"] == liveAccessToken.map { "Bearer \($0)" }
+    }
+
+    private var tokenProblem: String { linkIsRevoked ? "desktop.link_revoked" : "auth.invalid_token" }
+
+    private func delete(_ body: [String: String]) -> SessionResponse {
+        guard body["code"] == emailCode else { return Self.problem(400, "desktop.invalid_code") }
+        if let totpCode, body["totp_code"] != totpCode {
+            return Self.problem(
+                401, body["totp_code"] == nil ? "desktop.two_factor_required" : "accounts.invalid_second_factor")
+        }
+        return Self.json(200, #"{"deleted_rows": 1, "anonymized_rows": 0}"#)
     }
 
     private func verify(_ body: [String: String]) -> SessionResponse {
@@ -177,6 +202,7 @@ actor FakeServer: SessionTransport {
         }
         linkCode = nil
         linkIsRevoked = false
+        links += 1
         return mint()
     }
 
@@ -209,7 +235,7 @@ actor FakeServer: SessionTransport {
         return Self.json(200, """
             {"token_type": "Bearer", "access_token": "access-\(minted)", "expires_in": 3600,
              "refresh_token": "refresh-\(minted)", "refresh_expires_in": 2592000, "scope": "identity",
-             "link_id": "dl_1", "account": {"email": "person@example.com", "name": "Person"}}
+             "link_id": "dl_\(links)", "account": {"email": "person@example.com", "name": "Person"}}
             """)
     }
 

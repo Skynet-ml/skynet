@@ -1,10 +1,13 @@
 import Foundation
 
-public struct SessionAccount: Codable, Equatable, Sendable {
+public struct SessionAccount: Codable, Hashable, Sendable {
+    /// The id of the link. A new sign-in of the same person has another one.
+    public let id: String
     public let email: String
     public let name: String
 
-    public init(email: String, name: String) {
+    public init(id: String, email: String, name: String) {
+        self.id = id
         self.email = email
         self.name = name
     }
@@ -16,6 +19,7 @@ public enum SessionState: Equatable, Sendable {
         case revoked
         /// The phone did not use the link for too long.
         case expired
+        case accountDeleted
     }
 
     /// The reason is nil when the person signed out or never signed in.
@@ -34,7 +38,6 @@ struct StoredSession: Codable, Equatable {
     var accessToken: String
     var accessExpiresAt: Date
     var refreshToken: String
-    var linkID: String
     var account: SessionAccount
     /// Set from before a refresh request until its new pair is saved. The server gives a new pair again
     /// for the same token and the same id, but reads another id as theft and revokes the link.
@@ -44,8 +47,7 @@ struct StoredSession: Codable, Equatable {
         accessToken = tokens.accessToken
         accessExpiresAt = now.addingTimeInterval(TimeInterval(tokens.expiresIn))
         refreshToken = tokens.refreshToken
-        linkID = tokens.linkID
-        account = SessionAccount(email: tokens.account.email, name: tokens.account.name)
+        account = SessionAccount(id: tokens.linkID, email: tokens.account.email, name: tokens.account.name)
     }
 }
 
@@ -110,9 +112,9 @@ public actor PhoneSession {
     }
 
     /// Returns a token for the next API call, and renews it first when it is old.
-    public func accessToken() async throws -> String {
-        try start()
-        guard let stored else { throw SessionError.signedOut }
+    /// - Parameter sessionID: The id of the `SessionAccount` that makes the call. It fails for an earlier session.
+    public func accessToken(of sessionID: String) async throws -> String {
+        let stored = try current(sessionID)
         // An open refresh must end soon: the server repeats its answer for a limited time only.
         if stored.pendingRefreshID == nil,
             stored.accessExpiresAt.timeIntervalSince(now()) > Self.expiryMargin
@@ -126,11 +128,10 @@ public actor PhoneSession {
     /// - Parameters:
     ///   - rejected: The token of that call.
     ///   - code: The error code of the answer. A revoked link ends the session.
-    public func accessToken(replacing rejected: String, code: String?) async throws -> String {
-        try start()
-        guard let stored else { throw SessionError.signedOut }
+    public func accessToken(of sessionID: String, replacing rejected: String, code: String?) async throws -> String {
+        let stored = try current(sessionID)
         // A late answer to an older token says nothing about the present one.
-        guard stored.accessToken == rejected else { return try await accessToken() }
+        guard stored.accessToken == rejected else { return try await accessToken(of: sessionID) }
         if code == Self.linkRevoked {
             end(.revoked)
             throw SessionError.signedOut
@@ -152,14 +153,21 @@ public actor PhoneSession {
 
     /// Forgets the session after the server deleted the account and its links.
     public func accountWasDeleted() {
-        end(nil)
+        end(.accountDeleted)
     }
 
     func begin(_ tokens: LinkTokens) throws {
         try start()
-        try save(StoredSession(tokens, now: now()))
+        let session = StoredSession(tokens, now: now())
+        try save(session)
         forgetRefresh()
-        publish(.signedIn(SessionAccount(email: tokens.account.email, name: tokens.account.name)))
+        publish(.signedIn(session.account))
+    }
+
+    private func current(_ sessionID: String) throws -> StoredSession {
+        try start()
+        guard let stored, stored.account.id == sessionID else { throw SessionError.signedOut }
+        return stored
     }
 
     private func renewedAccessToken() async throws -> String {
