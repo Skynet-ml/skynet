@@ -110,6 +110,7 @@ type Power = {
 };
 let power: Power;
 let powerAnswers: Array<(value: Power) => void> | null = null;
+let keepAwakeFails = false;
 const bridge = {
   confirm: async (id: string) => {
     confirmed.push(id);
@@ -119,7 +120,11 @@ const bridge = {
     powerAnswers
       ? new Promise<Power>((resolve) => powerAnswers!.push(resolve))
       : Promise.resolve(power),
-  setKeepAwake: async (on: boolean) => (power = { ...power, keepAwake: on }),
+  setKeepAwake: async (on: boolean) => {
+    power = { ...power, keepAwake: on };
+    if (keepAwakeFails) throw new Error("The disk is full.");
+    return power;
+  },
   // The system can refuse: the switch must show what the system says.
   setStartAtLogin: async () =>
     (power = { ...power, login: { supported: true, on: false, blocked: true } }),
@@ -146,6 +151,7 @@ const reset = () => {
   dialogResult = "confirmed";
   routes = {};
   powerAnswers = null;
+  keepAwakeFails = false;
   power = { keepAwake: false, login: { supported: true, on: false, blocked: false } };
   page.skynetDesktop = { phoneControl: bridge, pickPath: async () => "/work/app" };
 };
@@ -366,6 +372,15 @@ void test("start at login shows what the system says, not the wish", async () =>
   await React.act(async () => void dom.window.dispatchEvent(new dom.window.Event("focus")));
   await settle();
   assert.equal(rowSwitch("settings.phone.login.label")?.getAttribute("aria-checked"), "true");
+});
+
+void test("a switch shows what holds also when the change fails", async () => {
+  await mount();
+  await click(rowSwitch("settings.phone.awake.label"));
+  keepAwakeFails = true;
+  await click(rowSwitch("settings.phone.awake.label"));
+  // The computer already lets go, although the desktop app could not store the choice.
+  assert.equal(rowSwitch("settings.phone.awake.label")?.getAttribute("aria-checked"), "false");
 });
 
 void test("a late answer about the system does not replace a newer one", async () => {

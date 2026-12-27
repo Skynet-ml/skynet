@@ -35,10 +35,10 @@ export class KeepAwake {
   }
 
   setEnabled(on: boolean): void {
-    // Off holds at once, also when the disk refuses the file.
-    this.on = on;
-    this.update();
+    // Off holds at once, also when the disk refuses the file. On holds only after the write.
+    if (!on) this.apply(false);
     fs.writeFileSync(this.file, JSON.stringify({ keepAwake: on }), { mode: 0o600 });
+    this.apply(on);
   }
 
   turn(chat: string, running: boolean): void {
@@ -56,6 +56,11 @@ export class KeepAwake {
   /** End the turns that the page reported. */
   endAll(): void {
     this.turns.clear();
+    this.update();
+  }
+
+  private apply(on: boolean): void {
+    this.on = on;
     this.update();
   }
 
