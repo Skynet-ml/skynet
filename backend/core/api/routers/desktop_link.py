@@ -7,6 +7,10 @@ exchanges the single-use code for a ``skyl_`` token pair, refreshes it with
 rotation and reuse detection, and can revoke it. The account owner lists and
 removes linked Macs under ``/settings/desktop-links``.
 
+A phone links through the same routes with the client id ``skynet-mobile``
+(SKY-1709). The client id sets the client kind of the code and of its link, and
+the stored kind decides every later rule.
+
 Codes and tokens are stored only as SHA-256 hashes.
 """
 
@@ -52,6 +56,7 @@ from ..desktop_auth import (
 from ..email_sender import email_configured, send_email
 from ..email_verification import VERIFY_CODE_TTL, issue_verification_code, verification_code_on_cooldown
 from ..errors import DomainError
+from ..phone_auth import CLIENT_KIND_DESKTOP, CLIENT_KIND_PHONE, PHONE_SCOPE, PHONE_SCOPES, is_phone
 from ..rate_limit import RateLimiter, shared_redis_client
 from .accounts import _EMAIL_RE, SIGN_IN_CODE_MINUTES, _normalise_email, complete_email_sign_in
 
@@ -60,11 +65,16 @@ logger = logging.getLogger(__name__)
 _IMAGE_URL_MAX_LENGTH = 2048
 
 DESKTOP_CLIENT_ID = "skynet-desktop"
+PHONE_CLIENT_ID = "skynet-mobile"
+ClientId = Literal["skynet-desktop", "skynet-mobile"]
 LINK_CODE_TTL = timedelta(seconds=60)
 # A retried refresh inside this window (lost response) gets a fresh pair
 # instead of tripping reuse detection. The pair it replaces is superseded, so a
 # later use of that pair's refresh token is still a theft signal.
 REFRESH_REUSE_GRACE = timedelta(seconds=30)
+# A phone can lose the answer and sleep. It proves the retry with the same
+# refresh id instead, and only while nobody used the lost pair (SKY-1709).
+PHONE_REFRESH_RECOVERY = timedelta(hours=24)
 # Matches LOW_BALANCE_USD in frontend/src/features/billing/lib/wallet.ts.
 LOW_BALANCE_CENTS = 50
 
@@ -72,6 +82,28 @@ APP_REDIRECT = "skynet://link/callback"
 # The staging Mac app has its own URL scheme, so a link goes back to the app
 # that asked for it when both apps are installed (SKY-1303).
 APP_REDIRECTS = frozenset({APP_REDIRECT, "skynet-staging://link/callback"})
+PHONE_REDIRECT = "skynet-ios://link/callback"
+
+
+class LinkClient(NamedTuple):
+    """What the server accepts from one client id."""
+
+    kind: str
+    redirects: frozenset[str]
+    default_redirect: str
+    scopes: tuple[str, ...]
+
+
+LINK_CLIENTS: dict[str, LinkClient] = {
+    DESKTOP_CLIENT_ID: LinkClient(CLIENT_KIND_DESKTOP, APP_REDIRECTS, APP_REDIRECT, DESKTOP_SCOPES),
+    PHONE_CLIENT_ID: LinkClient(
+        CLIENT_KIND_PHONE,
+        frozenset({PHONE_REDIRECT, "skynet-ios-staging://link/callback"}),
+        PHONE_REDIRECT,
+        PHONE_SCOPES,
+    ),
+}
+_CLIENT_ID_DOC = "The app that asks for the link. It sets the kind of the link."
 
 # SHA-256 hex of the Mac's hardware id (SKY-1302). Older Mac apps send none.
 _DEVICE_HASH_PATTERN = r"^[0-9a-f]{64}$"
@@ -94,6 +126,7 @@ class LinkAuthorizeRequest(BaseModel):
     )
     device_hash: str | None = Field(default=None, pattern=_DEVICE_HASH_PATTERN, description=_DEVICE_HASH_DOC)
     image: str = Field(default="", description="Profile picture URL of the browser session, if any.")
+    client_id: ClientId = Field(default=DESKTOP_CLIENT_ID, description=_CLIENT_ID_DOC)
 
 
 class LinkAuthorizeResponse(BaseModel):
@@ -123,6 +156,10 @@ class EmailCodeVerifyRequest(BaseModel):
         min_length=1, max_length=128, description="Computer name shown in the list of linked computers."
     )
     device_hash: str | None = Field(default=None, pattern=_DEVICE_HASH_PATTERN, description=_DEVICE_HASH_DOC)
+    client_id: ClientId = Field(default=DESKTOP_CLIENT_ID, description=_CLIENT_ID_DOC)
+    redirect_uri: str | None = Field(
+        default=None, max_length=255, description="The app's link callback. Default: the client's production callback."
+    )
 
 
 class CodeGrantRequest(BaseModel):
@@ -136,6 +173,11 @@ class CodeGrantRequest(BaseModel):
 class RefreshGrantRequest(BaseModel):
     grant_type: Literal["refresh_token"]
     refresh_token: str = Field(max_length=128)
+    refresh_id: str | None = Field(
+        default=None,
+        pattern=r"^[A-Za-z0-9_-]{16,128}$",
+        description="Random id of this refresh, from a phone. A retry with the same token and id replaces a lost pair.",
+    )
 
 
 class LinkAccount(BaseModel):
@@ -198,37 +240,40 @@ class DesktopLinkInfo(BaseModel):
     scopes: list[str]
     created_at: datetime
     last_used_at: datetime | None
+    client_kind: Literal["desktop", "phone"]
 
 
-def _canonical_scopes(raw: str) -> str:
+def _canonical_scopes(raw: str, client: LinkClient) -> str:
     """Validate a space-separated scope string and return it in canonical order.
 
     Args:
         raw: Scope string from the request.
+        client: The client that asks; it gets only its own scopes.
 
     Returns:
-        The scopes in :data:`DESKTOP_SCOPES` order, space-separated.
+        The scopes in the client's order, space-separated.
 
     Raises:
         DomainError: 400 ``desktop.invalid_scope`` for an empty, unknown or
             badly spaced scope.
     """
     requested = raw.split(" ")
-    if not raw or any(scope not in DESKTOP_SCOPES for scope in requested):
+    if not raw or any(scope not in client.scopes for scope in requested):
         raise DomainError("desktop.invalid_scope", status=400)
-    return " ".join(scope for scope in DESKTOP_SCOPES if scope in requested)
+    return " ".join(scope for scope in client.scopes if scope in requested)
 
 
-def _check_redirect(redirect_uri: str) -> None:
-    """Accept only a Mac app's ``skynet://`` or ``skynet-staging://`` link callback.
+def _check_redirect(redirect_uri: str, client: LinkClient) -> None:
+    """Accept only a link callback of the client's own app.
 
     Args:
         redirect_uri: Redirect URI from the request.
+        client: The client that asks.
 
     Raises:
         DomainError: 400 ``desktop.invalid_redirect`` for any other value.
     """
-    if redirect_uri not in APP_REDIRECTS:
+    if redirect_uri not in client.redirects:
         raise DomainError("desktop.invalid_redirect", status=400)
 
 
@@ -306,7 +351,7 @@ def _revoke_same_mac_links(session: Session, link: DesktopLinkModel, now: dateti
     """Revoke the user's other live links from the Mac of ``link``.
 
     Each Mac keeps at most one live link (SKY-1302). Links of other users and
-    links without a hash are never touched.
+    links without a hash are never touched, and a phone never replaces a Mac.
 
     Args:
         session: Open ORM session; the caller commits.
@@ -317,6 +362,7 @@ def _revoke_same_mac_links(session: Session, link: DesktopLinkModel, now: dateti
         select(DesktopLinkModel.id).where(
             DesktopLinkModel.username == link.username,
             DesktopLinkModel.device_hash == link.device_hash,
+            DesktopLinkModel.client_kind == link.client_kind,
             DesktopLinkModel.id != link.id,
             DesktopLinkModel.revoked_at.is_(None),
         )
@@ -408,9 +454,13 @@ def _link_created_notice(link: DesktopLinkModel) -> LinkNotice:
     Returns:
         The ``(to, subject, body, html)`` of the notice.
     """
-    linked = f'The computer "{link.device_name}" is now linked to your Skynet account.'
-    action = "If you did not link this computer, open Settings > Security on the Skynet website and remove it."
-    subject = "A computer was linked to your Skynet account"
+    device, subject = (
+        ("iPhone", "An iPhone was linked to your Skynet account")
+        if is_phone(link.client_kind)
+        else ("computer", "A computer was linked to your Skynet account")
+    )
+    linked = f'The {device} "{link.device_name}" is now linked to your Skynet account.'
+    action = f"If you did not link this {device}, open Settings > Security on the Skynet website and remove it."
     button = ("Open Settings", absolute_url(_SECURITY_SETTINGS_PATH))
     html_body = _notice_html(subject, f"{linked} {action}", "warn", button)
     return LinkNotice(link.username, subject, f"{linked}\n\n{action}", html_body)
@@ -425,12 +475,13 @@ def _link_reuse_notice(link: DesktopLinkModel) -> LinkNotice:
     Returns:
         The ``(to, subject, body, html)`` of the notice.
     """
+    device = "iPhone" if is_phone(link.client_kind) else "computer"
     removed = (
-        f'Skynet removed the link to the computer "{link.device_name}". '
-        "An old sign-in token of this computer was used again. Someone can have a copy of it."
+        f'Skynet removed the link to the {device} "{link.device_name}". '
+        f"An old sign-in token of this {device} was used again. Someone can have a copy of it."
     )
-    action = "To continue, link the computer again from the Skynet app."
-    subject = "Skynet removed a linked computer"
+    action = f"To continue, link the {device} again from the Skynet app."
+    subject = f"Skynet removed a linked {device}"
     # No button: the Mac links again from the Mac app, not from a web page.
     html_body = _notice_html(subject, f"{removed} {action}", "bad", None)
     return LinkNotice(link.username, subject, f"{removed}\n\n{action}", html_body)
@@ -497,7 +548,42 @@ def _link_info(link: DesktopLinkModel) -> DesktopLinkInfo:
         scopes=link.scopes.split(),
         created_at=as_utc(link.created_at),
         last_used_at=as_utc(link.last_used_at) if link.last_used_at is not None else None,
+        client_kind=CLIENT_KIND_PHONE if is_phone(link.client_kind) else CLIENT_KIND_DESKTOP,
     )
+
+
+def _refresh_retry_allowed(
+    session: Session, link: DesktopLinkModel, row: DesktopTokenModel, refresh_id: str | None, age: timedelta
+) -> bool:
+    """Return whether a used refresh token may replace the pair it minted.
+
+    The caller holds the link lock, so no other refresh changes the answer.
+
+    Args:
+        session: Open ORM session.
+        link: The locked link.
+        row: The presented refresh token, already rotated.
+        refresh_id: The refresh id of this call, if any.
+        age: Time since the token was rotated.
+
+    Returns:
+        True inside the grace window when the new refresh token is unused, for
+        a Mac and for a phone that sent no refresh id both times. True for a
+        phone with the same refresh id inside the recovery window, when no
+        token of the new pair is used.
+    """
+    used = select(func.count()).where(
+        DesktopTokenModel.parent_hash == row.token_hash, DesktopTokenModel.used_at.is_not(None)
+    )
+    if is_phone(link.client_kind) and (refresh_id is not None or row.refresh_id_hash is not None):
+        same_id = (
+            refresh_id is not None
+            and row.refresh_id_hash is not None
+            and secrets.compare_digest(hash_api_token(refresh_id), row.refresh_id_hash)
+        )
+        return same_id and age <= PHONE_REFRESH_RECOVERY and not session.scalar(used)
+    successor_used = session.scalar(used.where(DesktopTokenModel.kind == TOKEN_KIND_REFRESH))
+    return not successor_used and age <= REFRESH_REUSE_GRACE
 
 
 def _add_link_code(
@@ -509,6 +595,7 @@ def _add_link_code(
     scopes: str,
     device_name: str,
     device_hash: str | None,
+    client_kind: str,
     now: datetime,
 ) -> str:
     """Add a single-use link code for ``username`` and return it.
@@ -521,6 +608,7 @@ def _add_link_code(
         scopes: Canonical scope string.
         device_name: Mac name shown in Linked Macs.
         device_hash: Hashed hardware id of the Mac, if the Mac sent one.
+        client_kind: Kind of the client that asked; the link gets it.
         now: Current UTC time.
 
     Returns:
@@ -536,6 +624,7 @@ def _add_link_code(
             scopes=scopes,
             device_name=device_name,
             device_hash=device_hash,
+            client_kind=client_kind,
             created_at=now,
             expires_at=now + LINK_CODE_TTL,
         )
@@ -593,8 +682,10 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                     _revoke_link(session, code.link_id, now)
                     session.commit()
                 raise DomainError("desktop.invalid_grant", status=400)
+            client = LINK_CLIENTS.get(body.client_id)
             matches = (
-                body.client_id == DESKTOP_CLIENT_ID
+                client is not None
+                and client.kind == code.client_kind
                 and body.redirect_uri == code.redirect_uri
                 and secrets.compare_digest(_s256(body.code_verifier), code.code_challenge)
             )
@@ -615,6 +706,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                 created_at=now,
                 absolute_expires_at=now + LINK_ABSOLUTE_TTL,
                 device_hash=code.device_hash,
+                client_kind=code.client_kind,
             )
             session.add(link)
             if link.device_hash is not None:
@@ -637,8 +729,8 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
         Raises:
             DomainError: 400 ``desktop.invalid_grant`` for an unknown, expired
                 or non-refresh token; 401 ``desktop.link_revoked`` for a dead
-                link, a superseded refresh token, or a reuse outside the grace
-                window; 429.
+                link, a superseded refresh token, or a reuse that
+                :func:`_refresh_retry_allowed` refuses; 429.
         """
         now = datetime.now(UTC)
         with Session(job_store.engine) as session:
@@ -655,23 +747,14 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
             # The idle rule of link_is_live is left out on purpose: the
             # presented token decides it below, and an idle-expired token keeps
             # its 400 desktop.invalid_grant answer.
-            if link is None or link.revoked_at is not None or as_utc(link.absolute_expires_at) <= now:
+            if link is None or row is None or link.revoked_at is not None or as_utc(link.absolute_expires_at) <= now:
                 raise DomainError("desktop.link_revoked", status=401)
             _limit(f"desktop-link-refresh:{link.id}", limit=60, window_seconds=3600)
             if row.superseded_at is not None:
                 # A grace retry replaced this pair, so the honest Mac never holds it.
                 _revoke_for_reuse(session, link, now)
             if row.used_at is not None:
-                successor_used = session.scalar(
-                    select(func.count())
-                    .select_from(DesktopTokenModel)
-                    .where(
-                        DesktopTokenModel.parent_hash == token_hash,
-                        DesktopTokenModel.kind == TOKEN_KIND_REFRESH,
-                        DesktopTokenModel.used_at.is_not(None),
-                    )
-                )
-                if successor_used or now - as_utc(row.used_at) > REFRESH_REUSE_GRACE:
+                if not _refresh_retry_allowed(session, link, row, body.refresh_id, now - as_utc(row.used_at)):
                     _revoke_for_reuse(session, link, now)
                 # The caller cannot be told from a thief here. Kill the access
                 # token of the replaced pair, and keep its refresh row as a
@@ -691,6 +774,8 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                 raise DomainError("desktop.invalid_grant", status=400)
             else:
                 row.used_at = now
+                if body.refresh_id is not None and is_phone(link.client_kind):
+                    row.refresh_id_hash = hash_api_token(body.refresh_id)
             response = _mint_pair(session, link, token_hash, now)
             session.commit()
         return response
@@ -720,8 +805,9 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
         """
         _require_session(request)
         _limit(f"desktop-link-authorize:{user.username}", limit=10, window_seconds=3600)
-        _check_redirect(body.redirect_uri)
-        scopes = _canonical_scopes(body.scope)
+        client = LINK_CLIENTS[body.client_id]
+        _check_redirect(body.redirect_uri, client)
+        scopes = _canonical_scopes(body.scope, client)
         device_name = body.device_name.strip()
         if not device_name:
             raise DomainError("desktop.invalid_device_name", status=400)
@@ -745,6 +831,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                 scopes=scopes,
                 device_name=device_name,
                 device_hash=body.device_hash,
+                client_kind=client.kind,
                 now=now,
             )
             session.commit()
@@ -812,18 +899,21 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
 
         Returns:
             A single-use link code for ``/desktop/link/token`` with the
-            ``skynet://`` redirect.
+            requested redirect, or the client's production redirect.
 
         Raises:
-            DomainError: 400 ``desktop.invalid_code``, ``desktop.invalid_scope``
-                or ``desktop.invalid_device_name``; 401
+            DomainError: 400 ``desktop.invalid_code``, ``desktop.invalid_scope``,
+                ``desktop.invalid_redirect`` or ``desktop.invalid_device_name``; 401
                 ``desktop.two_factor_required`` or
                 ``accounts.invalid_second_factor``; 429; 503 when sign-ups or monthly users are at their cap.
         """
         _limit(f"desktop-email-verify:{_client_address(request)}", limit=30, window_seconds=3600)
         email = _normalise_email(body.email)
         _limit(f"desktop-email-verify:{email}", limit=10, window_seconds=3600)
-        scopes = _canonical_scopes(body.scope)
+        client = LINK_CLIENTS[body.client_id]
+        redirect_uri = client.default_redirect if body.redirect_uri is None else body.redirect_uri
+        _check_redirect(redirect_uri, client)
+        scopes = _canonical_scopes(body.scope, client)
         device_name = body.device_name.strip()
         if not device_name:
             raise DomainError("desktop.invalid_device_name", status=400)
@@ -845,10 +935,11 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
                 session,
                 email,
                 code_challenge=body.code_challenge,
-                redirect_uri=APP_REDIRECT,
+                redirect_uri=redirect_uri,
                 scopes=scopes,
                 device_name=device_name,
                 device_hash=body.device_hash,
+                client_kind=client.kind,
                 now=now,
             )
             session.commit()
@@ -915,7 +1006,7 @@ def create_desktop_link_router(*, job_store) -> APIRouter:
             name=account.name,
             image=image,
             link_id=principal.link_id,
-            scopes=[scope for scope in DESKTOP_SCOPES if scope in principal.scopes],
+            scopes=[scope for scope in (*DESKTOP_SCOPES, PHONE_SCOPE) if scope in principal.scopes],
             device_name=principal.device_name,
         )
 

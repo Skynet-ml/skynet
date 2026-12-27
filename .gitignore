@@ -55,6 +55,21 @@ CLAUDE.md
 !frontend/public/apple-icon.png
 !backend/core/api/static/scalar/favicon.png
 !plugins/*/assets/*.png
+!ios/App/Resources/Assets.xcassets/AppIcon.appiconset/*.png
+
+# iOS: signing files, the XcodeGen project, generator output and build output
+*.p8
+*.p12
+*.mobileprovision
+*.ipa
+ios/*.xcodeproj
+ios/**/Generated/
+ios/**/.build/
+ios/Packages/*/Package.resolved
+ios/**/.swiftpm/
+ios/**/DerivedData/
+*.xcarchive
+*.xcresult
 
 # Environment variables (NEVER commit secrets)
 .env

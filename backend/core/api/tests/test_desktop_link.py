@@ -1378,7 +1378,7 @@ def test_linked_macs_list_and_remove(harness: Any) -> None:
     assert listed.status_code == 200
     rows = listed.json()
     assert {row["link_id"] for row in rows} == {first["link_id"], second["link_id"]}
-    assert set(rows[0]) == {"link_id", "device_name", "scopes", "created_at", "last_used_at"}
+    assert set(rows[0]) == {"link_id", "device_name", "scopes", "created_at", "last_used_at", "client_kind"}
 
     session_user.username = "mallory@example.test"
     assert client.get("/settings/desktop-links").json() == []
@@ -1638,6 +1638,7 @@ def test_account_export_lists_desktop_links_without_secrets(harness: Any) -> Non
         "last_used_at",
         "revoked_at",
         "absolute_expires_at",
+        "client_kind",
     }
     assert rows[first["link_id"]]["device_name"] == "Alice's MacBook Pro"
     assert rows[first["link_id"]]["scopes"] == ALL_SCOPES.split()
