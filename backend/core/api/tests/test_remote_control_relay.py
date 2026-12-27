@@ -1332,6 +1332,64 @@ async def test_a_full_batch_of_one_message_passes(home: Home, monkeypatch: pytes
 
 
 @needs_redis
+@pytest.mark.parametrize("kind", ["phone", "pairing", "computer"])
+async def test_a_loop_of_new_streams_is_refused_and_a_reconnect_is_not(
+    home: Home, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """Each new session counts. The refusal leaves the open stream alone and sends nothing to the computer."""
+    monkeypatch.setattr(relay, "NEW_STREAMS_PER_MINUTE", 3, raising=False)
+    new_phone = _phone_link(home.engine)
+
+    async def open_again(copy: str, after: str | None = None) -> Sse:
+        """Open the stream under test."""
+        if kind == "computer":
+            return await home.computer(copy, after)
+        if kind == "phone":
+            return await home.reader(copy, after)
+        return await open_sse(home.client, f"{copy}/remote-control/pairing", new_phone.headers, after)
+
+    computer = None if kind == "computer" else await home.computer()
+    if computer:
+        await computer.next("ready")
+    copies = [home.first, home.second]
+    for number in range(3):
+        stream = await open_again(copies[number % 2])
+        await stream.next("ready")
+        if computer:
+            await computer.next("phone_connected")
+    limited = (429, "remote.stream_rate")
+    for number in range(3):
+        with pytest.raises(SseError) as refused:
+            await open_again(copies[number % 2])
+        assert refused.value.answer == limited
+    await stream.quiet()
+    assert not stream.ended.is_set()
+    # A phone that changes its network continues, as often as it must.
+    for number in range(5):
+        await stream.close()
+        stream = await open_again(copies[number % 2], stream.last_id)
+        assert (await stream.next("ready"))["resumed"] is True
+    # A wrong cursor starts no session, so it counts nothing and tells nobody.
+    for after in ("junk", f"{'0' * 16}.1-0"):
+        with pytest.raises(SseError) as refused:
+            await open_again(home.first, after)
+        assert refused.value.answer == (410, "remote.cursor_expired")
+    if computer:
+        await computer.quiet()
+
+
+async def test_a_limit_tells_when_to_try_again(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer has the seconds in the error and in the standard header."""
+    monkeypatch.setattr(relay, "NEW_STREAMS_PER_MINUTE", 0, raising=False)
+    passes = relay.Relay(_Store(engine), MemoryStore())
+    with pytest.raises(DomainError) as refused:
+        await passes.pairing_stream(ALICE, _phone_link(engine).id, None)
+    wait = refused.value.params["retry_after"]
+    assert 0 < wait <= 60
+    assert refused.value.headers == {"Retry-After": str(wait)}
+
+
+@needs_redis
 async def test_the_backlog_of_one_phone_does_not_stop_another_phone(
     home: Home, monkeypatch: pytest.MonkeyPatch
 ) -> None:

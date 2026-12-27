@@ -109,6 +109,9 @@ PHONE_SHARE_MESSAGES = 400
 # File parts and terminal input come many at a time: a picture of 5 MB is 40 parts, and each key press is one input.
 PARTS_PER_MINUTE = 600
 PAIRING_SECONDS = 300
+# New sessions for each mailbox. A change of the network continues with a cursor and does not count, so this has room
+# for a phone that also loses its session each 3 seconds.
+NEW_STREAMS_PER_MINUTE = 20
 
 _READ_COUNT = 8
 _READ_WAIT_SECONDS = 1.0
@@ -408,6 +411,21 @@ def _refuse_cursor() -> NoReturn:
 def _unavailable() -> DomainError:
     """Build the answer for a relay that cannot pass messages now."""
     return DomainError("remote.unavailable", status=503)
+
+
+def _too_many(code: str, wait: int) -> DomainError:
+    """Build the refusal of a limit.
+
+    Args:
+        code: The code of the limit.
+        wait: Seconds until its window ends.
+
+    Returns:
+        The 429, with the seconds in the error and in the standard header.
+    """
+    error = DomainError(code, status=429, params={"retry_after": wait})
+    error.headers = {"Retry-After": str(wait)}
+    return error
 
 
 def _box(*parts: str) -> str:
@@ -1691,6 +1709,14 @@ class Relay:
     ) -> RelayStream:
         """Check the caller and attach a new stream.
 
+        Each new session tells the other side, so a device can start only
+        ``NEW_STREAMS_PER_MINUTE`` of them for each mailbox. This is a mailbox
+        for each phone link and computer, one for each phone link that pairs,
+        and one for each computer. A refused open does not touch the stream
+        that is open now. An open with a cursor starts no session, tells
+        nobody and does not count: a good cursor continues, so a phone can
+        change its network at any rate, and a wrong one gets 410.
+
         Args:
             box: The mailbox.
             last_event_id: The ``Last-Event-ID`` of the device, if any.
@@ -1701,10 +1727,18 @@ class Relay:
 
         Returns:
             The stream.
+
+        Raises:
+            DomainError: 429 ``remote.stream_rate``, 410
+                ``remote.cursor_expired``, or a refusal of :func:`check_streams`.
         """
         store = self._require_store()
         access = await run_in_threadpool(self._read, stream_access, key)
         cursor = Cursor.read(last_event_id) if last_event_id else None
+        if cursor is None:
+            opens = Limit("remote.stream_rate", _box("open", box), 1, NEW_STREAMS_PER_MINUTE, 60)
+            if (refused := await store.take([opens])) is not None:
+                raise _too_many(*refused)
         reader = secrets.token_hex(8)
         place = await store.attach(box, reader, cursor, ttl)
         try:
@@ -1960,8 +1994,7 @@ class Relay:
             key = _box("tries", username, computer, offer)
             limits.insert(0, Limit("remote.pairing_tries", key, tries, tries_most, PAIRING_SECONDS))
         if (refused := await store.take(limits)) is not None:
-            code, wait = refused
-            raise DomainError(code, status=429, params={"retry_after": wait})
+            raise _too_many(*refused)
         return store
 
     async def _audit_refusal(
