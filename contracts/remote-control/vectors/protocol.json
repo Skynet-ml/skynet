@@ -42,6 +42,7 @@
     "events_missing",
     "not_allowed",
     "not_supported",
+    "server_needed",
     "not_found",
     "failed"
   ],

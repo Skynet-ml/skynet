@@ -108,6 +108,8 @@ class Code(StrEnum):
     EVENTS_MISSING = "events_missing"
     NOT_ALLOWED = "not_allowed"
     NOT_SUPPORTED = "not_supported"
+    # On the direct route, when the computer has no fresh list of removed phones from the server.
+    SERVER_NEEDED = "server_needed"
     NOT_FOUND = "not_found"
     FAILED = "failed"
 
