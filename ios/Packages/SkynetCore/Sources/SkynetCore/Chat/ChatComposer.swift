@@ -114,8 +114,9 @@ public final class ChatComposer {
     private let timeZone: @MainActor () -> String
     private var isStarted = false
 
-    /// The newest message that is not accepted. A send with the same content is the same message.
-    private var unsent: Unsent?
+    /// The messages that can have arrived and that no chat shows yet, and the newest one that was refused. A send
+    /// with the same content is the same message. Another send never ends the record of a lost one.
+    private var unsent: [Unsent] = []
     /// The keys of the turns that this phone started, by the turn's id. A turn can come back after its stop failed
     /// on the server, so no key goes.
     private var turnKeys: [String: String] = [:]
@@ -152,6 +153,8 @@ public final class ChatComposer {
         var draft: String?
         /// It is the newest message of the chat, sent again after its turn failed.
         var replacesLast = false
+        /// It began a new chat.
+        var isNewChat = false
     }
 
     /// What the person picked at the time of the tap.
@@ -269,7 +272,7 @@ public final class ChatComposer {
 
     /// Whether `sendAgain` can send: the message can have arrived, and nothing shows that it did.
     public var canSendAgain: Bool {
-        action == .none(.notConfirmed) || (action == .check && unsent?.isMissing == true)
+        action == .none(.notConfirmed) || (action == .check && lost.allSatisfy(\.isMissing))
     }
 
     /// Send the draft although the earlier message can have arrived. The agent can then get it two times, and in a
@@ -282,14 +285,20 @@ public final class ChatComposer {
 
     /// A server that does not know the id of a message would make a second chat and a second paid turn.
     private var mustLook: Bool {
-        chat.state.conversationID == nil && !client.repeatsSends && unsent?.canHaveArrived == true
+        chat.state.conversationID == nil && !client.repeatsSends && !lost.isEmpty
     }
 
-    /// Whether the composer holds something that only this phone knows: a draft, a message on its way or the key of
-    /// a running turn. Keep it then, also when its page closes.
+    private var lost: [Unsent] { unsent.filter(\.canHaveArrived) }
+
+    /// Whether the composer holds something that only this phone knows: a draft, answers, the settings of a new chat,
+    /// a message on its way or the key of a running turn. Keep it then, also when its page closes.
     public var holdsWork: Bool {
         !typed.isEmpty || !state.files.isEmpty || state.isSending || state.isCompacting || !state.steers.isEmpty
-            || unsent?.canHaveArrived == true || liveKey != nil
+            || !lost.isEmpty || liveKey != nil || state.question?.hasAnswer == true || (isNewChat && hasSettings)
+    }
+
+    private var hasSettings: Bool {
+        state.place != ChatPlace() || state.model != nil || state.trustMode != .standard
     }
 
     /// Send the newest message again after its turn failed. The new turn takes the place of the failed one, as on
@@ -343,31 +352,30 @@ public final class ChatComposer {
         }
         let message = withCards(text, files)
         let mediaIDs = last?.media.compactMap(\.id) ?? files.compactMap(\.stored?.id)
-        var sent: Unsent
-        if let unsent, unsent.message == message, unsent.mediaIDs == mediaIDs,
-            unsent.replacesLast == (last != nil)
-        {
-            sent = unsent
-        } else {
-            sent = Unsent(message: message, mediaIDs: mediaIDs, after: chat.newestMessageID)
-        }
+        let isNew = chat.state.conversationID == nil
+        var sent =
+            unsent.first { $0.message == message && $0.mediaIDs == mediaIDs && $0.replacesLast == (last != nil) }
+            ?? Unsent(message: message, mediaIDs: mediaIDs, after: chat.newestMessageID)
         // The first time stays: the first send can still make its chat.
         if !sent.canHaveArrived { sent.before = before }
-        (sent.draft, sent.isMissing, sent.replacesLast) = (draft, false, last != nil)
-        unsent = sent
-        if sent.canHaveArrived, !client.repeatsSends, chat.state.conversationID != nil {
+        (sent.draft, sent.isMissing, sent.replacesLast, sent.isNewChat) = (draft, false, last != nil, isNew)
+        unsent.removeAll { !$0.canHaveArrived || $0.turnID == sent.turnID }
+        unsent.append(sent)
+        if !lost.isEmpty, !client.repeatsSends, !isNew {
             // This server would start a second paid turn, so the stored chat must say first that it has no message.
-            let newest = chat.newestMessageID
+            // It also must show a lost message before another one goes: the person did not see its turn.
+            // A reply that streamed here gets its own id only now, so the messages that start turns count.
+            let newest = chat.newestTurnMessage?.id
             guard await chat.reload() else {
                 state.notice = .notConfirmed
                 return
             }
-            if chat.hasMessage(message.text, after: sent.after) {
+            if sent.canHaveArrived, isStored(sent) {
                 // The turn that runs can belong to a newer message of another device.
                 accept(sent, turnID: chat.newestTurnMessage?.text == message.text ? chat.state.turnID : nil)
                 return
             }
-            guard chat.newestMessageID == newest, chat.state.turnID == nil else {
+            guard chat.newestTurnMessage?.id == newest, chat.state.turnID == nil else {
                 state.notice = .newerMessages
                 return
             }
@@ -382,7 +390,6 @@ public final class ChatComposer {
             ])
             return ChatToolMedia(&fields)
         }
-        let isNew = chat.state.conversationID == nil
         do {
             let turnID = try await chat.send(
                 row, replacesLast: sent.replacesLast, client.send(request(sent, row.media, options)))
@@ -391,12 +398,42 @@ public final class ChatComposer {
                 if isNew { state.notice = .sentBefore } else { await chat.refresh() }
             }
         } catch {
-            await refuse(ChatFailure(error))
+            await refuse(ChatFailure(error), sent)
         }
+    }
+
+    private func isStored(_ sent: Unsent) -> Bool {
+        chat.hasMessage(sent.message.text, media: sent.mediaIDs, after: sent.after)
+    }
+
+    /// Forget the lost messages that the chat shows now. A draft that still holds one goes, so that no tap sends it
+    /// a second time.
+    private func endLostMessages() {
+        guard !state.isSending, chat.state.conversationID != nil else { return }
+        for sent in lost where !sent.isNewChat && isStored(sent) {
+            unsent.removeAll { $0.turnID == sent.turnID }
+            if let id = chat.state.turnID, chat.newestTurnMessage?.text == sent.message.text {
+                turnKeys[id] = sent.steerKey
+            }
+            guard sent.draft == state.text, state.files.map({ $0.stored?.id }) == sent.mediaIDs else { continue }
+            emptyDraft(sent)
+            if state.notice == .notConfirmed || state.notice == .newerMessages { state.notice = nil }
+        }
+    }
+
+    private func emptyDraft(_ sent: Unsent) {
+        state.files.removeAll { file in
+            guard let id = file.stored?.id, sent.mediaIDs.contains(id) else { return false }
+            cards[file.id] = nil
+            return true
+        }
+        if state.text == sent.draft { state.text = "" }
     }
 
     private func endSending() {
         state.isSending = false
+        // Before the held texts change the draft.
+        endLostMessages()
         let held = held
         self.held = []
         for item in held {
@@ -409,32 +446,37 @@ public final class ChatComposer {
     /// The time of the newest change in the person's chats, when the draft may go. Nil when it must stay: the lost
     /// message is found, nobody can say where it is, or the person did not ask to send again.
     private func lookForLostMessage(isAgain: Bool) async -> Date? {
-        let lost = unsent.flatMap { $0.canHaveArrived ? $0 : nil }
+        // The one of the draft first.
+        let lost = lost.filter { $0.draft == state.text } + lost.reversed().filter { $0.draft != state.text }
         do {
             let chats = try await client.history.chats(search: "", limit: ChatHistoryClient.largestPage, offset: 0)
                 .compactMap { $0 }
             let newest = chats.compactMap(\.updatedAt).max() ?? .distantPast
-            guard let lost, let before = lost.before else { return newest }
-            var found: [ChatPage] = []
-            for summary in chats where summary.createdAt.map({ $0 > before }) ?? false {
+            guard let before = lost.map({ $0.before ?? .distantPast }).min() else { return newest }
+            var pages: [(page: ChatPage, created: Date)] = []
+            for summary in chats {
+                guard let created = summary.createdAt, created > before else { continue }
                 let page = try await client.history.page(summary.id, limit: ChatModel.pageSize, before: nil)
-                if !page.hasMore, let first = page.messages.first, first.role == .user, first.text == lost.message.text,
-                    first.media.compactMap(\.id) == lost.mediaIDs
-                {
-                    found.append(page)
+                pages.append((page, created))
+            }
+            for sent in lost {
+                let found = pages.filter { page, created in
+                    guard !page.hasMore, let first = page.messages.first else { return false }
+                    return created > sent.before ?? .distantPast && first.role == .user
+                        && first.text == sent.message.text && first.media.compactMap(\.id) == sent.mediaIDs
+                }
+                // Two chats with the same words are no proof: another device can have made one of them.
+                if found.count == 1 {
+                    chat.openStored(found[0].page)
+                    accept(sent, turnID: chat.state.turnID)
+                    return nil
                 }
             }
-            // Two chats with the same words are no proof: another device can have made one of them.
-            if found.count == 1 {
-                chat.openStored(found[0])
-                accept(lost, turnID: chat.state.turnID)
-                return nil
-            }
-            unsent?.isMissing = true
+            for index in unsent.indices where unsent[index].canHaveArrived { unsent[index].isMissing = true }
             if isAgain { return newest }
             state.notice = .notFound
         } catch {
-            state.notice = lost == nil ? .notSent(ChatFailure(error)) : .notConfirmed
+            state.notice = lost.isEmpty ? .notSent(ChatFailure(error)) : .notConfirmed
         }
         return nil
     }
@@ -469,23 +511,22 @@ public final class ChatComposer {
 
     /// The server has the message, so the draft can go. Text that the person wrote in the meantime stays.
     private func accept(_ sent: Unsent, turnID: String?) {
-        unsent = nil
+        // A lost message that began a new chat has a chat of its own, and this one never shows it.
+        let isStored = chat.state.conversationID != nil
+        unsent.removeAll { $0.turnID == sent.turnID || ($0.isNewChat && isStored) }
         if let turnID { turnKeys[turnID] = sent.steerKey }
         (unsureSteers, readSteers, steerTexts) = ([], [], [:])
         state.approvals = []
         state.question = nil
-        state.files.removeAll { file in
-            guard let id = file.stored?.id, sent.mediaIDs.contains(id) else { return false }
-            cards[file.id] = nil
-            return true
-        }
-        if state.text == sent.draft { state.text = "" }
+        emptyDraft(sent)
     }
 
-    private func refuse(_ failure: ChatFailure) async {
+    private func refuse(_ failure: ChatFailure, _ sent: Unsent) async {
         switch failure {
         case .unreachable, .unreadable:
-            unsent?.canHaveArrived = true
+            for index in unsent.indices where unsent[index].turnID == sent.turnID {
+                unsent[index].canHaveArrived = true
+            }
             state.notice = .notConfirmed
         case .refused(402, _), .refused(_, "billing.insufficient_funds"):
             state.notice = .emptyBalance
@@ -778,6 +819,7 @@ public final class ChatComposer {
     }
 
     private func chatChanged() {
+        endLostMessages()
         syncApprovals()
         // The card keeps its picks while the live copy of the chat becomes the stored one.
         if chat.state.question?.id != state.question?.id {
@@ -845,7 +887,7 @@ public final class ChatComposer {
         uploads.removeValue(forKey: id)?.task.cancel()
         cards[id] = nil
         // A message that can have arrived still needs the file.
-        guard let stored, unsent.map({ $0.canHaveArrived && $0.mediaIDs.contains(stored) }) != true else { return }
+        guard let stored, !lost.contains(where: { $0.mediaIDs.contains(stored) }) else { return }
         Task { try? await client.deleteFile(stored) }
     }
 

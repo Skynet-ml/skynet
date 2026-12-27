@@ -213,9 +213,12 @@ public final class ChatModel {
     /// The newest stored message on the screen.
     var newestMessageID: Int? { chat.messages.compactMap(\.id).max() }
 
-    /// Whether the chat holds a message with this text that came after the message `id`.
-    func hasMessage(_ text: String, after id: Int?) -> Bool {
-        chat.messages.contains { $0.startsTurn && $0.text == text && ($0.id ?? 0) > (id ?? 0) }
+    /// Whether the chat holds a message with this text and these files that came after the message `id`.
+    func hasMessage(_ text: String, media: [String], after id: Int?) -> Bool {
+        (older + chat.messages).contains {
+            $0.startsTurn && ($0.id ?? 0) > (id ?? 0) && $0.text == text
+                && Set($0.media.compactMap(\.id)) == Set(media)
+        }
     }
 
     /// The message that began the newest turn.
