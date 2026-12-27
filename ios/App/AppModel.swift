@@ -53,6 +53,10 @@ final class AppModel {
                 notice = nil
                 signedIn = AppSession(account: account, environment: environment)
             case .signedOut(let reason):
+                // After a lost link the same person comes back, and an open start must not run a second time.
+                if let signedIn, reason == nil || reason == .accountDeleted {
+                    RunSetupStore(account: signedIn.account.email).removeAll()
+                }
                 signedIn = nil
                 signIn = SignInModel(flow: environment.makeSignInFlow())
                 // Without a reason the person signed out, and `signOut` can have set a notice before.

@@ -96,6 +96,30 @@ import Testing
         }
     }
 
+    @Test(arguments: [true, false]) func onlyAWantedSignOutClearsTheRunSetupsOnThePhone(isWanted: Bool) async throws {
+        let launch = Launch()
+        // The other tests share the saved values of the app, so this person is only here.
+        let email = "setup-\(isWanted)@example.com"
+        await launch.server.set(
+            "/desktop/link/token", 200,
+            #"{"access_token": "a", "expires_in": 3600, "refresh_token": "r", "link_id": "dl_1", "#
+                + #""account": {"email": "\#(email)", "name": "Person"}}"#)
+        let setups = RunSetupStore(account: email)
+        defer { setups.removeAll() }
+        try await launch.run {
+            try await launch.signIn()
+            setups.recent = [RunSetupPick(repository: "octo/parser", branch: "main")]
+            if isWanted {
+                #expect(await launch.model.signOut())
+            } else {
+                await launch.server.set("/billing/wallet", 401, #"{"code": "desktop.link_revoked"}"#)
+                await launch.model.signedIn?.balance.load()
+            }
+            try await launch.wait { launch.model.screen == .signIn }
+            #expect(setups.recent.isEmpty == isWanted)
+        }
+    }
+
     @Test func signOutWithoutTheServerSaysThatTheLinkCanStay() async throws {
         let launch = Launch()
         try await launch.run {
