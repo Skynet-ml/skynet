@@ -1,9 +1,144 @@
 import XCTest
 
+/// Uses the server inside the development build, `App/Development/FakeServer.swift`.
 final class SmokeTests: XCTestCase {
-    @MainActor func testTheAppStarts() {
+    private static let wait: TimeInterval = 30
+
+    override func setUp() { continueAfterFailure = false }
+
+    @MainActor private func launch(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
+        app.launchArguments = ["-fakeServer", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"] + arguments
         app.launch()
-        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 30))
+        return app
     }
+
+    @MainActor private func type(_ text: String, in app: XCUIApplication) {
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: Self.wait))
+        field.tap()
+        field.typeText(text)
+    }
+
+    @MainActor private func signIn(_ app: XCUIApplication) {
+        type("person@example.com", in: app)
+        app.buttons["submit-email"].tap()
+        XCTAssertTrue(app.buttons["submit-code"].waitForExistence(timeout: Self.wait))
+        type("123456", in: app)
+        app.buttons["submit-code"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Runs"].waitForExistence(timeout: Self.wait))
+    }
+
+    @MainActor func testAPersonSignsInAndSeesFourTabs() {
+        let app = launch()
+        signIn(app)
+        for tab in ["Runs", "Chat", "Inbox", "Account"] {
+            app.tabBars.buttons[tab].tap()
+            XCTAssertTrue(app.navigationBars[tab].waitForExistence(timeout: Self.wait))
+        }
+        app.scrollUntilHittable("sign-out").tap()
+        app.alerts.buttons["Sign out"].tap()
+        XCTAssertTrue(app.buttons["submit-email"].waitForExistence(timeout: Self.wait))
+    }
+
+    @MainActor func testAPersonDeletesTheAccount() {
+        let app = launch()
+        signIn(app)
+        app.tabBars.buttons["Account"].tap()
+        app.scrollUntilHittable("delete-account").tap()
+        XCTAssertTrue(app.buttons["send-delete-code"].waitForExistence(timeout: Self.wait))
+        app.buttons["send-delete-code"].tap()
+        XCTAssertTrue(app.buttons["submit-code"].waitForExistence(timeout: Self.wait))
+        type("123456", in: app)
+        app.buttons["submit-code"].tap()
+        XCTAssertTrue(app.element(saying: "Your account was deleted.").waitForExistence(timeout: Self.wait))
+    }
+
+    @MainActor func testAPhoneRemovedOnTheWebGoesToSignInOnReturn() {
+        // The tabs get the first answer, and the return to the app gets the second one.
+        let app = launch("-fakeWalletErrors", "billing.insufficient_funds:402,desktop.link_revoked:401")
+        signIn(app)
+        app.tabBars.buttons["Account"].tap()
+        XCTAssertTrue(app.element(saying: "Your balance is too low for this.").waitForExistence(timeout: Self.wait))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.element(saying: "This phone is no longer signed in.").waitForExistence(timeout: Self.wait))
+        XCTAssertTrue(app.buttons["submit-email"].exists)
+    }
+
+    @MainActor func testAnOldVersionSeesOnlyTheUpdateScreen() {
+        let app = launch("-fakeMinimumVersion", "999.0.0")
+        XCTAssertTrue(app.staticTexts["Update required"].waitForExistence(timeout: Self.wait))
+        XCTAssertFalse(app.buttons["submit-email"].exists)
+    }
+
+    /// Each money code of the backend and one unknown code. `BalanceTests` in SkynetCore has the same codes.
+    ///
+    /// Codes that come without an HTTP error have 409 here, because only 402 changes the text. Two texts in
+    /// sequence differ, so the test sees each new answer.
+    private static let moneyErrors: [(error: String, fact: String)] = {
+        let balanceTooLow = "Your balance is too low for this."
+        let limitReached = "Not enough is left of the spending limit for this."
+        let limitTooLow = "The spending limit is too low for this."
+        let notCovered = "Your balance or the spending limit doesn't cover this."
+        return [
+            ("billing.insufficient_funds:402", balanceTooLow),
+            ("budget.below_minimum:409", limitTooLow),
+            ("continuous.paused_funds:409", balanceTooLow),
+            ("budget.invalid:422", limitTooLow),
+            ("submit.preflight.no_funds:409", balanceTooLow),
+            ("optimization.resume_budget_projected:409", limitTooLow),
+            ("submit.preflight.no_funds_more:409", balanceTooLow),
+            ("submit.preflight.budget_setup:409", limitTooLow),
+            ("submit.preflight.no_funds_preview:409", balanceTooLow),
+            ("submit.preflight.budget_limit:409", limitTooLow),
+            ("submit.preflight.no_wallet:409", balanceTooLow),
+            ("submit.preflight.budget_sandboxes:409", limitTooLow),
+            ("submit.preflight.cannot_fund:409", balanceTooLow),
+            ("artifacts.bridge.cap_reached:402", limitReached),
+            ("budget.insufficient:402", notCovered),
+            ("artifacts.runtime.cap_reached:402", limitReached),
+            ("artifacts.bridge.budget_needed:409", notCovered),
+            ("submit.preflight.budget_exhausted:409", limitReached),
+            ("artifacts.runtime.budget_needed:409", notCovered),
+            ("billing.insufficient_funds:402", balanceTooLow),
+            ("billing.a_later_code:402", notCovered),
+        ]
+    }()
+
+    @MainActor func testAMoneyErrorShowsNoServerText() throws {
+        let app = launch("-fakeWalletErrors", Self.moneyErrors.map(\.error).joined(separator: ","))
+        signIn(app)
+        app.tabBars.buttons["Account"].tap()
+        for (index, (error, fact)) in Self.moneyErrors.enumerated() {
+            if index > 0 { app.buttons["Try again"].tap() }
+            XCTAssertTrue(app.element(saying: fact).waitForExistence(timeout: Self.wait), error)
+            let texts = try app.snapshot().labels.joined(separator: "\n").lowercased()
+            XCTAssertTrue(texts.contains(fact.lowercased()), error)
+            for word in ["add funds", "add credit", "top up", "price", "$", "http"] {
+                XCTAssertFalse(texts.contains(word), "\(error): \(word)")
+            }
+        }
+    }
+}
+
+extension XCUIApplication {
+    /// Finds a text also inside a combined element. A banner reads as "Note, Your account was deleted.".
+    @MainActor fileprivate func element(saying text: String) -> XCUIElement {
+        descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// Returns the list row with this identifier after it is on the visible part of the screen.
+    /// A row is a combined element, so its type is not certain.
+    @MainActor fileprivate func scrollUntilHittable(_ identifier: String) -> XCUIElement {
+        let row = descendants(matching: .any).matching(identifier: identifier).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 30))
+        for _ in 0..<5 where !row.isHittable { swipeUp() }
+        return row
+    }
+}
+
+extension XCUIElementSnapshot {
+    /// The labels of all elements. A banner is one combined element and not a static text.
+    fileprivate var labels: [String] { [label] + children.flatMap { $0.labels } }
 }

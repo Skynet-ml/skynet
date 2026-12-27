@@ -124,9 +124,11 @@ public struct ChatClient: Sendable {
         follow(start: turn, turnID: nil)
     }
 
-    /// Join a turn that runs, from its first event.
-    public func follow(turnID: String) -> AsyncThrowingStream<ChatUpdate, any Error> {
-        follow(start: nil, turnID: turnID)
+    /// Join a turn that runs, from its first event or after the `place` of a frame. `replayUntil` is that frame's.
+    public func follow(
+        turnID: String, after place: String? = nil, replayUntil: Int = 0
+    ) -> AsyncThrowingStream<ChatUpdate, any Error> {
+        follow(start: nil, turnID: turnID, after: place, replayUntil: replayUntil)
     }
 
     /// The steer key of a person's own turn that this device did not start, or whose key it lost.
@@ -194,11 +196,15 @@ public struct ChatClient: Sendable {
         error is CancellationError || error is ChatFailure ? error : ChatFailure.unreachable
     }
 
-    private func follow(start: ChatTurnRequest?, turnID: String?) -> AsyncThrowingStream<ChatUpdate, any Error> {
+    private func follow(
+        start: ChatTurnRequest?, turnID: String?, after place: String? = nil, replayUntil: Int = 0
+    ) -> AsyncThrowingStream<ChatUpdate, any Error> {
         AsyncThrowingStream { updates in
             let task = Task {
                 do {
-                    var follower = Follower(client: self, start: start, turnID: turnID, updates: updates)
+                    var follower = Follower(
+                        client: self, start: start, turnID: turnID, after: place, replayUntil: replayUntil,
+                        updates: updates)
                     try await follower.run()
                     updates.finish()
                 } catch {
@@ -226,13 +232,15 @@ public struct ChatClient: Sendable {
         private var replayUntil = 0
 
         init(
-            client: ChatClient, start: ChatTurnRequest?, turnID: String?,
+            client: ChatClient, start: ChatTurnRequest?, turnID: String?, after place: String?, replayUntil: Int,
             updates: AsyncThrowingStream<ChatUpdate, any Error>.Continuation
         ) {
             self.client = client
             self.start = start
             self.turnID = turnID
             self.updates = updates
+            guard let place, let known = Place(place) else { return }
+            (lastID, log, self.replayUntil) = (place, known.log, replayUntil)
         }
 
         mutating func run() async throws {
@@ -328,8 +336,12 @@ public struct ChatClient: Sendable {
                     continue
                 }
                 if let number = place?.number { frame.isReplay = number <= replayUntil }
+                frame.replayUntil = replayUntil
                 // An event with no number can come again with each join, so it is no progress.
-                if place != nil { failures = 0 }
+                if place != nil {
+                    frame.place = event.lastEventID
+                    failures = 0
+                }
                 received = true
                 switch frame.event {
                 case let .conversationMeta(_, _, id, _): turnID = id ?? turnID

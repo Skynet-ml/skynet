@@ -73,9 +73,13 @@ public struct DiffLine: Equatable, Sendable {
     public internal(set) var isWithoutLineEnd = false
 
     /// The start of a very long line. A text view needs seconds for a line of a minified file.
+    /// As in a code block, a line that is too wide for the system goes on below.
     var shownText: String {
         let limit = 4000
-        return TextDirection.leftToRight(text.utf8.count > limit ? text.prefix(limit) + "…" : text)
+        guard text.utf8.count > CodeTokenCache.longestLine else { return TextDirection.leftToRight(text) }
+        let start = text.count > limit ? text.prefix(limit) + "…" : text
+        var column = 0
+        return TextDirection.leftToRight(CodeTokenCache.breakingLongLines(start, column: &column))
     }
 
     /// Both line numbers, each on a fixed width, and the sign. A text view drops normal spaces at the ends.

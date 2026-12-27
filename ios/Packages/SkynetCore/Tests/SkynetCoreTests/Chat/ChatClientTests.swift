@@ -280,6 +280,26 @@ import FoundationNetworking
         }
     }
 
+    /// The app left in the middle of the old events and follows on after its last one.
+    @Test func theOldEventsStayOldAfterAPause() async throws {
+        let fixture = ChatFixture.named("joined")
+        let server = FakeChatServer(fixture.log, cuts: [4])
+        var last: ChatFrame?
+        for try await update in client(server).follow(turnID: "101") {
+            guard case let .frame(frame) = update else { break }
+            last = frame
+        }
+        let left = try #require(last)
+        #expect(left.id == 3)
+        var numbers: [Int?: Bool] = [:]
+        for try await update in client(FakeChatServer(fixture.log))
+            .follow(turnID: "101", after: left.place, replayUntil: left.replayUntil)
+        {
+            if case let .frame(frame) = update { numbers[frame.id] = frame.isReplay }
+        }
+        #expect(numbers == [4: true, 5: true, 6: false, 7: false, 8: false])
+    }
+
     /// The answer to a repeated send can be the first turn's stream. Nobody saw its events here, so they are new.
     @Test func theStreamOfARepeatedSendIsNotOld() async throws {
         let fixture = ChatFixture.named("joined")

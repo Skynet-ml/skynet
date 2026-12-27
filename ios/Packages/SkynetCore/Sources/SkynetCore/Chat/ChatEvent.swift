@@ -53,12 +53,16 @@ public enum ChatEvent: Sendable, Equatable {
 public struct ChatFrame: Sendable, Equatable {
     /// The event's number in the turn; nil when the server sent none.
     public var id: Int?
+    /// The event's id as the server wrote it, to go on after it with `ChatClient.follow(turnID:after:)`.
+    public var place: String?
     public var event: ChatEvent
     /// The fields of a known event that this version does not know.
     public var unknownFields: [String: ChatJSON]
     /// The event is older than this client's join of the turn. Show it, but do not act on it again: an approval can
     /// have its answer already, and a notice was given.
     public var isReplay = false
+    /// The number of the last old event. A client that follows on after `place` needs it too.
+    public var replayUntil = 0
 
     /// Read one server-sent event; nil when its data is no JSON object.
     public init?(id: Int?, event name: String, data: String) {
