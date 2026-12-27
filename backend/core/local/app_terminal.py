@@ -8,29 +8,40 @@ The agent hands work to the user with ``terminal_run``: it types one checked com
 and presses Enter, and the user finishes a sign-in, a password or a long-running process in
 the tab. Prompt marks (:mod:`core.local.shell_integration`) tell when the shell waits and
 when a command runs. A shell with no marks falls back to asking ``ps``.
+
+A paired phone gets shells of its own (:class:`PhoneTerminals`, SKY-1705). They are in another
+table with another key, so nothing that takes a chat id, such as the agent's tools and the
+routes of the tab, can find one. Each phone sees only the shells that it opened.
 """
 
 from __future__ import annotations
 
 import asyncio
 import itertools
+import logging
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from core.local.cli_accounts import chat_env
+from core.local.cli_accounts import AccountError, chat_env
 from core.local.cli_login_folders import _ANSI
 from core.local.shell_integration import MarkReader, launch, remove_folder
 from core.local.terminal import TerminalSession, default_shell, shell_env
 from core.platform_compat import IS_WINDOWS
 
+logger = logging.getLogger(__name__)
+
+PhoneEnd = Literal[
+    "shell_ended", "ended_by_phone", "ended_by_desk", "idle", "phone_removed", "switched_off", "app_quit"
+]
 Phase = Literal["starting", "idle", "running", "exited"]
 RunOutcome = Literal["typed", "unfinished", "busy", "in_use", "not_ready", "shell_gone"]
 
@@ -50,6 +61,17 @@ _PARSE_SECONDS = 5.0
 # A draft whose chat is never saved ends after this long with no call from its tabs. A hidden tab
 # stops its calls, so the time is long enough for a build that runs behind another tab.
 _DRAFT_IDLE_SECONDS = 3600.0
+# The limits of the shells that phones open.
+PHONE_TERMINALS_MAX = 2
+PHONE_INPUT_BYTES = 16 * 1024
+PHONE_OUTPUT_BYTES_PER_SECOND = 256 * 1024
+PHONE_LOCK_SECONDS = 300.0
+PHONE_END_SECONDS = 1800.0
+# A phone that lost its connection can still read the last output and the reason for this long.
+_PHONE_ENDED_SECONDS = 300.0
+_PHONE_SWEEP_SECONDS = 15.0
+_PHONE_COLUMNS = range(2, 501)
+_PHONE_ROWS = range(2, 301)
 # Shells whose -n flag parses without running. In nushell -n skips the config and runs.
 _PARSE_SHELLS = frozenset({"sh", "bash", "zsh", "ksh", "dash", "fish"})
 _MAX_LINE = 4000
@@ -454,8 +476,20 @@ def close_drafts(owner: str) -> None:
         shell.kill()
 
 
+def _kill_all(shells: Iterable[TerminalSession]) -> None:
+    """Stop shells at the same time, because each may need the whole grace time.
+
+    Args:
+        shells: The shells.
+    """
+    found = list(shells)
+    if found:
+        with ThreadPoolExecutor(max_workers=len(found)) as pool:
+            list(pool.map(lambda shell: shell.kill(), found))
+
+
 def close_all() -> None:
-    """Stop every shell and refuse new ones, for the backend's exit.
+    """Stop every shell and refuse new ones, for the backend's exit. The shells of phones end too.
 
     The exit closes each pty, but that hangup does not end a job that ignores SIGHUP. The shells
     stop at the same time: each may need the whole grace time, and the Mac app waits only 15 s.
@@ -464,13 +498,11 @@ def close_all() -> None:
     with _CLOSE_LOCK:
         with _LOCK:
             _closed = True
-            found = list(_TERMINALS.values())
+            found: list[TerminalSession] = list(_TERMINALS.values())
             _TERMINALS.clear()
             for draft in list(_DRAFTS):
                 _forget_draft(draft)
-        if found:
-            with ThreadPoolExecutor(max_workers=len(found)) as pool:
-                list(pool.map(AppTerminal.kill, found))
+        _kill_all([*found, *phone_terminals.quit()])
         remove_folder()
 
 
@@ -479,6 +511,7 @@ def reopen() -> None:
     global _closed
     with _LOCK:
         _closed = False
+    phone_terminals.reopen()
 
 
 def close_tab(chat_id: str, tab: int) -> None:
@@ -693,3 +726,529 @@ async def stop(terminal: AppTerminal) -> Phase:
         terminal.write("\x03")
         await _until(lambda: terminal.phase() != "running", _STOP_SECONDS)
     return terminal.phase()
+
+
+PHONE_MESSAGES = {
+    "app_quits": "The app stops.",
+    "bad_input": "This text cannot be typed.",
+    "bad_size": "This terminal size is not allowed.",
+    "ended": "This terminal ended.",
+    "input_too_large": "This text is too long for one message.",
+    "locked": "No input for 5 minutes. Open the terminal again.",
+    "not_found": "This terminal is not there.",
+    "not_started": "The shell did not start.",
+    "too_many": "Two phone terminals are open. End one first.",
+}
+
+
+class PhoneTerminalError(RuntimeError):
+    """A refused request of a phone, with a stable code."""
+
+    def __init__(self, code: str) -> None:
+        """Hold the code and its message.
+
+        Args:
+            code: A key of :data:`PHONE_MESSAGES`.
+        """
+        super().__init__(PHONE_MESSAGES[code])
+        self.code = code
+
+
+@dataclass(frozen=True)
+class PhoneTerminalInfo:
+    """What the phone, the desk and the log may know of a phone's shell. It has no input and no output."""
+
+    id: str
+    phone_id: str
+    folder: Path
+    columns: int
+    rows: int
+    locked: bool
+    ended: PhoneEnd | None
+    exit_code: int | None
+
+
+@dataclass(frozen=True)
+class PhoneOutput:
+    """The output after a position.
+
+    ``skipped`` counts the characters between the asked position and ``data`` that are gone. When
+    ``retry_after`` is not 0, more output waits for the rate limit, and no new signal comes for it.
+    """
+
+    terminal: PhoneTerminalInfo
+    data: str = field(repr=False)
+    position: int
+    skipped: int
+    retry_after: float
+
+
+def _awake_or_asleep() -> float:
+    """Return a clock that also counts the time that the computer sleeps.
+
+    ``time.monotonic`` stops during sleep on a Mac and on Linux. A terminal would then
+    stay open for input after a night with a closed lid.
+
+    Returns:
+        The time in seconds.
+    """
+    if sys.platform == "darwin":
+        return time.clock_gettime(time.CLOCK_MONOTONIC)
+    if sys.platform == "linux":
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
+
+
+class PhoneTerminal(TerminalSession):
+    """A shell that one phone opened. It is not an :class:`AppTerminal`, so no code for chats takes it."""
+
+    def __init__(
+        self, phone_id: str, folder: Path, columns: int, rows: int, now: float, signal: Callable[[PhoneTerminal], None]
+    ) -> None:
+        """Set up the shell with a new id.
+
+        Args:
+            phone_id: The phone.
+            folder: The start folder.
+            columns: The width in cells.
+            rows: The height in cells.
+            now: The time of the opening.
+            signal: Called from the read thread when there is new output to read.
+        """
+        super().__init__(columns, rows)
+        self.id = uuid.uuid4().hex
+        self.phone_id = phone_id
+        self.folder = folder
+        self.last_input = now
+        self.ended: PhoneEnd | None = None
+        self.ended_at = 0.0
+        self.signal = signal
+        self.signalled = False
+        self.window = now
+        self.sent = 0
+
+    def feed(self, data: bytes) -> str:
+        """Keep the last output, and signal once until the next read.
+
+        Args:
+            data: Bytes the shell wrote.
+
+        Returns:
+            The decoded text.
+        """
+        text = super().feed(data)
+        with self.lock:
+            cut = max(len(self.output) - _READ_CHARS, 0)
+            self.output = self.output[cut:]
+            self.dropped += cut
+            silent, self.signalled = self.signalled, True
+        if not silent:
+            self.signal(self)
+        return text
+
+    def take(self, since: int, now: float) -> tuple[str, int, int, float]:
+        """Return the output after a position, as much as the rate limit allows now.
+
+        Only a read counts against the limit. So a flood is skipped in the
+        middle, and the last output of a command always arrives.
+
+        Args:
+            since: The position that the phone has.
+            now: The time.
+
+        Returns:
+            The text, the position after it, the skipped characters, and the seconds to wait for the rest.
+        """
+        with self.lock:
+            self.signalled = False
+            end = self.dropped + len(self.output)
+            if not 0 <= since <= end:
+                since = 0
+            start = max(since, self.dropped)
+            if now - self.window >= 1:
+                self.window, self.sent = now, 0
+            data = self.output[start - self.dropped :].encode()
+            part = data[: PHONE_OUTPUT_BYTES_PER_SECOND - self.sent]
+            # The limit can cut a character in two; the next read sends it whole.
+            text = part.decode(errors="ignore")
+            self.sent += len(part)
+            wait = max(self.window + 1 - now, 0.01) if len(part) < len(data) else 0.0
+            if not text and wait:
+                return "", since, 0, wait
+            return text, start + len(text), start - since, wait
+
+
+class PhoneTerminals:
+    """The shells of all phones on this computer, and their limits.
+
+    The caller proves who the phone is, that the person allows terminals, and that the
+    folder is approved. All methods are safe to call from each thread. ``on_output`` and
+    ``on_end`` run in other threads and must return soon. A method that ends a shell can take
+    some seconds.
+    """
+
+    def __init__(self, clock: Callable[[], float] = _awake_or_asleep) -> None:
+        """Start with no shell.
+
+        Args:
+            clock: The time in seconds; tests give their own.
+        """
+        self.clock = clock
+        # New output or an end waits: the owner calls :meth:`read`. It gets the phone and the terminal id.
+        self.on_output: Callable[[str, str], None] = lambda _phone, _terminal: None
+        # A shell ended; it is called one time for each shell, for the log.
+        self.on_end: Callable[[PhoneTerminalInfo], None] = lambda _terminal: None
+        self._table: dict[str, PhoneTerminal] = {}
+        self._lock = threading.Lock()
+        self._closed = False
+        self._sweeping = False
+
+    def open(self, phone_id: str, folder: Path, columns: int, rows: int) -> PhoneTerminalInfo:
+        """Start a shell for a phone.
+
+        Args:
+            phone_id: The phone.
+            folder: The start folder, approved for phones. The shell can leave it.
+            columns: The width in cells.
+            rows: The height in cells.
+
+        Returns:
+            The new terminal.
+
+        Raises:
+            PhoneTerminalError: When the size is not allowed, two terminals run, or the shell does not start.
+        """
+        _check_size(columns, rows)
+        self.sweep()
+        with self._lock:
+            if self._closed:
+                raise PhoneTerminalError("app_quits")
+            if sum(found.ended is None for found in self._table.values()) >= PHONE_TERMINALS_MAX:
+                raise PhoneTerminalError("too_many")
+            terminal = PhoneTerminal(phone_id, folder, columns, rows, self.clock(), self._signal)
+            terminal.on_exit = lambda: self._shell_ended(terminal)
+            try:
+                argv, env, _ = launch(default_shell(), shell_env(chat_env(None)))
+                terminal.start(env, cwd=folder, argv=argv)
+            except (OSError, AccountError) as error:
+                raise PhoneTerminalError("not_started") from error
+            # The phone starts again, so it does not need its ended shells.
+            for old in [found for found in self._table.values() if found.phone_id == phone_id and found.ended]:
+                del self._table[old.id]
+            self._table[terminal.id] = terminal
+            if not self._sweeping:
+                self._sweeping = True
+                threading.Thread(target=self._watch, daemon=True).start()
+            return self._info(terminal)
+
+    def unlock(self, phone_id: str, terminal_id: str) -> PhoneTerminalInfo:
+        """Allow input again after the quiet time. The caller first checks the command key of the phone.
+
+        Args:
+            phone_id: The phone.
+            terminal_id: The terminal.
+
+        Returns:
+            The terminal.
+
+        Raises:
+            PhoneTerminalError: When the phone has no such terminal, or it ended.
+        """
+        self.sweep()
+        with self._lock:
+            terminal = self._running(phone_id, terminal_id)
+            terminal.last_input = self.clock()
+            return self._info(terminal)
+
+    def input(self, phone_id: str, terminal_id: str, data: str) -> None:
+        """Type into a terminal.
+
+        Args:
+            phone_id: The phone.
+            terminal_id: The terminal.
+            data: The keys. No log may have them, because they can be a password.
+
+        Raises:
+            PhoneTerminalError: When the phone has no such terminal, it ended, it is locked, or the text is too long.
+        """
+        try:
+            size = len(data.encode())
+        except UnicodeEncodeError:
+            # ``from None``: the first error holds the text.
+            raise PhoneTerminalError("bad_input") from None
+        if size > PHONE_INPUT_BYTES:
+            raise PhoneTerminalError("input_too_large")
+        with self._lock:
+            terminal = self._running(phone_id, terminal_id)
+            if self._locked(terminal):
+                raise PhoneTerminalError("locked")
+            # The view answers a program's questions by itself. That does not show that a person is there.
+            if _TERMINAL_REPLY.sub("", data):
+                terminal.last_input = self.clock()
+            terminal.write(data)
+
+    def resize(self, phone_id: str, terminal_id: str, columns: int, rows: int) -> None:
+        """Give a terminal a new size. It does not count as input.
+
+        Args:
+            phone_id: The phone.
+            terminal_id: The terminal.
+            columns: The width in cells.
+            rows: The height in cells.
+
+        Raises:
+            PhoneTerminalError: When the phone has no such terminal, it ended, or the size is not allowed.
+        """
+        _check_size(columns, rows)
+        with self._lock:
+            self._running(phone_id, terminal_id).resize(columns, rows)
+
+    def read(self, phone_id: str, terminal_id: str, since: int = 0) -> PhoneOutput:
+        """Return the output after a position, without a wait.
+
+        Args:
+            phone_id: The phone.
+            terminal_id: The terminal.
+            since: The position that the phone has; 0 loads what is kept.
+
+        Returns:
+            The output, also of a shell that ended a short time ago.
+
+        Raises:
+            PhoneTerminalError: When the phone has no such terminal.
+        """
+        with self._lock:
+            terminal = self._mine(phone_id, terminal_id)
+            # Before the output: the last output comes before the end, so none is lost.
+            info = self._info(terminal)
+        return PhoneOutput(info, *terminal.take(since, self.clock()))
+
+    def terminals(self, phone_id: str | None = None) -> list[PhoneTerminalInfo]:
+        """List the terminals of one phone, or the running ones of all phones for the desk.
+
+        Args:
+            phone_id: The phone; ``None`` is only for the desk.
+
+        Returns:
+            The terminals, oldest first.
+        """
+        with self._lock:
+            return [
+                self._info(found)
+                for found in self._table.values()
+                if (found.phone_id == phone_id if phone_id is not None else found.ended is None)
+            ]
+
+    def end(self, phone_id: str, terminal_id: str) -> None:
+        """End a terminal for its phone. A repeat does nothing.
+
+        Args:
+            phone_id: The phone.
+            terminal_id: The terminal.
+
+        Raises:
+            PhoneTerminalError: When the phone has no such terminal.
+        """
+        with self._lock:
+            terminal = self._mine(phone_id, terminal_id)
+        _kill_all(self._finish([terminal], "ended_by_phone"))
+
+    def end_from_desk(self, terminal_id: str) -> None:
+        """End a terminal for the person at the computer.
+
+        Args:
+            terminal_id: The terminal; one that is gone is no error.
+        """
+        with self._lock:
+            found = [self._table[terminal_id]] if terminal_id in self._table else []
+        _kill_all(self._finish(found, "ended_by_desk"))
+
+    def remove_phone(self, phone_id: str) -> None:
+        """End and forget all terminals of a phone that is not paired any more.
+
+        Args:
+            phone_id: The phone.
+        """
+        _kill_all(self._forget("phone_removed", phone_id))
+
+    def switch_off(self) -> None:
+        """End and forget all terminals, because the person turned phone terminals off."""
+        _kill_all(self._forget("switched_off"))
+
+    def quit(self) -> list[PhoneTerminal]:
+        """Refuse new terminals and forget all, for the exit of the app.
+
+        Returns:
+            The shells, for the caller to stop.
+        """
+        with self._lock:
+            self._closed = True
+        return self._forget("app_quit")
+
+    def reopen(self) -> None:
+        """Allow terminals again, for an app that starts in a process where another one stopped."""
+        with self._lock:
+            self._closed = False
+
+    def sweep(self) -> None:
+        """End the terminals with no input for a long time, and forget the ones that ended before."""
+        now = self.clock()
+        with self._lock:
+            for old in list(self._table.values()):
+                if old.ended is not None and now - old.ended_at >= _PHONE_ENDED_SECONDS:
+                    del self._table[old.id]
+            idle = [found for found in self._table.values() if now - found.last_input >= PHONE_END_SECONDS]
+        _kill_all(self._finish(idle, "idle"))
+
+    def _watch(self) -> None:
+        """Sweep again and again until no terminal is left."""
+        while True:
+            time.sleep(_PHONE_SWEEP_SECONDS)
+            self.sweep()
+            with self._lock:
+                if not self._table:
+                    self._sweeping = False
+                    return
+
+    def _mine(self, phone_id: str, terminal_id: str) -> PhoneTerminal:
+        """Return a terminal of a phone. Hold ``_lock`` while you call it.
+
+        Args:
+            phone_id: The phone.
+            terminal_id: The terminal.
+
+        Returns:
+            The terminal, running or ended.
+
+        Raises:
+            PhoneTerminalError: The same answer for a missing terminal and for one of another phone.
+        """
+        found = self._table.get(terminal_id)
+        if found is None or found.phone_id != phone_id:
+            raise PhoneTerminalError("not_found")
+        return found
+
+    def _running(self, phone_id: str, terminal_id: str) -> PhoneTerminal:
+        """Return a terminal of a phone that did not end. Hold ``_lock`` while you call it.
+
+        Args:
+            phone_id: The phone.
+            terminal_id: The terminal.
+
+        Returns:
+            The terminal.
+
+        Raises:
+            PhoneTerminalError: When the phone has no such terminal, or it ended.
+        """
+        found = self._mine(phone_id, terminal_id)
+        if found.ended is not None:
+            raise PhoneTerminalError("ended")
+        return found
+
+    def _locked(self, terminal: PhoneTerminal) -> bool:
+        """Tell whether the quiet time is over.
+
+        Args:
+            terminal: The terminal.
+
+        Returns:
+            True until :meth:`unlock`, because a refused input does not count.
+        """
+        return self.clock() - terminal.last_input >= PHONE_LOCK_SECONDS
+
+    def _info(self, terminal: PhoneTerminal) -> PhoneTerminalInfo:
+        """Describe a terminal.
+
+        Args:
+            terminal: The terminal.
+
+        Returns:
+            Its state.
+        """
+        return PhoneTerminalInfo(
+            id=terminal.id,
+            phone_id=terminal.phone_id,
+            folder=terminal.folder,
+            columns=terminal.columns,
+            rows=terminal.rows,
+            locked=self._locked(terminal),
+            ended=terminal.ended,
+            exit_code=terminal.exit_code,
+        )
+
+    def _forget(self, reason: PhoneEnd, phone_id: str | None = None) -> list[PhoneTerminal]:
+        """Take terminals out of the table, so that no phone can read them again.
+
+        Args:
+            reason: Why they end.
+            phone_id: The phone; ``None`` takes all.
+
+        Returns:
+            The shells that ran, for the caller to stop.
+        """
+        with self._lock:
+            found = [one for one in self._table.values() if phone_id is None or one.phone_id == phone_id]
+            for one in found:
+                del self._table[one.id]
+        return self._finish(found, reason)
+
+    def _finish(self, terminals: Iterable[PhoneTerminal], reason: PhoneEnd) -> list[PhoneTerminal]:
+        """Record the end of terminals and tell the owner. The first reason stays.
+
+        Args:
+            terminals: The terminals.
+            reason: Why they end.
+
+        Returns:
+            The ones that did not end before. They take no more input, and the caller stops their shells.
+        """
+        with self._lock:
+            ending = [one for one in terminals if one.ended is None]
+            for one in ending:
+                one.ended, one.ended_at = reason, self.clock()
+            infos = [self._info(one) for one in ending]
+        for one, info in zip(ending, infos, strict=True):
+            try:
+                self.on_end(info)
+            except Exception as error:
+                logger.warning("The end of a phone terminal was not reported: %s", type(error).__name__)
+            self._signal(one)
+        return ending
+
+    def _shell_ended(self, terminal: PhoneTerminal) -> None:
+        """Record that a shell ended by itself; the read thread calls it after the last output.
+
+        Args:
+            terminal: The terminal.
+        """
+        self._finish([terminal], "shell_ended")
+
+    def _signal(self, terminal: PhoneTerminal) -> None:
+        """Tell the owner that a terminal has something to read.
+
+        Args:
+            terminal: The terminal.
+        """
+        try:
+            self.on_output(terminal.phone_id, terminal.id)
+        except Exception as error:
+            # The read thread must go on, else the shell blocks. The text of the error can hold output.
+            logger.warning("The output of a phone terminal was not reported: %s", type(error).__name__)
+
+
+def _check_size(columns: int, rows: int) -> None:
+    """Refuse a size that no screen has.
+
+    Args:
+        columns: The width in cells.
+        rows: The height in cells.
+
+    Raises:
+        PhoneTerminalError: When the size is not allowed.
+    """
+    if columns not in _PHONE_COLUMNS or rows not in _PHONE_ROWS:
+        raise PhoneTerminalError("bad_size")
+
+
+phone_terminals = PhoneTerminals()

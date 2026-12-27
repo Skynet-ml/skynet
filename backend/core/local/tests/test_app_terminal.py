@@ -12,13 +12,20 @@ import re
 import sys
 import threading
 import time
+import traceback
 from collections.abc import Callable, Generator, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from fastapi import FastAPI
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
 
+from core.api.auth import get_authenticated_user
+from core.api.routers import local_terminal
+from core.api.routers.local_runtime import require_local_mode
 from core.config import settings
 from core.local import app_terminal, cli_accounts, shell_integration, terminal
 from core.local.cli_login_folders import _ANSI
@@ -351,6 +358,452 @@ def test_a_second_close_all_waits_for_the_first(chat: str, monkeypatch: pytest.M
     first.join()
 
 
+class _Phones(app_terminal.PhoneTerminals):
+    """Phone terminals with a clock that the test moves, and a record of what the owner hears."""
+
+    def __init__(self) -> None:
+        """Start at a time that is not zero."""
+        self.now = 1000.0
+        super().__init__(lambda: self.now)
+        self.signals: list[tuple[str, str]] = []
+        self.ends: list[app_terminal.PhoneTerminalInfo] = []
+        self.on_output = lambda phone, terminal: self.signals.append((phone, terminal))
+        self.on_end = self.ends.append
+
+    def shell(self, terminal_id: str) -> app_terminal.PhoneTerminal:
+        """Return the shell itself.
+
+        Args:
+            terminal_id: The terminal.
+
+        Returns:
+            The shell.
+        """
+        return self._table[terminal_id]
+
+    def text(self, phone: str, terminal_id: str) -> str:
+        """Return the output that is kept, without a count against the rate limit.
+
+        Args:
+            phone: The phone.
+            terminal_id: The terminal.
+
+        Returns:
+            The output.
+        """
+        assert self.shell(terminal_id).phone_id == phone
+        return self.shell(terminal_id).output
+
+
+@pytest.fixture
+def phones(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Phones]:
+    """Give phone terminals with ``/bin/sh`` in place of the app's own, and end them after the test.
+
+    Args:
+        monkeypatch: The patcher.
+
+    Yields:
+        The terminals.
+    """
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    found = _Phones()
+    monkeypatch.setattr(app_terminal, "phone_terminals", found)
+    yield found
+    found.switch_off()
+
+
+def _phone_error(code: str, action: Callable[[], object]) -> None:
+    """Check that a phone request is refused with one code.
+
+    Args:
+        code: The code.
+        action: The request.
+    """
+    with pytest.raises(app_terminal.PhoneTerminalError) as caught:
+        action()
+    assert caught.value.code == code
+
+
+def test_a_phone_types_reads_and_resizes_in_its_folder(phones: _Phones, tmp_path: Path) -> None:
+    """The shell starts in the given folder, and a read goes on from its position with no gap."""
+    info = phones.open("phone-1", tmp_path, 91, 31)
+    assert (info.folder, info.ended, info.locked) == (tmp_path, None, False)
+    phones.input("phone-1", info.id, "pwd -P; stty size\r")
+    assert _wait_until(lambda: "31 91" in phones.text("phone-1", info.id))
+    assert str(tmp_path.resolve()) in phones.text("phone-1", info.id).replace("\r\n", "")
+    assert ("phone-1", info.id) in phones.signals
+
+    first = phones.read("phone-1", info.id)
+    assert (first.skipped, first.retry_after, first.position) == (0, 0.0, len(first.data))
+    phones.resize("phone-1", info.id, 70, 20)
+    phones.input("phone-1", info.id, "stty size\r")
+    assert _wait_until(lambda: "20 70" in phones.text("phone-1", info.id))
+    more = phones.read("phone-1", info.id, first.position)
+    assert more.skipped == 0
+    assert "20 70" in more.data
+    assert first.data not in more.data
+    assert first.data not in repr(first)
+
+
+def test_a_phone_reaches_only_its_own_terminals(phones: _Phones, chat: str, tmp_path: Path) -> None:
+    """Another phone's terminal, a desk shell and a missing one all give the same answer."""
+    desk = app_terminal.ensure(chat)
+    mine = phones.open("phone-1", tmp_path, 80, 24)
+    for terminal_id in (mine.id, desk.id, chat, "gone"):
+        _phone_error("not_found", lambda id=terminal_id: phones.read("phone-2", id))
+        _phone_error("not_found", lambda id=terminal_id: phones.input("phone-2", id, "x"))
+        _phone_error("not_found", lambda id=terminal_id: phones.resize("phone-2", id, 80, 24))
+        _phone_error("not_found", lambda id=terminal_id: phones.unlock("phone-2", id))
+        _phone_error("not_found", lambda id=terminal_id: phones.end("phone-2", id))
+    assert phones.terminals("phone-2") == []
+    assert [found.id for found in phones.terminals("phone-1")] == [mine.id]
+    assert [found.id for found in phones.terminals()] == [mine.id]
+    assert phones.shell(mine.id).status == desk.status == "running"
+
+
+def test_no_function_for_chats_reaches_a_phone_terminal(phones: _Phones, tmp_path: Path) -> None:
+    """The desk's and the agent's functions take a chat id, and no value of it names a phone's shell."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert not isinstance(shell, app_terminal.AppTerminal)
+    try:
+        for name in ("phone-1", info.id, f"phone-1#{info.id}"):
+            assert app_terminal.get(name) is None
+            app_terminal.end(name)
+            app_terminal.close_tab(name, 0)
+            app_terminal.close(name)
+            app_terminal.close_drafts(name)
+        assert app_terminal.adopt(info.id, "chat-1") == {}
+        assert app_terminal.get("chat-1") is None
+        assert shell.status == "running"
+        assert info.id not in app_terminal._TERMINALS
+    finally:
+        app_terminal.close("chat-1")
+
+
+def test_no_route_of_the_agent_or_the_desk_reaches_a_phone_terminal(
+    phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each terminal route, called with the phone's ids as the chat, leaves the phone's shell alone.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        monkeypatch: The patcher.
+    """
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    phones.input("phone-1", info.id, "echo pho''ne-secret\r")
+    assert _wait_until(lambda: "phone-secret" in phones.text("phone-1", info.id))
+    before = phones.text("phone-1", info.id)
+    # The worst case: a user who owns a chat with this id.
+    monkeypatch.setattr(local_terminal, "owns_chat", lambda *_: True)
+    app = FastAPI()
+    app.include_router(local_terminal.create_local_terminal_router(job_store=SimpleNamespace(engine=None)))
+    app.dependency_overrides[get_authenticated_user] = lambda: SimpleNamespace(username="phone-1")
+    app.dependency_overrides[require_local_mode] = lambda: None
+    values = {"chat_id": info.id, "draft": f"draft-{info.id}"}
+    agent = {"conversation_id": info.id, "data": "echo from-agent\r", "command": "echo from-agent", "close": True}
+    bodies = {
+        "/agent/terminal/write": {**agent, "wait_seconds": 1},
+        "/agent/terminal/read": {"conversation_id": info.id},
+        "/agent/terminal/run": {**agent, "wait_seconds": 1},
+        "/agent/terminal/stop": agent,
+        "/local/terminal/{chat_id}/input": {"data": "echo from-desk\r"},
+        "/local/terminal/{chat_id}/run": {"command": "echo from-desk"},
+        "/local/terminal/{chat_id}/resize": {"cols": 33, "rows": 11},
+    }
+    called = set()
+    try:
+        with TestClient(app) as client:
+            for route in [found for found in app.routes if "/terminal/" in getattr(found, "path", "")]:
+                assert isinstance(route, APIRoute)
+                (method,) = route.methods
+                url = route.path.format(**values)
+                body = {key: bodies[route.path][key] for key in bodies.get(route.path, {})}
+                allowed = route.body_field.field_info.annotation if route.body_field else None
+                if isinstance(allowed, type) and hasattr(allowed, "model_fields"):
+                    body = {key: value for key, value in body.items() if key in allowed.model_fields}
+                query = {"chat": "chat-1"} if url.endswith("/adopt") else {}
+                reply = client.request(method, url, json=body or None, params=query)
+                assert reply.status_code in (200, 404), (route.path, reply.text)
+                assert "phone-secret" not in reply.text
+                called.add(route.path)
+        assert set(bodies) < called
+    finally:
+        app_terminal.close(info.id)
+        app_terminal.close("chat-1")
+    assert phones.text("phone-1", info.id) == before
+    assert (phones.shell(info.id).columns, phones.shell(info.id).status) == (80, "running")
+
+
+def test_two_phone_terminals_for_the_whole_computer(phones: _Phones, chat: str, tmp_path: Path) -> None:
+    """The third is refused for each phone, and desk shells do not count."""
+    app_terminal.ensure(chat)
+    first = phones.open("phone-1", tmp_path, 80, 24)
+    phones.open("phone-2", tmp_path, 80, 24)
+    _phone_error("too_many", lambda: phones.open("phone-1", tmp_path, 80, 24))
+    phones.end("phone-1", first.id)
+    third = phones.open("phone-3", tmp_path, 80, 24)
+    assert {found.id for found in phones.terminals()} >= {third.id}
+    assert len(phones.terminals()) == 2
+
+
+def test_input_has_a_limit_in_bytes(phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """16 KB pass, one byte more does not, also with Hebrew text."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    typed: list[str] = []
+    monkeypatch.setattr(phones.shell(info.id), "write", typed.append)
+    full = "ש" * (8 * 1024)
+    phones.input("phone-1", info.id, full)
+    _phone_error("input_too_large", lambda: phones.input("phone-1", info.id, full + "x"))
+    _phone_error("bad_input", lambda: phones.input("phone-1", info.id, "\ud800"))
+    assert typed == [full]
+
+
+@pytest.mark.parametrize("size", [(1, 24), (80, 1), (501, 24), (80, 301), (-1, 24)])
+def test_a_size_that_no_screen_has_is_refused(phones: _Phones, tmp_path: Path, size: tuple[int, int]) -> None:
+    """The size also has the limits of the desk's route.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        size: The size.
+    """
+    _phone_error("bad_size", lambda: phones.open("phone-1", tmp_path, *size))
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    _phone_error("bad_size", lambda: phones.resize("phone-1", info.id, *size))
+
+
+def test_a_flood_is_skipped_with_a_count_and_the_last_output_arrives(phones: _Phones, tmp_path: Path) -> None:
+    """The last 40,000 characters stay, and the count tells how much is gone."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    position = phones.read("phone-1", info.id).position
+    shell.feed(b"x" * 100_000 + b"the end")
+
+    out = phones.read("phone-1", info.id, position)
+
+    assert len(out.data) == 40_000
+    assert out.data.endswith("the end")
+    assert out.skipped == 100_007 - 40_000
+    assert out.position == position + 100_007
+    assert phones.read("phone-1", info.id, out.position).skipped == 0
+    # A new load after a reconnect, and a position of another terminal, give the same end.
+    for since in (0, -5, 10**9):
+        again = phones.read("phone-1", info.id, since)
+        assert (again.data, again.position) == (out.data, out.position)
+        assert again.skipped == out.position - 40_000
+
+
+def test_output_has_a_limit_for_each_second(phones: _Phones, tmp_path: Path) -> None:
+    """One second gives at most 256 KB of UTF-8, and the reader learns when to ask again."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    position = phones.read("phone-1", info.id).position
+    phones.now += 1
+    sent = 0
+    for _ in range(10):
+        shell.feed(("\u20ac" * 40_000).encode())
+        out = phones.read("phone-1", info.id, position)
+        position = out.position
+        sent += len(out.data.encode())
+    assert 256 * 1024 - 3 < sent <= 256 * 1024
+    assert out.data == ""
+    assert 0 < out.retry_after <= 1
+
+    phones.now += out.retry_after
+    rest = phones.read("phone-1", info.id, position)
+    assert rest.data == "\u20ac" * 40_000
+    assert rest.skipped > 0
+    assert rest.retry_after == 0
+
+
+def test_new_output_gives_one_signal_until_the_next_read(phones: _Phones, tmp_path: Path) -> None:
+    """Many small writes do not flood the owner, and an error of the owner does not stop the shell."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(phones.signals))
+    phones.signals.clear()
+    shell.feed(b"a")
+    shell.feed(b"b")
+    assert phones.signals == []
+    phones.read("phone-1", info.id)
+    shell.feed(b"c")
+    shell.feed(b"d")
+    assert phones.signals == [("phone-1", info.id)]
+
+    def broken(_phone: str, _terminal: str) -> None:
+        """Fail as a closed connection does.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError
+
+    phones.on_output = broken
+    phones.read("phone-1", info.id)
+    phones.input("phone-1", info.id, "echo go''es-on\r")
+    assert _wait_until(lambda: "goes-on" in shell.output)
+
+
+def test_input_after_five_quiet_minutes_needs_an_unlock(phones: _Phones, tmp_path: Path) -> None:
+    """A read, a new size and an automatic reply of the view do not keep the terminal open."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    phones.now += 299
+    phones.input("phone-1", info.id, "true\r")
+    phones.now += 299
+    phones.input("phone-1", info.id, "\x1b[12;40R")
+    phones.read("phone-1", info.id)
+    phones.resize("phone-1", info.id, 90, 24)
+    phones.now += 1
+    assert phones.terminals("phone-1")[0].locked
+    for data in ("x", "\x1b[12;40R"):
+        _phone_error("locked", lambda data=data: phones.input("phone-1", info.id, data))
+    assert phones.read("phone-1", info.id).terminal.ended is None
+
+    assert not phones.unlock("phone-1", info.id).locked
+    # Ctrl+U takes the reply out of the line.
+    phones.input("phone-1", info.id, "\x15echo ba''ck\r")
+    assert _wait_until(lambda: "back" in phones.text("phone-1", info.id))
+
+
+def test_a_terminal_ends_after_thirty_minutes_with_no_input(phones: _Phones, tmp_path: Path) -> None:
+    """The sweep ends it, the phone still reads the reason, and later the terminal is gone."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    phones.now += 1799
+    phones.sweep()
+    assert shell.status == "running"
+    phones.now += 1
+
+    _phone_error("ended", lambda: phones.unlock("phone-1", info.id))
+
+    assert shell.proc is not None
+    assert shell.proc.wait(5) is not None
+    assert phones.read("phone-1", info.id).terminal.ended == "idle"
+    _phone_error("ended", lambda: phones.input("phone-1", info.id, "x"))
+    phones.now += 300
+    phones.sweep()
+    _phone_error("not_found", lambda: phones.read("phone-1", info.id))
+
+
+def test_the_sweep_runs_by_itself(phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody has to ask, and the thread stops when no terminal is left."""
+    monkeypatch.setattr(app_terminal, "_PHONE_SWEEP_SECONDS", 0.05)
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    phones.now += 1800
+    assert _wait_until(lambda: [end.ended for end in phones.ends] == ["idle"])
+    phones.now += 300
+    assert _wait_until(lambda: not phones._sweeping)
+    _phone_error("not_found", lambda: phones.read("phone-1", info.id))
+
+
+@pytest.mark.parametrize(
+    ("reason", "readable", "action"),
+    [
+        ("shell_ended", True, lambda phones, id: phones.input("phone-1", id, "echo by''e; exit 3\r")),
+        ("ended_by_phone", True, lambda phones, id: phones.end("phone-1", id)),
+        ("ended_by_desk", True, lambda phones, id: phones.end_from_desk(id)),
+        ("phone_removed", False, lambda phones, id: phones.remove_phone("phone-1")),
+        ("switched_off", False, lambda phones, id: phones.switch_off()),
+        ("app_quit", False, lambda phones, id: app_terminal.close_all()),
+    ],
+)
+def test_each_end_has_its_reason(
+    phones: _Phones, tmp_path: Path, reason: str, readable: bool, action: Callable[[_Phones, str], None]
+) -> None:
+    """The owner hears of each end one time, and the shell is gone.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        reason: The reason.
+        readable: Whether the phone can still read the last output.
+        action: Ends the terminal.
+    """
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    action(phones, info.id)
+    assert _wait_until(lambda: bool(phones.ends))
+    assert shell.proc is not None
+    assert shell.proc.wait(5) is not None
+    assert _wait_until(lambda: shell.status != "running")
+
+    assert [(end.id, end.ended) for end in phones.ends] == [(info.id, reason)]
+    assert phones.signals[-1] == ("phone-1", info.id)
+    if readable:
+        out = phones.read("phone-1", info.id)
+        assert out.terminal.ended == reason
+        phones.end("phone-1", info.id)
+    else:
+        _phone_error("not_found", lambda: phones.read("phone-1", info.id))
+    if reason == "shell_ended":
+        assert "bye" in out.data
+        assert out.terminal.exit_code == 3
+    if reason == "app_quit":
+        _phone_error("app_quits", lambda: phones.open("phone-1", tmp_path, 80, 24))
+        app_terminal.reopen()
+        assert phones.open("phone-1", tmp_path, 80, 24).ended is None
+    assert len(phones.ends) == 1
+
+
+def test_a_removed_phone_does_not_end_the_terminal_of_another(phones: _Phones, tmp_path: Path) -> None:
+    """Only the terminals of the removed phone end."""
+    phones.open("phone-1", tmp_path, 80, 24)
+    kept = phones.open("phone-2", tmp_path, 80, 24)
+    phones.remove_phone("phone-1")
+    assert [found.id for found in phones.terminals()] == [kept.id]
+
+
+def test_a_shell_that_does_not_start_leaves_nothing(phones: _Phones, tmp_path: Path) -> None:
+    """A folder that is gone gives a code, and the place stays free."""
+    for _ in range(3):
+        _phone_error("not_started", lambda: phones.open("phone-1", tmp_path / "gone", 80, 24))
+    assert phones.terminals() == []
+
+
+def test_no_log_has_the_input_or_the_output(phones: _Phones, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """A password that the person types is in no log line and in no error, also when a call fails."""
+    caplog.set_level(0)
+    # In two parts, so that a line of this file in a traceback does not count.
+    secret = "test-" + "password"
+    info = phones.open("phone-1", tmp_path, 80, 24)
+
+    def broken(_phone: str, _terminal: str) -> None:
+        """Fail with the text of the output.
+
+        Raises:
+            RuntimeError: Always.
+        """
+        raise RuntimeError(secret)
+
+    phones.on_output = broken
+    phones.input("phone-1", info.id, f"echo {secret}\r")
+    assert _wait_until(lambda: secret in phones.text("phone-1", info.id))
+    phones.now += 300
+    with pytest.raises(app_terminal.PhoneTerminalError) as locked:
+        phones.input("phone-1", info.id, secret)
+    with pytest.raises(app_terminal.PhoneTerminalError) as bad:
+        phones.input("phone-1", info.id, secret + "\ud800")
+    phones.end("phone-1", info.id)
+
+    assert "was not reported" in caplog.text
+    assert secret not in caplog.text
+    for error in (locked.value, bad.value):
+        assert secret not in "".join(traceback.format_exception(error, chain=True))
+        assert error.__cause__ is None
+    assert secret not in repr(phones.ends)
+
+
+def test_the_clock_of_phone_terminals_also_runs_during_sleep() -> None:
+    """The default clock is not ``time.monotonic``, which stops while a Mac or a Linux computer sleeps."""
+    if sys.platform == "linux":
+        assert abs(app_terminal._awake_or_asleep() - time.clock_gettime(time.CLOCK_BOOTTIME)) < 1
+    assert app_terminal.phone_terminals.clock is app_terminal._awake_or_asleep
+
+
 _POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 _PWSH = r"C:\Program Files\PowerShell\7\pwsh.exe"
 
@@ -582,6 +1035,29 @@ def test_windows_session_sends_keys_size_and_output(tmp_path: Path) -> None:
     session.resize(80, 24)
     session.kill()
     assert console.written == ["ls\r", "\x03"]
+
+
+@pytest.mark.usefixtures("fake_windows")
+def test_windows_phone_terminal_uses_the_console(tmp_path: Path) -> None:
+    """A phone's shell on Windows starts in the folder, takes keys and sizes, and reports its end.
+
+    Args:
+        tmp_path: The start folder.
+    """
+    phones = _Phones()
+    info = phones.open("phone-1", tmp_path, 91, 31)
+    console = _FakePty.last
+    assert console.started[2] == str(tmp_path)
+    assert console.size == (91, 31)
+    phones.input("phone-1", info.id, "dir\r")
+    _until(lambda: console.written == ["dir\r"])
+    phones.resize("phone-1", info.id, 70, 20)
+    assert console.size == (70, 20)
+    console.output.put("שלום\r\n")
+    _until(lambda: phones.text("phone-1", info.id) == "שלום\r\n")
+    console.end(0)
+    _until(lambda: [end.ended for end in phones.ends] == ["shell_ended"])
+    assert phones.read("phone-1", info.id).data == "שלום\r\n"
 
 
 @pytest.mark.usefixtures("fake_windows")
