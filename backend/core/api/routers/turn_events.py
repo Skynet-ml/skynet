@@ -726,7 +726,7 @@ def _fit_windows() -> None:
 
     The desktop window cannot join a turn again, so no count of events ends its stream. A window that reads can have
     the largest event, so the size does not choose. One event that just came says nothing about its window, so it can
-    stay above the limit for a moment. Then the others can need as much again, and not more.
+    stay above the limit for a moment. Then a window with more events ends only when all need more than twice the limit.
     """
     while (size := sum(log.waiting()[1] for log in _WINDOWS)) > MAX_MEMORY_BYTES:
         waiting = sorted((log for log in _WINDOWS if log.waiting()[0]), key=lambda log: log.waits_since)

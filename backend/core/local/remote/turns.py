@@ -201,6 +201,8 @@ class LiveTurn:
     # their ids in the steer store.
     steers: dict[str, list[str]] = field(default_factory=dict, repr=False)
     steer_ids: dict[str, Any] = field(default_factory=dict, repr=False)
+    # One at a time takes the unread texts of the ended turn, because a text can come while another one does it.
+    unread_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     # The requests that ended with no answer event, because their call was cancelled.
     withdrawn: set[str] = field(default_factory=set, repr=False)
     # Takes the message of a phone back, when the turn must not take its first step.

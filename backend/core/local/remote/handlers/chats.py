@@ -593,14 +593,15 @@ class Handler(GroupHandler):
         """
         chat_id = turn.chat_id
         try:
-            unread, is_unsure = await self._unread(turn)
+            async with turn.unread_lock:
+                unread, is_unsure = await self._unread(turn)
 
-            def merge(queue: Queue) -> Queue:
-                """Write the new queue."""
-                return Queue(queue.held or is_held or is_unsure, (*unread.values(), *queue.messages))
+                def merge(queue: Queue) -> Queue:
+                    """Write the new queue."""
+                    return Queue(queue.held or is_held or is_unsure, (*unread.values(), *queue.messages))
 
-            await self.queues.change(chat_id, merge)
-            await self._forget_unread(turn, unread)
+                await self.queues.change(chat_id, merge)
+                await self._forget_unread(turn, unread)
         except Exception as error:
             logger.warning("The queue of a chat did not change after a turn (%s)", type(error).__name__)
         finally:
@@ -621,8 +622,7 @@ class Handler(GroupHandler):
         """
         if turn.steer_key is None:
             return {}, False
-        messages = dict(turn.steer_ids)
-        unread = await self._withdraw(turn, list(messages))
+        unread = await self._withdraw(turn, list(turn.steer_ids))
         until = time.monotonic() + CLAIM_SECONDS
         is_unsure = False
         try:
@@ -643,7 +643,8 @@ class Handler(GroupHandler):
         except Exception as error:
             # The rest stays with the message of the turn until the next start of the app.
             logger.warning("Some texts of an ended turn were not found (%s)", type(error).__name__)
-        return {message_id: message for message_id, message in messages.items() if message_id in unread}, is_unsure
+        # A text can also come during the wait. The ids of the turn have the order in which the texts came.
+        return {message_id: unread[message_id] for message_id in turn.steer_ids if message_id in unread}, is_unsure
 
     def _run(self, work: Coroutine[Any, Any, None]) -> None:
         """Run work of this handler in its own task.

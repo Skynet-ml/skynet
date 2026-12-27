@@ -1902,6 +1902,45 @@ async def test_a_text_that_a_turn_holds_at_its_end(world: World, monkeypatch: py
     assert [row.content for row in world.messages() if row.role == "user"] == ["one"]
 
 
+async def test_a_text_that_comes_while_an_ended_turn_holds_another(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The post of the second text ends after the turn. Both texts go to the queue in their order."""
+    monkeypatch.setattr(chats, "CLAIM_SECONDS", 1.0)
+    release, is_ended = asyncio.Event(), threading.Event()
+    world.script = holding(release)
+    phone = await world.phone()
+    sent = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
+    turn, store, post = await world.turn(), chats.get_steer_store(), chats.get_steer_store().post
+    where = {"chat": CHAT, "turn": sent["body"]["turn_id"]}
+    assert (await phone.ask("chats.steer", {"text": "first"}, **where))["code"] == "ok"
+    taken = await on_thread(store.take, USER, turn.steer_key, list(turn.steer_ids))
+    assert [text for _, text in taken] == ["first"]
+    is_posting = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    def late_post(*args: str) -> str:
+        """Store the text only after the turn ended."""
+        loop.call_soon_threadsafe(is_posting.set)
+        assert is_ended.wait(10)
+        return post(*args)
+
+    monkeypatch.setattr(store, "post", late_post)
+    second = asyncio.create_task(phone.ask("chats.steer", {"text": "second"}, **where))
+    await asyncio.wait_for(is_posting.wait(), 10)
+    turn.stop()
+    await until(lambda: not live_turns.running(CHAT))
+    # The first end of the turn waits for the first text now.
+    await asyncio.sleep(0.2)
+    is_ended.set()
+    assert (await second)["code"] == "ok"
+    handler = world.bridge.handlers["chats"]
+    assert isinstance(handler, chats.Handler)
+    await until(lambda: not handler.is_starting(CHAT))
+    assert [message.text for message in queue_of(world).messages] == ["first", "second"]
+    assert turn.steer_ids == {}
+
+
 @pytest.mark.parametrize("is_queued", [False, True])
 async def test_a_start_finds_an_unread_text_of_an_ended_turn(world: World, is_queued: bool) -> None:
     """The app stopped after the reply was stored. The text goes to the queue one time, and the turn is not lost."""
