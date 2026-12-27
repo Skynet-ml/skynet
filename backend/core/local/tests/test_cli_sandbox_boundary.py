@@ -1116,6 +1116,14 @@ _SIGN_INS = {
     "fx": ("FX_HOME", ".fx", "auth.json"),
     "acp:grok-build": ("GROK_HOME", ".grok", "auth.json"),
 }
+_SIGN_IN_FILES = [
+    *((cli, name) for cli, (_, _, name) in _SIGN_INS.items()),
+    # An added fx account keeps one file for each kind of sign-in.
+    *(
+        ("fx", name)
+        for name in ("api-key", "google-auth.json", "gemini-api-key", "chatgpt-auth.json", "grok-auth.json")
+    ),
+]
 _ACCOUNTS = "Library/Application Support/Skynet/state/cli-accounts"
 
 
@@ -1150,17 +1158,18 @@ def _opens(profile: str, path: Path) -> set[str]:
     return {word for word, operation in operations.items() if found.get(operation) == "allow"}
 
 
-def _account_files(home: Path, cli: str) -> tuple[Path, ...]:
+def _account_files(home: Path, cli: str, name: str) -> tuple[Path, ...]:
     """Make the sign-in files of three accounts of a CLI, with no real sign-in in them.
 
     Args:
         home: The home folder.
         cli: The provider.
+        name: The name of the sign-in file.
 
     Returns:
         The files of the first account and of two added ones.
     """
-    _, usual, name = _SIGN_INS[cli]
+    _, usual, _ = _SIGN_INS[cli]
     files = (home / usual / name, *(home / _ACCOUNTS / cli / account / name for account in ("one", "two")))
     for file in files:
         file.parent.mkdir(parents=True)
@@ -1168,10 +1177,10 @@ def _account_files(home: Path, cli: str) -> tuple[Path, ...]:
     return files
 
 
-@pytest.mark.parametrize("cli", list(_SIGN_INS))
+@pytest.mark.parametrize(("cli", "name"), _SIGN_IN_FILES)
 @pytest.mark.parametrize("named", [False, True])
 def test_a_turn_opens_the_sign_in_of_its_own_account_only(
-    mac: Path, monkeypatch: pytest.MonkeyPatch, cli: str, named: bool
+    mac: Path, monkeypatch: pytest.MonkeyPatch, cli: str, name: str, named: bool
 ) -> None:
     """A turn reads and writes no sign-in of another account, in the usual folder or in an added one.
 
@@ -1179,10 +1188,11 @@ def test_a_turn_opens_the_sign_in_of_its_own_account_only(
         mac: The home folder.
         monkeypatch: Pytest's patcher.
         cli: The provider.
+        name: The name of the sign-in file.
         named: Whether the user's own settings open the usual folder and Skynet's accounts too.
     """
     variable, usual, _ = _SIGN_INS[cli]
-    files = _account_files(mac, cli)
+    files = _account_files(mac, cli, name)
     if named:
         folders = [str(mac / usual), str(mac / _ACCOUNTS)]
         monkeypatch.setattr(cli_sandbox.cli_settings, "value_for", lambda *_: folders)

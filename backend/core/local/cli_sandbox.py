@@ -244,7 +244,18 @@ _STATES: dict[str, _State] = {
     "fx": _State(
         variable="FX_HOME",
         folders=(".fx",),
-        writes=("auth.json", "auth.lock", "google-auth.json", "google-auth.lock", "logs/"),
+        writes=(
+            "auth.json",
+            "auth.lock",
+            "google-auth.json",
+            "google-auth.lock",
+            # fx keeps these in files only with ``FX_DISABLE_KEYCHAIN``, as each added account has it.
+            "chatgpt-auth.json",
+            "grok-auth.json",
+            "api-key",
+            "gemini-api-key",
+            "logs/",
+        ),
         private=("sessions",),
         lists=True,
     ),

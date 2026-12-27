@@ -61,6 +61,7 @@ _ACCOUNT_VARIABLES = {
     "codex-cli": "CODEX_HOME",
     "pi": "PI_CODING_AGENT_DIR",
     "opencode": "XDG_DATA_HOME",
+    "fx": "FX_HOME",
 }
 
 

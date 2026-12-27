@@ -1,11 +1,12 @@
-"""Tests for the accounts of Pi and OpenCode, which keep one sign-in for each model provider.
+"""Tests for the accounts of Pi, OpenCode and fx, which keep one sign-in for each model provider.
 
-The fake CLIs keep a sign-in as a marker file, and answer as Pi 1.11 and OpenCode 2 do.
+The fake CLIs keep a sign-in as a marker file, and answer as Pi 1.11, OpenCode 2 and fx 0.0.18 do.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import stat
 import subprocess
 from pathlib import Path
@@ -17,7 +18,7 @@ from core.local import cli_accounts, cli_turn_runner, host_login
 from core.local.chat_providers import kept_clis, registry
 from core.local.cli_accounts import FIRST, AccountError
 
-# ``old`` in the home folder makes both CLIs a version without the status command.
+# ``old`` in the home folder makes each CLI a version without the status command.
 _LOG = 'echo "$folder|$*|${CLAUDE_CODE_OAUTH_TOKEN:-none}" >> "$HOME/calls.log"\n[ -f "$HOME/old" ] && exit 1\n'
 _FAKES = {
     "pi": """#!/bin/sh
@@ -51,8 +52,32 @@ case "$2" in
     echo ']' ;;
 esac
 """,
+    # ``openai`` and ``anthropic`` stand for the sign-ins of the ``codex`` and the ``vercel`` provider.
+    "fx": """#!/bin/sh
+folder="${FX_HOME:-$HOME/first}"
+[ "$folder" = "$HOME/first" ] || [ "$FX_DISABLE_KEYCHAIN" = 1 ] || folder="$HOME/keychain"
+"""
+    + _LOG
+    + """mkdir -p "$folder/kept"
+case "$1" in
+  login) touch "$folder/kept/anthropic" ;;
+  logout)
+    case "$2" in codex) name=openai ;; vercel) name=anthropic ;; *) name="$2" ;; esac
+    [ -f "$folder/stuck" ] || rm -f "$folder/kept/$name" ;;
+  status)
+    case "$FX_PROVIDER" in
+      codex) name=openai auth="Codex subscription" ;;
+      gateway) name=anthropic auth="fx login" ;;
+      google) name=google auth="Google AI Ultra plan" ;;
+      grok) name=grok auth="Grok subscription" ;;
+    esac
+    [ -f "$folder/kept/$name" ] || auth=missing
+    [ "$name$auth" = anthropicmissing ] && [ -f "$folder/kept/api-key" ] && auth="stored API key (profile file)"
+    echo "{\\"auth\\": \\"$auth\\"}" ;;
+esac
+""",
 }
-_BOTH = pytest.mark.parametrize("provider", ["pi", "opencode"])
+_EACH = pytest.mark.parametrize("provider", ["pi", "opencode", "fx"])
 
 
 @pytest.fixture
@@ -130,7 +155,7 @@ async def _sign_in(key: str) -> str:
         host_login.cancel(key)
 
 
-@_BOTH
+@_EACH
 async def test_two_accounts_sign_in_and_out_in_their_own_folders(
     home: Path, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
@@ -151,7 +176,7 @@ async def test_two_accounts_sign_in_and_out_in_their_own_folders(
     assert [_kept(folder) for folder in (home / "first", *folders)] == [["openai"], [], ["openai"]]
 
 
-@_BOTH
+@_EACH
 async def test_the_first_account_signs_in_on_the_usual_folder(home: Path, provider: str) -> None:
     """The first account gets no folder from Skynet, and it can work with no stored sign-in."""
     assert cli_accounts.folder_env(provider, FIRST) == {}
@@ -161,7 +186,7 @@ async def test_the_first_account_signs_in_on_the_usual_folder(home: Path, provid
     assert cli_accounts.signed_in(provider, FIRST) is True
 
 
-@_BOTH
+@_EACH
 async def test_a_sign_out_that_leaves_a_sign_in_is_an_error(home: Path, provider: str) -> None:
     """The app does not say that the account is signed out while the CLI still keeps a sign-in."""
     work = cli_accounts.add(provider).id
@@ -174,7 +199,7 @@ async def test_a_sign_out_that_leaves_a_sign_in_is_an_error(home: Path, provider
     assert _kept(folder) == ["openai"]
 
 
-@_BOTH
+@_EACH
 async def test_an_older_cli_gives_no_answer(home: Path, provider: str) -> None:
     """Without the status command the state is not known, and a sign-out does not claim success."""
     work = cli_accounts.add(provider).id
@@ -199,6 +224,15 @@ async def test_an_older_cli_gives_no_answer(home: Path, provider: str) -> None:
         ("opencode", 0, '[{"id": "a"}]', None),
         ("opencode", 0, "┌  Credentials", None),
         ("opencode", 1, "[]", None),
+        ("fx", 0, '{"auth": "missing"}', []),
+        ("fx", 0, '{"auth": "Codex subscription", "auth_expired": true}', [()]),
+        ("fx", 0, '{"auth": "stored API key (profile file)"}', [()]),
+        ("fx", 0, '{"auth": "AI_GATEWAY_API_KEY"}', None),
+        ("fx", 0, '{"auth": "Gemini API key"}', None),
+        ("fx", 0, '{"auth": ["missing"]}', None),
+        ("fx", 0, "{}", None),
+        ("fx", 0, "Sign in first", None),
+        ("fx", 1, '{"auth": "missing"}', None),
     ],
 )
 def test_only_a_known_answer_names_the_stored_sign_ins(
@@ -217,24 +251,91 @@ def test_only_a_known_answer_names_the_stored_sign_ins(
     assert read(subprocess.CompletedProcess([], code, output, output)) == stored
 
 
+async def test_an_added_fx_account_ends_each_of_its_sign_ins(home: Path) -> None:
+    """fx tells about one provider at a time and ends one login at a time, so Skynet asks and ends all four."""
+    work = cli_accounts.add("fx").id
+    folder = cli_accounts.folder("fx", work)
+    assert cli_accounts.folder_env("fx", work) == {"FX_HOME": str(folder), "FX_DISABLE_KEYCHAIN": "1"}
+    for name in ("anthropic", "google", "openai", "grok"):
+        _keep(folder, name)
+        assert cli_accounts.signed_in("fx", work) is True
+        (folder / "kept" / name).unlink()
+    _keep(folder, "anthropic", "google", "openai", "grok")
+    await cli_accounts.sign_out("fx", work)
+    assert _kept(folder) == []
+
+
+async def test_a_saved_gateway_key_that_fx_cannot_remove_is_no_sign_out(home: Path) -> None:
+    """``fx logout vercel`` ends the login and leaves a saved AI Gateway key, with which the account still works."""
+    work = cli_accounts.add("fx").id
+    folder = cli_accounts.folder("fx", work)
+    _keep(folder, "anthropic", "api-key")
+    with pytest.raises(AccountError) as error:
+        await cli_accounts.sign_out("fx", work)
+    assert error.value.reason == "logout_failed"
+    assert _kept(folder) == ["api-key"]
+
+
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        (["missing"] * 4, False),
+        (["missing", "Gemini API key", "missing", "missing"], None),
+        (["AI_GATEWAY_API_KEY", "missing", "Codex subscription", "missing"], True),
+        (["missing", None], None),
+    ],
+)
+def test_an_fx_answer_that_does_not_tell_hides_no_sign_in(
+    home: Path, monkeypatch: pytest.MonkeyPatch, answers: list[str | None], expected: bool | None
+) -> None:
+    """The account is signed out only when fx says so for each provider, and a CLI that hangs is asked no more.
+
+    Args:
+        home: The home folder.
+        monkeypatch: The patcher.
+        answers: What fx says for each provider; ``None`` for a command that took too long.
+        expected: Whether the account is signed in.
+    """
+    work = cli_accounts.add("fx").id
+    left = iter(answers)
+
+    def status(*_args: object) -> subprocess.CompletedProcess[str] | None:
+        """Give the next answer.
+
+        Args:
+            *_args: The arguments of ``_command``.
+
+        Returns:
+            The ended command, or ``None``.
+        """
+        auth = next(left)
+        return None if auth is None else subprocess.CompletedProcess([], 0, json.dumps({"auth": auth}), "")
+
+    monkeypatch.setattr(cli_accounts, "_command", status)
+    assert cli_accounts.signed_in("fx", work) is expected
+
+
 def test_a_shared_terminal_gets_no_opencode_folder(home: Path, tmp_path: Path) -> None:
     """OpenCode's folder variables would also move the data of every other program in the terminal."""
-    picks = {provider: cli_accounts.add(provider).id for provider in ("pi", "opencode")}
-    assert cli_accounts.chat_env(tmp_path / "chat", picks) == cli_accounts.folder_env("pi", picks["pi"])
+    picks = {provider: cli_accounts.add(provider).id for provider in ("pi", "opencode", "fx")}
+    assert cli_accounts.chat_env(tmp_path / "chat", picks) == {
+        **cli_accounts.folder_env("pi", picks["pi"]),
+        **cli_accounts.folder_env("fx", picks["fx"]),
+    }
     assert set(cli_accounts.folder_env("opencode", picks["opencode"])) == {"XDG_DATA_HOME", "XDG_STATE_HOME"}
 
 
 def test_a_run_uses_the_first_opencode_account(home: Path) -> None:
     """A run's private folder has the first account's sign-in, so the order of the accounts does not count."""
-    for provider in ("pi", "opencode"):
+    for provider in ("pi", "opencode", "fx"):
         work = cli_accounts.add(provider).id
         _keep(cli_accounts.folder(provider, work), "openai")
         cli_accounts.reorder(provider, [work, FIRST])
         assert cli_accounts.choose(provider).id == work
-        assert cli_turn_runner._account_id(provider) == (work if provider == "pi" else FIRST)
+        assert cli_turn_runner._account_id(provider) == (FIRST if provider == "opencode" else work)
 
 
-@pytest.mark.parametrize("provider", ["copilot", "antigravity", "fx", "muse", "kiro"])
+@pytest.mark.parametrize("provider", ["copilot", "antigravity", "muse", "kiro"])
 def test_a_cli_without_a_proven_second_sign_in_takes_no_second_account(home: Path, provider: str) -> None:
     """The comment above ``VENDORS`` has the reason for each one."""
     with pytest.raises(AccountError) as error:

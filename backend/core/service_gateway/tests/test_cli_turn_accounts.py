@@ -140,6 +140,18 @@ async def test_only_the_first_account_gets_skynets_claude_token(
     assert added.env == cli_accounts.folder_env(provider, work)
 
 
+async def test_a_turn_on_an_added_fx_account_keeps_off_the_shared_keychain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The turn gets the account's folder and the variable that keeps its sign-in there; the first account gets none."""
+    factory = _install(monkeypatch, "fx")
+    work = cli_accounts.add("fx").id
+    await _send("fx", tmp_path / "a", tmp_path)
+    await _send("fx", tmp_path / "b", tmp_path, account=work)
+    folder = str(cli_accounts.folder("fx", work))
+    assert [config.env for config in _configs(factory)] == [{}, {"FX_HOME": folder, "FX_DISABLE_KEYCHAIN": "1"}]
+
+
 @_BOTH
 async def test_a_switch_starts_a_new_session_with_the_chats_text(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str

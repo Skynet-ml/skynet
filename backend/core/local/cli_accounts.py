@@ -1,8 +1,8 @@
-"""Keep several accounts (subscriptions) of Claude Code, Codex, Pi and OpenCode on this Mac.
+"""Keep several accounts (subscriptions) of Claude Code, Codex, Pi, OpenCode and fx on this Mac.
 
 Each added account is one empty private folder that the vendor's own CLI signs in to:
-``CLAUDE_CONFIG_DIR`` for Claude Code, ``CODEX_HOME`` for Codex, ``PI_CODING_AGENT_DIR`` for Pi and
-``XDG_DATA_HOME`` for OpenCode. The present sign-in is the first account, :data:`FIRST`; it has no
+``CLAUDE_CONFIG_DIR`` for Claude Code, ``CODEX_HOME`` for Codex, ``PI_CODING_AGENT_DIR`` for Pi,
+``XDG_DATA_HOME`` for OpenCode and ``FX_HOME`` for fx. The present sign-in is the first account, :data:`FIRST`; it has no
 folder here, and nothing here changes it. The list is
 ``<local_state_dir>/cli-accounts/accounts.json`` and holds no path and no secret. It keeps the last
 known email of each sign-in, which is what the app shows for an account.
@@ -17,8 +17,8 @@ an account that the user picks repairs a chat, and the damaged file is then kept
 
 Nothing here reads, copies, moves or logs a credential. Sign-in, sign-out and status are the
 vendor's own commands. Only the exit code of a command is read, the email that Claude Code's status
-command prints, and the ids of the stored sign-ins that Pi and OpenCode print; no output is logged,
-as it can name the user.
+command prints, the ids of the stored sign-ins that Pi and OpenCode print, and the kind of sign-in
+that fx prints; no output is logged, as it can name the user.
 """
 
 from __future__ import annotations
@@ -102,10 +102,15 @@ class _Vendor:
     # For a CLI that keeps one sign-in per model provider: reads the answer of ``status``, and gives the
     # arguments that end each stored sign-in, or ``None`` when the answer does not tell.
     stored: Callable[[subprocess.CompletedProcess[str]], list[tuple[str, ...]] | None] | None = None
+    # For a CLI whose ``status`` tells about one model provider only: the name of each one for ``logout``, and
+    # the variables that make ``status`` tell about it.
+    backends: tuple[tuple[str, dict[str, str]], ...] = ()
+    # What an added account sets besides its folders. The first account keeps the user's own value.
+    fixed: tuple[tuple[str, str], ...] = ()
 
     @property
     def variables(self) -> tuple[str, ...]:
-        """Return each variable that an added account sets.
+        """Return each folder variable that an added account sets.
 
         Returns:
             The names.
@@ -164,12 +169,42 @@ def _opencode_stored(ended: subprocess.CompletedProcess[str]) -> list[tuple[str,
     return list(stored)
 
 
+# fx.sh/docs/getting-started/authentication: what ``auth`` says for a sign-in that fx keeps in its own folder.
+_FX_KEPT = {
+    "fx login",
+    "stored API key (profile file)",
+    "stored API key (macOS Keychain)",
+    "Google AI Ultra plan",
+    "Codex subscription",
+    "Grok subscription",
+}
+
+
+def _fx_stored(ended: subprocess.CompletedProcess[str]) -> list[tuple[str, ...]] | None:
+    """Read whether fx keeps a sign-in for one model provider. ``backends`` has the name that ends it.
+
+    Args:
+        ended: The ended ``fx status --json``, which prints the kind of sign-in, and no secret.
+
+    Returns:
+        One entry for a kept sign-in, none for no sign-in, or ``None`` when the answer does not tell. A key in a
+        variable can hide a kept sign-in, and ``Gemini API key`` stands for a variable and for a kept key.
+    """
+    try:
+        printed = json.loads(ended.stdout or "") if ended.returncode == 0 else None
+    except ValueError:
+        return None
+    auth = printed.get("auth") if isinstance(printed, dict) else None
+    if auth == "missing":
+        return []
+    return [()] if isinstance(auth, str) and auth in _FX_KEPT else None
+
+
 # The CLIs that can have several accounts. The app offers no second account for the others:
 #
 # * GitHub Copilot: ``COPILOT_HOME`` moves its folder, but an empty folder can fall back to the GitHub CLI's
 #   user, and no command tells which user is signed in. An added account could then use the first one's plan.
 # * Antigravity: ``GEMINI_HOME`` moves its folder, but no command tells the sign-in or ends it.
-# * fx: ``FX_HOME`` moves its folder, but fx gives no stable code for a usage limit, so Skynet could not move on.
 # * Muse: it has no folder variable of its own, and a separate sign-in in another folder is not proven.
 # * Kiro: a separate sign-in in another folder is not proven.
 VENDORS = {
@@ -189,6 +224,25 @@ VENDORS = {
         ("auth", "list", "--standalone", "--format", "json"),
         "XDG_STATE_HOME",
         _opencode_stored,
+    ),
+    # Without the last variable fx keeps each sign-in in the login keychain, which all accounts share. fx then
+    # writes it to a file in the account's folder. ``FX_MODEL`` lets it answer for a provider with no saved model.
+    #
+    # An fx chat does not move to another account at a usage limit: for the provider's ``insufficient_quota``, as for
+    # any other refused call, fx sends only the JSON-RPC error -32603 ``ModelError`` or free text. ``fx logout`` ends
+    # each login, but no command removes a saved AI Gateway key; the sign-out then fails, and the app says so.
+    "fx": _Vendor(
+        "fx",
+        "FX_HOME",
+        ("login",),
+        ("logout",),
+        ("status", "--json"),
+        stored=_fx_stored,
+        backends=tuple(
+            (name, {"FX_PROVIDER": provider, "FX_MODEL": "default"})
+            for name, provider in (("vercel", "gateway"), ("google", "google"), ("codex", "codex"), ("grok", "grok"))
+        ),
+        fixed=(("FX_DISABLE_KEYCHAIN", "1"),),
     ),
 }
 
@@ -761,7 +815,7 @@ def folder_env(provider_id: str, account_id: str) -> dict[str, str]:
         return {}
     path, vendor = folder(provider_id, account_id), VENDORS[provider_id]
     state = {vendor.state_variable: str(path / "state")} if vendor.state_variable else {}
-    return {vendor.folder_variable: str(path), **state}
+    return {vendor.folder_variable: str(path), **state, **dict(vendor.fixed)}
 
 
 def _first_env(provider_id: str) -> dict[str, str]:
@@ -1204,7 +1258,7 @@ def run_on_windows(
 
 
 def _command(
-    provider_id: str, account_id: str, args: tuple[str, ...], seconds: float
+    provider_id: str, account_id: str, args: tuple[str, ...], seconds: float, extra: Mapping[str, str] | None = None
 ) -> subprocess.CompletedProcess[str] | None:
     """Run one of the vendor's account commands on an account's folder.
 
@@ -1213,6 +1267,7 @@ def _command(
         account_id: The account.
         args: The command's arguments.
         seconds: The time limit.
+        extra: More variables for this command.
 
     Returns:
         The ended command, or ``None`` when it could not run or took too long. Never log its output.
@@ -1231,6 +1286,7 @@ def _command(
         **_first_env(provider_id),
         "PATH": search_path(),
         **folder_env(provider_id, account_id),
+        **(extra or {}),
     }
     try:
         if IS_WINDOWS:
@@ -1290,6 +1346,11 @@ def own_sign_in(provider_id: str, account_id: str) -> bool | None:
     Raises:
         AccountError: ``not_installed`` or ``removed``.
     """
+    if VENDORS[provider_id].backends:
+        answer, generation = read_sign_in(provider_id, account_id, lambda: _any_backend(provider_id, account_id))
+        if answer is False:
+            keep_email(provider_id, account_id, "", generation)
+        return answer
     status, generation = read_sign_in(
         provider_id,
         account_id,
@@ -1301,6 +1362,33 @@ def own_sign_in(provider_id: str, account_id: str) -> bool | None:
     elif answer and status is not None and provider_id == "claude-code":
         keep_email(provider_id, account_id, _printed_email(status.stdout), generation)
     return answer
+
+
+def _any_backend(provider_id: str, account_id: str) -> bool | None:
+    """Ask a CLI about each of its model providers, until one has a sign-in.
+
+    Args:
+        provider_id: The provider.
+        account_id: The account.
+
+    Returns:
+        Whether the account has a sign-in, or ``None`` when no answer shows one and one answer does not tell.
+
+    Raises:
+        AccountError: ``not_installed`` or ``removed``.
+    """
+    vendor = VENDORS[provider_id]
+    answers: list[bool | None] = []
+    for _, chosen in vendor.backends:
+        status = _command(provider_id, account_id, vendor.status, _STATUS_SECONDS, chosen)
+        # A CLI that hangs once would hang for each provider.
+        if status is None:
+            return None
+        answer = _answer(provider_id, account_id, status)
+        if answer:
+            return True
+        answers.append(answer)
+    return None if None in answers else False
 
 
 def _answer(provider_id: str, account_id: str, status: subprocess.CompletedProcess[str]) -> bool | None:
@@ -1337,7 +1425,10 @@ def _log_out(provider_id: str, account_id: str) -> None:
     """
     vendor = VENDORS[provider_id]
     stored: list[tuple[str, ...]] | None = [()]
-    if vendor.stored is not None:
+    if vendor.backends:
+        # Its logout also succeeds with no sign-in, so an answer that does not tell leaves none behind.
+        stored = [(name,) for name, _ in vendor.backends]
+    elif vendor.stored is not None:
         status = _command(provider_id, account_id, vendor.status, _STATUS_SECONDS)
         stored = vendor.stored(status) if status is not None else None
     for sign_in in stored or ():
@@ -1403,7 +1494,7 @@ async def sign_out(provider_id: str, account_id: str) -> None:
 
 
 def account_env(provider_id: str, requested: str | None = None, chat_folder: Path | None = None) -> dict[str, str]:
-    """Return the folder variable of the account that :func:`choose` gives.
+    """Return the variables of the account that :func:`choose` gives.
 
     Args:
         provider_id: The provider.
@@ -1411,7 +1502,7 @@ def account_env(provider_id: str, requested: str | None = None, chat_folder: Pat
         chat_folder: The chat's folder, or ``None`` for a draft or for work that belongs to no chat.
 
     Returns:
-        One variable, or nothing for the first account.
+        The variables, or nothing for the first account.
 
     Raises:
         AccountError: What :func:`choose` raises. An empty answer would mean the first account.
@@ -1420,14 +1511,14 @@ def account_env(provider_id: str, requested: str | None = None, chat_folder: Pat
 
 
 def listing_env(provider_id: str, account: str | None) -> dict[str, str]:
-    """Return the folder variable of the account that the model menu lists for.
+    """Return the variables of the account that the model menu lists for.
 
     Args:
         provider_id: The provider.
         account: The chat's account, or ``None`` for the default.
 
     Returns:
-        One variable, or nothing for the first account.
+        The variables, or nothing for the first account.
 
     Raises:
         AccountError: When the default cannot be used either.

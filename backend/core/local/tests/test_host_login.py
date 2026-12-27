@@ -205,7 +205,7 @@ async def test_a_new_login_stops_the_kept_clis_of_its_provider(
 
 @pytest.mark.parametrize("how", ["done", "failed", "cancelled"])
 @pytest.mark.parametrize("who", ["bare", "first", "added"])
-@pytest.mark.parametrize("vendor", ["claude-code", "codex-cli", "pi", "opencode"])
+@pytest.mark.parametrize("vendor", ["claude-code", "codex-cli", "pi", "opencode", "fx"])
 async def test_only_a_completed_login_clears_the_limit_of_its_account(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vendor: str, who: str, how: str
 ) -> None:
@@ -225,6 +225,7 @@ async def test_only_a_completed_login_clears_the_limit_of_its_account(
     fake.chmod(0o755)
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(host_login, "find_cli", lambda _name: str(fake))
+    monkeypatch.setattr(kept_clis, "sign_outs", kept_clis.sign_outs.copy())
     monkeypatch.setitem(registry.PROVIDERS, vendor, object())
     monkeypatch.setenv("SHELL", "/bin/sh")
     work = cli_accounts.add(vendor).id

@@ -94,6 +94,7 @@ def test_the_list_shows_names_and_states_but_no_path(client: TestClient, tmp_pat
             ],
             "pi": [first],
             "opencode": [first],
+            "fx": [first],
         },
         "chat": {"codex-cli": work},
         "chat_unreadable": [],

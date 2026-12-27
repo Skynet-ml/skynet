@@ -35,9 +35,10 @@ test("a pick goes only with a model of the same CLI", () => {
 });
 
 test("the CLIs of the backend can have several accounts, and a CLI without a proven second sign-in cannot", () => {
-  assert.deepEqual([...ACCOUNT_CLIS], ["claude-code", "codex-cli", "pi", "opencode"]);
+  assert.deepEqual([...ACCOUNT_CLIS], ["claude-code", "codex-cli", "pi", "opencode", "fx"]);
   assert.equal(pickedCliAccount({ pi: "work" }, "pi/openai/gpt"), "work");
   assert.equal(pickedCliAccount({ opencode: "work" }, "opencode/openai/gpt"), "work");
+  assert.equal(pickedCliAccount({ fx: "work" }, "fx/codex:gpt"), "work");
 });
 
 test("one account, or no accounts, gives nothing to choose", () => {

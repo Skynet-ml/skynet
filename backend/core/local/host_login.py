@@ -82,7 +82,6 @@ COMMANDS: dict[str, tuple[str, list[str]]] = {
     "muse": ("muse", ["login"]),
     "kiro": ("kiro-cli", ["login", "--use-device-flow"]),
     "copilot": ("copilot", ["login", "--device-code"]),
-    "fx": ("fx", ["login"]),
 }
 
 
