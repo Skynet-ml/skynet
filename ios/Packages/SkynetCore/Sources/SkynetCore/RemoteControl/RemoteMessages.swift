@@ -88,7 +88,9 @@ public struct RemoteLimits: Decodable, Sendable, Equatable {
 
 /// What the computer knows about an earlier command of this phone.
 public struct RemoteCommandStatus: Decodable, Sendable, Equatable {
-    /// `refused` means that the computer did not do it. With `notKnown`, the command never came to the computer.
+    /// `refused` means that the computer did not start it. After `done`, `code` says if it worked: with `failed`
+    /// or `result_unknown`, a part of the work can have happened. `notKnown` is final only 65 seconds after the
+    /// phone made the command, because a route can still bring it. Before that, ask again.
     public enum State: String, Decodable, Sendable {
         case done, refused, running
         case notKnown = "not_known"

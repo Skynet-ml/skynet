@@ -721,7 +721,7 @@ COMMANDS: dict[str, CommandSpec] = {
         work=True,
         consent=True,
     ),
-    "chats.edit_queued": _person("chat", _object({**_QUEUED, **_MESSAGE}, _MEDIA), consent=True),
+    "chats.edit_queued": _person("chat", _object({**_QUEUED, **_MESSAGE}, _MEDIA), work=True, consent=True),
     "chats.send_queued": _person(
         "chat", _object(_QUEUED), _object({"turn_id": ID}), may="turn", work=True, consent=True
     ),
@@ -1424,8 +1424,8 @@ def _status(entry: LogEntry | None) -> Result:
         return Result(Code.OK, {"state": "running"})
     result = entry.result or Result(Code.RESULT_UNKNOWN)
     body: dict[str, Any] = {
-        # After a crash nobody knows if the work happened, so it is not "refused".
-        "state": "done" if result.code in (Code.OK, Code.RESULT_UNKNOWN) else "refused",
+        # A handler can fail after a part of the work, and after a crash nobody knows. So both are not "refused".
+        "state": "done" if result.code in (Code.OK, Code.FAILED, Code.RESULT_UNKNOWN) else "refused",
         "code": str(result.code),
         "ids": {name: result.body[name] for name in RESULT_IDS if name in result.body},
     }
@@ -1547,9 +1547,9 @@ class ComputerChannel:
             text: The JSON text from the phone.
 
         Returns:
-            What to give to :func:`earlier_result`, or ``None`` for a text that
-            this session had before. A route can bring a text two times, so
-            drop it with no answer.
+            What to give to :func:`earlier_result`, or ``None`` for a text with
+            a counter that is not higher than the last one. A route can bring a
+            text two times or late, so drop it with no answer.
 
         Raises:
             RemoteControlError: The text is no command, and gets no answer.
@@ -1592,7 +1592,7 @@ class ComputerChannel:
     def _checked(
         self, message_type: str, head: dict[str, Any], command_id: str, body: bytes
     ) -> Command | ExpiredCommand:
-        """Check the rules of one command in the order: list, signature, counter, form, time.
+        """Check one command: list, signature, counter, a time that is too far away, form, and then if it is late.
 
         Args:
             message_type: The type from the encrypted header.

@@ -271,8 +271,8 @@ sends the code `failed`, so that the phone never waits for nothing.
 * A command id is 16 random bytes. The computer stores it before the work starts. `CommandLog` is the interface of the
   store, and `earlier_result` decides.
 
-**Order of the checks:** session and counter of the text, signature, counter of the command, form, then the log, then
-the 60 seconds, then the limits. `ComputerChannel.read` returns a late command as `ExpiredCommand`. It has no body and
+**Order of the checks:** session and counter of the text, signature, counter of the command, a time that is too far
+away, form, then the log, then the 60 seconds, then the limits. `ComputerChannel.read` returns a late command as `ExpiredCommand`. It has no body and
 no chat, so nobody can run it. `earlier_result` never returns `None` for it.
 
 | The id is | In time | Too late |
@@ -289,10 +289,14 @@ A phone gets an answer only for its own commands.
 
 | `state` | Meaning |
 | --- | --- |
-| `done` | It ran. `code` is `ok`, and `ids` has what it made. After a stop of the app in the middle, `code` is `result_unknown`: the work can have happened. |
-| `refused` | The computer did not do it. `code` and `reason` say why. |
+| `done` | It ended. With the code `ok`, `ids` has what it made. With `failed`, `reason` says what went wrong. A part of the work can have happened, for example a push that got no answer in time. After a stop of the app in the middle, `code` is `result_unknown`: the work can have happened. |
+| `refused` | The computer did not start it. `code` and `reason` say why. |
 | `running` | The work runs now |
-| `not_known` | The computer never had this command |
+| `not_known` | The computer does not have this command now |
+
+A route can still bring a command to an older session. So `not_known` is final only 65 seconds after the phone made the
+command: 60 seconds of the command and 5 seconds between the clocks. Before that, the phone asks again, and it does not
+say "not sent".
 
 The phone never sends a text or another change again without the person. The answer has no text of a chat.
 
@@ -317,8 +321,10 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
 ### Events and snapshots
 
 * The number of a batch goes up by 1 in the session, over all chats. A changed batch is `bad_signature`.
-* A route can bring a text two times. The receiver drops a repeated batch or session message with no error and no answer:
-  `receive` gives `nil`, and `ComputerChannel.read` gives `None`.
+* A route can bring a text two times, or late. The receiver drops a repeated batch, and each session message with a
+  counter that is not higher than the last one, with no error and no answer: `receive` gives `nil`, and
+  `ComputerChannel.read` gives `None`. So a result can be lost with no error. The phone asks with `command.status` for
+  each command that has no answer.
 * After a gap or a wrong order, all is `events_missing`. The phone opens a new session and follows the chat and the list
   again from the last event id that came before the gap. So no event is lost, and none is applied two times. An event
   with no id has a complete state, so it can come again.
@@ -366,14 +372,16 @@ The encrypted text is about one third larger.
 * **`chats.send`, `chats.queue` and `chats.steer`.** `send` starts a turn. During a turn it is refused with the reason
   `turn_running`, and the phone keeps the text. `queue` puts the text at the end of the queue. With no turn and a queue
   that is not held, it starts at once and gives a `turn_id`. `steer` puts the text into the running turn.
-* **`chats.stop` and `chats.steer` name their turn.** If another turn runs, they are refused with the reason
-  `other_turn`, so a late stop cannot end the next turn. `stop` gives `stopped` only when no process of the turn lives.
+* **`chats.stop`, `chats.steer` and `chats.send_queued` during a turn name their turn.** If another turn runs, they are
+  refused with the reason `other_turn`, so a late stop cannot end the next turn. `stop` gives `stopped` only when no process of the turn lives.
   If the CLI does not end, it gives `stopping` until the CLI ended or failed.
 * **Queue.** The snapshot and the event `chat.queue` always have the full queue. `held` is true after a stop, an error or
   a restart of the app. Then nothing starts until `chats.resume_queue` or `chats.send_queued`. A new `chats.send` runs and
   leaves the queue held. A message keeps the settings of the moment when the person sent it. The computer checks the
   limits again when it starts. If they refuse it, it stays in the held queue with a `problem`.
   * `chats.edit_queued` replaces the text. With `media_ids` it also replaces the files. Without them the files stay.
+    The text is from the phone now, so `from_device` becomes the phone and its limits hold. The mode limit checks the
+    mode of the message: a phone cannot edit or send a message of the computer that has a wider mode.
   * `chats.take_back` removes a message and gives back its text and files. When it began, the reason is
     `already_started`. This is also true for the other commands with a `queued_message_id`.
   * `chats.send_queued` starts one message now. During a turn it steers this turn, and the head must have its id.
