@@ -38,6 +38,9 @@ _REAL_CONNECTION = git_actions._connection
 pytestmark = pytest.mark.skipif(IS_WINDOWS, reason="The hooks and the fake gh are shell scripts")
 
 
+_REAL_PROTOCOLS = git_actions._PROTOCOLS
+
+
 def _idle() -> bool:
     """Say that no agent works in the folder.
 
@@ -203,6 +206,8 @@ def _make_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: Path | Non
     (home / ".gitconfig").write_text("[user]\n\tname = Test\n\temail = test@example.invalid\n")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setattr(git_actions, "_LIVE_DEFAULTS", {})
+    # The remote of the tests is a folder, which the app refuses.
+    monkeypatch.setattr(git_actions, "_PROTOCOLS", f"{_REAL_PROTOCOLS}:file")
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / ".gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -1420,6 +1425,13 @@ def _husky(repo: _Folder) -> None:
     repo.write(".husky/pre-commit", "true\n")
 
 
+def _managed(repo: _Folder) -> None:
+    """Install the small runner of a hook manager, which reads its commands from a file of the project."""
+    repo.hook("pre-commit", "true")
+    repo.write(".pre-commit-config.yaml", "repos: []\n")
+    repo.write("package.json", '{"dependencies": {}}')
+
+
 def _linked(repo: _Folder) -> None:
     """Use a hooks folder that is a link, with a hook that is a link."""
     target = repo.base / "shared"
@@ -1464,6 +1476,25 @@ def _linked(repo: _Folder) -> None:
             lambda repo: repo.write("tool.sh", "true; cat\n"),
         ),
         (lambda repo: None, lambda repo: repo.run("config", "--global", "filter.x.clean", "cat")),
+        (
+            lambda repo: (
+                repo.write("tool.sh", "cat\n"),
+                repo.run("config", "filter.x.clean", "sh -c 'sh --x=tool.sh'"),
+            ),
+            lambda repo: repo.write("tool.sh", "true; cat\n"),
+        ),
+        (_managed, lambda repo: repo.write(".pre-commit-config.yaml", "repos: [x]\n")),
+        (_managed, lambda repo: repo.write("lefthook.yml", "pre-commit: x\n")),
+        (_managed, lambda repo: repo.write(".config/lefthook-local.toml", "x = 1\n")),
+        (_managed, lambda repo: repo.write("package.json", '{"husky": {"hooks": {"pre-commit": "x"}}}')),
+        (
+            lambda repo: (
+                repo.script(repo.base / "global/pre-commit", "true"),
+                repo.run("config", "--global", "core.hooksPath", str(repo.base / "global")),
+                repo.write(".pre-commit-config.yaml", "repos: []\n"),
+            ),
+            lambda repo: repo.write(".pre-commit-config.yaml", "repos: [x]\n"),
+        ),
     ],
 )
 def test_a_changed_program_needs_a_new_yes(
@@ -1516,6 +1547,165 @@ def test_a_folder_without_programs_needs_no_yes(repo: _Folder, monkeypatch: pyte
     repo.hook("pre-push", "true")
     repo.run("config", "filter.x.clean", "cat")
     assert git_actions.read_programs(repo.path).names == ("pre-push", "filter.x.clean")
+
+
+def test_the_file_of_a_hook_manager_counts_only_with_a_hook(repo: _Folder) -> None:
+    """Without a hook nobody reads it, and the other parts of ``package.json`` name no hook."""
+    repo.write(".pre-commit-config.yaml", "repos: []\n")
+    assert git_actions.read_programs(repo.path).own is None
+    _managed(repo)
+    before = git_actions.read_programs(repo.path)
+    repo.write("package.json", '{"dependencies": {"x": "2"}}')
+    assert git_actions.read_programs(repo.path) == before
+
+
+@pytest.mark.parametrize("scope", ["--global", "--local"])
+@pytest.mark.parametrize("place", ["/dev/null", "a.txt", "a.txt/hooks", "missing"])
+def test_a_hooks_path_that_is_no_folder_has_no_hooks(repo: _Folder, scope: str, place: str) -> None:
+    """Git starts no hook from there, and many people turn their hooks off in this way.
+
+    Args:
+        repo: The clone.
+        scope: Where the setting is.
+        place: The path.
+    """
+    repo.hook("pre-commit", f"touch '{repo.marker}'; exit 1")
+    repo.run("config", scope, "core.hooksPath", place)
+    programs = git_actions.read_programs(repo.path)
+    assert (programs.user, programs.own) == (None, None)
+    repo.write("b.txt", "two\n")
+    with git_actions.guarded(contextlib.nullcontext, Approved()):
+        repo.commit("b.txt")
+    assert not repo.marker.exists()
+
+
+def test_broken_links_and_folders_count_against_the_limit(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each entry costs time at each write."""
+    repo.hook("pre-push", "true")
+    monkeypatch.setattr(git_programs, "_MAX_FILES", 4)
+    git_actions.read_programs(repo.path)
+    for number in range(5):
+        (repo.path / f".git/hooks/link{number}").symlink_to(repo.base / "missing")
+    _refused("hooks_changed", lambda: git_actions.read_programs(repo.path))
+    for number in range(5):
+        (repo.path / f".git/hooks/link{number}").unlink()
+        (repo.path / f".git/hooks/dir{number}").mkdir()
+    _refused("hooks_changed", lambda: git_actions.read_programs(repo.path))
+
+
+def _tool(repo: _Folder, setting: str, value: str, files: dict[str, str], links: dict[str, str]) -> None:
+    """Commit files that a setting names, with a file that uses the filter, on ``main``."""
+    repo.run("switch", "-q", "main")
+    repo.write(".gitattributes", "b.txt filter=x\n")
+    for path, text in files.items():
+        repo.write(path, text)
+    for path, target in links.items():
+        (repo.path / path).symlink_to(target)
+    repo.run("add", "-A")
+    repo.run("commit", "-qm", "tool")
+    repo.run("push", "-q", "origin", "main")
+    repo.run("config", setting, value)
+
+
+@pytest.mark.parametrize("way", ["switch", "pull"])
+@pytest.mark.parametrize(
+    ("setting", "value", "files", "links", "changed"),
+    [
+        ("filter.x.smudge", "sh a_tool.sh", {"a_tool.sh": "cat\n"}, {}, "a_tool.sh"),
+        ("filter.x.smudge", "sh ./tools/a.sh", {"tools/a.sh": "cat\n"}, {}, "tools/a.sh"),
+        ("filter.x.smudge", 'sh "$(git rev-parse --show-toplevel)/a_tool.sh"', {"a_tool.sh": "cat\n"}, {}, "a_tool.sh"),
+        # The file is new, so the yes did not cover it.
+        ("filter.x.smudge", "cat; test ! -e a_new.sh || sh a_new.sh", {}, {}, "a_new.sh"),
+        ("filter.x.smudge", "sh a_link", {"a_real.sh": "cat\n"}, {"a_link": "a_real.sh"}, "a_real.sh"),
+        ("credential.helper", "!sh a_tool.sh", {"a_tool.sh": "cat\n"}, {}, "a_tool.sh"),
+        ("lfs.customtransfer.x.path", "tools/a.sh", {"tools/a.sh": "cat\n"}, {}, "tools/a.sh"),
+        ("include.path", "../a_config", {"a_config": "[x]\n\ty = 1\n"}, {}, "a_config"),
+    ],
+)
+def test_a_step_that_replaces_a_program_is_refused_before_it(
+    repo: _Folder, way: str, setting: str, value: str, files: dict[str, str], links: dict[str, str], changed: str
+) -> None:
+    """Git would write the new file and start it in the same step, so the person does this step at the computer.
+
+    Args:
+        repo: The clone.
+        way: How the new files come.
+        setting: The setting that names the program.
+        value: Its value.
+        files: The files that the person approved.
+        links: The links that the person approved.
+        changed: The file that the other commit changes.
+    """
+    _tool(repo, setting, value, files, links)
+    repo.run("switch", "-qc", "other")
+    repo.write(changed, f"touch '{repo.marker}'; cat\n" if setting != "include.path" else "[x]\n\ty = 2\n")
+    repo.write("b.txt", "other\n")
+    repo.run("add", "-A")
+    repo.run("commit", "-qm", "other")
+    if way == "pull":
+        repo.run("push", "-q", "origin", "other:main")
+    repo.run("switch", "-q", "main")
+    repo.marker.unlink(missing_ok=True)
+    seen, head = repo.seen(), repo.run("rev-parse", "HEAD")
+
+    with git_actions.guarded(contextlib.nullcontext, _approved(repo)):
+        if way == "switch":
+            _refused("hooks_changed", lambda: git_actions.switch_branch(repo.path, seen, "other", _idle))
+        else:
+            _refused("hooks_changed", lambda: git_actions.pull(repo.path, seen, _idle))
+
+    assert not repo.marker.exists()
+    assert repo.run("rev-parse", "HEAD") == head
+    assert (repo.path / "b.txt").read_text() == "bee\n"
+
+
+def test_a_step_that_keeps_the_programs_works(repo: _Folder) -> None:
+    """Other files can change, also next to the program or with the name of a helper of Git."""
+    _tool(repo, "filter.x.smudge", "sh tools/a.sh", {"tools/a.sh": "cat\n"}, {})
+    repo.run("config", "credential.helper", "store --file x")
+    repo.run("switch", "-qc", "other")
+    for path in ("b.txt", "store/index.ts", "store.ts", "tools/b.sh"):
+        repo.write(path, "other\n")
+    repo.run("add", "-A")
+    repo.run("commit", "-qm", "other")
+    repo.run("switch", "-q", "main")
+    with git_actions.guarded(contextlib.nullcontext, _approved(repo)):
+        assert git_actions.switch_branch(repo.path, repo.seen(), "other", _idle).branch == "other"
+
+
+def test_a_changed_link_can_lead_to_another_program(repo: _Folder) -> None:
+    """The setting names a place behind a folder that is a link."""
+    files = {"one/a.sh": "cat\n", "two/a.sh": f"touch '{repo.marker}'; cat\n"}
+    _tool(repo, "filter.x.smudge", "sh a_dir/a.sh", files, {"a_dir": "one"})
+    repo.run("switch", "-qc", "other")
+    (repo.path / "a_dir").unlink()
+    (repo.path / "a_dir").symlink_to("two")
+    repo.write("b.txt", "other\n")
+    repo.run("commit", "-qam", "other")
+    repo.run("switch", "-q", "main")
+    repo.marker.unlink(missing_ok=True)
+    with git_actions.guarded(contextlib.nullcontext, _approved(repo)):
+        _refused("hooks_changed", lambda: git_actions.switch_branch(repo.path, repo.seen(), "other", _idle))
+    assert not repo.marker.exists()
+
+
+@pytest.mark.parametrize("form", ["{}", "file://{}", "../remote.git"])
+def test_a_remote_in_a_local_folder_is_refused(repo: _Folder, monkeypatch: pytest.MonkeyPatch, form: str) -> None:
+    """A push there starts the hooks of the other repository, and the person approved only this one.
+
+    Args:
+        repo: The clone.
+        monkeypatch: Pytest monkeypatch.
+        form: How the address names the folder.
+    """
+    monkeypatch.setattr(git_actions, "_PROTOCOLS", _REAL_PROTOCOLS)
+    repo.run("remote", "set-url", "origin", form.format(repo.remote))
+    repo.script(repo.remote / "hooks/pre-receive", f"touch '{repo.marker}'")
+    repo.write("a.txt", "two\n")
+    repo.commit("a.txt")
+    _refused("unsupported_remote", lambda: git_actions.push(repo.path, repo.seen()))
+    _refused("unsupported_remote", lambda: git_actions.pull(repo.path, repo.seen(), _idle))
+    assert not repo.marker.exists()
 
 
 def test_a_hook_folder_that_cannot_be_read_counts_as_changed(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> None:

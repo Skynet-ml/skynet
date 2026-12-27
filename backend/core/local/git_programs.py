@@ -4,16 +4,24 @@ A person says yes to the programs of a repository one time. A later command comp
 setting that changed after the yes does not run. The programs have two parts. The user part comes from the settings of
 the user and the computer, and all repositories share it. The own part comes from the repository.
 
+The digest covers the hooks folder, the settings that name a program, the files of the repository that such a setting
+names, and the files where common hook managers keep their commands. It does not cover what these programs start or read
+further, nor a program outside the repository.
+
+A checkout writes files and can start a program in one step. So :func:`replaces_program` compares the new commit first.
+
 This module only reads. :func:`core.local.git_actions.read_programs` gives it the settings.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shlex
 import stat
+import unicodedata
 from collections.abc import Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -36,6 +44,26 @@ _PROGRAM_SETTINGS = re.compile(
     r"|trailer\..*\.(?:command|cmd)",
     re.DOTALL,
 )
+# These start nothing, but the file that they name can hold each other setting.
+_INCLUDE_SETTINGS = re.compile(r"include\.path|includeif\..*\.path", re.DOTALL)
+_WORD_ENDS = re.compile(r"[\s;|&()<>=,'\"`$]+")
+# Where common hook managers keep the commands. Their hook is only a small runner.
+_MANAGER_FILES = (
+    *(".pre-commit-config.yaml", ".pre-commit-config.yml", "prek.toml", ".overcommit.yml", "captainhook.json"),
+    *("grumphp.yml", "grumphp.yaml", "grumphp.yml.dist", "grumphp.yaml.dist", ".rusty-hook.toml", "rusty-hook.toml"),
+    *("hk.pkl", ".config/hk.pkl", ".huskyrc", "husky.config.js", "husky.config.cjs", ".lintstagedrc"),
+    *(
+        f"{start}lefthook{local}.{end}"
+        for start in ("", ".", ".config/")
+        for local in ("", "-local")
+        for end in ("yml", "yaml", "toml", "json", "jsonc")
+    ),
+    *(f".huskyrc.{end}" for end in ("json", "js", "cjs", "yaml", "yml")),
+    *(f".lintstagedrc.{end}" for end in ("json", "js", "cjs", "mjs", "ts", "yaml", "yml")),
+    *(f"lint-staged.config.{end}" for end in ("js", "cjs", "mjs", "ts")),
+)
+# The parts of ``package.json`` with commands for hooks. The rest changes too often to ask each time.
+_PACKAGE_PARTS = ("husky", "gitHooks", "hooks", "pre-commit", "pre-push", "simple-git-hooks", "lint-staged")
 _HOOK_NAMES = frozenset(
     {
         "commit-msg",
@@ -124,26 +152,38 @@ class _Reader:
             OSError: The disk refuses it.
         """
         check_links(path)
-        self._files -= 1
+        self._count()
         if path.is_symlink() and not path.exists():
             # It cannot run now, and it gets another description as soon as its target is there.
             return repr(os.path.realpath(path))
         info = path.stat()
         # A read of a pipe would wait forever.
-        if self._files < 0 or not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode):
             raise UnreadableError
         with path.open("rb") as source:
             data = source.read(self._bytes + 1)
         self._bytes -= len(data)
         if self._bytes < 0:
             raise UnreadableError
+        if path.name == "package.json":
+            data = _package_parts(data)
         return repr((os.path.realpath(path), bool(info.st_mode & 0o111), hashlib.sha256(data).hexdigest()))
+
+    def _count(self) -> None:
+        """Take one entry from the limit.
+
+        Raises:
+            UnreadableError: The entries are too many.
+        """
+        self._files -= 1
+        if self._files < 0:
+            raise UnreadableError
 
     def folder(self, folder: Path) -> Iterator[tuple[str, str]]:
         """Describe each file below a folder, also behind links.
 
         Args:
-            folder: The folder. It may be missing.
+            folder: The folder. It may be missing or no folder, and then Git finds no hook there.
 
         Yields:
             The path below the folder and its description, in a fixed order.
@@ -163,7 +203,8 @@ class _Reader:
                     raise UnreadableError from None
                 return
             if not stat.S_ISDIR(info.st_mode):
-                raise UnreadableError
+                return
+            self._count()
             if (info.st_dev, info.st_ino) in seen:
                 continue
             seen.add((info.st_dev, info.st_ino))
@@ -173,6 +214,39 @@ class _Reader:
                     waiting.append((entry, f"{prefix}{entry.name}/"))
                 elif not entry.name.endswith(".sample"):
                     yield f"{prefix}{entry.name}", self.file(entry)
+
+
+def _package_parts(data: bytes) -> bytes:
+    """Keep the parts of a ``package.json`` that name commands for hooks.
+
+    Args:
+        data: The file.
+
+    Returns:
+        These parts, or the whole file when it is no JSON object.
+    """
+    try:
+        found = json.loads(data)
+        return json.dumps([found.get(part) for part in _PACKAGE_PARTS], sort_keys=True).encode()
+    except (AttributeError, ValueError, RecursionError):
+        return data
+
+
+def _words(command: str) -> list[str]:
+    """Split a command line, also where a quoted text or an option holds another command.
+
+    Args:
+        command: The value of a setting.
+
+    Returns:
+        The words, each one time.
+    """
+    command = command.removeprefix("!")
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        words = []
+    return list(dict.fromkeys(filter(None, [*words, *_WORD_ENDS.split(command)])))
 
 
 def _named_files(root: Path, command: str) -> Iterator[Path]:
@@ -185,11 +259,7 @@ def _named_files(root: Path, command: str) -> Iterator[Path]:
     Yields:
         The files. A program outside the repository is not one of them.
     """
-    try:
-        words = shlex.split(command.removeprefix("!"))
-    except ValueError:
-        words = command.split()
-    for word in words:
+    for word in _words(command):
         try:
             place = root / os.path.expanduser(word)  # noqa: PTH111
             check_links(place)
@@ -217,6 +287,9 @@ def _hooks_folder(root: Path, settings: Iterable[tuple[str, str, str]], usual: P
     if not found:
         return usual, False
     scope, value = found[-1]
+    # Windows gives this name to a device in each folder.
+    if value.lower() == os.devnull.lower():
+        return None, False
     if not value or value.startswith(("%(", ":(")):
         raise UnreadableError
     folder = root / os.path.expanduser(value)  # noqa: PTH111
@@ -245,17 +318,23 @@ def read(
     user, own, reader = _Part(), _Part(), _Reader()
     try:
         hooks, hooks_of_user = _hooks_folder(root, settings, usual_hooks)
+        has_hooks = any(key.startswith("hook.") for _, key, _ in settings)
         if hooks is not None:
             part = user if hooks_of_user else own
             for name, text in reader.folder(hooks):
                 part.lines += (name, text)
                 if "/" not in name and os.access(hooks / name, os.X_OK):
                     part.names.append(name)
+                    has_hooks = True
             # Some tools put only a small runner in the hooks folder, and it starts the file above it.
             if hooks != usual_hooks:
                 for name in sorted(_HOOK_NAMES):
                     if (above := hooks.parent / name).is_file():
                         part.lines += (f"../{name}", reader.file(above))
+        for name in (*_MANAGER_FILES, "package.json") if has_hooks else ():
+            if (path := root / name).is_file():
+                own.lines += (name, reader.file(path))
+                own.names.append(name)
         for scope, key, value in settings:
             # An empty value names no program.
             if not _PROGRAM_SETTINGS.fullmatch(key) or not value or (key, value) in own_values:
@@ -263,8 +342,9 @@ def read(
             part = user if scope in _USER_SCOPES else own
             part.lines += (key, value)
             # The folder alone starts nothing.
-            if key != _HOOKS_PATH:
-                part.names.append(key)
+            if key == _HOOKS_PATH:
+                continue
+            part.names.append(key)
             own_files = [reader.file(path) for path in _named_files(root, value)]
             if own_files:
                 own.lines += (key, *own_files)
@@ -272,3 +352,54 @@ def read(
     except (OSError, ValueError) as error:
         raise UnreadableError from error
     return Programs(user.digest(), own.digest(), tuple(dict.fromkeys([*own.names, *user.names])))
+
+
+def _fold(text: str) -> str:
+    """Return one form for names that a disk without letter case reads as one file.
+
+    Args:
+        text: A path or a part of it.
+
+    Returns:
+        The form to compare.
+    """
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).casefold())
+
+
+def replaces_program(
+    root: Path, settings: Iterable[tuple[str, str, str]], changed: Collection[tuple[str, bool]]
+) -> bool:
+    """Tell whether a commit changes a file that a setting names as a program, or as more settings.
+
+    Git can start it in the same step that writes it. The hooks do not count, because this step runs without them.
+    A name in the text of the setting is enough: the file can be new, and only a shell knows its full path.
+
+    Args:
+        root: The real path of the top folder.
+        settings: The scope, name and value of each setting.
+        changed: The path of each file that the commit changes, and whether it is a link before or after.
+
+    Returns:
+        Whether the step must not run.
+    """
+    names, folders, is_named = set(), set(), False
+    for _, key, value in settings:
+        is_include = _INCLUDE_SETTINGS.fullmatch(key) is not None
+        if key == _HOOKS_PATH or key.startswith("hook.") or not (is_include or _PROGRAM_SETTINGS.fullmatch(key)):
+            continue
+        files = [Path(os.path.realpath(path)) for path in _named_files(root, value)]
+        words = _words(value)
+        # Without this sign or a full path, the first word is the name of a helper of Git, such as ``store``.
+        if key.startswith("credential.") and not value.startswith("!") and not Path(value.split()[0]).is_absolute():
+            words = words[1:]
+        is_named = is_named or is_include or bool(files)
+        for word in (*words, *map(str, files)):
+            names.add(_fold(re.split(r"[\\/]", word)[-1]))
+            place = os.path.normpath(root / word)
+            if "/" in word and place.startswith(f"{root}{os.sep}"):
+                folders.add(f"{_fold(Path(place).relative_to(root).as_posix())}/")
+    for path, is_link in changed:
+        folded = _fold(path)
+        if folded.rpartition("/")[2] in names or folded.startswith(tuple(folders)) or (is_link and is_named):
+            return True
+    return False

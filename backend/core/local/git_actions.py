@@ -24,8 +24,10 @@ A folder can hold a hostile repository, so these rules hold for each action:
   a remote. The one setting that changes is the upstream of a branch that has none,
   at its first push. Git also may not overwrite ignored files.
 - **No unknown program.** With :func:`guarded`, each write first compares the hooks
-  and the programs of the settings with the ones that the person approved. A switch
-  and a pull bring other files, so their hook runs only after a new comparison.
+  and the programs of the settings with the ones that the person approved.
+  :mod:`core.local.git_programs` says what this covers and what not. A switch and a
+  pull bring other files. So they are refused when they change such a program, and
+  their hook runs only after a new comparison.
 - **Fixed texts.** An error has the text of its code and at most the path of a file.
   What Git, a hook or a server printed can hold a secret, so it goes nowhere.
 
@@ -227,8 +229,9 @@ _PUSH_SETTINGS = (
 )
 # By default Git overwrites an ignored file, such as ``.env``, without a word.
 _SWITCH = ("--no-guess", "--no-recurse-submodules", "--no-overwrite-ignore", "--no-progress")
-# ``ext::`` and ``git-remote-*`` helpers start any program, and ``git://`` proves no server.
-_PROTOCOLS = "https:http:ssh:file"
+# ``ext::`` and ``git-remote-*`` helpers start any program, and ``git://`` proves no server. A push to a local folder
+# starts the hooks of that repository, and the person approved only this one.
+_PROTOCOLS = "https:http:ssh"
 _BUSY = re.compile(r"index\.lock|\.lock': File exists|Another git process")
 _AUTH = re.compile(
     r"could not read (?:Username|Password)|Authentication failed|Permission denied|terminal prompts disabled"
@@ -715,6 +718,46 @@ def _hooks(trace: Path) -> tuple[bool, bool]:
     return bool(running), failed
 
 
+def _read_settings(root: Path) -> list[tuple[str, str, str]]:
+    """Read the settings as the user has them.
+
+    Args:
+        root: The repository folder.
+
+    Returns:
+        The scope, name and value of each one, in the order of Git.
+
+    Raises:
+        GitActionError: ``hooks_changed`` when Git cannot read them.
+    """
+    listed = _git(root, "config", "--list", "-z", "--show-scope", plain=True)
+    parts = listed.out.decode("utf-8", "surrogateescape").split("\0")[:-1]
+    if listed.code != 0 or len(parts) % 2:
+        raise GitActionError("hooks_changed")
+    return [(scope, *entry.partition("\n")[::2]) for scope, entry in zip(parts[::2], parts[1::2], strict=True)]
+
+
+def _refuse_new_programs(root: Path, commit: str, new: str) -> None:
+    """Stop a switch or a pull that replaces a program which the same step can start.
+
+    Args:
+        root: The repository folder.
+        commit: The present commit.
+        new: The commit whose files come.
+
+    Raises:
+        GitActionError: ``hooks_changed``. The person does this step at the computer.
+    """
+    if _APPROVED.get() is None:
+        return
+    options = ("-r", "-z", "--raw", "--no-renames", "--ignore-submodules=none")
+    parts = _must(_git(root, "diff-tree", *options, commit, new)).out.decode("utf-8", "surrogateescape").split("\0")
+    # Each entry starts with ":" and the two modes, and 120000 is a link.
+    changed = [(path, "120000" in info[1:].split(" ")[:2]) for info, path in zip(parts[::2], parts[1::2], strict=False)]
+    if git_programs.replaces_program(root, _read_settings(root), changed):
+        raise GitActionError("hooks_changed")
+
+
 def read_programs(folder: str | os.PathLike[str]) -> Programs:
     """Read which programs Git can start in a folder. It starts none of them.
 
@@ -728,11 +771,7 @@ def read_programs(folder: str | os.PathLike[str]) -> Programs:
         GitActionError: ``hooks_changed`` when nobody can tell which programs are there.
     """
     root = Path(os.path.realpath(folder))
-    listed = _git(root, "config", "--list", "-z", "--show-scope", plain=True)
-    parts = listed.out.decode("utf-8", "surrogateescape").split("\0")[:-1]
-    if listed.code != 0 or len(parts) % 2:
-        raise GitActionError("hooks_changed")
-    settings = [(scope, *entry.partition("\n")[::2]) for scope, entry in zip(parts[::2], parts[1::2], strict=True)]
+    settings = _read_settings(root)
     dot_git = root / ".git"
     usual: Path | None = None
     if os.path.lexists(dot_git):
@@ -1520,10 +1559,12 @@ def switch_branch(
     _check_branch_name(repo.root, name)
     if name == branch:
         return ActionResult(branch, commit, changed=False)
-    if name not in {found.name for found in _refs(repo, "refs/heads/")}:
+    target = next((found.commit for found in _refs(repo, "refs/heads/") if found.name == name), None)
+    if target is None:
         raise GitActionError("branch_not_found")
     if agent_works():
         raise GitActionError("agent_working")
+    _refuse_new_programs(repo.root, commit, target)
     done = _git_without_hooks(repo, "switch", *_SWITCH, "--", name)
     after = _open(folder)
     if after.branch != name or after.commit is None:
@@ -2005,6 +2046,7 @@ def pull(folder: str | os.PathLike[str], expected: Expected, agent_works: AgentC
     # The fetch can take minutes.
     if agent_works():
         raise GitActionError("agent_working")
+    _refuse_new_programs(root, commit, new)
     # These win over ``branch.<name>.mergeOptions`` and ``merge.autoStash``.
     options = ("--ff-only", "--no-squash", "--commit", "--no-autostash", "--no-overwrite-ignore", "--no-stat")
     done = _git_without_hooks(repo, "merge", *options, new)
