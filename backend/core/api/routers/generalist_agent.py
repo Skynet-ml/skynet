@@ -1910,6 +1910,10 @@ async def _run_with_phone_control(response: _TurnStreamingResponse, live: LiveTu
         if live.stop_wanted:
             response.turn_end.record("stopped")
         await _run_detached(response, log)
+        if live.work is not None and live.work.stopped and live.work.task is not None:
+            # The stream of a stopped turn ends after 5 seconds. The CLI can need longer, and until then its tools
+            # work, so a phone must not see "stopped".
+            await asyncio.wait({live.work.task})
     except Exception as error:
         logger.warning("The message of a removed phone was not taken back (%s)", type(error).__name__)
     finally:
@@ -7106,6 +7110,7 @@ def create_generalist_agent_router(
             raise
         if live is not None:
             live.take_back = take_back
+            live.work = turn_context
             wrapped = live_turns.tap(live, wrapped)
         body: AsyncIterator[Any]
         if schedule is not None:

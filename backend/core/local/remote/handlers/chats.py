@@ -8,26 +8,40 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections import OrderedDict
-from collections.abc import Coroutine, Mapping
+from collections import Counter
+from collections.abc import Callable, Coroutine, Generator, Iterable, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import replace
 from functools import partial
 from typing import Any
 
+from ....api.errors import DomainError
+from ....api.routers.chat_media import load_owned_media
 from ....remote_control.pairing import RemoteControlError
-from ....remote_control.protocol import Code, Result
+from ....remote_control.protocol import Code, Command, Result
+from ....service_gateway.agents.attachment_sandbox import local_workspace
 from ....service_gateway.agents.generalist import approval_key, get_approval_registry, get_user_input_registry
 from ....service_gateway.agents.steering import SteerInputError, SteerLimitError, get_steer_store
+from ... import cli_accounts
+from ...chat_providers.base import ChatMode
 from ...chat_providers.elicitation import ACTION
 from ...chat_providers.registry import is_host_cli_model
 from ..approve import NOT_WAITING, approve
+from ..feed import Feed
 from ..policy import LimitError
-from ..topics import MAX_QUEUED, QueuedText, Topics
+from ..queue import MAX_QUEUED, MOST_KEPT, ChatQueues, Queue, QueuedMessage
+from ..topics import Topics
 from ..turns import LiveTurn, RemoteTurn, TurnSettings
-from .base import CommandContext, GroupHandler, Run, Services, failed
+from .base import CommandContext, FixedText, GroupHandler, Run, Services, failed
 
 logger = logging.getLogger(__name__)
 
-_SENT_KEPT = 200
+# How long a stop waits before it says "stopping". A CLI gets 3 seconds for an end of its own, then the kill.
+STOP_SECONDS = 8.0
+_BUSY = failed("turn_running", FixedText("The agent works on another message now."))
+_OTHER_TURN = failed("other_turn", FixedText("Another turn runs now."))
+_ALREADY_STARTED = failed("already_started", FixedText("This message does not wait any more."))
+_QUEUE_FULL = failed("queue_full", FixedText("Too many messages wait in this chat."))
 
 
 class Handler(GroupHandler):
@@ -37,7 +51,7 @@ class Handler(GroupHandler):
     urgent = frozenset({"chats.stop", "chats.deny", "chats.take_back"})
 
     def __init__(self, services: Services) -> None:
-        """Start with no sent text.
+        """Start with no text that waits.
 
         Args:
             services: The shared services.
@@ -45,10 +59,12 @@ class Handler(GroupHandler):
         super().__init__(services)
         # The bridge sets it before the first command.
         self.topics: Topics
-        # The answers for a text that a phone sends again with a new command id.
-        self._sent: OrderedDict[tuple[str, str, str], dict[str, Any]] = OrderedDict()
+        self.queues = ChatQueues(services.engine, services.user.username, self._queue_changed)
         # The chats where a turn starts now or a compaction runs. A new text then waits.
-        self._busy: set[str] = set()
+        # Work can overlap, for example a turn that ends while the next one starts, so each chat has a count.
+        self._busy: Counter[str] = Counter()
+        # The queued messages that go to a turn now, so that nobody edits one, takes it back or sends it two times.
+        self._starting: set[str] = set()
         self._tasks: set[asyncio.Task[None]] = set()
 
     def commands(self) -> Mapping[str, Run]:
@@ -63,6 +79,10 @@ class Handler(GroupHandler):
             "chats.open": self._open,
             "chats.follow": self._follow,
             "chats.send": self._send,
+            "chats.queue": self._queue,
+            "chats.edit_queued": self._edit_queued,
+            "chats.send_queued": self._send_queued,
+            "chats.resume_queue": self._resume_queue,
             "chats.steer": self._steer,
             "chats.take_back": self._take_back,
             "chats.stop": self._stop,
@@ -93,7 +113,7 @@ class Handler(GroupHandler):
         Returns:
             The result, with a new list when the event id is gone.
         """
-        position = self.topics.list_feed.find(context.body["after"])
+        position = self._place(context, self.topics.list_feed, context.body["after"])
         body: dict[str, Any] = {}
         if position is None:
             body = {"snapshot": await self.topics.chat_list(context.limits)}
@@ -102,6 +122,21 @@ class Handler(GroupHandler):
         # What changed since the phone read the list can have no event yet.
         self.topics.refresh_list()
         return Result(Code.OK, body)
+
+    @staticmethod
+    def _place(context: CommandContext, feed: Feed, event_id: str) -> int | None:
+        """Find the place from which a phone can continue.
+
+        Args:
+            context: The command.
+            feed: The feed.
+            event_id: The last event that the phone has.
+
+        Returns:
+            Its number, or ``None`` when the phone needs a snapshot: the event is gone, or too many came after it.
+        """
+        position = feed.find(event_id)
+        return position if position is not None and context.session.can_continue(feed, position) else None
 
     async def _open(self, context: CommandContext) -> Result:
         """Return the snapshot of a chat.
@@ -126,7 +161,7 @@ class Handler(GroupHandler):
         chat_id = context.command.chat_id
         feed = self.topics.chat_feed(chat_id)
         after = context.body.get("after", feed.event_id(0))
-        position = feed.find(after) if context.body["log_id"] == feed.log_id else None
+        position = self._place(context, feed, after) if context.body["log_id"] == feed.log_id else None
         body: dict[str, Any] = {}
         if position is None:
             body["snapshot"], position = await self.topics.snapshot(chat_id)
@@ -145,53 +180,253 @@ class Handler(GroupHandler):
         return Result(Code.OK, context.session.shown_limits(context.limits))
 
     async def _send(self, context: CommandContext) -> Result:
-        """Start a turn with a text, or put the text in the queue while a turn runs.
+        """Start a turn with a text. A queue that is held stays held.
 
         Args:
             context: The command.
 
         Returns:
-            The result with the turn or the queued message.
+            The result with the turn.
         """
-        chat_id, body = context.command.chat_id, context.body
-        key = (context.phone_id, chat_id, body["client_turn_id"])
-        if key in self._sent:
-            return Result(Code.OK, self._sent[key])
-        start = partial(
-            self._start,
-            phone_id=context.phone_id,
-            device=context.device,
-            username=context.username,
-            chat_id=chat_id,
-            body=body,
-            context=context,
-        )
-        if not self._works(chat_id) and not self.topics.queued.get(chat_id):
-            turn = await start(context.settings)
-            return self._remember(key, {"turn_id": turn.id})
-        waiting = self.topics.queued.setdefault(chat_id, [])
-        if len(waiting) >= MAX_QUEUED:
-            return failed("queue_full", "Too many messages wait in this chat.")
-        queued = QueuedText(context.phone_id, start, body["text"], context.device)
-        waiting.append(queued)
-        self.topics.refresh_chat(chat_id)
-        self._start_next(chat_id)
-        return self._remember(key, {"queued_message_id": queued.id})
+        chat_id = context.command.chat_id
+        if self._works(chat_id):
+            return _BUSY
+        try:
+            # From here on, because another phone can send while this one waits.
+            with self._working(chat_id):
+                message = await self._message(context)
+                turn = await self._start(chat_id, message, partial(context.commit, message.settings.mode.value))
+        finally:
+            # A queue that a phone let go on in the meantime found the chat busy.
+            self._start_next(chat_id)
+        return Result(Code.OK, {"turn_id": turn.id})
 
-    def _remember(self, key: tuple[str, str, str], body: dict[str, Any]) -> Result:
-        """Keep the answer for a text that comes again.
+    async def _queue(self, context: CommandContext) -> Result:
+        """Put a text at the end of the queue, or start it when nothing is before it.
 
         Args:
-            key: The phone, the chat and the ``client_turn_id``.
-            body: The answer.
+            context: The command.
+
+        Returns:
+            The result with the queued message or the turn.
+        """
+        chat_id = context.command.chat_id
+        if not self._works(chat_id) and not self.queues.get(chat_id).messages:
+            return await self._send(context)
+        message = await self._message(context)
+
+        def add(queue: Queue) -> Queue:
+            """Append the message."""
+            if len(queue.messages) >= MAX_QUEUED:
+                raise _QueueFullError
+            return replace(queue, messages=(*queue.messages, message))
+
+        try:
+            await self.queues.change(chat_id, add, context.commit)
+        except _QueueFullError:
+            return _QUEUE_FULL
+        # The turn can have ended in the meantime.
+        self._start_next(chat_id)
+        return Result(Code.OK, {"queued_message_id": message.id})
+
+    async def _message(self, context: CommandContext) -> QueuedMessage:
+        """Read a new message with the settings that the chat has now.
+
+        Args:
+            context: ``chats.send``, ``chats.queue`` or ``chats.steer``.
+
+        Returns:
+            The message.
+        """
+        body = context.body
+        settings = await asyncio.to_thread(self._with_account, context.settings, context.command.chat_id)
+        return QueuedMessage(
+            phone_id=context.phone_id,
+            device=context.device,
+            text=body["text"],
+            settings=settings,
+            media=await self._files(context),
+            language=body.get("language"),
+            time_zone=body.get("time_zone"),
+        )
+
+    @staticmethod
+    def _with_account(settings: TurnSettings, chat_id: str) -> TurnSettings:
+        """Add the account of the CLI that the chat uses now, so that a later change does not move the message.
+
+        Args:
+            settings: The settings of the chat.
+            chat_id: The chat.
+
+        Returns:
+            The settings. A model that no CLI runs has no account.
+        """
+        if settings.account is not None or not settings.model or not is_host_cli_model(settings.model):
+            return settings
+        try:
+            account = cli_accounts.recorded(settings.model.partition("/")[0], local_workspace(chat_id))
+        except cli_accounts.AccountError:
+            # The turn itself says what is wrong with the file.
+            return settings
+        return replace(settings, account=account)
+
+    async def _files(self, context: CommandContext) -> tuple[tuple[str, str], ...]:
+        """Read the names of the files that a command names. The bridge checked that this phone sent them.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The id and the name of each one.
+        """
+        ids = list(context.body.get("media_ids", ()))
+        if not ids:
+            return ()
+        services = self.services
+        rows = await asyncio.to_thread(load_owned_media, services.engine, services.user.username, ids, sweep=False)
+        return tuple((row.id, row.filename) for row in rows)
+
+    async def _edit_queued(self, context: CommandContext) -> Result:
+        """Replace the text of a message that waits. It then belongs to this phone.
+
+        Args:
+            context: The command.
 
         Returns:
             The result.
         """
-        self._sent[key] = body
-        if len(self._sent) > _SENT_KEPT:
-            self._sent.popitem(last=False)
-        return Result(Code.OK, body)
+        chat_id, body = context.command.chat_id, context.body
+        files = await self._files(context) if "media_ids" in body else None
+
+        def edit(queue: Queue) -> Queue:
+            """Write the new form."""
+            message = self._waiting(queue, body["queued_message_id"])
+            new = replace(message, phone_id=context.phone_id, device=context.device, text=body["text"], problem="")
+            if files is None:
+                # The files that stay are still from the phone that sent them.
+                return queue.with_message(replace(new, files_from=message.file_owner))
+            return queue.with_message(replace(new, media=files, files_from=""))
+
+        try:
+            await self.queues.change(chat_id, edit, context.commit)
+        except _StartedError:
+            return _ALREADY_STARTED
+        return Result(Code.OK)
+
+    async def _take_back(self, context: CommandContext) -> Result:
+        """Take a message out of the queue.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The result with the text, and with the files when they are from this phone.
+        """
+        chat_id, message_id = context.command.chat_id, context.body["queued_message_id"]
+        taken: list[QueuedMessage] = []
+
+        def take(queue: Queue) -> Queue:
+            """Leave the message out."""
+            taken.append(self._waiting(queue, message_id))
+            return queue.without(message_id)
+
+        try:
+            await self.queues.change(chat_id, take, context.commit)
+        except _StartedError:
+            return _ALREADY_STARTED
+        [message] = taken
+        files = [file for file, _name in message.media] if message.file_owner == context.phone_id else []
+        return Result(Code.OK, {"text": message.text, **({"media_ids": files} if files else {})})
+
+    async def _send_queued(self, context: CommandContext) -> Result:
+        """Start one message of the queue now, or put it into the running turn that the command names.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The result with the turn.
+        """
+        chat_id, message_id = context.command.chat_id, context.body["queued_message_id"]
+        try:
+            message = self._waiting(self.queues.get(chat_id), message_id)
+        except _StartedError:
+            return _ALREADY_STARTED
+        if self._works(chat_id):
+            turn = context.turn
+            if turn is None:
+                return _OTHER_TURN
+            self._starting.add(message_id)
+            try:
+                refused = await self._put_into(turn, context, message)
+                if refused is not None:
+                    return refused
+                await self.queues.change(chat_id, lambda queue: queue.without(message_id))
+            finally:
+                self._starting.discard(message_id)
+                # The turn can have ended in the meantime.
+                self._start_next(chat_id)
+            return Result(Code.OK, {"turn_id": turn.id})
+        turn = await self._start_queued(chat_id, message, partial(context.commit, message.settings.mode.value))
+        return Result(Code.OK, {"turn_id": turn.id})
+
+    async def _resume_queue(self, context: CommandContext) -> Result:
+        """Let the held queue go on.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The result.
+        """
+        chat_id = context.command.chat_id
+        await self.queues.change(chat_id, lambda queue: replace(queue, held=False), context.commit)
+        self._start_next(chat_id)
+        return Result(Code.OK)
+
+    def queued_modes(self, command: Command) -> list[str] | None:
+        """Return the modes that the limits must allow for a command about the queue. It runs in a worker thread.
+
+        Args:
+            command: The command.
+
+        Returns:
+            The mode of the one message, or of all that wait; ``None`` for another command.
+        """
+        messages = self.queues.get(command.chat_id).messages
+        if command.type == "chats.resume_queue":
+            return [message.settings.mode.value for message in messages]
+        if command.type not in ("chats.edit_queued", "chats.send_queued"):
+            return None
+        found = [message.settings.mode.value for message in messages if message.id == command.body["queued_message_id"]]
+        # A message that is gone has no mode, and the command then only says so.
+        return found or [ChatMode.SUPERVISED.value]
+
+    def _waiting(self, queue: Queue, message_id: str) -> QueuedMessage:
+        """Find a message that waits and does not start now.
+
+        Args:
+            queue: Its queue.
+            message_id: The message.
+
+        Returns:
+            The message.
+
+        Raises:
+            _StartedError: It started, or a phone took it back.
+        """
+        message = queue.find(message_id)
+        if message is None or message_id in self._starting:
+            raise _StartedError
+        return message
+
+    def _queue_changed(self, chat_id: str) -> None:
+        """Show a changed queue.
+
+        Args:
+            chat_id: The chat.
+        """
+        self.topics.queue_changed(chat_id)
 
     def is_starting(self, chat_id: str) -> bool:
         """Tell whether a text of a phone starts a turn in a chat now. It answers in any thread.
@@ -203,6 +438,32 @@ class Handler(GroupHandler):
             True until the turn is in the list of the running ones.
         """
         return chat_id in self._busy
+
+    @contextmanager
+    def _working(self, chat_id: str) -> Generator[None]:
+        """Let new texts of a chat wait.
+
+        Args:
+            chat_id: The chat.
+
+        Yields:
+            Nothing.
+        """
+        self._busy[chat_id] += 1
+        try:
+            yield
+        finally:
+            self._release(chat_id)
+
+    def _release(self, chat_id: str) -> None:
+        """End one piece of work in a chat.
+
+        Args:
+            chat_id: The chat.
+        """
+        self._busy[chat_id] -= 1
+        if not self._busy[chat_id]:
+            del self._busy[chat_id]
 
     def _works(self, chat_id: str) -> bool:
         """Tell whether a new text must wait.
@@ -216,108 +477,131 @@ class Handler(GroupHandler):
         return chat_id in self._busy or bool(self.services.turns.running(chat_id))
 
     async def _start(
-        self,
-        settings: TurnSettings,
-        *,
-        phone_id: str,
-        device: str,
-        username: str,
-        chat_id: str,
-        body: Mapping[str, Any],
-        context: CommandContext,
+        self, chat_id: str, message: QueuedMessage, commit: Callable[[], AbstractContextManager[None]]
     ) -> LiveTurn:
-        """Start a turn with the settings of the chat.
+        """Start a turn with a message and its own settings.
 
         Args:
-            settings: The model and the modes of the chat.
-            phone_id: The phone.
-            device: Its name.
-            username: The local user.
             chat_id: The chat.
-            body: The body of ``chats.send``.
-            context: The command, which asks the limits again when the turn starts.
+            message: The message.
+            commit: The block that asks the limits when the message is stored.
 
         Returns:
             The turn.
         """
-        self._busy.add(chat_id)
-        try:
+        with self._working(chat_id):
             return await self.services.agent().start(
                 RemoteTurn(
-                    phone_id=phone_id,
-                    device=device,
-                    username=username,
+                    phone_id=message.phone_id,
+                    device=message.device,
+                    username=self.services.user.username,
                     conversation_id=chat_id,
-                    text=body["text"],
-                    settings=settings,
-                    commit=partial(context.commit, settings.mode.value),
-                    media_ids=tuple(body.get("media_ids", ())),
-                    language=body.get("language"),
-                    time_zone=body.get("time_zone"),
+                    text=message.text,
+                    settings=message.settings,
+                    commit=commit,
+                    media_ids=tuple(file for file, _name in message.media),
+                    language=message.language,
+                    time_zone=message.time_zone,
                 )
             )
-        finally:
-            self._busy.discard(chat_id)
+
+    async def _start_queued(
+        self, chat_id: str, message: QueuedMessage, commit: Callable[[], AbstractContextManager[None]]
+    ) -> LiveTurn:
+        """Start a message of the queue. A refused one stays with its problem, and the queue waits for the person.
+
+        Args:
+            chat_id: The chat.
+            message: The message.
+            commit: The block that asks the limits when the message is stored.
+
+        Returns:
+            The turn.
+
+        Raises:
+            Exception: The message did not start.
+        """
+        # The message leaves the queue only after the chat has it. So a stop of the app never loses it.
+        self._starting.add(message.id)
+        try:
+            try:
+                turn = await self._start(chat_id, message, commit)
+            except Exception as error:
+                problem = _problem(error)
+                logger.info("A queued message of a phone did not start (%s)", problem)
+                await self.queues.change(chat_id, partial(_with_problem, message_id=message.id, problem=problem))
+                raise
+        except BaseException:
+            self._starting.discard(message.id)
+            raise
+        # If this fails, the message stays marked, so it does not run a second time.
+        await self.queues.change(chat_id, lambda queue: queue.without(message.id))
+        self._starting.discard(message.id)
+        # A fast turn can be over before its message left the queue.
+        self._start_next(chat_id)
+        return turn
 
     def _start_next(self, chat_id: str) -> None:
-        """Start a turn with the next queued text, when nothing runs.
+        """Start a turn with the next message, when nothing runs and the queue is not held.
 
         Args:
             chat_id: The chat.
         """
-        waiting = self.topics.queued.get(chat_id)
-        if not waiting or self._works(chat_id):
-            if not waiting:
-                self.topics.queued.pop(chat_id, None)
+        queue = self.queues.get(chat_id)
+        if not queue.messages or queue.held or self._works(chat_id):
             return
-        queued = waiting.pop(0)
-        self._busy.add(chat_id)
+        if any(message.id in self._starting for message in queue.messages):
+            return
+        message = queue.messages[0]
+        self._busy[chat_id] += 1
 
         async def run() -> None:
-            """Start the turn. A refused text goes away, and the next one gets its turn."""
+            """Start the turn. After a failure nothing starts by itself."""
+            commit = partial(self.services.hold_limits, message.phone_id, chat_id, message.settings.mode.value)
             try:
-                settings = await asyncio.to_thread(self.topics.settings_of, chat_id)
-                await queued.start(settings)
-            except LimitError:
-                logger.info("A queued text of a phone was refused by the limits")
+                await self._start_queued(chat_id, message, commit)
             except Exception as error:
-                logger.warning("A queued text of a phone started no turn (%s)", type(error).__name__)
+                logger.info("The queue of a chat waits (%s)", type(error).__name__)
+                return
             finally:
-                self._busy.discard(chat_id)
-                self.topics.refresh_chat(chat_id)
-                self._start_next(chat_id)
+                self._release(chat_id)
+            # A fast turn that ended before this found the chat busy.
+            self._start_next(chat_id)
 
         self._run(run())
 
     def turn_ended(self, turn: LiveTurn) -> None:
-        """Take back the texts that the turn did not read, then start the next queued text.
+        """Take back the texts that the turn did not read, then start the next message or hold the queue.
 
         Args:
             turn: The ended turn.
         """
-        if turn.steer_ids and turn.steer_key:
-            self._busy.add(turn.chat_id)
-            self._run(self._take_unread(turn, turn.steer_key))
-        else:
-            self._start_next(turn.chat_id)
+        self._busy[turn.chat_id] += 1
+        # A person who stopped wants to look first, and after an error the next message can meet the same error.
+        is_held = turn.end.cause in ("stopped", "app_closed") or self.services.turns.outcome(turn.chat_id) == "failed"
+        self._run(self._go_on(turn, is_held))
 
-    async def _take_unread(self, turn: LiveTurn, steer_key: str) -> None:
-        """Put the texts that the ended turn did not read before the other queued ones.
+    async def _go_on(self, turn: LiveTurn, is_held: bool) -> None:
+        """Put the unread texts of an ended turn before the queue, and go on.
 
         Args:
             turn: The ended turn.
-            steer_key: Its key.
+            is_held: Whether the queue must wait for the person.
         """
-        chat_id, sent = turn.chat_id, dict(turn.steer_ids)
+        chat_id = turn.chat_id
         try:
-            left, _delivered = await asyncio.to_thread(get_steer_store().withdraw, turn.username, steer_key, list(sent))
-            # A phone that was removed in the meantime is not in ``steer_ids`` any more.
-            texts = [sent[message_id] for message_id in left if message_id in turn.steer_ids]
-            if texts:
-                self.topics.queued[chat_id] = [*texts, *self.topics.queued.get(chat_id, [])]
-                self.topics.refresh_chat(chat_id)
+            unread = await self._withdraw(turn, list(turn.steer_ids))
+
+            def merge(queue: Queue) -> Queue:
+                """Write the new queue."""
+                return Queue(queue.held or is_held, (*unread.values(), *queue.messages))
+
+            await self.queues.change(chat_id, merge)
+            await self._forget_unread(turn, unread)
+        except Exception as error:
+            logger.warning("The queue of a chat did not change after a turn (%s)", type(error).__name__)
         finally:
-            self._busy.discard(chat_id)
+            self._release(chat_id)
             self._start_next(chat_id)
 
     def _run(self, work: Coroutine[Any, Any, None]) -> None:
@@ -341,12 +625,28 @@ class Handler(GroupHandler):
         """
         turn = context.turn
         if turn is None:
-            return NOT_WAITING
-        if context.body.get("media_ids"):
-            return failed("no_files", "A running turn takes no files. Send them after it.")
+            return _OTHER_TURN if self._works(context.command.chat_id) else NOT_WAITING
+        return await self._put_into(turn, context, await self._message(context)) or Result(Code.OK)
+
+    async def _put_into(self, turn: LiveTurn, context: CommandContext, message: QueuedMessage) -> Result | None:
+        """Give a message to a running turn.
+
+        Args:
+            turn: The turn that the command names.
+            context: The command.
+            message: The message.
+
+        Returns:
+            Why the turn does not take it, or ``None``.
+        """
+        if message.media:
+            return failed("no_files", FixedText("A running turn takes no files. Send them after it."))
         if turn.steer_key is None:
-            return failed("no_steer", "This turn takes no messages.")
-        text, steer_key = context.body["text"], turn.steer_key
+            return failed("no_steer", FixedText("This turn takes no messages."))
+        if len(self.queues.get(turn.chat_id).messages) + len(turn.steer_ids) >= MOST_KEPT:
+            # A text that the turn does not read goes to the queue, and a phone takes no longer one.
+            return _QUEUE_FULL
+        text, steer_key = message.text, turn.steer_key
 
         def post() -> str:
             """Store the text for the turn.
@@ -356,54 +656,28 @@ class Handler(GroupHandler):
             """
             with context.commit():
                 # Before the post, because the turn can read the text at once.
-                turn.add_steer(text, context.device)
+                turn.add_steer(text, message.device)
                 try:
                     return get_steer_store().post(turn.username, steer_key, text)
                 except BaseException:
-                    turn.drop_steer(text, context.device)
+                    turn.drop_steer(text, message.device)
                     raise
 
         try:
             message_id = await asyncio.to_thread(post)
         except SteerLimitError:
-            return failed("queue_full", "Too many messages wait in this chat.")
+            return _QUEUE_FULL
         except SteerInputError:
-            return failed("too_long", "The message is too long for a running turn.")
-        start = partial(
-            self._start,
-            phone_id=context.phone_id,
-            device=context.device,
-            username=context.username,
-            chat_id=turn.chat_id,
-            body=context.body,
-            context=context,
-        )
-        turn.steer_ids[message_id] = QueuedText(context.phone_id, start, text, context.device)
-        if not self.services.is_allowed(context.phone_id, self.group):
+            return failed("too_long", FixedText("The message is too long for a running turn."))
+        turn.steer_ids[message_id] = message
+        await self.services.turns.save_open(turn)
+        if not self.services.is_allowed(message.phone_id, self.group):
             # The phone was removed before the id was here, so :meth:`drop_unpaired` did not find the text.
-            await self._withdraw(turn, [message_id])
+            await self.drop_unpaired()
         if turn.ended:
             # The turn ended before it could see the id, so nobody else takes the text back.
             self.turn_ended(turn)
-        return Result(Code.OK)
-
-    async def _take_back(self, context: CommandContext) -> Result:
-        """Take a queued text out.
-
-        Args:
-            context: The command.
-
-        Returns:
-            The result with the text.
-        """
-        chat_id = context.command.chat_id
-        waiting = self.topics.queued.get(chat_id, [])
-        queued = next((item for item in waiting if item.id == context.body["queued_message_id"]), None)
-        if queued is None:
-            return NOT_WAITING
-        waiting.remove(queued)
-        self.topics.refresh_chat(chat_id)
-        return Result(Code.OK, {"text": queued.text})
+        return None
 
     async def _compact(self, context: CommandContext) -> Result:
         """Compact a chat that waits.
@@ -416,14 +690,13 @@ class Handler(GroupHandler):
         """
         chat_id = context.command.chat_id
         if self._works(chat_id):
-            return failed("busy", "The chat works now. Try again after its turn.")
+            return failed("busy", FixedText("The chat works now. Try again after its turn."))
         if is_host_cli_model(context.settings.model):
-            return failed("not_for_cli", "This CLI compacts its own chat.")
-        self._busy.add(chat_id)
+            return failed("not_for_cli", FixedText("This CLI compacts its own chat."))
         try:
-            code = await self.services.agent().compact(context.username, chat_id, context.settings)
+            with self._working(chat_id):
+                code = await self.services.agent().compact(context.username, chat_id, context.settings)
         finally:
-            self._busy.discard(chat_id)
             self.topics.refresh_chat(chat_id)
             self._start_next(chat_id)
         return failed(code) if code else Result(Code.OK)
@@ -439,9 +712,15 @@ class Handler(GroupHandler):
         """
         turn = context.turn
         if turn is None:
-            return NOT_WAITING
+            # Without a turn that lives, the wish of the person is true already.
+            return _OTHER_TURN if context.turns else Result(Code.OK, {"state": "stopped"})
         turn.stop()
-        return Result(Code.OK)
+        try:
+            await asyncio.wait_for(turn.over.wait(), STOP_SECONDS)
+        except TimeoutError:
+            # The turn is in the list of the running ones until its last process ended.
+            return Result(Code.OK, {"state": "stopping"})
+        return Result(Code.OK, {"state": "stopped"})
 
     def _approve(self, context: CommandContext) -> Result:
         """Approve exactly the request that the person read, one time.
@@ -502,55 +781,179 @@ class Handler(GroupHandler):
             if not any(question["skippable"] for question in questions["questions"]):
                 return failed("not_skippable")
             answers = {ACTION: ["decline"]}
-        elif not answers.keys() <= {question["question_id"] for question in questions["questions"]}:
-            return Result(Code.REQUEST_CHANGED)
-        with context.commit():
-            # ``pop`` lets one answer through, also when two phones send the same one.
+        elif (problem := _wrong_answer(questions["questions"], answers)) is not None:
+            # The question still waits, so the person can answer again.
+            return Result(Code.REQUEST_CHANGED, reason=problem)
+
+        def check() -> None:
+            """Take the answer only for the question of this turn, under the lock of the registry."""
             if turn.questions.pop(call_id, None) is None:
-                return NOT_WAITING
+                raise RemoteControlError(Code.NOT_WAITING)
             turn.answered[call_id] = context.device
-            outcome = get_user_input_registry().resolve(call_id, turn.username, answers)
-            if outcome != "resolved":
-                turn.answered.pop(call_id, None)
-                return NOT_WAITING
-        return Result(Code.OK)
+
+        try:
+            with context.commit():
+                outcome = get_user_input_registry().resolve(call_id, turn.username, answers, check)
+        except RemoteControlError:
+            return NOT_WAITING
+        return Result(Code.OK) if outcome == "resolved" else NOT_WAITING
 
     async def drop_unpaired(self) -> None:
-        """Forget each text of a phone that is not paired now: the queued ones, and those that no turn read yet."""
+        """Forget each text of a phone that is not paired any more, and keep the other ones for later.
 
-        def is_gone(text: QueuedText) -> bool:
-            """Tell whether the phone of a text may not use the chats any more.
+        While phone control is off, no phone can use the chats. The texts that a turn did not read then go to the
+        queue, which waits until a person lets it go on.
+        """
 
-            Args:
-                text: The text.
+        def is_removed(message: QueuedMessage) -> bool:
+            """Tell whether a person removed the phone of a message."""
+            return not self.services.turns.is_known_phone(message.phone_id)
 
-            Returns:
-                True also while phone control is off.
-            """
-            return not self.services.is_allowed(text.phone_id, self.group)
+        def has_removed(message: QueuedMessage) -> bool:
+            """Tell whether a person removed the phone of a message or of its files."""
+            return is_removed(message) or not self.services.turns.is_known_phone(message.file_owner)
 
-        for chat_id, waiting in list(self.topics.queued.items()):
-            kept = [queued for queued in waiting if not is_gone(queued)]
-            if len(kept) != len(waiting):
-                self.topics.queued[chat_id] = kept
-                self.topics.refresh_chat(chat_id)
+        for chat_id, queue in self.queues.all().items():
+            if any(map(has_removed, queue.messages)):
+                await self.queues.change(chat_id, partial(_without_phones, is_known=self.services.turns.is_known_phone))
         for turn in self.services.turns.all_running():
-            gone = [message_id for message_id, text in turn.steer_ids.items() if is_gone(text)]
-            if gone:
-                await self._withdraw(turn, gone)
+            unused = [
+                message_id
+                for message_id, text in turn.steer_ids.items()
+                if not self.services.is_allowed(text.phone_id, self.group)
+            ]
+            if not unused:
+                continue
+            unread = await self._withdraw(turn, unused)
+            kept = [message for message in unread.values() if not is_removed(message)]
+            if kept:
+                await self.queues.change(turn.chat_id, partial(_put_first, messages=kept))
+            await self._forget_unread(turn, unread)
 
-    @staticmethod
-    async def _withdraw(turn: LiveTurn, message_ids: list[str]) -> None:
-        """Take texts out of a running turn. One that the turn reads now stays.
+    async def _withdraw(self, turn: LiveTurn, message_ids: list[str]) -> dict[str, QueuedMessage]:
+        """Take texts out of a turn. One that the turn reads now stays.
+
+        The turn still names the texts, so that a stop of the app loses none. Call :meth:`_forget_unread` when they
+        have another place.
+
+        Args:
+            turn: The turn.
+            message_ids: Their ids.
+
+        Returns:
+            The messages that the turn did not read, in their order, by the id of the text.
+        """
+        if not message_ids or turn.steer_key is None:
+            return {}
+        messages = {message_id: turn.steer_ids[message_id] for message_id in message_ids}
+        store = get_steer_store()
+        withdrawn, _delivered = await asyncio.to_thread(store.withdraw, turn.username, turn.steer_key, message_ids)
+        for message_id in withdrawn:
+            # The desk can send the same text later, and that one is not from the phone.
+            turn.drop_steer(messages[message_id].text, messages[message_id].device)
+        return {message_id: message for message_id, message in messages.items() if message_id in withdrawn}
+
+    async def _forget_unread(self, turn: LiveTurn, message_ids: Iterable[str]) -> None:
+        """Take texts from the ones that a turn did not read, after the queue has them.
 
         Args:
             turn: The turn.
             message_ids: Their ids.
         """
-        assert turn.steer_key is not None
-        texts = {message_id: turn.steer_ids.pop(message_id) for message_id in message_ids}
-        store = get_steer_store()
-        withdrawn, _delivered = await asyncio.to_thread(store.withdraw, turn.username, turn.steer_key, message_ids)
-        for message_id in withdrawn:
-            # The desk can send the same text later, and that one is not from the phone.
-            turn.drop_steer(texts[message_id].text, texts[message_id].device)
+        for message_id in message_ids:
+            turn.steer_ids.pop(message_id, None)
+        await self.services.turns.save_open(turn)
+
+
+class _QueueFullError(Exception):
+    """No more messages fit into the queue."""
+
+
+class _StartedError(Exception):
+    """The message does not wait any more."""
+
+
+def _with_problem(queue: Queue, message_id: str, problem: str) -> Queue:
+    """Hold a queue because of one message.
+
+    Args:
+        queue: The queue.
+        message_id: The message that did not start.
+        problem: Why.
+
+    Returns:
+        The new queue.
+    """
+    message = queue.find(message_id)
+    kept = queue if message is None else queue.with_message(replace(message, problem=problem))
+    return replace(kept, held=True)
+
+
+def _without_phones(queue: Queue, is_known: Callable[[str], bool]) -> Queue:
+    """Leave out the messages of removed phones, and their files in a message that another phone edited.
+
+    Args:
+        queue: The queue.
+        is_known: Tells whether a phone was not removed.
+
+    Returns:
+        The new queue.
+    """
+    kept = [message for message in queue.messages if is_known(message.phone_id)]
+    return replace(
+        queue,
+        messages=tuple(
+            message if is_known(message.file_owner) else replace(message, media=(), files_from="") for message in kept
+        ),
+    )
+
+
+def _put_first(queue: Queue, messages: list[QueuedMessage]) -> Queue:
+    """Put messages before a queue, and hold it.
+
+    Args:
+        queue: The queue.
+        messages: The messages.
+
+    Returns:
+        The new queue.
+    """
+    return Queue(True, (*messages, *queue.messages))
+
+
+def _problem(error: Exception) -> str:
+    """Name in one word why a queued message did not start.
+
+    Args:
+        error: The error of the start.
+
+    Returns:
+        A short code with no value in it.
+    """
+    if isinstance(error, LimitError):
+        return "mode_not_allowed" if error.reason == "mode" else "not_allowed"
+    if isinstance(error, DomainError):
+        return str(error.code).rpartition(".")[2]
+    return "error"
+
+
+def _wrong_answer(questions: Sequence[Mapping[str, Any]], answers: Mapping[str, Sequence[str]]) -> str | None:
+    """Tell what is wrong with the answers of a phone.
+
+    Args:
+        questions: The questions of ``QUESTIONS``.
+        answers: The values by question id.
+
+    Returns:
+        A short reason, or ``None`` for answers that the CLI can read.
+    """
+    known = {question["question_id"]: question for question in questions}
+    if not answers.keys() <= known.keys():
+        return "unknown_question"
+    for question_id, question in known.items():
+        values = answers.get(question_id, ())
+        if not values and not question["optional"]:
+            return "answer_missing"
+        if len(values) > 1 and not question["multi_select"]:
+            return "one_answer_only"
+    return None

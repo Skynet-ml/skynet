@@ -130,6 +130,7 @@ from ..storage.models import (
     RemoteControlGitProgramsModel,
     RemoteControlLimitsModel,
     RemoteControlPhoneModel,
+    RemoteControlQueueModel,
     ScheduleRunModel,
     SetupBillingPreferenceModel,
     SetupDraftModel,
@@ -694,6 +695,11 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         .where(RemoteControlCommandModel.username == username)
         .order_by(RemoteControlCommandModel.received_at)
     )
+    remote_queues = session.scalars(
+        select(RemoteControlQueueModel)
+        .where(RemoteControlQueueModel.username == username)
+        .order_by(RemoteControlQueueModel.conversation_id)
+    )
     # The keys of a phone stay out, as every other key does.
     phone_control = {
         "limits": {
@@ -727,6 +733,7 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
             for row in remote_commands
         ],
+        "queues": [{"conversation_id": row.conversation_id, "messages": row.messages} for row in remote_queues],
     }
 
     return {
@@ -1037,6 +1044,7 @@ def delete_account(
     _run_delete(delete(RemoteControlFolderModel).where(RemoteControlFolderModel.username == username))
     _run_delete(delete(RemoteControlGitProgramsModel).where(RemoteControlGitProgramsModel.username == username))
     _run_delete(delete(RemoteControlChatModel).where(RemoteControlChatModel.username == username))
+    _run_delete(delete(RemoteControlQueueModel).where(RemoteControlQueueModel.username == username))
     _run_delete(delete(RemoteControlCommandModel).where(RemoteControlCommandModel.username == username))
 
     # Only the account's own chats: these locks last until the commit, so also while the registry deletes

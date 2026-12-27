@@ -23,6 +23,7 @@ from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import partial
 from typing import Any
 
 from sqlalchemy import Engine
@@ -35,15 +36,17 @@ from ...api.routers.local_hosted_link import _mac_name
 from ...config import app_env, settings
 from ...remote_control.pairing import PairedPhone, RemoteControlError, computer_id_for, public_key_bytes
 from ...remote_control.protocol import (
+    STATUS,
     Code,
     Command,
     CommandRefusedError,
     ComputerChannel,
+    ExpiredCommand,
     Result,
     earlier_result,
     push_signal,
 )
-from ...remote_control.session import ComputerHandshake
+from ...remote_control.session import HANDSHAKE_SECONDS, ComputerHandshake
 from ...storage.models import AgentConversationModel
 from .. import hosted_link
 from ..chat_providers.base import ChatMode
@@ -51,14 +54,22 @@ from . import computer_key, policy
 from .command_log import StoredCommandLog, _is_id
 from .dialog_proof import Change
 from .handlers import attachments, changes, chats, controls, files, git, new_chat, route, tasks, terminal
-from .handlers.base import AgentRoutes, CommandContext, ComputerFacts, GroupHandler, PhoneEnd, Services, failed
+from .handlers.base import (
+    AgentRoutes,
+    CommandContext,
+    ComputerFacts,
+    FixedText,
+    GroupHandler,
+    PhoneEnd,
+    Services,
+    failed,
+)
 from .pairings import Pairings
 from .phone_session import PhoneLink, PhoneSession, Route
 from .policy import SWITCHED_GROUPS, ChatMissingError, LimitError, Limits, chat_folders
 from .relay import (
     Frame,
     PairingText,
-    PairingWanted,
     PhonePresence,
     PhoneText,
     RelayConnection,
@@ -68,6 +79,7 @@ from .relay import (
     SessionWanted,
     Transport,
 )
+from .restart import end_lost_turns, keep_open
 from .topics import PushListener, Topics, approved_folder, chat_ids, without_chats
 from .turns import LiveTurn, LiveTurns, RemoteTurn, TurnSettings, live_turns
 
@@ -76,6 +88,8 @@ logger = logging.getLogger(__name__)
 _MODULES = (chats, new_chat, controls, changes, tasks, attachments, terminal, files, git, route)
 # One phone cannot fill the computer with work.
 MAX_RUNNING = 32
+# Above :data:`MAX_RUNNING`, a command only gets its refusal. Above this, not even that.
+_MAX_ANSWERING = 4 * MAX_RUNNING
 # New sessions that the relay may ask for, for each phone. A hello costs two keys.
 HELLOS_PER_MINUTE = 10
 # How long a phone may be away before what it left here ends.
@@ -103,6 +117,36 @@ class _Running:
     task: asyncio.Task[None] | None = None
     # A limit went down while it ran.
     is_refused: bool = False
+    # It came while too many others ran.
+    is_too_much: bool = False
+
+
+class _Lane:
+    """The place of one command between the ones of its group. Each one waits for all before it."""
+
+    def __init__(self, before: _Lane | None = None) -> None:
+        """Stand behind another command.
+
+        Args:
+            before: The command before this one, or ``None`` for none.
+        """
+        self._before = before
+        self._is_over = asyncio.Event()
+
+    async def come(self) -> None:
+        """Wait until each command before this one is over."""
+        if self._before is not None:
+            await self._before.finished()
+
+    async def finished(self) -> None:
+        """Wait until this command and each one before it is over."""
+        await self.come()
+        await self._is_over.wait()
+        self._before = None
+
+    def leave(self) -> None:
+        """End the wait of the next command."""
+        self._is_over.set()
 
 
 @dataclass(eq=False)
@@ -112,8 +156,12 @@ class _Phone:
     sessions: dict[Route, PhoneSession] = field(default_factory=dict)
     handshakes: dict[Route, tuple[ComputerHandshake, PhoneLink]] = field(default_factory=dict)
     hellos: list[float] = field(default_factory=list)
-    lanes: defaultdict[str, asyncio.Lock] = field(default_factory=lambda: defaultdict(asyncio.Lock))
+    # The last hello over the relay, and when it went out.
+    relay_hello: tuple[str, float] = ("", 0.0)
+    lanes: dict[str, _Lane] = field(default_factory=dict)
     running: int = 0
+    # It sent more commands than the computer answers, and the log says so already.
+    is_flooding: bool = False
     held_until: float = 0.0
     # Since when it has no session. ``None`` also means that its handlers know that it is gone.
     gone_at: float | None = None
@@ -212,6 +260,7 @@ class Bridge:
             turns=turns,
             emit=self.emit,
             is_allowed=self.is_group_allowed,
+            hold_limits=self._hold_limits,
             agent=self._agent_routes,
             computer=ComputerFacts(
                 id=self.computer_id,
@@ -235,6 +284,8 @@ class Bridge:
         self._topics.snapshot_fields = self._snapshot_fields
         self._topics.shown_model = self.handlers["new_chat"].shown_model
         self._topics.after_turn = self._after_turn
+        queues, shown_model = self._chats.queues, self._topics.shown_model
+        self._topics.queue_of = lambda chat_id: queues.shown(chat_id, shown_model)
         self._turns.is_known_phone = self._is_known_phone
 
     def attach_agent(self, routes: AgentRoutes) -> None:
@@ -384,6 +435,10 @@ class Bridge:
                 if not self._is_paired_id(phone_id):
                     self._drop_phone(phone_id)
             assert isinstance(self._chats, chats.Handler)
+            if is_on and not self._on:
+                # Before any phone reads a chat: what was open in the process before this one has an end.
+                self._turns.note_lost(await asyncio.to_thread(end_lost_turns, self._engine, self.username))
+                await self._chats.queues.load()
             await self._chats.drop_unpaired()
             await asyncio.to_thread(self._tell_change, limits)
             if limits is not None:
@@ -397,6 +452,7 @@ class Bridge:
                 self._turns.find_folder = self._find_folder
                 self._turns.name_card = self._name_card
                 self._turns.desk_message = self._desk_message
+                self._turns.keep_open = partial(keep_open, self._engine)
                 watch = self._topics.watch_list(lambda: self._limits, self._is_list_followed)
                 self._on = [asyncio.create_task(work) for work in (self.relay.run(), self._keep_house(), watch)]
             elif not is_on and self._on:
@@ -491,7 +547,7 @@ class Bridge:
         self._topics.hide(needed - allowed)
         for session in sessions:
             if session.chat_id is not None and session.chat_id not in allowed:
-                session.follow_chat(None)
+                session.lose_chat()
             if session.link.route == "relay" or self._has_fresh_list():
                 session.push([{"type": "limits.changed", "limits": self._shown_limits(limits)}])
         self._topics.refresh_list()
@@ -545,7 +601,7 @@ class Bridge:
                     allowed = await asyncio.to_thread(self._allowed_chats, self._limits, followed)
                     for session in self._sessions():
                         if session.chat_id is not None and session.chat_id not in allowed:
-                            session.follow_chat(None)
+                            session.lose_chat()
                 self._end_old()
                 self._topics.forget_old()
             except Exception as error:
@@ -641,7 +697,14 @@ class Bridge:
         Raises:
             RelayError: The server did not take it.
         """
-        following = sorted({session.phone.phone_id for session in self._sessions() if session.chat_id == chat_id})
+        # A phone that left keeps its session for some time, but nobody sees its screen.
+        following = sorted(
+            {
+                session.phone.phone_id
+                for session in self._sessions()
+                if session.chat_id == chat_id and session.is_open and session.lost_at is None
+            }
+        )
         await self._transport.signal(push_signal(signal_type, chat_id, event_id, following))
 
     def is_group_allowed(self, phone_id: str, group: str) -> bool:
@@ -829,7 +892,28 @@ class Bridge:
             link.close()
             return
         phone.handshakes[link.route] = (handshake, link)
+        if link.route == "relay":
+            phone.relay_hello = (hello, now)
         link.send([hello])
+
+    def _greet(self, phone_id: str) -> None:
+        """Answer the start of a phone's stream at the relay.
+
+        At a new connection of the computer, the relay says two times that a phone is here, in any order. A second
+        handshake would refuse the answer to the first hello, so a fresh one stays and the same text goes out again.
+        The relay drops the repeat, unless the phone lost the first one with its old stream.
+
+        Args:
+            phone_id: The phone. The caller can be a server that nobody trusts.
+        """
+        phone, now = self._phones.get(phone_id), time.monotonic()
+        if phone is None or "relay" not in phone.handshakes or now - phone.relay_hello[1] >= HANDSHAKE_SECONDS / 2:
+            self._open_link(phone_id, RelayLink(self.relay, phone_id))
+            return
+        phone.hellos = [moment for moment in phone.hellos if now - moment < 60]
+        if now >= phone.held_until and len(phone.hellos) < HELLOS_PER_MINUTE:
+            phone.hellos.append(now)
+            phone.handshakes["relay"][1].send([phone.relay_hello[0]])
 
     def _is_same_phone(self, phone: PairedPhone) -> bool:
         """Tell whether exactly this phone is still paired. It answers from memory, in any thread.
@@ -869,6 +953,9 @@ class Bridge:
             if error.code in (Code.CLOSED, Code.EXPIRED, Code.REMOVED):
                 session.end()
         else:
+            if command is None:
+                # A route brought the same text two times.
+                return
             if route_name == "direct" and not self._has_fresh_list():
                 # Not in the log, so the same command works after the next list.
                 session.send_result(command.command_id, command.type, Result(Code.SERVER_NEEDED))
@@ -1022,57 +1109,71 @@ class Bridge:
         if self._loop is not None:
             self._loop.call_soon_threadsafe(push)
 
-    def _take_command(self, phone: _Phone, session: PhoneSession, command: Command) -> None:
+    def _take_command(self, phone: _Phone, session: PhoneSession, command: Command | ExpiredCommand) -> None:
         """Start the work of a command in its own task.
 
         Args:
             phone: What the bridge knows about the phone.
             session: The session.
-            command: The command, with a correct signature, form and time.
+            command: The command, with a correct signature and form.
         """
-        if phone.running >= MAX_RUNNING:
-            # Not in the log, so the same command works later.
-            busy = Result(Code.FAILED, reason="busy", message="The computer has too much to do.")
-            session.send_result(command.command_id, command.type, busy)
+        if phone.running >= _MAX_ANSWERING:
+            # The phone asks with ``command.status`` for a command that has no answer.
+            if not phone.is_flooding:
+                phone.is_flooding = True
+                logger.warning("A phone sent more commands than this computer answers at one time")
             return
         phone.running += 1
-        running = _Running(session.phone.phone_id)
+        running = _Running(session.phone.phone_id, is_too_much=phone.running > MAX_RUNNING)
         self._running.add(running)
-        running.task = self._run(self._work(session, command, running, phone))
+        turn = _Lane()
+        if isinstance(command, Command) and command.type != STATUS:
+            handler = self.handlers[command.spec.group]
+            if command.type not in handler.urgent and not running.is_too_much:
+                # The commands of one group keep their order, for example the input of a terminal. The place is taken
+                # here, because the question to the log can take longer for the first command than for the second.
+                turn = _Lane(phone.lanes.get(handler.group))
+                phone.lanes[handler.group] = turn
+        running.task = self._run(self._work(session, command, running, turn))
 
         def done(_task: asyncio.Task[None]) -> None:
             """Count the command out, also one that was cancelled before its first step."""
             phone.running -= 1
+            if phone.running <= MAX_RUNNING:
+                phone.is_flooding = False
             self._running.discard(running)
+            turn.leave()
 
         running.task.add_done_callback(done)
 
-    async def _work(self, session: PhoneSession, command: Command, running: _Running, phone: _Phone) -> None:
+    async def _work(
+        self, session: PhoneSession, command: Command | ExpiredCommand, running: _Running, turn: _Lane
+    ) -> None:
         """Run one command one time, and send its result.
 
         Args:
             session: The session.
             command: The command.
             running: The entry of the running command.
-            phone: What the bridge knows about the phone.
+            turn: Its place between the commands of its group.
         """
-        handler = self.handlers[command.spec.group]
         then: list[Callable[[], None]] = []
         try:
-            if command.type in handler.urgent:
-                result = await self._logged(session, command, running, then)
+            # First the log: also a late command gets the answer of its first run, and the state of a command has no
+            # limit.
+            earlier = await asyncio.to_thread(earlier_result, self._log, session.phone.phone_id, command)
+            if earlier is not None or not isinstance(command, Command):
+                result = earlier or Result(Code.EXPIRED)
             else:
-                # The commands of one group keep their order, for example the input of a terminal.
-                async with phone.lanes[handler.group]:
-                    result = await self._logged(session, command, running, then)
-            if result.code == Code.OK and not result.repeated:
-                shown = await self._visible(dict(result.body))
-                if shown is not None:
-                    result = replace(result, body=shown)
-                else:
-                    running.is_refused = True
-                    if running.context is None or not running.context.is_committed:
-                        result = Result(Code.NOT_ALLOWED)
+                result = await self._logged(session, command, running, then, turn)
+                if result.code == Code.OK:
+                    shown = await self._visible(dict(result.body))
+                    if shown is not None:
+                        result = replace(result, body=shown)
+                    else:
+                        running.is_refused = True
+                        if running.context is None or not running.context.is_committed:
+                            result = Result(Code.NOT_ALLOWED)
         except RemoteControlError:
             # The phone was removed.
             session.end()
@@ -1095,30 +1196,36 @@ class Bridge:
                 step()
 
     async def _logged(
-        self, session: PhoneSession, command: Command, running: _Running, then: list[Callable[[], None]]
+        self,
+        session: PhoneSession,
+        command: Command,
+        running: _Running,
+        then: list[Callable[[], None]],
+        turn: _Lane,
     ) -> Result:
-        """Ask the log, do the work, and store the result, also after an error or a cancel.
+        """Do the work of a command that is in the log, and store the result, also after an error or a cancel.
 
         Args:
             session: The session.
             command: The command.
             running: The entry of the running command.
             then: Gets what runs after the result.
+            turn: Its place between the commands of its group.
 
         Returns:
             The result.
-
-        Raises:
-            RemoteControlError: ``removed``.
         """
         phone_id = session.phone.phone_id
-        earlier = await asyncio.to_thread(earlier_result, self._log, phone_id, command)
-        if earlier is not None:
-            return earlier
         # What the log gets when the task is cancelled in the middle of the work.
         result = Result(Code.FAILED, reason="cancelled")
         try:
-            result = await self._checked(session, command, running, then)
+            if running.is_too_much:
+                # The code says that no work began.
+                busy = FixedText("The computer has too much to do.")
+                result = Result(Code.NOT_ALLOWED, reason="busy", message=busy)
+            else:
+                await turn.come()
+                result = await self._checked(session, command, running, then)
         except LimitError as error:
             logger.info("The limit %s refused %s of a phone", error.reason, command.type)
             result = self.handlers[command.spec.group].limit_refused(error, command)
@@ -1138,7 +1245,14 @@ class Bridge:
             result = Result(Code.FAILED, reason="error")
         finally:
             detail = running.context.detail if running.context is not None else None
-            store = asyncio.to_thread(self._log.finish, phone_id, command.command_id, result, detail)
+            store = asyncio.to_thread(
+                self._log.finish,
+                phone_id,
+                command.command_id,
+                result,
+                detail,
+                message_is_fixed=isinstance(result.message, FixedText),
+            )
             await asyncio.shield(self._run(store))
         return result
 
@@ -1169,7 +1283,7 @@ class Bridge:
         own = self.handlers["attachments"].is_own_file
         for media_id in command.body.get("media_ids", ()):
             if not await asyncio.to_thread(own, context.phone_id, media_id):
-                return failed("unknown_file", "Your computer does not have this file. Send it again.")
+                return failed("unknown_file", FixedText("Your computer does not have this file. Send it again."))
         if inspect.iscoroutinefunction(run):
             return await run(context)
         found = await asyncio.to_thread(run, context)
@@ -1197,7 +1311,10 @@ class Bridge:
         is_unknown = chat_id and not self._chats.is_starting(chat_id) and self._topics.may_run_elsewhere(chat_id)
         mode = None if is_unknown else self._mode(chat_id, turn_settings.mode)
         folder = self.handlers[command.spec.group].policy_folder(command, self._limits_or_refuse())
-        limits = policy.check(self._engine, self.username, phone.phone_id, command, mode=mode, folder=folder)
+        queued = self.handlers[command.spec.group].queued_modes(command)
+        limits = policy.check(
+            self._engine, self.username, phone.phone_id, command, mode=mode, queued_modes=queued, folder=folder
+        )
         if "folder_id" in command.body:
             folder = limits.folder(command.body["folder_id"])
         elif folder is None and chat_id:
@@ -1245,17 +1362,21 @@ class Bridge:
         command = context.command
         folder = self.handlers[command.spec.group].policy_folder(command, self._limits_or_refuse())
         waiting = mode or context.settings.mode.value
+        queued = self.handlers[command.spec.group].queued_modes(command)
         policy.check(
             self._engine,
             self.username,
             context.phone_id,
             command,
             mode=self._mode(command.chat_id, waiting),
+            queued_modes=queued,
             folder=folder,
         )
         if mode is not None and command.spec.work:
             # A turn that starts now has its own mode, also beside a narrower one.
-            policy.check(self._engine, self.username, context.phone_id, command, mode=mode, folder=folder)
+            policy.check(
+                self._engine, self.username, context.phone_id, command, mode=mode, queued_modes=queued, folder=folder
+            )
 
     def _check_again(self, context: CommandContext) -> None:
         """Check the limits under the lock of their changes.
@@ -1291,6 +1412,29 @@ class Bridge:
             # Under the lock, so each later change sees it.
             context.is_committed = True
 
+    @contextmanager
+    def _hold_limits(self, phone_id: str, chat_id: str, mode: str) -> Generator[None]:
+        """Ask the limits of now for a message that a phone sent before, and hold back their changes.
+
+        Args:
+            phone_id: The phone whose message starts.
+            chat_id: The chat.
+            mode: The mode that the message keeps.
+
+        Yields:
+            Nothing.
+
+        Raises:
+            LimitError: The limits do not allow the message any more.
+        """
+        command = Command("chats.send", "", chat_id, "", "", 0, {}, "")
+        with self._gate:
+            if not self._is_paired_id(phone_id):
+                raise LimitError("phone")
+            for each in {mode, self._mode(chat_id, mode)}:
+                policy.check(self._engine, self.username, phone_id, command, mode=each)
+            yield
+
     async def phones_removed(self, phone_ids: Sequence[str]) -> None:
         """Remove phones that a person removed on the web.
 
@@ -1324,16 +1468,34 @@ class Bridge:
         if isinstance(frame, PhoneText):
             self._receive(frame.phone_id, "relay", frame.text)
         elif isinstance(frame, SessionWanted):
-            self._open_link(frame.phone_id, RelayLink(self.relay, frame.phone_id))
+            self._greet(frame.phone_id)
         elif isinstance(frame, PhonePresence):
-            phone = self._phones.get(frame.phone_id)
-            session = phone.sessions.get("relay") if phone is not None else None
-            if session is not None:
-                session.lost_at = None if frame.connected else session.lost_at or time.monotonic()
-        elif isinstance(frame, PairingWanted):
-            self.pairings.wanted(frame.phone_link_id)
-        elif isinstance(frame, PairingText) and self.pairings.expects():
-            self._run(self.pairings.receive(frame.phone_link_id, frame.text))
+            self._phone_moved(frame.phone_id, frame.connected)
+        elif isinstance(frame, PairingText) and self.pairings.expects(frame.offer_id):
+            self._run(self.pairings.receive(frame.offer_id, frame.phone_link_id, frame.text))
+
+    def _phone_moved(self, phone_id: str, is_connected: bool) -> None:
+        """Learn that the stream of a phone at the relay opened or closed.
+
+        Args:
+            phone_id: The phone.
+            is_connected: Whether a stream of it is open.
+        """
+        phone = self._phones.get(phone_id)
+        session = phone.sessions.get("relay") if phone is not None else None
+        if session is not None:
+            session.lost_at = None if is_connected else session.lost_at or time.monotonic()
+        elif not is_connected and phone is not None:
+            # The next stream gets a new hello.
+            phone.handshakes.pop("relay", None)
+        elif is_connected and (phone is None or "relay" not in phone.handshakes):
+            # This app started while the phone continued its stream, so nobody asked for a session.
+            self._open_link(phone_id, RelayLink(self.relay, phone_id))
+
+    def relay_changed(self) -> None:
+        """Offer an open pairing again after a new connection."""
+        if self.relay.state == "online":
+            self.pairings.reopen()
 
     def relay_overflow(self, phone_id: str) -> None:
         """End the relay session of a phone that lost texts.
