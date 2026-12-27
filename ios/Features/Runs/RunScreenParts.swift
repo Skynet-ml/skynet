@@ -56,21 +56,17 @@ struct RunChoiceBar<Value: Hashable>: View {
 
 /// The messages above the content: old content, and a control that did not work.
 struct RunMessages: View {
-    let notUpToDate: RunNotUpToDate?
+    let staleTextKey: String?
     let notice: RunControlNotice?
     let onRetry: () -> Void
     let onCloseNotice: () -> Void
 
     var body: some View {
         VStack(spacing: SpacingTokens.sm) {
-            if let notUpToDate {
-                let text = Localized.text(notUpToDate.textKey)
-                if notUpToDate.offersRetry {
-                    SkynetBanner(
-                        text, kind: .warning, actionTitle: Localized.text("mobile.common.retry"), action: onRetry)
-                } else {
-                    SkynetBanner(text, kind: .warning)
-                }
+            if let staleTextKey {
+                SkynetBanner(
+                    Localized.text(staleTextKey), kind: .warning,
+                    actionTitle: Localized.text("mobile.common.retry"), action: onRetry)
             }
             if let notice {
                 SkynetBanner(Localized.text(notice.problem.textKey), kind: .warning, onClose: onCloseNotice)
@@ -111,6 +107,13 @@ extension View {
             }
         } message: { item in
             Text(verbatim: Localized.text(control(item).explanationKey))
+        }
+    }
+
+    /// Tells a model each change of the phone's network while the screen is on top.
+    func onNetworkChange(_ action: @escaping @MainActor (_ isOnline: Bool) -> Void) -> some View {
+        task {
+            for await isOnline in Connectivity.changes() { action(isOnline) }
         }
     }
 

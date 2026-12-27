@@ -8,7 +8,7 @@ import Testing
     private static let problems: [RunControlProblem] = [
         .stateChanged, .notPausableYet, .notResumable, .attemptsUsedUp, .limitTooLow, .balanceEmpty, .unconfirmed,
         .notAllowed, .notFound, .other(status: 500),
-    ]
+    ] + MoneyNotice.allCases.map { .money($0) }
 
     private static let failures: [RunFailure] =
         [.unreachable, .unreadable] + [401, 403, 404, 418, 429, 500].map { .refused(status: $0, code: nil) }

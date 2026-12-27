@@ -6,6 +6,7 @@ import SwiftUI
 /// The person's runs. It needs a navigation stack around it, for its title and search field.
 struct RunListScreen: View {
     let store: RunListStore
+    let balance: BalanceModel
     let onOpen: (RunSummary) -> Void
 
     // `nil` shows the runs in each state.
@@ -14,16 +15,18 @@ struct RunListScreen: View {
     private var state: RunListModel.State { store.state }
     private var model: RunListModel { store.model }
 
-    /// Without content, the reason of the failure takes the place of the content.
-    private var notUpToDate: RunNotUpToDate? { state.phase == .ready ? state.notUpToDate : nil }
-
     var body: some View {
         List {
             Group {
                 // An empty view still takes the height of a row.
-                if notUpToDate != nil || state.notice != nil {
+                if balance.state == .empty {
+                    EmptyBalanceBanner(balance: balance)
+                        .padding(.horizontal, SpacingTokens.lg)
+                        .padding(.bottom, SpacingTokens.sm)
+                }
+                if state.staleTextKey != nil || state.notice != nil {
                     RunMessages(
-                        notUpToDate: notUpToDate,
+                        staleTextKey: state.staleTextKey,
                         notice: state.notice,
                         onRetry: { Task { await model.refresh() } },
                         onCloseNotice: { model.dismissNotice() }
@@ -46,12 +49,16 @@ struct RunListScreen: View {
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(ColorTokens.background.color)
-        .navigationTitle(Text(verbatim: Localized.text("mobile.runs.title")))
+        .navigationTitle(Text(verbatim: Localized.text("mobile.tab.runs")))
         .searchable(
             text: Binding(get: { state.search }, set: { model.setSearch($0) }),
             prompt: Text(verbatim: Localized.text("mobile.runs.search"))
         )
-        .refreshable { await model.refresh() }
+        .refreshable {
+            async let balanceLoad: Void = balance.load()
+            await model.refresh()
+            await balanceLoad
+        }
         .runControlDialog(
             state.prompt,
             control: { $0.control },
@@ -59,6 +66,7 @@ struct RunListScreen: View {
             onConfirm: { prompt in Task { await model.confirm(prompt) } }
         )
         .whileOnScreen(start: { model.start() }, stop: { model.stop() })
+        .onNetworkChange { model.networkChanged(isOnline: $0) }
     }
 
     @ViewBuilder private var content: some View {
@@ -71,8 +79,8 @@ struct RunListScreen: View {
                 actionTitle: Localized.text("mobile.common.retry"))
         case .noRuns:
             message(
-                .chartLine, title: Localized.text("mobile.runs.empty.title"),
-                text: Localized.text("mobile.runs.empty.body"))
+                .chartLine, title: Localized.text("mobile.runs.empty_title"),
+                text: Localized.text("mobile.runs.empty_text"))
         case .noMatch:
             message(
                 .magnifyingGlass, title: Localized.text("mobile.runs.no_match.title"),

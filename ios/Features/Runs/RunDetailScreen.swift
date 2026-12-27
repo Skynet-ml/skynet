@@ -35,19 +35,20 @@ struct RunDetailScreen: View {
             onConfirm: { control in Task { await model.confirm(control) } }
         )
         .whileOnScreen(start: { model.start() }, stop: { model.stop() })
+        .onNetworkChange { model.networkChanged(isOnline: $0) }
     }
 
     private func page(_ run: RunDetail) -> some View {
         VStack(spacing: 0) {
             RunMessages(
-                notUpToDate: state.notUpToDate,
+                staleTextKey: state.staleTextKey,
                 notice: state.notice,
                 onRetry: { refresh() },
                 onCloseNotice: { model.dismissNotice() }
             )
             .padding(.horizontal, SpacingTokens.lg)
             RunChoiceBar(
-                label: Localized.text("mobile.runs.title"),
+                label: Localized.text("mobile.tab.runs"),
                 values: Part.allCases,
                 selection: part,
                 title: { Localized.text("mobile.runs.part.\($0.rawValue)") },
