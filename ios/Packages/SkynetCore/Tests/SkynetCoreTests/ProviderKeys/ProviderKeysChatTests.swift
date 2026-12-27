@@ -1,0 +1,239 @@
+import Foundation
+import Testing
+
+@testable import SkynetCore
+
+/// The person's own keys in the model picker and in a cloud chat.
+@MainActor
+struct ProviderKeysChatTests {
+    /// The keys as the app knows them now.
+    private final class Saved {
+        var keys: [ProviderKey]?
+    }
+
+    private let server = FakeTurnServer()
+    private let clock = FakeChatClock()
+    private let saved = Saved()
+
+    nonisolated private static func key(
+        _ id: String, _ provider: String = "openai", _ status: String = "verified", off: Bool = false
+    ) -> ProviderKey {
+        let saved = ProviderKeysServer.Saved(id: id, provider: provider, status: status, disabled: off)
+        return try! JSONDecoder().decode(ProviderKey.self, from: Data(saved.json.utf8))
+    }
+
+    private static func model(_ value: String, _ provider: String?) -> ChatModelChoice? {
+        ChatModelChoice(
+            .object([
+                "value": .string(value), "label": .string("Name"), "available": .bool(true),
+                "byok_provider": provider.map(ChatJSON.string) ?? .null,
+            ]), onKey: provider != nil)
+    }
+
+    private let onKey = ProviderKeysChatTests.model("openai/gpt-x", "openai")!
+
+    private func composer(isNew: Bool = false, repeatsSends: Bool = true) async -> ChatComposer {
+        let chat =
+            isNew
+            ? ChatModel(newChat: { server.source($0) }, pace: clock.pace)
+            : ChatModel(source: server.source("c-1"), pace: clock.pace)
+        if !isNew, server.rows.isEmpty { server.rows = FakeChatBackend.turns(1) }
+        let composer = ChatComposer(
+            chat: chat, client: server.client(repeatsSends: repeatsSends), locale: { "en" }, timeZone: { "UTC" },
+            keys: { [saved] in saved.keys })
+        composer.start()
+        await chatEventually("loaded") { chat.state.phase == .ready }
+        return composer
+    }
+
+    // MARK: Picker
+
+    @Test func aModelOnAKeyHasTheFormOfTheDesktopApp() {
+        #expect(onKey.id == "openai::openai/gpt-x")
+        #expect(onKey.keyProvider == "openai" && onKey.keyName == "OpenAI")
+        // The server names the key already for a custom endpoint.
+        #expect(Self.model("custom::openai/own", "custom")?.id == "custom::openai/own")
+        let onCredit = Self.model("openrouter/acme/large", nil)
+        #expect(onCredit?.id == "openrouter/acme/large" && onCredit?.keyName == nil)
+        #expect(ChatModelChoice(.object(["value": .string("a"), "available": .bool(true)]), onKey: true) == nil)
+    }
+
+    @Test func eachListHasTheModelsOfItsPayer() async {
+        let rows = #"""
+            {"models":[{"value":"openai/gpt-x","label":"X","available":true,"byok_provider":"openai"},
+            {"value":"openai/off","label":"Off","available":false,"byok_provider":"openai"},
+            {"value":"openrouter/acme/large","label":"Large","available":true}]}
+            """#
+        let body = try! JSONDecoder().decode(ChatJSON.self, from: Data(rows.utf8))
+        server.routes["/models"] = { _ in (200, body) }
+        server.routes["/billing/byok/models"] = { _ in (200, body) }
+        let model = ChatSetupModel(
+            client: ChatHistoryClient(host: URL(string: "https://api.example.com")!, sender: server), pace: clock.pace)
+        await model.loadModels()
+        await model.loadKeyModels()
+        guard case let .ready(credit) = model.state.models, case let .ready(keyed) = model.state.keyModels else {
+            Issue.record("not loaded")
+            return
+        }
+        #expect(credit.map(\.id) == ["openrouter/acme/large"])
+        #expect(keyed.map(\.id) == ["openai::openai/gpt-x"])
+    }
+
+    @Test func theGroupFollowsTheKeys() {
+        let models = [onKey, Self.model("gemini/b", "google")!]
+        func groups(_ keys: [ProviderKey]) -> [String: [String]] {
+            Dictionary(
+                uniqueKeysWithValues: ProviderKeyGroup.groups(keys: keys, models: models).map {
+                    ($0.id, $0.models.map(\.id))
+                })
+        }
+        #expect(groups([]) == [:])
+        #expect(groups([Self.key("a", off: true)]) == [:])
+        #expect(groups([Self.key("a")]) == ["a": [onKey.id]])
+        #expect(groups([Self.key("a", "openai", "invalid")]) == ["a": []])
+        // The server uses the first key of a provider that is on, also when it does not work.
+        #expect(
+            groups([
+                Self.key("off", off: true), Self.key("first"), Self.key("second"),
+                Self.key("bad", "google", "invalid"), Self.key("later", "google"), Self.key("none", "groq"),
+            ]) == ["first": [onKey.id], "bad": [], "none": []])
+    }
+
+    // MARK: Send
+
+    @Test func aSendNamesTheKeyAndTheModel() async {
+        let composer = await composer()
+        saved.keys = [Self.key("a")]
+        composer.setModel(onKey)
+        composer.setText("Hello")
+        #expect(composer.action == .send)
+        await composer.tap()
+        #expect(server.sends.map { $0["model"] } == [.string("openai::openai/gpt-x")])
+        composer.stop()
+    }
+
+    @Test(arguments: [
+        ([], .keyDeleted("OpenAI")),
+        ([key("g", "google")], .keyDeleted("OpenAI")),
+        ([key("a", off: true)], .keyIsOff("OpenAI")),
+        ([key("a", "openai", "invalid")], .keyNotWorking("OpenAI")),
+        ([key("a", "openai", "unverified"), key("b")], .keyNotWorking("OpenAI")),
+    ] as [([ProviderKey], ChatComposer.Reason)])
+    func aKeyThatCannotPaySendsNothing(keys: [ProviderKey], reason: ChatComposer.Reason) async {
+        let composer = await composer()
+        composer.setModel(onKey)
+        saved.keys = keys
+        // The person sees it before they write.
+        #expect(composer.action == .none(reason))
+        composer.setText("Hello")
+        #expect(composer.action == .none(reason))
+        #expect(reason.phrase?.argument == "OpenAI")
+        #expect(!composer.canCompact)
+        await composer.tap()
+        await composer.sendLastAgain()
+        await composer.compact()
+        #expect(server.sends.isEmpty && server.charges == 0)
+        #expect(composer.state.model == onKey)
+        // Only the person moves the chat to credit.
+        composer.setModel(nil)
+        #expect(composer.action == .send)
+        composer.stop()
+    }
+
+    @Test func aKeyThatWorksAgainNeedsNoNewPick() async {
+        let composer = await composer()
+        composer.setModel(onKey)
+        composer.setText("Hello")
+        saved.keys = [Self.key("a", "openai", "invalid")]
+        #expect(composer.action == .none(.keyNotWorking("OpenAI")))
+        saved.keys = [Self.key("a")]
+        #expect(composer.action == .send)
+        composer.stop()
+    }
+
+    /// 422 is the answer of a server without SKY-1708. 400 is a key that it does not have or that does not work.
+    @Test(arguments: [
+        (422, .modelNotOnKey("OpenAI")), (400, .keyRefused("OpenAI")), (409, .keyRefused("OpenAI")),
+        (402, .emptyBalance), (403, .refused(.refused(status: 403, code: nil))),
+    ] as [(Int, ChatComposer.Notice)])
+    func aRefusedKeyKeepsThePickAndTheDraft(status: Int, notice: ChatComposer.Notice) async {
+        let composer = await composer()
+        saved.keys = [Self.key("a")]
+        composer.setModel(onKey)
+        composer.setText("Hello")
+        server.fault = .status(status)
+        await composer.tap()
+        #expect(composer.state.notice == notice)
+        #expect(composer.state.model == onKey)
+        #expect(composer.state.text == "Hello")
+        #expect(server.sends.count == 1 && server.charges == 0)
+        composer.stop()
+    }
+
+    @Test func aRefusalOnCreditNamesNoKey() async {
+        let composer = await composer()
+        composer.setText("Hello")
+        server.fault = .status(422)
+        await composer.tap()
+        #expect(composer.state.notice == .refused(.refused(status: 422, code: nil)))
+        composer.stop()
+    }
+
+    @Test func aTurnThatFailsNamesItsKey() async {
+        let composer = await composer()
+        saved.keys = [Self.key("a")]
+        composer.setModel(onKey)
+        composer.setText("Hello")
+        await composer.tap()
+        // A new pick is for the next turn.
+        composer.setModel(nil)
+        server.emit("error", #"{"error":"Server text","code":"provider_quota"}"#)
+        await chatEventually("failed") { composer.state.notice != nil }
+        #expect(composer.state.notice == .keyTurnFailed("OpenAI"))
+        #expect(composer.state.notice?.isAboutKey == true)
+        #expect(server.sends.count == 1)
+        composer.stop()
+    }
+
+    // MARK: Stored chat
+
+    private func storedModel(_ model: String) {
+        server.rows = FakeChatBackend.turns(1)
+        server.rows.append(FakeChatBackend.message(3, "user", "Go on"))
+        server.rows.append(FakeChatBackend.message(4, "assistant", "Done", ["model": .string(model)]))
+    }
+
+    @Test func aStoredChatOnAKeyOpensWithThatKey() async {
+        storedModel("openai::openai/gpt-x")
+        let composer = await composer()
+        #expect(composer.state.model?.id == onKey.id)
+        #expect(composer.state.model?.keyName == "OpenAI" && composer.state.model?.name == "gpt-x")
+        saved.keys = []
+        #expect(composer.action == .none(.keyDeleted("OpenAI")))
+        // "Auto" is a pick too, and the stored model does not come back over it.
+        composer.setModel(nil)
+        await composer.chat.refresh()
+        #expect(composer.state.model == nil)
+        composer.stop()
+    }
+
+    @Test(arguments: ["openrouter/acme/large", "::a", "a::"])
+    func aStoredChatOnCreditTakesNoKey(model: String) async {
+        storedModel(model)
+        let composer = await composer()
+        #expect(composer.state.model == nil)
+        composer.stop()
+    }
+
+    @Test func eachTextIsInTheEnglishCatalog() throws {
+        let root = (0..<7).reduce(URL(filePath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let texts = try JSONDecoder().decode(
+            [String: String].self, from: Data(contentsOf: root.appending(path: "i18n/locales/ui/en.json")))
+        let reasons: [ChatComposer.Reason] = [.keyDeleted("A"), .keyIsOff("A"), .keyNotWorking("A")]
+        let notices: [ChatComposer.Notice] = [.keyRefused("A"), .modelNotOnKey("A"), .keyTurnFailed("A")]
+        for phrase in reasons.compactMap(\.phrase) + notices.map(\.phrase) {
+            #expect(phrase.argument == "A")
+            #expect(texts[phrase.key]?.contains("{provider}") == true, "\(phrase.key)")
+        }
+    }
+}

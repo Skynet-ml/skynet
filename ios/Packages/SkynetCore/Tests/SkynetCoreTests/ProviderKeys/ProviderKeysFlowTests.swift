@@ -293,32 +293,6 @@ private let delete = "DELETE /billing/byok/keys/k1"
         #expect(flow.state.keys?.map(\.state) == [.works, .failed])
     }
 
-    // MARK: Model picker
-
-    @Test func thePickerGroupsTheModelsByTheKeyThatPays() throws {
-        func key(_ id: String, _ provider: String, _ status: String, off: Bool = false) throws -> ProviderKey {
-            let saved = ProviderKeysServer.Saved(id: id, provider: provider, status: status, disabled: off)
-            return try JSONDecoder().decode(ProviderKey.self, from: Data(saved.json.utf8))
-        }
-        let catalog = try JSONDecoder().decode(ProviderKeyCatalog.self, from: Data("""
-            {"providers": [], "models": [
-              {"value": "openai/a", "label": "a", "provider": "openai", "byok_provider": "openai"},
-              {"value": "gemini/b", "label": "b", "provider": "gemini", "byok_provider": "google"}]}
-            """.utf8))
-        let groups = ProviderKeyGroup.groups(
-            keys: [
-                try key("off", "openai", "verified", off: true),
-                try key("first", "openai", "verified"),
-                try key("second", "openai", "verified"),
-                try key("failed", "google", "invalid"),
-                try key("later", "google", "verified"),
-                try key("empty", "groq", "verified"),
-            ],
-            catalog: catalog)
-        #expect(groups.map(\.id) == ["first", "failed"])
-        #expect(groups.map { $0.models.map(\.id) } == [["openai/a"], []])
-    }
-
     @Test func eachTextIsInTheEnglishCatalog() throws {
         var root = URL(filePath: #filePath)
         for _ in 0..<7 { root.deleteLastPathComponent() }

@@ -42,10 +42,13 @@ public enum ChatTrustMode: String, Sendable, CaseIterable {
     public var explanationKey: String { "\(nameKey).text" }
 }
 
-/// A model that runs on Skynet credit.
+/// A model that runs on Skynet credit, or on a saved key of the person.
 public struct ChatModelChoice: Sendable, Equatable, Identifiable {
-    /// What a send names as its model.
+    /// What a send names as its model. A model on a key has the form `<provider>::<model>`, as in the desktop app:
+    /// the server runs it on that key only.
     public let id: String
+    /// The provider of the key that pays; nil for Skynet credit.
+    public let keyProvider: String?
     public let name: String
     public let provider: String
     /// The effort levels that the person can pick, weakest first; empty when the model has none.
@@ -59,12 +62,22 @@ public struct ChatModelChoice: Sendable, Equatable, Identifiable {
 
     private static let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
-    init?(_ json: ChatJSON) {
+    private static let keySeparator = "::"
+
+    /// The name of the key that pays; nil for Skynet credit.
+    public var keyName: String? { keyProvider.map(KeyProvider.name) }
+
+    /// Reads one row of `/models` or, with `onKey`, of `/billing/byok/models`.
+    init?(_ json: ChatJSON, onKey: Bool = false) {
         // A model with a stored key runs on that key and not on credit.
         guard let object = json.object, let id = object["value"]?.string, !id.isEmpty,
-            object["available"]?.bool == true, object["byok_provider"]?.string == nil
+            object["available"]?.bool == true
         else { return nil }
-        self.id = id
+        keyProvider = object["byok_provider"]?.string
+        guard (keyProvider != nil) == onKey else { return nil }
+        let prefix = keyProvider.map { $0 + Self.keySeparator } ?? ""
+        // The server sends the form with the key already for a custom endpoint.
+        self.id = id.hasPrefix(prefix) ? id : prefix + id
         name = object["display_name"]?.string ?? object["label"]?.string ?? id
         provider = object["provider"]?.string ?? ""
         isFeatured = object["featured"]?.bool ?? false
@@ -77,6 +90,19 @@ public struct ChatModelChoice: Sendable, Equatable, Identifiable {
             object["reasoning_default_enabled"]?.bool == true
             ? object["default_reasoning_effort"]?.string
             : listed?.first { Self.levels.firstIndex(of: $0) ?? -1 >= 2 }
+    }
+
+    /// The model of a stored chat, before its list is here. Nil for a model on Skynet credit.
+    init?(storedOnKey id: String) {
+        guard let separator = id.range(of: Self.keySeparator), separator.lowerBound > id.startIndex,
+            separator.upperBound < id.endIndex
+        else { return nil }
+        let model = id[separator.upperBound...]
+        self.id = id
+        keyProvider = String(id[..<separator.lowerBound])
+        name = String(model.split(separator: "/").last ?? model)
+        provider = ""
+        (efforts, defaultEffort, isFeatured, isDefault) = ([], nil, false, false)
     }
 
     /// The web's levels for a model whose provider names none.
@@ -141,6 +167,8 @@ public final class ChatSetupModel {
 
     public struct State: Sendable, Equatable {
         public internal(set) var models = Load<[ChatModelChoice]>.none
+        /// The models that the person's own keys pay for.
+        public internal(set) var keyModels = Load<[ChatModelChoice]>.none
         public internal(set) var environments = Load<[ChatEnvironment]>.none
         public internal(set) var repositories = Load<[ChatRepository]>.none
         public internal(set) var branches = Load<ChatBranches>.none
@@ -165,7 +193,14 @@ public final class ChatSetupModel {
     }
 
     public func loadModels() async {
-        await load(\.models, "/models") { $0["models"]?.array?.compactMap(ChatModelChoice.init) }
+        await load(\.models, "/models") { $0["models"]?.array?.compactMap { ChatModelChoice($0) } }
+    }
+
+    /// The server asks each provider, so it can take some seconds.
+    public func loadKeyModels() async {
+        await load(\.keyModels, "/billing/byok/models") {
+            $0["models"]?.array?.compactMap { ChatModelChoice($0, onKey: true) }
+        }
     }
 
     public func loadEnvironments() async {

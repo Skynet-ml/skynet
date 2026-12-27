@@ -21,8 +21,7 @@ public struct ProviderKey: Decodable, Equatable, Identifiable, Sendable {
 
     static let failedStatus = "invalid"
 
-    /// A custom endpoint from another client has a provider that the list does not know.
-    public var name: String { KeyProvider.all.first { $0.id == provider }?.name ?? provider }
+    public var name: String { KeyProvider.name(of: provider) }
 
     public var state: State {
         if isDisabled { return .off }
@@ -47,8 +46,6 @@ extension SessionRequest {
     private static let providerKeysPath = "/billing/byok/keys"
 
     static let providerKeys = Self(method: "GET", path: providerKeysPath)
-    /// Its answer decodes as `ProviderKeyCatalog`. The server asks each provider, so it can take some seconds.
-    public static let providerKeyModels = Self(method: "GET", path: "/billing/byok/models", timeout: 60)
 
     /// Holds only the fields that a phone may send. The server refuses each other field, also an empty one.
     static func addProviderKey(_ form: ProviderKeyForm) -> Self {

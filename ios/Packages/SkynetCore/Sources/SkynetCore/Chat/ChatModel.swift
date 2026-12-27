@@ -210,6 +210,9 @@ public final class ChatModel {
 
     // MARK: Sending
 
+    /// The model of the newest answer, as the server stored it.
+    var newestModel: String? { chat.messages.last { $0.model != nil }?.model }
+
     /// The newest stored message on the screen.
     var newestMessageID: Int? { chat.messages.compactMap(\.id).max() }
 

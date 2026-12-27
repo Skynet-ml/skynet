@@ -12,14 +12,14 @@ struct ProviderKeysRow: View {
         SkynetListRow(Localized.text("mobile.provider_keys.title"), icon: .key) { isOpen = true }
             .accessibilityIdentifier("provider-keys")
             .navigationDestination(isPresented: $isOpen) {
-                ProviderKeysView(model: ProviderKeysModel(client: session.client))
+                ProviderKeysView(model: session.keys)
             }
     }
 }
 
 /// Lists the saved keys, with a test and a deletion for each one.
 struct ProviderKeysView: View {
-    @State var model: ProviderKeysModel
+    let model: ProviderKeysModel
 
     private enum Question {
         case test, delete
@@ -71,6 +71,8 @@ struct ProviderKeysView: View {
         .navigationBarTitleDisplayMode(.inline)
         .refreshable { await model.flow.load() }
         .task { await model.flow.load() }
+        // The chats share the model, so the notice of this visit must not wait for the next one.
+        .onDisappear { model.flow.closeNotice() }
         .alert(questionTitle, isPresented: $isAsking, presenting: asked) { asked in
             switch asked.question {
             case .test:

@@ -8,6 +8,9 @@ public struct KeyProvider: Hashable, Identifiable, Sendable {
     /// The brand name. It is the same in each language.
     public let name: String
 
+    /// The name of any provider. A custom endpoint from another client has one that the list does not know.
+    static func name(of id: String) -> String { all.first { $0.id == id }?.name ?? id }
+
     /// The same providers, names and order as on the web. A test compares them with the web and the server.
     public static let all = [
         KeyProvider(id: "openrouter", name: "OpenRouter"),
