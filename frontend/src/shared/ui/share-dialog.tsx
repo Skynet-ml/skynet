@@ -4,15 +4,7 @@ import { PulseOnChange } from "@/shared/ui/count-badge";
 import { EmptyState } from "@/shared/ui/empty-state";
 import { cn } from "@/shared/lib/utils";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type MouseEvent,
-  type ReactNode,
-} from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useSession } from "next-auth/react";
 import {
   Crown,
@@ -43,7 +35,6 @@ import { CopyButton } from "@/shared/ui/copy-button";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { Ghost, Skeleton } from "@/shared/ui/skeleton";
 import {
-  ApiError,
   searchUsers,
   type GeneralAccess,
   type LinkRole,
@@ -58,7 +49,7 @@ import {
   useRememberedCount,
   useSkeletonRows,
 } from "@/shared/lib/layout-hint";
-import { formatMsg, msg } from "@/shared/lib/messages";
+import { msg } from "@/shared/lib/messages";
 import { isRefusedValue, userErrorMessage } from "@/shared/lib/user-error";
 import { FieldMessage, useFieldError } from "@/shared/ui/field-error";
 import { track, TelemetryEvent } from "@/shared/lib/telemetry";
@@ -70,12 +61,6 @@ import { shareDialogPlan, type ShareDialogKind } from "@/shared/lib/share-dialog
 import { LocalShareNotice, LocalVisibilityStatus } from "@/shared/ui/local-share-notice";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
 import { RemovableRow, RowPresence } from "@/shared/ui/list-motion";
-import {
-  cancelDelete,
-  deleteWithUndo,
-  saveOverDelete,
-  useHeldDeletes,
-} from "@/shared/ui/undo-delete";
 
 const ROLE_OPTIONS: MemberRole[] = ["viewer", "editor"];
 const LINK_ROLE_OPTIONS: LinkRole[] = ["viewer", "editor"];
@@ -126,11 +111,6 @@ export interface ObjectSharingState {
  */
 export interface ShareTarget<S extends ObjectSharingState> {
   kind: ShareDialogKind;
-  /**
-   * The object's id. With it, a dialog that mounts again in the Undo time of a
-   * removal still leaves that person out.
-   */
-  id?: string;
   load: () => Promise<S>;
   put: (body: { general_access: GeneralAccess; general_role?: LinkRole }) => Promise<S>;
   addMember: (body: { username: string; role: MemberRole }) => Promise<S>;
@@ -146,21 +126,6 @@ export interface ShareTarget<S extends ObjectSharingState> {
    * linked hosted account: it shares through the hosted proxy, as on the web.
    */
   source?: ApiSource;
-}
-
-// The removals that the server did. Their rows stay away until an answer that was
-// asked for later: only that one knows if the person was invited again.
-const removed = new Set<string>();
-
-/** Show the answer of a sharing request for the object with this key. */
-async function takeAnswer<S>(
-  objectKey: string,
-  request: () => Promise<S>,
-  show: (answer: S) => void,
-): Promise<void> {
-  const before = [...removed].filter((id) => id.startsWith(objectKey));
-  show(await request());
-  for (const id of before) if (removed.delete(id)) cancelDelete(id);
 }
 
 const peopleLayoutKey = (kind: ShareDialogKind) => `share-people:${kind}`;
@@ -344,12 +309,6 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
     ? (linked?.linked ? (linked.email ?? linked.name ?? "") : "").trim().toLowerCase()
     : sessionIdentity(session);
   const [state, setState] = useState<S | null>(null);
-  const ownId = useId();
-  const objectKey = `share:${target.kind}:${target.source ?? ""}:${target.id ?? ownId}:`;
-  const heldId = (username: string) => objectKey + username.trim().toLowerCase();
-  const held = useHeldDeletes();
-  const members = state?.members.filter((m) => !held.has(heldId(m.username))) ?? [];
-  const peopleRef = useRef<HTMLDivElement>(null);
   // Set when the load fails. Clearing it (the retry button, or closing the
   // dialog) runs the load effect again.
   const [loadFailed, setLoadFailed] = useState(false);
@@ -381,7 +340,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   const shareUrl = linkPath ? (hostedItem ? hostedAppUrl(linkPath) : shareLinkUrl(linkPath)) : null;
 
   // Owner (if present) plus every invited member — drives the header count.
-  const accessCount = state ? (state.owner ? 1 : 0) + members.length : 0;
+  const accessCount = state ? (state.owner ? 1 : 0) + state.members.length : 0;
   useRememberedCount(peopleLayoutKey(target.kind), state ? accessCount : null);
   const linkShown = state ? state.general_access === "anyone" : null;
   useEffect(() => {
@@ -396,17 +355,19 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   const { load } = target;
   useEffect(() => {
     if (open && state === null && !loadFailed && plan.loadSharing) {
-      takeAnswer(objectKey, load, setState).catch((err) => {
-        setLoadFailed(true);
-        toast.error(userErrorMessage(err, msg("share.error")));
-      });
+      load()
+        .then(setState)
+        .catch((err) => {
+          setLoadFailed(true);
+          toast.error(userErrorMessage(err, msg("share.error")));
+        });
     }
-  }, [open, state, loadFailed, load, plan.loadSharing, objectKey]);
+  }, [open, state, loadFailed, load, plan.loadSharing]);
 
   const handleAccessChange = async (value: GeneralAccess) => {
     setSavingAccess(true);
     try {
-      await takeAnswer(objectKey, () => target.put({ general_access: value }), setState);
+      setState(await target.put({ general_access: value }));
       if (value !== "restricted") track(TelemetryEvent.ShareCreated, { kind: target.kind, mode: "link" });
       toast.success(msg("share.access_updated"));
     } catch (err) {
@@ -423,11 +384,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
   const handleLinkRoleChange = async (role: LinkRole) => {
     setSavingAccess(true);
     try {
-      await takeAnswer(
-        objectKey,
-        () => target.put({ general_access: "anyone", general_role: role }),
-        setState,
-      );
+      setState(await target.put({ general_access: "anyone", general_role: role }));
       toast.success(msg("share.access_updated"));
     } catch (err) {
       toast.error(userErrorMessage(err, msg("share.save_failed")));
@@ -438,7 +395,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
 
   const handleRoleChange = async (username: string, role: MemberRole) => {
     try {
-      await takeAnswer(objectKey, () => target.updateMember(username, { role }), setState);
+      setState(await target.updateMember(username, { role }));
       toast.success(msg("share.member_updated"));
     } catch (err) {
       toast.error(userErrorMessage(err, msg("share.save_failed")));
@@ -455,13 +412,11 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
       // Invite-as-owner: when the target isn't a grantee yet (picked straight
       // from the invite row), add them first — the backend only hands ownership
       // to an existing member.
-      const alreadyMember = members.some(
+      const alreadyMember = state?.members.some(
         (m) => m.username.toLowerCase() === transferTarget.toLowerCase(),
       );
       if (!alreadyMember) {
-        await saveOverDelete(heldId(transferTarget), () =>
-          target.addMember({ username: transferTarget, role: "editor" }),
-        );
+        await target.addMember({ username: transferTarget, role: "editor" });
       }
       await target.transfer(transferTarget);
       toast.success(msg("share.transfer.success", { name: transferTarget }));
@@ -472,49 +427,23 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
       toast.error(userErrorMessage(err, msg("share.save_failed")));
       // The invite above can land before a refused transfer, so reload the
       // members to show it. A failed reload keeps the current list.
-      takeAnswer(objectKey, load, setState).catch(() => undefined);
+      load().then(setState, () => undefined);
     } finally {
       setTransferring(false);
     }
   };
 
-  const handleRemove = (username: string, event: MouseEvent<HTMLElement>) => {
-    const id = heldId(username);
-    const label = event.currentTarget.getAttribute("aria-label");
-    const buttons = () =>
-      [...(peopleRef.current?.querySelectorAll<HTMLElement>("button[aria-label]") ?? [])].filter(
-        (b) => b.getAttribute("aria-label") === label && !b.closest("[data-leaving]"),
-      );
-    const at = buttons().indexOf(event.currentTarget);
-    const dialog = event.currentTarget.closest<HTMLElement>("[role=dialog]");
-    deleteWithUndo({
-      id,
-      message: formatMsg("share.remove_undo", { name: username }),
-      failed: formatMsg("share.remove_failed", { name: username }),
-      send: async () => {
-        try {
-          await target.removeMember(username);
-        } catch (err) {
-          // Another person removed the access first.
-          if (!(err instanceof ApiError && err.code === "share.member_not_found")) throw err;
-        }
-        removed.add(id);
-        // Not the answer's state: another change can be on its way.
-        setState(
-          (now) => now && { ...now, members: now.members.filter((m) => heldId(m.username) !== id) },
-        );
-      },
-      event,
-      // After Undo the row is back in its place; else the next person is there.
-      focusAfter: () => (buttons()[at] ?? buttons().at(-1) ?? dialog)?.focus(),
-    });
+  const handleRemove = async (username: string) => {
+    try {
+      setState(await target.removeMember(username));
+      toast.success(msg("share.member_removed"));
+    } catch (err) {
+      toast.error(userErrorMessage(err, msg("share.save_failed")));
+    }
   };
 
   const handleInvite = async (username: string, role: MemberRole) => {
-    // An invite in the Undo time of a removal takes the removal back.
-    await saveOverDelete(heldId(username), () =>
-      takeAnswer(objectKey, () => target.addMember({ username, role }), setState),
-    );
+    setState(await target.addMember({ username, role }));
     track(TelemetryEvent.ShareCreated, { kind: target.kind, mode: "member", role });
     toast.success(msg("share.member_added"));
   };
@@ -596,7 +525,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                   </p>
                 </div>
 
-                <div ref={peopleRef} className={PEOPLE_LIST_CLASS}>
+                <div className={PEOPLE_LIST_CLASS}>
                   {state.owner && (
                     <SettingsRow
                       icon={User}
@@ -618,7 +547,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                   )}
 
                   <RowPresence>
-                    {members.map((member) => (
+                    {state.members.map((member) => (
                       <RemovableRow
                         as="div"
                         key={member.username}
@@ -695,7 +624,7 @@ export function ObjectShareDialog<S extends ObjectSharingState>({
                             variant="ghost"
                             size="icon-sm"
                             className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                            onClick={(event) => handleRemove(member.username, event)}
+                            onClick={() => handleRemove(member.username)}
                             aria-label={msg("share.remove_member_aria")}
                           >
                             <X className="size-3.5" />

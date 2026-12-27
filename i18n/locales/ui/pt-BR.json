@@ -113,6 +113,7 @@
   "share.visibility.load_failed": "Não foi possível carregar a configuração de visibilidade pública.",
   "share.visibility.retry": "Tentar novamente",
   "share.member_added": "Usuário adicionado",
+  "share.member_removed": "Usuário removido",
   "share.no_results": "Nenhum usuário correspondente encontrado.",
   "share.not_found_title": "Compartilha não encontrada",
   "share.role.owner_desc": "Controlo total, incluindo a gestão da compartilha e a eliminação",
