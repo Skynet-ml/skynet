@@ -1632,6 +1632,10 @@
         },
         "source": {
           "type": "string"
+        },
+        "provider": {
+          "type": "string",
+          "description": "The provider of the user's own key that ran the summary call."
         }
       },
       "required": [

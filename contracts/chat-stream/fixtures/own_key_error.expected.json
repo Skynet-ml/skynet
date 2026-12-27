@@ -1,0 +1,22 @@
+{
+  "user_message": "Fix the test",
+  "transcript": {
+    "state": "error",
+    "error_code": "agent.own_key.failed",
+    "conversation": {
+      "id": "c-own-key",
+      "title": "Fix the test"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Fix the test"
+      },
+      {
+        "role": "assistant",
+        "text": "I start."
+      }
+    ]
+  }
+}
