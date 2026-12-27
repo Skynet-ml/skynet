@@ -1,13 +1,13 @@
 import Foundation
 
-// The routes and the JSON of the phone session, by hand. When SKY-1709 or the generated types change them,
-// this is the only file to edit.
+// The routes and the JSON of the phone session, by hand. The server side is `desktop_link.py`, `account_data.py`
+// and the closed route list in `phone_auth.py`: it refuses a phone on each route that has no line there.
 
 /// The app as the server knows it. The redirect tells the production app from the staging app.
 public struct PhoneClient: Sendable {
     public static let id = "skynet-mobile"
-    /// The scopes that a phone asks for. SKY-1709 owns the list.
-    public static let phoneScope = "identity balance:read"
+    /// All scopes of a phone. Without `phone` the server refuses the wallet, the export and the deletion.
+    public static let phoneScope = "identity balance:read phone"
 
     let redirectURI: String
     let scope: String
@@ -77,6 +77,8 @@ extension SessionRequest {
         ])
     }
 
+    /// - Parameter refreshID: 16 to 128 letters, digits, `_` or `-`. For 24 hours the server gives a new pair for the
+    ///   same token and id, while nobody used the lost pair.
     static func refresh(token: String, refreshID: String) -> Self {
         post("/desktop/link/token", [
             "grant_type": "refresh_token",
@@ -89,8 +91,7 @@ extension SessionRequest {
         post("/desktop/link/revoke", ["token": token])
     }
 
-    /// The server emails a code to any address, so account deletion uses the same route.
-    /// SKY-1709 decides the names of the code fields.
+    /// The code comes from `startEmailSignIn`. After a refusal the server still accepts the same code.
     static func deleteAccount(code: String, factor: SecondFactor?) -> Self {
         var request = post("/account/delete", ["code": code].merging(fields(factor)) { $1 })
         request.timeout = 120
@@ -102,6 +103,7 @@ extension SessionRequest {
     /// All data of the account, as one JSON file.
     public static let accountExport = Self(method: "GET", path: "/account/export?format=json", timeout: 300)
 
+    /// Public. The server refuses this call when it has the token of a phone.
     static let mobileConfig = Self(method: "GET", path: "/mobile/config")
 
     private static func fields(_ factor: SecondFactor?) -> [String: String] {

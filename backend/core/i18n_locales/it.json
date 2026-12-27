@@ -267,6 +267,7 @@
     "auth.missing_token": "Il token di autenticazione è obbligatorio.",
     "auth.not_configured": "L'autenticazione del backend non è configurata.",
     "auth.desktop_token_not_allowed": "Il collegamento dell'app desktop non può eseguire questa azione. Eseguila sul sito di {term.appName}.",
+    "auth.phone_route_not_allowed": "L'app per iPhone non può eseguire questa azione. Eseguila sul sito di {term.appName}.",
     "desktop.scope_missing": "Il collegamento dell'app desktop non ha l'autorizzazione {scope}. Collega di nuovo l'app desktop.",
     "dataset.column_roles_invalid": "Valori di ruolo non validi (devono essere 'input', 'output' o 'ignore'): {bad}",
     "dataset.column_roles_need_input": "Almeno una colonna deve avere il ruolo 'input'.",

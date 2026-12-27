@@ -6205,6 +6205,7 @@ def create_generalist_agent_router(
 
         # The setup screens' chat is not saved, a guest never spends the owner's money, and a host CLI
         # has its own schedules. A schedule would outlive an API token and run with wider rights than it.
+        # Its turns are not bound to the closed route list of a phone either (SKY-1709).
         schedule_target = (
             ScheduleTarget(
                 engine=engine,
@@ -6222,6 +6223,7 @@ def create_generalist_agent_router(
             and not guest
             and not cli_turn
             and not is_api_token((authorization or "").removeprefix("Bearer ").strip())
+            and not current_user.phone
             and wizard_state.get("wizard_screen") is None
             else None
         )

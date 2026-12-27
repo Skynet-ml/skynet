@@ -62,7 +62,7 @@ class ApiTokenModel(Base):
 
 
 class DesktopLinkModel(Base):
-    """One Mac app linked to a hosted account (SKY-124).
+    """One Mac app or phone linked to a hosted account (SKY-124).
 
     A link owns its desktop tokens. ``scopes`` is space-separated, in the
     OAuth ``scope`` form. Removing a link sets ``revoked_at``; it is never
@@ -84,6 +84,8 @@ class DesktopLinkModel(Base):
     # Hashed hardware id of the Mac (SKY-1302): a new sign-in from the same Mac
     # revokes the older link. Null for Mac apps that send no hash.
     device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # ``desktop`` or ``phone`` (SKY-1709). The server sets it one time, from the link code.
+    client_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="desktop", server_default="desktop")
 
 
 class DesktopTokenModel(Base):
@@ -93,7 +95,10 @@ class DesktopTokenModel(Base):
     retried refresh can replace the pair it minted. ``used_at`` marks a
     refresh token as rotated; a later use of it is the theft signal.
     ``superseded_at`` marks a refresh token whose pair a retry replaced; any
-    use of it is also the theft signal.
+    use of it is also the theft signal. On a phone's access token, ``used_at``
+    marks the first call, so a refresh retry can tell that the pair was not
+    lost. ``refresh_id_hash`` is the hash of the id that a phone sent when it
+    rotated this refresh token (SKY-1709).
     """
 
     __tablename__ = "desktop_tokens"
@@ -108,6 +113,7 @@ class DesktopTokenModel(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    refresh_id_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class DesktopLinkCodeModel(Base):
@@ -128,6 +134,7 @@ class DesktopLinkCodeModel(Base):
     used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     link_id: Mapped[str | None] = mapped_column(String(40), nullable=True)
     device_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    client_kind: Mapped[str] = mapped_column(String(16), nullable=False, default="desktop", server_default="desktop")
 
 
 class McpOAuthClientModel(Base):

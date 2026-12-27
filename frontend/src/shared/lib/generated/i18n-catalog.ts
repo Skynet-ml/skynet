@@ -1273,6 +1273,7 @@ export const I18N_KEY = {
   AUTH_INVALID_TOKEN: "auth.invalid_token",
   AUTH_MISSING_TOKEN: "auth.missing_token",
   AUTH_NOT_CONFIGURED: "auth.not_configured",
+  AUTH_PHONE_ROUTE_NOT_ALLOWED: "auth.phone_route_not_allowed",
   BILLING_BYOK_INVALID_ENDPOINT: "billing.byok_invalid_endpoint",
   BILLING_BYOK_KEY_REJECTED: "billing.byok_key_rejected",
   BILLING_BYOK_KEY_UNVERIFIABLE: "billing.byok_key_unverifiable",

@@ -267,6 +267,7 @@
     "auth.missing_token": "Требуется токен аутентификации.",
     "auth.not_configured": "Аутентификация на сервере не настроена.",
     "auth.desktop_token_not_allowed": "Привязка приложения для компьютера не позволяет выполнить это действие. Выполните его на сайте {term.appName}.",
+    "auth.phone_route_not_allowed": "Приложение для iPhone не может выполнить это действие. Выполните его на сайте {term.appName}.",
     "desktop.scope_missing": "У привязки приложения для компьютера нет разрешения {scope}. Привяжите приложение для компьютера снова.",
     "dataset.column_roles_invalid": "Недопустимые значения роли (должно быть 'input', 'output' или 'ignore'): {bad}",
     "dataset.column_roles_need_input": "Хотя бы один столбец должен иметь роль 'input'.",

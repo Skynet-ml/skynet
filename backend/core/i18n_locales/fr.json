@@ -267,6 +267,7 @@
     "auth.missing_token": "Un jeton d'authentification est requis.",
     "auth.not_configured": "L'authentification du backend n'est pas configurée.",
     "auth.desktop_token_not_allowed": "Le lien de l'app de bureau ne peut pas effectuer cette action. Effectuez-la sur le site {term.appName}.",
+    "auth.phone_route_not_allowed": "L'app iPhone ne peut pas effectuer cette action. Effectuez-la sur le site {term.appName}.",
     "desktop.scope_missing": "Le lien de l'app de bureau n'a pas l'autorisation {scope}. Associez de nouveau l'app de bureau.",
     "dataset.column_roles_invalid": "Valeurs de rôle invalides (doivent être 'input', 'output' ou 'ignore') : {bad}",
     "dataset.column_roles_need_input": "Au moins une colonne doit avoir le rôle 'input'.",
