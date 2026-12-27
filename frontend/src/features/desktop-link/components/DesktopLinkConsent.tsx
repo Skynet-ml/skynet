@@ -99,6 +99,12 @@ export function DesktopLinkConsent({ query }: { query: string }) {
             <p className="text-sm text-muted-foreground">
               {formatMsg("desktop_link.remote.body", { device: parsed.ok ? parsed.request.deviceName : "" })}
             </p>
+            {/* The phone must use this account too, and the browser can be signed in to another one. */}
+            {session?.user?.email && (
+              <p dir="ltr" className="text-center text-sm font-medium break-all text-foreground">
+                {session.user.email}
+              </p>
+            )}
             <Button disabled={!token} onClick={() => setAllowed(true)}>
               {msg("desktop_link.remote.allow")}
             </Button>
