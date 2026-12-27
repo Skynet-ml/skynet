@@ -33,7 +33,7 @@ private struct RunsRoot: View {
         NavigationStack(path: $path) {
             RunListScreen(store: list, balance: session.balance) { path = [RunRoute(id: $0.id)] }
                 .navigationDestination(for: RunRoute.self) { route in
-                    RunPage(runID: route.id, connection: connection, me: session.account.email)
+                    RunPage(runID: route.id, connection: connection, session: session)
                         // Another run at the same place gets its own store.
                         .id(route)
                 }
@@ -52,10 +52,19 @@ private struct RunRoute: Hashable {
 /// Keeps the store of one opened run for as long as its page is open.
 private struct RunPage: View {
     @State private var store: RunDetailStore
+    private let session: AppSession
 
-    init(runID: String, connection: SignedInRunsConnection, me: String) {
-        _store = State(initialValue: RunDetailStore(RunDetailModel(runID: runID, connection: connection, me: me)))
+    init(runID: String, connection: SignedInRunsConnection, session: AppSession) {
+        self.session = session
+        _store = State(initialValue: RunDetailStore(
+            RunDetailModel(runID: runID, connection: connection, me: session.account.email)))
     }
 
-    var body: some View { RunDetailScreen(store: store) }
+    var body: some View {
+        RunDetailScreen(store: store)
+            .notificationTarget(.run(store.model.runID), in: session)
+            .onChange(of: store.state.run?.status.isActive == true, initial: true) { _, isActive in
+                if isActive { session.activeRunOpened() }
+            }
+    }
 }

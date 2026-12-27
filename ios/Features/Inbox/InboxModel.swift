@@ -5,7 +5,7 @@ import SkynetCore
 @MainActor @Observable final class InboxModel {
     private(set) var snapshot = InboxSnapshot.initial
     private(set) var clearFailed = false
-    @ObservationIgnored let inbox: Inbox
+    @ObservationIgnored private let inbox: Inbox
 
     init(inbox: Inbox) {
         self.inbox = inbox
@@ -18,6 +18,16 @@ import SkynetCore
 
     func refresh() async {
         await inbox.refresh()
+    }
+
+    /// The screen of this target is open.
+    func opened(_ target: PushTarget) async {
+        await inbox.opened(target)
+    }
+
+    /// The session ended.
+    func close() async {
+        await inbox.close()
     }
 
     func loadMore() {

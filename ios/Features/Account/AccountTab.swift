@@ -25,6 +25,8 @@ struct AccountTab: View {
                     SkynetListRow(Localized.text("mobile.signin.email"), detail: session.account.email, icon: .user)
                     BalanceRow(balance: session.balance)
                     Divider()
+                    PushSettingsView(model: session.pushSettings)
+                    Divider()
                     SkynetListRow(Localized.text("mobile.account.language"), value: language, icon: .globe) {
                         if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
                     }

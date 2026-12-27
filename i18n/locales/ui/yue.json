@@ -218,7 +218,6 @@
   "mobile.tab.runs": "運行",
   "mobile.update.message": "呢個版本嘅 {term.appName} 已經用唔到。請喺 App Store 攞最新版本。",
   "mobile.update.title": "需要更新",
-  "mobile.inbox.empty": "運行結果、新最佳分數、停滯嘅運行、共享同產品消息會喺呢度出現。",
   "mobile.inbox.load_error": "載入唔到通知。",
   "mobile.inbox.unread": "未讀",
   "mobile.inbox.more": "顯示更多",

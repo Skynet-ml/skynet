@@ -11,7 +11,9 @@ import Testing
 
     private func model(_ answers: [String: String]) -> InboxModel {
         InboxModel(
-            inbox: Inbox(account: stubAccount, transport: StubTransport(answers: answers), system: StubSystem()))
+            inbox: Inbox(
+                account: stubNotificationAccount, transport: StubNotificationTransport(answers: answers),
+                system: StubNotificationSystem()))
     }
 
     @Test func followsTheInboxAndOpensAnItem() async throws {
@@ -21,9 +23,9 @@ import Testing
         ])
         #expect(model.snapshot.content == .loading)
         await model.refresh()
-        #expect(await eventually { model.snapshot.unread == 1 })
+        #expect(await pushEventually { model.snapshot.unread == 1 })
         #expect(model.open(try #require(model.snapshot.items.first)) == .run("r"))
-        #expect(await eventually { model.snapshot.unread == 0 })
+        #expect(await pushEventually { model.snapshot.unread == 0 })
         await model.clear()
         #expect(model.clearFailed)
         #expect(model.snapshot.items.count == 1)
@@ -34,6 +36,6 @@ import Testing
     @Test func showsALoadFailure() async {
         let model = model([:])
         await model.refresh()
-        #expect(await eventually { model.snapshot.content == .failed })
+        #expect(await pushEventually { model.snapshot.content == .failed })
     }
 }

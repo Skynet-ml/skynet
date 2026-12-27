@@ -218,7 +218,6 @@
   "mobile.tab.runs": "ריצות",
   "mobile.update.message": "הגרסה הזו של {term.appName} כבר לא פועלת. הורידו את הגרסה החדשה ביותר מ-App Store.",
   "mobile.update.title": "נדרש עדכון",
-  "mobile.inbox.empty": "תוצאות אופטימיזציות, ציוני שיא חדשים, אופטימיזציות תקועות, שיתופים וחדשות המוצר יופיעו כאן.",
   "mobile.inbox.load_error": "לא הצלחנו לטעון את ההתראות.",
   "mobile.inbox.unread": "לא נקרא",
   "mobile.inbox.more": "הצגת עוד",

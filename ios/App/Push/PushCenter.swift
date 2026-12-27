@@ -1,0 +1,134 @@
+import Foundation
+import SkynetCore
+
+/// Joins the notifications with the session and the screens. There is one for each start of the app.
+@MainActor final class PushCenter {
+    let transport: any NotificationTransport
+    let system: any NotificationSystem
+    let permission: PushPermission
+    let prompt: PushPromptModel
+
+    private let store: any NotificationStore
+    private let registrar: DeviceRegistrar
+    private weak var session: AppSession?
+    private var pending = PendingPush()
+    private var visible: PushTarget?
+
+    init(environment: AppEnvironment) {
+        transport = SignedInNotificationTransport(session: environment.session, transport: environment.transport)
+        system = environment.notificationSystem
+        store = environment.notificationStore
+        registrar = DeviceRegistrar(
+            transport: transport, system: system, store: store,
+            environment: Self.deviceEnvironment, appVersion: environment.appVersion,
+            locale: Bundle.main.preferredLocalizations.first ?? "en")
+        permission = PushPermission(system: system, store: store, registrar: registrar)
+        prompt = PushPromptModel(permission: permission)
+    }
+
+    /// A development build has a token of the Apple sandbox. The two do not mix.
+    private static var deviceEnvironment: PushDevice.Environment {
+        #if DEVELOPMENT
+        .sandbox
+        #else
+        .production
+        #endif
+    }
+
+    // MARK: Session
+
+    /// Call after a sign-in, and at a start with a kept session.
+    func signedIn(_ session: AppSession) async {
+        self.session = session
+        openPending()
+        Task { await session.inbox.refresh() }
+        await registrar.signedIn(session.account)
+    }
+
+    /// Call for each end of a session, with the session that ended.
+    func signedOut(_ ended: AppSession?, accountDeleted: Bool) async {
+        session = nil
+        visible = nil
+        await ended?.inbox.close()
+        await prompt.closed()
+        await registrar.sessionEnded(accountDeleted: accountDeleted)
+    }
+
+    /// Removes the device from the server, then runs `revokeLink`.
+    func signOut<Value: Sendable>(revokeLink: @Sendable () async throws -> Value) async rethrows -> Value {
+        try await registrar.signOut(revokeLink: revokeLink)
+    }
+
+    /// Call when the app comes to the front and when the network returns.
+    func refresh() async {
+        async let device: Void = registrar.refresh()
+        if let visible {
+            // A push can have come for it while the app was not in front.
+            await session?.inbox.opened(visible)
+        } else {
+            await session?.inbox.refresh()
+        }
+        await device
+    }
+
+    // MARK: Screens
+
+    /// A chat or a run is on the screen.
+    func appeared(_ target: PushTarget) {
+        visible = target
+        Task { [session] in await session?.inbox.opened(target) }
+    }
+
+    func disappeared(_ target: PushTarget) {
+        // The next screen can appear before this one goes.
+        if visible == target { visible = nil }
+    }
+
+    // MARK: iOS
+
+    func tokenChanged(_ token: Data) {
+        Task { await registrar.tokenChanged(PushDevice.hex(token)) }
+    }
+
+    /// A push arrived while the app is in front.
+    /// - Returns: Whether iOS shows it.
+    func arrived(_ target: PushTarget) -> Bool {
+        let isVisible = target == visible
+        Task { [session] in
+            if isVisible { await session?.inbox.opened(target) } else { await session?.inbox.refresh() }
+        }
+        return target.showsBanner(visible: visible, owner: store.deviceOwner, account: session?.account)
+    }
+
+    /// The person tapped a push. Without a session the target waits for the sign-in.
+    func tapped(_ target: PushTarget) {
+        pending.tapped(target, owner: store.deviceOwner)
+        openPending()
+    }
+
+    private func openPending() {
+        guard let session, let target = pending.take(for: session.account) else { return }
+        session.open(target)
+    }
+}
+
+extension AppSession {
+    /// Opens the screen of a notification.
+    func open(_ target: PushTarget) {
+        switch target {
+        case .run(let id): openRun(id)
+        case .chat: tab = .chat
+        case .inbox: tab = .inbox
+        }
+    }
+
+    /// Call after the person starts a turn in a chat. The first time, the app asks for notifications.
+    func chatTurnStarted() {
+        Task { await push.prompt.reached(.chatTurnStarted) }
+    }
+
+    /// Call when a run that works now is on the screen.
+    func activeRunOpened() {
+        Task { await push.prompt.reached(.activeRunOpened) }
+    }
+}

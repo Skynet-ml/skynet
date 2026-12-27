@@ -218,7 +218,6 @@
   "mobile.tab.runs": "रन",
   "mobile.update.message": "{term.appName} का यह वर्शन अब काम नहीं करता। App Store से सबसे नया वर्शन लें।",
   "mobile.update.title": "अपडेट ज़रूरी है",
-  "mobile.inbox.empty": "रन के नतीजे, नए सर्वश्रेष्ठ स्कोर, अटके रन, शेयर और प्रोडक्ट समाचार यहाँ दिखेंगे।",
   "mobile.inbox.load_error": "सूचनाएँ लोड नहीं हो सकीं।",
   "mobile.inbox.unread": "अपठित",
   "mobile.inbox.more": "और दिखाएँ",

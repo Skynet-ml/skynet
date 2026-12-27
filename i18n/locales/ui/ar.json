@@ -218,7 +218,6 @@
   "mobile.tab.runs": "عمليات التشغيل",
   "mobile.update.message": "لم يعد هذا الإصدار من {term.appName} يعمل. احصل على أحدث إصدار من App Store.",
   "mobile.update.title": "التحديث مطلوب",
-  "mobile.inbox.empty": "ستظهر هنا نتائج التشغيلات وأفضل النتائج الجديدة والتشغيلات المتوقفة والمشاركات وأخبار المنتج.",
   "mobile.inbox.load_error": "تعذّر تحميل الإشعارات.",
   "mobile.inbox.unread": "غير مقروء",
   "mobile.inbox.more": "عرض المزيد",

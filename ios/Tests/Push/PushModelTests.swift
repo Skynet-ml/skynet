@@ -18,7 +18,7 @@ import Testing
     }
 
     @Test func notNowClosesTheSentenceForGood() async {
-        let prompt = PushPromptModel(permission: stubPermission(.notDetermined, store: store))
+        let prompt = PushPromptModel(permission: stubPushPermission(.notDetermined, store: store))
         #expect(!prompt.isShown)
         await prompt.reached(.chatTurnStarted)
         #expect(prompt.isShown)
@@ -30,7 +30,7 @@ import Testing
     }
 
     @Test func aSentenceWithoutAnAnswerCanComeAgain() async {
-        let prompt = PushPromptModel(permission: stubPermission(.notDetermined, store: store))
+        let prompt = PushPromptModel(permission: stubPushPermission(.notDetermined, store: store))
         await prompt.reached(.chatTurnStarted)
         await prompt.closed()
         #expect(!prompt.isShown)
@@ -42,9 +42,9 @@ import Testing
         let grid = #"{"grid": {"finished": {"ios": true}, "product_news": {"ios": true}}}"#
         let model = PushSettingsModel(
             preferences: PushPreferences(
-                account: stubAccount,
-                transport: StubTransport(answers: ["GET /account/notification-preferences": grid])),
-            permission: stubPermission(.denied, store: store))
+                account: stubNotificationAccount,
+                transport: StubNotificationTransport(answers: ["GET /account/notification-preferences": grid])),
+            permission: stubPushPermission(.denied, store: store))
         await model.load()
         #expect(model.permission == .openSettings)
         #expect(model.status == .ready)
@@ -57,8 +57,8 @@ import Testing
 
     @Test func settingsShowALoadFailure() async {
         let model = PushSettingsModel(
-            preferences: PushPreferences(account: stubAccount, transport: StubTransport()),
-            permission: stubPermission(.notDetermined, store: store))
+            preferences: PushPreferences(account: stubNotificationAccount, transport: StubNotificationTransport()),
+            permission: stubPushPermission(.notDetermined, store: store))
         await model.load()
         #expect(model.status == .failed)
         #expect(model.permission == .canTurnOn)

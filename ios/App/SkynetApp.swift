@@ -4,9 +4,15 @@ import UIKit
 
 @main
 struct SkynetApp: App {
-    @State private var model = AppModel(environment: .launch)
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var model: AppModel
 
-    init() { CrashReporter.start() }
+    init() {
+        CrashReporter.start()
+        let model = AppModel(environment: .launch)
+        AppDelegate.push = model.push
+        _model = State(initialValue: model)
+    }
 
     var body: some Scene {
         WindowGroup {

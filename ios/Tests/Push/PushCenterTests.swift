@@ -1,0 +1,153 @@
+import Foundation
+import SkynetCore
+import Testing
+@testable import Skynet
+
+extension Launch {
+    /// A phone that allows notifications, with its own store.
+    fileprivate init(server: StubServer, notifications store: AppNotificationStore) {
+        let tokens = StubStore()
+        let session = PhoneSession(transport: server, store: tokens, install: tokens)
+        let client = PhoneClient(redirectURI: "skynet-ios://link/callback", deviceName: "iPhone")
+        self.server = server
+        self.store = tokens
+        model = AppModel(
+            environment: AppEnvironment(
+                transport: server,
+                session: session,
+                makeSignInFlow: { SignInFlow(transport: server, session: session, client: client) },
+                appVersion: "1.0.0",
+                notificationSystem: StubNotificationSystem(status: .allowed),
+                notificationStore: store
+            )
+        )
+    }
+}
+
+/// The notifications on the session of the app, from the sign-in to each end of the session.
+@MainActor @Suite(.timeLimit(.minutes(1))) struct PushCenterTests {
+    private static let devices = "/notifications/push/devices"
+    private static let revoke = "/desktop/link/revoke"
+    private static let chat = PushTarget.chat("c1")
+    private static let run = PushTarget.run("r1")
+
+    private let server = StubServer()
+    private let store = AppNotificationStore(suiteName: "PushCenterTests.\(UUID().uuidString)")
+    private let launch: Launch
+    private var push: PushCenter { launch.model.push }
+
+    init() { launch = Launch(server: server, notifications: store) }
+
+    /// The device calls and the revoke, in their order.
+    private func calls() async -> [String] {
+        await server.paths.filter { [Self.devices, Self.revoke].contains($0) }
+    }
+
+    private func signInAndRegister() async throws {
+        await server.set(Self.devices, 200, "{}")
+        try await launch.signIn()
+        push.tokenChanged(Data([0x0a]))
+        while await calls().isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+    }
+
+    @Test func aSignInRegistersAndASignOutRemovesTheDeviceFirst() async throws {
+        try await launch.run {
+            try await signInAndRegister()
+            #expect(store.deviceOwner == "person@example.com")
+            #expect(await launch.model.signOut())
+            #expect(await calls() == [Self.devices, Self.devices, Self.revoke])
+            try await launch.wait { launch.model.screen == .signIn }
+            #expect(store.deviceOwner == nil)
+        }
+    }
+
+    @Test func aFailedRemovalDoesNotStopTheSignOut() async throws {
+        try await launch.run {
+            try await signInAndRegister()
+            await server.drop(Self.devices)
+            #expect(await launch.model.signOut())
+            #expect(await calls().last == Self.revoke)
+            try await launch.wait { launch.model.screen == .signIn }
+        }
+    }
+
+    @Test func aSecondTapOnSignOutWaitsForTheFirst() async throws {
+        try await launch.run {
+            try await signInAndRegister()
+            await server.hold(Self.devices)
+            let first = Task { await launch.model.signOut() }
+            await server.waitForHeld(Self.devices, 1)
+            #expect(await launch.model.signOut())
+            #expect(await !calls().contains(Self.revoke))
+            await server.answer(Self.devices, call: 0, (200, "{}"))
+            #expect(await first.value)
+            #expect(await calls().last == Self.revoke)
+        }
+    }
+
+    @Test func aSignOutThatCannotDeleteTheSessionRegistersAgain() async throws {
+        try await launch.run {
+            try await signInAndRegister()
+            launch.store.isLocked = true
+            #expect(await !launch.model.signOut())
+            while await calls().count < 3 { try await Task.sleep(for: .milliseconds(2)) }
+            #expect(await calls() == [Self.devices, Self.devices, Self.devices])
+            #expect(launch.model.screen == .tabs)
+            launch.store.isLocked = false
+            #expect(await launch.model.signOut())
+        }
+    }
+
+    @Test func aTapWaitsForTheSignInOfTheSamePerson() async throws {
+        try await launch.run {
+            try await signInAndRegister()
+            await server.set("/billing/wallet", 401, #"{"code": "desktop.link_revoked"}"#)
+            await launch.model.signedIn?.balance.load()
+            try await launch.wait { launch.model.screen == .signIn }
+            push.tapped(Self.chat)
+            try await launch.signIn()
+            try await launch.wait { launch.model.signedIn?.tab == .chat }
+        }
+    }
+
+    @Test func aTapForAnotherPersonOpensNothing() async throws {
+        store.deviceOwner = "other@example.com"
+        push.tapped(Self.chat)
+        try await launch.run {
+            try await signInAndRegister()
+            #expect(launch.model.signedIn?.tab == .runs)
+            push.tapped(.inbox)
+            #expect(launch.model.signedIn?.tab == .inbox)
+            push.tapped(Self.run)
+            #expect(launch.model.signedIn?.tab == .runs)
+        }
+    }
+
+    @Test func aDeletedAccountLeavesNoOwner() async throws {
+        await server.set("/account/delete", 200, "{}")
+        try await launch.run {
+            try await signInAndRegister()
+            let deletion = AccountDeletionModel(client: try #require(launch.model.signedIn).client)
+            await deletion.sendCode()
+            await deletion.submitCode("123456")
+            try await launch.wait { launch.model.screen == .signIn && store.deviceOwner == nil }
+            #expect(await calls() == [Self.devices])
+        }
+    }
+
+    @Test func theScreenInFrontHasNoBanner() async throws {
+        try await launch.run {
+            try await signInAndRegister()
+            #expect(push.arrived(Self.run))
+            push.appeared(Self.run)
+            #expect(!push.arrived(Self.run))
+            #expect(push.arrived(Self.chat))
+            // The next screen appears before the last one goes.
+            push.appeared(Self.chat)
+            push.disappeared(Self.run)
+            #expect(!push.arrived(Self.chat))
+            push.disappeared(Self.chat)
+            #expect(push.arrived(Self.chat))
+        }
+    }
+}

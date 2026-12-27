@@ -218,7 +218,6 @@
   "mobile.tab.runs": "Esecuzioni",
   "mobile.update.message": "Questa versione di {term.appName} non funziona più. Scarica la versione più recente dall'App Store.",
   "mobile.update.title": "Aggiornamento necessario",
-  "mobile.inbox.empty": "Qui compariranno risultati delle esecuzioni, nuovi punteggi migliori, esecuzioni bloccate, condivisioni e novità del prodotto.",
   "mobile.inbox.load_error": "Impossibile caricare le notifiche.",
   "mobile.inbox.unread": "Non letta",
   "mobile.inbox.more": "Mostra altro",

@@ -218,7 +218,6 @@
   "mobile.tab.runs": "Runs",
   "mobile.update.message": "This version of {term.appName} no longer works. Get the newest version in the App Store.",
   "mobile.update.title": "Update required",
-  "mobile.inbox.empty": "Optimization results, new best scores, stalled optimizations, shares and product news will show up here.",
   "mobile.inbox.load_error": "Couldn't load notifications.",
   "mobile.inbox.unread": "Unread",
   "mobile.inbox.more": "Show more",

@@ -218,7 +218,6 @@
   "mobile.tab.runs": "Durchläufe",
   "mobile.update.message": "Diese Version von {term.appName} funktioniert nicht mehr. Laden Sie die neueste Version aus dem App Store.",
   "mobile.update.title": "Update erforderlich",
-  "mobile.inbox.empty": "Laufergebnisse, neue Bestwerte, festgefahrene Läufe, Freigaben und Produktneuigkeiten erscheinen hier.",
   "mobile.inbox.load_error": "Benachrichtigungen konnten nicht geladen werden.",
   "mobile.inbox.unread": "Ungelesen",
   "mobile.inbox.more": "Mehr anzeigen",

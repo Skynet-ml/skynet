@@ -218,7 +218,6 @@
   "mobile.tab.runs": "실행",
   "mobile.update.message": "이 버전의 {term.appName}은(는) 더 이상 작동하지 않습니다. App Store에서 최신 버전을 받으세요.",
   "mobile.update.title": "업데이트 필요",
-  "mobile.inbox.empty": "실행 결과, 새 최고 점수, 정체된 실행, 공유, 제품 소식이 여기에 표시됩니다.",
   "mobile.inbox.load_error": "알림을 불러오지 못했습니다.",
   "mobile.inbox.unread": "읽지 않음",
   "mobile.inbox.more": "더 보기",

@@ -218,7 +218,6 @@
   "mobile.tab.runs": "Запуски",
   "mobile.update.message": "Ця версія {term.appName} більше не працює. Установіть найновішу версію з App Store.",
   "mobile.update.title": "Потрібне оновлення",
-  "mobile.inbox.empty": "Тут з'являться результати запусків, нові найкращі результати, застряглі запуски, спільний доступ і новини продукту.",
   "mobile.inbox.load_error": "Не вдалося завантажити сповіщення.",
   "mobile.inbox.unread": "Не прочитано",
   "mobile.inbox.more": "Показати більше",

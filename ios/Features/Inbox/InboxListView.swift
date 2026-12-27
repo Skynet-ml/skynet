@@ -5,7 +5,6 @@ import SwiftUI
 /// The content of the Inbox tab, below its title.
 struct InboxListView: View {
     let model: InboxModel
-    let isOffline: Bool
     /// Opens a chat or a run. It never gets `.inbox`.
     let openTarget: (PushTarget) -> Void
     @State private var asksToClear = false
@@ -15,9 +14,6 @@ struct InboxListView: View {
             .background(ColorTokens.background.color)
             .refreshable { await model.refresh() }
             .task { await model.refresh() }
-            .onChange(of: isOffline) { _, isOffline in
-                if !isOffline { Task { await model.refresh() } }
-            }
             .confirmationDialog(
                 Text(verbatim: Localized.text("mobile.inbox.clear")),
                 isPresented: $asksToClear,
@@ -58,7 +54,7 @@ struct InboxListView: View {
                 SkynetEmptyState(
                     icon: .tray,
                     title: Localized.text("mobile.inbox.empty_title"),
-                    message: Localized.text("mobile.inbox.empty")
+                    message: Localized.text("mobile.inbox.empty_text")
                 )
             }
         }
@@ -67,18 +63,15 @@ struct InboxListView: View {
     /// Scrolls, so that large text is not cut and a pull refreshes.
     private func page(@ViewBuilder _ content: () -> some View) -> some View {
         ScrollView {
-            VStack(spacing: SpacingTokens.lg) {
-                offlineBanner
-                content()
-            }
-            .padding(SpacingTokens.lg)
+            content()
+                .frame(maxWidth: .infinity)
+                .padding(SpacingTokens.lg)
         }
     }
 
     private var list: some View {
         List {
             Group {
-                offlineBanner
                 if model.clearFailed {
                     SkynetBanner(
                         Localized.text("mobile.inbox.clear_error"),
@@ -99,10 +92,6 @@ struct InboxListView: View {
         .scrollContentBackground(.hidden)
     }
 
-    @ViewBuilder private var offlineBanner: some View {
-        if isOffline { SkynetBanner(Localized.text("errors.network"), kind: .warning) }
-    }
-
     private var clearRow: some View {
         HStack {
             Spacer()
@@ -110,7 +99,7 @@ struct InboxListView: View {
                 LoadingView()
             } else {
                 SkynetButton(Localized.text("mobile.inbox.clear"), icon: .trash, kind: .plain) { asksToClear = true }
-                    .disabled(!model.snapshot.canClear(isOffline: isOffline))
+                    .disabled(!model.snapshot.canClear)
             }
         }
     }

@@ -218,7 +218,6 @@
   "mobile.tab.runs": "اجراها",
   "mobile.update.message": "این نسخه از {term.appName} دیگر کار نمی‌کند. جدیدترین نسخه را از App Store بگیرید.",
   "mobile.update.title": "به‌روزرسانی لازم است",
-  "mobile.inbox.empty": "نتیجه اجراها، بهترین امتیازهای تازه، اجراهای متوقف، اشتراک‌ها و خبرهای محصول اینجا نمایش داده می‌شوند.",
   "mobile.inbox.load_error": "بارگذاری اعلان‌ها ممکن نشد.",
   "mobile.inbox.unread": "خوانده‌نشده",
   "mobile.inbox.more": "نمایش بیشتر",

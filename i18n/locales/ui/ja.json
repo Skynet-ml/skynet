@@ -218,7 +218,6 @@
   "mobile.tab.runs": "実行",
   "mobile.update.message": "このバージョンの {term.appName} は使用できなくなりました。App Store で最新バージョンを入手してください。",
   "mobile.update.title": "アップデートが必要です",
-  "mobile.inbox.empty": "実行結果、新しい最高スコア、停滞した実行、共有、製品ニュースがここに表示されます。",
   "mobile.inbox.load_error": "通知を読み込めませんでした。",
   "mobile.inbox.unread": "未読",
   "mobile.inbox.more": "もっと見る",

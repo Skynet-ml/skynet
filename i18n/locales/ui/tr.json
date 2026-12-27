@@ -218,7 +218,6 @@
   "mobile.tab.runs": "Çalıştırmalar",
   "mobile.update.message": "{term.appName} uygulamasının bu sürümü artık çalışmıyor. En yeni sürümü App Store'dan indirin.",
   "mobile.update.title": "Güncelleme gerekli",
-  "mobile.inbox.empty": "Çalıştırma sonuçları, yeni en iyi skorlar, takılan çalıştırmalar, paylaşımlar ve ürün haberleri burada görünür.",
   "mobile.inbox.load_error": "Bildirimler yüklenemedi.",
   "mobile.inbox.unread": "Okunmamış",
   "mobile.inbox.more": "Daha fazla göster",
