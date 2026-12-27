@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Iterable
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 
 import httpx
@@ -325,6 +325,29 @@ async def test_a_lost_place_starts_again_at_the_newest_command(server: Server) -
     assert seen == ["7", "7"]
     last = [headers for _m, path, _b, headers in server.requests if path.endswith("/commands")][-1]
     assert "last-event-id" not in last
+
+
+async def test_a_command_that_the_bridge_did_not_get_comes_again(server: Server) -> None:
+    """The bridge can fail at the list of removed phones while the next command waits. That command is not lost."""
+    message = event("message", {"phone_id": PHONE, "text": "sealed"}, "7")
+    server.streams = [event("ready", {}, "6") + message, event("ready", {}) + message]
+    relay = client(server)
+    frames = cast(AsyncGenerator[Any], relay.frames())
+    assert await anext(frames) == RemovedPhones(())
+    await asyncio.sleep(0.05)
+    await frames.aclose()
+    assert [type(frame) for frame in [frame async for frame in relay.frames()]] == [RemovedPhones, PhoneText]
+    resumed = [headers.get("last-event-id") for _m, path, _b, headers in server.requests if path.endswith("/commands")]
+    assert resumed == [None, "6"]
+
+
+async def test_the_server_takes_no_other_system(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On Linux no request goes out."""
+    monkeypatch.setattr(relay_client.platform, "system", lambda: "Linux")
+    with pytest.raises(RelayError) as refused:
+        _ = [frame async for frame in client(server).frames()]
+    assert (refused.value.code, refused.value.final) == ("unsupported_platform", True)
+    assert server.requests == []
 
 
 async def test_the_computer_stays_online(server: Server, monkeypatch: pytest.MonkeyPatch) -> None:

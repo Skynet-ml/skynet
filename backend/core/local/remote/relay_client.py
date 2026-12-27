@@ -67,6 +67,8 @@ BEAT_SECONDS = 15.0
 LIST_SECONDS = 60 * 60.0
 _UNKNOWN_COMPUTER = "remote.computer_not_found"
 _PLATFORMS = {"Darwin": "mac", "Windows": "windows"}
+# A frame with its place in the stream, or how the connection ended.
+_Item = tuple[Frame | None, str | None] | RelayError | None
 _TIMEOUT = httpx.Timeout(15.0, read=SILENCE_SECONDS)
 _REFRESH_CODES = frozenset({"desktop.token_expired", "auth.invalid_token"})
 
@@ -202,7 +204,14 @@ class HostedRelay:
         raise RelayError("unreachable")
 
     async def _register(self) -> None:
-        """Prove the key of this computer to the server, which turns phone control on there."""
+        """Prove the key of this computer to the server, which turns phone control on there.
+
+        Raises:
+            RelayError: The server refused, or it does not take this kind of computer.
+        """
+        system = _PLATFORMS.get(platform.system())
+        if system is None:
+            raise RelayError("unsupported_platform", final=True)
         key = await self._signing_key()
         who, challenge = await self._call("GET", self._routes.link), await self._call("POST", self._routes.challenge)
         try:
@@ -217,7 +226,7 @@ class HostedRelay:
             "public_key": to_base64(public_key),
             "signature": to_base64(sign(key, signed)),
             "name": _plain_name(await asyncio.to_thread(_mac_name)),
-            "platform": _PLATFORMS.get(platform.system(), "linux"),
+            "platform": system,
         }
         await self._call("POST", self._routes.computers, body)
         self._is_proved = True
@@ -261,7 +270,7 @@ class HostedRelay:
         if not self._is_proved:
             await self._register()
         # One place: a stream that is faster than the bridge waits.
-        waiting: asyncio.Queue[Frame | RelayError | None] = asyncio.Queue(maxsize=1)
+        waiting: asyncio.Queue[_Item] = asyncio.Queue(maxsize=1)
         is_ready = asyncio.Event()
 
         async def run(work: Coroutine[Any, Any, None]) -> None:
@@ -283,16 +292,22 @@ class HostedRelay:
         parts = (self._read_stream(waiting, is_ready), self._stay_online(waiting, is_ready))
         tasks = [asyncio.create_task(run(part)) for part in parts]
         try:
-            while (frame := await waiting.get()) is not None:
-                if isinstance(frame, RelayError):
-                    raise frame
-                yield frame
+            while (item := await waiting.get()) is not None:
+                if isinstance(item, RelayError):
+                    raise item
+                frame, event_id = item
+                if event_id is not None:
+                    # Only now: the bridge never gets a frame that still waits when the connection ends, so the relay
+                    # must send that one again.
+                    self._last_event_id = event_id
+                if frame is not None:
+                    yield frame
         finally:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
-    async def _read_stream(self, waiting: asyncio.Queue[Frame | RelayError | None], is_ready: asyncio.Event) -> None:
+    async def _read_stream(self, waiting: asyncio.Queue[_Item], is_ready: asyncio.Event) -> None:
         """Read the stream of commands to its end.
 
         Args:
@@ -313,19 +328,20 @@ class HostedRelay:
                     self._is_proved = False
                 raise _refusal(answer.status_code, code)
             async for name, data, event_id in read_events(answer.aiter_bytes()):
+                frame: Frame | None = None
                 if name in ("ready", "removed_phones"):
                     # The event only says that the list changed. The list of the registry has both ids of each phone.
-                    await waiting.put(await self._removed())
-                    is_ready.set()
+                    frame = await self._removed()
                 elif name == "closed":
                     raise RelayError(_code(data.encode()) or "closed")
-                elif (frame := read_frame(name, data)) is not None:
-                    await waiting.put(frame)
-                if event_id is not None:
-                    # Only now: an id that is kept before its frame arrived would lose the frame.
-                    self._last_event_id = event_id
+                else:
+                    frame = read_frame(name, data)
+                if frame is not None or event_id is not None:
+                    await waiting.put((frame, event_id))
+                if isinstance(frame, RemovedPhones):
+                    is_ready.set()
 
-    async def _stay_online(self, waiting: asyncio.Queue[Frame | RelayError | None], is_ready: asyncio.Event) -> None:
+    async def _stay_online(self, waiting: asyncio.Queue[_Item], is_ready: asyncio.Event) -> None:
         """Send an empty batch every few seconds, and read the list of removed phones each hour.
 
         Args:
@@ -343,7 +359,7 @@ class HostedRelay:
                 logger.info("The relay did not hear that this computer is online (%s)", error.code)
             await asyncio.sleep(BEAT_SECONDS)
             if time.monotonic() - listed >= LIST_SECONDS:
-                await waiting.put(await self._removed())
+                await waiting.put((await self._removed(), None))
                 listed = time.monotonic()
 
     async def _send_batch(self, body: Mapping[str, Any]) -> None:
