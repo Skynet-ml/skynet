@@ -23,8 +23,17 @@ final class ComputerAttachmentUploads {
         case waiting
         case sending
         case waitingForConnection
+        /// It goes on after the person opens the command key.
+        case locked(UnlockFailure)
         case ready(mediaID: String)
         case failed(Failure)
+
+        fileprivate var isPaused: Bool {
+            switch self {
+            case .waitingForConnection, .locked: true
+            case .waiting, .sending, .ready, .failed: false
+            }
+        }
     }
 
     struct Item: Identifiable, Equatable {
@@ -74,8 +83,9 @@ final class ComputerAttachmentUploads {
     @ObservationIgnored private let photos: any ComputerPhotoPreparing
     @ObservationIgnored private var sources: [UUID: Source] = [:]
     @ObservationIgnored private var abandoned: [Abandoned] = []
-    /// While true, no item is `waiting`, so each file that did not go offers "Try again".
-    @ObservationIgnored private var isOffline = false
+    /// `waitingForConnection` or `locked` while nothing can go. Then no item is `waiting`, so each file that
+    /// did not go offers "Try again".
+    @ObservationIgnored private var pause: Phase?
     @ObservationIgnored private var worker: Task<Void, Never>?
 
     init(sender: any ComputerAttachmentSending, photos: any ComputerPhotoPreparing) {
@@ -92,7 +102,7 @@ final class ComputerAttachmentUploads {
             sources[id] = Source(file: file, isPrepared: !file.isImage)
             items.append(Item(id: id, name: file.name, phase: .waiting))
         }
-        connectionReturned()
+        resume()
     }
 
     /// Cancels a file that is on its way, and takes any other file out of the draft.
@@ -114,19 +124,29 @@ final class ComputerAttachmentUploads {
         switch phase(of: id) {
         case .failed(let failure) where failure.canTryAgain:
             update(id) { $0.phase = .waiting }
-            connectionReturned()
-        case .waitingForConnection:
-            connectionReturned()
+            resume()
+        case .waitingForConnection, .locked:
+            resume()
         default:
             break
         }
     }
 
-    /// Call it when the phone reaches the computer again, also on another network.
-    /// A new file and "Try again" also try the connection.
-    func connectionReturned() {
-        isOffline = false
-        for item in items where item.phase == .waitingForConnection {
+    /// Call it when the phone reaches the computer again, also on another network. It never asks for Face ID:
+    /// with a closed command key each file waits for "Try again".
+    func connectionReturned(isUnlocked: Bool) {
+        guard pause == .waitingForConnection else { return }
+        if isUnlocked {
+            resume()
+        } else if items.contains(where: { $0.phase == .waitingForConnection }) {
+            halt(.locked(.cancelled))
+        }
+    }
+
+    /// A new file and "Try again" also try the connection and the key.
+    private func resume() {
+        pause = nil
+        for item in items where item.phase.isPaused {
             update(item.id) { $0.phase = .waiting }
         }
         start()
@@ -135,7 +155,7 @@ final class ComputerAttachmentUploads {
     // MARK: - Sending
 
     private func start() {
-        guard worker == nil, !isOffline else { return }
+        guard worker == nil, pause == nil else { return }
         worker = Task {
             await run()
             worker = nil
@@ -143,13 +163,15 @@ final class ComputerAttachmentUploads {
     }
 
     private func run() async {
-        while !isOffline {
+        while pause == nil {
             if let next = abandoned.first {
                 // The computer takes no new file while this transfer is open.
                 do {
                     try await clear(next)
                 } catch ComputerAttachmentError.connectionLost {
-                    goOffline()
+                    halt(.waitingForConnection)
+                } catch ComputerAttachmentError.locked(let reason) {
+                    halt(.locked(reason))
                 } catch {
                     abandoned.removeFirst()
                 }
@@ -187,10 +209,10 @@ final class ComputerAttachmentUploads {
         }
     }
 
-    private func goOffline() {
-        isOffline = true
-        for item in items where item.phase == .waiting || item.phase == .sending {
-            update(item.id) { $0.phase = .waitingForConnection }
+    private func halt(_ phase: Phase) {
+        pause = phase
+        for item in items where item.phase == .waiting || item.phase == .sending || item.phase.isPaused {
+            update(item.id) { $0.phase = phase }
         }
     }
 
@@ -206,7 +228,9 @@ final class ComputerAttachmentUploads {
         } catch is Removed {
             return
         } catch ComputerAttachmentError.connectionLost {
-            goOffline()
+            halt(.waitingForConnection)
+        } catch ComputerAttachmentError.locked(let reason) {
+            halt(.locked(reason))
         } catch {
             if let source = sources[id] { abandon(source) }
             sources[id]?.transferID = nil

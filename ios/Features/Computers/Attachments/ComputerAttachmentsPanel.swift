@@ -109,7 +109,7 @@ private struct ComputerAttachmentRow: View {
             }
             Spacer()
             if canTryAgain {
-                Button("mobile.computer_attachments.try_again", action: tryAgain)
+                Button(tryAgainLabel, action: tryAgain)
             }
             Button(action: remove) {
                 Image(systemName: "xmark").frame(minWidth: 44, minHeight: 44)
@@ -121,14 +121,19 @@ private struct ComputerAttachmentRow: View {
 
     private var removeLabel: LocalizedStringKey {
         switch item.phase {
-        case .waiting, .sending, .waitingForConnection: "mobile.computer_attachments.cancel"
+        case .waiting, .sending, .waitingForConnection, .locked: "mobile.computer_attachments.cancel"
         case .ready, .failed: "mobile.computer_attachments.remove"
         }
     }
 
+    private var tryAgainLabel: LocalizedStringKey {
+        if case .locked = item.phase { return "mobile.computers.locked.unlock" }
+        return "mobile.computer_attachments.try_again"
+    }
+
     private var canTryAgain: Bool {
         switch item.phase {
-        case .waitingForConnection: true
+        case .waitingForConnection, .locked: true
         case .failed(let failure): failure.canTryAgain
         case .waiting, .sending, .ready: false
         }
@@ -139,6 +144,8 @@ private struct ComputerAttachmentRow: View {
         case .waiting: "mobile.computer_attachments.waiting"
         case .sending: "mobile.computer_attachments.sending"
         case .waitingForConnection: "mobile.computer_attachments.waiting_connection"
+        case .locked(.cancelled): "mobile.computers.locked.text"
+        case .locked(.noPasscode): "mobile.computers.locked.no_passcode"
         case .ready: "mobile.computer_attachments.ready"
         case .failed(.tooLarge): "mobile.computer_attachments.error.too_large"
         case .failed(.unsupportedType): "mobile.computer_attachments.error.unsupported"

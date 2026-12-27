@@ -12,6 +12,7 @@ private actor FakeComputer: ComputerAttachmentSending {
         /// The command runs, but its answer does not arrive.
         case answerLost
         case refused(String)
+        case locked
     }
 
     private(set) var steps: [Step] = []
@@ -92,6 +93,7 @@ private actor FakeComputer: ComputerAttachmentSending {
         switch faults.remove(at: index).fault {
         case .lost: throw ComputerAttachmentError.connectionLost
         case .refused(let code): throw ComputerAttachmentError.refused(code)
+        case .locked: throw ComputerAttachmentError.locked(.cancelled)
         case .answerLost:
             _ = try work()
             throw ComputerAttachmentError.connectionLost
@@ -236,11 +238,39 @@ private func wait(
         #expect(uploads.items[1].phase == .waitingForConnection)
         #expect(await computer.steps == [.begin, .part(0), .part(1), .part(2)])
 
-        uploads.connectionReturned()
+        uploads.connectionReturned(isUnlocked: true)
         try await wait { uploads.isReady }
         #expect(await computer.files == [fourParts, Data("abc".utf8)])
         let next: [FakeComputer.Step] = fault == .lost ? [.begin, .part(2), .part(3)] : [.begin, .part(3)]
         #expect(await Array(computer.steps.dropFirst(4).prefix(next.count)) == next)
+    }
+
+    @Test func aClosedKeyKeepsTheFilesAndUnlockContinues() async throws {
+        let uploads = uploads()
+        await computer.fail(.part(2), .locked)
+        uploads.add([try makeFile("build.log", fourParts), try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.items[0].phase == .locked(.cancelled) }
+        #expect(uploads.items[1].phase == .locked(.cancelled) && !uploads.isReady)
+        // A reconnect does not ask for Face ID again.
+        uploads.connectionReturned(isUnlocked: true)
+        #expect(uploads.items[0].phase == .locked(.cancelled))
+
+        uploads.tryAgain(uploads.items[1].id)
+        try await wait { uploads.isReady }
+        #expect(await computer.files == [fourParts, Data("abc".utf8)])
+        #expect(await Array(computer.steps.prefix(6)) == [.begin, .part(0), .part(1), .part(2), .begin, .part(2)])
+    }
+
+    @Test func aReconnectWithAClosedKeyWaitsForThePerson() async throws {
+        let uploads = uploads()
+        await computer.fail(.part(0), .lost)
+        uploads.add([try makeFile("notes.txt", Data("abc".utf8))])
+        try await wait { uploads.items[0].phase == .waitingForConnection }
+        uploads.connectionReturned(isUnlocked: false)
+        #expect(uploads.items[0].phase == .locked(.cancelled))
+        #expect(await computer.steps == [.begin, .part(0)])
+        uploads.tryAgain(uploads.items[0].id)
+        try await wait { uploads.isReady }
     }
 
     @Test func aLostAnswerToTheEndStoresOneFile() async throws {
@@ -260,7 +290,7 @@ private func wait(
         uploads.add([try makeFile("build.log", fourParts)])
         try await wait { uploads.items[0].phase == .waitingForConnection }
         await computer.forgetTransfer()
-        uploads.connectionReturned()
+        uploads.connectionReturned(isUnlocked: true)
         try await wait { uploads.isReady }
         #expect(await computer.files == [fourParts])
     }
@@ -271,7 +301,7 @@ private func wait(
         uploads.add([try makeFile("build.log", fourParts), try makeFile("notes.txt", Data("abc".utf8))])
         try await wait { uploads.items[0].phase == .waitingForConnection }
         uploads.remove(uploads.items[0].id)
-        uploads.connectionReturned()
+        uploads.connectionReturned(isUnlocked: true)
         try await wait { uploads.isReady }
         #expect(await computer.steps.suffix(4) == [.cancel, .begin, .part(0), .end])
         #expect(await computer.files == [Data("abc".utf8)])
@@ -357,7 +387,7 @@ private func wait(
         uploads.add([file, try makeFile("notes.txt", Data("abc".utf8))])
         try await wait { uploads.items[0].phase == .waitingForConnection }
         try FileManager.default.removeItem(at: file.url)
-        uploads.connectionReturned()
+        uploads.connectionReturned(isUnlocked: true)
         try await wait { uploads.mediaIDs.count == 1 }
         #expect(uploads.items[0].phase == .failed(.unreadable))
         #expect(await computer.files == [Data("abc".utf8)])
