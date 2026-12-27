@@ -77,7 +77,10 @@ extension ChatMessage {
         servedModel = fields.text("served_model")
         stats = fields.json("stats")?.object.map(ChatStats.init)
         plan = fields.text("plan")
-        if role == .user { media = fields.list("media", ChatToolMedia.init) ?? [] }
+        if role == .user {
+            media = fields.list("media", ChatToolMedia.init) ?? []
+            modelParts = (fields.json("model_parts")?.array ?? []).compactMap(ChatWrittenText.Part.init)
+        }
         tools = fields.list("tool_calls", ChatToolCall.init(stored:)) ?? []
         compaction = Self.compaction(fields.json("compaction")?.object)
         thinking = fields.list("thinking") { part in

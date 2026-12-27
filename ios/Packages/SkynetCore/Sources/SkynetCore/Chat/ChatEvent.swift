@@ -182,9 +182,12 @@ public struct ChatToolMedia: Sendable, Equatable {
     public var width: Int?
     public var height: Int?
     public var problem: String?
+    /// The card of a document in the message's text.
+    var card: String?
 
     init?(_ fields: inout ChatFields) {
         guard let kind = fields.string("kind") else { return nil }
+        card = fields.text("card")
         self.kind = kind
         id = fields.text("id")
         name = fields.text("name")

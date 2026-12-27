@@ -973,6 +973,79 @@ struct ChatComposerTests {
         composer.stop()
     }
 
+    /// The app reads or writes the file first. The message waits for it.
+    @Test func aReservedFileBlocksTheMessageUntilItsBytesCome() async throws {
+        let composer = await composer()
+        storing(composer)
+        composer.setText("Look")
+        let first = try #require(composer.reserve("photo.jpg", .image))
+        let second = try #require(composer.reserve("photo-2.jpg", .image))
+        let gone = try #require(composer.reserve("photo-3.jpg", .image))
+        #expect(composer.action == .none(.uploading))
+        composer.removeFile(gone)
+        composer.fill(gone, .success(ChatFile(name: "photo-3.jpg", kind: .image, data: Self.jpeg)))
+        composer.fill(second, .failure(.unsupported))
+        composer.fill(first, .success(ChatFile(name: "photo.jpg", kind: .image, data: Self.jpeg)))
+        await chatEventually("stored") { composer.state.files.map(\.status) == [.ready, .failed(.unsupported)] }
+        // Bytes that come two times change nothing.
+        composer.fill(first, .failure(.unsupported))
+        #expect(composer.state.files[0].status == .ready)
+        #expect(server.uploads.count == 1)
+        #expect(composer.state.files[0].byteCount == Self.jpeg.count)
+        composer.stop()
+    }
+
+    // MARK: Send again after a failure
+
+    @Test func aFailedMessageTakesItsOwnPlaceAgain() async {
+        server.rows = FakeChatBackend.turns(1)
+        server.rows += [
+            FakeChatBackend.message(
+                3, "user", "Say \"hi\"\n\n<attached_file name=\"a.md\" id=\"k\">\npath: attachments/m-1/a.md\n</attached_file>",
+                [
+                    "model_parts": .array([.array([.integer(0), .integer(3)])]),
+                    "media": .array([
+                        .object([
+                            "id": .string("m-1"), "name": .string("a.md"), "kind": .string("document"),
+                            "card": .string("k"),
+                        ])
+                    ]),
+                ])
+        ]
+        let composer = await composer()
+        composer.setText("My draft")
+        #expect(texts(composer).count == 3)
+        await composer.sendLastAgain()
+        let sent = server.sends[0]
+        #expect(sent["regenerate"] == .bool(true))
+        #expect(sent["user_message"] == server.rows[2].object?["content"])
+        #expect(sent["model_parts"] == .array([.array([.integer(0), .integer(3)])]))
+        #expect(sent["media_ids"] == .array([.string("m-1")]))
+        #expect(sent["media_cards"] == .object(["m-1": .string("k")]))
+        // The old copy is gone, and the draft stays.
+        #expect(texts(composer).count == 3)
+        #expect(composer.state.text == "My draft")
+        #expect(composer.canStop)
+        await composer.sendLastAgain()
+        #expect(server.sends.count == 1)
+        composer.stop()
+    }
+
+    @Test func aPageThatHoldsWorkMustStay() async {
+        let composer = await composer()
+        #expect(!composer.holdsWork)
+        composer.setText("Draft")
+        #expect(composer.holdsWork)
+        composer.setText("  ")
+        #expect(!composer.holdsWork)
+        await write("Fix the test", composer)
+        #expect(composer.holdsWork)
+        server.finish()
+        await ended(composer)
+        #expect(!composer.holdsWork)
+        composer.stop()
+    }
+
     // MARK: Compact
 
     private static let compactPath = FakeTurnServer.root + "/compact"

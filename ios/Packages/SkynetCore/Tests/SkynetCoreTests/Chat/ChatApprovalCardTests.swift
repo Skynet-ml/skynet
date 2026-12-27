@@ -46,7 +46,7 @@ struct ChatApprovalCardTests {
             ])
         #expect(card.choices == [.once, .forChat, .decline, .onceWithNote])
         #expect(card.choices.map(\.needsConfirmation) == [false, true, false, false])
-        #expect(card.choices[1].wordsKey == "agent.approval.allow_chat")
+        #expect(card.choices[1].wordsKey == "mobile.composer.approval.for_chat")
     }
 
     @Test func theServerDecidesWhichAnswersThereAre() throws {
@@ -63,5 +63,29 @@ struct ChatApprovalCardTests {
         let pull = try card(
             #"{"id":"a","tool":"open_draft_pull_request","arguments":{"title":"T"},"pull_request":{"truncated":true}}"#)
         #expect(pull.isCutByServer)
+    }
+
+    @Test func aPullRequestShowsEachPart() throws {
+        let card = try card(
+            #"""
+            {"id":"a","tool":"open_draft_pull_request","arguments":{"title":"T"},"pull_request":{
+            "repository":"acme/app","branch":"fix","base":"main","title":"T","body":"","diff":"+a","truncated":true,
+            "files":[{"change":"M","path":"a.py","note":"+1 -0"},{"change":"A","path":"b.py","note":""}]}}
+            """#)
+        #expect(
+            card.pullParts.map { "\($0.textKey.split(separator: ".").last!): \($0.text)" } == [
+                "repository: acme/app", "branch: fix", "base: main", "files: M +1 -0 a.py\nA  b.py", "title: T",
+                "diff: +a",
+            ])
+        #expect(card.titleKey == "mobile.composer.approval.title.pull_request")
+        #expect(card.warningKeys.map { $0.split(separator: ".").last! } == ["push_runs_ci", "cut"])
+    }
+
+    @Test func aToolWithNoWordsKeepsItsName() throws {
+        #expect(try card(#"{"id":"a","tool":"delete_job","arguments":{}}"#).titleKey == nil)
+        #expect(
+            try card(#"{"id":"a","tool":"x","kind":"command","arguments":{}}"#).titleKey
+                == "mobile.composer.approval.title.command")
+        #expect(try card(#"{"id":"a","tool":"x","kind":"command","title":"Run","arguments":{}}"#).titleKey == nil)
     }
 }

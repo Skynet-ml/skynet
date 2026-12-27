@@ -37,9 +37,9 @@ public enum ChatTrustMode: String, Sendable, CaseIterable {
 
     /// The web's default.
     public static let standard = supervised
-    /// The web's catalog keys of the name and of the explanation.
-    public var nameKey: String { "agent.mode.\(rawValue).label" }
-    public var explanationKey: String { "agent.mode.\(rawValue).description" }
+    /// The catalog keys of the name and of the explanation. The words are the web's.
+    public var nameKey: String { "mobile.composer.trust.\(rawValue)" }
+    public var explanationKey: String { "\(nameKey).text" }
 }
 
 /// A model that runs on Skynet credit.

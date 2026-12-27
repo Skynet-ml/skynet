@@ -15,16 +15,18 @@ public enum ChatApprovalChoice: Sendable, Equatable {
     /// The auto-review stopped the call; allow it anyway, one time.
     case approveAnyway
 
-    /// The web's catalog key of the words. The web gives `once` the tool's own verb when it has one.
+    /// The catalog key of the words. They are the web's.
     public var wordsKey: String {
-        switch self {
-        case .once: "agent.approval.approve"
-        case .forChat: "agent.approval.allow_chat"
-        case .decline: "agent.approval.decline_with_note"
-        case .onceWithNote: "agent.approval.allow_with_note"
-        case .keepDenied: "agent.approval.keep_denied"
-        case .approveAnyway: "agent.approval.approve_anyway"
-        }
+        let name =
+            switch self {
+            case .once: "once"
+            case .forChat: "for_chat"
+            case .decline: "decline"
+            case .onceWithNote: "once_with_note"
+            case .keepDenied: "keep_denied"
+            case .approveAnyway: "approve_anyway"
+            }
+        return "mobile.composer.approval.\(name)"
     }
 
     /// An answer that counts for more than this call must be confirmed with a second, separate control.

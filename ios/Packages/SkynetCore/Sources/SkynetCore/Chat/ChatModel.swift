@@ -218,8 +218,8 @@ public final class ChatModel {
         chat.messages.contains { $0.startsTurn && $0.text == text && ($0.id ?? 0) > (id ?? 0) }
     }
 
-    /// The text of the message that began the newest turn.
-    var newestTurnText: String? { chat.messages.last(where: \.startsTurn)?.text }
+    /// The message that began the newest turn.
+    var newestTurnMessage: ChatMessage? { chat.messages.last(where: \.startsTurn) }
 
     /// What went into the newest turn while it ran.
     var newestTurnSteers: [String] {
@@ -228,9 +228,13 @@ public final class ChatModel {
 
     /// Show and follow the turn that `updates` starts, and give its id. Until the server accepts it, nothing
     /// changes here and a failure throws. Nil means that the server has the message already, and its turn is over.
-    func send(_ message: ChatMessage, _ updates: AsyncThrowingStream<ChatUpdate, any Error>) async throws -> String? {
+    /// With `replacesLast`, the turn takes the place of the newest one.
+    func send(
+        _ message: ChatMessage, replacesLast: Bool = false, _ updates: AsyncThrowingStream<ChatUpdate, any Error>
+    ) async throws -> String? {
         try await withCheckedThrowingContinuation { answer in
             let send = SendTask()
+            send.replacesLast = replacesLast
             send.task = Task { await self.readSend(message, updates, answer, send) }
         }
     }
@@ -238,6 +242,7 @@ public final class ChatModel {
     /// The task needs itself: it becomes the follower of the turn that it starts.
     private final class SendTask {
         var task: Task<Void, Never>?
+        var replacesLast = false
     }
 
     private func readSend(
@@ -256,7 +261,7 @@ public final class ChatModel {
                     if case let .failure(code, _, _) = frame.event {
                         throw ChatFailure.refused(status: 200, code: code)
                     }
-                    let id = begin(message, frame)
+                    let id = begin(message, frame, replacesLast: send.replacesLast)
                     if let id { started = (id, epoch) }
                     // Without a new id, the chat follows this turn already.
                     answer.resume(returning: id ?? turnID)
@@ -289,7 +294,7 @@ public final class ChatModel {
     }
 
     /// Put the accepted message and its turn at the end of the chat. Nil when the chat follows this turn already.
-    private func begin(_ message: ChatMessage, _ first: ChatFrame) -> String? {
+    private func begin(_ message: ChatMessage, _ first: ChatFrame, replacesLast: Bool) -> String? {
         var message = message
         // A server without SKY-1699 names no turn.
         var id = "sent-\(UUID().uuidString)"
@@ -303,9 +308,13 @@ public final class ChatModel {
         message.createdAt = pace.now()
         (failure, unseenTurn, stoppedTurn, turnJustEnded) = (nil, nil, nil, false)
         let isShown = message.id != nil && chat.messages.contains { $0.id == message.id }
+        var messages = chat.messages
+        if replacesLast, !isShown, let last = messages.lastIndex(where: \.startsTurn) {
+            messages.removeSubrange(last...)
+        }
         chat = ChatTranscript(
             conversationID: chat.conversationID, title: chat.title,
-            messages: isShown ? chat.messages : chat.messages + [message])
+            messages: isShown ? messages : messages + [message])
         state.phase = .ready
         beginTurn(id, userID: message.id)
         showAll()

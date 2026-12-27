@@ -9,6 +9,14 @@ public struct ChatWrittenText: Sendable, Equatable {
         public var end: Int
 
         var json: ChatJSON { .array([.integer(Int64(start)), .integer(Int64(end))]) }
+
+        init(start: Int, end: Int) { (self.start, self.end) = (start, end) }
+
+        init?(_ json: ChatJSON) {
+            guard let places = json.array, places.count == 2, let start = places[0].int, let end = places[1].int
+            else { return nil }
+            self.init(start: start, end: end)
+        }
     }
 
     public private(set) var text = ""
@@ -17,6 +25,12 @@ public struct ChatWrittenText: Sendable, Equatable {
 
     public init(_ text: String = "") {
         add(text)
+    }
+
+    /// A message that the chat has already.
+    init(_ message: ChatMessage) {
+        add(message.text)
+        parts = message.modelParts
     }
 
     /// Add text of the person or of the app.

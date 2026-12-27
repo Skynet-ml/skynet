@@ -150,6 +150,8 @@ public final class ChatComposer {
         var isMissing = false
         /// What the draft held.
         var draft: String?
+        /// It is the newest message of the chat, sent again after its turn failed.
+        var replacesLast = false
     }
 
     /// What the person picked at the time of the tap.
@@ -283,6 +285,20 @@ public final class ChatComposer {
         chat.state.conversationID == nil && !client.repeatsSends && unsent?.canHaveArrived == true
     }
 
+    /// Whether the composer holds something that only this phone knows: a draft, a message on its way or the key of
+    /// a running turn. Keep it then, also when its page closes.
+    public var holdsWork: Bool {
+        !typed.isEmpty || !state.files.isEmpty || state.isSending || state.isCompacting || !state.steers.isEmpty
+            || unsent?.canHaveArrived == true || liveKey != nil
+    }
+
+    /// Send the newest message again after its turn failed. The new turn takes the place of the failed one, as on
+    /// the web. The draft stays.
+    public func sendLastAgain() async {
+        guard canStartTurn, let message = chat.newestTurnMessage, message.id != nil else { return }
+        await send(ChatWrittenText(message), files: [], clearsDraft: false, replacing: message)
+    }
+
     /// Do what `action` says. A second tap while the first one is on its way does nothing.
     public func tap() async {
         switch action {
@@ -310,7 +326,8 @@ public final class ChatComposer {
     // MARK: Send
 
     private func send(
-        _ text: ChatWrittenText, files: [ChatDraftFile], clearsDraft: Bool, isAgain: Bool = false
+        _ text: ChatWrittenText, files: [ChatDraftFile], clearsDraft: Bool, isAgain: Bool = false,
+        replacing last: ChatMessage? = nil
     ) async {
         state.isSending = true
         state.notice = nil
@@ -325,16 +342,18 @@ public final class ChatComposer {
             if before == nil { return }
         }
         let message = withCards(text, files)
-        let mediaIDs = files.compactMap(\.stored?.id)
+        let mediaIDs = last?.media.compactMap(\.id) ?? files.compactMap(\.stored?.id)
         var sent: Unsent
-        if let unsent, unsent.message == message, unsent.mediaIDs == mediaIDs {
+        if let unsent, unsent.message == message, unsent.mediaIDs == mediaIDs,
+            unsent.replacesLast == (last != nil)
+        {
             sent = unsent
         } else {
             sent = Unsent(message: message, mediaIDs: mediaIDs, after: chat.newestMessageID)
         }
         // The first time stays: the first send can still make its chat.
         if !sent.canHaveArrived { sent.before = before }
-        (sent.draft, sent.isMissing) = (draft, false)
+        (sent.draft, sent.isMissing, sent.replacesLast) = (draft, false, last != nil)
         unsent = sent
         if sent.canHaveArrived, !client.repeatsSends, chat.state.conversationID != nil {
             // This server would start a second paid turn, so the stored chat must say first that it has no message.
@@ -345,7 +364,7 @@ public final class ChatComposer {
             }
             if chat.hasMessage(message.text, after: sent.after) {
                 // The turn that runs can belong to a newer message of another device.
-                accept(sent, turnID: chat.newestTurnText == message.text ? chat.state.turnID : nil)
+                accept(sent, turnID: chat.newestTurnMessage?.text == message.text ? chat.state.turnID : nil)
                 return
             }
             guard chat.newestMessageID == newest, chat.state.turnID == nil else {
@@ -354,16 +373,19 @@ public final class ChatComposer {
             }
         }
         var row = ChatMessage(role: .user, text: message.text)
-        row.media = files.compactMap { file in
+        row.modelParts = message.parts
+        row.media = last?.media ?? files.compactMap { file in
             guard let stored = file.stored else { return nil }
             var fields = ChatFields([
                 "id": .string(stored.id), "name": .string(stored.name), "kind": .string(file.kind.rawValue),
+                "card": cards[file.id].map(ChatJSON.string) ?? .null,
             ])
             return ChatToolMedia(&fields)
         }
         let isNew = chat.state.conversationID == nil
         do {
-            let turnID = try await chat.send(row, client.send(request(sent, files, options)))
+            let turnID = try await chat.send(
+                row, replacesLast: sent.replacesLast, client.send(request(sent, row.media, options)))
             accept(sent, turnID: turnID)
             if turnID == nil {
                 if isNew { state.notice = .sentBefore } else { await chat.refresh() }
@@ -417,15 +439,15 @@ public final class ChatComposer {
         return nil
     }
 
-    private func request(_ sent: Unsent, _ files: [ChatDraftFile], _ options: Options) -> ChatTurnRequest {
+    private func request(_ sent: Unsent, _ media: [ChatToolMedia], _ options: Options) -> ChatTurnRequest {
         var mediaCards: [String: String] = [:]
-        for file in files { if let id = file.stored?.id, let card = cards[file.id] { mediaCards[id] = card } }
+        for file in media { if let id = file.id, let card = file.card { mediaCards[id] = card } }
         return ChatTurnRequest(
             message: sent.message.text, conversationID: chat.state.conversationID, clientTurnID: sent.turnID,
             steerKey: sent.steerKey, model: options.model, reasoningEffort: options.effort,
             trustMode: options.trustMode.rawValue, allowedTools: allowedTools, locale: locale(), timeZone: timeZone(),
             mediaIDs: sent.mediaIDs, mediaCards: mediaCards, modelParts: sent.message.parts,
-            seenMessageID: chat.newestMessageID, place: options.place)
+            seenMessageID: chat.newestMessageID, place: options.place, replacesLast: sent.replacesLast)
     }
 
     /// Each document gets a card in the text, which names its path in the chat's workspace, as on the web.
@@ -769,18 +791,42 @@ public final class ChatComposer {
 
     /// Add the files that the message has room for, and upload them.
     public func add(_ files: [ChatFile]) {
-        let room = max(0, ChatFileLimit.filesPerMessage - state.files.count)
-        if files.count > room { state.notice = .tooManyFiles(limit: ChatFileLimit.filesPerMessage) }
-        for file in files.prefix(room) {
-            var draft = ChatDraftFile(id: UUID(), name: file.name, kind: file.kind, byteCount: file.data.count)
+        for file in files {
+            guard let id = reserve(file.name, file.kind) else { return }
+            fill(id, .success(file))
+        }
+    }
+
+    /// Hold the place of a file that the app still reads or writes again. The message waits for it. Nil when the
+    /// message has no room. End each one with `fill`.
+    public func reserve(_ name: String, _ kind: ChatFile.Kind) -> UUID? {
+        guard state.files.count < ChatFileLimit.filesPerMessage else {
+            state.notice = .tooManyFiles(limit: ChatFileLimit.filesPerMessage)
+            return nil
+        }
+        let file = ChatDraftFile(id: UUID(), name: name, kind: kind)
+        state.files.append(file)
+        return file.id
+    }
+
+    /// The bytes of a reserved file, or why there are none. It does nothing for a file that the person removed.
+    public func fill(_ id: UUID, _ content: Result<ChatFile, ChatDraftFile.Problem>) {
+        guard let index = state.files.firstIndex(where: { $0.id == id }), state.files[index].status == .uploading,
+            uploads[id] == nil
+        else { return }
+        switch content {
+        case let .failure(problem):
+            state.files[index].status = .failed(problem)
+        case let .success(file):
+            state.files[index].byteCount = file.data.count
             let limit = ChatFileLimit.bytes(file.kind)
             if file.data.count > limit {
-                draft.status = .failed(.tooLarge(limit: limit))
+                state.files[index].status = .failed(.tooLarge(limit: limit))
             } else if file.kind == .image, !ChatPhotoRule.isServerImage(file.data) {
-                draft.status = .failed(.unsupported)
+                state.files[index].status = .failed(.unsupported)
+            } else {
+                upload(file, id)
             }
-            state.files.append(draft)
-            if draft.status == .uploading { upload(file, draft.id) }
         }
     }
 

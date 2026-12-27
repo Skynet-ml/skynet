@@ -18,10 +18,36 @@ public enum ChatFileLimit {
 /// The rule for a photo before it becomes a `ChatFile`. The app does the work, because only Apple's systems have
 /// the code for it.
 public enum ChatPhotoRule {
-    /// Whether the app must write the photo again as a JPEG of at most `ChatFileLimit.imageBytes`, with no metadata
-    /// but the direction. A GIF stays as it is, because it can move. Each other format can hold a location.
-    public static func mustRewrite(_ data: Data) -> Bool {
-        !data.starts(with: Data("GIF8".utf8)) || data.count > ChatFileLimit.imageBytes
+    /// Whether the app must write the photo again as a JPEG with no metadata. A GIF stays as it is, because it can
+    /// move. Each other format can hold a location.
+    public static func mustRewrite(_ data: Data) -> Bool { !data.starts(with: Data("GIF8".utf8)) }
+
+    /// One try to write the photo: its longest side in pixels, and the JPEG quality from 0 to 1.
+    public struct Step: Sendable, Equatable {
+        public let longestSide: Int
+        public let quality: Double
+    }
+
+    /// The tries for a photo, best first. A photo never gets larger than it is.
+    static func steps(longestSide: Int) -> [Step] {
+        let tries: [(Int, Double)] = [(3072, 0.85), (3072, 0.7), (2048, 0.8), (2048, 0.6), (1536, 0.6), (1024, 0.5)]
+        var steps: [Step] = []
+        for (side, quality) in tries {
+            let step = Step(longestSide: min(side, longestSide), quality: quality)
+            // A small photo has the same size in each try, so only a lower quality makes it smaller.
+            if let last = steps.last, last.longestSide == step.longestSide, last.quality <= quality { continue }
+            steps.append(step)
+        }
+        return steps
+    }
+
+    /// The first try that the server takes. Nil when none fits or the photo cannot be written.
+    public static func firstThatFits(longestSide: Int, write: (Step) -> Data?) -> Data? {
+        for step in steps(longestSide: longestSide) {
+            guard let data = write(step) else { return nil }
+            if data.count <= ChatFileLimit.imageBytes { return data }
+        }
+        return nil
     }
 
     /// Whether the server takes the bytes as an image. It refuses HEIC.
@@ -54,7 +80,7 @@ public struct ChatFile: Sendable {
 
 /// A file of the draft.
 public struct ChatDraftFile: Sendable, Equatable, Identifiable {
-    public enum Problem: Sendable, Equatable {
+    public enum Problem: Error, Equatable {
         case tooLarge(limit: Int)
         case unsupported
         /// The person's storage on the server is full.
@@ -72,7 +98,8 @@ public struct ChatDraftFile: Sendable, Equatable, Identifiable {
     public let id: UUID
     public let name: String
     public let kind: ChatFile.Kind
-    public let byteCount: Int
+    /// 0 while the app still reads the file.
+    public internal(set) var byteCount = 0
     public internal(set) var status = Status.uploading
     var stored: ChatStoredFile?
 
@@ -105,6 +132,8 @@ extension ChatClient {
 
         var request = try request("/agent/media")
         request.httpMethod = "POST"
+        // The answer to 20 MB on a slow network takes longer than the one to a short call.
+        request.timeoutInterval = 300
         request.setValue("multipart/form-data; boundary=\(mark)", forHTTPHeaderField: "Content-Type")
         request.httpBody = body
         let answer = try await answer(request)
