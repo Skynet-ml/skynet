@@ -1,0 +1,38 @@
+{
+  "user_message": "Fix the test",
+  "transcript": {
+    "state": "lost",
+    "conversation": {
+      "id": "c-cut",
+      "title": "Fix the test"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Fix the test"
+      },
+      {
+        "role": "assistant",
+        "text": "The answer is cut in the mid",
+        "thinking": [
+          {
+            "text": "I read it.",
+            "after_tools": 0
+          }
+        ],
+        "tools": [
+          {
+            "id": "h1",
+            "tool": "read_file",
+            "status": "done",
+            "arguments": {
+              "path": "add.py"
+            },
+            "result": "2"
+          }
+        ]
+      }
+    ]
+  }
+}
