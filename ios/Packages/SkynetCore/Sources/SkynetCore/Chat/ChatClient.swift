@@ -98,7 +98,8 @@ public struct ChatClient: Sendable {
     /// Start a turn and follow it to its end, over as many connections as that takes.
     ///
     /// The end of the caller's task ends only the connection. The turn goes on; only `stop` ends it.
-    /// A stopped turn has no last event, so the caller ends the loop itself after `stop`.
+    /// A stopped turn has no last event, so the caller ends the loop itself after `stop`: it cancels its task, or
+    /// leaves the loop and keeps no reference to the stream. A stream that is still held stays connected.
     public func send(_ turn: ChatTurnRequest) -> AsyncThrowingStream<ChatUpdate, any Error> {
         follow(start: turn, turnID: nil)
     }
@@ -208,7 +209,20 @@ public struct ChatClient: Sendable {
         mutating func run() async throws {
             while true {
                 do {
-                    if try await readConnection() || ended { return }
+                    switch try await readConnection() {
+                    case .finished: return
+                    case .closed: if ended { return }
+                    case .newLog:
+                        (log, lastID, ended) = (nil, nil, false)
+                        failures += 1
+                        guard failures <= ChatClient.maxAttempts else {
+                            updates.yield(.lost)
+                            return
+                        }
+                        updates.yield(.restarted)
+                        // That answer can miss the first events of the new log, so the next one asks for all.
+                        continue
+                    }
                 } catch let failure as ChatFailure where failure != .unreachable {
                     throw failure
                 } catch is CancellationError {
@@ -230,21 +244,29 @@ public struct ChatClient: Sendable {
             }
         }
 
-        /// Read one connection to its end. True when nothing more can come.
-        private mutating func readConnection() async throws -> Bool {
+        private enum End {
+            /// Nothing more can come.
+            case finished
+            case closed
+            /// The server has a new log of the turn.
+            case newLog
+        }
+
+        /// Read one connection. Its request ends when this returns, so only one is open at a time.
+        private mutating func readConnection() async throws -> End {
             let stream: EventStream
             do {
                 stream = try await client.streams.open(try request())
             } catch EventStreamError.status(410) {
                 if !ended { updates.yield(.gone) }
-                return true
+                return .finished
             } catch let EventStreamError.status(status) where status < 500 {
                 throw ChatFailure.refused(status: status, code: nil)
             } catch EventStreamError.contentType {
                 guard failures > 0, turnID == nil else { throw ChatFailure.unreadable }
                 // The first send arrived, and its turn ended already (SKY-1714).
                 updates.yield(.gone)
-                return true
+                return .finished
             }
             var previous: (id: String, isNew: Bool)?
             for try await event in stream {
@@ -253,7 +275,7 @@ public struct ChatClient: Sendable {
                     if log == nil || lastID == nil {
                         log = place.log
                     } else {
-                        return try await restart()
+                        return .newLog
                     }
                 }
                 // The parser repeats the last id for an event that has none. Such an event goes with the one before it.
@@ -279,16 +301,7 @@ public struct ChatClient: Sendable {
                 }
                 updates.yield(.frame(frame))
             }
-            return false
-        }
-
-        /// The server has a new log of the turn. This answer can miss its first events, so the next one asks for all.
-        private mutating func restart() async throws -> Bool {
-            (log, lastID, ended) = (nil, nil, false)
-            failures += 1
-            guard failures <= ChatClient.maxAttempts else { return false }
-            updates.yield(.restarted)
-            return try await readConnection()
+            return .closed
         }
 
         private func request() throws -> URLRequest {
