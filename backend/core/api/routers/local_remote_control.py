@@ -132,7 +132,7 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
         """
         limits = policy.read_limits(engine, username)
         # Such a turn can wait for days, and the computer must not stay awake for it.
-        waiting = [turn.end for turn in live_turns.all_running() if turn.approvals or turn.questions]
+        waiting = [turn.end for turn in live_turns.all_running() if turn.waits()]
         return {
             "enabled": limits.enabled,
             "all_chats": limits.all_chats,

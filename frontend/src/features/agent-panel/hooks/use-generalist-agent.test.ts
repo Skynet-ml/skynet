@@ -1367,6 +1367,20 @@ test("the desktop app hears which chats work, and a chat that waits for the pers
     assert.deepEqual(next(), [["c1", false], ["c1", true]]);
     await act(() => h.onMessagePatch!("still working"));
     assert.deepEqual(next(), [], "a token reports nothing");
+
+    // A request of one subagent does not end the work of another one.
+    const command = { command: "ls" };
+    await act(() => h.onToolStart!({ id: "s1", tool: "Task", reason: "", arguments: {}, kind: "subagent" }));
+    await act(() => h.onToolStart!({ id: "s2", tool: "Task", reason: "", arguments: {}, kind: "subagent" }));
+    await act(() => h.onToolStart!({ id: "c1", tool: "Bash", reason: "", arguments: command, kind: "command", parentId: "s1" }));
+    await act(() => h.onPendingApproval!({ ...ask, arguments: command }));
+    assert.deepEqual(next(), []);
+    await act(() => h.onToolEnd!({ id: "s2", tool: "Task", status: "ok", result: "" }));
+    assert.deepEqual(next(), [["c1", false]], "only the subagent that waits is left");
+    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true }));
+    await act(() => h.onToolEnd!({ id: "c1", tool: "Bash", status: "ok", result: "" }));
+    await act(() => h.onToolEnd!({ id: "s1", tool: "Task", status: "ok", result: "" }));
+    assert.deepEqual(next(), [["c1", true]]);
     await act(() => {
       h.onDone!(done);
       calls[0]!.close();

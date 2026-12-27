@@ -299,6 +299,13 @@ it("the Windows app opens with no Docker, and a quit stops its Postgres after th
   await vi.waitFor(() => expect(close()).toBe(true));
   await vi.waitFor(() => expect([fake.hidden, fake.trays]).toEqual([1, 1]));
 
+  // The processes stop by themselves: the window comes back with the error, and no tray says "on" any more.
+  const shown = fake.shown;
+  for (const child of children.values()) child.end(1);
+  await vi.waitFor(() => expect(currentState().kind).toBe("error"), { timeout: 5_000 });
+  expect([fake.shown, fake.trays]).toEqual([shown + 1, 0]);
+  expect(close()).toBe(false);
+
   let apiRanAtStop: boolean | null = null;
   const before = fake.spawn;
   fake.spawn = (file, args, opts) => {

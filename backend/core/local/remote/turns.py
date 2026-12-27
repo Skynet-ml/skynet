@@ -177,6 +177,11 @@ class LiveTurn:
     answered: dict[str, str] = field(default_factory=dict, repr=False)
     # The same answers in the form that the stored reply keeps, with what the person read in short.
     answers: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    # The calls that did not end, and the requests, by id: the data of their events. ``left`` has the ids of the calls
+    # that left work running.
+    calls: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
+    requests: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
+    left: set[str] = field(default_factory=set, repr=False)
     # When each request came, on the monotonic clock, and its short text. The approval of a host CLI does not say that its time ended.
     asked: dict[str, tuple[float, str]] = field(default_factory=dict, repr=False)
     # The texts that phones sent into the turn, with the name of each phone that sent the same one, oldest first. Then
@@ -196,6 +201,31 @@ class LiveTurn:
     def events(self) -> list[dict[str, Any]]:
         """Return the events that are still here, oldest first. Each call reads them again, in any thread."""
         return [json.loads(text) for text in self.texts.copy()]
+
+    def waits(self) -> bool:
+        """Tell whether the turn only waits for the person. Safe to call from any thread.
+
+        Returns:
+            False also when a call works that no open request explains, or when nobody can tell.
+        """
+        calls, after = self.calls.copy(), time.monotonic() - APPROVAL_TIMEOUT_SECONDS
+        # The turn goes on after the limit, also when no event closes the request.
+        requests = {
+            key: data
+            for key, data in self.requests.copy().items()
+            if (key in self.approvals or key in self.questions) and self.asked[key][0] > after
+        }
+        if not requests or self.left:
+            return False
+        waiting: set[str] = set()
+        for key, data in requests.items():
+            own = [call_id for call_id, call in calls.items() if key == call_id or _is_for(data, call)]
+            # A subagent waits for its call, and the agent that started it waits for the subagent.
+            for step in (next((call_id for call_id in own if call_id not in waiting), None), data.get("parent_id")):
+                while step in calls and step not in waiting:
+                    waiting.add(step)
+                    step = calls[step].get("parent_id")
+        return waiting == calls.keys()
 
     def add_steer(self, text: str, device: str) -> None:
         """Note who sends a text into the turn.
@@ -483,7 +513,19 @@ class LiveTurns:
         if not isinstance(data, dict):
             return
         if _asks(event):
-            turn.asked[str(data.get("id") or data.get("request_id"))] = (time.monotonic(), _title(data))
+            key = str(data.get("id") or data.get("request_id"))
+            turn.asked[key], turn.requests[key] = (time.monotonic(), _title(data)), data
+        call_id = str(data.get("id"))
+        if name == "tool_start":
+            turn.calls[call_id] = data
+        elif name == "tool_end":
+            turn.calls.pop(call_id, None)
+            if data.get("background"):
+                turn.left.add(call_id)
+        elif name == "background_end":
+            turn.left.discard(call_id)
+        if name in ("approval_resolved", "approval_expired", "tool_end", "user_input_resolved"):
+            turn.requests.pop(str(data.get("id") or data.get("request_id")), None)
         if name == "pending_approval":
             approval = approval_of(turn.id, turn.folder, data)
             if approval is not None:
@@ -587,6 +629,30 @@ def _asks(event: Mapping[str, Any]) -> bool:
         True for an approval and for a question.
     """
     return event.get("event") in ("pending_approval", "user_input_request")
+
+
+def _is_for(request: Mapping[str, Any], call: Mapping[str, Any]) -> bool:
+    """Tell whether a request of a host CLI is about a call. The two have different ids.
+
+    Args:
+        request: The data of the request.
+        call: The data of the call.
+
+    Returns:
+        False also when nothing links them.
+    """
+    asked, given = request.get("arguments") or {}, call.get("arguments") or {}
+    if "questions" in request:
+        texts = [question.get("question") for question in request["questions"]]
+        shown = given.get("questions")
+        return isinstance(shown, list) and texts == [
+            str(question.get("question")).strip() for question in shown if isinstance(question, dict)
+        ]
+    # Codex names the call. Each other CLI sends the same arguments, or only the command.
+    if asked.get("itemId"):
+        return asked["itemId"] == call.get("id")
+    detail = request.get("detail")
+    return bool(given) and (asked == given or (bool(detail) and given.get("command") == detail))
 
 
 def _title(data: Mapping[str, Any]) -> str:

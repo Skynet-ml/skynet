@@ -98,6 +98,12 @@ class Pairings:
         # The sign-ins of the phones that want to pair. One that is gone gets no offer, and that is no error.
         self._phones: OrderedDict[str, None] = OrderedDict()
 
+    @property
+    def open_id(self) -> str:
+        """Return the id of the last pairing, or an empty text. Safe to read from any thread."""
+        now = self._now
+        return now.id if now is not None else ""
+
     def start(self, username: str, computer_key: bytes, account: str) -> dict[str, Any]:
         """Make a new code.
 

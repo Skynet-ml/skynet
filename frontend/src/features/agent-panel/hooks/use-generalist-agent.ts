@@ -728,6 +728,45 @@ function isChatGone(code: string | undefined): boolean {
   return code === CHAT_DELETED || code === "agent.conversation.not_found";
 }
 
+/** Whether a busy chat's turn only waits for the person. It works when a call runs that no open request explains. */
+function onlyWaits(session: SessionView): boolean {
+  const asks = [
+    ...session.pendingApprovals.map((card) => ({ ...card, questions: null })),
+    ...requestsIn(session.inputs, "open").map((ask) => ({ ...ask, id: ask.requestId, arguments: null, detail: null })),
+  ];
+  const last = session.messages.slice(-1);
+  if (asks.length === 0 || leftRunning(last).length > 0) return false;
+  const calls = new Map(
+    last.flatMap((m) => m.toolCalls ?? []).filter((c) => c.status === "running").map((c) => [c.id, c]),
+  );
+  const waiting = new Set<string>();
+  for (const ask of asks) {
+    // The request of a local CLI has another id than its call. Codex names the call; each other CLI sends the same
+    // arguments, or only the command.
+    const own = [...calls.values()].find((call) => {
+      if (waiting.has(call.id)) return false;
+      if (call.id === ask.id) return true;
+      const given = (call.payload?.arguments ?? {}) as Record<string, unknown>;
+      if (ask.questions) {
+        const shown = Array.isArray(given.questions) ? (given.questions as Array<{ question?: unknown }>) : [];
+        const texts = shown.map((q) => String(q?.question).trim());
+        return texts.length > 0 && JSON.stringify(texts) === JSON.stringify(ask.questions.map((q) => q.question));
+      }
+      if (ask.arguments?.itemId) return ask.arguments.itemId === call.id;
+      if (Object.keys(given).length === 0) return false;
+      return JSON.stringify(given) === JSON.stringify(ask.arguments) || (!!ask.detail && given.command === ask.detail);
+    });
+    // A subagent waits for its call, and the agent that started it waits for the subagent.
+    for (let id of [own?.id, ask.parentId] as unknown[]) {
+      while (typeof id === "string" && calls.has(id) && !waiting.has(id)) {
+        waiting.add(id);
+        id = calls.get(id)?.payload?.parentId;
+      }
+    }
+  }
+  return waiting.size === calls.size;
+}
+
 /** The ids of the calls whose work still runs after the call itself ended. */
 function leftRunning(messages: readonly AgentMessage[]): string[] {
   const agents = listSubagents(messages).filter((s) => worksInBackground(s.call));
@@ -3099,10 +3138,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     workingChatsRef.current = next;
   }, []);
   React.useEffect(() => {
-    reportWorkingChats(
-      new Set([...busyConversationIds].filter((id) => !waitingConversationIds.has(id))),
-    );
-  }, [reportWorkingChats, busyConversationIds, waitingConversationIds]);
+    const working = new Set<string>();
+    for (const session of sessions.values()) {
+      if (session.conversationId && isBusy(session) && !onlyWaits(session)) working.add(session.conversationId);
+    }
+    reportWorkingChats(working);
+  }, [reportWorkingChats, sessions]);
   React.useEffect(() => () => reportWorkingChats(new Set()), [reportWorkingChats]);
 
   // Claude Desktop starts a draft's CLI as soon as the new chat opens, and again when a pick

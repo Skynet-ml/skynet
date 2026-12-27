@@ -71,10 +71,13 @@ from ..chat_providers import registry
 from ..chat_providers.base import (
     ApprovalDecision,
     ApprovalRequested,
+    BackgroundEnded,
     InputOption,
     InputQuestion,
     SessionConfig,
     TextDelta,
+    ToolFinished,
+    ToolStarted,
     TurnCompleted,
     UserInputRequested,
 )
@@ -826,6 +829,119 @@ async def test_a_turn_that_waits_for_the_person_does_not_keep_the_computer_awake
     release.set()
     await until(lambda: not live_turns.running(CHAT))
     assert await runs() is False
+
+
+RM = {"command": "rm -rf build"}
+ASKS_RM = ApprovalRequested("r1", "command", "", "rm -rf build", RM)
+WHICH = InputQuestion(id="q", question="Which one?")
+
+
+@pytest.mark.parametrize(
+    ("events", "is_working"),
+    [
+        # The CLI shows the call before it asks for it, so this open call does no work.
+        ([ToolStarted("c1", "Bash", "", RM, "command"), ASKS_RM], False),
+        # Codex names the call.
+        (
+            [
+                ToolStarted("c1", "commandExecution", "ls", {"command": "ls", "cwd": "/"}, "command"),
+                ApprovalRequested("r1", "command", "", "ls", {"itemId": "c1", "command": "ls"}),
+            ],
+            False,
+        ),
+        (
+            [
+                ToolStarted("c1", "AskUserQuestion", "", {"questions": [{"question": "Which one? "}]}, "other"),
+                UserInputRequested("r1", (WHICH,)),
+            ],
+            False,
+        ),
+        # The subagent waits for the call, and the main agent waits for the subagent.
+        (
+            [
+                ToolStarted("s1", "Agent", "", {}, "subagent"),
+                ToolStarted("c1", "Bash", "", RM, "command", "s1"),
+                ASKS_RM,
+            ],
+            False,
+        ),
+        (
+            [
+                ToolStarted("s1", "Agent", "", {}, "subagent"),
+                ToolStarted("s2", "Agent", "", {}, "subagent"),
+                ToolStarted("c1", "Bash", "", RM, "command", "s1"),
+                ASKS_RM,
+            ],
+            True,
+        ),
+        # The same command two times, and one request.
+        (
+            [
+                ToolStarted("c1", "Bash", "", RM, "command"),
+                ToolStarted("c2", "Bash", "", RM, "command"),
+                ASKS_RM,
+            ],
+            True,
+        ),
+        (
+            [
+                ToolStarted("b1", "Bash", "", {"command": "npm test"}, "command"),
+                ToolFinished("b1", "", background=True),
+                ToolStarted("c1", "Bash", "", RM, "command"),
+                ASKS_RM,
+            ],
+            True,
+        ),
+        (
+            [
+                ToolStarted("b1", "Bash", "", {"command": "npm test"}, "command"),
+                ToolFinished("b1", "", background=True),
+                BackgroundEnded("b1", "completed"),
+                UserInputRequested("r1", (WHICH,)),
+            ],
+            False,
+        ),
+        # Nothing tells which call the request is for.
+        (
+            [
+                ToolStarted("c1", "edit", "", {"path": "a"}, "file_change"),
+                ApprovalRequested("r1", "file_change", "edit", "a", {"patterns": ["a"]}),
+            ],
+            True,
+        ),
+    ],
+)
+async def test_a_turn_waits_only_when_nothing_else_in_it_works(
+    world: World, events: list[Any], is_working: bool
+) -> None:
+    """An open request does not end the work of the other parts of the turn, and a doubt counts as work."""
+
+    async def script(_config: SessionConfig, provider: _FakeProvider) -> AsyncIterator[Any]:
+        """Send the events, and wait."""
+        for event in events:
+            yield event
+        await asyncio.Event().wait()
+
+    world.script = script
+    phone = await world.phone()
+    await phone.ask("chats.send", {"client_turn_id": "t", "text": "x"}, chat=CHAT)
+    turn = await world.turn()
+    await until(lambda: turn.approvals or turn.questions)
+    _, state = await desk_answers(world.app, "/local/remote-control", method="GET")
+    assert state["turn_running"] is is_working
+
+
+async def test_a_request_whose_time_ended_does_not_wait(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The CLI works on after the limit, also when no event closes the request."""
+    world.script = asks
+    phone = await world.phone()
+    await phone.ask("chats.send", {"client_turn_id": "t", "text": "x"}, chat=CHAT)
+    turn = await world.turn()
+    await until(lambda: turn.approvals)
+    monkeypatch.setattr(turns_module, "APPROVAL_TIMEOUT_SECONDS", 0.0)
+    _, state = await desk_answers(world.app, "/local/remote-control", method="GET")
+    assert turn.approvals
+    assert state["turn_running"] is True
 
 
 async def test_a_closed_window_does_not_end_the_turn(world: World) -> None:
@@ -2839,7 +2955,9 @@ async def test_a_pairing_needs_phone_control(world: World) -> None:
     assert world.rows(RemoteControlPhoneModel) == []
 
 
-@pytest.mark.parametrize("way", ["off", "off while a change is applied", "sign out", "other account"])
+@pytest.mark.parametrize(
+    "way", ["off", "off while a change is applied", "off and on at once", "sign out", "other account"]
+)
 async def test_an_open_code_is_dead_after_phone_control_was_off(world: World, way: str) -> None:
     """Off and a sign-out end the open code, and it does not work again after phone control goes on."""
     await until(lambda: world.bridge.connection == "online")
@@ -2856,6 +2974,13 @@ async def test_an_open_code_is_dead_after_phone_control_was_off(world: World, wa
             on = asyncio.create_task(world.change(enabled=True))
             await until(lambda: world.bridge._limits is not None and world.bridge._limits.enabled)
         await asyncio.gather(off, on)
+    elif way == "off and on at once":
+        # Both changes are read before the event loop has a turn for the first one.
+        for enabled in (False, True):
+            world.limits(enabled=enabled)
+            world.bridge.limits_changed()
+        assert world.bridge._limits is not None
+        assert world.bridge._limits.enabled
     elif way == "sign out":
         await on_thread(hosted_link.clear_link, world.engine, USER)
     else:

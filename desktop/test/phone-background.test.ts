@@ -61,6 +61,20 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 describe("PhoneBackground", () => {
+  it("opens the window when the backend failed, and its close then quits", async () => {
+    const { background, backend, win, trays } = setup();
+    await background.refresh();
+    expect(win.close()).toBe(true);
+    await wait();
+    // A silence is no failure.
+    backend.answer = new Error("no answer");
+    await wait(60_000);
+    expect([win.visible, trays.size]).toEqual([false, 1]);
+    background.stackFailed();
+    expect([win.visible, trays.size]).toEqual([true, 0]);
+    expect(win.close()).toBe(false);
+  });
+
   it.each([
     ["phone control is off", OFF],
     ["the backend does not run", null],

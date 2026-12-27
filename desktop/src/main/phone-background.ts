@@ -145,6 +145,14 @@ export class PhoneBackground {
     win?.focus();
   }
 
+  /** The backend or the web server failed, so the person must see it, and phone control is not on any more. */
+  stackFailed(): void {
+    this.on = false;
+    // An answer from before the failure must not turn it on again.
+    this.run += 1;
+    this.open();
+  }
+
   /** The app quits, or the system ends the session: from now on each window closes. */
   end(): void {
     this.state = "ended";

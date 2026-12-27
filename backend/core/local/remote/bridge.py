@@ -368,7 +368,12 @@ class Bridge:
                 self._limits = None
                 raise
             finally:
-                self._turns.set_user(self.username if self._limits and self._limits.enabled else None)
+                is_on = self._limits is not None and self._limits.enabled
+                self._turns.set_user(self.username if is_on else None)
+                loop = self._loop
+                if not is_on and loop is not None and not loop.is_closed():
+                    # At each read, because phone control can be on again before the change is applied.
+                    loop.call_soon_threadsafe(self.pairings.end, "failed", self.pairings.open_id)
                 for phone_id, phone in list(self._phones.items()):
                     if not self._is_paired_id(phone_id):
                         for session in list(phone.sessions.values()):
@@ -376,8 +381,8 @@ class Bridge:
 
     async def _apply(self) -> None:
         """Bring the connections, sessions and commands in line with the limits."""
-        if self._limits is None or not self._limits.enabled:
-            # Not behind the lock: phone control can be on again before this change has its turn.
+        if self._limits is None:
+            # The app stops, or nobody can read the limits.
             self.pairings.end("failed")
         async with self._applying:
             limits = self._limits

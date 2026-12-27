@@ -217,6 +217,8 @@ function setState(next: OnboardingState): void {
   else if (wasSignIn && !onSignInScreen() && next.kind !== "ready") useSetupSize();
   log(`state ${next.kind}${next.step ? ` (${next.step})` : ""}${next.error ? `: ${next.error}` : ""}`);
   win?.webContents.send("onboarding:state", state);
+  // Each other state is a screen on which the start stopped, and a hidden window would not show it.
+  if (!["checking", "starting", "sign_in", "ready"].includes(next.kind)) phoneBackground.stackFailed();
 }
 
 function useSetupSize(): void {
