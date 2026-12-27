@@ -34,10 +34,10 @@ struct RunSetupFlowTests {
             makePatches: { [server, clock, store] id, pick in
                 RunSetupPatches(conversationID: id, pick: pick, connection: server, store: store, pace: clock.pace)
             }
-        ) { [server, clock] id in
+        ) { [server, clock, store] id in
             RunSetupReviewModel(
-                conversationID: id, connection: server, writer: "phone-1", pendingStart: pendingStart,
-                pace: clock.pace)
+                conversationID: id, connection: server, writer: "phone-1", store: store,
+                pendingStart: pendingStart, pace: clock.pace)
         }
     }
 

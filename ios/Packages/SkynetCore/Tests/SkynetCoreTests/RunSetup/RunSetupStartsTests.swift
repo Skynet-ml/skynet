@@ -15,7 +15,7 @@ struct RunSetupStartsTests {
 
     private func opened(_ starts: RunSetupStarts) async -> RunSetupReviewModel {
         let model = RunSetupReviewModel(
-            conversationID: "chat-1", connection: server, writer: "phone-1",
+            conversationID: "chat-1", connection: server, writer: "phone-1", store: starts.store,
             pendingStart: starts.store.pendingStarts["chat-1"], pace: clock.pace)
         model.follow(by: starts) { _ in }
         model.open()

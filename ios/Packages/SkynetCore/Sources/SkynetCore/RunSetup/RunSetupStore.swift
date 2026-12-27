@@ -7,6 +7,49 @@ struct RunSetupOpen: Codable, Equatable {
     let pick: RunSetupPick?
 }
 
+/// What the person chose in the review of one setup. The setup itself is not a safe place for it: a change
+/// by the agent writes credit as the payer, also when the model stays the same.
+struct RunSetupChoices: Codable, Equatable {
+    struct Payer: Codable, Equatable {
+        let payment: RunSetupPayment
+        /// What the setup said at that time.
+        let inSetup: RunSetupPayment?
+    }
+    struct Limit: Codable, Equatable {
+        /// `nil` after the person cleared the field.
+        let cents: Int?
+        let inSetup: Int?
+    }
+
+    /// By the role and then by the name of the model.
+    private(set) var payers: [String: [String: Payer]] = [:]
+    var limit: Limit?
+
+    mutating func choose(_ payment: RunSetupPayment, role: String, name: String, inSetup: RunSetupPayment?) {
+        payers[role, default: [:]][name] = Payer(payment: payment, inSetup: inSetup)
+    }
+
+    /// Who pays now. `nil` asks the person.
+    func payment(for model: RunSetupModel) -> RunSetupPayment? {
+        let chosen = payers[model.role] ?? [:]
+        if let payer = chosen[model.name] {
+            // Only a person puts a key into the setup, so a key that is new there is the later choice.
+            if model.payment != payer.inSetup, case .key = model.payment { return model.payment }
+            return payer.payment
+        }
+        // The setup got another model. A person who chose a key does not pay with credit in silence.
+        if model.payment == .credit, chosen.values.contains(where: { $0.payment != .credit }) { return nil }
+        return model.payment
+    }
+
+    func limitCents(inSetup: Int?) -> Int? {
+        guard let limit else { return inSetup }
+        // A later limit in the setup can make the chosen one smaller, but never larger.
+        guard let cents = limit.cents, let inSetup, inSetup != limit.inSetup else { return limit.cents }
+        return min(cents, inSetup)
+    }
+}
+
 /// What the run setup keeps on the phone between two app starts.
 @MainActor
 public final class RunSetupStore {
@@ -61,6 +104,19 @@ public final class RunSetupStore {
         patchRecords = records
     }
 
+    /// What the person chose in the review, by chat, until the end of the setup. No chat leaves earlier: without
+    /// the choice, credit would pay.
+    private var allChoices: [String: RunSetupChoices] {
+        get { read("choices") ?? [:] }
+        set { write(newValue, "choices") }
+    }
+
+    func choices(_ conversationID: String) -> RunSetupChoices { allChoices[conversationID] ?? RunSetupChoices() }
+
+    func keepChoices(_ choices: RunSetupChoices?, conversationID: String) {
+        allChoices[conversationID] = choices
+    }
+
     /// The chat of the last setup, until its run starts. The app can end in the middle of a turn.
     var openSetup: RunSetupOpen? {
         get { read("open") }
@@ -70,12 +126,13 @@ public final class RunSetupStore {
     /// The setup has a run now, or it is gone.
     func endSetup(_ conversationID: String) {
         keepPatches(nil, conversationID: conversationID)
+        keepChoices(nil, conversationID: conversationID)
         if openSetup?.conversationID == conversationID { openSetup = nil }
     }
 
     /// Sign-out and account deletion call this.
     public func removeAll() {
-        for name in ["recent", "pending", "patches", "open"] { defaults.removeObject(forKey: key(name)) }
+        for name in ["recent", "pending", "patches", "choices", "open"] { defaults.removeObject(forKey: key(name)) }
     }
 
     private func key(_ name: String) -> String { "run_setup.\(name).\(account)" }

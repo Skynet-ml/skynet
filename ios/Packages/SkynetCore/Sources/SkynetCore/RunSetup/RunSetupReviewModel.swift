@@ -101,12 +101,11 @@ public final class RunSetupReviewModel {
     public let conversationID: String
     private let client: RunSetupClient
     private let writer: String
+    private let store: RunSetupStore
     private let pace: RunSetupPace
     private let newKey: () -> String
     /// One key for each review. The same key goes out again only with the same request.
     private var key: String
-    private var limitIsChosen = false
-    private var chosenPayments: [String: (model: String, payment: RunSetupPayment)] = [:]
     /// Work from an older epoch is out of date, and its answer is dropped.
     private var epoch = 0
     private var loadNumber = 0
@@ -116,15 +115,17 @@ public final class RunSetupReviewModel {
     /// - Parameters:
     ///   - writer: The lease id of this installed app: letters, digits, `-` and `_`, 64 at most. The app
     ///     keeps one, because a new id must wait for the end of the old id's lease.
+    ///   - store: Keeps the payers and the limit that the person chose. The next review of this chat needs them.
     ///   - pendingStart: The start that the app kept on disk, if one has an open result.
     public init(
         conversationID: String, connection: any RunSetupConnection, writer: String,
-        pendingStart: RunSetupPendingStart? = nil, pace: RunSetupPace = .live,
+        store: RunSetupStore, pendingStart: RunSetupPendingStart? = nil, pace: RunSetupPace = .live,
         newKey: @escaping () -> String = { UUID().uuidString }
     ) {
         self.conversationID = conversationID
         client = RunSetupClient(connection: connection)
         self.writer = writer
+        self.store = store
         self.pace = pace
         self.newKey = newKey
         key = newKey()
@@ -184,16 +185,16 @@ public final class RunSetupReviewModel {
     }
 
     public func setLimit(cents: Int?) {
-        guard state.canChange else { return }
-        limitIsChosen = true
+        guard state.canChange, let review = state.review else { return }
         state.limitCents = cents.flatMap { $0 > 0 ? $0 : nil }
+        choose { $0.limit = .init(cents: state.limitCents, inSetup: review.limitCents) }
     }
 
     public func setPayment(_ payment: RunSetupPayment, role: String) {
         guard state.canChange, let model = state.review?.models.first(where: { $0.role == role }),
             model.choices.contains(payment)
         else { return }
-        chosenPayments[role] = (model.name, payment)
+        choose { $0.choose(payment, role: role, name: model.name, inSetup: model.payment) }
         state.payments[role] = payment
     }
 
@@ -207,8 +208,19 @@ public final class RunSetupReviewModel {
         await change(.model(name: model.name, payment: model.payment))
     }
 
+    /// Only an act of the person comes here: a late answer must not write after the sign-out.
+    private func choose(_ edit: (inout RunSetupChoices) -> Void) {
+        var choices = store.choices(conversationID)
+        edit(&choices)
+        store.keepChoices(choices, conversationID: conversationID)
+    }
+
     private func change(_ edit: RunSetupDraftEdit) async {
         guard state.canChange, let review = state.review else { return }
+        // Before the request goes out: the setup can have the new model although no answer arrives.
+        if case .model(let name, let payment) = edit {
+            choose { $0.choose(payment, role: RunSetupContract.mainRole, name: name, inSetup: payment) }
+        }
         state.busy = .change
         state.notice = nil
         let notice: Notice?
@@ -216,9 +228,6 @@ public final class RunSetupReviewModel {
             let isSaved = try await client.edit(
                 edit, in: conversationID, revision: review.revision, writer: writer)
             notice = isSaved ? nil : .setupChanged
-            // The new model's payment is in the setup now, so an older choice must not replace it.
-            // The choices for the other models stay: a dropped key would become credit in silence.
-            if isSaved, case .model = edit { chosenPayments[RunSetupContract.mainRole] = nil }
         } catch {
             let failure = RunSetupFailure(error)
             notice = failure.leavesResultOpen ? .changeUnconfirmed : .problem(note(failure))
@@ -248,6 +257,15 @@ public final class RunSetupReviewModel {
                     state.payments[model.role].map { .init(role: model.role, name: model.name, payment: $0) }
                 },
                 secretIDs: review.savedSecretIDs)
+            // The server can refuse this start after the screen or the app closed. The next review then shows
+            // what the person saw here, not a newer proposal.
+            choose { choices in
+                choices.limit = .init(cents: limit, inSetup: review.limitCents)
+                for model in review.models {
+                    guard let payment = state.payments[model.role] else { continue }
+                    choices.choose(payment, role: model.role, name: model.name, inSetup: model.payment)
+                }
+            }
         }
         state.busy = .start
         state.notice = nil
@@ -306,7 +324,7 @@ public final class RunSetupReviewModel {
                 state.lease = .unknown
                 if failure == .unreachable { state.isOffline = true }
                 if failure.isNotFound, state.pendingStart == nil {
-                    state.phase = .noSetup
+                    showNoSetup()
                 } else if state.review == nil {
                     state.phase = .failed(note(failure))
                 }
@@ -334,12 +352,18 @@ public final class RunSetupReviewModel {
             if failure == .unreachable { state.isOffline = true }
             if failure.isNotFound {
                 state.review = nil
-                state.phase = .noSetup
+                showNoSetup()
                 onReviewAgain?()
             } else if state.review == nil {
                 state.phase = .failed(note(failure))
             }
         }
+    }
+
+    private func showNoSetup() {
+        state.phase = .noSetup
+        // A new setup in this chat is another run. The old payer and limit do not apply to it.
+        store.keepChoices(nil, conversationID: conversationID)
     }
 
     private func show(_ review: RunSetupReview, balanceCents: Int?) {
@@ -348,16 +372,11 @@ public final class RunSetupReviewModel {
         state.balanceCents = balanceCents
         state.phase = .ready
         state.isStale = false
-        if !limitIsChosen { state.limitCents = review.limitCents.flatMap { $0 > 0 ? $0 : nil } }
+        let choices = store.choices(conversationID)
+        state.limitCents = choices.limitCents(inSetup: review.limitCents).flatMap { $0 > 0 ? $0 : nil }
         state.payments = [:]
-        for model in review.models {
-            // The person's choice stays, also when its key stopped to work. It never becomes credit here.
-            if let chosen = chosenPayments[model.role], chosen.model == model.name {
-                state.payments[model.role] = chosen.payment
-            } else {
-                state.payments[model.role] = model.payment
-            }
-        }
+        // The person's choice stays, also when its key stopped to work. It never becomes credit here.
+        for model in review.models { state.payments[model.role] = choices.payment(for: model) }
         key = newKey()
         if let old, old.revision != review.revision { onReviewAgain?() }
         if review.repositoryProblem == .gitHubNeeded { onNeedsGitHub?() }

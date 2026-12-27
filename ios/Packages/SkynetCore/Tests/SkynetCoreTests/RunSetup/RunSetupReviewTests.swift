@@ -7,12 +7,13 @@ import Testing
 struct RunSetupReviewTests {
     let server = FakeSetupServer()
     let clock = SetupClock()
+    let store = RunSetupStore(defaults: UserDefaults(suiteName: UUID().uuidString)!, account: "dana")
 
     private func model(pendingStart: RunSetupPendingStart? = nil) -> RunSetupReviewModel {
         var count = 0
         return RunSetupReviewModel(
-            conversationID: "chat-1", connection: server, writer: "phone-1", pendingStart: pendingStart,
-            pace: clock.pace,
+            conversationID: "chat-1", connection: server, writer: "phone-1", store: store,
+            pendingStart: pendingStart, pace: clock.pace,
             newKey: {
                 count += 1
                 return "key-\(count)"
@@ -386,6 +387,169 @@ struct RunSetupReviewTests {
         #expect(model.state.blockers == [.choosePayment(role: "reflection_model")])
         model.setPayment(.credit, role: "reflection_model")
         #expect(model.state.canStart)
+    }
+
+    // MARK: The choice in the next review of the chat
+
+    private let openAIKey: [String: Any] = ["token_source": "byok", "byok_provider": "openai"]
+
+    /// The setup closed and opened again, or the app started again.
+    private func openedAgain(_ old: RunSetupReviewModel, pendingStart: RunSetupPendingStart? = nil) async
+        -> RunSetupReviewModel
+    {
+        old.close()
+        let model = model(pendingStart: pendingStart)
+        await open(model)
+        return model
+    }
+
+    /// A review where the person chose the key and a limit of 200.
+    private func chosen() async -> RunSetupReviewModel {
+        let model = await opened()
+        model.setPayment(.key(provider: "openai"), role: "reflection_model")
+        model.setLimit(cents: 200)
+        return model
+    }
+
+    private func expectChoice(_ model: RunSetupReviewModel, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(
+            model.state.payments["reflection_model"] == .key(provider: "openai"), sourceLocation: sourceLocation)
+        #expect(model.state.limitCents == 200, sourceLocation: sourceLocation)
+    }
+
+    @Test func theNextReviewShowsThePayerAndTheLimitOfThePerson() async {
+        let model = await openedAgain(await chosen())
+        expectChoice(model)
+        #expect(model.state.canStart)
+    }
+
+    @Test func aClearedLimitStaysCleared() async {
+        let first = await opened()
+        first.setLimit(cents: nil)
+        let model = await openedAgain(first)
+        #expect(model.state.blockers == [.limitMissing])
+    }
+
+    @Test func aRefusedRepeatAfterARestartDoesNotTurnTheKeyIntoCredit() async {
+        let first = await chosen()
+        server.intercept = { $0.target.contains("/submit") ? .error(503, "x") : nil }
+        await first.start()
+        let pending = first.state.pendingStart
+        #expect(pending != nil)
+        server.intercept = { _ in nil }
+        server.keyWorks = false
+        let model = await openedAgain(first, pendingStart: pending)
+        await model.start()
+        #expect(model.state.pendingStart == nil)
+        expectChoice(model)
+        #expect(model.state.blockers == [.keyFails(role: "reflection_model", provider: "openai")])
+        await model.start()
+        #expect(server.submits.count == 2)
+        #expect(server.runs.isEmpty)
+    }
+
+    @Test func aRefusalWhileTheScreenIsClosedKeepsWhatThePersonStarted() async {
+        // The person changed nothing: the payer and the limit are the ones of the setup.
+        server.payment = openAIKey
+        server.limit = 200
+        let first = await opened()
+        let gate = SetupGate()
+        server.intercept = { request in
+            guard request.target.contains("/submit") else { return nil }
+            await gate.pass()
+            return .error(400, "billing.byok_missing_connection")
+        }
+        let start = Task { await first.start() }
+        await setupEventually("the start is on its way") { gate.isReached }
+        first.close()
+        gate.open()
+        await start.value
+        server.payment = ["token_source": "managed"]
+        server.limit = 900
+        expectChoice(await openedAgain(first))
+    }
+
+    @Test func aChangeByTheAgentKeepsThePayerAndDoesNotRaiseTheLimit() async {
+        let first = await chosen()
+        server.payment = ["token_source": "managed"]
+        server.limit = 900
+        server.revision += 1
+        await first.refresh()
+        expectChoice(first)
+        expectChoice(await openedAgain(first))
+    }
+
+    @Test func aLaterKeyAndALowerLimitInTheSetupWin() async {
+        let first = await opened()
+        first.setPayment(.credit, role: "reflection_model")
+        first.setLimit(cents: 500)
+        server.payment = openAIKey
+        server.limit = 200
+        server.revision += 1
+        expectChoice(await openedAgain(first))
+    }
+
+    @Test func anotherModelWithCreditAsksWhoPaysAfterAKey() async {
+        let first = await chosen()
+        server.model = "openai/gpt-large"
+        server.revision += 1
+        let model = await openedAgain(first)
+        #expect(model.state.blockers == [.choosePayment(role: "reflection_model")])
+        #expect(!model.state.canStart)
+        // The answer for the new model does not change the one for the old model.
+        model.setPayment(.credit, role: "reflection_model")
+        #expect(model.state.canStart)
+        server.model = "openai/gpt-mini"
+        server.revision += 1
+        expectChoice(await openedAgain(model))
+    }
+
+    @Test func anotherModelWithAKeyInTheSetupUsesThatKey() async {
+        let first = await chosen()
+        server.model = "openai/gpt-large"
+        server.payment = openAIKey
+        server.revision += 1
+        expectChoice(await openedAgain(first))
+    }
+
+    @Test func aKeyThatIsDeletedMeanwhileBlocksTheNextReview() async {
+        let first = await chosen()
+        server.keyWorks = false
+        let model = await openedAgain(first)
+        expectChoice(model)
+        #expect(model.state.blockers == [.keyFails(role: "reflection_model", provider: "openai")])
+    }
+
+    /// The setup got the model and its key, but the answer did not arrive. Then the agent wrote credit.
+    @Test func theKeyOfANewModelStaysAfterALostAnswer() async {
+        let first = await opened()
+        server.losesReply = { $0.method == .put }
+        await first.setModel(.init(name: "openai/gpt-large", label: "Large", payment: .key(provider: "openai")))
+        #expect(server.model == "openai/gpt-large")
+        server.losesReply = { _ in false }
+        server.payment = ["token_source": "managed"]
+        server.revision += 1
+        let model = await openedAgain(first)
+        #expect(model.state.payments["reflection_model"] == .key(provider: "openai"))
+    }
+
+    @Test func theChoiceEndsWithTheSetupAndAtTheSignOut() async {
+        let ends: [() -> Void] = [
+            { store.endSetup("chat-1") }, { store.removeAll() },
+        ]
+        for end in ends {
+            let first = await chosen()
+            end()
+            let model = await openedAgain(first)
+            #expect(model.state.payments["reflection_model"] == .credit)
+            #expect(model.state.limitCents == 300)
+            model.close()
+        }
+        let first = await chosen()
+        server.hasSetup = false
+        await first.refresh()
+        #expect(first.state.phase == .noSetup)
+        #expect(store.choices("chat-1") == RunSetupChoices())
     }
 
     // MARK: Engine and model

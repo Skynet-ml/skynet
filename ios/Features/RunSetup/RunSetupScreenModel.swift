@@ -36,7 +36,7 @@ final class RunSetupScreenModel {
             makePatches: { RunSetupPatches(conversationID: $0, pick: $1, connection: connection, store: store) }
         ) { id in
             RunSetupReviewModel(
-                conversationID: id, connection: connection, writer: store.writer,
+                conversationID: id, connection: connection, writer: store.writer, store: store,
                 pendingStart: store.pendingStarts[id])
         }
         // Weak: the page of the chat can stay longer than the setup.
