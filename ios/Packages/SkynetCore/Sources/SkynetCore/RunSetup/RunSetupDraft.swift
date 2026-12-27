@@ -90,9 +90,9 @@ public struct RunSetupOptions: Sendable, Equatable {
     public let keyModels: [RunSetupModelChoice]
 
     init(engines: SetupJSON, creditModels: SetupJSON, keyModels: SetupJSON) throws(RunSetupFailure) {
-        guard let list = engines["engines"].array, let credit = creditModels["models"].array,
-            let keys = keyModels["models"].array
-        else { throw .unreadable }
+        guard let list = engines["engines"].array, let credit = creditModels["models"].array else {
+            throw .unreadable
+        }
         self.engines =
             [
                 RunSetupEngine(
@@ -107,7 +107,7 @@ public struct RunSetupOptions: Sendable, Equatable {
             guard let name = model["value"].text, model["available"].bool == true else { return nil }
             return RunSetupModelChoice(name: name, label: model["label"].text ?? name, payment: .credit)
         }
-        self.keyModels = keys.compactMap { model in
+        self.keyModels = (keyModels["models"].array ?? []).compactMap { model in
             // `provider` is the model's name prefix, not the name of the key's connection.
             guard let name = model["value"].text, let provider = model["byok_provider"].text else { return nil }
             return RunSetupModelChoice(

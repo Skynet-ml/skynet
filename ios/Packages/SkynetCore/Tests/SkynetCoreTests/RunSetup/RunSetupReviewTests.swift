@@ -317,6 +317,13 @@ struct RunSetupReviewTests {
         #expect(
             model.state.options?.keyModels
                 == [.init(name: "gemini/pro", label: "Pro", payment: .key(provider: "google"))])
+
+        let answer = server.intercept
+        server.intercept = { $0.target == "/billing/byok/models" ? .error(403, "phone.refused") : await answer($0) }
+        await model.loadOptions()
+        #expect(model.state.options?.keyModels == [])
+        #expect(model.state.options?.engines.count == 3)
+        #expect(model.state.optionsProblem == nil)
     }
 
     // MARK: Start

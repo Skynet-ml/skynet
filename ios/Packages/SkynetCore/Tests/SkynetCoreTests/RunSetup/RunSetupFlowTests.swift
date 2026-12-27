@@ -163,6 +163,7 @@ struct RunSetupFlowTests {
         flow.goToStart()
         server.losesReply = { $0.target.contains("/submit") }
         await flow.review?.start()
+        #expect(!flow.canGoBack)
         flow.back()
         flow.askForChange()
         #expect(flow.state.step == .start)
@@ -184,6 +185,22 @@ struct RunSetupFlowTests {
         await flow.review?.start()
         #expect(flow.state.startedRunID == "run-1")
         #expect(server.submits.map(\.idempotencyKey) == ["old"])
+    }
+
+    @Test func theViewHearsOfAReviewBeforeItOpens() async {
+        let flow = await atGoal()
+        var phases: [RunSetupReviewModel.Phase] = []
+        flow.onChange = { _ in
+            guard let review = flow.review, review.onChange == nil else { return }
+            review.onChange = { phases.append($0.phase) }
+        }
+        flow.openReview()
+        await setupEventually("the review is ready") { flow.review?.state.canStart == true }
+        #expect(phases.first == .loading)
+        #expect(phases.last == .ready)
+        flow.goToStart()
+        flow.back()
+        #expect(flow.state.step == .review)
     }
 
     @Test func aCopyBeginsAtTheReview() async {

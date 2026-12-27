@@ -73,6 +73,11 @@ public final class RepositoryPickerModel {
         public var hasMoreRepositories: Bool { ordered.count > repositoryLimit }
         public var branches: [String] { Array(matchingBranches.prefix(branchLimit)) }
         public var hasMoreBranches: Bool { matchingBranches.count > branchLimit }
+        /// The searched name, when it can be a branch that the list does not hold.
+        public var typedBranch: String? {
+            let name = branchSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+            return areBranchesCapped && !name.isEmpty && allBranches?.contains(name) == false ? name : nil
+        }
         /// A repository with no commit has no branch, and no run can start from it.
         public var isRepositoryEmpty: Bool { allBranches?.isEmpty == true }
 

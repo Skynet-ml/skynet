@@ -92,6 +92,8 @@ struct RepositoryPickerTests {
         model.setBranchSearch("B299")
         #expect(model.state.branches == ["feat/b299"])
         // The list ends at 300, so a typed name can be a real branch.
+        model.setBranchSearch(" release/9 ")
+        #expect(model.state.typedBranch == "release/9")
         model.chooseBranch(" release/9 ")
         #expect(model.state.branch == "release/9")
     }

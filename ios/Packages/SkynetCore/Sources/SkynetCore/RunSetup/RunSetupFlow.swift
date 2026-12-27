@@ -50,7 +50,10 @@ public final class RunSetupFlow {
     public let gitHub: GitHubConnectModel
     public let picker: RepositoryPickerModel
     /// `nil` until the first review.
-    public private(set) var review: RunSetupReviewModel?
+    public private(set) var review: RunSetupReviewModel? {
+        // The view connects itself to a new review here, before the review opens.
+        didSet { onChange?(state) }
+    }
 
     private let chat: any RunSetupChat
     private let makeReview: (String) -> RunSetupReviewModel
@@ -143,13 +146,22 @@ public final class RunSetupFlow {
         state.place = .start
     }
 
+    /// A start on its way or with an open result stays on the screen that can finish it.
+    public var canGoBack: Bool {
+        switch state.step {
+        case .connect, .repository: false
+        case .goal, .review: true
+        case .start: review?.state.pendingStart == nil && state.startedRunID == nil
+        }
+    }
+
     public func back() {
+        guard canGoBack else { return }
         switch state.step {
         case .goal: state.place = .repository
         case .review: askForChange()
-        // A start on its way or with an open result stays on the screen that can finish it.
-        case .start where review?.state.pendingStart == nil: state.place = .review
-        case .connect, .repository, .start: break
+        case .start: state.place = .review
+        case .connect, .repository: break
         }
     }
 

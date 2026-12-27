@@ -112,9 +112,11 @@ actor RunSetupClient {
         async let engines = answer(RunSetupRequest(.get, ["blackbox", "engines"]))
         async let models = answer(RunSetupRequest(.get, ["models"]))
         async let keyModels = answer(RunSetupRequest(.get, ["billing", "byok", "models"]))
+        // A server that refuses the key route to a phone must not hide the other options.
+        let keyAnswer = try? await keyModels
         return try await RunSetupOptions(
             engines: SetupJSON(data: engines), creditModels: SetupJSON(data: models),
-            keyModels: SetupJSON(data: keyModels))
+            keyModels: (try? keyAnswer.map { try SetupJSON(data: $0) }) ?? SetupJSON(nil))
     }
 
     /// The balance only. The rest of the answer holds prices, which the app must not show.
