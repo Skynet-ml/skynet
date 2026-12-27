@@ -93,6 +93,40 @@ import Testing
         #expect(end.isAtEnd)
     }
 
+    typealias Place = ChatPlaceAnchor.Row
+
+    nonisolated static let places: [([Place], String)] = [
+        // Below "Show older messages", which was 60 points high.
+        ([Place(id: "a", top: 60, height: 80), Place(id: "b", top: 140, height: 300)], "a"),
+        // The first row is partly above the screen.
+        ([Place(id: "a", top: -30, height: 80), Place(id: "b", top: 50, height: 300)], "b"),
+        // The top of a high row is on the screen, and the row ends below it.
+        ([Place(id: "a", top: 60, height: 900)], "a"),
+        // One row fills the screen.
+        ([Place(id: "a", top: -400, height: 40), Place(id: "b", top: -360, height: 2000)], "b"),
+        // Two rows, both cut. The part of the second one is nearer to 0...1.
+        ([Place(id: "a", top: -500, height: 700), Place(id: "b", top: 200, height: 800)], "b"),
+        // A row as high as the screen cannot hold a place.
+        ([Place(id: "a", top: 20, height: 600), Place(id: "b", top: -10, height: 30)], "b"),
+    ]
+
+    @Test(arguments: places)
+    func theRowsKeepTheirPlaceWhenOlderMessagesCome(rows: [Place], id: String) throws {
+        let screen = 600.0
+        let anchor = try #require(ChatPlaceAnchor(rows: rows, screen: screen))
+        #expect(anchor.id == id)
+        let row = try #require(rows.first { $0.id == id })
+        // The rule of `scrollTo`: the point of the row lies on the point of the screen.
+        let top = anchor.y * screen - anchor.y * row.height
+        #expect(abs(top - row.top) < 0.001)
+    }
+
+    @Test func noVisibleRowHoldsNoPlace() {
+        #expect(ChatPlaceAnchor(rows: [], screen: 600) == nil)
+        #expect(ChatPlaceAnchor(rows: [Place(id: "a", top: -90, height: 80)], screen: 600) == nil)
+        #expect(ChatPlaceAnchor(rows: [Place(id: "a", top: 600, height: 80)], screen: 600) == nil)
+    }
+
     /// Text that streams must not build the steps again.
     @Test func theWorkIsBuiltOnlyWhenItChanges() {
         let memo = ChatWorkMemo()

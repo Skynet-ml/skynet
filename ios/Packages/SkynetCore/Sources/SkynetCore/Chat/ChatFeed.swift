@@ -129,3 +129,40 @@ public struct ChatEndTracker: Sendable, Equatable {
         return isAtEnd && abs(place.screen - last.screen) >= 1
     }
 }
+
+/// Keeps the rows at their place on the screen when older messages come above them.
+///
+/// `ScrollViewProxy.scrollTo(_:anchor:)` puts one point of a row on the same point of the screen, both as a
+/// part of the height. So a row with its top at `top` needs the part `y` with `y * height + top == y * screen`.
+public struct ChatPlaceAnchor: Sendable, Equatable {
+    /// The place of one row before the change. `top` counts from the top of the visible part of the list.
+    public struct Row: Sendable, Equatable {
+        public var id: String
+        public var top: Double
+        public var height: Double
+
+        public init(id: String, top: Double, height: Double) {
+            (self.id, self.top, self.height) = (id, top, height)
+        }
+    }
+
+    public let id: String
+    /// The part of the height that `scrollTo` takes. It can be outside 0...1 when a row is only partly visible.
+    public let y: Double
+
+    public init(id: String, y: Double) {
+        (self.id, self.y) = (id, y)
+    }
+
+    /// Takes a visible row, and rather one whose part is inside 0...1: a row that is fully visible, or one that
+    /// fills the screen. Nil when no row can hold the place.
+    public init?(rows: [Row], screen: Double) {
+        func outside(_ y: Double) -> Double { max(0, -y, y - 1) }
+        let anchors = rows
+            // A row as high as the screen has the same place for each part.
+            .filter { $0.top + $0.height > 0 && $0.top < screen && abs(screen - $0.height) >= 1 }
+            .map { Self(id: $0.id, y: $0.top / (screen - $0.height)) }
+        guard let best = anchors.min(by: { outside($0.y) < outside($1.y) }) else { return nil }
+        self = best
+    }
+}

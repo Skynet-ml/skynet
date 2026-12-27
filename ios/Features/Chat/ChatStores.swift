@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import SkynetCore
 
@@ -33,7 +34,10 @@ final class ChatStore {
     private(set) var turn: [ChatFeedItem] = []
     /// Counts the changes of the rows.
     private(set) var changes = 0
-    private(set) var olderAnchor: String?
+    /// Where the list must stay after older messages came.
+    private(set) var olderAnchor: ChatPlaceAnchor?
+    /// The first rows report their place, because older messages come above them. The other rows report nothing.
+    private(set) var placedIDs: [String] = []
     private(set) var isEmpty = true
     var showsDetail = false
     private(set) var detail: Detail?
@@ -43,6 +47,12 @@ final class ChatStore {
     @ObservationIgnored var onSendAgain: (() -> Void)?
     @ObservationIgnored private var feed = ChatFeed()
     @ObservationIgnored private var end = ChatEndTracker()
+    /// The newest places on the screen. No view reads them, so a scroll updates no view.
+    @ObservationIgnored private var places: [String: CGRect] = [:]
+    @ObservationIgnored var listFrame = CGRect.zero
+    @ObservationIgnored private var olderRowID: String?
+
+    private static let placedRows = 10
 
     init(_ model: ChatModel) {
         self.model = model
@@ -66,6 +76,8 @@ final class ChatStore {
         model.setAtEnd(true)
     }
 
+    func placed(_ id: String, at frame: CGRect?) { places[id] = frame }
+
     func toggle(_ id: String) {
         feed.toggle(id)
         takeRows()
@@ -86,7 +98,21 @@ final class ChatStore {
         let page = state.withoutRows
         if page != self.page { self.page = page }
         feed.update(state)
+        if feed.olderAnchor != olderRowID {
+            olderRowID = feed.olderAnchor
+            olderAnchor = olderRowID.map { placeAnchor(orTopOf: $0) }
+        }
         takeRows()
+    }
+
+    /// The rows did not change yet, so the places are the ones that the person sees.
+    private func placeAnchor(orTopOf id: String) -> ChatPlaceAnchor {
+        let rows = placedIDs.compactMap { id in
+            places[id].map {
+                ChatPlaceAnchor.Row(id: id, top: $0.minY - listFrame.minY, height: $0.height)
+            }
+        }
+        return ChatPlaceAnchor(rows: rows, screen: listFrame.height) ?? ChatPlaceAnchor(id: id, y: 0)
     }
 
     private func takeRows() {
@@ -94,6 +120,10 @@ final class ChatStore {
         if feed.earlier != earlier { (earlier, changes) = (feed.earlier, before + 1) }
         if feed.turn != turn { (turn, changes) = (feed.turn, before + 1) }
         if isEmpty != (earlier.isEmpty && turn.isEmpty) { isEmpty.toggle() }
-        if feed.olderAnchor != olderAnchor { olderAnchor = feed.olderAnchor }
+        let first = (earlier.prefix(Self.placedRows) + turn.prefix(max(0, Self.placedRows - earlier.count))).map(\.id)
+        if first != placedIDs {
+            placedIDs = first
+            places = places.filter { first.contains($0.key) }
+        }
     }
 }

@@ -71,4 +71,15 @@ struct ChatPhotoRuleTests {
         #expect(!ChatPhotoRule.mustRewrite(Data("GIF89a".utf8)))
         #expect(ChatPhotoRule.mustRewrite(Data([0xFF, 0xD8, 0xFF])))
     }
+
+    @Test func aPhotoNeverGetsTheNameOfAnotherOne() {
+        var names = ChatPhotoNames()
+        #expect(names.next(beside: []) == "photo-1")
+        #expect(names.next(beside: ["photo-1"]) == "photo-2")
+        // The person removed the first one, or the newest one.
+        #expect(names.next(beside: ["photo-2"]) == "photo-3")
+        #expect(names.next(beside: []) == "photo-4")
+        // A file from the Files app can have such a name too.
+        #expect(names.next(beside: ["Photo-5.JPG", "photo-6.png"]) == "photo-7")
+    }
 }

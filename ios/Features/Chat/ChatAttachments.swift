@@ -4,26 +4,27 @@ import SkynetCore
 import SwiftUI
 import UniformTypeIdentifiers
 
-extension ChatComposer {
+extension ChatPageStore {
     /// Adds photos from the photo library. Each one keeps its place in the message while the phone reads it.
     func addPhotos(_ items: [PhotosPickerItem]) async {
         var places: [(id: UUID, item: PhotosPickerItem, name: String)] = []
         for item in items {
-            // The picker gives no file name.
-            let name = "photo-\(state.files.count + 1)"
-            guard let id = reserve(name, .image) else { break }
+            let name = photoNames.next(beside: composer.state.files.map(\.name))
+            guard let id = composer.reserve(name, .image) else { break }
             places.append((id, item, name))
         }
         // One after the other: a decoded photo needs much memory.
         for (id, item, name) in places {
             guard let data = try? await item.loadTransferable(type: Data.self) else {
-                fill(id, .failure(.unsupported))
+                composer.fill(id, .failure(.unsupported))
                 continue
             }
-            fill(id, await Task.detached { ChatPhoto.file(data, name: name) }.value)
+            composer.fill(id, await Task.detached { ChatPhoto.file(data, name: name) }.value)
         }
     }
+}
 
+extension ChatComposer {
     /// Adds files from the Files app.
     func addFiles(_ urls: [URL]) async {
         var places: [(id: UUID, url: URL)] = []
