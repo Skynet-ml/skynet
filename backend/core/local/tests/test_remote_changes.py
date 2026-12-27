@@ -410,13 +410,13 @@ def test_the_list_stops_at_300_files_and_says_so(folder: Path) -> None:
 
 
 @pytest.mark.parametrize("line", ["+שלום " + "x" * 90, "+" + "ש" * MAX_DIFF_BYTES])
-def test_a_diff_stops_at_256_kb_and_says_so(folder: Path, line: str) -> None:
+def test_a_diff_stops_at_160_kb_and_says_so(folder: Path, line: str) -> None:
     """Send the first part, in whole lines when a line fits."""
     count = 4_000
     calls = _edits(_change("big.txt", "add", f"@@ -0,0 +1,{count} @@\n" + f"{line}\n" * count))
     diff = read_diff(calls, folder, "big.txt")
 
-    assert MAX_DIFF_BYTES == 256 * 1024
+    assert MAX_DIFF_BYTES == 160 * 1024
     assert MAX_DIFF_BYTES // 2 < len(diff["diff"].encode()) <= MAX_DIFF_BYTES
     assert (diff["cut"], diff["added"]) == (True, count)
     assert "\ufffd" not in diff["diff"]

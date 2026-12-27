@@ -20,7 +20,8 @@ from typing import Any
 from ..private_files import is_private_file
 
 MAX_FILES = 300
-MAX_DIFF_BYTES = 256 * 1024
+# A message has at most 256 KB, and its JSON form is larger than the text.
+MAX_DIFF_BYTES = 160 * 1024
 
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@")
 _BINARY = ("Binary files ", "GIT binary patch")
