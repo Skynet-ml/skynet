@@ -30,7 +30,7 @@ from ....storage.models import AgentConversationModel, RemoteControlCommandModel
 from ... import app_terminal
 from ...app_terminal import PhoneOutput, PhoneTerminalError, PhoneTerminalInfo
 from ..policy import LimitError, Limits, _holds, chat_folders
-from .base import CommandContext, GroupHandler, PhoneEnd, PhoneStream, Run, Services, failed
+from .base import CommandContext, FixedText, GroupHandler, PhoneEnd, PhoneStream, Run, Services, failed
 
 logger = logging.getLogger(__name__)
 
@@ -180,7 +180,7 @@ class Handler(GroupHandler):
                 return Result(Code.NOT_FOUND)
             if error.code == "not_allowed":
                 return Result(Code.NOT_ALLOWED)
-            return failed(error.code, str(error))
+            return failed(error.code, FixedText(error))
 
     def _list(self, context: CommandContext) -> Result:
         """List the terminals of the phone.
@@ -288,22 +288,8 @@ class Handler(GroupHandler):
         """
         body = context.body
         with context.commit():
-            self._phones.input(context.phone_id, body["terminal_id"], self._shell(body), body["data"])
+            self._phones.input(context.phone_id, body["terminal_id"], body["shell_id"], body["data"])
         return Result(Code.OK)
-
-    def _shell(self, body: Mapping[str, Any]) -> str:
-        """Name the shell process that the input is for.
-
-        Args:
-            body: The command. Its schema has no ``shell_id`` before the messages of SKY-1733 are here.
-
-        Returns:
-            The id that the phone sent, or else the shell of the terminal.
-        """
-        if "shell_id" in body:
-            return body["shell_id"]
-        found = (info.shell_id for info in self._phones.terminals() if info.id == body["terminal_id"])
-        return next(found, "")
 
     def _resize(self, context: CommandContext) -> Result:
         """Give a terminal a new size.
@@ -511,6 +497,7 @@ def _state(info: PhoneTerminalInfo) -> dict[str, Any]:
     ends = {"ended": info.ended, "exit_code": info.exit_code}
     return {
         "terminal_id": info.id,
+        "shell_id": info.shell_id,
         "folder_name": _name(info.folder),
         "columns": info.columns,
         "rows": info.rows,
@@ -530,6 +517,7 @@ def _output(out: PhoneOutput) -> dict[str, Any]:
     """
     return {
         "terminal_id": out.terminal.id,
+        "shell_id": out.terminal.shell_id,
         "position": out.position,
         "data": out.data,
         "skipped": out.skipped,

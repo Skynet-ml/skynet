@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from ...platform_compat import IS_WINDOWS
 from ...remote_control.pairing import canonical, to_base64
-from ...remote_control.protocol import Command, Result
+from ...remote_control.protocol import REASONS, Result
 from ...storage.models import AgentConversationModel, Base, RemoteControlCommandModel, RemoteControlFolderModel
 from .. import app_terminal
 from ..remote import bridge as bridge_module
@@ -103,7 +103,9 @@ class _Desk:
         Returns:
             The answer.
         """
-        return await self.ask("input", {"terminal_id": terminal_id, "data": text})
+        found = self.phones._table.get(terminal_id)
+        named = {"terminal_id": terminal_id, "shell_id": found.shell_id if found else "gone"}
+        return await self.ask("input", {**named, "data": text})
 
     async def output(self, start: dict[str, Any], text: str) -> str:
         """Read the output events until a text is there, and check that the positions have no gap.
@@ -203,7 +205,7 @@ async def test_a_terminal_is_off_until_the_person_allows_it(desk: _Desk) -> None
         "list": {},
         "open": {"folder_id": desk.folder_id, **size},
         "follow": {"terminal_id": "t", "position": 0},
-        "input": {"terminal_id": "t", "data": "x"},
+        "input": {"terminal_id": "t", "shell_id": "s", "data": "x"},
         "resize": {"terminal_id": "t", **size},
         "end": {"terminal_id": "t"},
     }.items():
@@ -222,7 +224,14 @@ async def test_a_phone_types_and_reads_in_an_approved_folder(desk: _Desk) -> Non
     await desk.type(terminal_id, "stty size\r")
     await desk.output({**opened, "data": ""}, "20 70")
     [listed] = (await desk.ask("list", {}))["body"]["terminals"]
-    assert listed == {"terminal_id": terminal_id, "folder_name": "project", "columns": 70, "rows": 20, "locked": False}
+    assert listed == {
+        "terminal_id": terminal_id,
+        "shell_id": opened["shell_id"],
+        "folder_name": "project",
+        "columns": 70,
+        "rows": 20,
+        "locked": False,
+    }
 
     assert (await desk.ask("end", {"terminal_id": terminal_id}))["code"] == "ok"
     assert (await desk.phone.event("terminal.ended"))["reason"] == "ended_by_phone"
@@ -263,7 +272,7 @@ async def test_a_phone_reaches_no_other_terminal(desk: _Desk) -> None:
             for name, body in {
                 "open": {**named, **size},
                 "follow": {**named, "position": 0},
-                "input": {**named, "data": "exit\r"},
+                "input": {**named, "shell_id": "s", "data": "exit\r"},
                 "resize": {**named, **size},
                 "end": named,
             }.items():
@@ -350,6 +359,25 @@ async def test_an_older_follower_sends_nothing_after_a_new_read(desk: _Desk, mon
     waiting[0]()
     await until(lambda: pushed)
     assert [(event["data"][-4:], event["position"]) for event in pushed] == [("xnew", followed["position"] + 50_003)]
+
+
+async def test_input_names_the_shell_that_the_person_saw(desk: _Desk) -> None:
+    """The answer, the list and each event name it. Input for another shell gets the reason, and types nothing."""
+    opened = await desk.open()
+    named = {"terminal_id": opened["terminal_id"], "shell_id": opened["shell_id"]}
+    assert (await desk.ask("list", {}))["body"]["terminals"][0]["shell_id"] == named["shell_id"]
+    old = await desk.ask("input", {**named, "shell_id": "older", "data": "echo ol''d\r"})
+    assert (old["code"], old["reason"]) == ("failed", "other_shell")
+    assert desk.row("input").message == app_terminal.PHONE_MESSAGES["other_shell"]
+    assert (await desk.ask("input", {**named, "data": "echo ne''w\r"}))["code"] == "ok"
+    await desk.output(opened, "new\r\n")
+    assert "old\r\n" not in desk.phones._table[named["terminal_id"]].output
+
+
+def test_each_reason_is_in_the_message_list() -> None:
+    """The phone has a text for each reason that the terminal gives."""
+    # The bridge turns this one into the code.
+    assert set(app_terminal.PHONE_MESSAGES) - {"not_allowed"} == set(REASONS["terminal"])
 
 
 async def test_a_quiet_terminal_needs_the_command_key(desk: _Desk) -> None:
@@ -507,7 +535,7 @@ async def test_a_shell_that_ends_before_its_start_is_in_the_log(desk: _Desk, mon
     real = command_log.StoredCommandLog.finish
 
     def finish(
-        log: command_log.StoredCommandLog, phone_id: str, command_id: str, result: Result, detail: Any = None
+        log: command_log.StoredCommandLog, phone_id: str, command_id: str, result: Result, detail: Any, **more: Any
     ) -> None:
         """End the shell after the log took the detail, and before it stores the row.
 
@@ -517,13 +545,14 @@ async def test_a_shell_that_ends_before_its_start_is_in_the_log(desk: _Desk, mon
             command_id: The command.
             result: The result.
             detail: The detail.
+            **more: The other arguments.
         """
         taken = dict(detail)
         terminal_id = desk.phones.terminals()[0].id
         desk.phones.end_from_desk(terminal_id)
         assert desk.world.bridge.handlers["terminal"].terminals() == []
         assert detail == taken
-        real(log, phone_id, command_id, result, detail)
+        real(log, phone_id, command_id, result, detail, **more)
 
     with monkeypatch.context() as patch:
         patch.setattr(command_log.StoredCommandLog, "finish", finish)
@@ -531,7 +560,7 @@ async def test_a_shell_that_ends_before_its_start_is_in_the_log(desk: _Desk, mon
     await until(lambda: "ended" in (desk.row("open").detail or {}))
     row = desk.row("open")
     assert row.finished_at is not None
-    assert row.ids == {"terminal_id": opened["terminal_id"]}
+    assert row.ids == {"terminal_id": opened["terminal_id"], "shell_id": opened["shell_id"]}
     detail = dict(row.detail or {})
     assert detail.pop("ended_at")
     assert detail == {"folder": str(desk.world.project.resolve()), "ended": "ended_by_desk"}
@@ -653,17 +682,18 @@ async def test_a_typed_key_cannot_be_guessed_from_the_log(desk: _Desk, monkeypat
     open_hashes: list[str] = []
     keyed = command_log._keyed_hash
 
-    def spy(command: Command) -> str:
+    def spy(command_id: str, content_hash: str) -> str:
         """Note the open hash that the log gets.
 
         Args:
-            command: The command.
+            command_id: The id of the command.
+            content_hash: The open hash.
 
         Returns:
             What the log stores.
         """
-        open_hashes.append(command.content_hash)
-        return keyed(command)
+        open_hashes.append(content_hash)
+        return keyed(command_id, content_hash)
 
     opened = await desk.open()
     terminal_id = opened["terminal_id"]
@@ -675,7 +705,8 @@ async def test_a_typed_key_cannot_be_guessed_from_the_log(desk: _Desk, monkeypat
     guesses: set[str] = set()
     for key in string.printable:
         for separators, is_sorted in itertools.product(((",", ":"), (", ", ": ")), (True, False)):
-            text = json.dumps({"terminal_id": terminal_id, "data": key}, separators=separators, sort_keys=is_sorted)
+            typed = {"terminal_id": terminal_id, "shell_id": opened["shell_id"], "data": key}
+            text = json.dumps(typed, separators=separators, sort_keys=is_sorted)
             body = hashlib.sha256(text.encode())
             content = canonical("skynet-remote/message/content", "terminal.input", "", "", "", body.digest())
             for guess in (body, hashlib.sha256(content)):
