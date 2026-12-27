@@ -247,6 +247,8 @@ describe("handlePowerIpc", () => {
     awake.setEnabled(true);
     call("remote:turn", ["a", true], other);
     call("remote:turn", [1, true]);
+    // A cloud chat works on the server, so this computer can sleep.
+    call("remote:turn", ["hosted:a", true]);
     expect(locks.size).toBe(0);
     call("remote:turn", ["a", true]);
     expect(locks.size).toBe(1);

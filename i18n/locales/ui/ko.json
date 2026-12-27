@@ -5935,7 +5935,7 @@
   "settings.phone.git.label": "휴대폰의 Git",
   "settings.phone.git.description": "휴대폰이 허용된 폴더에서 커밋하고 푸시할 수 있습니다. 이 프로젝트의 Git 훅과 Git 설정이 프로그램을 실행할 수 있습니다.",
   "settings.phone.route.label": "로컬 연결",
-  "settings.phone.route.description": "휴대폰이 이 컴퓨터에 직접 연결할 수 있습니다. 이 컴퓨터가 참여하는 각 네트워크에 암호화된 포트가 하나 열립니다. 시스템이 방화벽에 관해 물을 수 있습니다. Windows에서는 개인 네트워크만 허용하세요. 거부해도 휴대폰은 저희 서버를 통해 연결됩니다.",
+  "settings.phone.route.description": "휴대폰이 이 컴퓨터에 직접 연결할 수 있습니다. 이 컴퓨터가 참여하는 각 네트워크에 암호화된 포트가 하나 열립니다. 시스템이 방화벽에 관해 물을 수 있습니다. Windows에서는 개인 네트워크만 허용하세요. 거부해도 휴대폰은 저희 서버를 통해 연결됩니다. 이 방식은 최소 24시간에 한 번, 그리고 앱을 시작할 때마다 {term.appName} 서버가 필요합니다.",
   "settings.phone.session_approval.label": "휴대폰의 “이 세션 동안 허용”",
   "settings.phone.session_approval.description": "그러면 페어링한 휴대폰이 에이전트의 세션이 끝날 때까지 에이전트가 묻지 않고 모든 명령을 실행하도록 허용할 수 있습니다.",
   "settings.phone.awake.label": "에이전트가 작업하는 동안 이 컴퓨터를 깨어 있게 유지",
@@ -5956,5 +5956,6 @@
   "settings.phone.pair.description": "본인의 휴대폰만 페어링하세요.",
   "agent.phone.from": "{name}에서 보냄",
   "agent.phone.answered": "{name}에서 답함",
-  "settings.phone.offline_note": "이 컴퓨터가 잠자기 상태이거나 꺼져 있거나 {term.appName}이 닫혀 있으면 휴대폰에 오프라인으로 표시됩니다."
+  "settings.phone.offline_note": "이 컴퓨터가 잠자기 상태이거나 꺼져 있거나 {term.appName}이 닫혀 있으면 휴대폰에 오프라인으로 표시됩니다.",
+  "agent.phone.answered_elsewhere": "다른 기기에서 이미 이 질문에 답했습니다."
 }

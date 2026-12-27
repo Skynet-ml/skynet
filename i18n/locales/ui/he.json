@@ -5935,7 +5935,7 @@
   "settings.phone.git.label": "Git בטלפון",
   "settings.phone.git.description": "הטלפון יכול לבצע commit ו־push בתיקיות שאישרתם. ה־hooks וההגדרות של Git בפרויקטים האלה יכולים להפעיל תוכניות.",
   "settings.phone.route.label": "חיבור מקומי",
-  "settings.phone.route.description": "הטלפון יכול להתחבר ישירות למחשב הזה. לשם כך נפתח פורט מוצפן אחד בכל רשת שהמחשב מתחבר אליה. ייתכן שהמערכת תשאל על חומת האש. ב־Windows, אשרו רק רשתות פרטיות. אם תסרבו, הטלפון עדיין יתחבר דרך השרת שלנו.",
+  "settings.phone.route.description": "הטלפון יכול להתחבר ישירות למחשב הזה. לשם כך נפתח פורט מוצפן אחד בכל רשת שהמחשב מתחבר אליה. ייתכן שהמערכת תשאל על חומת האש. ב־Windows, אשרו רק רשתות פרטיות. אם תסרבו, הטלפון עדיין יתחבר דרך השרת שלנו. הדרך הזו צריכה את השרת של {term.appName} לפחות פעם ב־24 שעות ואחרי כל הפעלה של האפליקציה.",
   "settings.phone.session_approval.label": "“אישור לסשן הזה” בטלפון",
   "settings.phone.session_approval.description": "טלפון מצומד יוכל לאפשר לסוכן להריץ כל פקודה בלי לשאול, עד שהסשן שלו מסתיים.",
   "settings.phone.awake.label": "המחשב נשאר ער בזמן שסוכן עובד",
@@ -5956,5 +5956,6 @@
   "settings.phone.pair.description": "צמדו רק את הטלפון שלכם.",
   "agent.phone.from": "נשלח מ־{name}",
   "agent.phone.answered": "נענה ב־{name}",
-  "settings.phone.offline_note": "כשהמחשב הזה ישן או כבוי, או כש־{term.appName} סגור, הטלפון מציג אותו כלא מחובר."
+  "settings.phone.offline_note": "כשהמחשב הזה ישן או כבוי, או כש־{term.appName} סגור, הטלפון מציג אותו כלא מחובר.",
+  "agent.phone.answered_elsewhere": "מכשיר אחר כבר ענה על השאלה הזו."
 }

@@ -5935,7 +5935,7 @@
   "settings.phone.git.label": "Git auf dem Telefon",
   "settings.phone.git.description": "Das Telefon kann in den zugelassenen Ordnern committen und pushen. Git-Hooks und Git-Einstellungen dieser Projekte können Programme ausführen.",
   "settings.phone.route.label": "Lokale Verbindung",
-  "settings.phone.route.description": "Das Telefon kann sich direkt mit diesem Computer verbinden. Dafür öffnet sich in jedem Netzwerk, dem dieser Computer beitritt, ein verschlüsselter Port. Ihr System kann nach der Firewall fragen. Lassen Sie unter Windows nur private Netzwerke zu. Wenn Sie ablehnen, verbindet sich das Telefon weiterhin über unseren Server.",
+  "settings.phone.route.description": "Das Telefon kann sich direkt mit diesem Computer verbinden. Dafür öffnet sich in jedem Netzwerk, dem dieser Computer beitritt, ein verschlüsselter Port. Ihr System kann nach der Firewall fragen. Lassen Sie unter Windows nur private Netzwerke zu. Wenn Sie ablehnen, verbindet sich das Telefon weiterhin über unseren Server. Dieser Weg braucht den {term.appName}-Server mindestens einmal in 24 Stunden und nach jedem Start der App.",
   "settings.phone.session_approval.label": "„Für diese Sitzung erlauben“ auf dem Telefon",
   "settings.phone.session_approval.description": "Ein gekoppeltes Telefon kann dann einem Agenten erlauben, jeden Befehl ohne Rückfrage auszuführen, bis dessen Sitzung endet.",
   "settings.phone.awake.label": "Diesen Computer wach halten, während ein Agent arbeitet",
@@ -5956,5 +5956,6 @@
   "settings.phone.pair.description": "Koppeln Sie nur Ihr eigenes Telefon.",
   "agent.phone.from": "Von {name}",
   "agent.phone.answered": "Beantwortet auf {name}",
-  "settings.phone.offline_note": "Wenn dieser Computer schläft oder aus ist oder {term.appName} geschlossen ist, zeigt das Telefon ihn als offline an."
+  "settings.phone.offline_note": "Wenn dieser Computer schläft oder aus ist oder {term.appName} geschlossen ist, zeigt das Telefon ihn als offline an.",
+  "agent.phone.answered_elsewhere": "Ein anderes Gerät hat diese Frage bereits beantwortet."
 }

@@ -5935,7 +5935,7 @@
   "settings.phone.git.label": "Git on the phone",
   "settings.phone.git.description": "The phone can commit and push in the allowed folders. Git hooks and Git settings of these projects can run programs.",
   "settings.phone.route.label": "Local connection",
-  "settings.phone.route.description": "The phone can connect straight to this computer. This opens one encrypted port on each network that this computer joins. Your system can ask about the firewall. On Windows, allow private networks only. If you refuse, the phone still connects through our server.",
+  "settings.phone.route.description": "The phone can connect straight to this computer. This opens one encrypted port on each network that this computer joins. Your system can ask about the firewall. On Windows, allow private networks only. If you refuse, the phone still connects through our server. This way needs the {term.appName} server at least once in 24 hours and after each start of the app.",
   "settings.phone.session_approval.label": "“Allow for this session” on the phone",
   "settings.phone.session_approval.description": "A paired phone can then allow an agent to run every command without a question, until its session ends.",
   "settings.phone.awake.label": "Keep this computer awake while an agent works",
@@ -5956,5 +5956,6 @@
   "settings.phone.pair.description": "Pair only your own phone.",
   "agent.phone.from": "From {name}",
   "agent.phone.answered": "Answered on {name}",
-  "settings.phone.offline_note": "When this computer sleeps, is off, or {term.appName} is closed, the phone shows it as offline."
+  "settings.phone.offline_note": "When this computer sleeps, is off, or {term.appName} is closed, the phone shows it as offline.",
+  "agent.phone.answered_elsewhere": "Another device already answered this question."
 }

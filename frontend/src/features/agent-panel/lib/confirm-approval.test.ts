@@ -86,6 +86,8 @@ void test("an answer to a question the CLI no longer waits for is not reported a
   assert.equal(await answer(200), "sent");
   // The question timed out or another window answered it, so the chat must send the answer as a message.
   assert.equal(await answer(404), "gone");
+  // A phone answered it, so the desk's answer goes nowhere.
+  assert.equal(await answer(409), "answered");
   assert.equal(await answer(500), "failed");
   (globalThis as { confirmTestStatus?: number }).confirmTestStatus = undefined;
 });

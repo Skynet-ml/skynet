@@ -5935,7 +5935,7 @@
   "settings.phone.git.label": "手机上的 Git",
   "settings.phone.git.description": "手机可以在允许的文件夹中提交和推送。这些项目的 Git 钩子和 Git 设置可能会运行程序。",
   "settings.phone.route.label": "本地连接",
-  "settings.phone.route.description": "手机可以直接连接这台电脑。这会在这台电脑加入的每个网络上打开一个加密端口。系统可能会询问防火墙设置。在 Windows 上，请只允许专用网络。如果你拒绝，手机仍会通过我们的服务器连接。",
+  "settings.phone.route.description": "手机可以直接连接这台电脑。这会在这台电脑加入的每个网络上打开一个加密端口。系统可能会询问防火墙设置。在 Windows 上，请只允许专用网络。如果你拒绝，手机仍会通过我们的服务器连接。这种方式至少每 24 小时以及每次启动应用后都需要连接一次 {term.appName} 服务器。",
   "settings.phone.session_approval.label": "手机上的“在此会话中允许”",
   "settings.phone.session_approval.description": "已配对的手机随后可以允许智能体不经询问运行所有命令，直到其会话结束。",
   "settings.phone.awake.label": "智能体工作时让这台电脑保持唤醒",
@@ -5956,5 +5956,6 @@
   "settings.phone.pair.description": "只配对你自己的手机。",
   "agent.phone.from": "来自 {name}",
   "agent.phone.answered": "已在 {name} 上回答",
-  "settings.phone.offline_note": "这台电脑睡眠、关机或 {term.appName} 关闭时，手机会将其显示为离线。"
+  "settings.phone.offline_note": "这台电脑睡眠、关机或 {term.appName} 关闭时，手机会将其显示为离线。",
+  "agent.phone.answered_elsewhere": "另一台设备已回答了这个问题。"
 }

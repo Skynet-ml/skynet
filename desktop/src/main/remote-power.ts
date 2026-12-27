@@ -185,6 +185,8 @@ export function handlePowerIpc(
     return state();
   });
   ipc.handle("remote:turn", (event, chat: unknown, running: unknown) => {
-    if (trusted(event) && typeof chat === "string" && typeof running === "boolean") awake.turn(chat, running);
+    if (!trusted(event) || typeof chat !== "string" || typeof running !== "boolean") return;
+    // The key of a cloud chat (frontend/src/shared/lib/api-route.ts). Its agent works on the server, not here.
+    if (!chat.startsWith("hosted:")) awake.turn(chat, running);
   });
 }

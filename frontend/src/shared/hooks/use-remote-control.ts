@@ -31,15 +31,18 @@ export interface PhoneControlBridge {
   setStartAtLogin: (on: boolean) => Promise<PhonePowerState | null>;
 }
 
-/** The bridge, or null in a web browser, on Linux and before the page mounts. */
+/** The bridge, or null in a web browser and on Linux. */
+export function phoneControlBridge(): PhoneControlBridge | null {
+  if (typeof window === "undefined" || !isLocalMode()) return null;
+  const desktop = (window as { skynetDesktop?: { phoneControl?: PhoneControlBridge } })
+    .skynetDesktop;
+  return desktop?.phoneControl ?? null;
+}
+
+/** The bridge, and null before the page mounts, so that the server render is the same. */
 export function usePhoneControlBridge(): PhoneControlBridge | null {
-  // The bridge is on `window`, so read it after mount to keep the server render the same.
   const [bridge, setBridge] = React.useState<PhoneControlBridge | null>(null);
-  React.useEffect(() => {
-    const desktop = (window as { skynetDesktop?: { phoneControl?: PhoneControlBridge } })
-      .skynetDesktop;
-    setBridge((isLocalMode() && desktop?.phoneControl) || null);
-  }, []);
+  React.useEffect(() => setBridge(phoneControlBridge()), []);
   return bridge;
 }
 

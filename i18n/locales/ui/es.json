@@ -5935,7 +5935,7 @@
   "settings.phone.git.label": "Git en el teléfono",
   "settings.phone.git.description": "El teléfono puede hacer commit y push en las carpetas permitidas. Los hooks y los ajustes de Git de estos proyectos pueden ejecutar programas.",
   "settings.phone.route.label": "Conexión local",
-  "settings.phone.route.description": "El teléfono puede conectarse directamente a este ordenador. Esto abre un puerto cifrado en cada red a la que se une este ordenador. Tu sistema puede preguntar por el cortafuegos. En Windows, permite solo redes privadas. Si lo rechazas, el teléfono sigue conectándose a través de nuestro servidor.",
+  "settings.phone.route.description": "El teléfono puede conectarse directamente a este ordenador. Esto abre un puerto cifrado en cada red a la que se une este ordenador. Tu sistema puede preguntar por el cortafuegos. En Windows, permite solo redes privadas. Si lo rechazas, el teléfono sigue conectándose a través de nuestro servidor. Esta vía necesita el servidor de {term.appName} al menos una vez cada 24 horas y después de cada inicio de la app.",
   "settings.phone.session_approval.label": "«Permitir en esta sesión» en el teléfono",
   "settings.phone.session_approval.description": "Un teléfono vinculado puede entonces permitir que un agente ejecute todos los comandos sin preguntar, hasta que termine su sesión.",
   "settings.phone.awake.label": "Mantener este ordenador activo mientras trabaja un agente",
@@ -5956,5 +5956,6 @@
   "settings.phone.pair.description": "Vincula solo tu propio teléfono.",
   "agent.phone.from": "Desde {name}",
   "agent.phone.answered": "Respondido en {name}",
-  "settings.phone.offline_note": "Cuando este ordenador está en reposo o apagado, o {term.appName} está cerrado, el teléfono lo muestra sin conexión."
+  "settings.phone.offline_note": "Cuando este ordenador está en reposo o apagado, o {term.appName} está cerrado, el teléfono lo muestra sin conexión.",
+  "agent.phone.answered_elsewhere": "Otro dispositivo ya ha respondido a esta pregunta."
 }

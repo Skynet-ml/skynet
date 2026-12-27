@@ -36,6 +36,7 @@ import { TooltipButton } from "@/shared/ui/tooltip-button";
 import { useRememberedCount, useSkeletonRows } from "@/shared/lib/layout-hint";
 import { msg, formatMsg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
+import { isLocalMode } from "@/shared/lib/runtime-env";
 import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
 import {
   ApiError,
@@ -80,15 +81,21 @@ const SECURITY_KEY = "settings:security";
 
 /** Start the security read before the tab opens, so the tab shows it at once. */
 export function prefetchSecurity(): void {
+  if (isLocalMode()) return;
   void prefetchResource(SECURITY_KEY, getSecurityStatus).catch(() => undefined);
   prefetchLinkedMacs();
 }
 
 /**
- * Settings → Security: authenticator-app two-factor enrollment and passkey
- * management.
+ * Settings → Security. The local user of the desktop app is a placeholder with no
+ * sign-in of its own, so there the tab holds only phone control.
  */
 export function SecurityTab() {
+  return isLocalMode() ? <PhoneControlSection formatDate={formatDate} /> : <AccountSecurity />;
+}
+
+/** Authenticator-app two-factor enrollment and passkey management. */
+function AccountSecurity() {
   const {
     data: status,
     failed: loadFailed,
@@ -243,16 +250,7 @@ export function SecurityTab() {
       }
     />
   );
-  // Phone control needs no account data, so a person can stop a phone also when this read fails. The key keeps
-  // its state when the rest of the tab comes in.
-  const phoneControl = <PhoneControlSection key="phone-control" formatDate={formatDate} />;
-  if (!status)
-    return (
-      <div className="space-y-1">
-        {loadError || <SettingsRowsSkeleton rows={skeletonRows} inline />}
-        {phoneControl}
-      </div>
-    );
+  if (!status) return loadError || <SettingsRowsSkeleton rows={skeletonRows} inline />;
 
   return (
     <div className="space-y-1">
@@ -424,8 +422,6 @@ export function SecurityTab() {
       <ConnectedAccounts identities={status.identities ?? []} onChange={refresh} />
 
       <LinkedMacsSection formatDate={formatDate} />
-
-      {phoneControl}
 
       <Dialog open={totpSetup !== null} onOpenChange={(open) => !open && closeTotpDialog()}>
         <DialogContent

@@ -358,6 +358,28 @@ test("a user message keeps the name of the phone that sent it, and no other row 
   }
 });
 
+test("a saved reply says which phone answered, at the place of the call", async () => {
+  const realFetch = globalThis.fetch;
+  const call = { id: "a1", tool: "Bash", status: "done", startedAt: 1000, endedAt: 2000 };
+  const answer = (id: string, answered_by: unknown) => ({ id, kind: "approval", title: "ls", approved: true, answered_by });
+  const row = (role: string, answers: unknown) => ({ role, content: "hi", created_at: ROW.created_at, tool_calls: [call], answers });
+  const messages = [
+    row("assistant", [answer("a1", "computer"), answer("q1", "My iPhone"), answer("q2", "My iPhone"), answer("q3", ""), null]),
+    row("user", [answer("a1", "My iPhone")]),
+    row("assistant", "odd"),
+  ];
+  globalThis.fetch = async () =>
+    Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
+  try {
+    const shared = await getSharedChat("t");
+    const notices = shared?.conversation.messages.map((m) => m.notices?.map(({ kind, at }) => [kind, at]));
+    // After the call that it allowed; the answers with no call are one line for each phone.
+    assert.deepEqual(notices, [[["answered_by", 1001], ["answered_by", undefined]], undefined, undefined]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("toSummary counts background work only when some runs", () => {
   assert.equal(toSummary({ ...ROW, background_running: 2 }).backgroundRunning, 2);
   assert.equal("backgroundRunning" in toSummary({ ...ROW, background_running: 0 }), false);

@@ -5935,7 +5935,7 @@
   "settings.phone.git.label": "Git no telemóvel",
   "settings.phone.git.description": "O telemóvel pode fazer commit e push nas pastas autorizadas. Os hooks e as definições de Git destes projetos podem executar programas.",
   "settings.phone.route.label": "Ligação local",
-  "settings.phone.route.description": "O telemóvel pode ligar-se diretamente a este computador. Isto abre uma porta encriptada em cada rede a que este computador se liga. O sistema pode perguntar sobre a firewall. No Windows, permita apenas redes privadas. Se recusar, o telemóvel continua a ligar-se através do nosso servidor.",
+  "settings.phone.route.description": "O telemóvel pode ligar-se diretamente a este computador. Isto abre uma porta encriptada em cada rede a que este computador se liga. O sistema pode perguntar sobre a firewall. No Windows, permita apenas redes privadas. Se recusar, o telemóvel continua a ligar-se através do nosso servidor. Esta forma precisa do servidor do {term.appName} pelo menos uma vez em cada 24 horas e após cada arranque da app.",
   "settings.phone.session_approval.label": "“Permitir nesta sessão” no telemóvel",
   "settings.phone.session_approval.description": "Um telemóvel emparelhado pode então permitir que um agente execute todos os comandos sem perguntar, até a sessão dele terminar.",
   "settings.phone.awake.label": "Manter este computador ativo enquanto um agente trabalha",
@@ -5956,5 +5956,6 @@
   "settings.phone.pair.description": "Emparelhe apenas o seu próprio telemóvel.",
   "agent.phone.from": "De {name}",
   "agent.phone.answered": "Respondido em {name}",
-  "settings.phone.offline_note": "Quando este computador está em suspensão ou desligado, ou o {term.appName} está fechado, o telemóvel mostra-o como offline."
+  "settings.phone.offline_note": "Quando este computador está em suspensão ou desligado, ou o {term.appName} está fechado, o telemóvel mostra-o como offline.",
+  "agent.phone.answered_elsewhere": "Outro dispositivo já respondeu a esta pergunta."
 }

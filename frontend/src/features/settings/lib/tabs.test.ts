@@ -142,6 +142,8 @@ void test("every row title in Settings is a search key of its tab", () => {
           return [
             ...(meta.rowKeys ?? []),
             ...(meta.macRowKeys ?? []),
+            ...(meta.phoneRowKeys ?? []),
+            ...(meta.phoneWordKeys ?? []),
             ...(meta.webRowKeys ?? []),
             ...(meta.linkedRowKeys ?? []),
             ...(meta.wordKeys ?? []),
@@ -203,6 +205,32 @@ void test("the global search lists each tab and row, only where it shows", async
           assert.equal(tabs.includes("billing"), linked, where);
         }
     assert.ok(!settingsSearchEntries(false, true).some((entry) => entry.tab === "admin"));
+
+    // Phone control draws its rows only in the desktop app of macOS and Windows, and most of them only while it is on.
+    const phone = SETTINGS_TABS.security;
+    for (const localMode of [false, true])
+      for (const bridge of [false, true]) {
+        Object.assign(globalThis, {
+          window: {
+            __APP_MESSAGES__: buildActiveCatalog("en"),
+            __APP_ENV__: { localMode },
+            // Linux has the desktop app and no phone control.
+            skynetDesktop: bridge ? { phoneControl: {} } : {},
+          },
+        });
+        const entries = settingsSearchEntries(false, true).filter((entry) => entry.tab === "security");
+        const drawn = localMode && bridge;
+        // In the desktop app the tab holds only phone control, so it shows only with it.
+        assert.equal(visibleSettingsTabs(false, true).includes("security"), !localMode || bridge);
+        assert.equal(entries.some((entry) => entry.label === msg("settings.security.totp.label")), !localMode);
+        const own = entries.find((entry) => entry.id === "security");
+        for (const key of phone.phoneRowKeys!)
+          assert.equal(entries.some((entry) => entry.label === msg(key)), drawn, key);
+        for (const key of phone.phoneWordKeys!) {
+          assert.ok(!entries.some((entry) => entry.label === msg(key)), key);
+          assert.equal(!!own && fuzzyScoreEntry(msg(key), own.label, own.keywords) > 0, drawn, key);
+        }
+      }
   } finally {
     Reflect.deleteProperty(globalThis, "window");
   }

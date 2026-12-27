@@ -130,6 +130,7 @@ const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
 const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
 const { msg } = await import("@/shared/lib/messages");
 const { PhoneControlSection } = await import("./PhoneControlSection");
+const { SecurityTab } = await import("./SecurityTab");
 
 const settle = (ms = 0) => React.act(() => new Promise<void>((r) => setTimeout(r, ms)));
 const click = async (element: Element | null | undefined) => {
@@ -158,7 +159,7 @@ afterEach(async () => {
 });
 after(() => dom.window.close());
 
-async function mount(state: Partial<RemoteControlState> | null = {}) {
+async function mount(state: Partial<RemoteControlState> | null = {}, node?: React.ReactElement) {
   limits = state && { ...LIMITS, ...state };
   const container = document.createElement("div");
   document.body.append(container);
@@ -166,7 +167,7 @@ async function mount(state: Partial<RemoteControlState> | null = {}) {
   await React.act(async () =>
     root.render(
       <TooltipProvider>
-        <PhoneControlSection formatDate={(iso) => iso.slice(0, 10)} />
+        {node ?? <PhoneControlSection formatDate={(iso) => iso.slice(0, 10)} />}
       </TooltipProvider>,
     ),
   );
@@ -193,6 +194,13 @@ void test("a page with no desktop app and a backend with no phone control show n
   page.skynetDesktop = { phoneControl: bridge };
   forgetResource("local:remote-control");
   assert.equal((await mount(null)).innerHTML, "");
+});
+
+void test("the Security tab of the desktop app shows phone control, and asks for no account data", async () => {
+  await mount({}, <SecurityTab />);
+  assert.ok(rowSwitch("settings.phone.label"));
+  assert.ok(!document.body.textContent!.includes(msg("settings.security.totp.label")));
+  assert.deepEqual(calls, []);
 });
 
 void test("while it is off, the section shows no limit and no pairing", async () => {

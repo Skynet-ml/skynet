@@ -14,7 +14,7 @@ import {
 } from "./use-seen-on-leave.ts";
 
 const stubs: Record<string, string> = {
-  "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
+  "react-toastify": "export const toast = { info(m) { (globalThis.toastInfos ??= []).push(m); }, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
     "export class ModelNotSentError extends Error {}" +
@@ -1314,10 +1314,13 @@ test("an approval and a question that a phone answered leave a line that names i
     assert.deepEqual(agent().pendingInputs, []);
     assert.deepEqual(lines(), ["answered_by", "answered_by"]);
 
-    // The person at the desk knows their own answer.
+    // An answer of the desk names no device. A phone can have any name.
     await act(() => h.onPendingApproval!(ask("a2")));
-    await act(() => h.onApprovalResolved!({ id: "a2", tool: "Bash", approved: true, answered_by: "computer" }));
+    await act(() => h.onApprovalResolved!({ id: "a2", tool: "Bash", approved: true }));
     assert.equal(lines().length, 2);
+    await act(() => h.onPendingApproval!(ask("a4")));
+    await act(() => h.onApprovalResolved!({ id: "a4", tool: "Bash", approved: true, answered_by: "computer" }));
+    assert.equal(lines().length, 3);
 
     // The desk answers too late: the phone's answer comes first, and the card must not come back.
     await act(() => h.onPendingApproval!(ask("a3")));
@@ -1754,6 +1757,40 @@ test("an answer after the time limit becomes the next message, once", async () =
   } finally {
     delete g.inputOutcome;
     await unmount();
+  }
+});
+
+test("an answer to a question that a phone answered is dropped, with no new message and no failure", async () => {
+  for (const eventFirst of [false, true]) {
+    const { agent, calls, act, unmount } = await mount();
+    const g = globalThis as { inputOutcome?: string; toastInfos?: string[]; toastErrors?: string[] };
+    g.inputOutcome = "answered";
+    g.toastInfos = [];
+    g.toastErrors = [];
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onUserInputRequest!(lateQuestion));
+      await act(async () => {
+        const answer = agent().answerInput("q1", { x: ["Hide it"] });
+        if (eventFirst) h.onUserInputResolved!("q1", false, "My iPhone");
+        assert.equal(await answer, true);
+      });
+      assert.deepEqual([...agent().pendingInputs, ...agent().lateInputs], []);
+      // The line of the event says it already.
+      assert.deepEqual(g.toastInfos, eventFirst ? [] : ["agent.phone.answered_elsewhere"]);
+      assert.deepEqual(g.toastErrors, []);
+      await act(() => {
+        h.onDone!(done);
+        calls[0]!.close();
+      });
+      assert.equal(calls.length, 1, "nothing goes as a new message");
+    } finally {
+      delete g.inputOutcome;
+      delete g.toastInfos;
+      delete g.toastErrors;
+      await unmount();
+    }
   }
 });
 

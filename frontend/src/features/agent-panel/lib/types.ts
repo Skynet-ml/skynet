@@ -301,6 +301,6 @@ export interface ApprovalResolvedPayload {
   note?: string;
   /** The auto-review denied this call before the user decided. */
   auto_review_denied?: boolean;
-  /** The device that gave the answer; "computer" is this desk. */
+  /** The phone that gave the answer; none when this desk did. */
   answered_by?: string;
 }

@@ -5935,7 +5935,7 @@
   "settings.phone.git.label": "Telefonda Git",
   "settings.phone.git.description": "Telefon izin verilen klasörlerde commit ve push yapabilir. Bu projelerin Git hook’ları ve Git ayarları program çalıştırabilir.",
   "settings.phone.route.label": "Yerel bağlantı",
-  "settings.phone.route.description": "Telefon bu bilgisayara doğrudan bağlanabilir. Bu, bilgisayarın katıldığı her ağda şifreli bir bağlantı noktası açar. Sisteminiz güvenlik duvarını sorabilir. Windows’ta yalnızca özel ağlara izin verin. Reddederseniz telefon yine sunucumuz üzerinden bağlanır.",
+  "settings.phone.route.description": "Telefon bu bilgisayara doğrudan bağlanabilir. Bu, bilgisayarın katıldığı her ağda şifreli bir bağlantı noktası açar. Sisteminiz güvenlik duvarını sorabilir. Windows’ta yalnızca özel ağlara izin verin. Reddederseniz telefon yine sunucumuz üzerinden bağlanır. Bu yol, en az 24 saatte bir ve uygulamanın her başlatılışından sonra {term.appName} sunucusuna ihtiyaç duyar.",
   "settings.phone.session_approval.label": "Telefonda “Bu oturum için izin ver”",
   "settings.phone.session_approval.description": "Eşleştirilmiş bir telefon bu durumda bir ajanın, oturumu bitene kadar her komutu sormadan çalıştırmasına izin verebilir.",
   "settings.phone.awake.label": "Ajan çalışırken bu bilgisayarı uyanık tut",
@@ -5956,5 +5956,6 @@
   "settings.phone.pair.description": "Yalnızca kendi telefonunuzu eşleştirin.",
   "agent.phone.from": "Gönderen: {name}",
   "agent.phone.answered": "{name} üzerinde yanıtlandı",
-  "settings.phone.offline_note": "Bu bilgisayar uykuda veya kapalıyken ya da {term.appName} kapalıyken telefon onu çevrimdışı gösterir."
+  "settings.phone.offline_note": "Bu bilgisayar uykuda veya kapalıyken ya da {term.appName} kapalıyken telefon onu çevrimdışı gösterir.",
+  "agent.phone.answered_elsewhere": "Başka bir cihaz bu soruyu zaten yanıtladı."
 }

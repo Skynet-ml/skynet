@@ -1249,7 +1249,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
       // The card of an approval or a question goes away, so this line says who answered it.
       const pushAnsweredBy = (device: string | undefined) => {
-        if (device && device !== "computer")
+        if (device)
           pushNotice({
             level: "info",
             kind: "answered_by",
@@ -2982,6 +2982,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // The CLI's own event can tell first that the answer arrived.
       if (outcome === "sent" || !entry) {
         patchEntry(null);
+        return true;
+      }
+      if (outcome === "answered") {
+        // The event that names the phone did not come yet, or its turn is over.
+        patchEntry(null);
+        toast.info(msg("agent.phone.answered_elsewhere"));
         return true;
       }
       const stopped = asked.state === "open" && turn?.signal.aborted;

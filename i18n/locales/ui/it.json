@@ -5935,7 +5935,7 @@
   "settings.phone.git.label": "Git sul telefono",
   "settings.phone.git.description": "Il telefono può eseguire commit e push nelle cartelle autorizzate. Gli hook e le impostazioni Git di questi progetti possono eseguire programmi.",
   "settings.phone.route.label": "Connessione locale",
-  "settings.phone.route.description": "Il telefono può connettersi direttamente a questo computer. Si apre così una porta crittografata su ogni rete a cui il computer si collega. Il sistema può fare una domanda sul firewall. Su Windows, consenti solo le reti private. Se rifiuti, il telefono si connette comunque tramite il nostro server.",
+  "settings.phone.route.description": "Il telefono può connettersi direttamente a questo computer. Si apre così una porta crittografata su ogni rete a cui il computer si collega. Il sistema può fare una domanda sul firewall. Su Windows, consenti solo le reti private. Se rifiuti, il telefono si connette comunque tramite il nostro server. Questa modalità richiede il server di {term.appName} almeno una volta ogni 24 ore e dopo ogni avvio dell’app.",
   "settings.phone.session_approval.label": "“Consenti per questa sessione” sul telefono",
   "settings.phone.session_approval.description": "Un telefono associato può quindi consentire a un agente di eseguire ogni comando senza chiedere, fino alla fine della sua sessione.",
   "settings.phone.awake.label": "Tieni attivo questo computer mentre un agente lavora",
@@ -5956,5 +5956,6 @@
   "settings.phone.pair.description": "Associa solo il tuo telefono.",
   "agent.phone.from": "Da {name}",
   "agent.phone.answered": "Risposta data su {name}",
-  "settings.phone.offline_note": "Quando questo computer è in stop o spento, o {term.appName} è chiuso, il telefono lo mostra offline."
+  "settings.phone.offline_note": "Quando questo computer è in stop o spento, o {term.appName} è chiuso, il telefono lo mostra offline.",
+  "agent.phone.answered_elsewhere": "Un altro dispositivo ha già risposto a questa domanda."
 }

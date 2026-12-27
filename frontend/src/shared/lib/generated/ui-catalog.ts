@@ -473,6 +473,7 @@ export type MessageKey =
   | "agent.pending.uncertain"
   | "agent.pending.uncertain_description"
   | "agent.phone.answered"
+  | "agent.phone.answered_elsewhere"
   | "agent.phone.from"
   | "agent.phone.not_on_phone"
   | "agent.phone.on"
