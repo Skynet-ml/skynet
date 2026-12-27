@@ -152,6 +152,8 @@ class RemoteComputerModel(Base):
     username: Mapped[str] = mapped_column(String(255), primary_key=True)
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     link_id: Mapped[str] = mapped_column(String(40), nullable=False, index=True)
+    # Random. It names the computer in a removal, so a phone that is not paired never gets ``id``.
+    removal_id: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
     public_key: Mapped[str] = mapped_column(String(128), nullable=False)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     platform: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -189,7 +191,7 @@ class RemoteAuditModel(Base):
     """One phone control action, kept for 90 days (SKY-1736).
 
     It never holds a text, code, an argument, a chat title or a folder name.
-    ``actor`` is ``web``, ``computer`` or the id of a :class:`RemotePhoneModel`.
+    ``actor`` is ``web``, ``computer``, the id of a :class:`RemotePhoneModel` or the link id of a phone.
     """
 
     __tablename__ = "remote_audit"

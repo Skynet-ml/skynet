@@ -19,13 +19,13 @@ from __future__ import annotations
 
 import secrets
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import ColumnElement, Engine, and_, delete, exists, func, select, update
 from sqlalchemy.orm import Session
 
-from ..api.desktop_auth import has_live_refresh_token
+from ..api.desktop_auth import REMOTE_SCOPE, has_live_refresh_token
 from ..api.errors import DomainError
 from ..api.phone_auth import CLIENT_KIND_DESKTOP
 from ..api.token_hashing import hash_api_token
@@ -152,7 +152,7 @@ def record_audit(
     Args:
         session: Open session; the caller commits.
         username: Owner of the computer.
-        actor: ``web``, ``computer`` or a pairing id.
+        actor: ``web``, ``computer``, a pairing id or the link id of a phone.
         computer: The computer id.
         command_type: The type of the action.
         result: Its result code.
@@ -199,8 +199,10 @@ def _lock_account(session: Session, username: str) -> None:
         raise DomainError("auth.invalid_token", status=401)
 
 
-def _end_pairings(session: Session, username: str, now: datetime, *clauses: ColumnElement[bool]) -> None:
-    """End each present pairing that a call of the computer replaces, with one audit row for each.
+def _end_pairings(
+    session: Session, username: str, now: datetime, *clauses: ColumnElement[bool], actor: str = ACTOR_COMPUTER
+) -> None:
+    """End each present pairing that a change of the computer ends, with one audit row for each.
 
     The caller holds the account lock. The computer must still confirm each removal.
 
@@ -209,6 +211,7 @@ def _end_pairings(session: Session, username: str, now: datetime, *clauses: Colu
         username: The account.
         now: Current UTC time.
         *clauses: Conditions that name the pairings.
+        actor: Who makes the change.
     """
     ended = session.scalars(
         update(RemotePhoneModel)
@@ -221,12 +224,34 @@ def _end_pairings(session: Session, username: str, now: datetime, *clauses: Colu
         record_audit(
             session,
             username,
-            actor=ACTOR_COMPUTER,
+            actor=actor,
             computer=computer,
             command_type="remove",
             result=RESULT_OK,
             now=now,
         )
+
+
+def _detach(
+    session: Session, row: RemoteComputerModel, now: datetime, *, actor: str = ACTOR_COMPUTER, command_type: str
+) -> None:
+    """Turn a computer off, take its link away and end its pairings.
+
+    The caller holds the account lock.
+
+    Args:
+        session: Open session; the caller commits.
+        row: The computer.
+        now: Current UTC time.
+        actor: Who makes the change.
+        command_type: The type for the audit row.
+    """
+    row.enabled = False
+    row.link_id = _NO_LINK
+    record_audit(
+        session, row.username, actor=actor, computer=row.id, command_type=command_type, result=RESULT_OK, now=now
+    )
+    _end_pairings(session, row.username, now, RemotePhoneModel.computer_id == row.id, actor=actor)
 
 
 def _detach_other_computers(session: Session, username: str, link_id: str, computer: str, now: datetime) -> None:
@@ -253,18 +278,7 @@ def _detach_other_computers(session: Session, username: str, link_id: str, compu
         .execution_options(populate_existing=True)
     ).all()
     for other in others:
-        other.enabled = False
-        other.link_id = _NO_LINK
-        record_audit(
-            session,
-            username,
-            actor=ACTOR_COMPUTER,
-            computer=other.id,
-            command_type="turn_off",
-            result=RESULT_OK,
-            now=now,
-        )
-        _end_pairings(session, username, now, RemotePhoneModel.computer_id == other.id)
+        _detach(session, other, now, command_type="turn_off")
 
 
 def _own_computer(session: Session, username: str, computer: str, link_id: str) -> RemoteComputerModel:
@@ -351,7 +365,8 @@ def register_computer(
 
     Raises:
         DomainError: 400 ``remote.challenge_invalid``, ``remote.invalid_key``
-            or ``remote.invalid_signature``; 401 when the account is gone; 409
+            or ``remote.invalid_signature``; 401 when the account is gone; 403
+            ``desktop.scope_missing`` when the computer was removed; 409
             ``remote.computer_limit``.
     """
     # One UPDATE decides, so two calls with one challenge cannot both pass.
@@ -380,6 +395,12 @@ def register_computer(
         raise DomainError("remote.invalid_signature", status=400) from error
 
     _lock_account(session, username)
+    # Again, under the lock: a removal of this computer took the scope while this call waited.
+    scopes = session.scalar(
+        select(DesktopLinkModel.scopes).where(DesktopLinkModel.id == link_id, *_live_link(now, phone=False))
+    )
+    if REMOTE_SCOPE not in (scopes or "").split():
+        raise DomainError("desktop.scope_missing", status=403, scope=REMOTE_SCOPE)
     _detach_other_computers(session, username, link_id, computer, now)
     # A computer that signed out or turned phone control off frees its place: no phone can use it.
     others = session.scalar(
@@ -398,6 +419,9 @@ def register_computer(
     if row is None:
         row = RemoteComputerModel(username=username, id=computer, public_key=public_key, created_at=now)
         session.add(row)
+    if row.link_id in (None, _NO_LINK):
+        # Also for a computer that comes back, so that a late repeat of its removal does nothing.
+        row.removal_id = f"rc_{uuid.uuid4()}"
     row.link_id = link_id
     row.name = name
     row.platform = platform
@@ -602,17 +626,64 @@ def confirm_removal(session: Session, username: str, computer: str, link_id: str
     if phone is None or phone.username != username or phone.computer_id != computer:
         raise DomainError("remote.phone_not_found", status=404)
     if phone.removal_confirmed_at is None:
-        phone.removed_at = phone.removed_at or now
-        phone.removal_confirmed_at = now
-        record_audit(
-            session,
-            username,
-            actor=ACTOR_COMPUTER,
-            computer=computer,
-            command_type="confirm_removal",
-            result=RESULT_OK,
-            now=now,
+        _confirm(session, phone, now)
+    session.commit()
+
+
+def _confirm(session: Session, phone: RemotePhoneModel, now: datetime) -> None:
+    """Mark a pairing as removed and confirmed.
+
+    Args:
+        session: Open session; the caller commits.
+        phone: The locked pairing.
+        now: Current UTC time.
+    """
+    phone.removed_at = phone.removed_at or now
+    phone.removal_confirmed_at = now
+    record_audit(
+        session,
+        phone.username,
+        actor=ACTOR_COMPUTER,
+        computer=phone.computer_id,
+        command_type="confirm_removal",
+        result=RESULT_OK,
+        now=now,
+    )
+
+
+def sync_phones(
+    session: Session, username: str, computer: str, link_id: str, phone_ids: Collection[str], now: datetime
+) -> None:
+    """Confirm the removal of each phone that the computer does not have any more.
+
+    A phone that the computer names keeps its state, so a phone that a person
+    removed stays removed.
+
+    Args:
+        session: Open session; committed here.
+        username: The account of the caller.
+        computer: The computer id.
+        link_id: The desktop link of the caller.
+        phone_ids: The contract ids of all phones that are paired on the computer.
+        now: Current UTC time.
+
+    Raises:
+        DomainError: 404 ``remote.computer_not_found``.
+    """
+    _own_computer(session, username, computer, link_id).last_seen_at = now
+    gone = session.scalars(
+        select(RemotePhoneModel)
+        .where(
+            RemotePhoneModel.username == username,
+            RemotePhoneModel.computer_id == computer,
+            RemotePhoneModel.removal_confirmed_at.is_(None),
+            RemotePhoneModel.phone_id.not_in(phone_ids),
         )
+        .order_by(RemotePhoneModel.id)
+        .with_for_update()
+    ).all()
+    for phone in gone:
+        _confirm(session, phone, now)
     session.commit()
 
 
@@ -708,4 +779,39 @@ def remove_phone(session: Session, username: str, phone_id: str, now: datetime, 
             result=RESULT_OK,
             now=now,
         )
+    session.commit()
+
+
+def remove_computer(session: Session, username: str, removal_id: str, now: datetime, *, actor: str) -> None:
+    """Remove a computer: it goes off, its pairings end and its place is free.
+
+    The link of the computer also loses the ``remote`` scope. The program on
+    the computer has the key and could prove it again by itself, so only a new
+    approval in the browser, by a person, can bring the computer back. The
+    link stays signed in for everything else.
+
+    Args:
+        session: Open session; committed here.
+        username: The account of the caller.
+        removal_id: The id from the list of the web or of a phone.
+        now: Current UTC time.
+        actor: ``web`` or the link id of a phone.
+
+    Raises:
+        DomainError: 401 when the account is gone; 404 ``remote.computer_not_found``.
+    """
+    _lock_account(session, username)
+    row = session.scalar(
+        select(RemoteComputerModel)
+        .where(RemoteComputerModel.username == username, RemoteComputerModel.removal_id == removal_id)
+        .with_for_update()
+    )
+    if row is None:
+        raise DomainError("remote.computer_not_found", status=404)
+    if row.link_id == _NO_LINK:
+        return
+    link = session.get(DesktopLinkModel, row.link_id, with_for_update=True, populate_existing=True)
+    if link is not None:
+        link.scopes = " ".join(scope for scope in link.scopes.split() if scope != REMOTE_SCOPE)
+    _detach(session, row, now, actor=actor, command_type="remove_computer")
     session.commit()

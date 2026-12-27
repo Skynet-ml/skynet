@@ -32,6 +32,7 @@ def upgrade() -> None:
         sa.Column("username", sa.String(length=255), primary_key=True),
         sa.Column("id", sa.String(length=64), primary_key=True),
         sa.Column("link_id", sa.String(length=40), nullable=False),
+        sa.Column("removal_id", sa.String(length=40), nullable=False, unique=True),
         sa.Column("public_key", sa.String(length=128), nullable=False),
         sa.Column("name", sa.String(length=128), nullable=False),
         sa.Column("platform", sa.String(length=16), nullable=False),

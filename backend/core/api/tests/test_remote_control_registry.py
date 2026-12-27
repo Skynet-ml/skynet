@@ -255,10 +255,12 @@ COMPUTER_CALLS = [
     ("POST", "/remote-control/computers/x/off"),
     ("GET", "/remote-control/computers/x/phones"),
     ("POST", "/remote-control/computers/x/phones"),
+    ("PUT", "/remote-control/computers/x/phones"),
     ("POST", "/remote-control/computers/x/phones/y/removed"),
 ]
-PHONE_CALLS = [("GET", "/remote-control/computers"), ("DELETE", "/remote-control/phones/y")]
-WEB_CALLS = [("GET", "/remote-control/devices"), ("DELETE", "/remote-control/phones/y")]
+REMOVALS = [("DELETE", "/remote-control/phones/y"), ("DELETE", "/remote-control/computers/z")]
+PHONE_CALLS = [("GET", "/remote-control/computers"), *REMOVALS]
+WEB_CALLS = [("GET", "/remote-control/devices"), *REMOVALS]
 
 
 def _credentials(engine: Engine) -> dict[str, dict[str, str]]:
@@ -291,7 +293,7 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
         for method in route.methods
     }
     named = {
-        (method, path.replace("/x", "/{computer_id}").replace("/y", "/{phone_id}"))
+        (method, path.replace("/x", "/{computer_id}").replace("/y", "/{phone_id}").replace("/z", "/{removal_id}"))
         for method, path in COMPUTER_CALLS + PHONE_CALLS + WEB_CALLS
     }
     assert served == named
@@ -314,19 +316,24 @@ def test_each_route_has_a_closed_list_of_callers(harness: Any) -> None:
     for caller, refused in refusals.items():
         for group, expected in refused.items():
             for method, path in calls[group]:
-                response = client.request(method, path, headers=headers[caller], json={} if method == "POST" else None)
+                response = client.request(
+                    method, path, headers=headers[caller], json={} if method in {"POST", "PUT"} else None
+                )
                 assert _answer(response) == expected, (caller, method, path)
-    # The shared removal route: only the web and a phone pass the credential check.
-    for caller, expected in {
-        "api_token": session_only,
-        "mac_chat": session_only,
-        "remote_mac": not_for_mac,
-        "web": (404, "remote.phone_not_found"),
-        "phone": (404, "remote.phone_not_found"),
-        "phone_chat": (404, "remote.phone_not_found"),
-    }.items():
-        response = client.delete("/remote-control/phones/y", headers=headers[caller])
-        assert _answer(response) == expected, caller
+    # The shared removal routes: only the web and a phone pass the credential check.
+    for (method, path), missing in zip(REMOVALS, ("remote.phone_not_found", "remote.computer_not_found"), strict=True):
+        for caller, expected in {
+            "none": (401, "auth.missing_token"),
+            "api_token": session_only,
+            "mac_chat": session_only,
+            "remote_mac": not_for_mac,
+            "plain_mac": not_for_mac,
+            "web": (404, missing),
+            "phone": (404, missing),
+            "phone_chat": (404, missing),
+        }.items():
+            response = client.request(method, path, headers=headers[caller])
+            assert _answer(response) == expected, (caller, path)
 
 
 def test_the_browser_gives_the_scope_and_a_refresh_never_adds_it(harness: Any) -> None:
@@ -554,6 +561,7 @@ def test_a_phone_sees_only_the_name_of_a_computer_that_it_is_not_paired_with(har
     _, key, phone, pairing_id = _paired(client, engine)
     row = client.get("/remote-control/computers", headers=phone.headers).json()[0]
     assert row.pop("last_seen_at") is not None
+    removal_id = row.pop("removal_id")
     assert row == {
         "name": "Studio Mac",
         "paired": True,
@@ -566,7 +574,10 @@ def test_a_phone_sees_only_the_name_of_a_computer_that_it_is_not_paired_with(har
     assert {name: value for name, value in stranger.items() if value is not None} == {
         "name": "Studio Mac",
         "paired": False,
+        # An opaque name for the removal only. It says nothing about the computer.
+        "removal_id": removal_id,
     }
+    assert key.id not in removal_id
     assert client.get("/remote-control/computers", headers=_phone_link(engine, BOB).headers).json() == []
 
 
@@ -796,6 +807,125 @@ def test_one_link_holds_one_computer(harness: Any) -> None:
     assert new.id not in back
 
 
+def _removal_id(client: TestClient, key: Key) -> str:
+    """Return the id that removes a computer, from the web list."""
+    return next(row["removal_id"] for row in _devices(client) if row["id"] == key.id)
+
+
+@pytest.mark.parametrize("caller", ["web", "paired phone", "other phone"])
+def test_a_person_removes_a_computer(harness: Any, caller: str) -> None:
+    """The removal ends its pairings and its access at once, and leaves the sign-in of the computer alone."""
+    client, engine = harness
+    link, key, phone, pairing_id = _paired(client, engine)
+    other = _phone_link(engine)
+    bystander, bystander_key = _computer(client, engine)
+    removal_id = _removal_id(client, key)
+    headers = {"web": _web(), "paired phone": phone.headers, "other phone": other.headers}[caller]
+    if caller != "web":
+        seen = client.get("/remote-control/computers", headers=headers).json()
+        assert removal_id in {row["removal_id"] for row in seen}
+    path = f"/remote-control/computers/{removal_id}"
+    for _ in range(2):
+        assert client.delete(path, headers=headers).status_code == 204
+    for who in (phone, other):
+        seen = client.get("/remote-control/computers", headers=who.headers).json()
+        assert [row["paired"] for row in seen] == [False]
+    assert [row["id"] for row in _devices(client)] == [bystander_key.id]
+    phones = f"/remote-control/computers/{key.id}/phones"
+    assert _answer(client.get(phones, headers=link.headers)) == (403, "desktop.scope_missing")
+    assert client.get("/desktop/v1/whoami", headers=link.headers).json()["scopes"] == ["identity", "sync"]
+    assert client.get(phones.replace(key.id, bystander_key.id), headers=bystander.headers).status_code == 200
+    with Session(engine) as session:
+        ended = session.get_one(RemotePhoneModel, pairing_id)
+        assert ended.removed_at is not None
+        assert ended.removal_confirmed_at is None
+    actor = {"web": "web", "paired phone": phone.id, "other phone": other.id}[caller]
+    assert _audit(engine).count((actor, key.id, "remove_computer")) == 1
+    assert _audit(engine).count((actor, key.id, "remove")) == 1
+
+
+def test_a_removed_computer_needs_a_new_approval_by_a_person(harness: Any) -> None:
+    """Its program cannot prove the key again by itself. A new browser approval can, and an old removal is then void."""
+    client, engine = harness
+    link, key, _, pairing_id = _paired(client, engine)
+    ready = _challenge(client, link)
+    old = _removal_id(client, key)
+    assert client.delete(f"/remote-control/computers/{old}", headers=_web()).status_code == 204
+    assert _answer(_register(client, link, key, challenge=ready)) == (403, "desktop.scope_missing")
+    assert _answer(client.post("/remote-control/challenge", headers=link.headers)) == (403, "desktop.scope_missing")
+
+    approved = Link(engine)
+    assert _register(client, approved, key).status_code == 200
+    rows = client.get(f"/remote-control/computers/{key.id}/phones", headers=approved.headers).json()
+    assert [(row["id"], row["removed"]) for row in rows] == [(pairing_id, True)]
+    # A late repeat of the first removal does not hit the computer that came back.
+    assert _answer(client.delete(f"/remote-control/computers/{old}", headers=_web())) == (
+        404,
+        "remote.computer_not_found",
+    )
+    assert [row["enabled"] for row in _devices(client)] == [True]
+
+
+def test_a_proof_that_waits_for_the_removal_does_not_bring_the_computer_back(harness: Any) -> None:
+    """The proof reads the scope again under the account lock, after its first check passed."""
+    client, engine = harness
+    link, key = _computer(client, engine)
+    value = _challenge(client, link)
+    message = registry.registration_message(pairing.read_base64(value), key.id, link.id)
+    assert client.delete(f"/remote-control/computers/{_removal_id(client, key)}", headers=_web()).status_code == 204
+    with Session(engine) as session, pytest.raises(DomainError) as refused:
+        registry.register_computer(
+            session,
+            ALICE,
+            link.id,
+            challenge=value,
+            public_key=key.public,
+            signature=key.sign(message),
+            name="Mac",
+            platform="mac",
+            now=datetime.now(UTC),
+        )
+    assert (refused.value.status_code, refused.value.code) == (403, "desktop.scope_missing")
+    assert _devices(client) == []
+
+
+def test_a_removed_computer_frees_its_place(harness: Any) -> None:
+    """With five computers, a new phone can remove one that it is not paired with, and the sixth then fits."""
+    client, engine = harness
+    for _ in range(5):
+        _computer(client, engine)
+    sixth = Link(engine)
+    assert _answer(_register(client, sixth, Key())) == (409, "remote.computer_limit")
+    phone = _phone_link(engine)
+    seen = client.get("/remote-control/computers", headers=phone.headers).json()
+    assert client.delete(f"/remote-control/computers/{seen[0]['removal_id']}", headers=phone.headers).status_code == 204
+    assert _register(client, sixth, Key()).status_code == 200
+
+
+def test_the_computer_syncs_its_list_of_phones(harness: Any) -> None:
+    """The phones that it does not name are removed and confirmed. A removed phone that it names stays removed."""
+    client, engine = harness
+    link, key = _computer(client, engine)
+    rows = [_pair(client, link, key, _phone_link(engine)).json() for _ in range(3)]
+    path = f"/remote-control/computers/{key.id}/phones"
+    kept, dropped, removed = rows
+    assert client.delete(f"/remote-control/phones/{removed['id']}", headers=_web()).status_code == 204
+    named = {"phone_ids": [kept["phone_id"], removed["phone_id"]]}
+    for _ in range(2):
+        assert client.put(path, headers=link.headers, json=named).status_code == 204
+    after = client.get(path, headers=link.headers).json()
+    assert [(row["id"], row["removed"]) for row in after] == [(kept["id"], False), (removed["id"], True)]
+    assert _audit(engine).count(("computer", key.id, "confirm_removal")) == 1
+    with Session(engine) as session:
+        assert session.get_one(RemotePhoneModel, dropped["id"]).removal_confirmed_at is not None
+    assert client.put(path, headers=link.headers, json={"phone_ids": ["rp_1"]}).status_code == 422
+    thief = Link(engine)
+    assert _answer(client.put(path, headers=thief.headers, json={"phone_ids": []})) == (
+        404,
+        "remote.computer_not_found",
+    )
+
+
 def test_key_changes_use_one_place_and_a_refused_key_changes_nothing(harness: Any) -> None:
     """Six keys on one link never reach the limit. A refusal at the limit keeps the present computers."""
     client, engine = harness
@@ -822,6 +952,8 @@ def test_another_account_sees_and_changes_nothing(harness: Any) -> None:
         ("POST", f"{base}/off", bob.headers),
         ("POST", f"{base}/phones/{pairing_id}/removed", bob.headers),
         ("DELETE", f"/remote-control/phones/{pairing_id}", _web(BOB)),
+        ("DELETE", f"/remote-control/computers/{_removal_id(client, key)}", _web(BOB)),
+        ("DELETE", f"/remote-control/computers/{_removal_id(client, key)}", _phone_link(engine, BOB).headers),
         ("DELETE", f"/remote-control/phones/{pairing_id}", _phone_link(engine, BOB).headers),
     ):
         assert client.request(method, path, headers=headers).status_code == 404, (method, path)
@@ -1014,6 +1146,27 @@ def test_one_link_keeps_one_computer_when_two_keys_register_and_a_phone_pairs(da
     with Session(database) as session:
         assert session.get_one(RemoteComputerModel, (ALICE, first.id)).enabled is False
         assert all(session.scalars(select(RemotePhoneModel.removed_at.is_not(None))))
+
+
+@pytest.mark.parametrize("attempt", range(4))
+def test_a_removal_and_a_proof_at_one_moment_leave_no_way_back(database: Engine, attempt: int) -> None:
+    """Whatever comes first, the removed computer is out and its link can prove nothing more."""
+    client = _app_client(database)
+    link, key, phone, _ = _paired(client, database)
+    value = _challenge(client, link)
+    path = f"/remote-control/computers/{_removal_id(client, key)}"
+    answers = _together(
+        [
+            lambda: client.delete(path, headers=_web()).status_code,
+            lambda: client.delete(path, headers=phone.headers).status_code,
+            lambda: _register(client, link, key, challenge=value).status_code,
+            lambda: _pair(client, link, key, phone).status_code,
+        ]
+    )
+    assert answers[:2] == [204, 204]
+    assert max(answers) < 500
+    assert _devices(client) == []
+    assert _answer(client.post("/remote-control/challenge", headers=link.headers)) == (403, "desktop.scope_missing")
 
 
 def test_one_challenge_passes_one_time_when_used_together(database: Engine) -> None:
