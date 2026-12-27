@@ -68,7 +68,6 @@ import { SETTINGS_DESCRIPTION_CLASS } from "@/shared/ui/settings-row";
 import { ByokJsonImport } from "./ByokJsonImport";
 import { MaskedKey } from "./MaskedKey";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
-import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 
@@ -358,7 +357,7 @@ function AddKeyForm({
         e.preventDefault();
         void handleSave();
       }}
-      className="mt-2.5 flex flex-col gap-2.5 ps-8 animate-in fade-in-0 slide-in-from-top-1 motion-reduce:animate-none"
+      className="mt-2.5 flex flex-col gap-2.5 ps-7 animate-in fade-in-0 slide-in-from-top-1 motion-reduce:animate-none"
     >
       <div className="rounded-xl border border-border/60 focus-within:border-ring">
         <div className="flex items-center gap-1.5 rounded-t-xl border-b border-border-subtle bg-muted px-3 py-1.5 text-[0.6875rem] font-semibold tracking-wide text-[var(--text-2)]">
@@ -573,7 +572,10 @@ function SavedKeyCard({
     const gone = deleteWithUndo({
       id,
       message: formatMsg("settings.keys.remove_undo", {
-        key: `${saved.label ? `${saved.label} · ` : ""}••••${saved.last4}`,
+        // A custom server can have no key; its address then names it.
+        key: [saved.label, saved.last4 ? `••••${saved.last4}` : saved.apiBase]
+          .filter(Boolean)
+          .join(" · "),
       }),
       failed: msg("settings.keys.remove_failed_toast"),
       send: async () => {
@@ -807,14 +809,18 @@ export function ByokKeysSection() {
   useByokErrorParam();
   const finishingOpenRouter = useOpenRouterFinishFragment();
   const routing = useByokRoutingState();
-  const { loading, failed, reload, keysFor } = useByokKeys();
+  const { loading, failed, reload, keys } = useByokKeys();
   const [retrying, setRetrying] = React.useState(false);
   const retry = () => {
     setRetrying(true);
     void reload().finally(() => setRetrying(false));
   };
   // Only the desktop app runs the models of a custom endpoint. Saved keys stay in reach everywhere.
-  const showCustom = isLocalMode() || keysFor(CUSTOM_PROVIDER_SLUG).length > 0;
+  // The row also stays after the last key goes: the focus is in it then.
+  const hasCustom = keys.some((key) => key.provider === CUSTOM_PROVIDER_SLUG);
+  const [hadCustom, setHadCustom] = React.useState(hasCustom);
+  if (hasCustom && !hadCustom) setHadCustom(true);
+  const showCustom = isLocalMode() || hasCustom || hadCustom;
   return (
     <ByokRoutingContext.Provider value={routing}>
       <div data-setup="model-keys" className="space-y-3">

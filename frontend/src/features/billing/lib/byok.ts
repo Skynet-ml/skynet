@@ -52,8 +52,8 @@ export interface ProviderKey {
 }
 
 /**
- * Names a deleted key while Undo is possible. The JSON import can put a new
- * secret under the id of a saved key, so the last digits tell the two apart.
+ * Names a deleted key while Undo is possible. A save can put a new secret
+ * under the id of a saved key, so the last digits tell the two apart.
  */
 export function heldKeyId(key: { id: string; last4: string }): string {
   return `key:${key.id}:${key.last4}`;
