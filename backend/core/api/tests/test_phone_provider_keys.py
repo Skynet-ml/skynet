@@ -83,7 +83,14 @@ class _Provider:
 
 @pytest.fixture
 def provider(monkeypatch: pytest.MonkeyPatch) -> _Provider:
-    """Put the fake in place of each provider call that a key route makes."""
+    """Put the fake in place of each provider call that a key route makes.
+
+    Args:
+        monkeypatch: Restores the real calls after the test.
+
+    Returns:
+        The fake provider.
+    """
     fake = _Provider()
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
     monkeypatch.setattr(byok_vault.httpx, "get", fake.get)
@@ -93,7 +100,15 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> _Provider:
 
 @pytest.fixture
 def server(walk: Any, provider: _Provider) -> tuple[TestClient, dict[str, Any], Engine]:
-    """Return the client, the token pair of the phone and a database with no key and a second person."""
+    """Prepare a database with no key and a second person.
+
+    Args:
+        walk: The client of the real app and the token pair of a phone.
+        provider: The fake provider, so that no key route makes a live call.
+
+    Returns:
+        The client, the token pair of the phone and the database.
+    """
     client, pair = walk
     engine = client.app.state.job_store.engine
     with Session(engine) as session, session.begin():
@@ -105,18 +120,43 @@ def server(walk: Any, provider: _Provider) -> tuple[TestClient, dict[str, Any], 
 
 
 def _add(client: TestClient, headers: dict[str, str], **extra: Any) -> Any:
-    """Send the add request of the phone, with more or other fields when given."""
+    """Send the add request of the phone.
+
+    Args:
+        client: Client of the real app.
+        headers: The bearer header of the caller.
+        **extra: More fields, or other values for the normal ones.
+
+    Returns:
+        The answer of the add route.
+    """
     return client.post(KEYS, headers=headers, json={"provider": "openai", "secret": MARKER, "label": "Work"} | extra)
 
 
 def _rows(engine: Engine) -> list[BillingProviderKeyModel]:
-    """Return each stored key row, also a deleted one."""
+    """Return each stored key row, also a deleted one.
+
+    Args:
+        engine: The database of the app.
+
+    Returns:
+        The rows of every account.
+    """
     with Session(engine, expire_on_commit=False) as session:
         return list(session.scalars(select(BillingProviderKeyModel)))
 
 
 def _store(engine: Engine, username: str, api_base: str | None = None) -> str:
-    """Store a verified key for an account with no provider call, and return its id."""
+    """Store a verified key for an account with no provider call.
+
+    Args:
+        engine: The database of the app.
+        username: The account that gets the key.
+        api_base: The custom endpoint of the key, when it has one.
+
+    Returns:
+        The id of the new key.
+    """
     key = SyncedKey(
         id="",
         provider="openai",
@@ -296,3 +336,22 @@ def test_the_mac_and_the_web_keep_every_field(server: Any, provider: _Provider, 
     assert (replaced.status_code, replaced.json()["id"]) == (200, added.json()["id"])
     order = client.post(f"{KEYS}/reorder", headers=headers, json={"ids": [added.json()["id"]]})
     assert order.status_code == 200
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_tests_and_deletes_a_custom_endpoint_key(
+    server: Any, provider: _Provider, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """A key with a custom endpoint from another client keeps its endpoint when a phone tests it."""
+    client, pair, engine = server
+    headers = _headers(form, pair)
+    base = "https://models.example.test/v1"
+    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *args, **kwargs: "8.8.8.8")
+    monkeypatch.setattr(byok_vault.httpx.Client, "get", lambda self, url, **kwargs: provider.get(url))
+    key_id = _store(engine, ALICE, api_base=base)
+    (listed,) = client.get(KEYS, headers=headers).json()["keys"]
+    assert (listed["id"], listed["api_base"]) == (key_id, base)
+    tested = client.post(f"{KEYS}/{key_id}/verify", headers=headers)
+    assert (tested.status_code, tested.json()["api_base"], provider.urls) == (200, base, [f"{base}/models"])
+    assert MARKER not in tested.text
+    assert client.delete(f"{KEYS}/{key_id}", headers=headers).json()["keys"] == []
