@@ -59,6 +59,7 @@ def hosted(monkeypatch: pytest.MonkeyPatch) -> FakeHosted:
     monkeypatch.setattr(settings, "hosted_api_url", API_ORIGIN)
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
     monkeypatch.setattr(hosted_link, "_TRANSPORT", fake.transport())
+    monkeypatch.setattr(hosted_link, "_OTHER_ACCOUNT", set())
     hosted_link.clear_used_states()
     return fake
 
