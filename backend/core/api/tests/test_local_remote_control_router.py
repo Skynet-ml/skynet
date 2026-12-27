@@ -49,6 +49,12 @@ _ROUTES = (
     ("POST", "/changes/c/confirm", {"proof": "x"}),
     ("DELETE", "/changes/c", None),
     ("GET", "/log", None),
+    ("POST", "/pairing", None),
+    ("GET", "/pairing/p", None),
+    ("DELETE", "/pairing/p", None),
+    ("POST", "/phones/p/disconnect", None),
+    ("GET", "/terminals", None),
+    ("DELETE", "/terminals/t", None),
 )
 
 

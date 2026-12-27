@@ -255,6 +255,11 @@ class ConversationMessage(BaseModel):
     commentary: str | None = None
     # The schedule that sent this user turn by itself, ``{"id", "title"}``, from router_metadata.
     scheduled: dict[str, str] | None = None
+    # The name of the paired phone that sent this user turn, from router_metadata; the desktop app only.
+    from_device: str | None = None
+    # Who answered the approvals and questions of the turn, from router_metadata; only while phone control was on.
+    # Each one is ``{id, kind, title, approved, answered_by}``, and a question has no ``approved``.
+    answers: list[dict[str, Any]] | None = None
     # True for a user message sent into a running turn, from router_metadata.
     steer: bool | None = None
     # The same text cut at the tool calls: ``{text, toolsBefore}`` per part, from router_metadata.
@@ -1331,6 +1336,8 @@ def conversation_detail(
                 proposed_plan=meta.get("proposed_plan"),
                 commentary=meta.get("commentary"),
                 scheduled=meta.get("scheduled"),
+                from_device=meta.get("from_device"),
+                answers=meta.get("answers"),
                 steer=is_steer(m) or None,
                 narration=meta.get("narration"),
                 todos=meta.get("todos"),

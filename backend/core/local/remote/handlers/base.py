@@ -1,0 +1,264 @@
+"""What the handler of a command group gets, and what it can answer (SKY-1706).
+
+A later issue fills one file of this folder. Its class ``Handler`` returns its commands from :meth:`GroupHandler.commands`,
+and the rest of the app then reports the group as built. The bridge checks the signature, the log and the limits
+before it calls a command. Immediately before the first effect, the command enters :meth:`CommandContext.commit`, so
+that a limit that changed in between wins.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass, field
+from typing import Any, ClassVar, Literal, Protocol
+
+from sqlalchemy import Engine
+
+from ....api.auth import AuthenticatedUser
+from ....remote_control.protocol import Code, Command, Result
+from ...chat_providers.base import ChatMode
+from ..policy import LimitError, Limits
+from ..turns import LiveTurn, LiveTurns, RemoteTurn, TurnSettings
+
+# Why a phone is gone: it did not come back in time, a person removed it, or phone control is off.
+PhoneEnd = Literal["ended", "removed", "off"]
+
+
+@dataclass(frozen=True)
+class AgentRoutes:
+    """The functions of the chat routes that the handlers call, as the desktop window does."""
+
+    # Starts a turn, and returns after its message is stored.
+    start: Callable[[RemoteTurn], Awaitable[LiveTurn]]
+    # Compacts a chat with its settings. It returns the code of an error, or an empty text.
+    compact: Callable[[str, str, TurnSettings], Awaitable[str]]
+    # The function of the route that stops a subagent or a command.
+    stop_subagent: Callable[..., Awaitable[Any]]
+
+
+@dataclass(frozen=True)
+class ComputerFacts:
+    """What a handler can tell a phone about this computer. The functions can block, except ``id`` and ``limits``."""
+
+    # The id that the pairing made from the key of the computer.
+    id: Callable[[], str]
+    # The name that the person knows from the system settings.
+    name: Callable[[], str]
+    # Empty when the desktop app did not tell it.
+    app_version: str
+    # Writes the limits as the phone gets them, a value of ``LIMITS``.
+    limits: Callable[[Limits], dict[str, Any]]
+    # A secret of 32 bytes for opaque ids. It stays the same, and is in the vault.
+    id_key: Callable[[], bytes]
+    # The models of the saved keys and of Skynet credit, as the model picker lists them. It can call the server.
+    model_menu: Callable[[], Sequence[Any]]
+
+
+@dataclass(frozen=True)
+class Services:
+    """What all handlers share."""
+
+    engine: Engine
+    job_store: Any
+    user: AuthenticatedUser
+    turns: LiveTurns
+    # Sends events to each open session of a phone, from any thread. A phone with no session gets nothing.
+    emit: Callable[[str, Sequence[Mapping[str, Any]]], None]
+    # Tells from memory whether a phone may use a group now.
+    is_allowed: Callable[[str, str], bool]
+    agent: Callable[[], AgentRoutes]
+    computer: ComputerFacts
+
+
+class Commit(Protocol):
+    """Hold back changes of the limits around the first effect of a command."""
+
+    def __call__(self, mode: str | None = None) -> AbstractContextManager[None]:
+        """Enter the block after a new check of the limits.
+
+        Args:
+            mode: The mode of the turn that starts now, or ``None`` for the mode of the chat.
+
+        Returns:
+            The block.
+        """
+        ...
+
+
+@dataclass
+class CommandContext:
+    """One command that the limits allow."""
+
+    command: Command
+    phone_id: str
+    device: str
+    username: str
+    limits: Limits
+    # The folder that the policy approved: the one of ``folder_id``, else the first folder of the chat.
+    folder: str | None
+    # The turns of the chat that run now, oldest first. ``events`` of each one is its event log.
+    turns: tuple[LiveTurn, ...]
+    # What the next turn of the chat runs with.
+    settings: TurnSettings
+    # Asks the limits again, and holds back each change of a limit until the block ends. Keep the block short, and do
+    # not wait for the event loop in it. It raises ``LimitError``. A command that starts a turn gives its mode.
+    commit: Commit = field(repr=False)
+    # Runs a function on the event loop after the result went to the phone.
+    then: Callable[[Callable[[], None]], None] = field(repr=False)
+    # The open session of the phone. Only ``chats`` uses it.
+    session: Any = field(repr=False)
+    # What the row of the local log keeps for the person, such as ``mode``, ``folder`` and ``branch``. Never a text of the chat.
+    detail: dict[str, str] = field(default_factory=dict, repr=False)
+
+    @property
+    def body(self) -> dict[str, Any]:
+        """Return the body of the command."""
+        return self.command.body
+
+    @property
+    def turn(self) -> LiveTurn | None:
+        """Return the running turn that the command names, or ``None`` when it is over or is of another chat."""
+        return next((turn for turn in self.turns if turn.id == self.command.turn_id and not turn.ended), None)
+
+    @property
+    def running_mode(self) -> ChatMode | None:
+        """Return the widest mode of the turns that run in the chat, or ``None`` when none runs."""
+        modes = [turn.settings.mode for turn in self.turns if not turn.ended]
+        return max(modes, key=list(ChatMode).index) if modes else None
+
+
+# A plain function runs in a worker thread. A coroutine function runs on the event loop.
+Run = Callable[[CommandContext], Result | Awaitable[Result]]
+
+
+class GroupHandler:
+    """The handler of one group. A group with no command answers ``not_supported``."""
+
+    group: ClassVar[str]
+    # These commands do not wait for the earlier commands of the same phone and group.
+    urgent: ClassVar[frozenset[str]] = frozenset()
+
+    def __init__(self, services: Services) -> None:
+        """Keep the shared services.
+
+        Args:
+            services: The services.
+        """
+        self.services = services
+
+    def commands(self) -> Mapping[str, Run]:
+        """Return the function of each command that is built."""
+        return {}
+
+    def policy_folder(self, command: Command, limits: Limits) -> str | None:
+        """Name a folder that the body names in another way than with ``folder_id``. It runs in a worker thread.
+
+        Args:
+            command: The command, for example ``terminal.input``, or ``new_chat.start`` with a repository.
+            limits: The limits of the user. The policy checks the folder after this.
+
+        Returns:
+            The path for the limits, or ``None``.
+        """
+        return None
+
+    def limit_refused(self, error: LimitError, command: Command) -> Result:
+        """Write the answer for a command that the limits refused.
+
+        Args:
+            error: The refusal. Its reason can tell that a hidden chat or folder exists, so a handler passes on only
+                what the phone knows already.
+            command: The command.
+
+        Returns:
+            ``not_allowed`` with no reason.
+        """
+        return Result(Code.NOT_ALLOWED)
+
+    def phone_ended(self, phone_id: str, reason: PhoneEnd) -> None:
+        """End what a phone left here. It runs in a worker thread, and not after a short network change.
+
+        Args:
+            phone_id: The phone.
+            reason: Why it is gone.
+        """
+
+    def desk_message(self, chat_id: str, request: Any) -> None:
+        """Learn the settings of a message from the desktop window. It runs in a worker thread.
+
+        Args:
+            chat_id: The chat.
+            request: The ``GeneralistAgentRequest``.
+        """
+
+    def turn_ended(self, turn: LiveTurn) -> None:
+        """Learn that a turn ended and its reply is stored. It runs on the event loop and must not block.
+
+        Args:
+            turn: The turn.
+        """
+
+    def settings(self, chat_id: str) -> TurnSettings | None:
+        """Return the settings that this group keeps for a chat. It runs in a worker thread.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The settings, or ``None`` when it keeps none. Then the last message of the chat decides.
+        """
+        return None
+
+    def snapshot_fields(self, chat_id: str, messages: Sequence[Any], running: bool) -> Mapping[str, Any]:
+        """Add optional fields of this group to a snapshot, such as ``plan``. It runs in a worker thread.
+
+        Args:
+            chat_id: The chat.
+            messages: The ``ConversationMessage`` values of the chat.
+            running: Whether a turn runs.
+
+        Returns:
+            The fields.
+        """
+        return {}
+
+    def name_card(self, turn: LiveTurn, event: dict[str, Any]) -> dict[str, Any]:
+        """Add ``subagent`` with ``id`` and ``name`` to a request of a subagent. It runs in a worker thread.
+
+        Args:
+            turn: The running turn, with its events.
+            event: The ``pending_approval`` or ``user_input_request`` event, whose data has a ``parent_id``.
+
+        Returns:
+            The event.
+        """
+        return event
+
+    def terminals(self) -> list[dict[str, str]]:
+        """List the open terminals of the phones for the desk.
+
+        Returns:
+            ``id``, ``phone_id``, ``phone_name``, ``folder_name`` and ``opened_at`` of each one.
+        """
+        return []
+
+    def end_terminal(self, terminal_id: str) -> None:
+        """End a terminal of a phone for the person at the desk.
+
+        Args:
+            terminal_id: The terminal.
+        """
+
+
+def failed(reason: str, message: str = "") -> Result:
+    """Build the answer for work that did not succeed.
+
+    Args:
+        reason: A short word.
+        message: A plain text for the person.
+
+    Returns:
+        The result.
+    """
+    return Result(Code.FAILED, reason=reason, message=message)
