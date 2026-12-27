@@ -293,7 +293,9 @@ export interface TurnLists {
  * A record from after the turn's start is of a newer list or sign-in, so it stays.
  */
 export function noteTurnRefusal(turn: TurnLists | null, code?: string, params?: Record<string, unknown>): void {
-  if (!turn || code !== I18N_KEY.AGENT_CLI_ACCOUNT_SIGNED_OUT) return;
+  const signedOut =
+    code === I18N_KEY.AGENT_CLI_ACCOUNT_SIGNED_OUT || code === I18N_KEY.AGENT_CLI_ACCOUNT_SIGNED_OUT_UNKNOWN;
+  if (!turn || !signedOut) return;
   const cli = String(params?.provider);
   const key = recordKey(cli, turn.accounts);
   const record = hostCliRecords.get(key);

@@ -8,12 +8,12 @@ import { TooltipProvider } from "@/shared/ui/primitives/tooltip";
 import {
   LocaleProvider,
   MessagesShim,
-  OfflineNotice,
   SessionProvider,
   TelemetryProvider,
   ThemeProvider,
   ToastContainer,
 } from "@/shared/providers";
+import { OfflineScreen } from "@/shared/layout/offline-screen";
 import { SplashScreen } from "@/shared/layout/splash-screen";
 import { ExperienceProvider } from "@/features/experience";
 import { UserPrefsProvider, SettingsModalProvider, SettingsModal } from "@/features/settings";
@@ -247,7 +247,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
             <TelemetryProvider />
             <StorageQuotaModalHost />
             <ToastContainer />
-            <OfflineNotice />
+            <OfflineScreen />
             <PreflightNotifications />
           </LocaleProvider>
         </DeviceClassProvider>

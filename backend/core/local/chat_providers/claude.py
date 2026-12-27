@@ -37,7 +37,7 @@ from typing import Any, Literal
 
 from core.async_tasks import log_failure
 from core.config import settings
-from core.local import cli_settings, tool_images
+from core.local import claude_policy, cli_settings, tool_images
 from core.local.chat_providers import kept_clis
 from core.local.chat_providers.base import (
     USER_AWAY,
@@ -954,7 +954,7 @@ def prompt_content(prompt: str, attachments: tuple[Attachment, ...]) -> list[dic
 
 
 # Where an organization's managed settings live on a Mac.
-_MANAGED_SETTINGS_DIR = Path("/Library/Application Support/ClaudeCode")
+_MANAGED_SETTINGS_DIR = claude_policy.MANAGED_FOLDER
 # Claude Code keeps a project folder name up to this length as it is.
 _PROJECT_NAME_MAX = 200
 
@@ -3992,9 +3992,7 @@ def _auto_mode_disabled(folder: Mapping[str, str]) -> bool:
     """
     config_dir = _config_dir({**claude_env(), **folder})
     files = [
-        _MANAGED_SETTINGS_DIR / "managed-settings.json",
-        *sorted((_MANAGED_SETTINGS_DIR / "managed-settings.d").glob("*.json")),
-        config_dir / "remote-settings.json",
+        *claude_policy.policy_files(_MANAGED_SETTINGS_DIR, config_dir),
         config_dir / "settings.json",
     ]
     for path in files:

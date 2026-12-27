@@ -73,10 +73,20 @@ function cliOfModel(model: string | null | undefined): string | null {
   return provider in HOST_CLI_PROVIDERS || provider.startsWith("acp:") ? provider : null;
 }
 
-function accountText(account: TurnAccount | null | undefined): string | null {
+/** The email or name that the turn itself holds, where this computer's accounts are not known. */
+export const storedAccountText = (account: TurnAccount) => account.email || account.name || null;
+
+/** What to show for a turn's CLI account now; null when nobody can tell. */
+export const CliAccountTextContext =
+  React.createContext<(account: TurnAccount) => string | null>(storedAccountText);
+
+function accountText(
+  account: TurnAccount | null | undefined,
+  cliText: (account: TurnAccount) => string | null,
+): string | null {
   if (!account) return null;
   if (account.kind === "managed") return msg("agent.model_menu.group_credits");
-  if (account.kind === "cli") return account.email || account.name || null;
+  if (account.kind === "cli") return cliText(account);
   const slug = account.provider;
   // modelLabName names model labs: OpenRouter is no lab, and a custom endpoint has only the user's name.
   const provider =
@@ -97,6 +107,7 @@ function responseRows(
   model: string | null | undefined,
   servedModel: string | null | undefined,
   stats: TurnStats | null | undefined,
+  cliText: (account: TurnAccount) => string | null,
 ): InfoRow[] {
   const locale = getActiveIntlLocale();
   const row = (
@@ -129,7 +140,7 @@ function responseRows(
     ...(stats?.private
       ? []
       : [
-          row(Envelope, "localUsage.account", accountText(account), "auto"),
+          row(Envelope, "localUsage.account", accountText(account, cliText), "auto"),
           ...(isCli ? [row(Crown, "localUsage.plan", account?.plan, "auto")] : []),
         ]),
     row(ArrowDown, "shared.agent.info.input_tokens", count(stats?.inputTokens)),
@@ -164,9 +175,10 @@ export function MessageActions({
   className,
 }: MessageActionsProps) {
   const { copied, copy } = useCopyToClipboard();
+  const cliText = React.useContext(CliAccountTextContext);
 
   // An older message can hold neither, and a card of "Unknown" alone says nothing.
-  const rows = model || stats ? responseRows(model, servedModel, stats) : [];
+  const rows = model || stats ? responseRows(model, servedModel, stats, cliText) : [];
 
   // An aria-label only, so the retry audit's visible-text rule does not apply.
   const regenerateLabel = msg("shared.agent.regenerate");

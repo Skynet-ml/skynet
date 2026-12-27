@@ -13,7 +13,6 @@ import base64
 import importlib
 import io
 import json
-import os
 import subprocess
 import sys
 import tarfile
@@ -46,6 +45,8 @@ from core.sandbox.providers.docker import (
 )
 from core.sandbox.resources import ResourceMode, ResourceRequest, SandboxSpec
 from core.sandbox.tests.test_environment import SandboxEnvironmentContract
+from core.sandbox.transfer import UnsafeArchiveError
+from core.service_gateway.agents.command_groups import process_alive
 from core.storage.models import Base
 from core.storage.run_call_store import SECRET_MASK, PostgresRunCallStore
 from core.worker.scoped_relay import CallRecorder
@@ -726,18 +727,12 @@ def test_a_strict_digest_reference_is_accepted(image: str) -> None:
     assert digest_image(image)
 
 
-async def test_a_pull_past_its_limit_names_the_subcommand(tmp_path: Path) -> None:
-    """Check that the time-out of a pull with its own config names ``pull``, not a global option.
-
-    Args:
-        tmp_path: A folder for the fake Docker CLI.
-    """
-    cli = tmp_path / "docker"
-    cli.write_text("#!/bin/sh\nexec sleep 60\n")
-    cli.chmod(0o755)
-    args = ["--config", str(tmp_path), "-H", "unix:///var/run/docker.sock", "pull", USER_IMAGE]
+async def test_a_pull_past_its_limit_names_the_subcommand() -> None:
+    """Check that the time-out of a pull after a global option names ``pull``, not the option."""
+    # ``-c`` is Docker's context option and Python's code option, so Python is a slow Docker CLI on each system.
+    args = ["-c", "import time; time.sleep(60)", "pull", USER_IMAGE]
     with pytest.raises(SandboxInfraError, match=r"^docker pull did not finish"):
-        await docker_provider._docker(str(cli), args, cli_seconds=0.2, kill_on_cancel=True)
+        await docker_provider._docker(sys.executable, args, cli_seconds=0.2, kill_on_cancel=True)
 
 
 @pytest.mark.parametrize(
@@ -759,26 +754,27 @@ def test_the_subcommand_of_a_docker_call(args: list[str], subcommand: str) -> No
     assert docker_provider._subcommand(args) == subcommand
 
 
-async def test_a_cancel_kills_the_pull_at_once(tmp_path: Path) -> None:
+async def test_a_cancel_kills_the_pull_at_once(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Check that a cancel during a slow pull kills the Docker CLI and starts no box.
 
+    The program is Python itself. It gets the subcommand first and so runs the file of that name.
+
     Args:
-        tmp_path: A folder for the fake Docker CLI.
+        monkeypatch: Pytest patch helper.
+        tmp_path: The folder for the fake subcommands, which becomes the current folder.
     """
     pid_file = tmp_path / "pull.pid"
     calls = tmp_path / "calls"
-    cli = tmp_path / "docker"
-    cli.write_text(
-        "#!/bin/sh\n"
-        f'echo "$*" >> "{calls}"\n'
-        'case "$1" in\n'
-        "  image) exit 1 ;;\n"
-        f'  pull) echo $$ > "{pid_file}"; exec sleep 60 ;;\n'
-        "esac\n"
-        "exit 0\n"
+    log = "import os, sys, time\nwith open('calls', 'a') as calls:\n    print(sys.argv[0], file=calls)\n"
+    (tmp_path / "image").write_text(f"{log}sys.exit(1)\n")
+    (tmp_path / "pull").write_text(
+        f"{log}with open('pid', 'w') as pid:\n    pid.write(str(os.getpid()))\n"
+        "os.replace('pid', 'pull.pid')\ntime.sleep(60)\n"
     )
-    cli.chmod(0o755)
-    start = asyncio.ensure_future(DockerEnvironment(_spec(image=USER_IMAGE), docker_bin=str(cli)).start())
+    for later in ("network", "run", "rm"):
+        (tmp_path / later).write_text(log)
+    monkeypatch.chdir(tmp_path)
+    start = asyncio.ensure_future(DockerEnvironment(_spec(image=USER_IMAGE), docker_bin=sys.executable).start())
     for _ in range(200):
         if await asyncio.to_thread(pid_file.exists):
             break
@@ -790,10 +786,13 @@ async def test_a_cancel_kills_the_pull_at_once(tmp_path: Path) -> None:
         await start
     assert time.monotonic() - began < 10
     pid = int(await asyncio.to_thread(pid_file.read_text))
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
-    lines = (await asyncio.to_thread(calls.read_text)).splitlines()
-    assert [line.split()[0] for line in lines] == ["image", "pull"]
+    # A Windows venv starts Python through a launcher, so the recorded child can end just after the CLI.
+    for _ in range(200):
+        if not process_alive(pid):
+            break
+        await asyncio.sleep(0.05)
+    assert not process_alive(pid)
+    assert (await asyncio.to_thread(calls.read_text)).split() == ["image", "pull"]
 
 
 def _box_with_fake_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, script: str) -> DockerEnvironment:
@@ -1087,8 +1086,13 @@ def _box_archive(kind: str) -> bytes:
     """Build the tar stream that a hostile box could send for ``out.txt``.
 
     Args:
-        kind: ``directory`` sends ``out.txt`` as a directory, ``symlink`` as a
-            link to another member, and ``missing`` sends only another file.
+        kind: ``directory`` sends ``out.txt`` as a directory, ``symlink`` and
+            ``hardlink`` as a link to another member, ``symlink-then-file``
+            as a link and then as a file, ``loop`` as a link to itself,
+            ``two-loop`` as a link to a link back, and ``missing`` sends only
+            another file. ``file-and-loop`` sends the file and a link to
+            itself beside it. ``unsafe`` sends the file and a member outside the folder,
+            and ``unsafe-link`` sends ``out.txt`` as a link to a path outside it.
 
     Returns:
         The uncompressed tar bytes.
@@ -1103,17 +1107,64 @@ def _box_archive(kind: str) -> bytes:
             info.type = tarfile.DIRTYPE
             info.mode = 0o755
             archive.addfile(info)
-        elif kind == "symlink":
+        elif kind in ("symlink", "hardlink", "symlink-then-file"):
             info = tarfile.TarInfo("out.txt")
-            info.type = tarfile.SYMTYPE
+            info.type = tarfile.LNKTYPE if kind == "hardlink" else tarfile.SYMTYPE
             info.linkname = "other.txt"
             archive.addfile(info)
+        elif kind in ("loop", "two-loop", "file-and-loop"):
+            loop = {
+                "loop": {"out.txt": "out.txt"},
+                "two-loop": {"out.txt": "back", "back": "out.txt"},
+                "file-and-loop": {"beside": "beside"},
+            }
+            for link, link_target in loop[kind].items():
+                info = tarfile.TarInfo(link)
+                info.type = tarfile.SYMTYPE
+                info.linkname = link_target
+                archive.addfile(info)
+        elif kind == "unsafe-link":
+            info = tarfile.TarInfo("out.txt")
+            info.type = tarfile.SYMTYPE
+            info.linkname = "/etc/passwd"
+            archive.addfile(info)
+        if kind in ("symlink-then-file", "file-and-loop", "unsafe"):
+            archive.addfile(tarfile.TarInfo("out.txt"))
+        if kind == "unsafe":
+            archive.addfile(tarfile.TarInfo("../outside.txt"))
     return buffer.getvalue()
 
 
-@pytest.mark.parametrize("kind", ["directory", "symlink", "missing"])
+@pytest.fixture
+def no_unpack(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the test when code extracts an archive to the disk.
+
+    Args:
+        monkeypatch: Pytest patch helper.
+    """
+
+    def refuse(*args: Any, **kwargs: Any) -> None:
+        """Fail in place of ``tarfile``.
+
+        Args:
+            *args: The extraction arguments.
+            **kwargs: The extraction options.
+
+        Raises:
+            AssertionError: Always.
+        """
+        raise AssertionError("the box's archive went to the disk")
+
+    monkeypatch.setattr(tarfile.TarFile, "extract", refuse)
+    monkeypatch.setattr(tarfile.TarFile, "extractall", refuse)
+
+
+@pytest.mark.usefixtures("no_unpack")
+@pytest.mark.parametrize(
+    "kind", ["directory", "symlink", "hardlink", "symlink-then-file", "loop", "two-loop", "missing"]
+)
 async def test_download_refuses_an_archive_without_the_regular_file(fake_docker: _FakeDocker, kind: str) -> None:
-    """Raise SandboxInfraError when the box sends no regular file under the asked name.
+    """Raise SandboxInfraError when the box does not send one regular file under the asked name.
 
     Args:
         fake_docker: The Docker CLI recorder.
@@ -1123,6 +1174,34 @@ async def test_download_refuses_an_archive_without_the_regular_file(fake_docker:
     await env.start()
     fake_docker.answers["exec"] = _CliResult(0, _box_archive(kind), b"")
     with pytest.raises(SandboxInfraError, match="no regular file"):
+        await env.download_file("out.txt")
+
+
+@pytest.mark.usefixtures("no_unpack")
+async def test_download_reads_a_file_beside_a_link_loop(fake_docker: _FakeDocker) -> None:
+    """Read the asked file when the box also sends a link to itself.
+
+    Args:
+        fake_docker: The Docker CLI recorder.
+    """
+    env = DockerEnvironment(_spec())
+    await env.start()
+    fake_docker.answers["exec"] = _CliResult(0, _box_archive("file-and-loop"), b"")
+    assert await env.download_file("out.txt") == ""
+
+
+@pytest.mark.parametrize("kind", ["unsafe", "unsafe-link"])
+async def test_download_refuses_an_unsafe_member(fake_docker: _FakeDocker, kind: str) -> None:
+    """Raise UnsafeArchiveError, which permits no paid retry, when a member leaves the folder.
+
+    Args:
+        fake_docker: The Docker CLI recorder.
+        kind: Whether the asked file or a member beside it is unsafe.
+    """
+    env = DockerEnvironment(_spec())
+    await env.start()
+    fake_docker.answers["exec"] = _CliResult(0, _box_archive(kind), b"")
+    with pytest.raises(UnsafeArchiveError):
         await env.download_file("out.txt")
 
 

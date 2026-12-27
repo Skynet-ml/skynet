@@ -15,6 +15,7 @@ function parseAccount(raw: unknown): TurnAccount | null {
   return {
     kind: r.kind,
     provider: str(r.provider),
+    id: str(r.id),
     label: str(r.label),
     name: str(r.name),
     email: str(r.email),

@@ -21,12 +21,13 @@ from typing import Any
 
 from ....config import Settings
 from ....exceptions import ServiceError
-from ....i18n import t
-from ....platform_compat import new_group_kwargs
+from ....i18n import t, t_locale
+from ....local.cli_probe import DOCKER_NOT_INSTALLED, DOCKER_NOT_RUNNING, DOCKER_WINDOWS_CONTAINERS, docker_status
+from ....platform_compat import IS_WINDOWS, new_group_kwargs
 from ....sandbox.errors import SandboxFatalError
 from ....sandbox.local_image import bundled_image, ensure_bundled_image
 from . import sandbox_runtime as _sandbox_runtime
-from .container_sandbox import container_sandbox_unavailable_reason
+from .container_sandbox import container_sandbox_unavailable_reason, forget_container_probe
 
 # Re-exported: the scorer, agent and native runtimes and their tests import these names from here.
 from .sandbox_contract import (
@@ -169,6 +170,13 @@ logger = logging.getLogger(__name__)
 # vendor; the operator log at the point of detection names the package and env vars.
 _PACKAGE_MISSING = "The cloud sandbox is not available on this server."
 _CREDENTIALS_MISSING = "The cloud sandbox is not configured on this server."
+# The fixed Docker texts of ``docker_status`` on Windows, with their catalog codes.
+_WINDOWS_DOCKER_CODES = {
+    DOCKER_NOT_INSTALLED: "sandbox.docker_not_installed_windows",
+    DOCKER_NOT_RUNNING: "sandbox.docker_unavailable_windows",
+    DOCKER_WINDOWS_CONTAINERS: "sandbox.docker_windows_containers",
+}
+_DOCKER_CODES = ("sandbox.docker_not_installed", "sandbox.docker_unavailable", "sandbox.docker_image_missing")
 _CLI_TIMEOUT_SECONDS = 60.0
 _PROBE_TIMEOUT_SECONDS = 10.0
 # One catalog request asks for availability several times; a short-lived answer
@@ -208,6 +216,22 @@ def _docker(
         raise ServiceError(f"docker {args[0]} did not answer within {timeout:.0f}s.") from error
 
 
+def localized_sandbox_reason(reason: str | None, locale: str) -> str | None:
+    """Word a known Docker reason in the caller's locale.
+
+    A reason is cached and shared between callers, so the wording happens at response time.
+
+    Args:
+        reason: A reason from :func:`sandbox_unavailable_reason`, or ``None``.
+        locale: The caller's locale tag.
+
+    Returns:
+        The localized reason, or the unchanged one when it has no catalog code.
+    """
+    codes = _WINDOWS_DOCKER_CODES | {t(code): code for code in _DOCKER_CODES}
+    return t_locale(locale, codes[reason]) if reason in codes else reason
+
+
 def docker_sandbox_unavailable_reason(settings: Settings) -> str | None:
     """Explain why local Docker sandboxes cannot start, or return ``None``.
 
@@ -222,12 +246,13 @@ def docker_sandbox_unavailable_reason(settings: Settings) -> str | None:
     key = (settings.docker_bin, settings.local_sandbox_image or "", settings.local_sandbox_image_dir)
     now = time.monotonic()
     with _probe_cache_lock:
-        cached = _probe_cache.get(key)
+        cache = _probe_cache
+        cached = cache.get(key)
     if cached is not None and now - cached[0] < _PROBE_CACHE_SECONDS:
         return cached[1]
     reason = _probe_docker(settings)
     with _probe_cache_lock:
-        _probe_cache[key] = (time.monotonic(), reason)
+        cache[key] = (time.monotonic(), reason)
     return reason
 
 
@@ -241,16 +266,21 @@ def _probe_docker(settings: Settings) -> str | None:
         A user-facing reason, or ``None`` when the daemon runs and the image
         exists or the desktop app can load it.
     """
-    if shutil.which(settings.docker_bin) is None:
-        return t("sandbox.docker_unavailable")
-    try:
-        daemon = _docker(
-            settings.docker_bin, ["info", "--format", "{{.ServerVersion}}"], timeout=_PROBE_TIMEOUT_SECONDS
-        )
-    except ServiceError:
-        return t("sandbox.docker_unavailable")
-    if daemon.returncode != 0:
-        return t("sandbox.docker_unavailable")
+    if IS_WINDOWS:
+        reason = docker_status(settings)[1]
+        if reason is not None:
+            return reason
+    else:
+        if shutil.which(settings.docker_bin) is None:
+            return t("sandbox.docker_not_installed")
+        try:
+            daemon = _docker(
+                settings.docker_bin, ["info", "--format", "{{.ServerVersion}}"], timeout=_PROBE_TIMEOUT_SECONDS
+            )
+        except ServiceError:
+            return t("sandbox.docker_unavailable")
+        if daemon.returncode != 0:
+            return t("sandbox.docker_unavailable")
     image = settings.local_sandbox_image
     if not image and settings.local_sandbox_image_dir:
         # The first work that needs a box loads the image (SKY-1472). A check must answer fast, so it only looks.
@@ -264,10 +294,19 @@ def _probe_docker(settings: Settings) -> str | None:
     try:
         found = _docker(settings.docker_bin, ["image", "inspect", "--format", "{{.Id}}", image])
     except ServiceError:
-        return t("sandbox.docker_unavailable")
+        return DOCKER_NOT_RUNNING if IS_WINDOWS else t("sandbox.docker_unavailable")
     if found.returncode != 0:
         return t("sandbox.docker_image_missing")
     return None
+
+
+def forget_local_probes() -> None:
+    """Drop the kept answers, so the next availability check asks the local sandbox provider again."""
+    global _probe_cache
+    with _probe_cache_lock:
+        # A new dict, not clear: a probe that still runs then keeps its old answer in the old one.
+        _probe_cache = {}
+    forget_container_probe()
 
 
 def local_sandbox_unavailable_reason(settings: Settings) -> str | None:

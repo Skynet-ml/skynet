@@ -317,7 +317,7 @@ async def test_the_listing_asks_the_sign_in_of_the_chats_claude_account(
         monkeypatch: Signs only the added account in.
     """
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "accounts"))
-    work = cli_accounts.add("claude-code", "Work").id
+    work = cli_accounts.add("claude-code").id
     signed_in = cli_accounts.folder_env("claude-code", work)
 
     async def list_account_models(folder: dict[str, str]) -> list[ProviderModel]:

@@ -449,7 +449,7 @@ def test_custom_endpoint_pick_runs_on_its_saved_key(
 
     if with_openrouter:
         _save(_client(store))
-    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: None)
+    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: "8.8.8.8")
     monkeypatch.setattr(byok_vault.ProviderKeyVault, "_probe", lambda *_, **__: byok_vault.STATUS_VERIFIED)
     custom_key = "sk-silk-FAKE000000000000000000000001"
     byok_vault.ProviderKeyVault(engine=store.engine).save_key(
@@ -483,7 +483,7 @@ def test_custom_endpoint_pick_skips_a_key_that_cannot_run_it(
         groq_base: The URL saved with the Groq key: a foreign one or Groq's own.
         groq_first: Whether the Groq key is saved first.
     """
-    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: None)
+    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: "8.8.8.8")
     monkeypatch.setattr(byok_vault.ProviderKeyVault, "_probe", lambda *_, **__: byok_vault.STATUS_VERIFIED)
     store = SimpleNamespace(engine=_engine())
     vault = byok_vault.ProviderKeyVault(engine=store.engine)
@@ -515,7 +515,7 @@ def test_custom_endpoint_pick_runs_on_the_endpoint_that_lists_it(
         monkeypatch: Answers the endpoint check, the verify probe and the listings locally.
         custom_first: Whether the ``custom`` key is saved first.
     """
-    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: None)
+    monkeypatch.setattr(byok_vault, "_pinned_address", lambda *_, **__: "8.8.8.8")
     monkeypatch.setattr(byok_vault.ProviderKeyVault, "_probe", lambda *_, **__: byok_vault.STATUS_VERIFIED)
     secrets = {
         "https://a.example/v1": "sk-a-FAKE00000000000000000000000001",

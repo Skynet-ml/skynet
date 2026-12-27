@@ -204,7 +204,9 @@ void test("a sign-in deep link frames the preset connect button until the first 
       await React.act(() => new Promise((done) => setTimeout(done, 50)));
       const button = container.querySelector<HTMLButtonElement>('[data-mcp-connect="notion"]');
       assert.ok(button, "the Notion connect button shows");
-      assert.match(button.className, /ring-2/);
+      // The whole card gets the frame, and the button is inside it.
+      const card = button.closest("li")!;
+      assert.match(card.className, /ring-2/);
       const mask = () => document.body.querySelector(':scope > div[aria-hidden="true"].fixed');
       assert.ok(mask(), "the spotlight dims the page");
       // A boolean check: a failed equal on two jsdom nodes prints both trees and does not finish.
@@ -219,7 +221,7 @@ void test("a sign-in deep link frames the preset connect button until the first 
         );
       });
       assert.ok(!mask(), `${end} leaves the page dimmed`);
-      assert.doesNotMatch(button.className, /ring-2/, end);
+      assert.doesNotMatch(card.className, /ring-2/, end);
     } finally {
       await React.act(async () => root.unmount());
       container.remove();

@@ -51,7 +51,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..billing.budgets import CHUNK_CENTS, BudgetService
-from ..billing.byok_upstreams import resolve_upstream
+from ..billing.byok_upstreams import bearer_headers, resolve_upstream
 from ..billing.data_policy import DEFAULT_DATA_POLICY, DataPolicy, apply_data_policy
 from ..billing.mcp_broker import _pinned_address, _PinnedTransport
 from ..billing.model_dispatch import (
@@ -181,7 +181,7 @@ class LeaseModelClient:
         Raises:
             ValueError: When the source is not managed or BYOK, the model has no key, a BYOK call would owe a
                 Skynet fee, which this client cannot measure, the BYOK provider is not supported, or a custom
-                endpoint is not a public HTTPS address.
+                endpoint is not permitted: the hosted app takes public HTTPS addresses only.
         """
         source = config.get("token_source") or payload_token_source or TOKEN_SOURCE_MANAGED
         extra = dict(config.get("extra") or {})
@@ -228,8 +228,8 @@ class LeaseModelClient:
         if upstream.slug != "custom":
             self._client = client or httpx.Client(timeout=MODEL_TIMEOUT_SECONDS)
         else:
-            # The user names this host, so each call goes to the one public address that the check accepted.
-            address = _pinned_address(upstream.base_url, False, label="custom provider endpoint")
+            # The user names this host, so each call goes to the one address that the check accepted.
+            address = _pinned_address(upstream.base_url, settings.local_mode, label="custom provider endpoint")
             self._owns_client = True
             self._client = httpx.Client(
                 transport=_PinnedTransport(upstream.base_url, address),
@@ -412,7 +412,7 @@ class LeaseModelClient:
         for attempt in range(_MODEL_RETRIES + 1):
             answer: httpx.Response | None = None
             try:
-                answer = self._client.post(url, headers={"Authorization": f"Bearer {self._key}"}, json=body)
+                answer = self._client.post(url, headers=bearer_headers(self._key), json=body)
             except _MODEL_RETRY_ERRORS as error:
                 failure: httpx.HTTPError = error
             except (httpx.HTTPError, ValueError, TypeError) as error:

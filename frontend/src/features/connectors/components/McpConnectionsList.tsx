@@ -47,8 +47,9 @@ import { EmptyState } from "@/shared/ui/empty-state";
 // The bare package, not shared/ui/skeleton: the root layout already loads the bone
 // styles and theme, and the stylesheet import would break the node tests that load this file.
 import Skeleton from "react-loading-skeleton";
+import { LogoMarquee } from "@/shared/ui/logo-marquee";
 import { PanelHeading } from "@/shared/ui/panel-heading";
-import { SettingsHeading } from "@/shared/ui/settings-row";
+import { SearchInput } from "@/shared/ui/search-input";
 import { RetryIconButton } from "@/shared/ui/retry-icon-button";
 import { Segmented } from "@/shared/ui/segmented";
 import { TOUCH_FIELD_SM } from "@/shared/ui/touch";
@@ -65,13 +66,15 @@ import {
 } from "../hooks/use-connectors";
 import {
   NAME_RE,
+  isSignInError,
   isValidLocalUrl,
   isValidMcpUrl,
   nameFromUrl,
   serverHost,
+  serverKey,
 } from "../lib/mcp-servers";
 import { shownUrl } from "../lib/shown-command";
-import { ConnectorDirectory, PRESET_MARKS } from "./ConnectorDirectory";
+import { ConnectorDirectory, PRESET_MARKS, presetHost } from "./ConnectorDirectory";
 import { DatasetCredentialForm } from "./DatasetCredentialForm";
 import {
   CommandServerForm,
@@ -452,27 +455,39 @@ function McpConnectionRow({
   const [confirmOpen, setConfirmOpen] = React.useState(false);
   const [removing, setRemoving] = React.useState(false);
   const [toggling, setToggling] = React.useState(false);
-  const kind = statusKind(connection);
   const source = mcpConnectionSource(connection);
   const Mark = mark;
   // An old Mac row only connects again on the hosted account, or goes away.
   const legacy = connection.legacy === true;
   const connected = !legacy && !retiredDataset(connection) && connection.status === "connected";
   const invalid = dataset !== null && link?.connected === true && link.status === "invalid";
+  const usable = connected && !invalid;
+  // The switch shows the saved choice, so the user can also turn off a server that is not connected.
+  const on = connection.enabled && usable;
+  const kind = invalid && connection.enabled ? "needs_auth" : statusKind(connection);
   const error = errorKey ?? connection.last_error;
-  const errorText = error
-    ? (knownErrorCodeMessage(error, { name: connection.title }) ?? msg("connectors.toast.failed"))
-    : null;
+  // The badge already asks for the sign-in, so the line does not repeat it.
+  const repeatsBadge = kind === "needs_auth" && !!error && isSignInError(error);
+  const errorText =
+    error && !repeatsBadge
+      ? (knownErrorCodeMessage(error, { name: connection.title }) ?? msg("connectors.toast.failed"))
+      : null;
 
   const toggle = async (enabled: boolean) => {
     setToggling(true);
     try {
       onChange(await updateMcpConnection(connection.id, { enabled }, source));
+      return true;
     } catch (err) {
       toast.error(userErrorMessage(err, msg("connectors.toast.failed")), TOAST_OPTIONS);
+      return false;
     } finally {
       setToggling(false);
     }
+  };
+
+  const switchTo = async (next: boolean) => {
+    if ((await toggle(next)) && next && !usable) onReconnect();
   };
 
   const remove = async () => {
@@ -546,7 +561,7 @@ function McpConnectionRow({
           </div>
         </div>
         <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
-          {dataset && (!connected || invalid) ? (
+          {dataset && !usable ? (
             <DatasetReconnect
               meta={dataset}
               label={connection.title}
@@ -566,7 +581,7 @@ function McpConnectionRow({
               />
             )
           )}
-          {connected && connection.enabled && (
+          {on && (
             <RowAction
               label={formatMsg("connectors.mcp.tools", { name: connection.title })}
               onClick={() => setToolsOpen((open) => !open)}
@@ -579,8 +594,8 @@ function McpConnectionRow({
           {!legacy && (
             <Switch
               checked={connection.enabled}
-              disabled={toggling}
-              onCheckedChange={(enabled) => void toggle(enabled)}
+              disabled={toggling || busy || (!connection.enabled && !usable && !canReconnect)}
+              onCheckedChange={(next) => void switchTo(next)}
               aria-label={formatMsg("connectors.mcp.enabled", { name: connection.title })}
               className="mx-1"
             />
@@ -600,7 +615,7 @@ function McpConnectionRow({
         </p>
       )}
       {children}
-      <ToolsReveal show={toolsOpen && connected && connection.enabled}>
+      <ToolsReveal show={toolsOpen && on}>
         <McpToolApprovals connection={connection} onChange={onChange} />
       </ToolsReveal>
       <ConfirmDialog
@@ -949,9 +964,8 @@ function AddServerPanel({
 
 const ROWS_KEY = "connectors:rows";
 const PRESETS_KEY = "connectors:presets";
-const PRESET_BONE_WIDTHS = [96, 112, 84, 104];
 
-/** The connections while they load: the rows and connect buttons that the page last showed. */
+/** The connections while they load: the rows and directory cards that the page last showed. */
 export function ConnectionsSkeleton() {
   const rows = useSkeletonRows(ROWS_KEY, 56, 2);
   const presets = useSkeletonRows(PRESETS_KEY, 10, 0);
@@ -978,14 +992,17 @@ export function ConnectionsSkeleton() {
           <PanelHeading className="mb-0">
             <Skeleton width={96} />
           </PanelHeading>
-          <ul className="flex flex-wrap gap-1.5">
+          <ul className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
             {Array.from({ length: presets }, (_, i) => (
-              <li key={i} className="flex">
-                <Skeleton
-                  width={PRESET_BONE_WIDTHS[i % PRESET_BONE_WIDTHS.length]}
-                  height={32}
-                  containerClassName="leading-none"
-                />
+              <li
+                key={i}
+                className="flex items-center gap-2.5 rounded-lg border border-border/50 px-3 py-2"
+              >
+                <Skeleton width={28} height={28} borderRadius={6} containerClassName="flex" />
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <Skeleton width="45%" height={14} containerClassName="flex h-5 items-center" />
+                  <Skeleton width="65%" height={12} containerClassName="flex h-4 items-center" />
+                </div>
               </li>
             ))}
           </ul>
@@ -1043,6 +1060,7 @@ export function McpConnectionsList({
   const [formFor, setFormFor] = React.useState<ConnectorProvider | null>(null);
   // Web: a dataset sign-in runs in its own tab; the next focus reloads the lists.
   const [datasetPending, setDatasetPending] = React.useState(false);
+  const [query, setQuery] = React.useState("");
   const [spotlight, setSpotlight] = React.useState<ConnectorProvider | null>(null);
   const endSpotlight = React.useCallback(() => setSpotlight(null), []);
   const listRef = React.useRef<HTMLElement>(null);
@@ -1450,7 +1468,23 @@ export function McpConnectionsList({
   const names = new Set(connections.filter((c) => !retiredDataset(c)).map((c) => c.name));
   // On the Mac a retired local row stays after its preset connects on the
   // hosted account (SKY-1321): hide it once a live row has its name.
-  const shown = connections.filter((c) => !retiredDataset(c) || !names.has(c.name));
+  const live = connections.filter((c) => !retiredDataset(c) || !names.has(c.name));
+  // The account and a CLI of this Mac can hold the same server. It is one row: the one that
+  // works, or the account's when neither or both do.
+  const macByUrl = new Map(
+    mac.servers.flatMap((s) => (s.url ? [[serverKey(s.url), s] as const] : [])),
+  );
+  const shown = live.filter((c) => {
+    const twin = c.server_url ? macByUrl.get(serverKey(c.server_url)) : undefined;
+    // With the same name, chats and runs use the account's.
+    return c.status === "connected" || twin?.status !== "connected" || twin.name === c.name;
+  });
+  const shownUrls = new Set(shown.flatMap((c) => (c.server_url ? [serverKey(c.server_url)] : [])));
+  // A move that waits for its sign-in shows both, so a cancelled one leaves the Mac server in reach.
+  const moving = readMoves();
+  const macRows = mac.servers.filter(
+    (s) => !s.url || s.name in moving || !shownUrls.has(serverKey(s.url)),
+  );
   // Until the list loads, no preset is known to be free.
   const listShown = connections.length > 0 || (!loading && !error);
   const linksShown = links.connectors.length > 0 || !links.loading;
@@ -1463,7 +1497,7 @@ export function McpConnectionsList({
   const linkedOnly = DATASET_PROVIDERS.filter(
     (id) => !rowProviders.has(id) && links.byProvider(id)?.connected === true,
   ).map(providerMeta);
-  const rowCount = shown.length + linkedOnly.length + mac.servers.length;
+  const rowCount = shown.length + linkedOnly.length + macRows.length;
   // The first load waits for both reads, so no row pushes another one down.
   const [settled, setSettled] = React.useState(false);
   if (!settled && !loading && !mac.loading) setSettled(true);
@@ -1481,7 +1515,10 @@ export function McpConnectionsList({
       ? directory.filter(
           (preset) =>
             !names.has(preset.name) &&
-            !(datasetIds.has(preset.name) && hasEntry(preset.name as ConnectorProvider)),
+            // A dataset import needs the account's connection, so its preset stays.
+            (datasetIds.has(preset.name)
+              ? !hasEntry(preset.name as ConnectorProvider)
+              : !macByUrl.has(serverKey(preset.url))),
         )
       : [];
   const keyProviders =
@@ -1494,6 +1531,31 @@ export function McpConnectionsList({
     PRESETS_KEY,
     listsReady && (!remoteOpen || directoryLoaded) ? keyProviders.length + available.length : null,
   );
+  const bandLoading = remoteOpen && !directoryLoaded && !directoryError;
+  const band = bandLoading
+    ? []
+    : [
+        ...DATASET_PROVIDERS.map(providerMeta).flatMap(({ id, name, Mark }) =>
+          Mark ? [{ id: id as string, name, logo: <Mark size={18} /> }] : [],
+        ),
+        ...directory.flatMap((preset) => {
+          const Mark = PRESET_MARKS[preset.name];
+          // Only the Mac app finds a logo by host.
+          if (datasetIds.has(preset.name) || (!Mark && !local)) return [];
+          const logo = Mark ? <Mark size={18} /> : <ServerLogo host={presetHost(preset)} />;
+          return [{ id: preset.name, name: preset.title, logo }];
+        }),
+      ];
+  const needle = query.trim().toLowerCase();
+  const matches = (...texts: Array<string | null | undefined>) =>
+    texts.some((text) => text?.toLowerCase().includes(needle));
+  const foundConnections = shown.filter((c) => {
+    const provider = datasetProvider(c);
+    return matches(c.name, c.title, c.server_url, provider && providerMeta(provider).name);
+  });
+  const foundLinks = linkedOnly.filter((meta) => matches(meta.name));
+  const foundMac = macRows.filter((s) => matches(s.name, s.url, s.source));
+  const foundCount = foundConnections.length + foundLinks.length + foundMac.length;
   const formMeta = formFor ? providerMeta(formFor) : null;
   const formOnRow = formFor !== null && hasEntry(formFor);
   const closeForm = () => setFormFor(null);
@@ -1526,9 +1588,21 @@ export function McpConnectionsList({
       className="flex flex-col gap-2.5"
     >
       {spotlight && <Spotlight target={() => connectButton(spotlight)} onDone={endSpotlight} />}
-      <SettingsHeading id="mcp-connections-heading" icon={Plug}>
+      <h3 id="mcp-connections-heading" className="sr-only">
         {msg("connectors.mcp.heading")}
-      </SettingsHeading>
+      </h3>
+      <LogoMarquee items={band} />
+      {!waiting && rowCount > 0 && (
+        <SearchInput
+          size="sm"
+          type="search"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          onClear={() => setQuery("")}
+          placeholder={msg("connectors.mcp.search_own")}
+          aria-label={msg("connectors.mcp.search_own")}
+        />
+      )}
 
       {linksFailed && (
         <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
@@ -1564,9 +1638,13 @@ export function McpConnectionsList({
             description={msg("connectors.mcp.empty_description")}
           />
         )
+      ) : foundCount === 0 ? (
+        <p role="status" className="py-4 text-center text-sm text-muted-foreground">
+          {msg("connectors.mcp.no_match")}
+        </p>
       ) : (
         <ul className="flex flex-col gap-2.5">
-          {shown.map((connection) => {
+          {foundConnections.map((connection) => {
             const provider = datasetProvider(connection);
             const dataset = provider ? providerMeta(provider) : null;
             return (
@@ -1609,7 +1687,7 @@ export function McpConnectionsList({
               </McpConnectionRow>
             );
           })}
-          {linkedOnly.map((meta) => (
+          {foundLinks.map((meta) => (
             <DatasetLinkRow
               key={meta.id}
               meta={meta}
@@ -1626,7 +1704,7 @@ export function McpConnectionsList({
               )}
             </DatasetLinkRow>
           ))}
-          {mac.servers.map((server) => (
+          {foundMac.map((server) => (
             <LocalServerRow
               key={`mac:${server.name}`}
               server={server}

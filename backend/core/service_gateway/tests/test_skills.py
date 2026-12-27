@@ -264,6 +264,8 @@ def test_plugin_commands_and_synced_account_plugins(tmp_path: Path) -> None:
 
     assert listed == {"codex:rescue", "sales:go"}
     assert "codex:review" in skills
+    # The settings page lists the skills of a plugin under the plugin.
+    assert skills_module.discover_skills(None, home=home, environ={}, managed_dir=tmp_path, plugins=False) == []
 
 
 def test_mentioned_skills_finds_dollar_names_once_in_order(tmp_path: Path) -> None:

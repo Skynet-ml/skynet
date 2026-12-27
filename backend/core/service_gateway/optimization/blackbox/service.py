@@ -123,7 +123,7 @@ from .registry import ENGINES, EngineCapabilities, get_engine
 from .repo_constraints import CONSTRAINTS_FILE, MAXIMIZE, MINIMIZE, ConstraintsError, parse_constraints
 from .repo_scorer import REPO_SCORER_URL, RUN_FAILED, SETUP_ALLOWANCE_SECONDS
 from .runner import side_info_json_default
-from .sandbox import current_sandbox_runtime
+from .sandbox import current_sandbox_runtime, localized_sandbox_reason
 from .scorer import JobScorer, RemoteScorer
 from .upstream import AUTO_ENGINES, GEPA_REVISION, auto_engines, finite_json
 from .workspace_scorer import run_on_pool
@@ -176,8 +176,11 @@ def engine_capabilities() -> EngineCapabilities:
     )
 
 
-def engine_catalog() -> BlackboxEngineCatalogResponse:
+def engine_catalog(locale: str | None = None) -> BlackboxEngineCatalogResponse:
     """List every engine with its availability for a repository run.
+
+    Args:
+        locale: The caller's locale for the known Docker reasons; ``None`` keeps their stored text.
 
     Returns:
         The catalog in registry order, each entry carrying the user-facing
@@ -185,12 +188,21 @@ def engine_catalog() -> BlackboxEngineCatalogResponse:
     """
     reason = agent_target_unavailable_reason(settings)
     caps = engine_capabilities()
+    if locale is not None:
+        reason = localized_sandbox_reason(reason, locale)
+        caps = replace(
+            caps,
+            sandbox_reason=localized_sandbox_reason(caps.sandbox_reason, locale),
+            proposer_reason=localized_sandbox_reason(caps.proposer_reason, locale),
+        )
+    # A local run of any engine opens a local box, also when the engine needs no proposer.
+    local_reason = caps.sandbox_reason if settings.local_mode else None
     auto_reason = next(
         (ENGINES[name].unavailable_reason_for(caps) for name in AUTO_ENGINES if not ENGINES[name].available_for(caps)),
         None,
     )
     runtime = _proposer_runtime()
-    unavailable = native_runtime_unavailable_reason(runtime, settings)
+    unavailable = caps.proposer_reason
     runtimes = [
         BlackboxProposerRuntimeInfo(
             id=runtime,
@@ -210,9 +222,10 @@ def engine_catalog() -> BlackboxEngineCatalogResponse:
                 id=spec.id,
                 label=spec.label,
                 description=spec.description,
-                available=spec.available_for(caps) and spec.id in BLACKBOX_REPO_ENGINES,
+                available=local_reason is None and spec.available_for(caps) and spec.id in BLACKBOX_REPO_ENGINES,
                 unavailable_reason=(
                     spec.unavailable_reason_for(caps)
+                    or local_reason
                     or (_REPO_ENGINE_REASON if spec.id not in BLACKBOX_REPO_ENGINES else None)
                 ),
                 checkpoint_recovery_supported=spec.checkpoint_recovery_supported,

@@ -29,6 +29,7 @@ saving a key requires ``settings.is_byok_vault_configured`` and raises
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -42,7 +43,15 @@ from ..api.errors import DomainError
 from ..config import settings
 from ..provider_registry import LITELLM_TO_BYOK_PROVIDER
 from ..storage.models import BillingProviderKeyModel
-from .byok_upstreams import UPSTREAMS, canonical_base, deepseek_base, validate_custom_base
+from .byok_upstreams import (
+    NO_KEY,
+    UPSTREAMS,
+    bearer_headers,
+    canonical_base,
+    deepseek_base,
+    is_hosted_provider_base,
+    validate_custom_base,
+)
 from .mcp_broker import EndpointResolutionError, _pinned_address, _PinnedTransport
 
 # Verification states a stored key can carry. ``unverified`` is the default and
@@ -241,6 +250,12 @@ def byok_provider_for_litellm(prefix: str) -> str:
     return LITELLM_TO_BYOK_PROVIDER.get(prefix, prefix)
 
 
+# A Fernet token holds a version, a time, an IV and a signature around the secret.
+FERNET_OVERHEAD = 1 + 8 + 16 + 32
+# Longer keys all look the same, so the full length of a long key never leaves the server.
+KEY_SHOWN_MAX = 32
+
+
 @dataclass(frozen=True)
 class ProviderKeyView:
     """One stored BYOK connection as the API surface sees it — never the secret.
@@ -253,7 +268,8 @@ class ProviderKeyView:
     order. The routing flags are the key's mode (SKY-959): all off is
     prefer. The stored fallback flag and allowed models list are not here:
     Settings no longer shows them, so the app ignores them and every key
-    serves every model. The plaintext secret never appears here.
+    serves every model. ``shown_length`` is how long the masked key looks.
+    The plaintext secret never appears here.
     """
 
     id: str
@@ -268,6 +284,7 @@ class ProviderKeyView:
     is_required: bool = False
     is_byok_only: bool = False
     is_exclusive: bool = False
+    shown_length: int = 0
 
 
 @dataclass(frozen=True)
@@ -339,11 +356,44 @@ def key_last4(secret: str) -> str:
         secret: The plaintext provider key.
 
     Returns:
-        The last four characters, or a dotted placeholder when the secret is
-        shorter than that.
+        The last four characters, a dotted placeholder when the secret is
+        shorter than that, or an empty string for a server without a key.
     """
+    if secret == NO_KEY:
+        return ""
     tail = secret[-4:]
     return tail if len(tail) == 4 else "····"
+
+
+def _dialable_base(api_base: str) -> str:
+    """Return a plain HTTP ``localhost`` endpoint as its IPv4 address.
+
+    macOS resolves ``localhost`` to ``::1`` first, but Ollama and similar
+    servers listen on ``127.0.0.1`` only, and a call dials one pinned address.
+
+    Args:
+        api_base: Custom provider endpoint.
+
+    Returns:
+        The endpoint, with only a ``localhost`` host replaced.
+    """
+    return re.sub(r"^(http://)localhost(?=[:/]|$)", r"\g<1>127.0.0.1", api_base, flags=re.IGNORECASE)
+
+
+def key_shown_length(ciphertext: bytes) -> int:
+    """Return how long a masked key looks, from the size of its Fernet token.
+
+    The list must work without the vault key, so nothing decrypts here. AES
+    pads to 16-byte blocks, so the length is rounded down to a full block.
+
+    Args:
+        ciphertext: The stored Fernet token.
+
+    Returns:
+        The rounded length, at most :data:`KEY_SHOWN_MAX`.
+    """
+    blocks = (len(ciphertext) * 3 // 4 - FERNET_OVERHEAD) // 16
+    return min(max(blocks - 1, 0) * 16, KEY_SHOWN_MAX)
 
 
 def _row_view(row: BillingProviderKeyModel) -> ProviderKeyView:
@@ -368,6 +418,7 @@ def _row_view(row: BillingProviderKeyModel) -> ProviderKeyView:
         is_required=bool(row.is_required),
         is_byok_only=bool(row.is_byok_only),
         is_exclusive=bool(row.is_exclusive),
+        shown_length=key_shown_length(row.secret_ciphertext),
     )
 
 
@@ -1110,17 +1161,22 @@ class ProviderKeyVault:
         api_base = (api_base or "").strip() or None
         if provider not in _PROVIDER_PROBES and api_base is None:
             raise DomainError("billing.byok_unknown_provider", status=400, provider=provider)
-        if not secret:
-            raise DomainError("billing.byok_empty_secret", status=400, provider=provider)
+        if settings.local_mode and api_base:
+            api_base = _dialable_base(api_base)
         resolution_failed = False
         try:
             if api_base:
                 validate_custom_base(api_base)
-                if not (
-                    provider == "openrouter"
-                    and canonical_base(api_base) in {"https://openrouter.ai", "https://openrouter.ai/api/v1"}
-                ):
-                    _pinned_address(api_base, False, label="custom provider endpoint")
+                # A known provider always needs a real key, also under a custom name.
+                if settings.local_mode and provider not in _PROVIDER_PROBES and not is_hosted_provider_base(api_base):
+                    secret = secret or NO_KEY
+            if not secret:
+                raise DomainError("billing.byok_empty_secret", status=400, provider=provider)
+            if api_base and not (
+                provider == "openrouter"
+                and canonical_base(api_base) in {"https://openrouter.ai", "https://openrouter.ai/api/v1"}
+            ):
+                _pinned_address(api_base, settings.local_mode, label="custom provider endpoint")
         except EndpointResolutionError:
             resolution_failed = True
         except ValueError as error:
@@ -1319,6 +1375,9 @@ class ProviderKeyVault:
             One of :data:`STATUS_VERIFIED`, :data:`STATUS_INVALID`, or
             :data:`STATUS_UNVERIFIED`.
         """
+        # HTTP headers carry printable ASCII only, so httpx cannot even send such a key.
+        if not (secret.isascii() and secret.isprintable()):
+            return STATUS_INVALID
         canonical_openrouter = False
         address = None
         try:
@@ -1329,7 +1388,7 @@ class ProviderKeyVault:
                     "https://openrouter.ai/api/v1",
                 }
                 if not canonical_openrouter:
-                    address = _pinned_address(api_base, False, label="custom provider endpoint")
+                    address = _pinned_address(api_base, settings.local_mode, label="custom provider endpoint")
         except EndpointResolutionError:
             return STATUS_UNVERIFIED
         except ValueError as error:
@@ -1367,7 +1426,7 @@ class ProviderKeyVault:
                     headers[extra_name] = probe["extra_header_value"]
         elif api_base:
             urls = self._model_probe_urls(api_base)
-            headers = {"Authorization": f"Bearer {secret}"}
+            headers = bearer_headers(secret)
         else:
             return STATUS_UNVERIFIED
         for url in urls:

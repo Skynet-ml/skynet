@@ -24,8 +24,12 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from mcp import types
 from mcp.shared.exceptions import McpError
 
-from core.billing import mcp_broker
+from core.billing import mcp_broker, mcp_oauth_client
+from core.billing.package_broker import PackageBroker
+from core.billing.remote_evaluator import RemoteEvaluatorBroker
 from core.billing.signals import BudgetReached
+from core.config import settings
+from core.local.local_mcp import LocalHttpBroker, ServerConfig
 from core.service_gateway.optimization.training_ground import run_react
 from core.worker.scoped_relay import model_forwarder
 
@@ -178,7 +182,40 @@ def test_a_blocked_tool_call_answers_with_the_gate_reason(remote: list[httpx.Req
     assert result["result"] == {"content": [{"type": "text", "text": "Runs cannot get an approval."}], "isError": True}
 
 
-@pytest.mark.parametrize("address", ["127.0.0.1", "10.0.0.1", "169.254.169.254", "::1", "fd00:ec2::254"])
+# 169.254.169.254 inside IPv6: mapped, IPv4-compatible, 6to4, NAT64, and the four local NAT64 layouts.
+_EMBEDDED_METADATA = [
+    "::ffff:169.254.169.254",
+    "::169.254.169.254",
+    "2002:a9fe:a9fe::1",
+    "64:ff9b::a9fe:a9fe",
+    "64:ff9b:1::a9fe:a9fe",
+    "64:ff9b:1:a9fe:a9:fe00::",
+    "64:ff9b:1:a9:fe:a9fe::",
+    "64:ff9b:1:0:a9:fea9:fe00:0",
+]
+_METADATA = [
+    "169.254.169.254",
+    "169.254.170.2",
+    "100.100.100.200",
+    "fd00:ec2::254",
+    "fd20:ce::254",
+    "fd00:ec2::254%1",
+    "64:ff9b::6464:64c8",
+    *_EMBEDDED_METADATA,
+]
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        *["127.0.0.1", "10.0.0.1", "::1", "::", "fd12::5", *_METADATA],
+        # 10.0.0.5 inside IPv6; Python calls each of them public.
+        *["::ffff:10.0.0.5", "::10.0.0.5", "2002:a00:5::1", "64:ff9b::a00:5", "64:ff9b:1::a00:5"],
+        "64:ff9b::7f00:1",
+        # Shared addresses, then multicast ones, which Python calls public.
+        *["100.64.0.1", "64:ff9b::6440:1", "224.0.0.251", "ff0e::1", "64:ff9b::e000:fb"],
+    ],
+)
 def test_private_destinations_are_denied_by_default(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
     """Reject private destinations before creating any MCP session."""
     monkeypatch.setattr(
@@ -188,6 +225,58 @@ def test_private_destinations_are_denied_by_default(monkeypatch: pytest.MonkeyPa
     )
     with pytest.raises(ValueError, match=r"private MCP|metadata-service"):
         mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None)
+
+
+@pytest.mark.parametrize("address", ["8.8.8.8", "2001:4860:4860::8888", "64:ff9b::808:808"])
+def test_public_destinations_are_permitted_by_default(address: str) -> None:
+    """The hosted check keeps public addresses, also as a public IPv4 address behind NAT64."""
+    assert mcp_broker.is_public_address(ipaddress.ip_address(address))
+
+
+@pytest.mark.parametrize("address", _METADATA)
+def test_metadata_is_refused_for_each_caller_that_permits_private_addresses(
+    monkeypatch: pytest.MonkeyPatch, address: str
+) -> None:
+    """No caller opens a metadata address, also not as an IPv4 address inside IPv6, when private addresses are on.
+
+    The custom model endpoint callers have the same test in ``test_local_model_endpoints.py``.
+    """
+    monkeypatch.setattr(settings, "discover_allow_private", True)
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET6, socket.SOCK_STREAM, 0, "", (address, 443, 0, 0))],
+    )
+    url = "https://tools.example/mcp"
+    metadata = "blocked metadata-service address"
+    options: dict[str, Any] = {"check_admission": lambda: None, "allow_private": True}
+
+    with pytest.raises(ValueError, match=metadata):
+        mcp_broker.McpToolsBroker(url, **options)
+    with pytest.raises(ValueError, match=metadata):
+        mcp_oauth_client.ConnectorToolsBroker(url, **options)
+    with pytest.raises(ValueError, match=metadata):
+        LocalHttpBroker(ServerConfig(name="tools", type="http", url=url), **options)
+    with pytest.raises(ValueError, match=metadata):
+        RemoteEvaluatorBroker(url, secret=None, timeout_seconds=10, **options)
+    with pytest.raises(ValueError, match=metadata):
+        asyncio.run(PackageBroker(url, **options)._fetch(url, 10))
+    with pytest.raises(mcp_oauth_client.McpOAuthError) as fetched:
+        mcp_oauth_client._fetch("GET", url, code="mcp_connection.discovery_failed", label="OAuth endpoint")
+    assert fetched.value.code == "mcp_connection.blocked_address"
+
+
+@pytest.mark.parametrize(
+    "address", ["192.168.1.20", "127.0.0.1", "::1", "::ffff:192.168.1.20", "64:ff9b::c0a8:114", "fd12::5", "8.8.8.8"]
+)
+def test_metadata_check_keeps_other_addresses(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
+    """A caller that permits private addresses still gets each one that is not a metadata service."""
+    monkeypatch.setattr(
+        mcp_broker.socket,
+        "getaddrinfo",
+        lambda *_args, **_kwargs: [(socket.AF_INET6, socket.SOCK_STREAM, 0, "", (address, 443, 0, 0))],
+    )
+    assert mcp_broker._pinned_address("https://tools.example/mcp", True) == address
 
 
 def test_budget_stop_after_initialize_remains_base_exception(remote: list[httpx.Request]) -> None:

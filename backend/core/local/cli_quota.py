@@ -131,8 +131,8 @@ _read_locks: dict[str, threading.Lock] = {}
 _WAIT_SECONDS = 0.2
 # The running or last background read of each CLI, so a poll during a read does not queue another.
 _reads: dict[str, Future[dict[str, Any]]] = {}
-# The CLI that reads an added account now, so a sign-out can stop it before the login goes.
-_account_processes: dict[str, subprocess.Popen[str]] = {}
+# The CLIs that read an added account now, so a sign-out can stop them all before the login goes.
+_account_processes: dict[str, set[subprocess.Popen[str]]] = {}
 # The reads that a sign-out stopped. A killed process has no negative exit code on Windows.
 _stopped_reads: weakref.WeakSet[subprocess.Popen[str]] = weakref.WeakSet()
 
@@ -496,25 +496,28 @@ def _kill_group(process: subprocess.Popen[str]) -> None:
 
 
 def _account_key(provider_id: str, account_id: str) -> str:
-    """Name an added account in the caches of this module.
+    """Name an account in the caches of this module.
 
     Args:
         provider_id: The provider, such as ``codex-cli``.
-        account_id: The added account.
+        account_id: The account.
 
     Returns:
-        The key.
+        The CLI id for the first account, such as ``codex``, else ``<provider id>@<account id>``.
     """
+    if account_id == cli_accounts.FIRST:
+        return next((cli for cli, provider in _ACCOUNT_PROVIDERS.items() if provider == provider_id), provider_id)
     return f"{provider_id}@{account_id}"
 
 
 @contextlib.contextmanager
-def _account_process(account: CliAccount | None, process: subprocess.Popen[str]) -> Generator[None]:
-    """Let a sign-out of an added account stop the CLI that reads its limits.
+def _account_process(account: CliAccount | None, process: subprocess.Popen[str], generation: int) -> Generator[None]:
+    """Let a sign-out of an added account stop a CLI that reads it.
 
     Args:
         account: The added account, or ``None`` for the first account.
         process: The running CLI, which leads its own process group.
+        generation: The account's ``sign_in_generation`` from before the CLI started.
 
     Yields:
         Nothing.
@@ -524,16 +527,22 @@ def _account_process(account: CliAccount | None, process: subprocess.Popen[str])
         return
     key = _account_key(account.provider_id, account.id)
     with _cache_lock:
-        _account_processes[key] = process
-    # A sign-out that began before the line above did not see this process.
-    if cli_accounts.is_leaving(account.provider_id, account.id):
+        _account_processes.setdefault(key, set()).add(process)
+    # A sign-out that began, or even ended, before the line above did not see this process.
+    if (
+        cli_accounts.is_leaving(account.provider_id, account.id)
+        or cli_accounts.sign_in_generation(account.provider_id, account.id) != generation
+    ):
         _stopped_reads.add(process)
         _kill_group(process)
     try:
         yield
     finally:
         with _cache_lock:
-            _account_processes.pop(key, None)
+            running = _account_processes[key]
+            running.discard(process)
+            if not running:
+                del _account_processes[key]
 
 
 def _host_codex_requests(
@@ -555,6 +564,7 @@ def _host_codex_requests(
     Raises:
         AccountError: ``removed`` when the folder of the added account is gone.
     """
+    generation = cli_accounts.sign_in_generation(account.provider_id, account.id) if account else 0
     folder = cli_accounts.folder_env(account.provider_id, account.id) if account else {}
     wanted = {request["id"] for request in requests}
     answers: dict[Any, dict[str, Any]] = {}
@@ -578,7 +588,7 @@ def _host_codex_requests(
     try:
         assert process.stdin is not None
         assert process.stdout is not None
-        with _account_process(account, process):
+        with _account_process(account, process, generation):
             process.stdin.write(_codex_rpc(requests))
             process.stdin.flush()
             for line in process.stdout:
@@ -887,8 +897,40 @@ def _read_codex_account(account: CliAccount) -> dict[str, Any]:
     binary = find_codex()
     if binary is None:
         return _quota("unavailable")
+    generation = cli_accounts.sign_in_generation(account.provider_id, account.id)
     quota = _codex_quota(*_codex_rate_limits(lambda requests: _host_codex_requests(binary, requests, account)))
+    if quota.get("account"):
+        cli_accounts.keep_email(account.provider_id, account.id, quota["account"]["email"], generation)
     return {**quota, "credits": None}
+
+
+def keep_codex_email(account: CliAccount) -> None:
+    """Ask the user's own ``codex`` for the email of a signed-in account, and save it with the account.
+
+    ``codex login status`` tells only whether the account is signed in.
+
+    Args:
+        account: The account.
+
+    Raises:
+        AccountError: ``removed`` when the folder of an added account is gone.
+    """
+    binary = cli_accounts.find_cli("codex")
+    if binary is None:
+        return
+    added = None if account.id == cli_accounts.FIRST else account
+    answers, generation = cli_accounts.read_sign_in(
+        account.provider_id,
+        account.id,
+        lambda: _host_codex_requests(binary, [{"id": 2, "method": "account/read", "params": {}}], added),
+    )
+    read = answers.get(2, {}).get("result")
+    if not isinstance(read, dict):
+        # No answer, or a codex too old for this request: the saved email stays.
+        return
+    info = read.get("account")
+    known = _account(info.get("email"), None) if isinstance(info, dict) else None
+    cli_accounts.keep_email(account.provider_id, account.id, (known or {}).get("email") or "", generation)
 
 
 def _read_claude_account(account: CliAccount) -> dict[str, Any]:
@@ -906,6 +948,7 @@ def _read_claude_account(account: CliAccount) -> dict[str, Any]:
     binary = cli_accounts.find_cli("claude")
     if binary is None:
         return _quota("unavailable")
+    generation = cli_accounts.sign_in_generation(account.provider_id, account.id)
     env = {
         **cli_env(),
         **windows_env(),
@@ -931,7 +974,7 @@ def _read_claude_account(account: CliAccount) -> dict[str, Any]:
             )
         except OSError:
             return _quota("unavailable")
-        with _account_process(account, process):
+        with _account_process(account, process, generation):
             try:
                 output, _ = process.communicate(timeout=_CLAUDE_USAGE_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
@@ -1112,14 +1155,14 @@ def read_cli_quotas(settings: Settings, *, wait_seconds: float = _WAIT_SECONDS) 
 def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dict[str, Any]]:
     """Read the limits of every account that the user added, with the caching of :func:`read_cli_quotas`.
 
-    :func:`read_cli_quotas` has the limits of each CLI's first account, so the answer has only its name.
+    :func:`read_cli_quotas` has the limits of each CLI's first account, so the answer has only its label.
 
     Args:
         wait_seconds: How long to wait for the reads before an answer.
 
     Returns:
         ``{account_name, accounts: [{id, name, quota}]}`` for ``claude`` and ``codex``, in the order of
-        the account list. ``account_name`` is empty when the user gave the first account no name. A list
+        the account list. ``account_name`` and ``name`` come from :func:`account_name`. A list
         that cannot be read gives no accounts, so the first account still shows.
     """
     try:
@@ -1138,11 +1181,11 @@ def read_account_quotas(*, wait_seconds: float = _WAIT_SECONDS) -> dict[str, dic
     )
     return {
         cli: {
-            "account_name": first.name,
+            "account_name": account_name(first),
             "accounts": [
                 {
                     "id": account.id,
-                    "name": account.name,
+                    "name": account_name(account),
                     "quota": quotas[_account_key(account.provider_id, account.id)],
                 }
                 for account in added
@@ -1162,15 +1205,29 @@ def cached_account(provider_id: str, account_id: str) -> dict[str, str | None] |
     Returns:
         ``{email, plan}``, or ``None`` when no read gave them.
     """
-    first_keys = {provider: cli for cli, provider in _ACCOUNT_PROVIDERS.items()}
-    first = account_id == cli_accounts.FIRST
-    key = first_keys.get(provider_id, provider_id) if first else _account_key(provider_id, account_id)
+    key = _account_key(provider_id, account_id)
     with _cache_lock:
         for cache in (_cache, _last_good):
             kept = cache.get(key)
             if kept is not None and kept[1].get("account"):
                 return kept[1]["account"]
     return None
+
+
+def account_name(account: CliAccount) -> str:
+    """Return what the app shows for an account, in Settings and in the usage panel.
+
+    Args:
+        account: The account.
+
+    Returns:
+        The email of its sign-in, else a name from an older Skynet, else an empty string.
+    """
+    if not account.email and account.provider_id == "claude-code" and account.id == cli_accounts.FIRST:
+        # The sign-in made in Skynet: only the read of its limits names its email.
+        known = cached_account(account.provider_id, account.id) or {}
+        return known.get("email") or account.name
+    return account.label
 
 
 def quota_age(cli: str, quota: dict[str, Any]) -> float | None:
@@ -1208,11 +1265,11 @@ login_change_listeners.append(clear_quota_cache)
 
 
 def _forget_account(provider_id: str, account_id: str) -> None:
-    """Stop the read of an added account and forget its quota, because its sign-in changes.
+    """Forget an account's quota and stop each read of an added account, because the sign-in changes.
 
     Args:
         provider_id: The provider.
-        account_id: The added account.
+        account_id: The account.
     """
     global _cache_generation
     key = _account_key(provider_id, account_id)
@@ -1220,10 +1277,10 @@ def _forget_account(provider_id: str, account_id: str) -> None:
         _cache_generation += 1
         for kept in (_cache, _last_good, _reads):
             kept.pop(key, None)
-        process = _account_processes.get(key)
-        if process is not None and process.returncode is None:
-            _stopped_reads.add(process)
-            _kill_group(process)
+        for process in _account_processes.get(key, ()):
+            if process.returncode is None:
+                _stopped_reads.add(process)
+                _kill_group(process)
 
 
 cli_accounts.login_change_listeners.append(_forget_account)

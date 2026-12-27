@@ -2163,8 +2163,9 @@ class _CodexHelpers:
         monkeypatch.setattr(self.factory, "provider_id", _CODEX)
         monkeypatch.setattr(self.factory, "binary", cli_accounts.VENDORS[_CODEX].binary)
         monkeypatch.setattr(registry, "PROVIDERS", {_CODEX: self.factory})
-        self.work = cli_accounts.add(_CODEX, "Work").id
-        self.home = cli_accounts.add(_CODEX, "Home").id
+        self.work = cli_accounts.add(_CODEX).id
+        self.home = cli_accounts.add(_CODEX).id
+        cli_accounts.keep_email(_CODEX, self.work, "work@example.com")
         self.chat = world.rows()[0].conversation_id
         self.folder = agent_mod.local_workspace(self.chat)
 
@@ -2266,7 +2267,7 @@ async def test_a_scheduled_runs_cli_subagent_follows_the_chats_record_and_its_la
     ("fault", "error"),
     [
         ("removed", "RuntimeError: This chat's Fake CLI account was removed."),
-        ("paused", "RuntimeError: The Fake CLI account Work is paused."),
+        ("paused", "RuntimeError: This Fake CLI account is paused."),
         ("signed_out", ""),
         ("unknown", "RuntimeError: Skynet cannot read which Fake CLI account this chat uses."),
         ("damaged", "RuntimeError: Skynet cannot read which Fake CLI account this chat uses."),

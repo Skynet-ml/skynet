@@ -48,6 +48,7 @@ _GUARDED_MODULES = frozenset(
         "core.api.interview_model",
         "core.billing.openrouter_prices",
         "core.local.git_access",
+        "core.local.local_mcp",
     }
 )
 

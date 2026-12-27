@@ -3,14 +3,21 @@
 import * as React from "react";
 import {
   ArrowClockwise,
+  ArrowsSplit,
   Asterisk,
-  FloppyDisk,
+  CalendarBlank,
+  CaretDown,
   Key,
+  LinkSimple,
+  Lock,
   LockKey,
   Plus,
+  Power,
   SignIn,
   Star,
+  Tag,
   Trash,
+  X,
   type Icon,
 } from "@/shared/ui/icons";
 import { Spinner } from "@/shared/ui/spinner";
@@ -27,15 +34,13 @@ import {
 } from "@/shared/lib/api";
 import { parseOAuthFinish } from "@/shared/lib/oauth-finish";
 import { isLocalMode } from "@/shared/lib/runtime-env";
-import { getActiveIntlLocale } from "@/shared/lib/runtime-locale";
-import { msg } from "@/shared/lib/messages";
+import { getActiveDir, getActiveIntlLocale } from "@/shared/lib/runtime-locale";
+import { formatMsg, msg } from "@/shared/lib/messages";
 import { invalidateByokModelCatalog } from "@/shared/lib/model-catalog";
 import { knownErrorCodeMessage, userErrorMessage } from "@/shared/lib/user-error";
 import { Button } from "@/shared/ui/primitives/button";
 import { Input } from "@/shared/ui/primitives/input";
 import { Label } from "@/shared/ui/primitives/label";
-import { Dialog, DialogContent } from "@/shared/ui/primitives/dialog";
-import { DialogTitleRow } from "@/shared/ui/dialog-title-row";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -45,11 +50,16 @@ import {
 import { Switch } from "@/shared/ui/primitives/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/shared/ui/primitives/tooltip";
 import { useByokKeys, type ByokKey } from "../providers/byok-provider";
-import { BYOK_PROVIDERS, type ByokProviderInfo } from "../lib/byok";
+import {
+  BYOK_PROVIDERS,
+  CUSTOM_PROVIDER_SLUG,
+  MASKED_KEY_LENGTH,
+  type ByokProviderInfo,
+} from "../lib/byok";
 import { ProviderLogo } from "@/shared/ui/provider-logo";
 import { ByokJsonImport } from "./ByokJsonImport";
+import { MaskedKey } from "./MaskedKey";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
-import { KeyFormActions } from "@/shared/ui/key-form-actions";
 import { cn } from "@/shared/lib/utils";
 
 /**
@@ -144,6 +154,9 @@ function useOpenRouterFinishFragment(): boolean {
   return finishing;
 }
 
+/** The longest label the backend accepts. */
+const LABEL_MAX_LENGTH = 120;
+
 const KEY_MODES: ByokKeyMode[] = ["prefer", "required", "exclusive"];
 const KEY_MODE_ICONS: Record<ByokKeyMode, Icon> = {
   prefer: Star,
@@ -209,19 +222,25 @@ function KeyRoutingControls({
     }
   };
 
+  const CurrentIcon = KEY_MODE_ICONS[keyRouting.mode];
   const label = `${msg("settings.keys.routing")}: ${msg(`settings.keys.mode.${keyRouting.mode}`)}`;
 
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild disabled={busy}>
         <Button
-          variant="ghost"
+          variant="outline"
           size="xs"
-          className="-me-2 text-foreground"
+          className="text-foreground"
           aria-label={label}
           aria-describedby={nameId}
         >
+          <CurrentIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
           {msg(`settings.keys.mode.${keyRouting.mode}`)}
+          <CaretDown
+            className="size-3 shrink-0 text-muted-foreground transition-transform group-data-[state=open]/btn:rotate-180"
+            aria-hidden="true"
+          />
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end">
@@ -245,116 +264,210 @@ function KeyRoutingControls({
   );
 }
 
-/** The dialog that adds a key: the secret and an optional custom endpoint. */
-function AddKeyDialog({
+/**
+ * Keeps a field's text at the label's side. `text-start` follows the text's own
+ * direction, so it would jump when a name in the other direction is typed.
+ */
+const fieldAlign = () =>
+  getActiveDir() === "rtl"
+    ? "text-right placeholder:text-right"
+    : "text-left placeholder:text-left";
+
+/** One line of the add form: the icon and name of the field, then its input. */
+function KeyField({
+  icon: RowIcon,
+  label,
+  ...input
+}: { icon: Icon; label: string } & React.ComponentProps<typeof Input>) {
+  const id = React.useId();
+  return (
+    <div className="grid grid-cols-[7rem_1fr] items-center gap-2 px-3 py-1 [&:not(:last-child)]:border-b [&:not(:last-child)]:border-border/40">
+      <Label htmlFor={id} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        <RowIcon className="size-3.5 shrink-0" aria-hidden="true" />
+        {label}
+      </Label>
+      <Input
+        id={id}
+        {...input}
+        className={cn(
+          TOUCH_FIELD,
+          "border-0 bg-transparent px-0 text-xs md:text-xs shadow-none focus-visible:ring-0 dark:bg-transparent",
+          fieldAlign(),
+          input.className,
+        )}
+      />
+    </div>
+  );
+}
+
+/** The form that adds one key, in the same box as the JSON import. The secret goes when it closes. */
+function AddKeyForm({
   provider,
-  open,
-  onOpenChange,
   onSubmit,
 }: {
   provider: ByokProviderInfo;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onSubmit: (secret: string, apiBase: string | null) => Promise<void>;
+  onSubmit: (
+    secret: string,
+    opts: { label: string | null; apiBase: string | null },
+  ) => Promise<void>;
 }) {
   const [secret, setSecret] = React.useState("");
+  const [label, setLabel] = React.useState("");
   const [baseUrl, setBaseUrl] = React.useState("");
   const [saving, setSaving] = React.useState(false);
-  const secretId = React.useId();
-  const baseId = React.useId();
-
-  React.useEffect(() => {
-    // A reopened dialog starts empty: the last secret never stays in the form.
-    if (!open) {
-      setSecret("");
-      setBaseUrl("");
-    }
-  }, [open]);
+  const custom = provider.slug === CUSTOM_PROVIDER_SLUG;
+  const title = custom
+    ? msg("settings.keys.custom_add_title")
+    : formatMsg("settings.keys.add_dialog_title", { provider: provider.label });
+  // A model server on the user's own machine, such as Ollama, has no key.
+  const keyOptional = custom && isLocalMode();
+  // A custom provider has no address of its own, so the user must give one.
+  const ready = Boolean((keyOptional || secret.trim()) && (!custom || baseUrl.trim()));
 
   const handleSave = async () => {
     const trimmed = secret.trim();
-    if (!trimmed || saving) return;
+    if (!ready || saving) return;
+    const base = baseUrl.trim();
+    // A saved address marks the key as a custom endpoint, so the provider's own address is not one.
+    const ownAddress = !custom && base.replace(/\/+$/, "") === provider.baseUrl;
     setSaving(true);
     try {
-      await onSubmit(trimmed, baseUrl.trim() || null);
+      await onSubmit(trimmed, {
+        label: label.trim() || null,
+        apiBase: ownAddress ? null : base || null,
+      });
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
-      <DialogContent
-        data-settings-text-buttons
-        className="w-[min(28rem,92vw)] max-w-[min(28rem,92vw)] sm:max-w-md"
-      >
-        <DialogTitleRow
-          title={
-            <span className="flex items-center gap-2.5">
-              <ProviderLogo slug={provider.slug} size={20} />
-              {msg("settings.keys.add_dialog_title", { provider: provider.label })}
-            </span>
+    <form
+      aria-label={title}
+      onSubmit={(e) => {
+        e.preventDefault();
+        void handleSave();
+      }}
+      className="mt-2.5 flex flex-col gap-2.5 ps-8 animate-in fade-in-0 slide-in-from-top-1 motion-reduce:animate-none"
+    >
+      <div className="rounded-xl border border-border/60 focus-within:border-ring">
+        <div className="flex items-center gap-1.5 rounded-t-xl border-b border-border-subtle bg-muted px-3 py-1.5 text-[0.6875rem] font-semibold tracking-wide text-[var(--text-2)]">
+          <ProviderLogo slug={provider.slug} size={14} />
+          {title}
+        </div>
+        <KeyField
+          icon={Key}
+          label={msg("settings.keys.field.key")}
+          dir="ltr"
+          type="password"
+          autoFocus
+          autoComplete="new-password"
+          placeholder={
+            keyOptional
+              ? msg("settings.keys.key_optional_placeholder")
+              : provider.keyPrefix + "•".repeat(MASKED_KEY_LENGTH)
           }
-          description={msg("settings.keys.add_dialog_description")}
+          value={secret}
+          onChange={(e) => setSecret(e.target.value)}
+          className="font-mono"
         />
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void handleSave();
-          }}
-          className="flex flex-col gap-4"
-        >
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor={secretId} className="text-xs text-muted-foreground">
-              {msg("settings.keys.field.key")}
-            </Label>
-            <Input
-              id={secretId}
-              dir="ltr"
-              type="password"
-              autoFocus
-              autoComplete="new-password"
-              placeholder={provider.placeholder}
-              value={secret}
-              onChange={(e) => setSecret(e.target.value)}
-              className={cn(TOUCH_FIELD, "font-mono")}
-            />
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor={baseId} className="text-xs text-muted-foreground">
-              {msg("settings.keys.field.endpoint")}
-            </Label>
-            <Input
-              id={baseId}
-              dir="ltr"
-              type="url"
-              autoComplete="off"
-              placeholder={msg("settings.keys.base_url_placeholder")}
-              value={baseUrl}
-              onChange={(e) => setBaseUrl(e.target.value)}
-              className={cn(TOUCH_FIELD, "text-xs")}
-            />
-          </div>
-          <KeyFormActions
-            submitLabel={msg("settings.keys.save")}
-            submitIcon={<FloppyDisk className="size-4" aria-hidden="true" />}
-            busy={saving}
-            disabled={!secret.trim() || saving}
-            onSubmit={() => void handleSave()}
-            onCancel={() => onOpenChange(false)}
-          />
-        </form>
-      </DialogContent>
-    </Dialog>
+        <KeyField
+          icon={Tag}
+          label={msg("settings.keys.json_col_label")}
+          dir="auto"
+          autoComplete="off"
+          maxLength={LABEL_MAX_LENGTH}
+          placeholder={msg("settings.keys.label_placeholder")}
+          data-tab-fill
+          value={label}
+          onChange={(e) => setLabel(e.target.value)}
+        />
+        <KeyField
+          icon={LinkSimple}
+          label={msg("settings.keys.field.endpoint")}
+          dir="ltr"
+          type="url"
+          autoComplete="off"
+          required={custom}
+          placeholder={provider.baseUrl}
+          data-tab-fill
+          value={baseUrl}
+          onChange={(e) => setBaseUrl(e.target.value)}
+        />
+      </div>
+      <Button
+        type="submit"
+        variant="outline"
+        size="sm"
+        className="w-full"
+        disabled={!ready || saving}
+        aria-busy={saving}
+      >
+        {saving ? <Spinner /> : msg("settings.keys.save")}
+      </Button>
+    </form>
   );
 }
 
-/** One label and value line of a key card, as in the API token card. */
-function KeyDetail({ label, children }: { label: string; children: React.ReactNode }) {
+/** The name of a saved key. It saves when the field loses focus or on Enter. */
+function KeyLabelInput({ saved, nameId }: { saved: ByokKey; nameId: string }) {
+  const { updateKey } = useByokKeys();
+  const current = saved.label ?? "";
+  const [draft, setDraft] = React.useState(current);
+  React.useEffect(() => setDraft(current), [current]);
+
+  const handleSave = async () => {
+    const next = draft.trim();
+    setDraft(next);
+    if (next === current) return;
+    try {
+      await updateKey(saved.id, { label: next });
+    } catch (err) {
+      setDraft(current);
+      toast.error(userErrorMessage(err, msg("settings.keys.update_failed_toast")));
+    }
+  };
+
   return (
-    <div className="flex min-h-7 items-center justify-between gap-3">
-      <span className="shrink-0 text-muted-foreground">{label}</span>
-      <div className="flex min-w-0 items-center justify-end gap-1.5">{children}</div>
+    <Input
+      dir="auto"
+      value={draft}
+      maxLength={LABEL_MAX_LENGTH}
+      placeholder={msg("settings.keys.label_placeholder")}
+      data-tab-fill
+      aria-label={msg("settings.keys.json_col_label")}
+      aria-describedby={nameId}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => void handleSave()}
+      onKeyDown={(e) => {
+        // Enter during IME composition picks a candidate; it does not finish the name.
+        if (e.key === "Enter" && !e.nativeEvent.isComposing) e.currentTarget.blur();
+      }}
+      className={cn(
+        "-ms-2 h-7 w-56 max-w-full border-transparent bg-transparent px-2 text-xs font-medium shadow-none placeholder:font-normal hover:bg-muted/60 md:text-xs dark:bg-transparent",
+        fieldAlign(),
+      )}
+    />
+  );
+}
+
+/** One label and value line of a key card. The values share one start edge. */
+function KeyDetail({
+  icon: RowIcon,
+  label,
+  children,
+}: {
+  icon: Icon;
+  label: string;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="grid min-h-7 grid-cols-[7rem_minmax(0,1fr)] items-center gap-3 sm:grid-cols-[9rem_minmax(0,1fr)]">
+      <span className="flex items-center gap-1.5 text-muted-foreground">
+        <RowIcon className="size-3.5 shrink-0" aria-hidden="true" />
+        {label}
+      </span>
+      <div className="flex min-w-0 items-center gap-1.5">{children}</div>
     </div>
   );
 }
@@ -464,38 +577,49 @@ function SavedKeyCard({
         saved.disabled && "opacity-70",
       )}
     >
-      <KeyDetail label={msg("settings.keys.field.key")}>
-        <code id={nameId} dir="ltr" className="truncate font-mono text-foreground">
-          {saved.label ? `${saved.label} · ` : ""}••••{saved.last4}
-        </code>
+      <KeyDetail icon={Key} label={msg("settings.keys.field.key")}>
+        <div id={nameId} className="flex min-w-0 items-center gap-2">
+          {saved.label && (
+            // The label has its own row; here it only names the key for a screen reader.
+            <span className="sr-only">{saved.label}</span>
+          )}
+          {saved.last4 ? (
+            <MaskedKey tail={saved.last4} length={saved.shownLength} />
+          ) : (
+            <span className="text-muted-foreground">{msg("settings.keys.no_key")}</span>
+          )}
+        </div>
         <Button
           variant="ghost"
           size="icon-sm"
           onClick={handleRemove}
-          className="size-[44px] text-muted-foreground hover:text-foreground sm:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
+          className="ms-auto size-[44px] text-muted-foreground hover:text-foreground sm:size-7 [@media(hover:none)_and_(pointer:coarse)]:size-[44px]"
           aria-label={msg("settings.keys.remove")}
           aria-describedby={nameId}
         >
           <Trash className="size-3.5 group-hover/btn:-rotate-12" />
         </Button>
       </KeyDetail>
+      <KeyDetail icon={Tag} label={msg("settings.keys.json_col_label")}>
+        <KeyLabelInput saved={saved} nameId={nameId} />
+      </KeyDetail>
       {saved.status !== "verified" && <KeyStatusRow saved={saved} nameId={nameId} />}
       {saved.apiBase && (
-        <KeyDetail label={msg("settings.keys.field.endpoint")}>
+        <KeyDetail icon={LinkSimple} label={msg("settings.keys.field.endpoint")}>
           <code dir="ltr" className="truncate font-mono text-foreground" title={saved.apiBase}>
             {saved.apiBase}
           </code>
         </KeyDetail>
       )}
-      <KeyDetail label={msg("settings.keys.field.added")}>
+      <KeyDetail icon={CalendarBlank} label={msg("settings.keys.field.added")}>
         <span dir="ltr">{new Date(saved.addedAt).toLocaleString(getActiveIntlLocale())}</span>
       </KeyDetail>
       {keyRouting && (
-        <KeyDetail label={msg("settings.keys.routing")}>
+        <KeyDetail icon={ArrowsSplit} label={msg("settings.keys.routing")}>
           <KeyRoutingControls keyRouting={keyRouting} nameId={nameId} />
         </KeyDetail>
       )}
-      <KeyDetail label={msg("settings.keys.enable_toggle")}>
+      <KeyDetail icon={Power} label={msg("settings.keys.enable_toggle")}>
         <Switch
           checked={!saved.disabled}
           // aria-disabled, not disabled: a disabled button drops keyboard focus.
@@ -524,6 +648,11 @@ function ProviderKeyRow({
   const { keysFor, addKey, openrouterOAuthAvailable } = useByokKeys();
   const saved = keysFor(provider.slug);
   const hasKeys = saved.length > 0;
+  const hint =
+    saved.length > 1
+      ? msg("settings.keys.order_hint")
+      : provider.slug === CUSTOM_PROVIDER_SLUG &&
+        (isLocalMode() ? msg("settings.keys.custom_hint_local") : msg("settings.keys.custom_hint"));
 
   const [adding, setAdding] = React.useState(false);
   // A removed key's controls leave the DOM; focus goes here instead of to the page.
@@ -543,14 +672,20 @@ function ProviderKeyRow({
     }
   };
 
-  const handleAdd = async (secret: string, apiBase: string | null) => {
-    // On failure the dialog stays open, so the user can fix the key.
-    if (await checkKeyWithToast(() => addKey(provider.slug, secret, { apiBase }))) {
+  const handleAdd = async (
+    secret: string,
+    opts: { label: string | null; apiBase: string | null },
+  ) => {
+    // On failure the form stays open, so the user can fix the key.
+    if (await checkKeyWithToast(() => addKey(provider.slug, secret, opts))) {
       setAdding(false);
+      addRef.current?.focus();
     }
   };
 
-  const addLabel = msg(hasKeys ? "settings.keys.add_another" : "settings.keys.add");
+  const addLabel = msg(
+    adding ? "settings.keys.cancel" : hasKeys ? "settings.keys.add_another" : "settings.keys.add",
+  );
 
   return (
     <div className="border-b border-border/40 py-3 last:border-b-0">
@@ -559,11 +694,7 @@ function ProviderKeyRow({
           <ProviderLogo slug={provider.slug} size={20} />
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="text-sm font-medium text-foreground">{provider.label}</span>
-            {saved.length > 1 && (
-              <span className="text-xs text-muted-foreground/80">
-                {msg("settings.keys.order_hint")}
-              </span>
-            )}
+            {hint && <span className="text-xs text-muted-foreground/80">{hint}</span>}
           </div>
         </div>
 
@@ -597,11 +728,14 @@ function ProviderKeyRow({
                   ref={addRef}
                   variant="ghost"
                   size="icon-sm"
-                  onClick={() => setAdding(true)}
+                  onClick={() => setAdding((v) => !v)}
+                  aria-expanded={adding}
                   className={ROW_ICON_BUTTON}
                   aria-label={addLabel}
                 >
-                  {hasKeys ? (
+                  {adding ? (
+                    <X className="size-3.5" />
+                  ) : hasKeys ? (
                     <Plus className="size-3.5" />
                   ) : (
                     <Key className="size-3.5 group-hover/btn:-rotate-45" />
@@ -622,12 +756,7 @@ function ProviderKeyRow({
         </ul>
       )}
 
-      <AddKeyDialog
-        provider={provider}
-        open={adding}
-        onOpenChange={setAdding}
-        onSubmit={handleAdd}
-      />
+      {adding && <AddKeyForm provider={provider} onSubmit={handleAdd} />}
     </div>
   );
 }
@@ -645,12 +774,19 @@ export function ByokKeysSection() {
   useByokErrorParam();
   const finishingOpenRouter = useOpenRouterFinishFragment();
   const routing = useByokRoutingState();
+  const { keysFor } = useByokKeys();
+  // Only the desktop app runs the models of a custom endpoint. Saved keys stay in reach everywhere.
+  const showCustom = isLocalMode() || keysFor(CUSTOM_PROVIDER_SLUG).length > 0;
   return (
     <ByokRoutingContext.Provider value={routing}>
       <div data-setup="model-keys" className="space-y-3">
         {!isLocalMode() && (
           <p className="text-xs text-muted-foreground">{msg("settings.keys.description")}</p>
         )}
+        <p className="flex items-start gap-1.5 text-xs text-foreground">
+          <Lock className="mt-px size-3.5 shrink-0" aria-hidden="true" />
+          <span>{msg("settings.keys.json_security")}</span>
+        </p>
 
         <div className="flex flex-col">
           {BYOK_PROVIDERS.map((p) => (
@@ -660,6 +796,16 @@ export function ByokKeysSection() {
               finishingOAuth={p.slug === "openrouter" && finishingOpenRouter}
             />
           ))}
+          {showCustom && (
+            <ProviderKeyRow
+              provider={{
+                slug: CUSTOM_PROVIDER_SLUG,
+                label: msg("settings.keys.custom_provider"),
+                keyPrefix: "sk-",
+                baseUrl: isLocalMode() ? "http://localhost:11434/v1" : "https://api.example.com/v1",
+              }}
+            />
+          )}
         </div>
 
         <ByokJsonImport />

@@ -316,7 +316,7 @@ def test_the_terminal_opens_on_the_pick_or_gives_the_reason(
     ran = client.post("/local/terminal/chat-route/run", json={"command": "true", **gone})
     assert ran.json()["outcome"] == "shell_not_started"
     assert app_terminal.get("chat-route") is None
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     line = {"command": 'test "$(basename "$CODEX_HOME")" = "$W"'.replace("$W", work), "accounts": {"codex-cli": work}}
     client.post("/local/terminal/chat-route/run", json=line)
     terminal = app_terminal.get("chat-route")
@@ -566,7 +566,7 @@ def test_agent_write_reports_an_unreadable_account_list(
 ) -> None:
     """``terminal_write`` answers with its error code when the shell has no usable account."""
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
-    cli_accounts.add("codex-cli", "Work")
+    cli_accounts.add("codex-cli")
     (tmp_path / "state/cli-accounts/accounts.json").write_text("{damaged")
     body = {"conversation_id": "chat-route", "data": "x", "wait_seconds": 0}
     reply = client.post("/agent/terminal/write", json=body)

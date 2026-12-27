@@ -17,15 +17,17 @@ comes along, and a limit that the list cannot hold leaves the server off.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import logging
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +35,14 @@ _NAME_LENGTH = 40
 # ``${NAME}`` and ``${NAME:-default}`` as Claude Code writes them, and ``{env:NAME}`` as OpenCode does.
 _REFERENCE = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}|\{env:(\w+)\}")
 _OPEN_REFERENCE = re.compile(r"\$\{|\{(?:env|file):")
+# A rule of an organization knows only the form of Claude Code.
+_RULE_REFERENCE = re.compile(r"\$\{(\w+)(?::-([^}]*))?\}")
+_RULE_ADDRESS = re.compile(
+    r"(?:(?P<scheme>[^:/?#]*)://)?(?:[^/?#@]*@)?(?P<host>\[[^\]/?#@]*\]|[^:/?#@]*)(?::(?P<port>[^/?#@]*))?(?P<rest>[/?].*)?",
+    re.DOTALL,
+)
+_PLAIN_VALUE = re.compile(r"[\w.-]*")
+_PORTS = {"http": 80, "https": 443}
 _COMMENT = re.compile(r'("(?:\\.|[^"\\])*")|//[^\n]*|/\*.*?\*/', re.DOTALL)
 _LAST_COMMA = re.compile(r'("(?:\\.|[^"\\])*")|,(?=\s*[}\]])', re.DOTALL)
 # A field of another type means that the entry is not what it seems, so the whole entry stays out.
@@ -81,6 +91,8 @@ class FoundServer:
     values: dict[str, str] = field(default_factory=dict, repr=False)
     # The CLI itself has it off. ``enabled`` does not tell: the import has each command off at first.
     off: bool = False
+    # The names of the app's environment variables whose values are in ``values``.
+    used_env: list[str] = field(default_factory=list)
 
     @property
     def identity(self) -> str:
@@ -343,7 +355,9 @@ def _holds_key(words: list[str]) -> bool:
     )
 
 
-def _read_server(source: str, raw_name: str, raw: dict[str, Any], environ: Mapping[str, str]) -> FoundServer | None:
+def _read_server(
+    source: str, raw_name: str, raw: dict[str, Any], environ: Mapping[str, str], root: Path | None = None
+) -> FoundServer | None:
     """Read one server of any CLI.
 
     A command server comes in turned off: each chat starts every server that is
@@ -355,6 +369,8 @@ def _read_server(source: str, raw_name: str, raw: dict[str, Any], environ: Mappi
         raw_name: The server's name in the CLI.
         raw: The server's table.
         environ: The app's environment.
+        root: The folder of the plugin that brings the server. Its own path is no key, also with a long
+            version in it.
 
     Returns:
         The server, or ``None`` when Skynet cannot run it.
@@ -381,7 +397,7 @@ def _read_server(source: str, raw_name: str, raw: dict[str, Any], environ: Mappi
             words += str(raw["headersHelper"]).split()
         headers = {**_table(raw.get("headers")), **_table(raw.get("http_headers"))}
         headers |= {key: f"${{{variable}}}" for key, variable in _table(raw.get("env_http_headers")).items()}
-        values = _resolve(headers, environ)
+        table = headers
     else:
         # OpenCode writes the command and its arguments as one list.
         command = raw.get("command")
@@ -401,17 +417,20 @@ def _read_server(source: str, raw_name: str, raw: dict[str, Any], environ: Mappi
         )
         if isinstance(raw.get("cwd"), str):
             config["cwd"] = raw["cwd"]
-        values = _resolve({**_table(raw.get("environment")), **_table(raw.get("env"))}, environ)
+        table = {**_table(raw.get("environment")), **_table(raw.get("env"))}
+    values = _resolve(table, environ)
     if not config["name"] or values is None or any(_OPEN_REFERENCE.search(word) for word in words):
         return None
-    if _holds_key(words):
+    if _holds_key([word.replace(str(root), "") for word in words] if root else words):
         logger.info("An MCP server of %s has a key in its URL or command and is skipped.", source)
         return None
     for key in ("startup_timeout_sec", "tool_timeout_sec"):
         if raw.get(key) is not None:
             config[key] = raw[key]
     config["secret_names"] = sorted(values)
-    return FoundServer(config, values, off=not on)
+    # Also a name with no value now: the variable can get one later.
+    used_env = sorted({match[1] or match[3] for match in _REFERENCE.finditer(json.dumps(table, ensure_ascii=False))})
+    return FoundServer(config, values, off=not on, used_env=used_env)
 
 
 def _load(source: str, path: Path) -> object:
@@ -482,3 +501,223 @@ def find_servers(home: Path, environ: Mapping[str, str]) -> CliServers:
                 server = replace(server, off=True)
             found.setdefault(server.identity, server)
     return CliServers(list(found.values()), names, unread)
+
+
+def _expand(text: str, environ: Mapping[str, str], *, widen: bool) -> str | None:
+    """Fill in the variables of a rule of the organization or the user.
+
+    Args:
+        text: The text of the rule.
+        environ: The variables.
+        widen: Whether a value can also hold wildcards and separators, as in a rule that denies.
+
+    Returns:
+        The text, or ``None`` when a variable has no value or when its value would allow other addresses.
+    """
+    values = [environ.get(match[1], match[2]) for match in _RULE_REFERENCE.finditer(text)]
+    if any(value is None or not (widen or _PLAIN_VALUE.fullmatch(value)) for value in values):
+        return None
+    return _RULE_REFERENCE.sub(lambda match: environ.get(match[1], match[2]), text)
+
+
+def _glob(pattern: str, text: str) -> bool:
+    """Match a text with a pattern in which only ``*`` is a wildcard; a ``?`` starts a query.
+
+    Args:
+        pattern: The pattern.
+        text: The text.
+
+    Returns:
+        Whether the whole text fits.
+    """
+    return re.fullmatch(".*".join(map(re.escape, pattern.split("*"))), text, re.DOTALL) is not None
+
+
+def _address(url: str) -> tuple[str, str, int, str] | None:
+    """Split the address of a server.
+
+    Args:
+        url: The address.
+
+    Returns:
+        The scheme, the host, the port and the rest without the fragment. ``None`` for an address that two
+        programs can read in two ways, so that no rule can be sure about it.
+    """
+    try:
+        parts = urlsplit(url)
+        host, port = (parts.hostname or "").removesuffix("."), parts.port or _PORTS.get(parts.scheme)
+    except ValueError:
+        return None
+    dots = {".", ".."} & {unquote(step) for step in parts.path.split("/")}
+    if not host or port is None or dots or "%" in host or not url.isascii() or re.search(r"[\\\s\x00-\x1f]", url):
+        return None
+    return parts.scheme, host, port, (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+
+
+def _fits_address(rule: str, url: str) -> bool:
+    """Tell whether a ``serverUrl`` rule names an address.
+
+    A ``*`` in the scheme, host or port never reaches into the next part. Without a port, a full host means
+    the default port of the scheme, and a host with a ``*`` means every port. Without a path, all paths fit.
+
+    Args:
+        rule: The rule, with its variables filled in.
+        url: The server's address.
+
+    Returns:
+        Whether the address fits.
+    """
+    address, parts = _address(url), _RULE_ADDRESS.fullmatch(rule)
+    if address is None or parts is None:
+        return False
+    scheme, host, port, rest = address
+    wanted = parts["host"].strip("[]").removesuffix(".").lower()
+    any_port = parts["port"] == "*" or (parts["port"] is None and "*" in wanted)
+    return (
+        _glob((parts["scheme"] or "*").lower(), scheme)
+        and _glob(wanted, host)
+        and (any_port or str(port) == (parts["port"] or str(_PORTS.get(scheme))))
+        and (not parts["rest"] or _glob(parts["rest"], rest))
+    )
+
+
+def _fits(rule: object, name: str, config: Mapping[str, Any], environ: Mapping[str, str], *, deny: bool) -> str | None:
+    """Tell by which key a rule of ``allowedMcpServers`` or ``deniedMcpServers`` names a server.
+
+    Args:
+        rule: The rule.
+        name: The server's name in Claude Code.
+        config: The server as Skynet runs it.
+        environ: The variables that a rule can use.
+        deny: Whether the rule denies the server.
+
+    Returns:
+        ``serverUrl``, ``serverCommand`` or ``serverName``; ``None`` when the rule is for another server.
+    """
+    entry = _table(rule)
+    address, command = entry.get("serverUrl"), entry.get("serverCommand")
+    if isinstance(address, str) and config.get("url"):
+        address = _expand(address, environ, widen=deny)
+        if address is not None and _fits_address(address, config["url"]):
+            return "serverUrl"
+    if isinstance(command, list) and config.get("command"):
+        # A command must be the same word for word, so a value in it cannot allow more than one command.
+        words = [_expand(word, environ, widen=True) for word in _strings(command)]
+        if len(words) == len(command) and words == [config["command"], *config["args"]]:
+            return "serverCommand"
+    return "serverName" if entry.get("serverName") == name else None
+
+
+def _policy_stops(
+    name: str,
+    config: Mapping[str, Any],
+    managed: Mapping[str, Any],
+    user: Mapping[str, Any],
+    environ: Mapping[str, str],
+) -> bool:
+    """Tell whether the server rules of Claude Code keep a server off.
+
+    Args:
+        name: The server's name in Claude Code.
+        config: The server as Skynet runs it.
+        managed: The settings of the organization.
+        user: The settings of the user.
+        environ: The app's environment.
+
+    Returns:
+        Whether one of the two denies the server, or their lists of allowed servers do not have it. A list
+        that is no list counts as a rule against the server.
+    """
+    sources = [managed] if managed.get("allowManagedMcpServersOnly") else [managed, user]
+    denials = [part["deniedMcpServers"] for part in (managed, user) if part.get("deniedMcpServers") is not None]
+    lists = [part["allowedMcpServers"] for part in sources if part.get("allowedMcpServers") is not None]
+    if (denials or lists) and config.get("url") and _address(config["url"]) is None:
+        return True
+    environ = {**environ, **_texts(managed.get("env"))}
+    # The user's own variables can make a rule deny more, but never allow more.
+    wider = {**_texts(user.get("env")), **environ}
+    if any(
+        not isinstance(rules, list) or any(_fits(rule, name, config, wider, deny=True) for rule in rules)
+        for rules in denials
+    ):
+        return True
+    if not lists:
+        return False
+    allowed = [rule for rules in lists if isinstance(rules, list) for rule in rules]
+    # With one rule for an address, a name alone no longer allows a remote server; the same for a command.
+    key = "serverUrl" if config.get("url") else "serverCommand"
+    strict = any(key in _table(rule) for rule in allowed)
+    fits = (_fits(rule, name, config, environ, deny=False) for rule in allowed)
+    return not any(fit == key or (fit and not strict) for fit in fits)
+
+
+def _texts(value: object) -> dict[str, str]:
+    """Keep the texts of a table.
+
+    Args:
+        value: A value from a config file.
+
+    Returns:
+        The entries whose value is a text.
+    """
+    return {key: text for key, text in _table(value).items() if isinstance(text, str)}
+
+
+def read_plugin_server(
+    source: str,
+    plugin: str,
+    name: str,
+    raw: dict[str, Any],
+    root: Path,
+    home: Path,
+    environ: Mapping[str, str],
+    managed: Mapping[str, Any] | None,
+) -> FoundServer | None:
+    """Read one MCP server that a CLI's plugin brings, with the same care as the servers of the CLI's own config.
+
+    Args:
+        source: The CLI name.
+        plugin: The plugin's name in the CLI.
+        name: The server's name in the plugin.
+        raw: The server's table, with the plugin's own paths filled in.
+        root: The plugin's folder.
+        home: The user's home folder.
+        environ: The app's environment.
+        managed: The organization's settings for Claude Code; ``None`` when a file of them cannot be read.
+
+    Returns:
+        The server, or ``None`` when Skynet cannot run it.
+    """
+    try:
+        server = _read_server(source, name, raw, environ, root)
+        if server is None or source != "Claude Code":
+            return server
+        settings = next(path for cli, _, _, path in config_files(home, environ) if cli == source and path)
+        # Claude Code's own rules know a plugin's server by this name.
+        full_name, rules = f"plugin:{plugin}:{name}", _load(source, settings)
+        # Settings that cannot be read stay ``None``, which counts as a limit.
+        limited = _policy_stops(full_name, server.config, _table(managed), _table(rules), environ) or any(
+            _limited_elsewhere(source, full_name, raw, {}, part and {"permissions": _table(part).get("permissions")})
+            for part in (managed, rules)
+        )
+        return replace(server, off=True) if limited else server
+    except Exception as error:
+        # One bad entry must not stop the others. The message can hold a value, so only the type goes out.
+        logger.info("A plugin's MCP server of %s cannot be read and is skipped: %s", source, type(error).__name__)
+        return None
+
+
+def free_server_name(plugin: str, name: str, taken: Collection[str]) -> str:
+    """Name a plugin's server that is new in the list.
+
+    Args:
+        plugin: The plugin's name.
+        name: The server's name in the plugin, which :func:`read_plugin_server` accepted.
+        taken: The names that the list has already.
+
+    Returns:
+        The server's own name when it is free, else one with the plugin's name, else one with a number.
+    """
+    own, full = _server_name(name), _server_name(f"{plugin}-{name}")
+    numbered = (f"{own[: _NAME_LENGTH - 4]}-{number}" for number in itertools.count(2))
+    return next(option for option in itertools.chain((own, full), numbered) if option and option not in taken)

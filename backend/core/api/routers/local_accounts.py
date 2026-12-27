@@ -2,8 +2,8 @@
 
 The ``/local/host-cli/accounts`` routes list, add, change, check, sign out and remove the
 accounts that :mod:`core.local.cli_accounts` keeps. They exist only in local mode and stay out
-of the OpenAPI schema. An answer holds account names and states only: no path, no login and no
-output of a CLI. An account signs in on the Mac through the host sign-in routes of ``local_runtime``,
+of the OpenAPI schema. An answer holds account emails and states only: no path and no login.
+An account signs in on the Mac through the host sign-in routes of ``local_runtime``,
 with ``<provider id>@<account id>`` as the provider.
 """
 
@@ -13,9 +13,9 @@ import asyncio
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from ...local import cli_accounts, host_login
+from ...local import cli_accounts, cli_quota, host_login
 from ...service_gateway.agents.attachment_sandbox import local_workspace
 from ...storage.artifacts import owns_chat
 from ..auth import AuthenticatedUser, get_authenticated_user
@@ -26,15 +26,13 @@ _LOCAL_ONLY = [Depends(require_local_mode)]
 _NOT_FOUND = {"removed", "unknown_provider"}
 
 
-# A new account's CLI and the name that the user gives it.
+# A new account's CLI.
 class AccountInput(BaseModel):
     provider: str
-    name: str = Field(max_length=200)
 
 
 # A change to one account; an absent field stays as it is.
 class AccountChange(BaseModel):
-    name: str | None = Field(default=None, max_length=200)
     default: bool = False
     paused: bool | None = None
 
@@ -46,9 +44,13 @@ def _rows(accounts: list[cli_accounts.CliAccount]) -> list[dict[str, Any]]:
         accounts: The accounts.
 
     Returns:
-        ``{id, name, default, paused}`` rows; the first account has the id ``first``.
+        ``{id, name, default, paused}`` rows; the first account has the id ``first``, and ``name``
+        is the account's email.
     """
-    return [{"id": row.id, "name": row.name, "default": row.default, "paused": row.paused} for row in accounts]
+    return [
+        {"id": row.id, "name": cli_quota.account_name(row), "default": row.default, "paused": row.paused}
+        for row in accounts
+    ]
 
 
 def _refused(error: cli_accounts.AccountError) -> HTTPException:
@@ -127,17 +129,17 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
         """Add an account that is not signed in yet.
 
         Args:
-            body: The CLI and the name.
+            body: The CLI.
             user: The signed-in local user.
 
         Returns:
             ``{account: {id, name, default, paused}}``.
 
         Raises:
-            HTTPException: 404 for a CLI with one account only, 409 for a bad name or a full list.
+            HTTPException: 404 for a CLI with one account only, 409 for a full list.
         """
         try:
-            return {"account": _rows([cli_accounts.add(body.provider, body.name)])[0]}
+            return {"account": _rows([cli_accounts.add(body.provider)])[0]}
         except cli_accounts.AccountError as error:
             raise _refused(error) from error
 
@@ -147,7 +149,7 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
     def change_account(
         provider_id: str, account_id: str, body: AccountChange, user: AuthenticatedUserDep
     ) -> dict[str, Any]:
-        """Rename an account, make it the default, or pause or resume it.
+        """Make an account the default, or pause or resume it.
 
         Args:
             provider_id: The CLI's provider.
@@ -162,9 +164,7 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
             HTTPException: 404 for an unknown account, 409 for a change that is not possible.
         """
         try:
-            changed = cli_accounts.update(
-                provider_id, account_id, name=body.name, default=body.default, paused=body.paused
-            )
+            changed = cli_accounts.update(provider_id, account_id, default=body.default, paused=body.paused)
         except cli_accounts.AccountError as error:
             raise _refused(error) from error
         return {"accounts": _rows(changed)}
@@ -173,7 +173,7 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
         "/local/host-cli/accounts/{provider_id}/{account_id}/status", include_in_schema=False, dependencies=_LOCAL_ONLY
     )
     def account_status(provider_id: str, account_id: str, user: AuthenticatedUserDep) -> dict[str, Any]:
-        """Ask the vendor's CLI whether an account is signed in.
+        """Ask the vendor's CLI whether an account is signed in, and with which email.
 
         Args:
             provider_id: The CLI's provider.
@@ -181,14 +181,18 @@ def create_local_accounts_router(*, job_store: Any) -> APIRouter:
             user: The signed-in local user.
 
         Returns:
-            ``{signed_in}``: ``null`` when the CLI gave no answer.
+            ``{signed_in, name}``: ``signed_in`` is ``null`` when the CLI gave no answer, and ``name`` is
+            the account's email.
 
         Raises:
             HTTPException: 404 for an unknown account, 409 ``not_installed``.
         """
         _known(provider_id)
         try:
-            return {"signed_in": cli_accounts.signed_in(provider_id, account_id)}
+            signed_in = cli_accounts.signed_in(provider_id, account_id)
+            if signed_in and provider_id == "codex-cli":
+                cli_quota.keep_codex_email(cli_accounts.find(provider_id, account_id))
+            return {"signed_in": signed_in, "name": cli_quota.account_name(cli_accounts.find(provider_id, account_id))}
         except cli_accounts.AccountError as error:
             raise _refused(error) from error
 

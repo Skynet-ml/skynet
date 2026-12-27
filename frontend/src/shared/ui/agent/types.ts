@@ -177,8 +177,11 @@ export interface TurnAccount {
   provider?: string | null;
   /** The user's name for the key. */
   label?: string | null;
-  /** The user's name for the CLI account. */
+  /** The CLI account's id. A stored turn names the account only by it. */
+  id?: string | null;
+  /** The user's name for the CLI account, from an older version. */
   name?: string | null;
+  /** Only in a live turn, or in one that an older version stored. */
   email?: string | null;
   plan?: string | null;
 }

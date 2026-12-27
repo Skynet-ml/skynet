@@ -25,8 +25,6 @@ from typing import Any
 from ..billing.operation_pricing import ChargePolicy, image_copy_usd, operation_quote
 from ..billing.runtime import PaidResult
 from ..config import Settings
-from ..local.cli_probe import docker_status
-from ..platform_compat import IS_WINDOWS
 from ..service_gateway.optimization.blackbox.sandbox import local_sandbox_unavailable_reason
 from ..service_gateway.optimization.blackbox.sandbox_contract import SandboxRuntime
 from ..service_gateway.optimization.blackbox.sandbox_runtime import AsyncBridgeRuntime, current_sandbox_runtime
@@ -328,12 +326,7 @@ def protected_unavailable_reason(settings: Settings) -> str | None:
     # The async Docker provider has no preflight, and the Apple container
     # preflight does not check the image; the local probe checks the CLI, the
     # runtime and the image.
-    reason = local_sandbox_unavailable_reason(settings) if settings.local_mode else None
-    if reason is not None and IS_WINDOWS and name == "docker":
-        # The local probe has one text for every Docker problem. On Windows the user
-        # installs the engine, so name the one step that is missing (SKY-1472).
-        return docker_status(settings)[1] or reason
-    return reason
+    return local_sandbox_unavailable_reason(settings) if settings.local_mode else None
 
 
 def protected_runtime(

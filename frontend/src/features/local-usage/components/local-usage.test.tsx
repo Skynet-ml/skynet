@@ -30,7 +30,7 @@ import {
 // Each module that loads Radix must load here, not in the static imports above.
 (globalThis as { document?: unknown }).document = new JSDOM("").window.document;
 const { LocalCliUsagePanel, LocalCliUsageView } = await import("./LocalCliUsagePanel");
-const { ACCOUNTS_CHANGED_EVENT } = await import("@/features/local-runtime");
+const { ACCOUNT_NAMES_CHANGED_EVENT, ACCOUNTS_CHANGED_EVENT } = await import("@/features/local-runtime");
 const { CliUpdateButton, CliUpdateNote, useCliUpdate } = await import("./CliUpdate");
 const { clampSpan, spanBounds } = await import("@/shared/ui/range-picker");
 const { loadUpdates, readUpdates, refreshUpdates, resetUpdatesForTests, runUpdate } = await import("../lib/update-store");
@@ -161,11 +161,11 @@ void describe("LocalCliUsageView with several accounts", () => {
   void it("shows the limits of each account under its own name", () => {
     const html = render({ report: withAccounts("ok"), tokens: tokens() });
     assert.deepEqual(bars(html), [[100, 22], [37]]);
-    assert.match(html, /cli_accounts\.this_mac/);
+    assert.match(html, /cli_accounts\.unknown_name/);
     assert.match(html, /localUsage\.tokens\.allAccounts/);
     const named = render({ report: withAccounts("ok", "Home") });
     assert.match(named, />Home</);
-    assert.doesNotMatch(named, /cli_accounts\.this_mac/);
+    assert.doesNotMatch(named, /cli_accounts\.unknown_name/);
   });
 
   void it("says that an added account is signed out and keeps the others", () => {
@@ -176,7 +176,7 @@ void describe("LocalCliUsageView with several accounts", () => {
 
   void it("shows no account name with one account", () => {
     const html = render({ report, tokens: tokens() });
-    assert.doesNotMatch(html, /cli_accounts\.this_mac|localUsage\.tokens\.allAccounts/);
+    assert.doesNotMatch(html, /cli_accounts\.unknown_name|localUsage\.tokens\.allAccounts/);
   });
 });
 
@@ -813,37 +813,38 @@ void describe("useLocalCliUsage", () => {
 
 // Last in the file: the panel's reads set the hook's shared last report, which the test above expects empty.
 void describe("LocalCliUsagePanel accounts", () => {
-  void it("shows a new account at once", async () => {
-    const realFetch = globalThis.fetch;
-    let usage = report;
-    globalThis.fetch = (input) =>
-      Promise.resolve(
-        String(input).endsWith("/local/cli-usage")
-          ? new Response(JSON.stringify(usage), { status: 200 })
-          : new Response("{}", { status: 404 }),
-      );
-    try {
-      await inDom(async ({ mount, container }) => {
-        Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
-        await mount(
-          <SettingsModalProvider>
-            <LocalCliUsagePanel />
-          </SettingsModalProvider>,
+  for (const event of [ACCOUNTS_CHANGED_EVENT, ACCOUNT_NAMES_CHANGED_EVENT])
+    void it(`shows a new account or name at once after ${event}`, async () => {
+      const realFetch = globalThis.fetch;
+      let usage = report;
+      globalThis.fetch = (input) =>
+        Promise.resolve(
+          String(input).endsWith("/local/cli-usage")
+            ? new Response(JSON.stringify(usage), { status: 200 })
+            : new Response("{}", { status: 404 }),
         );
-        await React.act(async () => {});
-        assert.doesNotMatch(container.innerHTML, />Work</);
-        const accounts = [{ id: "work", name: "Work", quota: { status: "ok" as const, windows: [] } }];
-        usage = {
-          ...report,
-          clis: report.clis.map((item) => (item.cli === "claude" ? { ...item, accounts } : item)),
-        };
-        await React.act(async () => void window.dispatchEvent(new window.Event(ACCOUNTS_CHANGED_EVENT)));
-        assert.match(container.innerHTML, />Work</);
-      });
-    } finally {
-      globalThis.fetch = realFetch;
-    }
-  });
+      try {
+        await inDom(async ({ mount, container }) => {
+          Object.assign(window, { __APP_ENV__: { apiUrl: "https://api.example.test", localMode: true } });
+          await mount(
+            <SettingsModalProvider>
+              <LocalCliUsagePanel />
+            </SettingsModalProvider>,
+          );
+          await React.act(async () => {});
+          assert.doesNotMatch(container.innerHTML, />Work</);
+          const accounts = [{ id: "work", name: "Work", quota: { status: "ok" as const, windows: [] } }];
+          usage = {
+            ...report,
+            clis: report.clis.map((item) => (item.cli === "claude" ? { ...item, accounts } : item)),
+          };
+          await React.act(async () => void window.dispatchEvent(new window.Event(event)));
+          assert.match(container.innerHTML, />Work</);
+        });
+      } finally {
+        globalThis.fetch = realFetch;
+      }
+    });
 });
 
 /** The update and sign-out controls of one CLI, wired as the CLI settings wire them. */

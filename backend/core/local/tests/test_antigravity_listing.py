@@ -327,7 +327,7 @@ async def test_a_tagged_codex_model_lists_only_codex_once_for_each_account(clis:
     Args:
         clis: The fake CLIs.
     """
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     await _turn()
     await _warmed()
     clis.codex.clear()
@@ -579,7 +579,7 @@ async def test_a_turn_gets_no_codex_models_of_another_account(clis: _Clis) -> No
     Args:
         clis: The fake CLIs.
     """
-    work = cli_accounts.add("codex-cli", "Work").id
+    work = cli_accounts.add("codex-cli").id
     await _turn()
     await _warmed()
     engine = cast(Any, object())
