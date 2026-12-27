@@ -1,5 +1,6 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SkynetCore
+import SkynetUI
 import SwiftUI
 
 /// The list of terminals on one computer. The panel of a chat and the row of a computer show it.
@@ -10,7 +11,7 @@ struct ComputerTerminalPanel: View {
         List {
             if terminals.isAllowed {
                 Section {
-                    Text(computerText("mobile.computer_terminal.warning", ComputerText.name(terminals.computerName)))
+                    Text(Localized.text("mobile.computer_terminal.warning", ComputerText.name(terminals.computerName)))
                 }
                 if let problem = terminals.problem {
                     Section {

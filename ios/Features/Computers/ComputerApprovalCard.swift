@@ -19,7 +19,7 @@ struct ComputerApprovalCard<Transcript: Sendable>: View {
                 Text(verbatim: ComputerText.name(model.computer.name))
             }
             LabeledContent("mobile.computer_chat.approval.folder") {
-                Text(verbatim: ComputerText.path(approval.folder)).environment(\.layoutDirection, .leftToRight)
+                Text(verbatim: ComputerText.path(model.folderName(approval))).environment(\.layoutDirection, .leftToRight)
             }
             LabeledContent("mobile.computer_chat.approval.tool") {
                 Text(verbatim: ComputerText.path(approval.tool)).environment(\.layoutDirection, .leftToRight)
@@ -39,6 +39,9 @@ struct ComputerApprovalCard<Transcript: Sendable>: View {
                 if isAnswered { ProgressView() }
             }
             .controlSize(.large)
+            if !isAnswered {
+                ForEach(model.panels.visible) { model.panels.entry($0)?.accessory(for: approval) }
+            }
         }
         .computerCard()
     }
