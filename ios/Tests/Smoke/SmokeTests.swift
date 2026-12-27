@@ -97,8 +97,12 @@ final class SmokeTests: XCTestCase {
         slide.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
             .press(forDuration: 0.1, thenDragTo: slide.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)))
         XCTAssertTrue(app.element(saying: "The run started").waitForExistence(timeout: Self.wait))
-        app.buttons["Open the run"].tap()
-        XCTAssertTrue(app.tabBars.buttons["Runs"].waitForExistence(timeout: Self.wait))
+        // Only this screen offers the run, and not also the banner of the Runs tab behind it.
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Open the run")).count, 1)
+        tapWhenEnabled("setup-open-run", in: app)
+        // The tab bar is no proof: it exists also behind the setup screen. The title has marks for its direction.
+        let page = app.navigationBars.matching(NSPredicate(format: "identifier CONTAINS %@", "run-1")).element
+        XCTAssertTrue(page.waitForExistence(timeout: Self.wait))
     }
 
     @MainActor private func tapWhenEnabled(_ button: String, in app: XCUIApplication) {

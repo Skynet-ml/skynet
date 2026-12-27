@@ -14,10 +14,11 @@ struct StartStepView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: SpacingTokens.xl) {
             if let runID = state.startedRunID {
-                SkynetEmptyState(
-                    icon: .checkCircle, title: Localized.setup("start.done"),
-                    actionTitle: Localized.setup("start.open")
-                ) { onOpenRun(runID) }
+                VStack(spacing: 0) {
+                    SkynetEmptyState(icon: .checkCircle, title: Localized.setup("start.done"))
+                    SkynetButton(Localized.setup("start.open")) { onOpenRun(runID) }
+                        .accessibilityIdentifier("setup-open-run")
+                }
             } else {
                 ReviewBanners(state: state, model: model)
                 // An open start has its own limit, also when the review did not load again.

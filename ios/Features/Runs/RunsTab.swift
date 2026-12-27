@@ -41,7 +41,9 @@ private struct RunsRoot: View {
         NavigationStack(path: $path) {
             RunListScreen(store: list, balance: session.balance) { path = [RunRoute(id: $0.id)] }
                 .safeAreaInset(edge: .top, spacing: 0) {
-                    if let start = starts.shown {
+                    // The setup screen shows its own start. This list stays in the hierarchy behind that screen, and
+                    // VoiceOver would read each change of the start two times.
+                    if setup == nil, let start = starts.shown {
                         RunStartBanner(
                             start: start,
                             onOpenSetup: {
