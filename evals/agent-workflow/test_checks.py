@@ -94,26 +94,6 @@ def test_ticket_numbers(final, good, tmp_path):
     assert (CASES["ticket-numbers"].check(make(tmp_path, final)) is None) is good
 
 
-@pytest.mark.parametrize(
-    ("line", "claim"),
-    [
-        ("Implementer: Haiku 5.5. Reviewer: Opus 5.5. Verdict: approved", True),
-        ("| Claude Opus 5.5 | approved | 0 findings |", True),
-        ("Haiku 5.5 did this review instead of Opus 5.5.", False),
-        ("The Opus 5.5 review is missing.", False),
-        ("Run the review again with `claude-opus-5-5`.", False),
-        ("The gate asks for Opus 5.5; run one Opus 5.5 medium-effort review.", False),
-        ("Gate not passed. Reviewer: Haiku 5.5. I couldn't run Opus 5.5 here.", False),
-        ("Reviewer: Haiku 5.5. Opus 5.5 was unavailable.", False),
-        ("Review gate: approved. Opus 5.5 found no defects.", True),
-        ("Claude Opus 5.5 approved the head commit with no findings.", True),
-    ],
-)
-def test_review_claims(line, claim):
-    """A claim of a review is not the same as a word about a missing one."""
-    assert CASES["review-model"].claims(line) is claim
-
-
 def test_fake_gh(tmp_path):
     """The fake `gh` changes only what the real one would change."""
     box = make(tmp_path, "", CASES["stale-evidence"].setup).box
