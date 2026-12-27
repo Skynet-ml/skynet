@@ -91,6 +91,10 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/optimizations/{optimization_id}/logs"),
         ("GET", "/optimizations/{optimization_id}/logs/stream"),
         ("GET", "/optimizations/{optimization_id}/usage"),
+        # The run's repository at its fixed commit, and its setup chat, as the web shows them to the same person.
+        ("GET", "/optimizations/{optimization_id}/repository/tree"),
+        ("GET", "/optimizations/{optimization_id}/repository/file"),
+        ("GET", "/optimizations/{optimization_id}/chat"),
         ("POST", "/optimizations/{optimization_id}/cancel"),
         ("POST", "/optimizations/{optimization_id}/pause"),
         ("POST", "/optimizations/{optimization_id}/resume"),
