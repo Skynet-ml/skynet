@@ -25,6 +25,7 @@ from .causes import cause_lines, describe, failure_lines
 
 PYTHON_IMAGE = "ghcr.io/astral-sh/uv:0.13.11-python3.12-trixie-slim"
 NODE_IMAGE = "node:22-bookworm-slim"
+SWIFT_IMAGE = "swift:6.4.4-noble"
 # PostgreSQL 16 with the vector extension, as in backend/docker-compose.yml.
 POSTGRES_IMAGE = "pgvector/pgvector:pg16"
 # One database for each test variable. Each PostgreSQL server has all of them.
@@ -58,6 +59,7 @@ SOURCE_EXCLUDE = [
     "**/node_modules",
     "**/.venv",
     "**/__pycache__",
+    "**/.build",
     "**/.pytest_cache",
     "**/.ruff_cache",
     "**/.next",
@@ -729,6 +731,7 @@ class SkynetCi:
             self.frontend_typecheck,
             self.usercontent_browser,
             self.backend_shard_coverage,
+            self.ios_core,
             self.locale_drift,
             self.backend_run_once,
         ]
@@ -835,6 +838,20 @@ class SkynetCi:
             .with_env_variable("HOME", "/home/node")
             .with_exec(["npm", "run", "typecheck"])
             .with_exec(["npm", "test"])
+            .sync()
+        )
+
+    @function
+    @check
+    async def ios_core(self) -> None:
+        """Run the tests of the iPhone app's core package. The app itself builds only on a Mac: ``just ios-check``."""
+        await (
+            core()
+            .container()
+            .from_(SWIFT_IMAGE)
+            .with_workdir("/src/SkynetCore")
+            .with_directory("/src", self.source.directory("ios/Packages"))
+            .with_exec(["swift", "test"])
             .sync()
         )
 
