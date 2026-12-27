@@ -128,7 +128,10 @@ public final class ChatComposer {
     private let locale: @MainActor () -> String
     private let timeZone: @MainActor () -> String
     private let keys: @MainActor () -> [ProviderKey]?
-    private var hasPickedModel = false
+    /// The explicit pick. The stored model of the chat counts only without one.
+    public private(set) var pick: ChatModelPick?
+    /// The pick is from an earlier page of the chat, and the stored chat is not here yet.
+    private var isPickRestored = false
     /// The names of the keys that pay for turns of this phone, by the turn's id.
     private var turnPayers: [String: String] = [:]
     /// The key of the message that is on its way. Its turn can fail before the send has its answer.
@@ -226,15 +229,22 @@ public final class ChatComposer {
     public func dismissNotice() { state.notice = nil }
 
     public func setModel(_ model: ChatModelChoice?) {
-        hasPickedModel = true
         if case .blocked = state.notice { state.notice = nil }
         state.model = model
         if let effort = state.effort, model?.efforts.contains(effort) != true { state.effort = nil }
+        (pick, isPickRestored) = (ChatModelPick(model: model, effort: state.effort), false)
     }
 
     public func setEffort(_ effort: String?) {
-        guard let effort else { return state.effort = nil }
-        if state.model?.efforts.contains(effort) == true { state.effort = effort }
+        if let effort, state.model?.efforts.contains(effort) != true { return }
+        state.effort = effort
+        pick = pick.map { ChatModelPick(model: $0.model, effort: effort, turn: $0.turn) }
+    }
+
+    /// Give a page that opens again the pick of its chat. Call it before `start`.
+    public func restore(_ pick: ChatModelPick) {
+        (state.model, state.effort) = (pick.model, pick.effort)
+        (self.pick, isPickRestored) = (pick, true)
     }
 
     /// Whether the chat is new, so that the person can still pick its place.
@@ -581,6 +591,8 @@ public final class ChatComposer {
         if let turnID {
             turnKeys[turnID] = sent.steerKey
             turnPayers[turnID] = sent.model?.keyName
+            // The person can pick another model while the message is on its way. That pick did not go out yet.
+            if pick != nil, pick?.model == sent.model { pick?.turn = chat.newestTurnMessage?.id }
         }
         (unsureSteers, readSteers, steerTexts) = ([], [], [:])
         state.approvals = []
@@ -900,7 +912,17 @@ public final class ChatComposer {
 
     /// A chat that ran on a key opens with that key, so that its next message does not cost Skynet credit.
     private func takeStoredKey() {
-        guard !hasPickedModel, state.model == nil, let model = chat.newestModel else { return }
+        if isPickRestored, chat.state.phase == .ready {
+            isPickRestored = false
+            // The pick went out with a turn, and another device made a newer one. Its model is the newest truth.
+            if let turn = pick?.turn, let newest = chat.newestTurnMessage?.id, newest != turn,
+                let model = chat.newestTurnModel
+            {
+                pick = nil
+                (state.model, state.effort) = (ChatModelChoice(storedOnKey: model), nil)
+            }
+        }
+        guard pick == nil, state.model == nil, let model = chat.newestModel else { return }
         state.model = ChatModelChoice(storedOnKey: model)
     }
 

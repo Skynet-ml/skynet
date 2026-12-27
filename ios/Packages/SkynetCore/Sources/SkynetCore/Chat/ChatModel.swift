@@ -213,6 +213,11 @@ public final class ChatModel {
     /// The model of the newest answer, as the server stored it.
     var newestModel: String? { chat.messages.last { $0.model != nil }?.model }
 
+    /// The model of the newest turn; nil until the turn has an answer with one.
+    var newestTurnModel: String? {
+        chat.messages.reversed().prefix { !$0.startsTurn }.first { $0.model != nil }?.model
+    }
+
     /// The newest stored message on the screen.
     var newestMessageID: Int? { chat.messages.compactMap(\.id).max() }
 

@@ -362,9 +362,15 @@ struct ProviderKeysChatTests {
         let composer = await lost(onKey, isNew: true)
         await composer.tap()
         #expect(composer.canSendAgain)
+        let gate = ChatGate()
+        server.routes["/agent/conversations"] = { _ in
+            await gate.pass()
+            return (200, .array([]))
+        }
         let sending = Task { await composer.sendAgain() }
-        await chatEventually("sends") { composer.state.isSending }
+        await chatEventually("looks") { gate.isReached }
         saved.keys = []
+        gate.open()
         await sending.value
         #expect(composer.state.notice == .blocked(.keyDeleted("OpenAI")))
         #expect(server.sends.count == 1)
@@ -434,6 +440,113 @@ struct ProviderKeysChatTests {
     func aStoredChatOnCreditTakesNoKey(model: String) async {
         storedModel(model)
         let composer = await composer()
+        #expect(composer.state.model == nil)
+        composer.stop()
+    }
+
+    // MARK: A page that opens again
+
+    private let onCredit = ProviderKeysChatTests.model("openrouter/acme/small", nil)!
+
+    /// What `ChatPages` does when the page of a chat closes and opens again.
+    private func reopened(_ old: ChatComposer) async -> ChatComposer {
+        old.stop()
+        let chat = ChatModel(source: server.source("c-1"), pace: clock.pace)
+        let composer = ChatComposer(
+            chat: chat, client: server.client(repeatsSends: true), locale: { "en" }, timeZone: { "UTC" },
+            keys: { [saved] in saved.keys })
+        if let pick = old.pick { composer.restore(pick) }
+        composer.start()
+        await chatEventually("loaded again") { chat.state.phase == .ready }
+        return composer
+    }
+
+    /// Another device adds a turn to the stored chat.
+    private func turnElsewhere(_ model: String) {
+        server.rows.append(FakeChatBackend.message(server.rows.count + 1, "user", "From the web"))
+        server.rows.append(
+            FakeChatBackend.message(server.rows.count + 1, "assistant", "Done", ["model": .string(model)]))
+    }
+
+    @Test(arguments: [true, false]) func aPickOfCreditHoldsAgainstTheStoredKey(isAuto: Bool) async {
+        storedModel(onKey.id)
+        var composer = await composer()
+        #expect(composer.state.model?.id == onKey.id)
+        composer.setModel(isAuto ? nil : onCredit)
+        for _ in 0..<2 {
+            composer = await reopened(composer)
+            #expect(composer.state.model == (isAuto ? nil : onCredit))
+        }
+        composer.stop()
+    }
+
+    @Test func aPickOfAKeyHoldsAgainstStoredCredit() async {
+        storedModel("openrouter/acme/large")
+        var composer = await composer()
+        composer.setModel(onKey)
+        // The person did not send with this pick, so a turn of another device does not end it.
+        turnElsewhere("openrouter/acme/large")
+        composer = await reopened(composer)
+        #expect(composer.state.model == onKey)
+        composer.stop()
+    }
+
+    @Test func withoutAPickTheStoredModelCounts() async {
+        storedModel(onKey.id)
+        var composer = await composer()
+        #expect(composer.pick == nil)
+        turnElsewhere("openrouter/acme/large")
+        composer = await reopened(composer)
+        #expect(composer.state.model == nil)
+        composer.stop()
+    }
+
+    /// The fake server stores a plain model id, so this also shows that the own turn of the pick does not end it.
+    @Test(arguments: [true, false]) func afterASendANewerTurnOfAnotherDeviceCounts(isOnKey: Bool) async {
+        saved.keys = [Self.key("a")]
+        var composer = await composer()
+        let mine = isOnKey ? onKey : onCredit
+        composer.setModel(mine)
+        composer.setText("Hello")
+        await composer.tap()
+        server.finish()
+        await chatEventually("ended") { composer.chat.state.turnID == nil && !composer.chat.state.isWorking }
+        composer = await reopened(composer)
+        #expect(composer.state.model == mine)
+
+        turnElsewhere(isOnKey ? "openrouter/acme/large" : onKey.id)
+        composer = await reopened(composer)
+        #expect(composer.state.model?.id == (isOnKey ? nil : onKey.id))
+        #expect(composer.pick == nil)
+        composer.stop()
+    }
+
+    @Test(arguments: [true, false]) func aRefusedSendKeepsThePick(isOnKey: Bool) async {
+        saved.keys = [Self.key("a")]
+        storedModel(isOnKey ? "openrouter/acme/large" : onKey.id)
+        var composer = await composer()
+        let mine = isOnKey ? onKey : nil
+        composer.setModel(mine)
+        composer.setText("Hello")
+        server.fault = .status(422)
+        await composer.tap()
+        #expect(composer.state.model == mine)
+        composer = await reopened(composer)
+        #expect(composer.state.model == mine)
+        composer.stop()
+    }
+
+    @Test func aPickDuringTheSendIsForTheNextMessage() async {
+        saved.keys = [Self.key("a")]
+        var composer = await composer()
+        composer.setModel(onKey)
+        composer.setText("Hello")
+        server.beforeStream = { composer.setModel(nil) }
+        await composer.tap()
+        server.finish()
+        await chatEventually("ended") { composer.chat.state.turnID == nil && !composer.chat.state.isWorking }
+        turnElsewhere(onKey.id)
+        composer = await reopened(composer)
         #expect(composer.state.model == nil)
         composer.stop()
     }

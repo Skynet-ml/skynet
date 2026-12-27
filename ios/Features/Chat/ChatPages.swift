@@ -78,8 +78,8 @@ final class ChatPages {
     private let client: ChatClient
     private let keys: ProviderKeysModel?
     private var pages: [ChatPageStore] = []
-    /// The picks on a key, by the chat's id. A chat that opens again must not go to Skynet credit without a word.
-    private var keyPicks: [String: ChatModelChoice] = [:]
+    /// The person's picks, by the chat's id. A chat that opens again must not change who pays without a word.
+    private var picks: [String: ChatModelPick] = [:]
 
     init(
         host: URL, connection: any ChatRequestSender & EventStreamConnection, keys: ProviderKeysModel? = nil
@@ -101,14 +101,12 @@ final class ChatPages {
 
     private func page(_ id: String?, _ make: () -> ChatModel) -> ChatPageStore {
         for page in pages {
-            guard let id = page.id else { continue }
-            let model = page.input.state.model
-            keyPicks[id] = model?.keyProvider == nil ? nil : model
+            if let id = page.id { picks[id] = page.composer.pick }
         }
         pages.removeAll { !$0.composer.holdsWork }
         if let page = pages.first(where: { $0.id == id }) { return page }
         let page = ChatPageStore(id: id, make(), client: client, history: history, keys: keys)
-        if let pick = id.flatMap({ keyPicks[$0] }) { page.composer.setModel(pick) }
+        if let pick = id.flatMap({ picks[$0] }) { page.composer.restore(pick) }
         pages.append(page)
         return page
     }
