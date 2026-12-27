@@ -898,9 +898,8 @@ public final class ChatComposer {
             let index = unsureSteers.firstIndex { Self.has($0.text, in: text, beside: known) }
             if let index { confirmSteer(index) }
         case let .failure(code, _, _):
-            // These say nothing about the key. The balance pays for the sandbox, also in a turn on a key.
-            let otherCauses = ["billing.insufficient_funds", "capacity", "context_too_long"]
-            if !otherCauses.contains(code ?? ""), let id = chat.state.turnID,
+            // The server sends this code only when the call on the key failed.
+            if code == "agent.own_key.failed", let id = chat.state.turnID,
                 let key = turnPayers[id] ?? payerOnItsWay
             {
                 state.notice = .keyTurnFailed(key)
@@ -916,15 +915,16 @@ public final class ChatComposer {
     private func takeStoredKey() {
         if isPickRestored, chat.state.phase == .ready {
             isPickRestored = false
-            // The pick went out with a turn, and another device made a newer one. Its model is the newest truth.
+            // The pick went out with a turn, and another device made a newer one. Its model is the newest truth,
+            // but a key of another person says nothing about this one.
             if let turn = pick?.turn, let newest = chat.newestTurnMessage?.id, newest != turn,
-                let model = chat.newestTurnModel
+                let model = chat.newestTurnModel,
+                chat.ownKeyModel != nil || ChatModelChoice(storedOnKey: model) == nil
             {
-                pick = nil
-                (state.model, state.effort) = (ChatModelChoice(storedOnKey: model), nil)
+                (pick, state.model, state.effort) = (nil, nil, nil)
             }
         }
-        guard pick == nil, state.model == nil, let model = chat.newestModel else { return }
+        guard pick == nil, state.model == nil, let model = chat.ownKeyModel else { return }
         state.model = ChatModelChoice(storedOnKey: model)
     }
 

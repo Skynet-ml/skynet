@@ -63,6 +63,8 @@ public struct ChatModelChoice: Sendable, Equatable, Identifiable {
     private static let levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
     private static let keySeparator = "::"
+    /// The server stores the pick with the answer, and refuses a longer one.
+    private static let longestKeyPick = 128
 
     /// The name of the key that pays; nil for Skynet credit.
     public var keyName: String? { keyProvider.map(KeyProvider.name) }
@@ -78,6 +80,7 @@ public struct ChatModelChoice: Sendable, Equatable, Identifiable {
         let prefix = keyProvider.map { $0 + Self.keySeparator } ?? ""
         // The server sends the form with the key already for a custom endpoint.
         self.id = id.hasPrefix(prefix) ? id : prefix + id
+        guard !onKey || self.id.unicodeScalars.count <= Self.longestKeyPick else { return nil }
         name = object["display_name"]?.string ?? object["label"]?.string ?? id
         provider = object["provider"]?.string ?? ""
         isFeatured = object["featured"]?.bool ?? false
@@ -207,7 +210,8 @@ public final class ChatSetupModel {
 
     /// The server asks each provider, so it can take some seconds.
     public func loadKeyModels() async {
-        await load(\.keyModels, "/billing/byok/models") {
+        // Without `chat`, the answer has no models of a custom endpoint.
+        await load(\.keyModels, "/billing/byok/models", [("chat", "true")]) {
             $0["models"]?.array?.compactMap { ChatModelChoice($0, onKey: true) }
         }
     }

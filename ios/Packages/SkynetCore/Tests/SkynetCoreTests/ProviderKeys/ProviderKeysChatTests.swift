@@ -3,6 +3,25 @@ import Testing
 
 @testable import SkynetCore
 
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+
+/// Tells the path and the query of each request, and gives it to the server.
+private struct ProviderKeysURLs: ChatRequestSender {
+    let server: FakeTurnServer
+    let ask: @MainActor @Sendable (String) -> Void
+
+    init(_ server: FakeTurnServer, _ ask: @escaping @MainActor @Sendable (String) -> Void) {
+        (self.server, self.ask) = (server, ask)
+    }
+
+    func send(_ request: URLRequest) async throws -> (status: Int, body: Data) {
+        await ask(request.url!.path + (request.url!.query.map { "?\($0)" } ?? ""))
+        return try await server.send(request)
+    }
+}
+
 /// The person's own keys in the model picker and in a cloud chat.
 @MainActor
 struct ProviderKeysChatTests {
@@ -68,10 +87,12 @@ struct ProviderKeysChatTests {
             {"value":"openrouter/acme/large","label":"Large","available":true}]}
             """#
         let body = try! JSONDecoder().decode(ChatJSON.self, from: Data(rows.utf8))
+        var asked: [String] = []
         server.routes["/models"] = { _ in (200, body) }
         server.routes["/billing/byok/models"] = { _ in (200, body) }
+        let sender = ProviderKeysURLs(server) { asked.append($0) }
         let model = ChatSetupModel(
-            client: ChatHistoryClient(host: URL(string: "https://api.example.com")!, sender: server), pace: clock.pace)
+            client: ChatHistoryClient(host: URL(string: "https://api.example.com")!, sender: sender), pace: clock.pace)
         await model.loadModels()
         await model.loadKeyModels()
         guard case let .ready(credit) = model.state.models, case let .ready(keyed) = model.state.keyModels else {
@@ -80,6 +101,15 @@ struct ProviderKeysChatTests {
         }
         #expect(credit.map(\.id) == ["openrouter/acme/large"])
         #expect(keyed.map(\.id) == ["openai::openai/gpt-x"])
+        // Without `chat`, the server leaves the models of a custom endpoint out.
+        #expect(asked == ["/models", "/billing/byok/models?chat=true"])
+    }
+
+    /// The server refuses a longer pick, because it stores the pick with the answer.
+    @Test(arguments: [(128, true), (129, false)]) func aPickHasTheLengthThatTheServerTakes(length: Int, isListed: Bool) {
+        let name = "openai/" + String(repeating: "x", count: length - "openai::openai/".count)
+        #expect((Self.model(name, "openai") != nil) == isListed)
+        #expect(Self.model(name, nil) != nil)
     }
 
     @Test func theGroupFollowsTheKeys() {
@@ -154,7 +184,8 @@ struct ProviderKeysChatTests {
         composer.stop()
     }
 
-    /// 422 is the answer of a server without SKY-1708. 400 is a key that it does not have or that does not work.
+    /// 422 is a pick that the server does not take. 400 is a key that is gone, that does not work or that does not
+    /// have the model.
     /// 409 is a busy chat, newer messages or a full storage, so it must not blame a key that works.
     @Test(arguments: [
         (422, .modelNotOnKey("OpenAI")), (400, .keyRefused("OpenAI")),
@@ -192,7 +223,7 @@ struct ProviderKeysChatTests {
         await composer.tap()
         // A new pick is for the next turn.
         composer.setModel(nil)
-        server.emit("error", #"{"error":"Server text","code":"provider_quota"}"#)
+        server.emit("error", #"{"error":"Server text","code":"agent.own_key.failed","params":{"provider":"openai"}}"#)
         await chatEventually("failed") { composer.state.notice != nil }
         #expect(composer.state.notice == .keyTurnFailed("OpenAI"))
         #expect(composer.state.notice?.isAboutKey == true)
@@ -210,7 +241,7 @@ struct ProviderKeysChatTests {
             let server = FakeTurnServer()
             server.rows = FakeChatBackend.turns(1)
             server.beforeStream = {
-                server.emit("error", #"{"error":"Server text","code":"provider_quota"}"#)
+                server.emit("error", #"{"error":"Server text","code":"agent.own_key.failed"}"#)
                 // The main actor is busy, so both events wait for it together.
                 Task { Self.holdMainActor() }
             }
@@ -225,7 +256,7 @@ struct ProviderKeysChatTests {
         #expect(notices.filter { $0 != .keyTurnFailed("OpenAI") } == [])
     }
 
-    @Test(arguments: ["billing.insufficient_funds", "capacity", "context_too_long"])
+    @Test(arguments: ["billing.insufficient_funds", "capacity", "context_too_long", "provider_quota", "", "later"])
     func aFailureWithAnotherCauseDoesNotBlameTheKey(code: String) async {
         let composer = await composer()
         saved.keys = [Self.key("a")]
@@ -429,10 +460,44 @@ struct ProviderKeysChatTests {
 
     // MARK: Stored chat
 
+    /// The stored chat as the server gives it. It names a pick on a key only to the person who sent that turn.
+    private func serveOwnKey(_ pick: String?) {
+        server.routes["/agent/conversations/c-1"] = { [server] _ in
+            (200, .object([
+                "id": .string("c-1"), "updated_at": .string("v\(server.rows.count)"), "messages": .array(server.rows),
+                "turn_id": server.turnID.map(ChatJSON.string) ?? .null,
+                "own_key_model": pick.map(ChatJSON.string) ?? .null,
+            ]))
+        }
+    }
+
+    private static func isOnKey(_ model: String) -> Bool { model.contains("::") }
+
     private func storedModel(_ model: String) {
         server.rows = FakeChatBackend.turns(1)
         server.rows.append(FakeChatBackend.message(3, "user", "Go on"))
         server.rows.append(FakeChatBackend.message(4, "assistant", "Done", ["model": .string(model)]))
+        serveOwnKey(Self.isOnKey(model) ? model : nil)
+    }
+
+    /// The pick of another person names their key, and here it would use the key of this person.
+    @Test func theKeyOfAnotherPersonIsNoPick() async {
+        storedModel(onKey.id)
+        serveOwnKey(nil)
+        let composer = await composer()
+        #expect(composer.state.model == nil)
+        composer.stop()
+    }
+
+    @Test func aLiveAnswerOfAnotherPersonIsNoPick() async {
+        let composer = await composer()
+        server.startElsewhere("From the web")
+        await composer.chat.refresh()
+        #expect(composer.chat.state.turnID != nil)
+        server.emit("done", .object(["assistant_message": .string("Done"), "model": .string(onKey.id)]))
+        await chatEventually("done") { !composer.chat.state.isWorking }
+        #expect(composer.state.model == nil)
+        composer.stop()
     }
 
     @Test func aStoredChatOnAKeyOpensWithThatKey() async {
@@ -475,7 +540,8 @@ struct ProviderKeysChatTests {
     }
 
     /// Another device adds a turn to the stored chat.
-    private func turnElsewhere(_ model: String) {
+    private func turnElsewhere(_ model: String, byAnotherPerson: Bool = false) {
+        serveOwnKey(Self.isOnKey(model) && !byAnotherPerson ? model : nil)
         server.rows.append(FakeChatBackend.message(server.rows.count + 1, "user", "From the web"))
         server.rows.append(
             FakeChatBackend.message(server.rows.count + 1, "assistant", "Done", ["model": .string(model)]))
@@ -531,6 +597,21 @@ struct ProviderKeysChatTests {
         composer = await reopened(composer)
         #expect(composer.state.model?.id == (isOnKey ? nil : onKey.id))
         #expect(composer.pick == nil)
+        composer.stop()
+    }
+
+    /// Nobody but this person moves their chat from their key to credit.
+    @Test func aTurnOnTheKeyOfAnotherPersonDoesNotEndThePick() async {
+        saved.keys = [Self.key("a")]
+        var composer = await composer()
+        composer.setModel(onKey)
+        composer.setText("Hello")
+        await composer.tap()
+        server.finish()
+        await chatEventually("ended") { composer.chat.state.turnID == nil && !composer.chat.state.isWorking }
+        turnElsewhere("google::gemini/b", byAnotherPerson: true)
+        composer = await reopened(composer)
+        #expect(composer.state.model == onKey)
         composer.stop()
     }
 

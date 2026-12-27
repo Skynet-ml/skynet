@@ -204,7 +204,8 @@ def test_a_phone_adds_lists_tests_and_deletes_a_key(
     assert (added.json()["last4"], added.json()["status"]) == (MARKER[-4:], "verified")
     listed = client.get(KEYS, headers=headers)
     assert [key["id"] for key in listed.json()["keys"]] == [key_id]
-    models = client.get("/billing/byok/models", headers=headers)
+    # The chat of the phone asks also for the models of custom endpoints.
+    models = client.get("/billing/byok/models", headers=headers, params={"chat": "true"})
     assert {model["byok_provider"] for model in models.json()["models"]} == {"openai"}
     tested = client.post(f"{KEYS}/{key_id}/verify", headers=headers)
     assert (tested.status_code, tested.json()["status"]) == (200, "verified")
