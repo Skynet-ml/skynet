@@ -23,7 +23,7 @@ import Testing
     @Test func theLogFollowsTheIDRules() {
         #expect(ChatFixture.named("no_ids").log.count == 8)
         #expect(ChatFixture.named("log_ids").events.count == 10)
-        #expect(ChatFixture.named("log_ids").log.map(\.lastEventID) == (1...8).map { "5f0c:\($0)" })
+        #expect(ChatFixture.named("log_ids").log.map(\.lastEventID) == (1...8).map { "5f0c5f0c5f0c5f0c:\($0)" })
     }
 
     /// The app words the failure of the user's own key with these.

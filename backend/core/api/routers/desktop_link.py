@@ -26,7 +26,7 @@ from typing import Annotated, Any, Literal, NamedTuple
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Request, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.orm import Session
 
 from ...billing.byok_vault import ProviderKeyVault
@@ -36,6 +36,7 @@ from ...storage.models import (
     DesktopLinkCodeModel,
     DesktopLinkModel,
     DesktopTokenModel,
+    MobileDeviceModel,
     UserModel,
 )
 from ..auth import AuthenticatedUser, get_authenticated_user, hash_api_token
@@ -330,7 +331,7 @@ def _limit(key: str, *, limit: int, window_seconds: int) -> None:
 
 
 def _revoke_link(session: Session, link_id: str, now: datetime) -> None:
-    """Mark a link revoked so every token of it fails on the next call.
+    """Mark a link revoked so every token of it fails on the next call, and forget its phone.
 
     Token rows stay, so a later call with one of them reports
     ``desktop.link_revoked`` instead of an unknown token.
@@ -345,6 +346,8 @@ def _revoke_link(session: Session, link_id: str, now: datetime) -> None:
         .where(DesktopLinkModel.id == link_id, DesktopLinkModel.revoked_at.is_(None))
         .values(revoked_at=now)
     )
+    # After the link: a registration holds the link lock, so its device is visible here.
+    session.execute(delete(MobileDeviceModel).where(MobileDeviceModel.link_id == link_id))
 
 
 def _revoke_same_mac_links(session: Session, link: DesktopLinkModel, now: datetime) -> None:

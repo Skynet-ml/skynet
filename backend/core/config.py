@@ -590,6 +590,22 @@ class Settings(BaseSettings):
         alias="VAPID_SUBJECT",
         description="VAPID contact claim, a mailto: or https: URL push services can reach the sender at. Unset falls back to APP_PUBLIC_URL.",
     )
+    apns_private_key: SecretStr | None = Field(
+        default=None,
+        alias="APNS_PRIVATE_KEY",
+        description="Text of the APNs auth key (.p8 file) that signs iPhone pushes. Unset (or APNS_KEY_ID / APNS_TEAM_ID unset) turns the iPhone notification channel off.",
+    )
+    apns_key_id: str | None = Field(
+        default=None, alias="APNS_KEY_ID", description="10-character key id of the APNs auth key."
+    )
+    apns_team_id: str | None = Field(
+        default=None, alias="APNS_TEAM_ID", description="10-character Apple Developer team id that owns the key."
+    )
+    apns_topic: str = Field(
+        default="com.skynetml.ios",
+        alias="APNS_TOPIC",
+        description="Bundle id of the iPhone app that signs in to this server.",
+    )
     slack_client_id: str | None = Field(
         default=None,
         alias="SLACK_CLIENT_ID",

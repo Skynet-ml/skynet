@@ -16,43 +16,50 @@
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "failed": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "finished": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "new_best": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "stuck": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "shared": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "product_news": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     }
    },
    "hold_minutes": 3,
@@ -60,14 +67,16 @@
     "email"
    ],
    "stuck_fraction": 0.25,
-   "budget_alert_fraction": 0.25
+   "budget_alert_fraction": 0.25,
+   "ios_configured": true
   },
   {
    "grid": {},
    "hold_minutes": 3,
    "held_channels": [],
    "stuck_fraction": 0.25,
-   "budget_alert_fraction": 0.8
+   "budget_alert_fraction": 0.8,
+   "ios_configured": false
   }
  ],
  "PATCH /account/notification-preferences": [
@@ -77,43 +86,50 @@
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "failed": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "finished": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "new_best": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "stuck": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "shared": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     },
     "product_news": {
      "inbox": true,
      "email": true,
      "chrome": true,
-     "slack": true
+     "slack": true,
+     "ios": true
     }
    },
    "hold_minutes": 3,
@@ -121,14 +137,16 @@
     "email"
    ],
    "stuck_fraction": 0.25,
-   "budget_alert_fraction": 0.25
+   "budget_alert_fraction": 0.25,
+   "ios_configured": true
   },
   {
    "grid": {},
    "hold_minutes": 3,
    "held_channels": [],
    "stuck_fraction": 0.25,
-   "budget_alert_fraction": 0.8
+   "budget_alert_fraction": 0.8,
+   "ios_configured": false
   }
  ],
  "GET /agent/conversations": [
@@ -995,6 +1013,22 @@
   {
    "items": [],
    "next_cursor": null
+  }
+ ],
+ "DELETE /notifications/push/devices": [
+  {
+   "registered": true
+  },
+  {
+   "registered": false
+  }
+ ],
+ "PUT /notifications/push/devices": [
+  {
+   "registered": true
+  },
+  {
+   "registered": false
   }
  ],
  "POST /notifications/read-all": [

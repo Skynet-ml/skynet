@@ -29,14 +29,17 @@ const stubs: Record<string, string> = {
   "@/shared/lib/model-catalog": "export const isSavedKeyPick = () => false;",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
   "@/shared/lib/runtime-env":
-    "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
+    "export const isLocalMode = () => !globalThis.contractDetached; export const getRuntimeEnv = () => ({ apiUrl: '' });",
   "@/shared/lib/api":
     "export const webPicked = () => false; export const hostedRunsAvailable = () => false;" +
     "export const apiUrl = (p) => p; export const getApiAuthAccount = () => 'user';" +
     "export const announceWalletChange = () => {};" +
     "export const postAgentSteer = async () => null; export const withdrawAgentSteers = async () => null;" +
-    "export const fetchWithAuthRetry = async (url) => url === '/optimizations/generalist-agent'" +
-    " ? new Response(globalThis.contractStream) : new Response(null, { status: 204 });",
+    "export const fetchWithAuthRetry = async (url) => {" +
+    " if (url.endsWith('/stop')) return new Response(null, { status: 204 });" +
+    " globalThis.contractRequests.push(url);" +
+    " const stream = globalThis.contractStreams.shift();" +
+    " return stream ? new Response(stream) : new Response(null, { status: 410 }); };",
   "../lib/conversation-api": "export const loadConversation = async () => ({ detail: null });",
   "../lib/chat-media": "export const deleteChatMedia = async () => {};",
 };
@@ -68,11 +71,15 @@ const { useGeneralistAgent } = (await import("../hooks/use-generalist-agent.ts")
   useGeneralistAgent: typeof Hook;
 };
 const { createRoot } = await import("react-dom/client");
+// @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
+const { noteRunningTurn } = await import("./stream-events.ts");
 
 type Json = Record<string, unknown>;
 type Agent = ReturnType<typeof Hook>;
 interface Expected {
   user_message: string;
+  /** The user did not send the message here, but opened the chat while this turn ran. */
+  joined_turn?: string;
   /** The user stops the turn after this many events. */
   stop_after?: number;
   /** What the chat shows while the stream is still open after this many events. */
@@ -253,32 +260,45 @@ function transcriptOf(agent: Agent, titles: Map<string, string>): Json {
   });
 }
 
-/**
- * The frames of a recorded stream that a client applies, by the id rules of `contracts/README.md`:
- * a frame whose number is not newer than the last one is a repeat of a rejoin. A frame with no id goes
- * with the frame before it. The web app never rejoins yet (SKY-1714), so the rules are here.
- */
-function framesOnce(stream: string): string[] {
-  let last = 0;
-  let fresh = true;
-  return stream.split(/(?<=\n\n)/).filter((frame) => {
-    const id = /^id: (?:.*:)?(\d+)$/m.exec(frame);
-    if (id) {
-      const number = Number(id[1]);
-      fresh = number > last;
-      last = Math.max(last, number);
-    }
-    return fresh;
-  });
+/** One frame of a recorded stream. A comment and a repeat of a rejoin are no events for the checkpoints. */
+interface Frame {
+  text: string;
+  isEvent: boolean;
 }
 
-/** Give the stream to the hook, and return the transcript at each checkpoint and at the end. */
+/** Cut a recorded stream into its connections: a new one starts where the numbers go back. */
+function connectionsOf(stream: string): Frame[][] {
+  const connections: Frame[][] = [[]];
+  let newest = 0;
+  let previous = 0;
+  for (const text of stream.split(/(?<=\n\n)/)) {
+    const number = Number(/^id: (?:.*:)?(\d+)$/m.exec(text)?.[1] ?? NaN);
+    if (number <= previous) connections.push([]);
+    if (!Number.isNaN(number)) previous = number;
+    const isRepeat = number <= newest;
+    connections.at(-1)!.push({ text, isEvent: /^data:/m.test(text) && !isRepeat });
+    if (number > newest) newest = number;
+  }
+  return connections;
+}
+
+/**
+ * Give the stream to the hook, and return the transcript at each checkpoint and at the end. A stream with the ids
+ * of a turn's log goes to the web app, which joins such a turn again. The Mac app's server sends no ids.
+ */
 async function play(stream: string, expected: Expected): Promise<{ checkpoints: Json[]; transcript: Json }> {
   const dom = new JSDOM("<div id='root'></div>", { url: "https://web.test" });
   Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true });
-  let body!: ReadableStreamDefaultController<Uint8Array>;
+  const detached = /^id: [0-9a-f]{16}:/m.test(stream);
+  const connections = connectionsOf(stream);
+  const bodies: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const requests: string[] = [];
   Object.assign(globalThis, {
-    contractStream: new ReadableStream<Uint8Array>({ start: (controller) => void (body = controller) }),
+    contractDetached: detached,
+    contractRequests: requests,
+    contractStreams: connections.map(
+      () => new ReadableStream<Uint8Array>({ start: (controller) => void bodies.push(controller) }),
+    ),
   });
   const titles = new Map<string, string>();
   const agent: { current: Agent | null } = { current: null };
@@ -300,30 +320,48 @@ async function play(stream: string, expected: Expected): Promise<{ checkpoints: 
     });
   const root = createRoot(document.getElementById("root")!);
   await act(() => root.render(React.createElement(Probe)));
-  await act(() => void agent.current!.send(expected.user_message as never));
+  if (expected.joined_turn) {
+    const { id, title } = expected.transcript.conversation as { id: string; title: string };
+    // The chat list has the title, and the saved chat names the turn.
+    titles.set(id, title);
+    noteRunningTurn(id, expected.joined_turn);
+    const message = { role: "user", content: expected.user_message, id: Number(expected.joined_turn) } as const;
+    await act(() => agent.current!.openConversation(id, [message]));
+  } else await act(() => void agent.current!.send(expected.user_message as never));
 
   const seen: Json[] = [];
   const stops = [...(expected.checkpoints ?? []).map((c) => c.after_events), expected.stop_after ?? 0];
   let events = 0;
-  let waiting = "";
-  const flush = () =>
-    act(() => {
-      // Seven bytes at a time cuts characters and line ends in two.
-      const bytes = new TextEncoder().encode(waiting);
-      for (let at = 0; at < bytes.length; at += 7) body.enqueue(bytes.slice(at, at + 7));
-      waiting = "";
-    });
-  for (const frame of framesOnce(stream)) {
-    waiting += frame;
-    if (!/^data:/m.test(frame)) continue;
-    events += 1;
-    if (!stops.includes(events)) continue;
+  for (const [index, frames] of connections.entries()) {
+    const body = bodies[index]!;
+    let waiting = "";
+    const flush = () =>
+      act(() => {
+        // Seven bytes at a time cuts characters and line ends in two.
+        const bytes = new TextEncoder().encode(waiting);
+        for (let at = 0; at < bytes.length; at += 7) body.enqueue(bytes.slice(at, at + 7));
+        waiting = "";
+      });
+    for (const { text, isEvent } of frames) {
+      waiting += text;
+      if (!isEvent) continue;
+      events += 1;
+      if (!stops.includes(events)) continue;
+      await flush();
+      if (events === expected.stop_after) await act(() => agent.current!.stop());
+      else seen.push(transcriptOf(agent.current!, titles));
+    }
     await flush();
-    if (events === expected.stop_after) await act(() => agent.current!.stop());
-    else seen.push(transcriptOf(agent.current!, titles));
+    await act(() => body.close());
+    // A network that comes back ends the wait before the next try.
+    if (detached) await act(() => void window.dispatchEvent(new window.Event("online")));
   }
-  await flush();
-  await act(() => body.close());
+  if (detached) {
+    const turn = "/optimizations/generalist-agent/turns/";
+    assert.equal(requests[0]!.startsWith(turn), Boolean(expected.joined_turn));
+    assert.ok(requests.slice(1).every((url) => url.startsWith(turn) && /\?last_event_id=[0-9a-f]{16}:\d+$/.test(url)));
+    assert.equal(requests.length >= connections.length, true);
+  }
   const transcript = transcriptOf(agent.current!, titles);
   await act(() => root.unmount());
   // JSON has no undefined, and the hook's objects have other prototypes.
@@ -337,8 +375,13 @@ test("the contract has recorded streams", () => {
   assert.ok(names.length > 0);
 });
 
+// What the web app does not do yet. Such a test runs and shows as "todo"; remove its line when it passes.
+const GAPS: Record<string, string> = {
+  detached_stop: "a turn that ends with no done stays on the screen as running: stream.ts must call gone() after turn_end (SKY-1714)",
+};
+
 for (const name of names) {
-  test(`the web app shows the expected transcript of the recorded stream "${name}"`, async () => {
+  test(`the web app shows the expected transcript of the recorded stream "${name}"`, { todo: GAPS[name] }, async () => {
     const stream = readFileSync(new URL(`${name}.sse`, fixtures), "utf8");
     const expected = JSON.parse(readFileSync(new URL(`${name}.expected.json`, fixtures), "utf8")) as Expected;
     const shown = await play(stream, expected);

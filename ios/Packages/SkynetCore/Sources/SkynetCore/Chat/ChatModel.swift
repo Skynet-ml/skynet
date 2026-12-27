@@ -101,6 +101,8 @@ public final class ChatModel {
     private var turnID: String?
     /// The last event of the turn that `chat` holds.
     private(set) var place: String?
+    /// The events of the turn up to this number are older than the join here.
+    private(set) var replayUntil = 0
     /// The chat before the turn's first event.
     private var beforeTurn = ChatTranscript()
     private var turnStart = Date.distantPast
@@ -109,6 +111,10 @@ public final class ChatModel {
     private var turnJustEnded = false
     /// A turn that runs, but whose events the server does not have.
     private var unseenTurn: String?
+    /// The turn that this chat joined one more time after 410. It does that once, so that no refusal gives a loop.
+    private var rejoinedTurn: String?
+    /// The next event is the turn's first one again. Until it comes, the text so far stays.
+    private var startsAgain = false
     /// The error of the turn that this message started. The stored chat does not hold it.
     private var failure: (userID: Int?, ending: ChatEnding)?
 
@@ -247,7 +253,7 @@ public final class ChatModel {
         let justEnded = turnJustEnded
         turnJustEnded = false
         version = page.version
-        if let runs = page.turnID, runs == turnID, chat.state == .streaming, place != nil {
+        if let runs = page.turnID, runs == turnID, chat.state == .streaming, place != nil || startsAgain {
             // The live turn is newer than the stored chat, which gets the reply only at its end.
             if followTask == nil, runs != unseenTurn { follow() }
             return
@@ -264,7 +270,7 @@ public final class ChatModel {
         keepOlder(than: page)
         if let failure, failure.userID != userID || runs != nil { self.failure = nil }
         chat = ChatTranscript(conversationID: page.id, title: page.title, messages: page.messages)
-        (turnID, place, unknown) = (nil, nil, [])
+        (turnID, place, unknown, startsAgain) = (nil, nil, [], false)
         state.phase = .ready
         if let runs, runs != unseenTurn {
             unseenTurn = nil
@@ -326,7 +332,7 @@ public final class ChatModel {
     private func restartTurn() {
         chat = beforeTurn
         chat.startTurn()
-        (place, unknown) = (nil, [])
+        (place, replayUntil, unknown, startsAgain) = (nil, 0, [], false)
     }
 
     private func follow() {
@@ -338,7 +344,7 @@ public final class ChatModel {
 
     private func readTurn(_ id: String, _ epoch: Int) async {
         do {
-            for try await update in source.follow(turnID: id, after: place) {
+            for try await update in source.follow(turnID: id, after: place, replayUntil: replayUntil) {
                 // A stream can still give what it held when its reader was cancelled.
                 guard !Task.isCancelled, epoch == self.epoch, turnID == id else { return }
                 switch update {
@@ -351,8 +357,13 @@ public final class ChatModel {
                     if attempt > 1 { checkTurn(id) }
                 case .restarted:
                     guard await reloadTurn(id, epoch) else { return }
-                case .gone:
-                    unseenTurn = id
+                // Only a send can be there already.
+                case .gone, .alreadySent:
+                    if place != nil, rejoinedTurn != id {
+                        (rejoinedTurn, startsAgain, place, replayUntil) = (id, true, nil, 0)
+                    } else {
+                        unseenTurn = id
+                    }
                 case .lost:
                     chat.loseConnection()
                 }
@@ -369,6 +380,7 @@ public final class ChatModel {
     private func apply(_ frame: ChatFrame) {
         if state.connection != .live { state.connection = .live }
         if state.isOffline { state.isOffline = false }
+        if startsAgain { restartTurn() }
         if case let .conversationMeta(_, _, _, userID?) = frame.event,
             chat.messages.last(where: \.startsTurn)?.id != userID, chat.messages.contains(where: { $0.id == userID }),
             let turnID
@@ -376,7 +388,7 @@ public final class ChatModel {
             // A newer message is stored already, but this turn answers an earlier one.
             beginTurn(turnID, userID: userID)
         }
-        place = frame.place ?? place
+        (place, replayUntil) = (frame.place ?? place, frame.replayUntil)
         if case let .unknown(name, _) = frame.event, chat.state == .streaming, let last = chat.messages.last {
             if !unknown.contains(where: { $0.name == name }) {
                 unknown.append(.init(name: name, message: chat.messages.count - 1, afterTools: last.tools.count))

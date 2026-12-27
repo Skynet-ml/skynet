@@ -94,7 +94,7 @@ _OTHER_STREAMS = frozenset(
 )
 
 # Only the turn's log writes these, as text.
-_TEXT_EVENTS = frozenset({"turn_end"})
+_TEXT_EVENTS = frozenset({"turn_replay", "turn_end"})
 
 # The turn's wrapper renames ``outcome`` to ``backgroundEnd`` before the event leaves the server.
 _INTERNAL_FIELDS = {"background_end": frozenset({"outcome"})}
@@ -328,7 +328,7 @@ async def test_the_recorded_rejoin_is_what_the_servers_log_writes(
     chat: Any,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The stream ``detached`` holds both connections of a client that left a turn and joined it again.
+    """``detached`` has both connections of a client that left a turn and came back, ``joined`` a client that came late.
 
     The turn, its log and both routes are real. Only the values that differ in
     each run have fixed ones in the file.
@@ -359,12 +359,16 @@ async def test_the_recorded_rejoin_is_what_the_servers_log_writes(
     await first.until("two, ")
     await first.leave()
     log_id, number, _ = first.events[-3]
+    # The turn never waits for its log, so this read waits until the last event is there.
+    assert await turn_events.turn_log_store().read(first.turn_id, number + 1)
+    late = _follow(chat, first.turn_id)
+    await late.until("two, ")
     chat.gate.set()
     second = _follow(chat, first.turn_id, f"{log_id}:{number}")
-    written = first.text + await second.end()
+    streams = {"detached": first.text + await second.end(), "joined": await late.end()}
     await _ended()
 
-    for pattern, value in (
+    fixed = (
         (log_id, "5f0c5f0c5f0c5f0c"),
         (r'(?<="conversation_id": ")[^"]+', "c-detached"),
         (r'(?<="title": ")[^"]+', "Count to three"),
@@ -372,10 +376,28 @@ async def test_the_recorded_rejoin_is_what_the_servers_log_writes(
         (r'(?<="user_message_id": )\d+', "101"),
         (r'(?<="updated_from": ")[^"]+|(?<="updated_at": ")[^"]+', "2026-12-27T10:00:00+00:00"),
         (r'(?<="final_answer_at": )\d+', "1798365600000"),
-    ):
-        written = re.sub(pattern, value, written)
-    assert _problems(_frames(written)) == []
-    assert written == (_CONTRACT / "fixtures" / "detached.sse").read_text("utf-8")
+    )
+    for name, written in streams.items():
+        for pattern, value in fixed:
+            written = re.sub(pattern, value, written)
+        assert _problems(_frames(written)) == []
+        assert written == (_CONTRACT / "fixtures" / f"{name}.sse").read_text("utf-8")
+
+
+async def test_the_answer_to_a_repeated_send_of_an_ended_turn_matches_the_schema(chat: Any) -> None:  # noqa: F811
+    """The same send again gives the first turn as JSON, once that turn ended.
+
+    Args:
+        chat: The served chat routes.
+    """
+    chat.gate.set()
+    first = _start(chat, client_turn_id="0123456789abcdef")
+    await first.end()
+    again = _start(chat, client_turn_id="0123456789abcdef")
+    answer = json.loads(await again.end())
+    validator = Draft202012Validator({"$ref": "#/$defs/RepeatedSend", "$defs": _SCHEMA["$defs"]})
+    assert [error.message for error in validator.iter_errors(answer)] == []
+    assert answer == {"conversation_id": chat.conversation_id, "turn_id": first.turn_id, "state": "finished"}
 
 
 def test_the_events_of_a_turn_on_the_users_own_key_match_the_schema() -> None:
@@ -513,5 +535,7 @@ def test_every_event_in_the_code_has_a_schema_entry() -> None:
     # These frames are plain text: they go out after the stream broke, or after the turn.
     raw = "".join((_CORE / f"api/routers/{name}.py").read_text("utf-8") for name in ("generalist_agent", "turn_events"))
     texts = re.findall(r"event: (\w+)\\ndata: (\{.*?\})\\n\\n", raw)
-    assert _problems([{"event": name, "data": json.loads(data)} for name, data in texts]) == []
+    # The data of ``turn_replay`` is made as it goes out. The recorded stream ``joined`` checks it.
+    fixed = [{"event": name, "data": json.loads(data)} for name, data in texts if name != "turn_replay"]
+    assert _problems(fixed) == []
     assert {name for name, _ in texts} == {"error", *_TEXT_EVENTS}
