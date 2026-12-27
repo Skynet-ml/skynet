@@ -573,8 +573,10 @@ async function workingChat(before?: (chat: { container: HTMLElement }) => Promis
   return { ...chat, next };
 }
 
+let limits = 0;
+
 /** End the turn at the usage limit of account a0. A CLI that is at its limit from the start says no text. */
-async function reachLimit(text = "") {
+async function reachLimit(text = "", id = `limit-${++limits}`) {
   const emit = (event: string, data: unknown) =>
     stream.enqueue(new TextEncoder().encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
   await React.act(async () => {
@@ -585,6 +587,7 @@ async function reachLimit(text = "") {
       message: "",
       retry_in_s: null,
       limit: {
+        id,
         provider: "codex-cli",
         account: { id: "a0" },
         others: [{ id: "a1" }, { id: "a2" }],
@@ -658,15 +661,48 @@ void test("an account picked during the turn gets the next message, and nothing 
 
 void test("a limit that another window of the chat answered does not move the chat again", async () => {
   const first = await workingChat();
-  await reachLimit();
+  await reachLimit("", "one");
   assert.deepEqual(first.next(), ["Continue @ a1"]);
   // The helper empties the storage that two windows share, so put it back.
   const shared = Object.entries({ ...localStorage });
   const second = await workingChat(async () => {
     for (const [key, value] of shared) localStorage.setItem(key, value);
   });
-  await reachLimit();
+  await reachLimit("", "one");
   assert.deepEqual(second.next(), []);
+});
+
+void test("after Wait, a new limit on the same message moves the chat", async () => {
+  const chat = await workingChat();
+  signedIn = { a1: false, a2: false };
+  await reachLimit();
+  await press("Wait");
+  signedIn = {};
+  await press("Try again");
+  await wait(100);
+  assert.deepEqual(chat.next(), ["work @ undefined"]);
+  await reachLimit();
+  assert.deepEqual(chat.next(), ["work @ undefined", "Continue @ a1"]);
+});
+
+void test("after a move, a new limit on the message sent again moves the chat", async () => {
+  const chat = await workingChat();
+  await reachLimit();
+  assert.deepEqual(chat.next(), ["Continue @ a1"]);
+  await React.act(async () => {
+    const done = { assistant_message: "done", tool_calls: [], model: codex };
+    stream.enqueue(new TextEncoder().encode(`event: done\ndata: ${JSON.stringify(done)}\n\n`));
+    stream.close();
+  });
+  await wait(300);
+  await pickAccount(chat.container, "a0");
+  await React.act(async () => buttons("Rewind to here").at(-2)!.click());
+  await wait(100);
+  await chat.send("work again");
+  await wait(100);
+  assert.deepEqual(chat.next(), ["Continue @ a1", "work again @ a0"]);
+  await reachLimit();
+  assert.deepEqual(chat.next(), ["Continue @ a1", "work again @ a0", "Continue @ a1"]);
 });
 
 void test("an account picked while the next one is asked stops the move", async () => {

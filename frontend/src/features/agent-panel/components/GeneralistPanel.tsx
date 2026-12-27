@@ -2266,9 +2266,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       }) ?? false,
     [cliPicks],
   );
-  // The saved id of a message can be missing, and the time of a notice differs between windows.
-  const sentCount = agent.messages.filter((m) => m.role === "user").length;
-  const limitPlace = shownChatId === null ? undefined : `${shownChatId} ${sentCount}`;
   const renderBeforeAnswer = React.useCallback(
     (message: AgentMessage, last: boolean) =>
       message.startSteps || hasCliTurnParts(message) ? (
@@ -2285,7 +2282,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
               streaming={last && !rewound && activeBusy}
               accounts={cliAccountRows}
               live={last && live && !pickedOther(message)}
-              place={limitPlace}
               onContinueWith={
                 // With another CLI's model chosen, the account would not take the message.
                 last && !rewound && !activeBusy && message.notices?.some((n) => n.limit?.provider === cliProvider)
@@ -2299,7 +2295,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           )}
         </>
       ) : null,
-    [rewound, activeBusy, chatWorks, live, limitPlace, pickedOther, cliProvider, cliAccountRows, setCliAccount, agentSend],
+    [rewound, activeBusy, chatWorks, live, pickedOther, cliProvider, cliAccountRows, setCliAccount, agentSend],
   );
   const renderBeforeUser = React.useCallback(
     (index: number) => {

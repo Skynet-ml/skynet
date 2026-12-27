@@ -137,6 +137,8 @@ export interface TodoList {
 
 /** The CLI account that reached its usage limit, and the accounts that can continue the chat. */
 export interface AccountLimit {
+  /** Names this limit in every window; empty in a notice of an older version. */
+  id: string;
   /** The CLI's provider id. */
   provider: string;
   account: { id: string; name: string };
