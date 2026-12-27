@@ -57,6 +57,14 @@ import UniformTypeIdentifiers
         #expect(new[kCGImagePropertyOrientation] as? Int ?? 1 == 1)
     }
 
+    @Test func onlyAGIFKeepsItsFormat() throws {
+        let png = try ChatPhoto.file(photo(.png, width: 40, height: 20), name: "a").get()
+        #expect(png.data.starts(with: [0xFF, 0xD8, 0xFF]))
+        #expect(try properties(png.data)[kCGImagePropertyGPSDictionary] == nil)
+        let gif = try ChatPhoto.file(photo(.gif, width: 40, height: 20), name: "a").get()
+        #expect(gif.data.starts(with: Data("GIF8".utf8)))
+    }
+
     @Test func aFileThatIsNoPhotoIsRefused() {
         guard case .failure(.unsupported) = ChatPhoto.file(Data("text".utf8), name: "a.png") else {
             Issue.record("not refused")

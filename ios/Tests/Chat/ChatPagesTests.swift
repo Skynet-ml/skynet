@@ -32,7 +32,8 @@ import Testing
         let answers = page.chat.turn + page.chat.earlier
         #expect(
             answers.contains {
-                if case .row(let row, _) = $0, case .answer(ChatFakeServer.answer) = row.content { true } else { false }
+                guard case .text(_, let part, _) = $0, case .answer = part.kind else { return false }
+                return part.text == ChatFakeServer.answer
             })
         page.composer.stop()
     }

@@ -114,7 +114,7 @@ public struct ChatFeed: Sendable {
             case let .answer(text): add(text, row.id) { part, _ in .answer(openFence: part.openFence) }
             case let .plan(text): add(text, row.id) { part, _ in .plan(openFence: part.openFence) }
             case let .user(message):
-                add(message.shownText, row.id) { _, isLast in .user(files: isLast ? message.media : []) }
+                add(message.shownText, row.id) { _, isLast in .user(files: isLast ? message.shownFiles : []) }
             default:
                 let isOpen = open.contains(row.id)
                 items.append(.row(row, isOpen: isOpen))
