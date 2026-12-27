@@ -17,6 +17,8 @@ public final class RunListModel {
         /// False while more runs can exist on the server than the list and a search cover.
         public internal(set) var hasAllRuns = false
         public internal(set) var isLoading = false
+        /// The last older page failed. The list then asks for it only after a tap, a refresh or a network return.
+        public internal(set) var olderFailed = false
         /// The runs are older than the last start or the last failed load.
         public internal(set) var isStale = true
         /// False while the phone has no network. The shell shows the banner for that.
@@ -65,6 +67,11 @@ public final class RunListModel {
     private var streamTask: Task<Void, Never>?
     private var wantsReload = false
     private var wantsMore = false
+    private var isReadingMore = false
+    /// The next reload starts the list again, and does not keep the older pages.
+    private var replacesList = false
+    /// The run whose new state the next reload must bring, also from an older page.
+    private var changedRunID: String?
     private var lastReload = Date.distantPast
     // Each lasts over the tasks that it slows down, because a failed load and the stream can start each other.
     private var loadBackoff = RunBackoff()
@@ -91,6 +98,7 @@ public final class RunListModel {
     }
 
     public func networkChanged(isOnline: Bool) {
+        if isOnline, !state.hasNetwork { state.olderFailed = false }
         state.hasNetwork = isOnline
         guard state.isOffline == isOnline else { return }
         state.isOffline = !isOnline
@@ -102,9 +110,10 @@ public final class RunListModel {
         }
     }
 
-    /// Pull to refresh. It returns when the list is new.
+    /// Pull to refresh, and the retry of the list. It returns when the list is new.
     public func refresh() async {
         dropWork()
+        replacesList = true
         requestReload()
         await loadTask?.value
     }
@@ -114,6 +123,7 @@ public final class RunListModel {
         dropWork()
         state.filter = filter
         state.hasAllRuns = false
+        state.olderFailed = false
         // The runs that the phone holds stay, so that a filter also shows something with no network.
         pager = RunPager(me: me)
         requestReload()
@@ -122,12 +132,24 @@ public final class RunListModel {
     /// The server has no search by name, so a search loads the rest of the list, page by page.
     public func setSearch(_ text: String) {
         state.search = text
-        if state.isSearching { loadMore() }
+        if state.isSearching { loadMore(automatic: true) }
     }
 
-    /// The view calls this when the last row appears.
-    public func loadMore() {
-        guard !state.hasAllRuns else { return }
+    /// Reads the next older page.
+    ///
+    /// - Parameter automatic: The list asks, and not the person. After a failure this does nothing, because
+    ///   the row stays on the screen and nothing would tell the person that the list waits.
+    public func loadMore(automatic: Bool = false) {
+        guard !state.hasAllRuns, !(automatic && (state.olderFailed || isReadingMore)) else { return }
+        if !automatic {
+            state.olderFailed = false
+            loadBackoff = RunBackoff()
+            // A task that waits for the delay of an old failure must not hold back the person.
+            if !state.isLoading {
+                loadTask?.cancel()
+                loadTask = nil
+            }
+        }
         wantsMore = true
         wantsReload = wantsReload || state.isStale
         runLoads()
@@ -169,6 +191,7 @@ public final class RunListModel {
         }
         // Only the server says which state the run has now. Answers from before the control are dropped.
         dropWork()
+        changedRunID = id
         requestReload()
         await loadTask?.value
         state.busyRunID = nil
@@ -186,7 +209,11 @@ public final class RunListModel {
         loadTask = nil
         streamTask = nil
         wantsReload = false
-        wantsMore = false
+        // The row at the end of the list stays on the screen and does not ask again.
+        wantsMore = wantsMore || isReadingMore
+        isReadingMore = false
+        replacesList = false
+        changedRunID = nil
         lastActive = nil
         state.isLoading = false
         state.isStale = true
@@ -205,19 +232,23 @@ public final class RunListModel {
     }
 
     private func loadAll(_ epoch: Int) async {
-        while wantsReload || wantsMore || (state.isSearching && !state.hasAllRuns) {
-            guard await pace.wait(for: loadBackoff), epoch == self.epoch else { return }
+        while wantsReload || wantsMore || (state.isSearching && !state.hasAllRuns && !state.olderFailed) {
+            guard await pace.wait(for: loadBackoff), epoch == self.epoch, !Task.isCancelled else { return }
             state.isLoading = true
             let reloads = wantsReload
             wantsReload = false
-            if !reloads { wantsMore = false }
+            if !reloads { (wantsMore, isReadingMore) = (false, true) }
             do {
-                let next =
-                    reloads
-                    ? try await read(from: RunPager(me: me), until: max(Self.firstPage, state.held.count))
-                    : try await read(from: pager, until: pager.rows.count + 1)
+                let next = reloads ? try await readHead() : try await readOlder()
                 guard epoch == self.epoch else { return }
-                if reloads { lastReload = pace.now() }
+                isReadingMore = false
+                if reloads {
+                    lastReload = pace.now()
+                    // A quiet reload is not the person's refresh, so it allows no new automatic page.
+                    if replacesList { state.olderFailed = false }
+                    replacesList = false
+                    changedRunID = nil
+                }
                 pager = next
                 state.held = next.rows
                 state.hasAllRuns = next.reachedEnd
@@ -234,6 +265,8 @@ public final class RunListModel {
                 state.failure = failure
                 if state.held.isEmpty { state.phase = .failed(failure) }
                 loadBackoff.failed(at: pace.now())
+                if wantsMore || isReadingMore || (state.isSearching && !state.hasAllRuns) { state.olderFailed = true }
+                isReadingMore = false
                 wantsReload = false
                 wantsMore = false
                 break
@@ -244,8 +277,33 @@ public final class RunListModel {
         follow()
     }
 
-    private func read(from start: RunPager, until count: Int) async throws -> RunPager {
-        var pager = start
+    /// Reads the newest page, and at most one older page for a run that changed. So the cost of a reload
+    /// does not grow with the runs that the person loaded.
+    private func readHead() async throws -> RunPager {
+        var next = replacesList ? RunPager(me: me) : pager
+        let limit = next.rows.count > Self.firstPage ? RunsClient.largestPage : Self.firstPage
+        let head = try await client.runs(status: state.filter, limit: limit, offset: 0)
+        next.mergeHead(head)
+        if let id = changedRunID ?? oldRunToCheck(in: next, below: head.rows.count),
+            let index = next.index(of: id), index >= head.rows.count
+        {
+            let offset = max(0, index - RunsClient.largestPage / 2)
+            let page = try await client.runs(status: state.filter, limit: RunsClient.largestPage, offset: offset)
+            next.update(page, around: id)
+        }
+        return next
+    }
+
+    /// An active run on an older page. One that left the stream comes first: only the list says how it ended.
+    private func oldRunToCheck(in pager: RunPager, below count: Int) -> String? {
+        let active = pager.rows.dropFirst(count).filter { $0.status.isActive }
+        let followed = Set((lastActive ?? []).map(\.id))
+        return (active.first { !followed.contains($0.id) } ?? active.first)?.id
+    }
+
+    private func readOlder() async throws -> RunPager {
+        var pager = pager
+        let count = pager.rows.count + 1
         var restarts = 0
         while !pager.reachedEnd, pager.rows.count < count {
             let needed = state.isSearching ? RunsClient.largestPage : max(Self.firstPage, count - pager.rows.count)
@@ -293,6 +351,7 @@ public final class RunListModel {
     private func handle(_ event: RunListEvent) {
         state.isOffline = false
         guard case .active(let entries) = event else {
+            lastActive = []
             requestReload()
             return
         }
@@ -303,6 +362,7 @@ public final class RunListModel {
             for index in state.held.indices {
                 if let new = status[state.held[index].id] { state.held[index].status = new }
             }
+            pager.setStatus(status)
         }
         // No stream says when a run can pause, or how it ended.
         if changed || state.isStale || pace.now().timeIntervalSince(lastReload) >= RunPace.quietReload {
