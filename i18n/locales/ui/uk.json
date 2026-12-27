@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "Відповідь дано на {name}",
   "settings.phone.offline_note": "Коли комп’ютер спить або вимкнений чи {term.appName} закрито, телефон показує його не в мережі.",
   "agent.phone.answered_elsewhere": "На іншому пристрої вже відповіли.",
+  "agent.phone.terminal_open": "Відкрито термінал із телефону: {name}",
+  "agent.phone.end_terminal": "Завершити",
+  "agent.phone.end_terminal_aria": "Завершити термінал {name}",
   "app.shell.search.kw.phone_control": "безпека керування з телефону віддалено мобільний спарювання термінал файли сон security phone remote pair terminal"
 }

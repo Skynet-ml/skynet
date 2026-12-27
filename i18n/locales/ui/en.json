@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "Answered on {name}",
   "settings.phone.offline_note": "When this computer sleeps, is off, or {term.appName} is closed, the phone shows it as offline.",
   "agent.phone.answered_elsewhere": "Another device already answered this.",
+  "agent.phone.terminal_open": "Phone terminal open: {name}",
+  "agent.phone.end_terminal": "End",
+  "agent.phone.end_terminal_aria": "End the terminal of {name}",
   "app.shell.search.kw.phone_control": "security phone control remote mobile pair terminal files awake sleep"
 }

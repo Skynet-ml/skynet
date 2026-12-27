@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "已在 {name} 上回答",
   "settings.phone.offline_note": "这台电脑睡眠、关机或 {term.appName} 关闭时，手机会将其显示为离线。",
   "agent.phone.answered_elsewhere": "另一台设备已对此作出回答。",
+  "agent.phone.terminal_open": "手机终端已打开：{name}",
+  "agent.phone.end_terminal": "结束",
+  "agent.phone.end_terminal_aria": "结束 {name} 的终端",
   "app.shell.search.kw.phone_control": "安全 手机控制 远程 移动设备 配对 终端 文件 睡眠 security phone remote pair terminal"
 }

@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "Respondido en {name}",
   "settings.phone.offline_note": "Cuando este ordenador está en reposo o apagado, o {term.appName} está cerrado, el teléfono lo muestra sin conexión.",
   "agent.phone.answered_elsewhere": "Otro dispositivo ya ha respondido.",
+  "agent.phone.terminal_open": "Terminal abierto desde el teléfono: {name}",
+  "agent.phone.end_terminal": "Terminar",
+  "agent.phone.end_terminal_aria": "Terminar el terminal de {name}",
   "app.shell.search.kw.phone_control": "seguridad control desde el teléfono remoto móvil vincular terminal archivos reposo security phone remote pair terminal"
 }

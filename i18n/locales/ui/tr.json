@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "{name} üzerinde yanıtlandı",
   "settings.phone.offline_note": "Bu bilgisayar uykuda veya kapalıyken ya da {term.appName} kapalıyken telefon onu çevrimdışı gösterir.",
   "agent.phone.answered_elsewhere": "Başka bir cihaz zaten yanıtladı.",
+  "agent.phone.terminal_open": "Telefondan açık terminal: {name}",
+  "agent.phone.end_terminal": "Sonlandır",
+  "agent.phone.end_terminal_aria": "{name} terminalini sonlandır",
   "app.shell.search.kw.phone_control": "güvenlik telefondan kontrol uzaktan mobil eşleştirme terminal dosyalar uyku security phone remote pair terminal"
 }

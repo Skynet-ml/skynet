@@ -1362,6 +1362,24 @@ export function endRemotePairing(id: string) {
   return request<unknown>(`${REMOTE}/pairing/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
+export interface RemoteTerminal {
+  id: string;
+  phone_id: string;
+  phone_name: string;
+  folder_name: string;
+  opened_at: string;
+}
+
+/** Read the open terminals of the phones. */
+export function getRemoteTerminals() {
+  return request<RemoteTerminal[]>(`${REMOTE}/terminals`);
+}
+
+/** End a terminal of a phone, with everything that runs in it. */
+export function endRemoteTerminal(id: string) {
+  return request<unknown>(`${REMOTE}/terminals/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
 /** Read the newest commands of the phones. */
 export function getRemoteCommands() {
   return request<{ commands: RemoteCommandEntry[] }>(`${REMOTE}/log?limit=100`).then(

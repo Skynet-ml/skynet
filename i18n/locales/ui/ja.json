@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "{name} で回答済み",
   "settings.phone.offline_note": "このコンピューターがスリープ中か電源オフのとき、または {term.appName} を閉じているとき、スマートフォンにはオフラインと表示されます。",
   "agent.phone.answered_elsewhere": "別のデバイスがすでに回答しました。",
+  "agent.phone.terminal_open": "スマートフォンのターミナルが開いています: {name}",
+  "agent.phone.end_terminal": "終了",
+  "agent.phone.end_terminal_aria": "{name} のターミナルを終了",
   "app.shell.search.kw.phone_control": "セキュリティ スマートフォンからの操作 リモート 携帯 ペアリング ターミナル ファイル スリープ security phone remote pair terminal"
 }

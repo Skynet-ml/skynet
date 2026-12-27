@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "Respondido em {name}",
   "settings.phone.offline_note": "Quando este computador está em suspensão ou desligado, ou o {term.appName} está fechado, o telemóvel mostra-o como offline.",
   "agent.phone.answered_elsewhere": "Outro dispositivo já respondeu.",
+  "agent.phone.terminal_open": "Terminal aberto no telemóvel: {name}",
+  "agent.phone.end_terminal": "Terminar",
+  "agent.phone.end_terminal_aria": "Terminar o terminal de {name}",
   "app.shell.search.kw.phone_control": "segurança controlo pelo telemóvel remoto emparelhar terminal ficheiros suspensão security phone remote pair terminal"
 }

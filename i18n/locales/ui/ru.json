@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "Ответ дан на {name}",
   "settings.phone.offline_note": "Когда компьютер спит или выключен либо {term.appName} закрыт, телефон показывает его не в сети.",
   "agent.phone.answered_elsewhere": "На другом устройстве уже ответили.",
+  "agent.phone.terminal_open": "Открыт терминал с телефона: {name}",
+  "agent.phone.end_terminal": "Завершить",
+  "agent.phone.end_terminal_aria": "Завершить терминал {name}",
   "app.shell.search.kw.phone_control": "безопасность управление с телефона удалённо мобильный сопряжение терминал файлы сон security phone remote pair terminal"
 }

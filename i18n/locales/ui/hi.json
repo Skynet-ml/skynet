@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "{name} पर जवाब दिया गया",
   "settings.phone.offline_note": "जब यह कंप्यूटर स्लीप में या बंद होता है, या {term.appName} बंद होता है, तो फ़ोन इसे ऑफ़लाइन दिखाता है।",
   "agent.phone.answered_elsewhere": "किसी दूसरे डिवाइस ने इसका जवाब पहले ही दे दिया है।",
+  "agent.phone.terminal_open": "फ़ोन से टर्मिनल खुला है: {name}",
+  "agent.phone.end_terminal": "समाप्त करें",
+  "agent.phone.end_terminal_aria": "{name} का टर्मिनल समाप्त करें",
   "app.shell.search.kw.phone_control": "सुरक्षा फ़ोन से नियंत्रण रिमोट मोबाइल जोड़ना टर्मिनल फ़ाइलें स्लीप security phone remote pair terminal"
 }

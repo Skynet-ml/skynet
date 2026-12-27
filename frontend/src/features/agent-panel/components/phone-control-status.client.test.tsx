@@ -106,7 +106,8 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
 
 const { createRoot } = await import("react-dom/client");
 const { TooltipProvider } = await import("@/shared/ui/primitives/tooltip");
-const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
+const { forgetResource, prefetchResource } = await import("@/shared/hooks/use-cached-resource");
+const { getRemoteTerminals } = await import("@/shared/lib/api");
 const { msg } = await import("@/shared/lib/messages");
 const { PhoneControlStatus } = await import("./PhoneControlStatus");
 
@@ -137,6 +138,8 @@ const roots: Array<() => Promise<void>> = [];
 afterEach(async () => {
   while (roots.length) await roots.pop()!();
   forgetResource("local:remote-control");
+  forgetResource("local:remote-terminals");
+  page.__APP_MESSAGES__ = buildActiveCatalog("en");
   reset();
 });
 after(() => dom.window.close());
@@ -241,4 +244,81 @@ void test("two answers in the wrong order leave the newer state", async () => {
   await React.act(async () => answers[0]!({ change: null, limits: LIMITS }));
   await settle();
   assert.equal(toggle()?.getAttribute("aria-pressed"), "true");
+});
+
+const TERMINAL = {
+  id: "t1",
+  phone_id: "p1",
+  phone_name: "Dana’s phone",
+  folder_name: "app",
+  opened_at: "2026-01-01T00:00:00+00:00",
+};
+const statuses = (header: Element) =>
+  [...header.querySelectorAll('[role="status"]')].map((line) => line.textContent);
+
+void test("an open phone terminal shows the phone, and End closes it", async () => {
+  let terminals = [TERMINAL];
+  routes["GET /terminals"] = () => terminals;
+  // The phone has no session now, and its terminal goes on.
+  const header = await mount({ terminal: true, connected: [] }, "c1");
+  assert.deepEqual(statuses(header), ["Phone terminal open: \u2068Dana’s phone\u2069"]);
+  const end = header.querySelector(
+    'button[aria-label="End the terminal of \u2068Dana’s phone\u2069"]',
+  );
+  assert.equal(end?.textContent, "End");
+  routes["DELETE /terminals/t1"] = () => {
+    terminals = [];
+    return undefined;
+  };
+  await click(end);
+  assert.deepEqual(calls, ["GET /terminals", "DELETE /terminals/t1", "GET /terminals"]);
+  assert.deepEqual(statuses(header), []);
+  assert.deepEqual(confirmed, []);
+});
+
+void test("the header asks for no terminals while their switch is off", async () => {
+  const header = await mount({ terminal: false }, "c1");
+  assert.deepEqual(calls, []);
+  assert.deepEqual(statuses(header), []);
+});
+
+void test("a late list does not bring an ended terminal back", async () => {
+  const lists: Array<(value: unknown) => void> = [];
+  routes["GET /terminals"] = () => [TERMINAL];
+  const header = await mount({ terminal: true }, "c1");
+  routes["GET /terminals"] = () => new Promise((resolve) => lists.push(resolve));
+  // A read that began before the end.
+  const late = prefetchResource("local:remote-terminals", getRemoteTerminals);
+  await settle();
+  await click(header.querySelector('button[aria-label^="End the terminal"]'));
+  assert.equal(lists.length, 2);
+  await React.act(async () => lists[1]!([]));
+  await settle();
+  assert.deepEqual(statuses(header), []);
+  await React.act(async () => lists[0]!([TERMINAL]));
+  await late;
+  await settle();
+  assert.deepEqual(statuses(header), []);
+});
+
+void test("a terminal that did not end stays in the header", async () => {
+  routes["GET /terminals"] = () => [TERMINAL];
+  const header = await mount({ terminal: true }, "c1");
+  routes["DELETE /terminals/t1"] = () => {
+    throw new TypeError("network");
+  };
+  await click(header.querySelector('button[aria-label^="End the terminal"]'));
+  assert.equal(statuses(header).length, 1);
+});
+
+void test("the line keeps the direction of the name in a Hebrew page", async () => {
+  page.__APP_MESSAGES__ = buildActiveCatalog("he");
+  routes["GET /terminals"] = () => [TERMINAL];
+  const header = await mount({ terminal: true }, "c1");
+  // Hebrew text, and then the name with its own direction.
+  assert.match(statuses(header)[0]!, /^[\u05d0-\u05ea ]+: \u2068Dana’s phone\u2069$/);
+  const line = header.querySelector('[role="status"]')!.parentElement!;
+  // No class with a fixed side, so the row turns with the page.
+  assert.doesNotMatch(line.innerHTML + line.className, /\b(?:left|right|ml|mr|pl|pr)-/);
+  assert.match(line.querySelector("button")!.textContent, /^[\u05d0-\u05ea]+$/);
 });

@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "در {name} پاسخ داده شد",
   "settings.phone.offline_note": "وقتی این رایانه در حالت خواب یا خاموش است، یا {term.appName} بسته است، تلفن آن را آفلاین نشان می‌دهد.",
   "agent.phone.answered_elsewhere": "قبلاً از دستگاه دیگری به این پاسخ داده شده است.",
+  "agent.phone.terminal_open": "ترمینال باز از تلفن: {name}",
+  "agent.phone.end_terminal": "پایان",
+  "agent.phone.end_terminal_aria": "پایان دادن به ترمینال {name}",
   "app.shell.search.kw.phone_control": "امنیت کنترل از تلفن از راه دور موبایل جفت کردن ترمینال فایل‌ها خواب security phone remote pair terminal"
 }

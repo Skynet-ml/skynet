@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "נענה ב־{name}",
   "settings.phone.offline_note": "כשהמחשב הזה ישן או כבוי, או כש־{term.appName} סגור, הטלפון מציג אותו כלא מחובר.",
   "agent.phone.answered_elsewhere": "כבר ענו על זה במכשיר אחר.",
+  "agent.phone.terminal_open": "טרמינל פתוח מהטלפון: {name}",
+  "agent.phone.end_terminal": "סיום",
+  "agent.phone.end_terminal_aria": "סיום הטרמינל של {name}",
   "app.shell.search.kw.phone_control": "אבטחה שליטה מהטלפון מרחוק נייד צימוד טרמינל קבצים ער שינה security phone remote pair terminal"
 }

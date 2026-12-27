@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "تمت الإجابة على {name}",
   "settings.phone.offline_note": "عندما يكون هذا الكمبيوتر في وضع السكون أو مطفأً، أو يكون {term.appName} مغلقًا، يعرضه الهاتف كغير متصل.",
   "agent.phone.answered_elsewhere": "تمت الإجابة على هذا بالفعل من جهاز آخر.",
+  "agent.phone.terminal_open": "طرفية مفتوحة من الهاتف: {name}",
+  "agent.phone.end_terminal": "إنهاء",
+  "agent.phone.end_terminal_aria": "إنهاء طرفية {name}",
   "app.shell.search.kw.phone_control": "الأمان التحكم من الهاتف عن بُعد جوال إقران الطرفية الملفات السكون security phone remote pair terminal"
 }

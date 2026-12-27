@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "{name}에서 답함",
   "settings.phone.offline_note": "이 컴퓨터가 잠자기 상태이거나 꺼져 있거나 {term.appName}이 닫혀 있으면 휴대폰에 오프라인으로 표시됩니다.",
   "agent.phone.answered_elsewhere": "다른 기기에서 이미 답했습니다.",
+  "agent.phone.terminal_open": "휴대폰 터미널 열림: {name}",
+  "agent.phone.end_terminal": "종료",
+  "agent.phone.end_terminal_aria": "{name}의 터미널 종료",
   "app.shell.search.kw.phone_control": "보안 휴대폰 제어 원격 모바일 페어링 터미널 파일 잠자기 security phone remote pair terminal"
 }

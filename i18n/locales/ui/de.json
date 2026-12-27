@@ -5970,5 +5970,8 @@
   "agent.phone.answered": "Beantwortet auf {name}",
   "settings.phone.offline_note": "Wenn dieser Computer schläft oder aus ist oder {term.appName} geschlossen ist, zeigt das Telefon ihn als offline an.",
   "agent.phone.answered_elsewhere": "Ein anderes Gerät hat bereits geantwortet.",
+  "agent.phone.terminal_open": "Terminal auf dem Telefon offen: {name}",
+  "agent.phone.end_terminal": "Beenden",
+  "agent.phone.end_terminal_aria": "Terminal von {name} beenden",
   "app.shell.search.kw.phone_control": "Sicherheit Steuerung per Telefon Fernsteuerung Handy koppeln Terminal Dateien Ruhezustand security phone remote pair terminal"
 }
