@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
-from collections.abc import Callable, Coroutine, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Coroutine, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import replace
 from functools import partial
@@ -853,7 +853,7 @@ class Handler(GroupHandler):
             turn.drop_steer(messages[message_id].text, messages[message_id].device)
         return {message_id: message for message_id, message in messages.items() if message_id in withdrawn}
 
-    async def _forget_unread(self, turn: LiveTurn, message_ids: Iterable[str]) -> None:
+    async def _forget_unread(self, turn: LiveTurn, message_ids: Collection[str]) -> None:
         """Take texts from the ones that a turn did not read, after the queue has them.
 
         Args:
@@ -862,7 +862,8 @@ class Handler(GroupHandler):
         """
         for message_id in message_ids:
             turn.steer_ids.pop(message_id, None)
-        await self.services.turns.save_open(turn)
+        if message_ids:
+            await self.services.turns.save_open(turn)
 
 
 class _QueueFullError(Exception):

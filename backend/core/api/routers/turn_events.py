@@ -726,13 +726,15 @@ def _fit_windows() -> None:
 
     The desktop window cannot join a turn again, so no count of events ends its stream. A window that reads can have
     the largest event, so the size does not choose. One event that just came says nothing about its window, so it can
-    stay above the limit for a moment.
+    stay above the limit for a moment. Then the others can need as much again, and not more.
     """
-    while sum(log.waiting()[1] for log in _WINDOWS) > MAX_MEMORY_BYTES:
-        oldest = min((log for log in _WINDOWS if log.waiting()[0]), key=lambda log: log.waits_since)
-        if oldest.waiting()[0] == 1 and time.monotonic() - oldest.waits_since < _STALLED_SECONDS:
-            return
-        oldest.end_client()
+    while (size := sum(log.waiting()[1] for log in _WINDOWS)) > MAX_MEMORY_BYTES:
+        waiting = sorted((log for log in _WINDOWS if log.waiting()[0]), key=lambda log: log.waits_since)
+        if waiting[0].waiting()[0] == 1 and time.monotonic() - waiting[0].waits_since < _STALLED_SECONDS:
+            waiting = [log for log in waiting if log.waiting()[0] > 1]
+            if size <= 2 * MAX_MEMORY_BYTES or not waiting:
+                return
+        waiting[0].end_client()
 
 
 class _FollowerResponse(StreamingResponse):
