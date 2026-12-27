@@ -22,7 +22,8 @@ public enum ChatEvent: Sendable, Equatable {
     case backgroundEnd(id: String, end: ChatBackgroundEnd, report: String?)
     case subagentWaiting(id: String, waiting: Bool)
     case pendingApproval(ChatApproval)
-    case approvalResolved(id: String, tool: String, approved: Bool, forChat: Bool, autoReviewDenied: Bool)
+    case approvalResolved(
+        id: String, tool: String, approved: Bool, forChat: Bool, autoReviewDenied: Bool, expired: Bool)
     case approvalExpired(id: String)
     case inputRequest(ChatInputRequest)
     case inputResolved(requestID: String, expired: Bool)
@@ -181,9 +182,12 @@ public struct ChatToolMedia: Sendable, Equatable {
     public var width: Int?
     public var height: Int?
     public var problem: String?
+    /// The card of a document in the message's text.
+    var card: String?
 
     init?(_ fields: inout ChatFields) {
         guard let kind = fields.string("kind") else { return nil }
+        card = fields.text("card")
         self.kind = kind
         id = fields.text("id")
         name = fields.text("name")
@@ -569,10 +573,11 @@ extension ChatEvent {
             return ChatApproval(&fields).map { .pendingApproval($0) }
         case "approval_resolved":
             guard let id = fields.text("id"), let approved = fields.bool("approved") else { return nil }
-            for name in ["note", "expired"] { _ = fields.json(name) }
+            _ = fields.json("note")
             return .approvalResolved(
                 id: id, tool: fields.string("tool") ?? "", approved: approved,
-                forChat: fields.string("scope") == "conversation", autoReviewDenied: fields.flag("auto_review_denied"))
+                forChat: fields.string("scope") == "conversation", autoReviewDenied: fields.flag("auto_review_denied"),
+                expired: fields.flag("expired"))
         case "approval_expired":
             return fields.text("id").map { .approvalExpired(id: $0) }
         case "user_input_request":

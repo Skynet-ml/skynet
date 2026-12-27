@@ -153,18 +153,18 @@ extension Launch {
         try await launch.run {
             try await signInAndRegister()
             #expect(push.arrived(Self.run))
-            push.appeared(Self.run)
+            push.screenChanged(from: nil, to: Self.run)
             #expect(!push.arrived(Self.run))
             #expect(push.arrived(Self.chat))
             // The next screen appears before the last one goes.
-            push.appeared(Self.chat)
-            push.disappeared(Self.run)
+            push.screenChanged(from: nil, to: Self.chat)
+            push.screenChanged(from: Self.run, to: nil)
             #expect(!push.arrived(Self.chat))
             // SwiftUI can replace the content of one screen: the new part appears before the old one goes.
-            push.appeared(Self.chat)
-            push.disappeared(Self.chat)
+            push.screenChanged(from: nil, to: Self.chat)
+            push.screenChanged(from: Self.chat, to: nil)
             #expect(!push.arrived(Self.chat))
-            push.disappeared(Self.chat)
+            push.screenChanged(from: Self.chat, to: nil)
             #expect(push.arrived(Self.chat))
         }
     }

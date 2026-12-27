@@ -75,14 +75,19 @@ import SkynetCore
 
     // MARK: Screens
 
-    /// A chat or a run is on the screen.
-    func appeared(_ target: PushTarget) {
+    /// The chat or run of a visible screen changed. The new one comes first, so that a push between them has no banner.
+    func screenChanged(from old: PushTarget?, to new: PushTarget?) {
+        if let new { appeared(new) }
+        if let old { disappeared(old) }
+    }
+
+    private func appeared(_ target: PushTarget) {
         visibleViews = visible == target ? visibleViews + 1 : 1
         visible = target
         Task { [session] in await session?.inbox.opened(target) }
     }
 
-    func disappeared(_ target: PushTarget) {
+    private func disappeared(_ target: PushTarget) {
         // The next screen, or a new part of the same one, can appear before this one goes.
         guard visible == target else { return }
         visibleViews -= 1

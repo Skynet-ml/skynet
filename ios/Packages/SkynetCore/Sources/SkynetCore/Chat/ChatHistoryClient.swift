@@ -49,7 +49,7 @@ public struct ChatHistoryClient: Sendable {
         _ = try await send("DELETE", "\(Self.root)/\(id)")
     }
 
-    private func send(
+    func send(
         _ method: String, _ path: String, query: [(String, String?)] = [], body: ChatJSON? = nil
     ) async throws -> ChatJSON {
         var url = host.appending(path: path)

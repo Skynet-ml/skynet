@@ -62,7 +62,7 @@ private struct ChatUserRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: SpacingTokens.sm) {
-            if !message.text.isEmpty { SkynetText(message.text) }
+            if !message.shownText.isEmpty { SkynetText(message.shownText) }
             ForEach(Array(message.media.enumerated()), id: \.offset) { _, file in
                 HStack(spacing: SpacingTokens.sm) {
                     SkynetIcon(.paperclip, size: 16)
@@ -76,7 +76,7 @@ private struct ChatUserRow: View {
         .accessibilityElement(children: .combine)
         // On the screen, the place of the row says who wrote it.
         .accessibilityLabel(
-            ([Localized.text("mobile.chat.you"), message.text] + message.media.compactMap(\.name))
+            ([Localized.text("mobile.chat.you"), message.shownText] + message.media.compactMap(\.name))
                 .joined(separator: ", "))
         .padding(.leading, SpacingTokens.xxl)
         .frame(maxWidth: .infinity, alignment: .trailing)
@@ -303,7 +303,7 @@ private struct ChatEndingRow: View {
 }
 
 extension View {
-    fileprivate func chatCard() -> some View {
+    func chatCard() -> some View {
         frame(maxWidth: .infinity, alignment: .leading)
             .padding(SpacingTokens.md)
             .overlay(RoundedRectangle(cornerRadius: RadiusTokens.xl).stroke(ColorTokens.border.color))

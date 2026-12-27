@@ -61,6 +61,14 @@ public final class ChatModel {
         /// the rows. A list that holds this row at its place does not jump.
         public internal(set) var olderAnchor: String?
         public internal(set) var end = ChatEndFollow()
+        /// Nil for a new chat until the server stored its first message.
+        public internal(set) var conversationID: String?
+        /// The turn that runs, as far as this phone knows. A lost turn still counts.
+        public internal(set) var turnID: String?
+        /// What the running turn asks the person now.
+        public internal(set) var approvals: [ChatApproval] = []
+        /// What the agent asked at the end of the newest turn. The next message is the answer.
+        public internal(set) var question: ChatAskedQuestions?
 
         public var rows: [ChatRow] { earlierRows + turnRows }
 
@@ -73,19 +81,29 @@ public final class ChatModel {
     }
 
     public private(set) var state = State() {
-        didSet { onChange?(state) }
+        didSet {
+            onChange?(state)
+            onState?()
+        }
     }
     public var onChange: ((State) -> Void)?
+    /// For the composer of the same chat: each event before its state, and each state.
+    var onEvent: ((ChatEvent) -> Void)?
+    var onState: (() -> Void)?
 
     static let pageSize = 40
 
-    private let source: any ChatSource
+    private var source: any ChatSource
+    /// Opens the source of a new chat, when the server gave the chat an id.
+    private let open: ((String) -> any ChatSource)?
     private let pace: ChatPace
     private var isStarted = false
     /// Work from an older epoch is out of date, and its answer is dropped.
     private var epoch = 0
     private var loadTask: Task<Void, Never>?
     private var wantsLoad = false
+    /// Why the newest load failed. Loaded content stays on the screen, so the state does not show it.
+    private(set) var loadFailure: ChatFailure?
     private var followTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var checkTask: Task<Void, Never>?
@@ -109,13 +127,26 @@ public final class ChatModel {
     private var turnJustEnded = false
     /// A turn that runs, but whose events the server does not have.
     private var unseenTurn: String?
+    /// The turn that the person stopped here. The server can name it for a short time after the stop.
+    private var stoppedTurn: (id: String, isChecked: Bool)?
     /// The error of the turn that this message started. The stored chat does not hold it.
     private var failure: (userID: Int?, ending: ChatEnding)?
 
     public init(source: any ChatSource, pace: ChatPace = .live) {
         self.source = source
         self.pace = pace
+        open = nil
     }
+
+    /// A chat that the server does not have yet. Its first `send` makes it.
+    public init(newChat open: @escaping (_ conversationID: String) -> any ChatSource, pace: ChatPace = .live) {
+        source = NoChatSource()
+        self.open = open
+        self.pace = pace
+        state.phase = .ready
+    }
+
+    private var isStored: Bool { !(source is NoChatSource) }
 
     // MARK: Actions
 
@@ -142,9 +173,16 @@ public final class ChatModel {
 
     /// Pull to refresh, and the retry of a failed first load. A turn that is live here goes on.
     public func refresh() async {
+        _ = await reload()
+    }
+
+    /// Load the stored chat again. False when it did not load, or when something newer took the place of this load.
+    func reload() async -> Bool {
         dropWork()
         requestLoad()
+        let epoch = epoch
         await loadTask?.value
+        return epoch == self.epoch && loadFailure == nil
     }
 
     /// The view calls this when the feed's first row comes near.
@@ -170,6 +208,138 @@ public final class ChatModel {
         if state.end.isAtEnd != isAtEnd { state.end.move(isAtEnd: isAtEnd) }
     }
 
+    // MARK: Sending
+
+    /// The newest stored message on the screen.
+    var newestMessageID: Int? { chat.messages.compactMap(\.id).max() }
+
+    /// Whether the chat holds a message with this text that came after the message `id`.
+    func hasMessage(_ text: String, after id: Int?) -> Bool {
+        chat.messages.contains { $0.startsTurn && $0.text == text && ($0.id ?? 0) > (id ?? 0) }
+    }
+
+    /// The message that began the newest turn.
+    var newestTurnMessage: ChatMessage? { chat.messages.last(where: \.startsTurn) }
+
+    /// What went into the newest turn while it ran.
+    var newestTurnSteers: [String] {
+        chat.messages.reversed().prefix { !$0.startsTurn }.filter(\.isSteer).map(\.text)
+    }
+
+    /// Show and follow the turn that `updates` starts, and give its id. Until the server accepts it, nothing
+    /// changes here and a failure throws. Nil means that the server has the message already, and its turn is over.
+    /// With `replacesLast`, the turn takes the place of the newest one.
+    func send(
+        _ message: ChatMessage, replacesLast: Bool = false, _ updates: AsyncThrowingStream<ChatUpdate, any Error>
+    ) async throws -> String? {
+        try await withCheckedThrowingContinuation { answer in
+            let send = SendTask()
+            send.replacesLast = replacesLast
+            send.task = Task { await self.readSend(message, updates, answer, send) }
+        }
+    }
+
+    /// The task needs itself: it becomes the follower of the turn that it starts.
+    private final class SendTask {
+        var task: Task<Void, Never>?
+        var replacesLast = false
+    }
+
+    private func readSend(
+        _ message: ChatMessage, _ updates: AsyncThrowingStream<ChatUpdate, any Error>,
+        _ answer: CheckedContinuation<String?, any Error>, _ send: SendTask
+    ) async {
+        var started: (id: String, epoch: Int)?
+        do {
+            for try await update in updates {
+                if let started {
+                    guard await take(update, started.id, started.epoch) else { return }
+                    continue
+                }
+                switch update {
+                case let .frame(frame):
+                    if case let .failure(code, _, _) = frame.event {
+                        throw ChatFailure.refused(status: 200, code: code)
+                    }
+                    let id = begin(message, frame, replacesLast: send.replacesLast)
+                    if let id { started = (id, epoch) }
+                    // Without a new id, the chat follows this turn already.
+                    answer.resume(returning: id ?? turnID)
+                    guard let id else { return }
+                    followTask = send.task
+                    guard await take(update, id, epoch) else { return }
+                    guard isStarted else {
+                        // The app went to the background. `start()` goes on after this event.
+                        dropWork()
+                        return
+                    }
+                case .gone:
+                    answer.resume(returning: nil)
+                    return
+                case .lost:
+                    throw ChatFailure.unreachable
+                case .reconnecting, .restarted:
+                    break
+                }
+            }
+            guard let started else { throw ChatFailure.unreachable }
+            endFollow(started.id, started.epoch)
+        } catch {
+            if let started {
+                loseTurn(error, started.id, started.epoch)
+            } else {
+                answer.resume(throwing: ChatFailure(error))
+            }
+        }
+    }
+
+    /// Put the accepted message and its turn at the end of the chat. Nil when the chat follows this turn already.
+    private func begin(_ message: ChatMessage, _ first: ChatFrame, replacesLast: Bool) -> String? {
+        var message = message
+        // A server without SKY-1699 names no turn.
+        var id = "sent-\(UUID().uuidString)"
+        if case let .conversationMeta(conversationID, _, turn, messageID) = first.event {
+            message.id = messageID
+            id = turn ?? id
+            if !isStored, let open { source = open(conversationID) }
+        }
+        if id == turnID, chat.state == .streaming, place != nil { return nil }
+        dropWork()
+        message.createdAt = pace.now()
+        (failure, unseenTurn, stoppedTurn, turnJustEnded) = (nil, nil, nil, false)
+        let isShown = message.id != nil && chat.messages.contains { $0.id == message.id }
+        var messages = chat.messages
+        if replacesLast, !isShown, let last = messages.lastIndex(where: \.startsTurn) {
+            messages.removeSubrange(last...)
+        }
+        chat = ChatTranscript(
+            conversationID: chat.conversationID, title: chat.title,
+            messages: isShown ? messages : messages + [message])
+        state.phase = .ready
+        beginTurn(id, userID: message.id)
+        showAll()
+        return id
+    }
+
+    /// The server has the first message of this new chat already, so this page becomes that chat.
+    func openStored(_ page: ChatPage) {
+        guard !isStored, let open else { return }
+        source = open(page.id)
+        adopt(page)
+        poll()
+    }
+
+    /// The server took the stop of the turn. A stopped turn sends no last event.
+    func turnWasStopped(_ id: String) {
+        guard state.turnID == id else { return }
+        chat.stop()
+        if unseenTurn == id { unseenTurn = nil }
+        stoppedTurn = (id, false)
+        // A load from before the stop still names the turn.
+        dropWork()
+        endFollow()
+    }
+
     // MARK: Loading
 
     private var oldestID: Int? { (older.first { $0.id != nil } ?? chat.messages.first { $0.id != nil })?.id }
@@ -189,6 +359,7 @@ public final class ChatModel {
     }
 
     private func requestLoad() {
+        guard isStored else { return }
         wantsLoad = true
         guard loadTask == nil else { return }
         let epoch = epoch
@@ -202,11 +373,13 @@ public final class ChatModel {
                 let page = try await newestPage()
                 guard epoch == self.epoch else { return }
                 state.isOffline = false
+                loadFailure = nil
                 state.failure = nil
                 adopt(page)
             } catch {
                 guard epoch == self.epoch else { return }
                 let failure = ChatFailure(error)
+                loadFailure = failure
                 if failure.isNotFound {
                     showNotFound()
                     return
@@ -245,6 +418,15 @@ public final class ChatModel {
         let justEnded = turnJustEnded
         turnJustEnded = false
         version = page.version
+        if let stopped = stoppedTurn {
+            if page.turnID == stopped.id, !stopped.isChecked {
+                // The server still ends it. When it runs at the next look too, the chat shows it again.
+                stoppedTurn = (stopped.id, true)
+                state.phase = .ready
+                return
+            }
+            stoppedTurn = nil
+        }
         if let runs = page.turnID, runs == turnID, chat.state == .streaming, place != nil {
             // The live turn is newer than the stored chat, which gets the reply only at its end.
             if followTask == nil, runs != unseenTurn { follow() }
@@ -328,7 +510,8 @@ public final class ChatModel {
     }
 
     private func follow() {
-        guard let turnID else { return }
+        // In the background nobody follows. `start()` goes on.
+        guard let turnID, isStarted else { return }
         let epoch = epoch
         state.connection = place == nil ? .live : .reconnecting
         followTask = Task { await self.readTurn(turnID, epoch) }
@@ -337,30 +520,48 @@ public final class ChatModel {
     private func readTurn(_ id: String, _ epoch: Int) async {
         do {
             for try await update in source.follow(turnID: id, after: place) {
-                // A stream can still give what it held when its reader was cancelled.
-                guard !Task.isCancelled, epoch == self.epoch, turnID == id else { return }
-                switch update {
-                case let .frame(frame):
-                    apply(frame)
-                case let .reconnecting(attempt):
-                    state.connection = .reconnecting
-                    // A stopped turn has no last event, so its stream looks like a broken one.
-                    if attempt > 1 { checkTurn(id) }
-                case .restarted:
-                    guard await reloadTurn(id, epoch) else { return }
-                case .gone:
-                    unseenTurn = id
-                case .lost:
-                    chat.loseConnection()
-                }
+                guard await take(update, id, epoch) else { return }
             }
         } catch {
-            guard !Task.isCancelled, epoch == self.epoch, turnID == id else { return }
-            // A turn that the server refuses is as unknown as one with no log. Only the stored chat can tell.
-            if ChatFailure(error) == .unreachable { chat.loseConnection() } else { unseenTurn = id }
+            loseTurn(error, id, epoch)
+            return
         }
-        guard !Task.isCancelled, epoch == self.epoch, turnID == id else { return }
+        endFollow(id, epoch)
+    }
+
+    /// Whether the reader of the turn goes on. A stream can still give what it held when its reader was cancelled.
+    private func isCurrent(_ id: String, _ epoch: Int) -> Bool {
+        !Task.isCancelled && epoch == self.epoch && turnID == id
+    }
+
+    private func take(_ update: ChatUpdate, _ id: String, _ epoch: Int) async -> Bool {
+        guard isCurrent(id, epoch) else { return false }
+        switch update {
+        case let .frame(frame):
+            apply(frame)
+        case let .reconnecting(attempt):
+            state.connection = .reconnecting
+            // A stopped turn has no last event, so its stream looks like a broken one.
+            if attempt > 1 { checkTurn(id) }
+        case .restarted:
+            return await reloadTurn(id, epoch)
+        case .gone:
+            unseenTurn = id
+        case .lost:
+            chat.loseConnection()
+        }
+        return true
+    }
+
+    private func loseTurn(_ error: any Error, _ id: String, _ epoch: Int) {
+        guard isCurrent(id, epoch) else { return }
+        // A turn that the server refuses is as unknown as one with no log. Only the stored chat can tell.
+        if ChatFailure(error) == .unreachable { chat.loseConnection() } else { unseenTurn = id }
         endFollow()
+    }
+
+    private func endFollow(_ id: String, _ epoch: Int) {
+        if isCurrent(id, epoch) { endFollow() }
     }
 
     private func apply(_ frame: ChatFrame) {
@@ -380,6 +581,7 @@ public final class ChatModel {
             }
         }
         chat.apply(frame.event)
+        onEvent?(frame.event)
         switch frame.event {
         // These can change an earlier turn.
         case .conversationMeta, .backgroundEnd, .subagentWaiting, .compaction: showAll()
@@ -435,11 +637,11 @@ public final class ChatModel {
 
     /// No stream tells of a turn that begins on another device.
     private func poll() {
-        guard isStarted, followTask == nil, pollTask == nil else { return }
+        guard isStarted, isStored, followTask == nil, pollTask == nil else { return }
         let epoch = epoch
         pollTask = Task {
             while epoch == self.epoch {
-                let wait = unseenTurn == nil ? ChatPace.quiet : ChatPace.unseenTurn
+                let wait = unseenTurn == nil && stoppedTurn == nil ? ChatPace.quiet : ChatPace.unseenTurn
                 do { try await pace.sleep(wait) } catch { return }
                 guard epoch == self.epoch else { return }
                 do {
@@ -447,7 +649,7 @@ public final class ChatModel {
                     guard epoch == self.epoch else { return }
                     state.isOffline = false
                     // A chat with an open failure, or with a lost turn, also loads again.
-                    if page.version == version, page.turnID == unseenTurn, state.phase == .ready,
+                    if page.version == version, page.turnID == unseenTurn, stoppedTurn == nil, state.phase == .ready,
                         state.failure == nil, chat.state != .lost
                     {
                         continue
@@ -467,6 +669,14 @@ public final class ChatModel {
     }
 
     // MARK: Rows
+
+    private var runningTurn: String? {
+        switch chat.state {
+        case .streaming, .lost: turnID
+        case .idle: unseenTurn
+        case .done, .error, .stopped: nil
+        }
+    }
 
     private var turnIndex: Int { chat.messages.lastIndex(where: \.startsTurn) ?? 0 }
 
@@ -523,7 +733,11 @@ public final class ChatModel {
     private func show(_ new: State) {
         var next = new
         next.title = chat.title
+        next.conversationID = isStored ? chat.conversationID : nil
+        next.turnID = runningTurn
+        next.approvals = chat.approvals
         next.isWorking = chat.state == .streaming || (chat.state == .idle && unseenTurn != nil)
+        next.question = next.isWorking ? nil : chat.messages.last.flatMap(ChatAskedQuestions.init)
         next.end.note(state.turnRows, next.turnRows)
         if chat.state == .error, let ending { failure = (chat.messages.last(where: \.startsTurn)?.id, ending) }
         if next != state { state = next }

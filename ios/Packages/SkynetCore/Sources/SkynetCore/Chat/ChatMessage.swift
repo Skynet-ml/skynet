@@ -30,6 +30,8 @@ public struct ChatMessage: Sendable, Equatable {
     public var id: Int?
     /// When the server stored the message; nil for a live reply.
     public var createdAt: Date?
+    /// The places of a user message that the user did not write.
+    public var modelParts: [ChatWrittenText.Part] = []
     /// The files that the user sent with the message.
     public var media: [ChatToolMedia] = []
     /// A user message that went into a running turn.
