@@ -693,7 +693,8 @@
             ],
             "plan_mode": true,
             "cli_id": "id-1",
-            "default_effort": "high"
+            "default_effort": "high",
+            "key_id": "opaque-1"
           }
         ],
         "accounts": [
@@ -820,7 +821,8 @@
             ],
             "plan_mode": true,
             "cli_id": "id-1",
-            "default_effort": "high"
+            "default_effort": "high",
+            "key_id": "opaque-1"
           }
         ],
         "model": "provider/model-1",

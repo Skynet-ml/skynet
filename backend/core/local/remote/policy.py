@@ -40,6 +40,7 @@ from ..clones import CLONES_FOLDER, WorkspaceError, clone_folder
 from ..picked_folders import folder_refusal
 from . import dialog_proof
 from .dialog_proof import Change, WaitingChange
+from .private_files import is_private_name
 
 SwitchedGroup = Literal["terminal", "files", "git", "route"]
 SWITCHED_GROUPS: tuple[SwitchedGroup, ...] = ("terminal", "files", "git", "route")
@@ -487,6 +488,8 @@ def set_chat(engine: Engine, username: str, conversation_id: str, allowed: bool)
         title = _own_chat(session, username, conversation_id).title
         limits = _load(session, username)
         if not allowed:
+            # The lock: without it, two calls at one time both insert the row, and one of them fails.
+            _limits_row(session, username)
             session.merge(RemoteControlChatModel(conversation_id=conversation_id, username=username, allowed=False))
         elif not limits.chats.get(conversation_id, limits.all_chats):
             shown = "".join(char for char in title if _is_plain(char))
@@ -532,6 +535,8 @@ def _checked_folder(path: str, kind: str) -> str:
     # Skynet's own folder is app data, which folder_refusal refuses. The path of the clones comes from the settings.
     if kind != "clones" and (reason := folder_refusal(real)):
         raise FolderRefusedError(reason)
+    if kind != "clones" and any(is_private_name(part) for part in Path(real).parts):
+        raise FolderRefusedError("This folder is private, or it is inside a private folder.")
     if not all(_is_plain(char) for char in real):
         raise FolderRefusedError("The path has characters that a dialog cannot show.")
     return real

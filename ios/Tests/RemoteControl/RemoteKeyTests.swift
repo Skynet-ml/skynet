@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import LocalAuthentication
 import SkynetCore
 import Testing
 
@@ -52,6 +53,17 @@ import Testing
     func commandKeyIsLockedBeforeThePersonOpensIt() async throws {
         let key = try SecureEnclaveCommandKey()
         await #expect(throws: SecureEnclaveKeyError.locked) { try await key.signature(for: Data("test".utf8)) }
+    }
+
+    /// The Secure Enclave itself must refuse the key when nobody showed that they are there.
+    @Test(.enabled(if: isRealDevice, "The simulator has no real Secure Enclave"))
+    func commandKeyNeedsThePersonInTheSecureEnclave() throws {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        defer { context.invalidate() }
+        let key = try SecureEnclave.P256.Signing.PrivateKey(
+            dataRepresentation: SecureEnclaveCommandKey().dataRepresentation, authenticationContext: context)
+        #expect(throws: (any Error).self) { try key.signature(for: Data("test".utf8)) }
     }
 
     private func data(hex: String) -> Data {

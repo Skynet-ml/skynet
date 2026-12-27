@@ -22,7 +22,9 @@ from pydantic import BaseModel, Field, StrictBool
 from ...config import settings
 from ...local.chat_providers.base import ChatMode
 from ...local.remote import command_log, dialog_proof, policy
+from ...local.remote.bridge import Bridge
 from ...local.remote.dialog_proof import WaitingChange
+from ...service_gateway.agents.chat_stop import turn_runs
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
 from .local_runtime import require_local_mode
@@ -93,15 +95,19 @@ def _domain_errors() -> Generator[None]:
         raise DomainError("agent.conversation.not_found", status=404) from exc
     except policy.PairingEndedError as exc:
         raise DomainError("local.remote.pairing_ended", status=409) from exc
+    except policy.LimitError as exc:
+        # Only a pairing raises it here: phone control is off.
+        raise DomainError("local.remote.pairing_ended", status=409) from exc
     except policy.PhoneKnownError as exc:
         raise DomainError("local.remote.phone_known", status=409) from exc
 
 
-def create_local_remote_control_router(*, job_store: Any) -> APIRouter:
+def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None = None) -> APIRouter:
     """Build the router for the limits of phone control.
 
     Args:
         job_store: Storage backend whose ``engine`` holds the limits.
+        bridge: The connection to the phones, which applies each change at once. ``None`` outside local mode.
 
     Returns:
         A FastAPI ``APIRouter`` with the limits, the changes that wait and the command log.
@@ -119,7 +125,8 @@ def create_local_remote_control_router(*, job_store: Any) -> APIRouter:
             username: The local user.
 
         Returns:
-            Each limit, the folders, the chosen chats and the phones without their keys.
+            Each limit, the folders, the chosen chats and the phones without their keys. Then the state of the
+            connection, and ``turn_running``, which the desktop app reads for its awake lock.
         """
         limits = policy.read_limits(engine, username)
         return {
@@ -135,7 +142,29 @@ def create_local_remote_control_router(*, job_store: Any) -> APIRouter:
                 {"phone_id": phone.phone_id, "name": phone.name, "paired_at": phone.paired_at.isoformat()}
                 for phone in limits.phones
             ],
+            "supported_groups": bridge.supported_groups if bridge else [],
+            "connection": bridge.connection if bridge else "off",
+            "connected": bridge.connected() if bridge else [],
+            "turn_running": turn_runs(),
         }
+
+    def apply() -> None:
+        """Let the open sessions follow a change that is stored now."""
+        if bridge is not None:
+            bridge.limits_changed()
+
+    def the_bridge() -> Bridge:
+        """Return the connection to the phones.
+
+        Returns:
+            The bridge.
+
+        Raises:
+            LimitError: The app has none.
+        """
+        if bridge is None:
+            raise policy.LimitError("off")
+        return bridge
 
     def answer(username: str, waiting: WaitingChange | None) -> dict[str, Any]:
         """Build the answer of each route that changes something.
@@ -147,6 +176,8 @@ def create_local_remote_control_router(*, job_store: Any) -> APIRouter:
         Returns:
             ``change`` (null when nothing waits) and the ``limits`` as they are now.
         """
+        if waiting is None:
+            apply()
         return {"change": _change_view(waiting) if waiting else None, "limits": state(username)}
 
     @router.get("/local/remote-control", include_in_schema=False, dependencies=_LOCAL_ONLY)
@@ -274,8 +305,10 @@ def create_local_remote_control_router(*, job_store: Any) -> APIRouter:
             The limits with the change.
         """
         with _domain_errors():
-            policy.confirm(engine, user.username, change_id, body.proof)
-        return answer(user.username, None)
+            change = policy.confirm(engine, user.username, change_id, body.proof)
+        if bridge is not None:
+            bridge.change_confirmed(change)
+        return {"change": None, "limits": state(user.username)}
 
     @router.delete(
         "/local/remote-control/changes/{change_id}",
@@ -291,6 +324,101 @@ def create_local_remote_control_router(*, job_store: Any) -> APIRouter:
             user: The signed-in local user.
         """
         dialog_proof.drop(user.username, change_id)
+
+    @router.post("/local/remote-control/pairing", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def start_pairing(_user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Make a code for a new phone. It ends the code before it.
+
+        Args:
+            _user: The signed-in local user.
+
+        Returns:
+            ``id``, ``qr_text``, ``typing_code`` and ``expires_at`` in Unix seconds.
+
+        Raises:
+            DomainError: 409 when phone control is off or the computer is not signed in.
+        """
+        with _domain_errors():
+            pairing = the_bridge().start_pairing()
+        if pairing is None:
+            raise DomainError("hosted_link.not_linked", status=409)
+        return pairing
+
+    @router.get("/local/remote-control/pairing/{pairing_id}", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def read_pairing(pairing_id: str, _user: AuthenticatedUserDep) -> dict[str, Any]:
+        """Return the state of a pairing.
+
+        Args:
+            pairing_id: The id of the pairing.
+            _user: The signed-in local user.
+
+        Returns:
+            ``state``, and the change that waits for the dialog with the name and the digits of the phone.
+        """
+        with _domain_errors():
+            now = the_bridge()
+            return now.on_loop(now.pairings.view, pairing_id)
+
+    @router.delete(
+        "/local/remote-control/pairing/{pairing_id}",
+        include_in_schema=False,
+        dependencies=_LOCAL_ONLY,
+        status_code=204,
+    )
+    def end_pairing(pairing_id: str, _user: AuthenticatedUserDep) -> None:
+        """End a pairing.
+
+        Args:
+            pairing_id: The id of the pairing.
+            _user: The signed-in local user.
+        """
+        with _domain_errors():
+            now = the_bridge()
+            now.on_loop(now.pairings.end, "refused", pairing_id)
+
+    @router.post(
+        "/local/remote-control/phones/{phone_id}/disconnect",
+        include_in_schema=False,
+        dependencies=_LOCAL_ONLY,
+        status_code=204,
+    )
+    def disconnect(phone_id: str, _user: AuthenticatedUserDep) -> None:
+        """Close the live session of a phone now. It stays paired.
+
+        Args:
+            phone_id: The phone.
+            _user: The signed-in local user.
+        """
+        if bridge is not None:
+            bridge.disconnect(phone_id)
+
+    @router.get("/local/remote-control/terminals", include_in_schema=False, dependencies=_LOCAL_ONLY)
+    def list_terminals(_user: AuthenticatedUserDep) -> list[dict[str, str]]:
+        """List the open terminals of the phones.
+
+        Args:
+            _user: The signed-in local user.
+
+        Returns:
+            ``id``, ``phone_id``, ``phone_name``, ``folder_name`` and ``opened_at`` of each one.
+        """
+        return bridge.handlers["terminal"].terminals() if bridge is not None else []
+
+    @router.delete(
+        "/local/remote-control/terminals/{terminal_id}",
+        include_in_schema=False,
+        dependencies=_LOCAL_ONLY,
+        status_code=204,
+    )
+    def end_terminal(terminal_id: str, _user: AuthenticatedUserDep) -> None:
+        """End a terminal of a phone.
+
+        Args:
+            terminal_id: The terminal.
+            _user: The signed-in local user.
+        """
+        if bridge is not None:
+            bridge.handlers["terminal"].end_terminal(terminal_id)
 
     @router.get("/local/remote-control/log", include_in_schema=False, dependencies=_LOCAL_ONLY)
     def read_log(

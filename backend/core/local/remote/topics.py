@@ -1,0 +1,590 @@
+"""Build what a phone reads: the chat list, the snapshot of a chat, and the events after them (SKY-1706).
+
+Each chat and the list has a :class:`~.feed.Feed`. A turn writes into the feed of its chat. The start and the end of a
+turn write a mark, and the session replaces the mark with a new snapshot, because the chat then has new messages.
+All state is only for the event loop. The database is read in worker threads.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+from uuid import uuid4
+
+from fastapi.routing import APIRoute
+from sqlalchemy import Engine, and_, or_, select
+from sqlalchemy.exc import NoResultFound
+from sqlalchemy.orm import Session
+
+from ...api.auth import AuthenticatedUser
+from ...api.errors import DomainError
+from ...api.routers.agent_history import create_agent_history_router, row_activity
+from ...api.routers.chat_turns import chat_turns
+from ...remote_control.pairing import RemoteControlError
+from ...remote_control.protocol import CHAT, EFFORT, MAX_SNAPSHOT_MESSAGES, MODEL, _check, approval_to_show
+from ...storage.models import AgentConversationModel, AgentMessageModel
+from .feed import Feed
+from .policy import ChatMissingError, Folder, Limits, _holds, chat_folders
+from .turns import DESK, SETTINGS_KEY, LiveTurn, LiveTurns, TurnSettings
+
+logger = logging.getLogger(__name__)
+
+# The mark for "read the chat again". It never goes to a phone.
+SNAPSHOT_MARK = "snapshot"
+LIST_PAGE = 200
+MAX_QUEUED = 20
+_FEEDS_KEPT = 100
+# A direct connection ends above 4 MB that the phone did not read, and base64 adds a third.
+_MESSAGES_CHARS = 1_000_000
+_TURN_CHARS = 500_000
+_MAX_EVENT_CHARS = 1_000_000
+_CUT_CONTENT_CHARS = 100_000
+_NAME_CHARS = 256
+
+
+class Follower(Protocol):
+    """A phone session that follows a chat, the list or both."""
+
+    chat_id: str | None
+
+    def wake(self) -> None:
+        """Look for new events."""
+
+
+@dataclass(frozen=True)
+class QueuedText:
+    """A text of a phone that waits for the end of the running turn."""
+
+    phone_id: str
+    # Starts the turn with the settings that the chat has then. It asks the limits again.
+    start: Callable[[TurnSettings], Awaitable[Any]] = field(repr=False)
+    text: str = field(repr=False)
+    id: str = field(default_factory=lambda: str(uuid4()))
+
+
+class Topics:
+    """The chats of the local user, as the paired phones may see them."""
+
+    def __init__(self, engine: Engine, job_store: Any, user: AuthenticatedUser, turns: LiveTurns) -> None:
+        """Start with no feed.
+
+        Args:
+            engine: The local database.
+            job_store: The application job store.
+            user: The local user, who owns the chats.
+            turns: The running turns.
+        """
+        self._engine = engine
+        self._user = user
+        self._turns = turns
+        routes = create_agent_history_router(job_store=job_store).routes
+        # The route's own function, so that the end of lost work is known here too.
+        self._read_chat = next(
+            route.endpoint for route in routes if isinstance(route, APIRoute) and route.name == "get_conversation"
+        )
+        self._feeds: OrderedDict[str, Feed] = OrderedDict()
+        self._list = Feed()
+        self._known: dict[str, dict[str, Any]] = {}
+        self._list_lock = asyncio.Lock()
+        self._list_dirty = asyncio.Event()
+        self.followers: set[Follower] = set()
+        self.queued: dict[str, list[QueuedText]] = {}
+        # Set by the bridge.
+        self.settings_of: Callable[[str], TurnSettings] = self.stored_settings
+        self.limits_now: Callable[[], Limits | None] = lambda: None
+        self.snapshot_fields: Callable[[str, Sequence[Any], bool], Mapping[str, Any]] = lambda *_: {}
+        self.after_turn: Callable[[LiveTurn], None] = lambda _turn: None
+
+    @property
+    def list_feed(self) -> Feed:
+        """Return the feed of the chat list."""
+        return self._list
+
+    def chat_feed(self, chat_id: str) -> Feed:
+        """Return the feed of a chat, and forget old feeds that nobody uses.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The feed.
+        """
+        feed = self._feeds.setdefault(chat_id, Feed())
+        self._feeds.move_to_end(chat_id)
+        if len(self._feeds) > _FEEDS_KEPT:
+            used = {follower.chat_id for follower in self.followers} | {chat_id}
+            old = next((key for key in self._feeds if key not in used and not self._turns.running(key)), None)
+            if old is not None:
+                del self._feeds[old]
+        return feed
+
+    def clear(self) -> None:
+        """Forget all feeds and queued texts, when phone control goes off."""
+        self._feeds.clear()
+        self._list = Feed()
+        self._known = {}
+        self.queued.clear()
+
+    def add(self, chat_id: str, event: dict[str, Any], chars: int = 200) -> None:
+        """Write an event of a chat, and wake its followers.
+
+        Args:
+            chat_id: The chat.
+            event: The event with its type.
+            chars: The size of its texts.
+        """
+        self.chat_feed(chat_id).add({**event, "chat_id": chat_id}, chars)
+        for follower in tuple(self.followers):
+            if follower.chat_id == chat_id:
+                follower.wake()
+
+    def refresh_chat(self, chat_id: str) -> None:
+        """Let the followers of a chat get a new snapshot.
+
+        Args:
+            chat_id: The chat.
+        """
+        self.add(chat_id, {"type": SNAPSHOT_MARK})
+        self.refresh_list()
+
+    def refresh_list(self) -> None:
+        """Let the followers of the list see what changed."""
+        self._list_dirty.set()
+
+    def turn_started(self, turn: LiveTurn) -> None:
+        """Give the followers the new message and the turn.
+
+        Args:
+            turn: The turn.
+        """
+        self.refresh_chat(turn.chat_id)
+
+    def turn_event(self, turn: LiveTurn, event: Mapping[str, Any], text: str) -> None:
+        """Give the followers one event of a turn.
+
+        Args:
+            turn: The turn.
+            event: The event.
+            text: Its JSON text.
+        """
+        chat_id = turn.chat_id
+        if len(text) > _MAX_EVENT_CHARS:
+            self.refresh_chat(chat_id)
+        else:
+            self.add(chat_id, {"type": "chat.event", "data": text}, len(text))
+        name, data = event.get("event"), event.get("data")
+        call_id = str(data.get("id") or data.get("request_id")) if isinstance(data, dict) else ""
+        if name == "pending_approval" and call_id in turn.approvals:
+            approval = approval_to_show(turn.approvals[call_id])
+            self.add(chat_id, {"type": "chat.approval", "approval": approval}, 20_000)
+        elif name == "user_input_request" and call_id in turn.questions:
+            question = turn.questions[call_id]
+            self.add(chat_id, {"type": "chat.question", "question": question}, len(text))
+        elif name in ("approval_resolved", "approval_expired", "user_input_resolved"):
+            self.answered(turn, call_id, expired=name == "approval_expired" or bool((data or {}).get("expired")))
+        else:
+            return
+        self.refresh_list()
+
+    def answered(self, turn: LiveTurn, call_id: str, *, expired: bool) -> None:
+        """Tell the followers who answered a request.
+
+        Args:
+            turn: The turn.
+            call_id: The request.
+            expired: Whether its time ended with no answer.
+        """
+        event = {
+            "type": "chat.answered",
+            "turn_id": turn.id,
+            "call_id": call_id,
+            "device": "" if expired else turn.answered.get(call_id, DESK),
+            "expired": expired,
+        }
+        self.add(turn.chat_id, event)
+
+    def turn_ended(self, turn: LiveTurn) -> None:
+        """Give the followers the stored reply.
+
+        Args:
+            turn: The turn.
+        """
+        self.refresh_chat(turn.chat_id)
+        self.after_turn(turn)
+
+    async def chat_list(self, limits: Limits, cursor: str | None = None) -> dict[str, Any]:
+        """Read one page of the chats that a phone may know, newest first.
+
+        Args:
+            limits: The limits now.
+            cursor: ``next_cursor`` of the page before.
+
+        Returns:
+            A value of ``CHAT_LIST``.
+        """
+        async with self._list_lock:
+            chats, next_cursor = await asyncio.to_thread(self._read_list, limits, cursor)
+            if cursor is None:
+                await self._note_changes(chats, limits)
+            page: dict[str, Any] = {"chats": chats, "last_event_id": self._list.event_id()}
+            return {**page, "next_cursor": next_cursor} if next_cursor else page
+
+    async def _note_changes(self, chats: list[dict[str, Any]], limits: Limits) -> None:
+        """Write the difference between the last list and this one into the feed.
+
+        Args:
+            chats: The first page now.
+            limits: The limits now.
+        """
+        fresh = {chat["chat_id"]: chat for chat in chats}
+        missing = [chat_id for chat_id in self._known if chat_id not in fresh]
+        gone = set(await asyncio.to_thread(self._not_allowed, limits, missing)) if missing else set()
+        changed = False
+        for chat_id in gone:
+            del self._known[chat_id]
+            self._list.add({"type": "list.removed", "chat_id": chat_id})
+            changed = True
+        # Oldest first, so that the newest chat is the last change.
+        for chat in reversed(chats):
+            if self._known.get(chat["chat_id"]) != chat:
+                self._known[chat["chat_id"]] = chat
+                self._list.add({"type": "list.changed", "chat": chat}, 1_000)
+                changed = True
+        if changed:
+            for follower in tuple(self.followers):
+                follower.wake()
+
+    async def watch_list(self, limits: Callable[[], Limits | None], is_followed: Callable[[], bool]) -> None:
+        """Look for changes of the list while a phone follows it.
+
+        A new title or a chat with no turn sends no event here, so the list is also read every 5 seconds.
+
+        Args:
+            limits: Gives the limits now.
+            is_followed: Tells whether a phone follows the list.
+        """
+        while True:
+            try:
+                async with asyncio.timeout(5):
+                    await self._list_dirty.wait()
+            except TimeoutError:
+                pass
+            self._list_dirty.clear()
+            now = limits()
+            if now is None or not now.enabled or not is_followed():
+                continue
+            try:
+                await self.chat_list(now)
+            except Exception as error:
+                logger.warning("The chat list for phones was not read (%s)", type(error).__name__)
+
+    def _read_list(self, limits: Limits, cursor: str | None) -> tuple[list[dict[str, Any]], str | None]:
+        """Read the rows of one page.
+
+        Args:
+            limits: The limits.
+            cursor: The place after which the page starts. A wrong one starts at the top.
+
+        Returns:
+            The chats and the cursor of the next page.
+        """
+        query = (
+            select(AgentConversationModel)
+            .where(AgentConversationModel.username == limits.username, AgentConversationModel.archived_at.is_(None))
+            .order_by(AgentConversationModel.updated_at.desc(), AgentConversationModel.id.desc())
+            .execution_options(yield_per=LIST_PAGE)
+        )
+        if (place := _read_cursor(cursor)) is not None:
+            at, chat_id = place
+            query = query.where(
+                or_(
+                    AgentConversationModel.updated_at < at,
+                    and_(AgentConversationModel.updated_at == at, AgentConversationModel.id < chat_id),
+                )
+            )
+        chats: list[dict[str, Any]] = []
+        with Session(self._engine) as session:
+            last: AgentConversationModel | None = None
+            for row in session.scalars(query):
+                if not limits.allows_chat(row):
+                    continue
+                if len(chats) == LIST_PAGE and last is not None:
+                    return chats, f"{_micros(last.updated_at)}:{last.id}"
+                chats.append(self.describe(row, limits))
+                last = row
+        return chats, None
+
+    def _not_allowed(self, limits: Limits, chat_ids: Iterable[str]) -> list[str]:
+        """Find the chats that a phone may not know any more.
+
+        Args:
+            limits: The limits.
+            chat_ids: The chats that the first page does not have.
+
+        Returns:
+            The deleted, archived and refused ones.
+        """
+        with Session(self._engine) as session:
+            rows = {chat_id: session.get(AgentConversationModel, chat_id) for chat_id in chat_ids}
+            return [
+                chat_id
+                for chat_id, row in rows.items()
+                if row is None or row.archived_at is not None or not limits.allows_chat(row)
+            ]
+
+    def describe(self, row: AgentConversationModel, limits: Limits | None) -> dict[str, Any]:
+        """Describe a chat for the list.
+
+        Args:
+            row: The chat.
+            limits: The limits now, whose folder ids the phone knows.
+
+        Returns:
+            A value of ``CHAT``.
+        """
+        running = self._turns.running(row.id)
+        activity = row_activity(row)
+        if any(turn.approvals or turn.questions for turn in running) or activity == "waiting":
+            state = "needs_you"
+        elif running or activity == "working":
+            state = "working"
+        else:
+            state = self._turns.outcome(row.id) or "idle"
+        chat: dict[str, Any] = {
+            "chat_id": row.id,
+            "title": _plain(row.title)[:_NAME_CHARS],
+            "state": state,
+            "updated_at": _micros(row.updated_at) // 1000,
+        }
+        folders = chat_folders(row)
+        if folders:
+            chat["folder_name"] = _plain(Path(folders[0]).name)[:_NAME_CHARS]
+            folder = approved_folder(limits, folders[0]) if limits is not None else None
+            if folder is not None:
+                chat["folder_id"] = folder.id
+        _check(chat, CHAT)
+        return chat
+
+    def stored_settings(self, chat_id: str) -> TurnSettings:
+        """Read the settings of the last message that a person sent in a chat.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            The settings. A chat from before phone control keeps the model of its last reply, in the narrowest mode.
+        """
+        with Session(self._engine) as session:
+            rows = session.execute(
+                select(AgentMessageModel.role, AgentMessageModel.model, AgentMessageModel.router_metadata)
+                .where(AgentMessageModel.conversation_id == chat_id)
+                .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+                .limit(200)
+            ).all()
+        for role, _model, meta in rows:
+            if role == "user" and (settings := TurnSettings.read((meta or {}).get(SETTINGS_KEY))) is not None:
+                return settings
+        return TurnSettings(model=next((model for role, model, _ in rows if role == "assistant" and model), None))
+
+    def may_run_elsewhere(self, chat_id: str) -> bool:
+        """Tell whether a turn runs that this module does not follow, so that nobody knows its mode.
+
+        Args:
+            chat_id: The chat.
+
+        Returns:
+            True for a turn that began before phone control was on.
+        """
+        if self._turns.running(chat_id):
+            return False
+        with Session(self._engine) as session:
+            row = session.get(AgentConversationModel, chat_id)
+            return row is not None and chat_turns.may_run(row)
+
+    async def snapshot(self, chat_id: str) -> tuple[dict[str, Any], int]:
+        """Read a chat with its running turn and the requests that wait.
+
+        Args:
+            chat_id: The chat. The caller asked the limits.
+
+        Returns:
+            A value of ``SNAPSHOT``, and the number of its last event in the feed.
+
+        Raises:
+            ChatMissingError: The chat was deleted.
+        """
+        feed = self.chat_feed(chat_id)
+        turns = self._turns.running(chat_id)
+        # Read before the messages: what comes later is after this number, and a turn that ends writes a mark.
+        position = feed.position
+        live = _describe_turn(turns[-1]) if turns else None
+        fields: dict[str, Any] = {
+            "log_id": feed.log_id,
+            "last_event_id": feed.event_id(position),
+            "approvals": [approval_to_show(value) for turn in turns for value in turn.approvals.values()][:50],
+            "questions": [value for turn in turns for value in turn.questions.values()][:50],
+            "queued": [
+                {"queued_message_id": queued.id, "text": queued.text} for queued in self.queued.get(chat_id, ())
+            ],
+        }
+        stored = await asyncio.to_thread(self._read_snapshot, chat_id, turns)
+        return {**stored, **fields, **({"turn": live} if live else {})}, position
+
+    def _read_snapshot(self, chat_id: str, turns: tuple[LiveTurn, ...]) -> dict[str, Any]:
+        """Read the stored part of a snapshot.
+
+        Args:
+            chat_id: The chat.
+            turns: The running turns.
+
+        Returns:
+            The chat, its newest messages and its settings.
+        """
+        try:
+            messages = self._read_chat(chat_id, self._user).messages
+            with Session(self._engine) as session:
+                chat = self.describe(session.get_one(AgentConversationModel, chat_id), self.limits_now())
+        except (DomainError, NoResultFound):
+            raise ChatMissingError from None
+        settings = turns[-1].settings if turns else self.settings_of(chat_id)
+        if settings.model and _is(settings.model, MODEL):
+            chat["model"] = settings.model
+        shown: list[dict[str, Any]] = []
+        left = _MESSAGES_CHARS
+        for index in range(len(messages) - 1, max(-1, len(messages) - 1 - MAX_SNAPSHOT_MESSAGES), -1):
+            item = _message(index, messages[index], _MESSAGES_CHARS)
+            left -= len(item["data"])
+            if shown and left < 0:
+                break
+            shown.append(item)
+        effort = {"effort": settings.effort} if settings.effort and _is(settings.effort, EFFORT) else {}
+        return {
+            "chat": chat,
+            "messages": shown[::-1],
+            "has_older": len(shown) < len(messages),
+            "permission_mode": settings.mode.value,
+            "plan_mode": settings.plan,
+            "fast": settings.fast,
+            **effort,
+            **self.snapshot_fields(chat_id, messages, bool(turns)),
+        }
+
+
+def approved_folder(limits: Limits, path: str) -> Folder | None:
+    """Find the approved folder that is or holds a folder now.
+
+    Args:
+        limits: The limits.
+        path: The folder of a chat.
+
+    Returns:
+        The approved folder, or ``None``.
+    """
+    return next((folder for folder in limits.folders if _holds(folder.path, path)), None)
+
+
+def _message(index: int, message: Any, most: int) -> dict[str, Any]:
+    """Write one stored message for a phone.
+
+    Args:
+        index: Its place in the chat.
+        message: The ``ConversationMessage``.
+        most: The most characters.
+
+    Returns:
+        The id and the JSON of the message. A message that is too large comes without its tool calls and is marked
+        with ``cut``.
+    """
+    value = message.model_dump(mode="json", exclude_none=True)
+    text = json.dumps(value, ensure_ascii=False)
+    if len(text) > most:
+        kept = {name: value[name] for name in ("role", "model", "id", "created_at", "from_device") if name in value}
+        text = json.dumps({**kept, "content": message.content[:_CUT_CONTENT_CHARS], "cut": True}, ensure_ascii=False)
+    return {"message_id": str(message.id) if message.id is not None else f"lost-{index}", "data": _plain(text)}
+
+
+def _describe_turn(turn: LiveTurn) -> dict[str, Any]:
+    """Write a running turn with its newest events.
+
+    Args:
+        turn: The turn.
+
+    Returns:
+        The id, the start and the JSON ``{"events": [...], "cut": bool}``. ``cut`` tells that older events are gone.
+    """
+    first, chars = len(turn.texts), 0
+    while first > 0 and chars + len(turn.texts[first - 1]) <= _TURN_CHARS:
+        first -= 1
+        chars += len(turn.texts[first])
+    cut = "true" if first or turn.dropped else "false"
+    data = '{"events":[' + ",".join(turn.texts[first:]) + f'],"cut":{cut}}}'
+    return {"turn_id": turn.id, "started_at": turn.started_at, "data": data}
+
+
+def _is(value: str, schema: dict[str, Any]) -> bool:
+    """Tell whether the contract allows a text.
+
+    Args:
+        value: The text.
+        schema: Its schema.
+
+    Returns:
+        False for text that must stay out.
+    """
+    try:
+        _check(value, schema)
+    except RemoteControlError:
+        return False
+    return True
+
+
+def _plain(text: str) -> str:
+    """Return text that UTF-8 can hold.
+
+    Args:
+        text: Any text.
+
+    Returns:
+        The text with a question mark for each lone surrogate.
+    """
+    return text.encode("utf-8", "replace").decode()
+
+
+def _micros(value: datetime) -> int:
+    """Write a stored time as microseconds.
+
+    Args:
+        value: The time. SQLite in the tests returns it with no zone.
+
+    Returns:
+        The microseconds since 1970.
+    """
+    since = (value if value.tzinfo else value.replace(tzinfo=UTC)) - datetime(1970, 1, 1, tzinfo=UTC)
+    return since.days * 86_400_000_000 + since.seconds * 1_000_000 + since.microseconds
+
+
+def _read_cursor(cursor: str | None) -> tuple[datetime, str] | None:
+    """Read the place of a page.
+
+    Args:
+        cursor: ``next_cursor`` from a phone.
+
+    Returns:
+        The time and the chat id of the last row before the page, or ``None`` for a wrong cursor.
+    """
+    micros, _, chat_id = (cursor or "").partition(":")
+    if not chat_id or not micros.isascii() or not micros.isdigit() or len(micros) > 17:
+        return None
+    try:
+        return datetime.fromtimestamp(int(micros) // 1_000_000, UTC).replace(
+            microsecond=int(micros) % 1_000_000
+        ), chat_id
+    except (OverflowError, ValueError, OSError):
+        return None

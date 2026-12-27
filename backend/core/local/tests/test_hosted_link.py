@@ -27,8 +27,14 @@ from ...config import settings
 from ...connectors import oauth
 from ...connectors.vault import ConnectorVault, vault_cipher
 from ...notifications import slack
-from ...storage.models import McpServerConnectionModel, UserConnectorModel
+from ...storage.models import (
+    McpServerConnectionModel,
+    RemoteControlLimitsModel,
+    RemoteControlPhoneModel,
+    UserConnectorModel,
+)
 from .. import hosted_link
+from ..remote import policy
 from .fake_hosted import API_ORIGIN, APP_ORIGIN, FakeHosted
 
 _USER = "local@skynet.local"
@@ -66,6 +72,8 @@ def engine() -> Engine:
     eng = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     UserConnectorModel.__table__.create(eng)
     McpServerConnectionModel.metadata.tables[McpServerConnectionModel.__tablename__].create(eng)
+    for table in ("remote_control_limits", "remote_control_folders", "remote_control_chats", "remote_control_phones"):
+        UserConnectorModel.metadata.tables[table].create(eng)
     return eng
 
 
@@ -627,6 +635,7 @@ def test_unlink_waits_for_a_refresh_in_flight(
     """
     file_engine = create_engine(f"sqlite:///{tmp_path / 'local.db'}")
     UserConnectorModel.__table__.create(file_engine)
+    UserConnectorModel.metadata.tables["remote_control_limits"].create(file_engine)
     hosted.access_ttl = 120
     _link(file_engine, hosted)
     refresh_sent = threading.Event()
@@ -901,6 +910,7 @@ def test_parallel_callers_refresh_once(tmp_path: Path, hosted: FakeHosted) -> No
     """
     file_engine = create_engine(f"sqlite:///{tmp_path / 'local.db'}")
     UserConnectorModel.__table__.create(file_engine)
+    UserConnectorModel.metadata.tables["remote_control_limits"].create(file_engine)
     hosted.access_ttl = 120
     _link(file_engine, hosted)
     hosted.access_ttl = 3600
@@ -1221,3 +1231,84 @@ def test_mcp_proxy_url_needs_a_hosted_api_url(monkeypatch: pytest.MonkeyPatch) -
         hosted_link.mcp_proxy_url("c-1")
 
     assert exc.value.code == "hosted_link.not_configured"
+
+
+def test_the_scope_of_phone_control_is_asked_only_on_request(hosted: FakeHosted) -> None:
+    """A normal link never asks for ``remote``, and a turn-on of phone control does (SKY-1706).
+
+    Args:
+        hosted: The fake server.
+    """
+    assert hosted.reachable
+    normal = hosted_link.start_link(_USER, device_name="Test Mac")
+    remote = hosted_link.start_link(_USER, device_name="Test Mac", remote=True)
+    scopes = [parse_qs(urlsplit(url).query)["scope"][0] for url in (normal, remote)]
+    assert scopes == [hosted_link.SCOPES, f"{hosted_link.SCOPES} remote"]
+    assert "remote" not in hosted_link.SCOPES.split()
+
+
+def _phone_control(engine: Engine) -> tuple[bool, int]:
+    """Read whether phone control is on, and count the paired phones.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The switch and the count.
+    """
+    limits = policy.read_limits(engine, _USER)
+    return limits.enabled, len(limits.phones)
+
+
+@pytest.mark.parametrize("way", ["unlink", "revoked", "other account", "same account"])
+def test_the_phones_go_with_the_account(engine: Engine, hosted: FakeHosted, way: str) -> None:
+    """Each way out of the account removes the phones and tells the bridge; the same account keeps them (SKY-1706).
+
+    Args:
+        engine: The database.
+        hosted: The fake server.
+        way: How the account changes.
+    """
+    _link(engine, hosted)
+    with Session(engine) as session, session.begin():
+        session.add(RemoteControlLimitsModel(username=_USER, enabled=True))
+        session.add(
+            RemoteControlPhoneModel(
+                username=_USER,
+                phone_id="phone",
+                name="Phone",
+                device_public_key=b"d",
+                command_public_key=b"c",
+                paired_at=datetime.now(UTC),
+            )
+        )
+    told: list[str] = []
+    hosted_link.on_sign_out(told.append)
+    try:
+        if way == "unlink":
+            hosted_link.unlink(engine, _USER)
+        elif way == "revoked":
+            hosted.revoked = True
+            with pytest.raises(DomainError):
+                hosted_link.refresh_after(engine, _USER, stale_access_token=hosted_link.access_token(engine, _USER))
+        else:
+            hosted.email = "other@example.test" if way == "other account" else hosted.email
+            _link(engine, hosted)
+    finally:
+        hosted_link.on_sign_out(None)
+    kept = way == "same account"
+    assert _phone_control(engine) == ((True, 1) if kept else (False, 0))
+    assert told == ([] if kept else [_USER])
+
+
+def test_a_sign_out_without_phone_control_stores_nothing(engine: Engine, hosted: FakeHosted) -> None:
+    """A user who never used phone control gets no row at a sign-out (SKY-1706).
+
+    Args:
+        engine: The database.
+        hosted: The fake server.
+    """
+    _link(engine, hosted)
+    hosted_link.unlink(engine, _USER)
+    with Session(engine) as session:
+        assert session.query(RemoteControlLimitsModel).count() == 0
