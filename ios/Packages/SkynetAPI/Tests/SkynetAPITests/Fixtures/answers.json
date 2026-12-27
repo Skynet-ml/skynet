@@ -2431,31 +2431,5 @@
   {
    "wizard_state": {}
   }
- ],
- "GET /remote-control/computers": [
-  [
-   {
-    "name": "Studio Mac שלום",
-    "removal_id": "rc_7d1f0f5e-3f0a-4a55-9a0e-0d3a5b1c2e4f",
-    "paired": true,
-    "id": "dq7adpj3xe47edrarwd2dt7rnuoumfxr",
-    "pairing_id": "rp_2b9c1a34-6a1e-4c0e-8f59-5f0f6f3f7a10",
-    "platform": "mac",
-    "enabled": true,
-    "last_seen_at": "2026-12-27T10:00:00.123456Z"
-   }
-  ],
-  [
-   {
-    "name": "Studio Mac שלום",
-    "removal_id": "rc_7d1f0f5e-3f0a-4a55-9a0e-0d3a5b1c2e4f",
-    "paired": false,
-    "id": null,
-    "pairing_id": null,
-    "platform": null,
-    "enabled": null,
-    "last_seen_at": null
-   }
-  ]
  ]
 }

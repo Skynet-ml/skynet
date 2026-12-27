@@ -64,7 +64,6 @@ private typealias Schemas = Components.Schemas
         "GET /models/for-agent": Schemas.AgentModelCatalogResponse.self,
         "GET /optimizers": Schemas.OptimizerCatalogResponse.self,
         "POST /optimizations/{optimization_id}/restart": Schemas.JobCancelResponse.self,
-        "GET /remote-control/computers": [Schemas.PhoneComputer].self,
         "GET /wizard/setup-draft": Schemas.SetupDraftSlot.self,
         "PUT /wizard/setup-draft": Schemas.SetupDraftSlot.self,
         "POST /wizard/setup-draft/lock": Schemas.SetupDraftLock.self,
