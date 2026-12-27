@@ -64,6 +64,20 @@ private struct ConnectionLost: Error {}
         #expect(thrown == expected)
     }
 
+    @Test(arguments: [
+        (#"{"detail":"Server text","code":"agent.schedule.running","params":{}}"#, "agent.schedule.running"),
+        (#"{"detail":"Server text"}"#, nil), (#"{"code":7}"#, nil), ("<html>", nil), ("", nil),
+    ] as [(String, String?)])
+    func aRefusalTakesOnlyTheCodeOfItsBody(body: String, code: String?) {
+        #expect(EventStreamError.status(409).with(body: Data(body.utf8)) == .status(409, code: code))
+    }
+
+    @Test func aShortAnswerKeepsItsBody() {
+        let body = Data(#"{"state":"finished"}"#.utf8)
+        #expect(EventStreamError.contentType("application/json").with(body: body)
+            == .contentType("application/json", body: body))
+    }
+
     /// A short body can end before the caller has the stream.
     @Test(.timeLimit(.minutes(1))) func theEndOfAShortStreamIsReported() async throws {
         for _ in 0..<2000 {

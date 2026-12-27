@@ -13,7 +13,7 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
     typealias Route = @MainActor ([String: ChatJSON]) async throws -> (Int, ChatJSON)
 
     /// What happens to the next send.
-    enum Fault { case neverArrives, losesReply, status(Int) }
+    enum Fault { case neverArrives, losesReply, status(Int, code: String? = nil) }
 
     var fault: Fault?
     /// The fault also hits each repeat of the send.
@@ -142,7 +142,7 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
             late[body["user_message"]!.string!] = body["client_turn_id"]!.string!
             throw Lost()
         }
-        if case let .status(status) = fault { throw EventStreamError.status(status) }
+        if case let .status(status, code) = fault { throw EventStreamError.status(status, code: code) }
         let key = body["client_turn_id"]!.string!
         // The server runs one turn for one id in one chat, and a repeat costs nothing.
         if turns[key] == nil {

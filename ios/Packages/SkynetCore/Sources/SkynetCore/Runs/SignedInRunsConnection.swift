@@ -58,9 +58,8 @@ public struct SignedInRunsConnection: RunsConnection {
         let token = try await client.accessToken()
         do {
             return try await open(request, token: token)
-        } catch EventStreamError.status(401) {
-            // The error of a stream has no code. A revoked link shows itself in the answer to the refresh.
-            let renewed = try await client.accessToken(replacing: token, code: nil)
+        } catch EventStreamError.status(401, let code) {
+            let renewed = try await client.accessToken(replacing: token, code: code)
             return try await open(request, token: renewed)
         }
     }
@@ -79,7 +78,7 @@ public struct SignedInRunsConnection: RunsConnection {
         case is URLError: RunFailure.unreachable
         case SessionError.signedOut: RunFailure.refused(status: 401, code: nil)
         case SessionError.server(let status, let code): RunFailure.refused(status: status, code: code)
-        case EventStreamError.status(let status): RunFailure.refused(status: status, code: nil)
+        case EventStreamError.status(let status, let code): RunFailure.refused(status: status, code: code)
         default: RunFailure.unreadable
         }
     }

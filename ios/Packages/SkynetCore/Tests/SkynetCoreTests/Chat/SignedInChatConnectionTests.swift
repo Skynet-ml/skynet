@@ -120,9 +120,10 @@ private actor ChatFakeStreams: EventStreamConnection {
         #expect(await streams.tokens == ["Bearer access-1"])
     }
 
-    @Test func aRefusedStreamOpensAgainWithANewToken() async throws {
+    @Test(arguments: [nil, "desktop.token_expired", "x"])
+    func aRefusedStreamOpensAgainWithANewToken(code: String?) async throws {
         let done = ServerSentEvent(name: "done", data: #"{"assistant_message":"Hi"}"#, lastEventID: "1")
-        let streams = ChatFakeStreams(.failure(refused), .success([done]))
+        let streams = ChatFakeStreams(.failure(EventStreamError.status(401, code: code)), .success([done]))
         let (_, connection) = try await signIn(streams)
         for try await _ in chat(connection).send(turn) {}
         #expect(await streams.tokens == ["Bearer access-1", "Bearer access-2"])
@@ -156,6 +157,17 @@ private actor ChatFakeStreams: EventStreamConnection {
         await server.revokeLink()
         let failure = await failure { for try await _ in chat(connection).follow(turnID: "t-1") {} }
         #expect(failure == .refused(status: 401, code: nil))
+        #expect(try await session.start() == .signedOut(.revoked))
+    }
+
+    /// The code says that the link is gone, so no refresh asks for it.
+    @Test func theCodeOfARevokedLinkEndsTheSessionAtOnce() async throws {
+        let streams = ChatFakeStreams(.failure(EventStreamError.status(401, code: "desktop.link_revoked")))
+        let (session, connection) = try await signIn(streams)
+        let failure = await failure { for try await _ in chat(connection).follow(turnID: "t-1") {} }
+        #expect(failure == .refused(status: 401, code: nil))
+        #expect(await streams.requests.count == 1)
+        #expect(await server.count("/desktop/link/token") == 0)
         #expect(try await session.start() == .signedOut(.revoked))
     }
 

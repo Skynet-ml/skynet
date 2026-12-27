@@ -35,14 +35,13 @@ public struct SignedInChatConnection: ChatRequestSender, EventStreamConnection {
             let token = try await client.accessToken()
             do {
                 return try await open(request, token: token)
-            } catch EventStreamError.status(401) {
-                // The error of a stream has no code. A revoked link shows itself in the answer to the refresh.
+            } catch EventStreamError.status(401, let code) {
                 // As in `send`, the server refused the token before it did any work.
-                let renewed = try await client.accessToken(replacing: token, code: nil)
+                let renewed = try await client.accessToken(replacing: token, code: code)
                 return try await open(request, token: renewed)
             }
         } catch let error as EventStreamError {
-            // `ChatClient` reads the status.
+            // `ChatClient` reads the status and the code.
             throw error
         } catch {
             throw Self.failure(error)

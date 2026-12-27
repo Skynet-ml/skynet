@@ -328,11 +328,15 @@ public struct ChatClient: Sendable {
             let isJoin = turnID != nil
             do {
                 stream = try await client.streams.open(try request())
-            } catch EventStreamError.status(410) {
+            } catch EventStreamError.status(410, _) {
                 if !ended { updates.yield(.gone) }
                 return .finished
-            } catch let EventStreamError.status(status) where status < 500 {
-                throw ChatFailure.refused(status: status, code: nil)
+            } catch let EventStreamError.status(status, code)
+                where status < 500 || (code != nil && !isJoin && failures == 0)
+            {
+                // The server names an error of a send only when no turn runs. After a try that broke, the first one
+                // can have started the turn: the server checks the sign-in before it looks for that turn.
+                throw ChatFailure.refused(status: status, code: code)
             } catch let EventStreamError.contentType(_, body) {
                 guard !isJoin else { throw ChatFailure.unreadable }
                 updates.yield(.alreadySent(try ChatClient.sentTurn(body)))
