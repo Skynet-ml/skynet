@@ -1,0 +1,12 @@
+{
+  "aps": {
+    "alert": {
+      "title": "Skynet",
+      "body": "New notification"
+    },
+    "badge": 1,
+    "sound": "default",
+    "thread-id": "other"
+  },
+  "path": "/optimizations/%2e%2e%2fchat"
+}

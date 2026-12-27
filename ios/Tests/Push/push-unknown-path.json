@@ -1,0 +1,12 @@
+{
+  "aps": {
+    "alert": {
+      "title": "Skynet",
+      "body": "New notification"
+    },
+    "badge": 1,
+    "sound": "default",
+    "thread-id": "other"
+  },
+  "path": "/a-new-screen/7"
+}

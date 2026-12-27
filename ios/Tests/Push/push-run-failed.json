@@ -1,0 +1,12 @@
+{
+  "aps": {
+    "alert": {
+      "title": "Example run",
+      "body": "Failed"
+    },
+    "badge": 1,
+    "sound": "default",
+    "thread-id": "run:3f0c1a52-7f7e-4a07-9f0b-0d3a1f2b4c5d"
+  },
+  "path": "/optimizations/3f0c1a52-7f7e-4a07-9f0b-0d3a1f2b4c5d"
+}
