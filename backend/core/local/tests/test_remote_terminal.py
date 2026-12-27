@@ -11,6 +11,7 @@ import shutil
 import string
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -316,6 +317,34 @@ async def test_a_replay_asks_the_view_nothing(desk: _Desk) -> None:
     assert "\x1b[6n" not in again["body"]["data"]
     shell.feed(b"new\x1b[c")
     await desk.output({**again["body"], "data": ""}, "new\x1b[c")
+
+
+async def test_an_older_follower_sends_nothing_after_a_new_read(desk: _Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The follower of a new read starts a moment after its result. The output of that moment comes one time.
+
+    Args:
+        desk: The phone.
+        monkeypatch: Pytest monkeypatch.
+    """
+    opened = await desk.open()
+    terminal_id = opened["terminal_id"]
+    shell = desk.phones._table[terminal_id]
+    await until(lambda: shell.output)
+    handler = desk.world.bridge.handlers["terminal"]
+    assert isinstance(handler, terminal_handler.Handler)
+    waiting: list[Callable[[], None]] = []
+    start = handler._start_follower
+    monkeypatch.setattr(handler, "_start_follower", lambda *given: waiting.append(partial(start, *given)))
+    followed = (await desk.ask("follow", {"terminal_id": terminal_id, "position": 0}))["body"]
+    pushed: list[Any] = []
+    [session] = desk.world.bridge._sessions()
+    monkeypatch.setattr(session, "push", pushed.extend)
+    shell.feed(b"new")
+    await asyncio.sleep(0.3)
+    assert pushed == []
+    waiting[0]()
+    await until(lambda: pushed)
+    assert [(event["data"], event["position"]) for event in pushed] == [("new", followed["position"] + 3)]
 
 
 async def test_a_quiet_terminal_needs_the_command_key(desk: _Desk) -> None:

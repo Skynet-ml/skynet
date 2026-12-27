@@ -21,6 +21,7 @@ from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
+from weakref import WeakKeyDictionary
 
 from sqlalchemy.orm import Session
 
@@ -75,6 +76,9 @@ class Handler(GroupHandler):
         # Only for the event loop: the followers by session and terminal, each with the event that wakes it.
         self._followers: dict[tuple[PhoneStream, str], tuple[asyncio.Task[None], asyncio.Event]] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
+        # The last read of each session and terminal. Its follower starts only after the result went out, and until then
+        # an older one must not send what the result already has.
+        self._last_reads: WeakKeyDictionary[PhoneStream, dict[str, object]] = WeakKeyDictionary()
 
     def commands(self) -> Mapping[str, Run]:
         """Return the commands of the terminals.
@@ -268,7 +272,9 @@ class Handler(GroupHandler):
             The result.
         """
         out = self._phones.read(context.phone_id, terminal_id, position, replay=replay)
-        context.then(partial(self._start_follower, context.session, context.phone_id, terminal_id, out.position))
+        read = object()
+        self._last_reads.setdefault(context.session, {})[terminal_id] = read
+        context.then(partial(self._start_follower, context.session, context.phone_id, terminal_id, out.position, read))
         return Result(Code.OK, _output(out))
 
     def _input(self, context: CommandContext) -> Result:
@@ -404,7 +410,9 @@ class Handler(GroupHandler):
         if self._loop is not None and not self._loop.is_closed():
             self._loop.call_soon_threadsafe(wake)
 
-    def _start_follower(self, session: PhoneStream, phone_id: str, terminal_id: str, position: int) -> None:
+    def _start_follower(
+        self, session: PhoneStream, phone_id: str, terminal_id: str, position: int, read: object
+    ) -> None:
         """Send the output after a position to a session. It runs on the event loop, after the result went out.
 
         Args:
@@ -412,13 +420,14 @@ class Handler(GroupHandler):
             phone_id: The phone.
             terminal_id: The terminal.
             position: The position of the result.
+            read: The read that gave the result.
         """
         self._loop = asyncio.get_running_loop()
         key = (session, terminal_id)
         if key in self._followers:
             self._followers[key][0].cancel()
         news = asyncio.Event()
-        task = self._loop.create_task(self._send_output(session, phone_id, terminal_id, position, news))
+        task = self._loop.create_task(self._send_output(session, phone_id, terminal_id, position, news, read))
         self._followers[key] = (task, news)
 
         def done(ended: asyncio.Task[None]) -> None:
@@ -431,7 +440,7 @@ class Handler(GroupHandler):
         task.add_done_callback(done)
 
     async def _send_output(
-        self, session: PhoneStream, phone_id: str, terminal_id: str, position: int, news: asyncio.Event
+        self, session: PhoneStream, phone_id: str, terminal_id: str, position: int, news: asyncio.Event, read: object
     ) -> None:
         """Send the output of a terminal and its end, each time that the connection has room.
 
@@ -441,6 +450,7 @@ class Handler(GroupHandler):
             terminal_id: The terminal.
             position: The position that the phone has.
             news: Set when there is something to read.
+            read: The read that this goes on with. A newer one ends it.
         """
         while session.is_open:
             await session.has_room()
@@ -451,6 +461,8 @@ class Handler(GroupHandler):
                 # A phone that may not use the terminal any more reads no last output.
                 reason = self._reasons.get(terminal_id, "switched_off")
                 session.push([{"type": "terminal.ended", "terminal_id": terminal_id, "reason": reason}])
+                return
+            if self._last_reads.get(session, {}).get(terminal_id) is not read:
                 return
             if out.data:
                 position = out.position
