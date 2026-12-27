@@ -3,7 +3,8 @@
 Two audiences share this router. The ``/auth/security/*`` routes are normal
 bearer-authenticated endpoints — the signed-in user manages their own TOTP
 and passkey enrollment from the settings modal, with identity taken from the
-session token (never the request body). The ``/auth/webauthn/options|verify``
+session token (never the request body). A personal API token can read the
+status but cannot change it. The ``/auth/webauthn/options|verify``
 routes run *before* a session exists, so like ``/auth/email/start|verify``
 they are gated by the shared ``BACKEND_AUTH_SECRET`` and only callable by the
 trusted frontend server.
@@ -43,7 +44,7 @@ from webauthn.helpers.structs import (
 from ...brand import APP_NAME
 from ...config import settings
 from ...storage.models import UserIdentityModel, UserModel, WebAuthnChallengeModel, WebAuthnCredentialModel
-from ..auth import AuthenticatedUser, get_authenticated_user
+from ..auth import AuthenticatedUser, get_authenticated_user, require_session_user
 from ..errors import DomainError
 from ..monthly_active_users import enforce_monthly_active_user_limit
 from ..two_factor import (
@@ -63,6 +64,8 @@ from .accounts import (
 )
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+# Every signed-in write route uses this one, so an API token cannot change account security.
+SessionUserDep = Annotated[AuthenticatedUser, Depends(require_session_user)]
 
 _RP_NAME = APP_NAME
 _CHALLENGE_TTL = timedelta(minutes=5)
@@ -338,7 +341,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
         response_model=TotpSetupResponse,
         summary="Begin authenticator-app enrollment",
     )
-    def totp_setup(user: AuthenticatedUserDep) -> TotpSetupResponse:
+    def totp_setup(user: SessionUserDep) -> TotpSetupResponse:
         """Mint a pending TOTP secret and its provisioning URI.
 
         Args:
@@ -363,7 +366,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
         response_model=TotpEnableResponse,
         summary="Verify the first authenticator code and enable TOTP",
     )
-    def totp_enable(body: TotpCodeRequest, user: AuthenticatedUserDep) -> TotpEnableResponse:
+    def totp_enable(body: TotpCodeRequest, user: SessionUserDep) -> TotpEnableResponse:
         """Promote the pending secret after a correct first code.
 
         Args:
@@ -397,7 +400,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
         response_model=OkResponse,
         summary="Disable TOTP after re-proving a current code",
     )
-    def totp_disable(body: TotpCodeRequest, user: AuthenticatedUserDep) -> OkResponse:
+    def totp_disable(body: TotpCodeRequest, user: SessionUserDep) -> OkResponse:
         """Turn TOTP off; accepts a live code or a recovery code.
 
         Args:
@@ -429,7 +432,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
         "/auth/security/passkeys/options",
         summary="Begin passkey registration (creation options)",
     )
-    def passkey_register_options(user: AuthenticatedUserDep) -> dict[str, Any]:
+    def passkey_register_options(user: SessionUserDep) -> dict[str, Any]:
         """Issue WebAuthn creation options for the signed-in identity.
 
         Args:
@@ -466,7 +469,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
         status_code=201,
         summary="Finish passkey registration (verify + store)",
     )
-    def passkey_register_verify(body: PasskeyRegisterRequest, user: AuthenticatedUserDep) -> PasskeyInfo:
+    def passkey_register_verify(body: PasskeyRegisterRequest, user: SessionUserDep) -> PasskeyInfo:
         """Verify the browser's attestation and store the new passkey.
 
         Args:
@@ -519,7 +522,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
     def passkey_rename(
         credential_id: str,
         body: PasskeyRenameRequest,
-        user: AuthenticatedUserDep,
+        user: SessionUserDep,
     ) -> PasskeyInfo:
         """Rename a passkey the caller owns.
 
@@ -548,7 +551,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
         response_model=OkResponse,
         summary="Remove one of the caller's passkeys",
     )
-    def passkey_delete(credential_id: str, user: AuthenticatedUserDep) -> OkResponse:
+    def passkey_delete(credential_id: str, user: SessionUserDep) -> OkResponse:
         """Delete a passkey the caller owns.
 
         Args:
@@ -575,7 +578,7 @@ def create_account_security_router(*, job_store) -> APIRouter:
         response_model=OkResponse,
         summary="Unlink one of the caller's Google or GitHub accounts",
     )
-    def identity_delete(provider: str, user: AuthenticatedUserDep) -> OkResponse:
+    def identity_delete(provider: str, user: SessionUserDep) -> OkResponse:
         """Stop a provider account from signing in to the caller's account.
 
         Always allowed: an emailed code still signs in to the account's
