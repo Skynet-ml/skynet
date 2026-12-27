@@ -16,7 +16,6 @@ from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol, cast
-from uuid import uuid4
 
 from ...remote_control.pairing import PairedPhone
 from ...remote_control.protocol import MAX_PARTS, MAX_WIRE_BYTES
@@ -24,8 +23,8 @@ from ...remote_control.protocol import MAX_PARTS, MAX_WIRE_BYTES
 logger = logging.getLogger(__name__)
 
 RelayState = Literal["off", "connecting", "online", "offline"]
-# A computer that hears nothing for this time has no connection.
-SILENCE_SECONDS = 45.0
+# The server sends a heartbeat each 15 seconds on a silent stream. A computer that misses two of them has no connection.
+SILENCE_SECONDS = 35.0
 MAX_BATCH_BYTES = MAX_WIRE_BYTES
 MAX_BATCH_TEXTS = 50
 # What waits for one phone. The largest answer has 64 parts, which is 16 MB, and 4 MB can wait before it. A phone that
@@ -39,6 +38,11 @@ _FIRST_DELAY = 1.0
 _LAST_DELAY = 60.0
 _STABLE_SECONDS = 60.0
 _POST_TRIES = 5
+# The code of the server for a phone that did not read enough yet, and its own time until the next try.
+QUEUE_FULL = "remote.queue_full"
+_FULL_RETRY_SECONDS = 5.0
+# A phone that makes no room for this time loses its session.
+_FULL_SECONDS = 60.0
 
 
 class RelayError(Exception):
@@ -76,7 +80,7 @@ class SessionWanted:
 
 @dataclass(frozen=True)
 class PhonePresence:
-    """The stream of a phone at the relay opened or closed."""
+    """The stream of a phone at the relay opened or closed. The server of SKY-1700 has no event for it yet."""
 
     phone_id: str
     connected: bool
@@ -91,18 +95,24 @@ class PhoneText:
 
 
 @dataclass(frozen=True)
+class PairingWanted:
+    """A phone of the account wants to pair, and waits for the offer of this computer."""
+
+    phone_link_id: str
+
+
+@dataclass(frozen=True)
 class PairingText:
-    """A message of a phone for the pairing that is open. ``phone_link_id`` is its sign-in, as the server knows it."""
+    """A message of a phone that pairs. ``phone_link_id`` is its sign-in, as the server knows it."""
 
-    pairing_id: str
+    phone_link_id: str
     text: str = field(repr=False)
-    phone_link_id: str = ""
 
 
-Frame = RemovedPhones | SessionWanted | PhonePresence | PhoneText | PairingText
+Frame = RemovedPhones | SessionWanted | PhonePresence | PhoneText | PairingWanted | PairingText
 
 
-# What a receiver id names.
+# What a receiver id names: a paired phone by its id, or a phone that pairs by its sign-in.
 Receiver = Literal["phone", "pairing"]
 
 
@@ -117,31 +127,16 @@ class Transport(Protocol):
         """
         ...
 
-    async def post(self, batch_id: str, kind: Receiver, to: str, texts: Sequence[str]) -> None:
-        """Send texts to one receiver in this order. A batch id that comes again is one that arrived.
+    async def post(self, kind: Receiver, to: str, texts: Sequence[str]) -> None:
+        """Send texts to one receiver in this order, all of them or none. A text that comes again is no second one.
 
         Args:
-            batch_id: Names the batch.
             kind: What ``to`` names.
-            to: The phone or the pairing.
-            texts: The texts, at most 256 KB, or one text.
-        """
-        ...
+            to: The receiver.
+            texts: The texts, at most 256 KB.
 
-    async def open_pairing(self, pairing_id: str, offer: str) -> None:
-        """Let the phones of the account read an offer.
-
-        Args:
-            pairing_id: Names the pairing.
-            offer: Message 1.
-        """
-        ...
-
-    async def close_pairing(self, pairing_id: str) -> None:
-        """End a pairing.
-
-        Args:
-            pairing_id: The pairing.
+        Raises:
+            RelayError: ``QUEUE_FULL`` when the phone must read first. A final error: the phone is gone.
         """
         ...
 
@@ -215,9 +210,6 @@ class RelayHost(Protocol):
             phone_id: The phone.
         """
 
-    def relay_changed(self) -> None:
-        """Learn that the state of the connection is another one."""
-
 
 class RelayConnection:
     """The one connection of this computer. All methods are for the event loop."""
@@ -242,6 +234,8 @@ class RelayConnection:
         self._news = asyncio.Event()
         self._sent = asyncio.Event()
         self._posting: tuple[Receiver, str] | None = None
+        # The receivers with a full mailbox: when the next try comes, and since when nothing went through.
+        self._full: dict[tuple[Receiver, str], tuple[float, float]] = {}
 
     async def run(self) -> None:
         """Stay connected until the task is cancelled."""
@@ -270,6 +264,7 @@ class RelayConnection:
             self._online.clear()
             self._waiting.clear()
             self._sizes.clear()
+            self._full.clear()
             self._set("off")
 
     def _delay(self, failures: int) -> float:
@@ -297,7 +292,6 @@ class RelayConnection:
         elif self.state == "online":
             self.lost_at = time.monotonic()
         self.state = state
-        self._host.relay_changed()
 
     async def _read(self) -> None:
         """Read one connection to its end. Nothing passes before the full list of removed phones."""
@@ -358,6 +352,10 @@ class RelayConnection:
         """
         self._waiting.pop((kind, to), None)
         self._sizes.pop((kind, to), None)
+        self._full.pop((kind, to), None)
+        if self._posting == (kind, to):
+            # What goes out now does not come back into the queue.
+            self._posting = None
         self._wake_waiters()
 
     async def has_room(self, phone_id: str) -> None:
@@ -369,16 +367,6 @@ class RelayConnection:
         while self._sizes.get(("phone", phone_id), 0) > _ROOM_BYTES:
             await self._sent.wait()
 
-    async def sent(self, kind: Receiver, to: str) -> None:
-        """Wait until nothing waits for a receiver.
-
-        Args:
-            kind: What ``to`` names.
-            to: The receiver.
-        """
-        while (kind, to) in self._waiting or self._posting == (kind, to):
-            await self._sent.wait()
-
     def _wake_waiters(self) -> None:
         """Let each waiter of :meth:`has_room` look again."""
         self._sent.set()
@@ -388,11 +376,13 @@ class RelayConnection:
         """Take the next texts of one receiver, as many as fit. The receivers take turns.
 
         Returns:
-            The receiver and its texts, or ``None`` when nothing waits.
+            The receiver and its texts, or ``None`` when nothing can go out now.
         """
-        if not self._waiting:
+        now = time.monotonic()
+        key = next((key for key in self._waiting if self._full.get(key, (0.0, 0.0))[0] <= now), None)
+        if key is None:
             return None
-        key, waiting = next(iter(self._waiting.items()))
+        waiting = self._waiting[key]
         texts = [waiting.popleft()]
         size = len(texts[0])
         while waiting and len(texts) < MAX_BATCH_TEXTS and size + len(waiting[0]) <= MAX_BATCH_BYTES:
@@ -409,47 +399,70 @@ class RelayConnection:
 
     async def _send_all(self) -> None:
         """Post the queued texts one batch after the other, so that the order stays."""
-        number = 0
-        name = uuid4().hex
         while True:
             await self._online.wait()
             batch = self._take_batch()
             if batch is None:
                 self._news.clear()
-                await self._news.wait()
+                next_try = min((until for until, _ in self._full.values()), default=None)
+                try:
+                    async with asyncio.timeout(None if next_try is None else max(0.0, next_try - time.monotonic())):
+                        await self._news.wait()
+                except TimeoutError:
+                    pass
                 continue
             kind, to, texts = batch
-            number += 1
-            self._posting = (kind, to)
-            arrived = await self._post(f"{name}-{number}", kind, to, texts)
-            self._posting = None
+            key = self._posting = (kind, to)
+            error = await self._post(kind, to, texts)
+            is_wanted, self._posting = self._posting == key, None
+            if is_wanted:
+                self._posted(key, texts, error)
             self._wake_waiters()
-            if not arrived:
-                self._give_up(kind, to)
 
-    async def _post(self, batch_id: str, kind: Receiver, to: str, texts: list[str]) -> bool:
+    def _posted(self, key: tuple[Receiver, str], texts: list[str], error: RelayError | None) -> None:
+        """Go on after a batch.
+
+        Args:
+            key: The receiver.
+            texts: The batch.
+            error: Why it did not arrive.
+        """
+        now = time.monotonic()
+        since = self._full.pop(key, (now, now))[1]
+        if error is None:
+            return
+        if error.code != QUEUE_FULL or now - since >= _FULL_SECONDS:
+            self._give_up(*key)
+            return
+        # The other receivers do not wait for this one.
+        self._full[key] = now + _FULL_RETRY_SECONDS, since
+        self._waiting.setdefault(key, deque()).extendleft(reversed(texts))
+        self._sizes[key] = self._sizes.get(key, 0) + sum(map(len, texts))
+
+    async def _post(self, kind: Receiver, to: str, texts: list[str]) -> RelayError | None:
         """Post one batch, and try again after an error that can pass.
 
         Args:
-            batch_id: Names the batch.
             kind: What ``to`` names.
             to: The receiver.
             texts: The texts.
 
         Returns:
-            Whether it arrived.
+            ``None`` when it arrived, else the last error.
         """
+        last = RelayError("unreachable")
         for failures in range(_POST_TRIES):
             await self._online.wait()
             try:
-                await self.transport.post(batch_id, kind, to, texts)
-                return True
+                await self.transport.post(kind, to, texts)
+                return None
             except RelayError as error:
                 logger.info("The relay did not take a batch (%s)", error.code)
-                if error.final:
-                    return False
+                last = error
+            if last.final or last.code == QUEUE_FULL:
+                return last
             await asyncio.sleep(self._delay(failures))
-        return False
+        return last
 
 
 class RelayLink:

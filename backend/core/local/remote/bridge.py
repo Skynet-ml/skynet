@@ -60,6 +60,7 @@ from .policy import SWITCHED_GROUPS, ChatMissingError, LimitError, Limits, chat_
 from .relay import (
     Frame,
     PairingText,
+    PairingWanted,
     PhonePresence,
     PhoneText,
     RelayConnection,
@@ -1366,8 +1367,10 @@ class Bridge:
             session = phone.sessions.get("relay") if phone is not None else None
             if session is not None:
                 session.lost_at = None if frame.connected else session.lost_at or time.monotonic()
-        elif isinstance(frame, PairingText) and self.pairings.expects(frame.pairing_id):
-            self._run(self.pairings.receive(frame.pairing_id, frame.text, frame.phone_link_id))
+        elif isinstance(frame, PairingWanted):
+            self.pairings.wanted(frame.phone_link_id)
+        elif isinstance(frame, PairingText) and self.pairings.expects():
+            self._run(self.pairings.receive(frame.phone_link_id, frame.text))
 
     def relay_overflow(self, phone_id: str) -> None:
         """End the relay session of a phone that lost texts.
@@ -1380,11 +1383,6 @@ class Bridge:
         if session is not None:
             # Not inside the send that found it.
             asyncio.get_running_loop().call_soon(session.end)
-
-    def relay_changed(self) -> None:
-        """Offer an open pairing again after a new connection."""
-        if self.relay.state == "online":
-            self.pairings.reopen()
 
     def on_loop(self, call: Callable[..., Any], *arguments: Any) -> Any:
         """Run a function on the event loop of the bridge, from the thread of a route.
