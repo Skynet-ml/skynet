@@ -1074,14 +1074,14 @@ def test_a_replay_in_an_open_title_brings_all_of_it(phones: _Phones, tmp_path: P
     assert phones.read("phone-1", info.id, out.position).data == ";ef"
 
 
-@pytest.mark.parametrize("start", ["\x1b_", "\x1b^", "\x1bX", "\x9f"])
-def test_a_note_that_never_ends_does_not_stop_the_output(phones: _Phones, tmp_path: Path, start: str) -> None:
+@pytest.mark.parametrize("start", ["\x1b_", "\x1b^", "\x1bX", "\x9f", "\x1bP", "\x1bP1;", "\x90"])
+def test_a_string_that_never_ends_does_not_stop_the_output(phones: _Phones, tmp_path: Path, start: str) -> None:
     """A view leaves it at the first letter that is not ASCII. So must the app, or a phone after a gap gets nothing.
 
     Args:
         phones: The phone terminals.
         tmp_path: The start folder.
-        start: The start of the note.
+        start: The start of the string.
     """
     info = phones.open("phone-1", tmp_path, 80, 24)
     shell = phones.shell(info.id)

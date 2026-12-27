@@ -45,7 +45,7 @@ PhoneEnd = Literal[
 ]
 Phase = Literal["starting", "idle", "running", "exited"]
 # What an escape sequence is, for the reader of the modes; empty is normal output.
-Inside = Literal["", "escape", "control", "title", "string", "note"]
+Inside = Literal["", "escape", "control", "title", "device", "string", "note"]
 RunOutcome = Literal["typed", "unfinished", "busy", "in_use", "not_ready", "shell_gone"]
 
 # The agent reads the end of the screen, not the whole history.
@@ -93,10 +93,18 @@ _NOTE_END = re.compile("[^\x00-\x06\x08-\x17\x19\x1c-\x7f]")
 _C1_STARTS: dict[str, Inside] = {
     "\x9b": "control",
     "\x9d": "title",
-    "\x90": "string",
+    "\x90": "device",
     **dict.fromkeys("\x98\x9e\x9f", "note"),
 }
-_ENDS = {"control": _CONTROL_END, "title": _STRING_END, "string": _STRING_END, "note": _NOTE_END}
+# A device control has numbers and then one ASCII letter, and its string comes after that letter.
+_DEVICE_END = re.compile("[^\x00-\x17\x19\x1c-\x3f\x7f]")
+_ENDS = {
+    "control": _CONTROL_END,
+    "title": _STRING_END,
+    "device": _DEVICE_END,
+    "string": _STRING_END,
+    "note": _NOTE_END,
+}
 # Longer parameters set no mode.
 _PARAMETERS_MAX = 256
 # Control characters that a terminal obeys also in a sequence, and what the text of a string can have. No part tries a
@@ -963,7 +971,7 @@ class _Modes:
         Args:
             char: The character.
         """
-        kinds: dict[str, Inside] = {"[": "control", "]": "title", "P": "string", **dict.fromkeys("X^_", "note")}
+        kinds: dict[str, Inside] = {"[": "control", "]": "title", "P": "device", **dict.fromkeys("X^_", "note")}
         if char == "\x1b":
             self._start("escape")
         elif char in _C1_STARTS:
@@ -989,6 +997,9 @@ class _Modes:
             char: The character.
         """
         if char == "\x07" and self._inside in ("string", "note"):
+            return
+        if self._inside == "device" and "@" <= char <= "~":
+            self._start("string")
             return
         if self._inside == "control":
             parameters = re.sub(r"[\x00-\x1f\x7f]", "", self._text)
