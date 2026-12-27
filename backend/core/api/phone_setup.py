@@ -369,14 +369,14 @@ def check_phone_patch(patch: Mapping[str, Any]) -> None:
             raise DomainError("auth.phone_route_not_allowed", status=403)
 
 
-def check_phone_draft(values: Mapping[str, str], stored: Mapping[str, str], *, agent_deletes: bool = False) -> None:
+def check_phone_draft(values: Mapping[str, str], stored: Mapping[str, str], *, agent_save: bool = False) -> None:
     """Refuse a save from a phone that adds a credential or a part that a phone may not use.
 
     Args:
         values: The values that the phone sends.
         stored: The values of the draft now; empty when there is none.
-        agent_deletes: Whether the save is the server's own, with the list of
-            files that the agent deleted in this turn.
+        agent_save: Whether the server saves the agent's patch. Its shell
+            sets the list of deleted files, and a written file leaves it.
 
     Raises:
         DomainError: 403 ``auth.phone_route_not_allowed`` for a session that
@@ -388,7 +388,7 @@ def check_phone_draft(values: Mapping[str, str], stored: Mapping[str, str], *, a
     if session is not None and known and _safe_session(session) == session:
         before = _guarded_parts(stored)
         parts = _guarded_parts(values)
-        if agent_deletes:
+        if agent_save:
             parts.pop("deleted", None)
         # The person types a secret's value in the web app, and it goes to the hosts that the entry names. So a
         # phone can remove an entry but not change one.

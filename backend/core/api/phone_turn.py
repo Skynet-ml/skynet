@@ -8,15 +8,15 @@ to the chat's draft when the tool ends.
 Each save is one locked read, change and write of the current draft. It leaves
 the setup to an open page that holds the edit lease, to a web or Mac turn, whose
 fields wait in its page, and to a running submit. With no lease, the turn takes
-the lease under ``PHONE_TURN_CLIENT_ID``
-from its first save, so a page that opens during the turn waits and then loads
-the whole setup. A phone may save beside it: its save names a revision, so a
+the lease under ``PHONE_TURN_CLIENT_ID`` from its first save, so a page that
+opens during the turn waits and then loads the whole setup. A phone may save beside it: its save names a revision, so a
 stale one changes nothing.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -26,6 +26,7 @@ from sqlalchemy.orm import Session
 
 from ..service_gateway.optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
 from ..storage.models import SetupDraftModel
+from .errors import DomainError
 from .phone_setup import (
     WIZARD_SCREEN_KEY,
     WIZARD_SESSION_KEY,
@@ -45,6 +46,8 @@ from .routers.setup_draft import (
     load_chat_setup_draft,
     save_chat_setup_draft,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _is_text(value: Any) -> bool:
@@ -272,8 +275,8 @@ def save_turn_patch(
         has no setup key. Then whether the turn holds the agent's lease.
 
     Raises:
-        DomainError: 404 when the person does not own the chat; 403 for a
-            patch that a phone may not save; as ``save_chat_setup_draft``.
+        DomainError: 404 when the person does not own the chat. Any other
+            refusal of the save names all setup keys in ``skipped``.
     """
     with Session(job_store.engine) as session:
         lock_setup_draft_row(session, username, conversation_id)
@@ -293,15 +296,22 @@ def save_turn_patch(
             return ({"revision": row.revision, "fields": [], **unsaved} if skipped else None), False
         kept = json.dumps({"account": username.strip().lower(), "state": state}, separators=(",", ":"))
         values = phone_draft_values({WIZARD_SCREEN_KEY: "task", **stored, WIZARD_SESSION_KEY: kept})
-        # The agent's shell lists its deletes itself; a phone's own save cannot add one.
-        check_phone_draft(values, stored, agent_deletes="workspace_deleted" in fields)
         draft = {
             "left_at": int(time.time() * 1000),
             "values": keep_hidden_parts(values, stored),
             "chat": (previous or {}).get("chat"),
             "staged_dataset_id": (previous or {}).get("staged_dataset_id"),
         }
-        revision = save_chat_setup_draft(session, username, conversation_id, draft, job_store=job_store)
+        current = row.revision
+        try:
+            check_phone_draft(values, stored, agent_save=True)
+            revision = save_chat_setup_draft(session, username, conversation_id, draft, job_store=job_store)
+        except DomainError as error:
+            if error.status_code == 404:
+                raise
+            logger.info("The setup patch of a phone turn was not saved: %s", error.code)
+            session.rollback()
+            return {"revision": current, "fields": [], "skipped": [*fields, *skipped]}, False
         held = lease and holder in (None, PHONE_TURN_CLIENT_ID)
         if held:
             row.lock_client_id = PHONE_TURN_CLIENT_ID

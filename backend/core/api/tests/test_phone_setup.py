@@ -17,6 +17,7 @@ from fastmcp import Client, FastMCP
 from pydantic import SecretStr
 from sqlalchemy.orm import Session
 
+from core.api import phone_turn
 from core.api.auth import get_authenticated_user, refuse_phone_off_list
 from core.api.errors import DomainError
 from core.api.mcp_mount import _fastmcp_openapi_components, mount_mcp_on_app
@@ -995,6 +996,39 @@ async def test_a_file_that_the_agent_deletes_leaves_the_draft(phone: _Phone) -> 
     seen = _phone_state(phone)
     seen["workspace"]["deleted"] = ["src/b.py"]
     assert phone.save(seen).status_code == 403
+
+
+@pytest.mark.usefixtures("no_embed")
+@pytest.mark.parametrize(
+    "patch", [{"workspace_files": {"a.py": "x"}}, {"ascent_toml": "[metric]"}], ids=["file", "contract"]
+)
+async def test_the_agent_writes_a_file_that_it_deleted_before(phone: _Phone, patch: dict[str, Any]) -> None:
+    """The written file leaves the list of deletes, and the other deletes stay."""
+    base = "a" * 40
+    gone = ["a.py", "ascent.toml", "b.py"]
+    results = await _turn(phone, {"workspace_deleted": gone, "workspace_base": base}, patch)
+    assert results[1]["setup_draft"] == {"revision": 2, "fields": list(patch)}
+    written = "a.py" if "workspace_files" in patch else "ascent.toml"
+    assert _stored(phone)["workspace"]["deleted"] == [path for path in gone if path != written]
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_refused_save_names_each_field(phone: _Phone, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent and the app learn that nothing was saved, and the draft stays as it was."""
+    await _turn(phone, {"task_background": "first"})
+
+    def refuse(*_args: Any, **_kwargs: Any) -> None:
+        """Refuse the save as a full storage does."""
+        raise DomainError("wizard.setup_draft.too_large", status=413)
+
+    monkeypatch.setattr(phone_turn, "save_chat_setup_draft", refuse)
+    results = await _turn(phone, {"task_background": "b", "input_fields": ["q"]})
+    assert results[0]["setup_draft"] == {
+        "revision": 1,
+        "fields": [],
+        "skipped": ["task_background", "input_fields"],
+    }
+    assert _stored(phone)["task"]["background"] == "first"
 
 
 @pytest.mark.usefixtures("no_embed")
