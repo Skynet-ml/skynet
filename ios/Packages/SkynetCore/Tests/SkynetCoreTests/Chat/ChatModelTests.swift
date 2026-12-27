@@ -469,6 +469,26 @@ struct ChatModelTests {
         model.stop()
     }
 
+    /// The turn went on after the join from its start, so the next refusal is no loop.
+    @Test func aLongTurnCanBeReadFromItsStartMoreThanOnce() async {
+        let fixture = ChatFixture.named("rejoin")
+        run(fixture)
+        server.log = Array(fixture.log.prefix(5))
+        let model = model()
+        model.start()
+        await chatEventually("live") { model.place == "5" }
+        server.refusesOldIDs = true
+        server.streams[0].drop()
+        await chatEventually("again") { server.streams.count == 2 && model.place == "5" }
+        server.streams[1].send(fixture.log[5])
+        await chatEventually("goes on") { model.place == "6" }
+        server.log = Array(fixture.log.prefix(7))
+        server.streams[1].drop()
+        await chatEventually("once more") { model.place == "7" }
+        #expect(server.streams.map(\.after) == [nil, nil, nil])
+        model.stop()
+    }
+
     @Test func theEndOfTheOldEventsStaysOverAPause() async {
         let fixture = ChatFixture.named("rejoin")
         run(fixture)

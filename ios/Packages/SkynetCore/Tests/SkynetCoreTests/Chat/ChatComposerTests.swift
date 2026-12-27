@@ -899,6 +899,26 @@ struct ChatComposerTests {
     }
 
     /// An edited text is another message. It goes only with a tap, and it leaves the first one alone.
+    /// The server makes the chat with the first request, so the same id could not go to another repository.
+    @Test func theSameWordsForAnotherRepositoryAreAnotherMessage() async {
+        let composer = await composer(isNew: true)
+        composer.setRepository("octo/a")
+        server.isOnline = false
+        await write("Fix the test", composer)
+        #expect(composer.state.notice == .notConfirmed)
+        server.isOnline = true
+        server.fault = .losesReply
+        server.faultStays = true
+        await composer.tap()
+        #expect(server.ids("Fix the test").count == 1)
+        composer.setRepository("octo/b")
+        server.fault = nil
+        await composer.tap()
+        #expect(server.ids("Fix the test").count == 2)
+        #expect(server.sends.last?["workspace"]?.object?["repository"] == .string("octo/b"))
+        composer.stop()
+    }
+
     @Test(arguments: [true, false]) func anEditedTextIsAnotherMessage(isNew: Bool) async {
         let composer = await composer(isNew: isNew)
         await lose("Fix the test", .neverArrives, composer)
