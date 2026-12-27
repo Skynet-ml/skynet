@@ -123,6 +123,9 @@ ACTIVITY_QUESTION = "question"
 # may still run, so the chat counts as busy until that time.
 ACTIVITY_BEAT_SECONDS = 30
 ACTIVITY_STALE_SECONDS = 90
+# On the user row of a turn from its start to its end. The turn has the id of that row.
+TURN_RUNS_KEY = "turn_runs"
+TURN_ID_TEXT = "The id of the turn that runs now, to follow its events; null when none runs."
 ENVIRONMENT_ID_TEXT = "The environment of the chat's sandboxes, or null for the owner's default."
 EXTRA_REPOSITORIES_TEXT = "The GitHub repositories that the user added to the chat's own one."
 
@@ -197,6 +200,7 @@ class ConversationSummary(BaseModel):
         default=None,
         description="Changes with each start step of the running turn's sandbox; null when no sandbox starts in it.",
     )
+    turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
 
 
 class PaneTab(BaseModel):
@@ -234,6 +238,7 @@ class ConversationDetail(BaseModel):
     pane_tabs: PaneTabs | None = Field(default=None, description="The chat pane's saved tabs, or null when none.")
     tool_names: list[str] = Field(default_factory=list, description="The offered tools that the chat's text names.")
     owned: bool = Field(description="Whether the reader owns the chat; the skills of a guest do not load in it.")
+    turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
 
 
 class ConversationMessage(BaseModel):
@@ -331,12 +336,12 @@ def _for_reader(view: _ChatView, row: AgentConversationModel, reader: str | None
 
     Returns:
         The same view for the owner, else one without the repository binding,
-        the environment, the mark of the sandbox start and the pane tabs
-        (which can hold a local path).
+        the environment, the mark of the sandbox start, the running turn and
+        the pane tabs (which can hold a local path).
     """
     if _owns(row, reader):
         return view
-    hidden = {"workspace", "environment_id", "extra_repositories", "start_mark", "pane_tabs"} & type(
+    hidden = {"workspace", "environment_id", "extra_repositories", "start_mark", "pane_tabs", "turn_id"} & type(
         view
     ).model_fields.keys()
     return view.model_copy(update=dict.fromkeys(hidden))
@@ -348,6 +353,7 @@ def _row_to_summary(
     reader: str,
     start_mark: str | None = None,
     schedule: Literal["active", "needs_user"] | None = None,
+    turn_id: str | None = None,
 ) -> ConversationSummary:
     """Project an ORM row + optional preview text into the list-response shape.
 
@@ -355,8 +361,9 @@ def _row_to_summary(
         row: Loaded ``AgentConversationModel``.
         preview: First user message text (already truncated), or ``None``.
         reader: Who gets the answer; only the owner gets the private fields.
-        start_mark: The chat's mark from :func:`_start_marks`.
+        start_mark: The chat's mark from :func:`_running_turns`.
         schedule: The mark of the chat's schedules, or ``None``.
+        turn_id: The chat's running turn from :func:`_running_turns`.
 
     Returns:
         The serializable summary the route returns.
@@ -377,6 +384,7 @@ def _row_to_summary(
         last_seen_at=row.last_seen_at,
         schedule=schedule,
         start_mark=start_mark,
+        turn_id=turn_id,
     )
     return _for_reader(summary, row, reader)
 
@@ -656,10 +664,12 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                     }
                     ordered = [rows_by_id[i] for i in page_ids if i in rows_by_id]
                     texts = _fetch_previews(session, list(rows_by_id.keys())) if previews else {}
-                    marks = _start_marks(session, ordered, user.username)
+                    marks, turns = _running_turns(session, ordered, user.username)
                     schedules = schedule_marks(session, page_ids)
                     return [
-                        _row_to_summary(r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id))
+                        _row_to_summary(
+                            r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id), turns.get(r.id)
+                        )
                         for r in ordered
                     ]
             query = (
@@ -696,10 +706,13 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 return []
             ids = [cast(str, r.id) for r in rows]
             texts = _fetch_previews(session, ids) if previews else {}
-            marks = _start_marks(session, rows, user.username)
+            marks, turns = _running_turns(session, rows, user.username)
             schedules = schedule_marks(session, [r.id for r in rows])
             return [
-                _row_to_summary(r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id)) for r in rows
+                _row_to_summary(
+                    r, texts.get(r.id), user.username, marks.get(r.id), schedules.get(r.id), turns.get(r.id)
+                )
+                for r in rows
             ]
 
     @router.get(
@@ -797,8 +810,8 @@ def create_agent_history_router(*, job_store) -> APIRouter:
             session.refresh(row)
             if "workspace" in req.model_fields_set:
                 carry_scratch(job_store.engine, conversation_id, req.workspace)
-            mark = _start_marks(session, [row], user.username).get(row.id)
-            return _row_to_summary(row, None, user.username, mark)
+            marks, turns = _running_turns(session, [row], user.username)
+            return _row_to_summary(row, None, user.username, marks.get(row.id), turn_id=turns.get(row.id))
 
     @router.post(
         "/agent/conversations/{conversation_id}/seen",
@@ -1376,6 +1389,7 @@ def conversation_detail(
         pane_tabs=_pane_tabs(row),
         tool_names=_named_tools(msgs, owner=row.username if own else None),
         owned=owned,
+        turn_id=_running_turns(session, [row], reader)[1].get(row.id),
     )
     return _for_reader(detail, row, reader)
 
@@ -1615,7 +1629,7 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """Copy one row's ``router_metadata`` for a fork, without the turn's cost.
 
     The compaction summary stays, because the fork's next turn needs it; only
-    its cost goes. The subagents of a turn that still runs and the start of the
+    its cost goes. A turn that still runs, its subagents and the start of the
     sandbox belong to the source chat.
 
     Args:
@@ -1627,7 +1641,7 @@ def _fork_metadata(meta: Any, held: dict[str, str]) -> dict[str, Any] | None:
     """
     if not isinstance(meta, dict):
         return None
-    dropped = ("stats", "side_cents", "helpers", "start_steps", AUTHOR_KEY)
+    dropped = ("stats", "side_cents", "helpers", "start_steps", TURN_RUNS_KEY, AUTHOR_KEY)
     copy = {key: value for key, value in meta.items() if key not in dropped}
     if isinstance(copy.get("compaction"), dict):
         # As for the rows: the marks name the source chat's writers.
@@ -1890,12 +1904,14 @@ def _fetch_previews(session: Session, conversation_ids: list[str]) -> dict[str, 
     return {cid: text_start for cid, text_start in rows if text_start is not None}
 
 
-def _start_marks(session: Session, rows: Sequence[AgentConversationModel], reader: str) -> dict[str, str]:
-    """Mark the sandbox start of each listed chat's running turn, so a tab knows when to read the chat again.
+def _running_turns(
+    session: Session, rows: Sequence[AgentConversationModel], reader: str | None
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Find the running turn of each listed chat, on any API process, and mark the start of its sandbox.
 
-    Only a chat that works now can have a mark, so a list with no such chat sends no query, and any
-    number of them share one. The mark holds the turn's message id, so two turns never share a mark,
-    and a digest in place of the steps, whose failure text can be long.
+    Only a busy chat has either, so a list with no such chat sends no query, and any number of them
+    share one. A mark tells a tab when to read the chat again. It holds the turn's message id, so two
+    turns never share a mark, and a digest in place of the steps, whose failure text can be long.
 
     Args:
         session: Active SQLAlchemy session.
@@ -1903,29 +1919,43 @@ def _start_marks(session: Session, rows: Sequence[AgentConversationModel], reade
         reader: Who gets the answer; only the owner may see the steps.
 
     Returns:
-        The mark of each chat whose running turn starts a sandbox, by chat id.
+        By chat id: the mark of each chat whose running turn starts a sandbox, and the newest running turn.
     """
-    working = [row.id for row in rows if row_activity(row) == "working" and _owns(row, reader)]
-    if not working:
-        return {}
+    # A turn whose process died leaves its row marked, and only the chat's old heartbeat tells.
+    busy = [row.id for row in rows if row.activity != ACTIVITY_QUESTION and row_activity(row) != "idle"]
+    if not busy:
+        return {}, {}
+    working = {row.id for row in rows if row_activity(row) == "working" and _owns(row, reader)}
     meta = AgentMessageModel.router_metadata
     # A steer is a later message of the same turn, and the turn keeps its steps on its first one.
     turns = (
         select(func.max(AgentMessageModel.id))
         .where(
-            AgentMessageModel.conversation_id.in_(working),
+            AgentMessageModel.conversation_id.in_(busy),
             AgentMessageModel.role == "user",
             meta["steer"].as_boolean().is_not(True),
         )
         .group_by(AgentMessageModel.conversation_id)
     )
+    # The newest turn can end before an older one that overlaps it.
+    running = turns.where(meta[TURN_RUNS_KEY].as_boolean().is_(True))
     found = session.execute(
-        select(AgentMessageModel.conversation_id, AgentMessageModel.id, meta["start_steps"]).where(
-            AgentMessageModel.id.in_(turns)
+        select(
+            AgentMessageModel.conversation_id,
+            AgentMessageModel.id,
+            meta["start_steps"],
+            meta[TURN_RUNS_KEY].as_boolean(),
         )
+        .where(or_(AgentMessageModel.id.in_(turns), AgentMessageModel.id.in_(running)))
+        .order_by(AgentMessageModel.id)
     )
-    return {
-        chat: f"{message}:{hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:16]}"
-        for chat, message, steps in found
-        if steps
-    }
+    marks: dict[str, str] = {}
+    turn_ids: dict[str, str] = {}
+    for chat, message, steps, runs in found:
+        marks.pop(chat, None)
+        if steps and chat in working:
+            digest = hashlib.sha256(json.dumps(steps, sort_keys=True).encode()).hexdigest()[:16]
+            marks[chat] = f"{message}:{digest}"
+        if runs:
+            turn_ids[chat] = str(message)
+    return marks, turn_ids

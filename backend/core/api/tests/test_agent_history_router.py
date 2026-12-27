@@ -1809,7 +1809,7 @@ def test_the_start_mark_shows_to_the_owner_only() -> None:
 
     with store._session_factory() as session:
         rows = session.query(AgentConversationModel).all()
-        marks = agent_history._start_marks(session, rows, "alice")
+        marks, _ = agent_history._running_turns(session, rows, "alice")
         assert marks.keys() == {"mine"}
         theirs = next(row for row in rows if row.id == "theirs")
         assert agent_history._row_to_summary(theirs, None, "alice", start_mark="m").start_mark is None
@@ -1847,6 +1847,29 @@ def test_the_start_mark_costs_one_query_for_all_chats_and_loads_no_message() -> 
     added = next(sql for sql in every if "router_metadata" in sql)
     assert "agent_messages.content" not in added
     assert "tool_calls" not in added
+
+
+def test_the_running_turn_shows_to_the_owner_only_and_stays_out_of_a_fork() -> None:
+    """Only the owner can follow the turn, and it runs for its own chat."""
+    client, store = _client(_ALICE)
+    _seed(store, ("mine", "alice"), ("theirs", "bob"))
+    turns = {chat: str(_user_row(store, chat, {agent_history.TURN_RUNS_KEY: True})) for chat in ("mine", "theirs")}
+    assert _listed(client)["mine"]["turn_id"] is None
+    for chat in turns:
+        _set_row(store, chat, activity="approval", activity_at=datetime.now(UTC))
+    with store._session_factory() as session:
+        session.add(
+            ChatShareGrantModel(conversation_id="theirs", grantee_username="alice", role="editor", created_by="bob")
+        )
+        session.commit()
+
+    assert _listed(client)["mine"]["turn_id"] == turns["mine"]
+    assert client.get("/agent/conversations/mine").json()["turn_id"] == turns["mine"]
+    assert client.get("/agent/conversations/theirs").json()["turn_id"] is None
+    # A question waits for the user after its turn ended.
+    _set_row(store, "mine", activity="question")
+    assert _listed(client)["mine"]["turn_id"] is None
+    assert _fork_metadata({agent_history.TURN_RUNS_KEY: True, "model_parts": [[0, 2]]}, {}) == {"model_parts": [[0, 2]]}
 
 
 def test_seen_route_stores_the_read_time_for_the_owner_only() -> None:
