@@ -58,8 +58,8 @@ struct ReviewStepView: View {
         }
         SetupSection(title: Localized.setup("repository.title")) {
             SkynetListRow(
-                review.repository.map(Localized.leftToRight) ?? Localized.setup("review.none"),
-                detail: review.branch.map(Localized.leftToRight), icon: .gitBranch)
+                review.repository.map(leftToRight) ?? Localized.setup("review.none"),
+                detail: review.branch.map(leftToRight), icon: .gitBranch)
             if !review.editablePaths.isEmpty {
                 SkynetText(Localized.setup("review.paths"), style: TypeTokens.secondary, color: ColorTokens.text3)
                 SkynetCode(review.editablePaths.joined(separator: "\n"))
@@ -85,7 +85,7 @@ struct ReviewStepView: View {
                 action: changeAction { showsEngines = true })
             ForEach(review.models, id: \.role) { item in
                 SkynetListRow(
-                    Localized.setup("review.model"), detail: Localized.leftToRight(item.name), icon: .cube,
+                    Localized.setup("review.model"), detail: leftToRight(item.name), icon: .cube,
                     // Only the main model has a choice on the phone.
                     action: item.isMain ? changeAction { showsModels = true } : nil)
                 SkynetListRow(
@@ -180,6 +180,6 @@ extension RunSetupPayment {
 extension RunSetupPaymentChoice {
     var name: String {
         let name = label ?? payment.name
-        return last4.map { "\(name) \(Localized.leftToRight("…\($0)"))" } ?? name
+        return last4.map { "\(name) \(leftToRight("…\($0)"))" } ?? name
     }
 }

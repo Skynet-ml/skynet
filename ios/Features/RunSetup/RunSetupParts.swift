@@ -14,12 +14,7 @@ extension Localized {
         return Localized.text(text.key, argument)
     }
 
-    static func money(cents: Int) -> String {
-        (Decimal(cents) / 100).formatted(.currency(code: "USD").locale(locale))
-    }
-
-    /// Keeps a path, a branch or an id left to right inside any text.
-    static func leftToRight(_ value: String) -> String { "\u{2066}\(value)\u{2069}" }
+    static func money(cents: Int) -> String { RunNumbers.money(Decimal(cents), locale: locale) }
 }
 
 /// One text field in the look of the app: one line for a name or an amount, or more lines for a sentence.

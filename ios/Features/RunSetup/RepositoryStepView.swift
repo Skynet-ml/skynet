@@ -16,7 +16,7 @@ struct RepositoryStepView: View {
         VStack(alignment: .leading, spacing: SpacingTokens.lg) {
             if let repository = state.repository, !showsAll {
                 SkynetListRow(
-                    Localized.leftToRight(repository.fullName), detail: privacy(of: repository), icon: .gitBranch
+                    leftToRight(repository.fullName), detail: privacy(of: repository), icon: .gitBranch
                 ) { showsAll = true }
                 branches(of: repository)
             } else {
@@ -42,7 +42,7 @@ struct RepositoryStepView: View {
         LazyVStack(alignment: .leading, spacing: 0) {
             ForEach(state.repositories) { repository in
                 SetupChoice(
-                    title: Localized.leftToRight(repository.fullName), detail: privacy(of: repository),
+                    title: leftToRight(repository.fullName), detail: privacy(of: repository),
                     isChosen: repository.id == state.repository?.id
                 ) {
                     showsAll = false
@@ -74,14 +74,14 @@ struct RepositoryStepView: View {
                 SetupField(label: Localized.setup("branch.search"), text: $branchSearch)
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(state.branches, id: \.self) { branch in
-                        SetupChoice(title: Localized.leftToRight(branch), isChosen: branch == state.branch) {
+                        SetupChoice(title: leftToRight(branch), isChosen: branch == state.branch) {
                             model.chooseBranch(branch)
                         }
                     }
                 }
                 if let typed = state.typedBranch {
                     SetupChoice(
-                        title: Localized.setup("branch.typed", Localized.leftToRight(typed)),
+                        title: Localized.setup("branch.typed", leftToRight(typed)),
                         isChosen: typed == state.branch
                     ) { model.chooseBranch(typed) }
                 } else if state.branches.isEmpty {

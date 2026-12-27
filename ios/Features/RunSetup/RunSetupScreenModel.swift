@@ -51,9 +51,14 @@ final class RunSetupScreenModel {
         review = flow.review?.state
         guard let model = flow.review else { return }
         let id = model.conversationID
+        var kept = model.state.pendingStart
         model.onChange = { [weak self, store] state in
-            // The start is on the disk before the request goes out. It also stays when this screen is gone.
-            store.keep(state.pendingStart, conversationID: id)
+            // The start is on the disk before the request goes out. Only a change is written: a late answer
+            // must not bring back a value that the sign-out removed.
+            if state.pendingStart != kept {
+                kept = state.pendingStart
+                store.keep(kept, conversationID: id)
+            }
             self?.review = state
         }
     }

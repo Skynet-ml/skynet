@@ -11,6 +11,9 @@ struct RunDetailScreen: View {
     }
 
     let store: RunDetailStore
+    let repeatStore: RunRepeatStore
+    /// The copy is in the chat with this id.
+    let onCopied: (String) -> Void
     @State private var part = Part.overview
 
     private var state: RunDetailModel.State { store.state }
@@ -56,8 +59,13 @@ struct RunDetailScreen: View {
             )
             switch part {
             case .overview:
-                RunOverviewPart(run: run, state: state, onControl: { model.ask($0) })
-                    .refreshable { await model.refresh() }
+                RunOverviewPart(run: run, state: state, onControl: { model.ask($0) }) {
+                    RunRepeatPart(
+                        store: repeatStore, status: run.status,
+                        isEnabled: !state.isOffline && !state.isStale && state.busy == nil,
+                        onRunChanged: { refresh() }, onCopied: onCopied)
+                }
+                .refreshable { await model.refresh() }
             case .best:
                 RunBestPart(run: run)
                     .refreshable { await model.refresh() }
@@ -84,10 +92,11 @@ struct RunDetailScreen: View {
 }
 
 /// State, score, budget and the controls.
-private struct RunOverviewPart: View {
+private struct RunOverviewPart<Repeat: View>: View {
     let run: RunDetail
     let state: RunDetailModel.State
     let onControl: (RunControl) -> Void
+    @ViewBuilder let repeatPart: Repeat
 
     var body: some View {
         ScrollView {
@@ -111,6 +120,7 @@ private struct RunOverviewPart: View {
                 // SKY-1743: the score chart goes here. It takes `run.points` and `run.scores?.lowerIsBetter`.
                 if let budget = run.budget { self.budget(budget) }
                 controls
+                repeatPart
             }
             .padding(SpacingTokens.lg)
         }

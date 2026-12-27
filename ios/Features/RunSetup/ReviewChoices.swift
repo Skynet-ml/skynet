@@ -67,7 +67,7 @@ struct PaymentChoices: View {
 
     var body: some View {
         let item = state.review?.models.first { $0.role == role }
-        if let item { SkynetText(Localized.leftToRight(item.name), color: ColorTokens.text2) }
+        if let item { SkynetText(leftToRight(item.name), color: ColorTokens.text2) }
         ForEach(item?.choices ?? [], id: \.payment) { choice in
             SetupChoice(
                 title: choice.name, detail: choice.works ? nil : Localized.setup("payment.key_fails"),

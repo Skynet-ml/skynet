@@ -73,6 +73,14 @@ private final class ClosedSheet: GitHubSignInSheet {
         #expect(first.review?.pendingStart != nil)
         #expect(store.pendingStarts["chat-1"] == first.review?.pendingStart)
 
+        // A late change of the old screen does not bring back what the sign-out removed.
+        let kept = store.pendingStarts["chat-1"]
+        store.removeAll()
+        await first.flow.review?.start()
+        #expect(first.review?.pendingStart == kept)
+        #expect(store.pendingStarts.isEmpty)
+        store.keep(kept, conversationID: "chat-1")
+
         let second = try model(store)
         await second.flow.enterForeground()
         #expect(second.state.step == .start)
@@ -97,7 +105,7 @@ private final class ClosedSheet: GitHubSignInSheet {
         ]
         let fields: [RunSetupField] = [.goal, .repository, .localFolder, .inputs, .model, .metric, .other("x")]
         let problems: [RunSetupProblem] = [
-            .noConnection, .gitHubNeeded, .consentNeeded, .balanceEmpty, .limitAboveBalance, .limitTooLow, .keyFailed,
+            .noConnection, .gitHubNeeded, .consentNeeded, .balanceEmpty, .limitTooLow, .notCovered, .keyFailed,
             .setupChanged, .openOnAnotherDevice, .fieldMissing, .onComputer, .checkFailed, .tooManyRuns, .storageFull,
             .notFound, .other(status: nil), .other(status: 401), .other(status: 403), .other(status: 429),
             .other(status: 500),
@@ -107,7 +115,12 @@ private final class ClosedSheet: GitHubSignInSheet {
             GitHubConnectModel.Notice.wrongAnswer.text, GitHubConnectModel.Notice.notConnectedYet.text,
             RunSetupReviewModel.Notice.changeUnconfirmed.text, RunSetupReviewModel.Notice.startUnconfirmed.text,
         ]
+        let prompts: [RunRepeatModel.Prompt] = [.restart, .replaceSetup]
+        let repeatProblems: [RunRepeatModel.Problem] = [
+            .stateChanged, .restartNeedsCopy, .cannotRestart, .cannotCopy, .needsChat, .unconfirmed,
+        ]
         let texts =
+            prompts.flatMap { [$0.title, $0.explanation, $0.action] } + repeatProblems.map(\.text) +
             RunSetupFlow.Step.allCases.map(\.title) + blockers.map(\.text) + parts.map(\.text) + fields.map(\.text)
             + problems.map(\.text) + sentences + [RunSetupLease.otherDevice, .agent].compactMap(\.text)
         for text in texts {
