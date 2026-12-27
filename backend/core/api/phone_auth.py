@@ -68,7 +68,7 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/wizard/setup-draft/review"),
         ("POST", "/wizard/setup-draft/submit"),
         ("POST", "/agent/optimization/start"),
-        # The setup agent's write tool. It stores nothing: the phone saves the patch with the draft.
+        # The setup agent's write tool. The chat's turn saves its patch in the draft (``phone_turn``).
         ("POST", "/wizard/update"),
         # A phone gets only the person's own datasets.
         ("GET", "/datasets/library"),
