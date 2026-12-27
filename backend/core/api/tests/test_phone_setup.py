@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from datetime import UTC, datetime
@@ -19,7 +20,9 @@ from core.api.errors import DomainError
 from core.api.mcp_mount import _fastmcp_openapi_components, mount_mcp_on_app
 from core.api.model_catalog import CatalogModel
 from core.api.phone_setup import WIZARD_SCREEN_KEY, WIZARD_SESSION_KEY
-from core.api.routers import desktop_link, models
+from core.api.phone_turn import apply_wizard_patch
+from core.api.routers import desktop_link, models, setup_draft
+from core.api.routers import generalist_agent as agent_mod
 from core.api.routers.agent_tabs import create_agent_tabs_router
 from core.api.routers.dataset_library import create_dataset_library_router
 from core.api.routers.desktop_link import create_desktop_link_router
@@ -42,7 +45,7 @@ from core.storage.usage import StorageUsage
 from .test_desktop_link import _code, _domain_error_json
 from .test_phone_auth import ALICE, FORMS, REFUSED, _headers, _mac, _phone
 from .test_protected_submissions import harness
-from .test_setup_draft_submit import _KEY, _SERVICES, _offered_sandboxes, _save_key, _Setup, _state, setup
+from .test_setup_draft_submit import _CONTRACT, _KEY, _SERVICES, _offered_sandboxes, _save_key, _Setup, _state, setup
 
 __all__ = ["_offered_sandboxes", "harness", "setup"]
 
@@ -502,3 +505,364 @@ def test_a_phone_patch_has_no_field_for_a_part_of_another_app(phone: _Phone, ext
     """An unknown field of the write tool never reaches its patch."""
     answer = phone.call("POST", "/wizard/update", json={"task_objective": "x", **extra})
     assert answer.json() == {"wizard_state": {"task_objective": "x"}}
+
+
+def _hidden_model(name: str, mark: str, **fields: Any) -> dict[str, Any]:
+    """Build a model config with each kind of part that a phone does not read."""
+    extra = {"api_key": f"{mark}-key", "reasoning_effort": "low", "opts": {"auth_token": f"{mark}-t", "n": 1}}
+    return {"name": name, "base_url": f"https://{mark}.example.com", "extra": extra, **fields}
+
+
+def _web_state() -> dict[str, Any]:
+    """Build a setup that the web app wrote, with a hidden part in each place."""
+    state = _state()
+    state["optimizer"] |= {
+        "taskModel": _hidden_model("a/task", "task"),
+        "reflectionModel": _hidden_model("a/reflect", "reflect", api_base="https://base.example.com", api_key="top"),
+        "extraReflectionModels": [_hidden_model("a/one", "one"), _hidden_model("a/two", "two")],
+    }
+    state["workspace"]["metricModel"] = _hidden_model("a/metric", "metric")
+    state["task"]["repo"]["secrets"] = [
+        {"name": name, "value": f"{name}-value", "allowedHosts": "x.example.com"} for name in ("ONE", "TWO")
+    ]
+    return state
+
+
+def _stored(phone: _Phone) -> dict[str, Any]:
+    """Read the whole stored state, as the web app does."""
+    return _draft_state(phone.client.get(_DRAFT, params=_CHAT, headers=phone.other))
+
+
+def _phone_state(phone: _Phone) -> dict[str, Any]:
+    """Read the state that the phone sees."""
+    return _draft_state(phone.call("GET", _DRAFT, params=_CHAT))
+
+
+def test_a_phone_save_keeps_each_part_that_the_phone_does_not_see(phone: _Phone) -> None:
+    """The web setup loses no key, endpoint, typed secret or unknown value when a phone edits another field."""
+    before = _web_state()
+    phone.store(before, other="web only")
+    seen = _phone_state(phone)
+    assert "example.com" not in json.dumps(seen["optimizer"])
+    seen["task"]["objective"] = "Changed on the phone."
+    seen["optimizer"]["reflectionModel"] |= {"temperature": 0.5}
+    seen["optimizer"]["reflectionModel"]["extra"]["reasoning_effort"] = "high"
+    assert phone.save(seen).json()["changed"] is True
+
+    before["task"]["objective"] = "Changed on the phone."
+    before["optimizer"]["reflectionModel"]["temperature"] = 0.5
+    before["optimizer"]["reflectionModel"]["extra"]["reasoning_effort"] = "high"
+    assert _stored(phone) == before
+    slot = phone.client.get(_DRAFT, params=_CHAT, headers=phone.other).json()
+    assert slot["draft"]["values"]["other"] == "web only"
+    assert not [text for text in phone.answers if "-value" in text or "-key" in text or "web only" in text]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"name": "b/other"},
+        {"token_source": "byok"},
+        {"byok_provider": "openai"},
+        {"extra": {"reasoning_effort": "low", "opts": {"n": 1}, "vm_address": "evil.example.com"}},
+    ],
+)
+def test_a_changed_model_or_target_gets_no_hidden_part(phone: _Phone, change: dict[str, Any]) -> None:
+    """A key never moves to another model, provider or host; the other models keep theirs."""
+    before = _web_state()
+    phone.store(before)
+    seen = _phone_state(phone)
+    seen["optimizer"]["reflectionModel"] |= change
+    assert phone.save(seen).json()["changed"] is True
+    after = _stored(phone)["optimizer"]
+    assert after["reflectionModel"] == seen["optimizer"]["reflectionModel"]
+    assert after["taskModel"] == before["optimizer"]["taskModel"]
+
+
+def test_a_part_leaves_with_its_model_or_secret_and_does_not_shift(phone: _Phone) -> None:
+    """After a delete, each part that stays is still with its own model and its own secret name."""
+    before = _web_state()
+    phone.store(before)
+    seen = _phone_state(phone)
+    del seen["optimizer"]["extraReflectionModels"][0]
+    seen["optimizer"]["taskModel"] = None
+    # The task model's name in another place is not the task model.
+    seen["workspace"]["metricModel"] = {"name": "a/task"}
+    del seen["task"]["repo"]["secrets"][0]
+    assert phone.save(seen).json()["changed"] is True
+    after = _stored(phone)
+    assert after["optimizer"]["extraReflectionModels"] == before["optimizer"]["extraReflectionModels"][1:]
+    assert (after["optimizer"]["taskModel"], after["workspace"]["metricModel"]) == (None, {"name": "a/task"})
+    assert after["task"]["repo"]["secrets"] == before["task"]["repo"]["secrets"][1:]
+    assert "ONE-value" not in json.dumps(after)
+
+
+def test_two_models_of_one_name_never_swap_their_endpoints(phone: _Phone) -> None:
+    """With one name twice, a list that the phone did not change keeps all; after a delete no part is guessed."""
+    before = _web_state()
+    before["optimizer"]["extraReflectionModels"] = [_hidden_model("a/x", "first"), _hidden_model("a/x", "second")]
+    phone.store(before)
+    assert phone.save(_phone_state(phone)).json()["changed"] is True
+    assert _stored(phone) == before
+    seen = _phone_state(phone)
+    del seen["optimizer"]["extraReflectionModels"][0]
+    assert phone.save(seen).json()["changed"] is True
+    left = _stored(phone)["optimizer"]["extraReflectionModels"]
+    assert left == seen["optimizer"]["extraReflectionModels"]
+
+
+@pytest.mark.parametrize("change", [{"repository": "example/other"}, {"provider": "gitlab"}])
+def test_a_typed_secret_stays_with_its_repository(phone: _Phone, change: dict[str, Any]) -> None:
+    """Another repository keeps the names, and the person types the values again."""
+    phone.store(_web_state())
+    seen = _phone_state(phone)
+    seen["task"]["repo"] |= change
+    assert phone.save(seen).json()["changed"] is True
+    secrets_after = _stored(phone)["task"]["repo"]["secrets"]
+    assert [(item["name"], item["value"]) for item in secrets_after] == [("ONE", ""), ("TWO", "")]
+
+
+def test_a_restored_draft_counts_its_whole_size(phone: _Phone, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The size limit reads the draft with the kept parts, so a phone cannot store more than the web."""
+    state = _web_state()
+    state["task"]["repo"]["secrets"][0]["value"] = "v" * 5000
+    phone.store(state)
+    monkeypatch.setattr(setup_draft, "SETUP_DRAFT_MAX_BYTES", 8000)
+    seen = _phone_state(phone)
+    seen["task"]["background"] = "b" * 3000
+    assert phone.save(seen).status_code == 413
+
+
+async def _turn(phone: _Phone, *patches: Any, phone_owner: str | None = ALICE) -> list[dict[str, Any]]:
+    """Run a chat turn whose tools return wizard patches, and collect the tool results that the client gets.
+
+    Args:
+        phone: The phone whose chat runs.
+        *patches: Each a patch, or a function to call between two tools.
+        phone_owner: The account of a phone turn, or ``None`` for a web turn.
+
+    Returns:
+        The results.
+    """
+
+    async def source() -> Any:
+        """Yield one write tool for each patch."""
+        for number, patch in enumerate(patches):
+            if callable(patch):
+                await asyncio.to_thread(patch)
+                continue
+            yield {"event": "tool_start", "data": {"id": f"t{number}", "tool": "update_wizard_state", "arguments": {}}}
+            result = {"wizard_state": patch}
+            yield {
+                "event": "tool_end",
+                "data": {"id": f"t{number}", "tool": "update_wizard_state", "status": "ok", "result": result},
+            }
+        yield {"event": "done", "data": {"assistant_message": "ok"}}
+
+    store, chat = phone.setup.api.store, _CHAT["conversation_id"]
+    wrapped = agent_mod._wrap_with_persistence(
+        source(), job_store=store, title="t", phone_owner=phone_owner, conversation_id=chat
+    )
+    return [event["data"]["result"] async for event in wrapped if event["event"] == "tool_end"]
+
+
+@pytest.fixture
+def no_embed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Turn off the chat embedding that a stored turn queues."""
+    monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *_args, **_kwargs: None)
+
+
+_PATCH = {
+    "job_name": "Phone run",
+    "task_objective": "Make the build faster.",
+    "repository": "example/site",
+    "repo_branch": "dev",
+    "optimizer_choice": "gepa",
+    "reflection_model_config": {"name": "openrouter/acme/large"},
+    "max_cost_cents": 700,
+}
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_phone_turn_saves_the_setup_with_no_page_open(phone: _Phone) -> None:
+    """The review shows the agent's fields and the submit runs them, with no save from the phone."""
+    code = "def score(repo_path, case=None):\n    return 1.0\n"
+    files = {"workspace_files": {"src/a.py": "A = 1"}, "ascent_toml": _CONTRACT, "workspace_base": "a" * 40}
+    results = await _turn(phone, _PATCH, {"metric_code": code}, files)
+    assert [result["setup_draft"]["revision"] for result in results] == [1, 2, 3]
+    assert results[1]["setup_draft"]["fields"] == ["metric_code"]
+    review = phone.call("GET", f"{_DRAFT}/review", params=_CHAT).json()
+    assert (review["name"], review["branch"], review["engine"]) == ("Phone run", "dev", "gepa")
+    assert (review["max_cost_cents"], review["metric"]["text"], review["ready"]) == (700, code, True)
+    assert review["changed_files"] == ["ascent.toml", "src/a.py"]
+    assert phone.setup.row_of("phone-chat", ALICE).lock_client_id is None
+    submit = {
+        **_CHAT,
+        "revision": review["revision"],
+        "max_cost_cents": 20,
+        "payments": [{"role": "reflection_model", "token_source": "managed"}],
+    }
+    run = phone.call("POST", f"{_DRAFT}/submit", json=submit, headers={"Idempotency-Key": "k"})
+    assert (run.status_code, run.json()["name"]) == (201, "Phone run"), run.text
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_phone_that_saves_the_patch_itself_breaks_nothing(phone: _Phone) -> None:
+    """During and after the turn the phone can save: a current save lands, and a stale one gets the draft back."""
+    answers: list[Any] = []
+
+    def save_too() -> None:
+        """Save the same field, from the current and from an old revision."""
+        state = _phone_state(phone)
+        state["meta"]["description"] = "From the phone."
+        answers.append(phone.save(state).json())
+        old = {**_CHAT, "base_revision": 1}
+        answers.append(phone.call("PUT", _DRAFT, params=old, json={"left_at": 1, "values": _values(state)}).json())
+
+    await _turn(phone, _PATCH, save_too, {"task_background": "CI is slow."})
+    assert [answer["changed"] for answer in answers] == [True, False]
+    state = _stored(phone)
+    assert state["meta"] | {"name": "Phone run", "description": "From the phone."} == state["meta"]
+    assert (state["task"]["objective"], state["task"]["background"]) == ("Make the build faster.", "CI is slow.")
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_an_open_page_keeps_its_setup_during_a_phone_turn(phone: _Phone) -> None:
+    """A page with the lease saves its own setup, so the server writes nothing beside it."""
+    revision = phone.store(_web_state())
+    page = {**_CHAT, "writer": "page-1"}
+    assert phone.client.post(f"{_DRAFT}/lock", json=page, headers=phone.other).json()["held"] is True
+    results = await _turn(phone, _PATCH)
+    assert results == [{"wizard_state": _PATCH}]
+    row = phone.setup.row_of("phone-chat", ALICE)
+    assert (row.revision, row.lock_client_id) == (revision, "page-1")
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_page_that_opens_during_a_phone_turn_waits_for_its_end(phone: _Phone) -> None:
+    """The turn holds the free lease from its first save, so no later write of the agent is lost."""
+    held: list[dict[str, Any]] = []
+
+    def open_page() -> None:
+        """Open the setup in the web app."""
+        page = {**_CHAT, "writer": "page-1", "take_over": True}
+        held.append(phone.client.post(f"{_DRAFT}/lock", json=page, headers=phone.other).json())
+
+    await _turn(phone, _PATCH, open_page, {"task_background": "Later."})
+    assert (held[0]["held"], held[0]["agent"]) == (False, True)
+    assert _stored(phone)["task"]["background"] == "Later."
+    open_page()
+    assert held[1]["held"] is True
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_the_phones_own_lease_stays_and_the_turn_saves(phone: _Phone) -> None:
+    """A phone on its setup screen holds the lease; the agent's fields still reach the draft."""
+    lock = {**_CHAT, "writer": "phone-1"}
+    phone.call("POST", f"{_DRAFT}/lock", json=lock)
+    results = await _turn(phone, _PATCH)
+    assert results[0]["setup_draft"]["revision"] == 1
+    assert phone.setup.row_of("phone-chat", ALICE).lock_client_id == "phone-1"
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_web_turn_saves_nothing_on_the_server(phone: _Phone) -> None:
+    """The page of a web or Mac turn applies the patch itself, so its answer and draft stay as before."""
+    assert await _turn(phone, _PATCH, phone_owner=None) == [{"wizard_state": _PATCH}]
+    # A guest's turn in another person's chat writes no draft of the owner.
+    assert await _turn(phone, _PATCH, phone_owner="bob") == [{"wizard_state": _PATCH}]
+    assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_an_agent_write_keeps_hidden_parts_and_moves_none(phone: _Phone) -> None:
+    """The agent's save follows the rule of a phone's save."""
+    before = _web_state()
+    phone.store(before, other="web only")
+    same = {"reflection_model_config": {"name": "a/reflect", "temperature": 0.1}, "task_background": "b"}
+    await _turn(phone, same)
+    kept = _stored(phone)
+    model = kept["optimizer"]["reflectionModel"]
+    assert (model["temperature"], model["base_url"], model["api_key"]) == (0.1, "https://reflect.example.com", "top")
+    assert kept["task"]["repo"]["secrets"] == before["task"]["repo"]["secrets"]
+    await _turn(phone, {"model_config": {"name": "a/new"}, "repository": "example/other"})
+    moved = _stored(phone)
+    assert moved["optimizer"]["taskModel"] == {"name": "a/new", "token_source": "managed"}
+    assert [item["value"] for item in moved["task"]["repo"]["secrets"]] == ["", ""]
+    assert phone.client.get(_DRAFT, params=_CHAT, headers=phone.other).json()["draft"]["values"]["other"] == "web only"
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_submit_during_the_turn_is_not_undone_by_a_later_write(phone: _Phone) -> None:
+    """After the draft became a run, the same turn does not bring a part of it back."""
+
+    def delete() -> None:
+        """End the setup as a submit does."""
+        row = phone.setup.row_of("phone-chat", ALICE)
+        setup_draft.finish_setup_submit(
+            phone.setup.engine, ALICE, "phone-chat", revision=row.revision, client_id=None, submitted=True
+        )
+
+    results = await _turn(phone, _PATCH, delete, {"task_background": "Later."})
+    assert "setup_draft" not in results[1]
+    assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_failed_save_does_not_stop_the_turn(phone: _Phone, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The phone still gets the patch, with no mark that the server saved it."""
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        """Lose the database."""
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(agent_mod, "save_turn_patch", fail)
+    assert await _turn(phone, _PATCH) == [{"wizard_state": _PATCH}]
+
+
+def test_a_new_source_drops_the_files_of_the_old_one() -> None:
+    """The patch follows the web form: another repository or branch drops the draft files and the pinned commit."""
+    state = _state(workspace={"files": {"a.py": "1"}, "filesBase": "b" * 40})
+    state["task"]["repo"] |= {"commit": "c" * 40, "createdBySkynet": True}
+    moved, fields = apply_wizard_patch(state, {"repository": "example/other", "repo_branch": "dev", "seed": 3})
+    repo = moved["task"]["repo"]
+    assert (repo["repository"], repo["branch"], repo["commit"], repo["createdBySkynet"]) == (
+        "example/other",
+        "dev",
+        "",
+        False,
+    )
+    assert moved["workspace"]["files"] == {}
+    assert "filesBase" not in moved["workspace"]
+    assert fields == ["repository", "repo_branch"]
+    same, _ = apply_wizard_patch(state, {"repository": "example/site"})
+    assert same == state
+    folder = _state()
+    folder["task"]["repo"]["localPath"] = "/work"
+    assert apply_wizard_patch(folder, {"repository": "example/other", "repo_branch": "x"}) == (folder, [])
+
+
+def test_a_key_replay_comes_before_the_revision_the_lease_and_the_balance(phone: _Phone) -> None:
+    """A repeat after a lost reply gets the first run, also with a new draft, another lease and no money."""
+    phone.call("POST", f"{_DRAFT}/lock", json={**_CHAT, "writer": "phone-1"})
+    body = {"left_at": 1, "values": _values(_state())}
+    saved = phone.call("PUT", _DRAFT, params={**_CHAT, "base_revision": 0, "writer": "phone-1"}, json=body).json()
+    submit = {
+        **_CHAT,
+        "revision": saved["revision"],
+        "max_cost_cents": 20,
+        "payments": [{"role": "reflection_model", "token_source": "managed"}],
+        "writer": "phone-1",
+    }
+    first = phone.call("POST", f"{_DRAFT}/submit", json=submit, headers={"Idempotency-Key": "k"})
+    assert first.status_code == 201, first.text
+    phone.store(_state())
+    phone.client.post(f"{_DRAFT}/lock", json={**_CHAT, "writer": "page-1", "take_over": True}, headers=phone.other)
+    with Session(phone.setup.engine) as session:
+        customer = session.get(BillingCustomerModel, ALICE)
+        assert customer is not None
+        customer.balance_cents = 0
+        session.commit()
+    again = phone.call("POST", f"{_DRAFT}/submit", json=submit, headers={"Idempotency-Key": "k"})
+    assert (again.status_code, again.json()["optimization_id"]) == (201, first.json()["optimization_id"])
+    assert phone.setup.row_of("phone-chat", ALICE).deleted is False

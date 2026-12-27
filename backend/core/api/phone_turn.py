@@ -1,0 +1,218 @@
+"""Save the setup fields that the agent writes in a phone chat (SKY-1718).
+
+``update_wizard_state`` and the file tools only return a ``wizard_state``
+patch. The open wizard page of a web or Mac turn applies it and saves the
+draft. A phone chat can run with no page open, so the server applies the patch
+to the chat's draft when the tool ends.
+
+Each save is one locked read, change and write of the current draft. It leaves
+the setup to an open page that holds the edit lease, and to a running submit.
+With no lease, the turn takes the agent's lease from its first save, so a page
+that opens during the turn waits and then loads the whole setup. A phone may
+save beside it: its save names a revision, so a stale one changes nothing.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from ..service_gateway.optimization.blackbox.repo_constraints import CONSTRAINTS_FILE
+from ..storage.models import SetupDraftModel
+from .phone_setup import (
+    WIZARD_SCREEN_KEY,
+    WIZARD_SESSION_KEY,
+    check_phone_draft,
+    keep_hidden_parts,
+    merged_model,
+    phone_draft_values,
+)
+from .routers.agent_tabs import draft_wizard_state, initial_wizard_state, lock_setup_draft_row
+from .routers.setup_draft import (
+    AGENT_CLIENT_ID,
+    AGENT_SETUP_LEASE_SECONDS,
+    PAGE_WRITER_PREFIX,
+    SUBMIT_CLIENT_PREFIX,
+    _holder,
+    load_chat_setup_draft,
+    save_chat_setup_draft,
+)
+
+# Patch field -> (part of the wizard state, its field, the type of its value).
+_PLAIN_FIELDS: dict[str, tuple[str, str, type]] = {
+    "job_name": ("meta", "name", str),
+    "job_description": ("meta", "description", str),
+    "is_private": ("meta", "isPrivate", bool),
+    "task_objective": ("task", "objective", str),
+    "task_background": ("task", "background", str),
+    "data_mode": ("inputs", "mode", str),
+    "split_fractions": ("inputs", "split", dict),
+    "shuffle": ("inputs", "shuffle", bool),
+    "optimizer_choice": ("optimizer", "choice", str),
+    "run_code": ("workspace", "runCode", str),
+    "metric_code": ("workspace", "metricCode", str),
+    "workspace_base": ("workspace", "filesBase", str),
+}
+_MODEL_FIELDS = {"model_config": "taskModel", "reflection_model_config": "reflectionModel"}
+
+
+def _patch_repository(state: dict[str, Any], patch: Mapping[str, Any]) -> list[str]:
+    """Apply a repository and branch, as the web form's ``withRepository``, ``withBranch`` and ``withTaskPatch`` do.
+
+    Args:
+        state: The state, changed in place. Its parts are own copies.
+        patch: The agent's patch.
+
+    Returns:
+        The fields that the patch wrote; none for a local folder.
+    """
+    repo = dict(state["task"].get("repo") or {})
+    before = [repo.get(name) or "" for name in ("repository", "branch", "commit")]
+    fields = []
+    # The person picked a folder; the agent cannot swap it for a repository.
+    if repo.get("localPath") is not None:
+        return fields
+    repository, branch = patch.get("repository"), patch.get("repo_branch")
+    if isinstance(repository, str) and repository:
+        fields.append("repository")
+        if repository != repo.get("repository"):
+            repo |= {"repository": repository, "branch": "", "commit": ""}
+            if repo.get("createdBySkynet"):
+                repo["createdBySkynet"] = False
+    if isinstance(branch, str):
+        fields.append("repo_branch")
+        if branch != (repo.get("branch") or "") or repo.get("commit"):
+            repo |= {"branch": branch, "commit": ""}
+    state["task"]["repo"] = repo
+    if before != [repo.get(name) or "" for name in ("repository", "branch", "commit")]:
+        # Each draft file is a whole copy from the old tree, so on another tree it would undo changes.
+        workspace = state["workspace"]
+        workspace["files"] = {}
+        workspace.pop("filesBase", None)
+        workspace.pop("deleted", None)
+    return fields
+
+
+def apply_wizard_patch(state: Mapping[str, Any], patch: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Apply an agent's patch to a wizard state, as the pulse handler of ``use-unified-wizard.tsx`` does.
+
+    A field that needs the page (a staged dataset's rows and its columns) is
+    left out. A model that keeps its name also keeps its other settings.
+
+    Args:
+        state: The draft's wizard state.
+        patch: The ``wizard_state`` patch of a tool result.
+
+    Returns:
+        The new state, and the patch fields that it now holds.
+    """
+    new = {
+        **state,
+        **{part: dict(state.get(part) or {}) for part in ("task", "inputs", "optimizer", "workspace", "meta")},
+    }
+    # The source goes first: another repository drops the files that the same patch replaces.
+    fields = _patch_repository(new, patch)
+    for name, (part, field, kind) in _PLAIN_FIELDS.items():
+        # A staged sample's metric belongs to the retired program runs.
+        if name == "metric_code" and "staged_dataset_id" in patch:
+            continue
+        if isinstance(patch.get(name), kind):
+            new[part][field] = patch[name]
+            fields.append(name)
+    for name, slot in _MODEL_FIELDS.items():
+        config = patch.get(name)
+        if isinstance(config, dict) and config.get("name"):
+            new["optimizer"][slot] = merged_model(new["optimizer"].get(slot), config)
+            new["optimizer"]["followsDefaults"] = {**(new["optimizer"].get("followsDefaults") or {}), slot: False}
+            fields.append(name)
+    if "max_cost_cents" in patch:
+        new["optimizer"]["maxCostCents"] = patch["max_cost_cents"]
+        fields.append("max_cost_cents")
+    written = patch.get("workspace_files")
+    texts = {
+        path: text for path, text in (written if isinstance(written, dict) else {}).items() if isinstance(text, str)
+    }
+    if isinstance(patch.get("ascent_toml"), str):
+        texts[CONSTRAINTS_FILE] = patch["ascent_toml"]
+        fields.append("ascent_toml")
+    if isinstance(written, dict):
+        fields.append("workspace_files")
+    if texts:
+        new["workspace"]["files"] = {**(new["workspace"].get("files") or {}), **texts}
+    return new, fields
+
+
+def deleted_setup_revision(job_store: Any, username: str, conversation_id: str) -> int:
+    """Read the revision of the last delete of a chat's draft, to see a later submit.
+
+    Args:
+        job_store: The store whose engine holds the drafts.
+        username: The chat's owner.
+        conversation_id: The chat.
+
+    Returns:
+        The revision, or 0 when no draft was deleted.
+    """
+    with Session(job_store.engine) as session:
+        row = session.get(SetupDraftModel, (username, conversation_id))
+        return row.deleted_revision or 0 if row is not None else 0
+
+
+def save_turn_patch(
+    job_store: Any, username: str, conversation_id: str, patch: Mapping[str, Any], *, deleted_before: int, lease: bool
+) -> tuple[dict[str, Any] | None, bool]:
+    """Apply one tool's patch to the chat's stored draft.
+
+    Args:
+        job_store: The store that holds the drafts and the storage budget.
+        username: The person whose phone runs the turn.
+        conversation_id: The chat.
+        patch: The ``wizard_state`` patch of the tool's result.
+        deleted_before: :func:`deleted_setup_revision` at the turn's start.
+        lease: Whether the turn may take a free edit lease.
+
+    Returns:
+        ``{"revision", "fields"}`` of the save, or ``None`` when an open page or
+        a submit has the setup, the setup became a run in this turn, or the
+        patch has no field to save. Then whether the turn holds the agent's lease.
+
+    Raises:
+        DomainError: 404 when the person does not own the chat; 403 for a
+            patch that a phone may not save; as ``save_chat_setup_draft``.
+    """
+    with Session(job_store.engine) as session:
+        lock_setup_draft_row(session, username, conversation_id)
+        row = session.get(SetupDraftModel, (username, conversation_id))
+        assert row is not None
+        now = datetime.now(UTC)
+        holder = _holder(row, now)
+        if holder is not None and holder.startswith((PAGE_WRITER_PREFIX, SUBMIT_CLIENT_PREFIX)):
+            return None, False
+        if row.deleted and (row.deleted_revision or 0) > deleted_before:
+            return None, False
+        previous = load_chat_setup_draft(session, username, conversation_id)
+        stored = (previous or {}).get("values") or {}
+        state, fields = apply_wizard_patch(draft_wizard_state(previous) or initial_wizard_state(), patch)
+        if not fields:
+            return None, False
+        kept = json.dumps({"account": username.strip().lower(), "state": state}, separators=(",", ":"))
+        values = phone_draft_values({WIZARD_SCREEN_KEY: "task", **stored, WIZARD_SESSION_KEY: kept})
+        check_phone_draft(values, stored)
+        draft = {
+            "left_at": int(time.time() * 1000),
+            "values": keep_hidden_parts(values, stored),
+            "chat": (previous or {}).get("chat"),
+            "staged_dataset_id": (previous or {}).get("staged_dataset_id"),
+        }
+        revision = save_chat_setup_draft(session, username, conversation_id, draft, job_store=job_store)
+        held = lease and holder in (None, AGENT_CLIENT_ID)
+        if held:
+            row.lock_client_id = AGENT_CLIENT_ID
+            row.lock_expires_at = now + timedelta(seconds=AGENT_SETUP_LEASE_SECONDS)
+        session.commit()
+    return {"revision": revision, "fields": fields}, held

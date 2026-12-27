@@ -14,6 +14,22 @@ Readers:
 - TypeScript: `frontend/src/features/submit/lib/repo-run.contract.test.ts`
 - Python: `backend/core/api/tests/test_setup_draft_submit.py`
 
+## The draft of a phone chat
+
+The agent's tools return a `wizard_state` patch. In a web or Mac chat, the open
+page applies the patch and saves the draft. In a phone chat, the server applies
+it to the stored draft (`backend/core/api/phone_turn.py`). The tool result then
+has `setup_draft` with the new `revision` and the saved `fields`. The result has
+no `setup_draft` when an open page holds the edit lease, because that page keeps
+its own setup.
+
+- A phone can also save the patch itself. A save from an old revision changes
+  nothing and returns the current draft.
+- The edit lease id (`writer`) of a phone must not start with `page-`. That
+  prefix is for the pages of the web app and the Mac app.
+- A phone reads the draft without keys, endpoints and typed secret values. Its
+  save does not remove them (`backend/core/api/phone_setup.py`).
+
 A new wizard field fails the TypeScript test until `draft-fields.json` has it.
 Then the Python test fails until `backend/core/api/setup_draft_request.py`
 supports or refuses the field.

@@ -222,6 +222,7 @@ from ..model_router import (
     route_agent_model,
     route_local_byok_model,
 )
+from ..phone_turn import deleted_setup_revision, save_turn_patch
 from ..remote_mcp_routes import session_token
 from ..suggest_model import hosted_suggest_model
 from ._chat_window import misses_newest_turn, misses_scheduled_turn, stored_window
@@ -3106,6 +3107,7 @@ async def _wrap_with_persistence(
     saved_times: dict[str, str | None] | None = None,
     late_subagents: LateSubagents | None = None,
     turn_end: TurnEnd | None = None,
+    phone_owner: str | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -3154,6 +3156,10 @@ async def _wrap_with_persistence(
         saved_times: The ``_saved_times`` of the user turn's write, or ``None``.
         late_subagents: Stores the ends of the subagents that work on after the reply.
         turn_end: Why the turn ended. A cut-off turn stores its open calls by it.
+        phone_owner: The account of a turn from a phone. The turn then saves
+            each ``wizard_state`` patch in the chat's setup draft, and the
+            tool's result names the save in ``setup_draft``. ``None`` for any
+            other turn, whose page saves the patch.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -3215,6 +3221,8 @@ async def _wrap_with_persistence(
     lease_lock = threading.Lock()
     lease_started = False
     lease_closed = False
+    # The last delete of the draft before this turn's first tool, so a save never brings back a submitted setup.
+    setup_deleted: int | None = None
 
     def _hold_lease_sync() -> None:
         """Take or renew the agent's setup lease unless the turn released it."""
@@ -3241,6 +3249,49 @@ async def _wrap_with_persistence(
             await asyncio.to_thread(_hold_lease_sync)
         except Exception:
             logger.exception("Failed to hold the agent's setup lease")
+
+    def _save_patch_sync(owner: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        """Save a tool's patch in the chat's draft for a phone, and keep the lease that the save took.
+
+        Args:
+            owner: The person whose phone runs the turn.
+            patch: The ``wizard_state`` patch.
+
+        Returns:
+            The save's revision and fields, or ``None`` when nothing was saved.
+        """
+        nonlocal lease_started
+        with lease_lock:
+            saved, held = save_turn_patch(
+                job_store,
+                owner,
+                str(conversation_id),
+                patch,
+                deleted_before=setup_deleted or 0,
+                lease=not lease_closed,
+            )
+            lease_started = lease_started or held
+        return saved
+
+    async def _save_patch(result: Any) -> dict[str, Any] | None:
+        """Save the patch of a tool result for a phone; never raise.
+
+        Args:
+            result: The tool's result.
+
+        Returns:
+            As :func:`_save_patch_sync`.
+        """
+        patch = result.get("wizard_state") if isinstance(result, dict) else None
+        if phone_owner is None or job_store is None or not conversation_id or not isinstance(patch, dict):
+            return None
+        try:
+            return await asyncio.to_thread(_save_patch_sync, phone_owner, patch)
+        except DomainError as error:
+            logger.info("The setup patch of a phone turn was not saved: %s", error.code)
+        except Exception:
+            logger.exception("Failed to save the setup patch of a phone turn")
+        return None
 
     def _store_activity_sync(ending: bool) -> None:
         """Store the turn's current state, or its end state once; later writes store nothing.
@@ -3686,6 +3737,13 @@ async def _wrap_with_persistence(
                 if data.get("tool") in SETUP_DRAFT_WRITE_TOOLS and not lease_started and job_store is not None:
                     lease_started = True
                     await _hold_lease()
+                if phone_owner is not None and setup_deleted is None and conversation_id and job_store is not None:
+                    try:
+                        setup_deleted = await asyncio.to_thread(
+                            deleted_setup_revision, job_store, phone_owner, conversation_id
+                        )
+                    except Exception:
+                        logger.exception("Failed to read the setup draft of a phone turn")
                 if tid:
                     tool_calls[tid] = _open_call(tid, data)
                     tool_order.append(tid)
@@ -3699,6 +3757,9 @@ async def _wrap_with_persistence(
             elif name == "tool_end":
                 tid = str(data.get("id", ""))
                 existing = tool_calls.get(tid)
+                if (saved_setup := await _save_patch(data.get("result"))) is not None:
+                    data = {**data, "result": {**data["result"], "setup_draft": saved_setup}}
+                    event = {**event, "data": data}
                 if existing is not None:
                     payload = _close_call(existing, data)
                     _merge_wizard_patch(wizard_state_after, payload["result"])
@@ -6743,6 +6804,7 @@ def create_generalist_agent_router(
             background_ends=turn_ends,
             saved_times=saved_times,
             turn_end=turn_end,
+            phone_owner=current_user.username if current_user.phone and not guest else None,
         )
         if title_task is not None and conversation_id:
             if cli_title:

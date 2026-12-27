@@ -50,7 +50,7 @@ from ...storage.models import AgentConversationModel, SetupDraftModel
 from ...storage.usage import json_byte_size
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
-from ..phone_setup import check_phone_draft, phone_draft_values
+from ..phone_setup import check_phone_draft, keep_hidden_parts, phone_draft_values
 from ._helpers import enforce_storage_quota
 from .agent_history import ACTIVITY_BEAT_SECONDS
 
@@ -67,6 +67,9 @@ SETUP_DRAFT_LOCK_SECONDS = 30
 AGENT_CLIENT_ID = "agent:turn"
 CLIENT_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
 CLIENT_ID_MAX_LENGTH = 64
+# A browser page names itself with this prefix (``newPageWriter`` in setup-draft-sync.ts), on the web and in the Mac
+# app. A phone must use another one: the server saves the agent's fields beside a phone's lease, not a page's.
+PAGE_WRITER_PREFIX = "page-"
 # The client ids of server submits start with this; the ':' keeps pages from posing as one.
 SUBMIT_CLIENT_PREFIX = "submit:"
 # A submit renews its lease while its setup check runs, so a crash frees the setup this soon.
@@ -634,8 +637,6 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
                 phone adds a part that a phone may not use, and 404 when the
                 caller does not own the chat.
         """
-        chat = _fit_chat(body.values, body.chat)
-        new_size = _stored_size(body.values, chat)
 
         def write(session: Session) -> tuple[SetupDraftModel | None, bool]:
             """Apply the body to the caller's row when the revision still matches.
@@ -652,13 +653,21 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             """
             _own_chat(session, user.username, conversation_id)
             row = session.get(SetupDraftModel, (user.username, conversation_id), with_for_update=True)
-            _check_lock(row, writer)
+            # An agent turn of a phone chat saves on the server, so the phone may save beside it: each write reads
+            # the current draft under the row lock, and a stale one changes nothing.
+            if not (user.phone and _holder(row, datetime.now(UTC)) == AGENT_CLIENT_ID):
+                _check_lock(row, writer)
             if _revision(row) != base_revision:
                 return row, False
             if copy_base is not None and _copy_is_stale(row, writer, seq, copy_base):
                 return row, False
+            values = body.values
             if user.phone:
-                check_phone_draft(body.values, {} if row is None or row.deleted else row.draft_values)
+                stored = {} if row is None or row.deleted else row.draft_values
+                check_phone_draft(values, stored)
+                values = keep_hidden_parts(values, stored)
+            chat = _fit_chat(values, body.chat)
+            new_size = _stored_size(values, chat)
             old_size = 0 if row is None or row.deleted else _stored_size(row.draft_values, row.chat)
             if new_size > old_size:
                 enforce_storage_quota(job_store, user.username, incoming_bytes=new_size - old_size)
@@ -667,7 +676,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
                 session.add(row)
             row.revision = base_revision + 1
             row.left_at = body.left_at
-            row.draft_values = body.values
+            row.draft_values = values
             row.chat = chat
             row.staged_dataset_id = body.staged_dataset_id
             row.deleted = False

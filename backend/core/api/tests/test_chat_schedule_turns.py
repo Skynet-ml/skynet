@@ -48,6 +48,7 @@ from ...storage.models import (
     BillingCustomerModel,
     ChatScheduleModel,
     ScheduleRunModel,
+    SetupDraftModel,
     UserModel,
 )
 from ...worker import chat_schedule_runner as runner_mod
@@ -58,6 +59,7 @@ from .. import auth as auth_mod
 from ..errors import DomainError
 from ..routers import chat_schedules as routes_mod
 from ..routers import generalist_agent as agent_mod
+from ..routers import setup_draft
 from ..routers._chat_window import stored_window
 from ..routers.agent_history import create_agent_history_router
 from ..routers.chat_schedules import create_chat_schedules_router
@@ -1822,6 +1824,40 @@ async def test_a_phone_turn_cannot_make_a_schedule(world: _World, monkeypatch: p
     response = await world.say("Hello")
     assert response.status_code == 200, response.text
     assert [target is None for target in targets] == [phone]
+
+
+@pytest.mark.parametrize("phone", [True, False])
+async def test_only_a_phone_turn_saves_the_agents_setup(
+    world: _World, monkeypatch: pytest.MonkeyPatch, phone: bool
+) -> None:
+    """The chat route saves a tool's patch for a phone; the page of any other turn saves it itself (SKY-1718)."""
+
+    async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        """Write one setup field.
+
+        Args:
+            **_kwargs: The agent's arguments.
+
+        Yields:
+            The tool call and the reply's end.
+        """
+        tool = {"id": "t1", "tool": "update_wizard_state"}
+        yield {"event": "tool_start", "data": {**tool, "arguments": {}}}
+        result = {"wizard_state": {"task_objective": "Make it faster."}}
+        yield {"event": "tool_end", "data": {**tool, "status": "ok", "result": result}}
+        yield {"event": "done", "data": {"assistant_message": "Hi.", "model": "m"}}
+
+    monkeypatch.setattr(agent_mod, "run_generalist_agent", turn)
+    monkeypatch.setattr(setup_draft, "enforce_storage_quota", lambda *_args, **_kwargs: None)
+    world.app.dependency_overrides[auth_mod.get_authenticated_user] = lambda: auth_mod.AuthenticatedUser(
+        username=_ALICE, role="user", groups=(), desktop=True, link_id="dl_1", phone=phone
+    )
+    response = await world.say("Hello")
+    assert response.status_code == 200, response.text
+    assert ("setup_draft" in response.text) is phone
+    with Session(world.engine) as session:
+        rows = session.query(SetupDraftModel).all()
+    assert [("Make it faster." in str(row.draft_values), row.lock_client_id) for row in rows] == [(True, None)] * phone
 
 
 async def test_a_scheduled_turn_lets_a_waiting_wake_turn_go_first(
