@@ -34,6 +34,8 @@
   "mobile.run_setup.branch.none": "一致するブランチがありません。",
   "mobile.run_setup.branch.typed": "ブランチ {name} を使用",
   "mobile.run_setup.goal.title": "目標",
+  "mobile.run_setup.goal.improve": "何を改善しますか？",
+  "mobile.run_setup.goal.measure": "どのように測りますか？",
   "mobile.run_setup.review.title": "確認",
   "mobile.run_setup.review.metric": "指標",
   "mobile.run_setup.review.inputs": "入力",

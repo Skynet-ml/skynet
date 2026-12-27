@@ -34,6 +34,8 @@
   "mobile.run_setup.branch.none": "冇符合嘅分支。",
   "mobile.run_setup.branch.typed": "用分支 {name}",
   "mobile.run_setup.goal.title": "目標",
+  "mobile.run_setup.goal.improve": "邊樣嘢要變好？",
+  "mobile.run_setup.goal.measure": "點樣量度？",
   "mobile.run_setup.review.title": "檢查",
   "mobile.run_setup.review.metric": "指標",
   "mobile.run_setup.review.inputs": "輸入",

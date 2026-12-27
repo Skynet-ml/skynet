@@ -34,6 +34,8 @@
   "mobile.run_setup.branch.none": "कोई ब्रांच मेल नहीं खाती।",
   "mobile.run_setup.branch.typed": "{name} ब्रांच इस्तेमाल करें",
   "mobile.run_setup.goal.title": "लक्ष्य",
+  "mobile.run_setup.goal.improve": "क्या बेहतर होना चाहिए?",
+  "mobile.run_setup.goal.measure": "आप इसे कैसे मापते हैं?",
   "mobile.run_setup.review.title": "समीक्षा",
   "mobile.run_setup.review.metric": "मेट्रिक",
   "mobile.run_setup.review.inputs": "इनपुट",

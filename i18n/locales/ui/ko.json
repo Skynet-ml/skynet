@@ -34,6 +34,8 @@
   "mobile.run_setup.branch.none": "일치하는 브랜치가 없습니다.",
   "mobile.run_setup.branch.typed": "{name} 브랜치 사용",
   "mobile.run_setup.goal.title": "목표",
+  "mobile.run_setup.goal.improve": "무엇이 더 나아져야 하나요?",
+  "mobile.run_setup.goal.measure": "어떻게 측정하나요?",
   "mobile.run_setup.review.title": "검토",
   "mobile.run_setup.review.metric": "지표",
   "mobile.run_setup.review.inputs": "입력",

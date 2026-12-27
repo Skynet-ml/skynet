@@ -34,6 +34,8 @@
   "mobile.run_setup.branch.none": "Eşleşen dal yok.",
   "mobile.run_setup.branch.typed": "{name} dalını kullan",
   "mobile.run_setup.goal.title": "Hedef",
+  "mobile.run_setup.goal.improve": "Ne daha iyi olmalı?",
+  "mobile.run_setup.goal.measure": "Bunu nasıl ölçersiniz?",
   "mobile.run_setup.review.title": "Gözden geçirme",
   "mobile.run_setup.review.metric": "Metrik",
   "mobile.run_setup.review.inputs": "Girdiler",

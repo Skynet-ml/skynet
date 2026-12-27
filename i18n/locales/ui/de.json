@@ -34,6 +34,8 @@
   "mobile.run_setup.branch.none": "Kein Branch passt.",
   "mobile.run_setup.branch.typed": "Branch {name} verwenden",
   "mobile.run_setup.goal.title": "Ziel",
+  "mobile.run_setup.goal.improve": "Was soll besser werden?",
+  "mobile.run_setup.goal.measure": "Wie misst du das?",
   "mobile.run_setup.review.title": "Prüfen",
   "mobile.run_setup.review.metric": "Metrik",
   "mobile.run_setup.review.inputs": "Eingaben",
