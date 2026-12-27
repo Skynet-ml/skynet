@@ -6,9 +6,9 @@ folder, tells whether an agent works in it, and asks the limits again before eac
 
 from __future__ import annotations
 
+import contextlib
 import os
 from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from ....api.routers.chat_turns import chat_turns
 from ....remote_control.protocol import Code, Result
+from ....safe_paths import check_links
 from ....service_gateway.agents.cli_turn import running_cli_calls
 from ....storage.models import AgentConversationModel
 from ... import git_actions
@@ -90,20 +91,23 @@ class Handler(GroupHandler):
                 The answer.
             """
             body = context.body
+            if (approved := context.folder) is None:
+                raise LimitError("folder")
             folder = self._repository(context)
+            _check_place(folder, approved)
             context.detail.update(
                 {"folder": str(folder), **{key: body[key] for key in ("branch", "commit") if key in body}}
             )
             try:
-                with git_actions.guarded(lambda: _still_allowed(context, folder)):
+                with git_actions.guarded(lambda: _still_allowed(context, folder, approved)):
                     answer = to_answer(work(folder, body))
             except GitActionError as error:
-                _check_place(folder)
+                _check_place(folder, approved)
                 refused: dict[str, Any] = {}
                 if error.reason == "changed":
                     refused = self._new_status(folder, body["folder_id"])
                 return Result(Code.FAILED, refused, reason=error.reason, message=str(error))
-            _check_place(folder)
+            _check_place(folder, approved)
             if "changed" in answer:
                 context.detail.update(branch=answer["branch"], commit=answer["commit"])
             elif "draft" in answer:
@@ -122,7 +126,7 @@ class Handler(GroupHandler):
             context: The command. Its chat and its folder are approved.
 
         Returns:
-            The real path of the top folder. It can be a folder without Git.
+            The real path of the top folder, which is the approved folder or inside it. It can be a folder without Git.
 
         Raises:
             LimitError: The chat works in another folder than the command names.
@@ -139,12 +143,17 @@ class Handler(GroupHandler):
         if inside is None:
             raise LimitError("chat")
         real = Path(os.path.realpath(inside))
+        top: Path | None = None
+        # By the identity on the disk: on a Mac, two paths with other letter case can be one folder.
+        root = os.lstat(approved)
         for step in (real, *real.parents):
-            if os.path.lexists(step / ".git"):
-                return step
-            if step == Path(approved):
-                break
-        return real
+            if top is None and os.path.lexists(step / ".git"):
+                top = step
+            with contextlib.suppress(FileNotFoundError):
+                if os.path.samestat(os.lstat(step), root):
+                    return top or real
+        # The folder moved after the check, so nobody knows what is above it.
+        raise LimitError("folder")
 
     def _status(self, folder: Path, folder_id: str) -> dict[str, Any]:
         """Read the status with the fields that only this handler knows.
@@ -199,7 +208,7 @@ class Handler(GroupHandler):
                 works = row.id in live or chat_turns.may_run(row)
                 if not works and not (kept_clis.kept and running_cli_calls(row.id)):
                     continue
-                if any(_holds(str(folder), found) or _holds(found, str(folder)) for found in chat_folders(row)):
+                if any(_overlap(str(folder), found) for found in chat_folders(row)):
                     return True
         return False
 
@@ -228,26 +237,48 @@ def _found(pull: git_actions.PullRequestState | None) -> dict[str, Any]:
     return {"pull_request": to_answer(pull)} if pull is not None else {}
 
 
-def _check_place(folder: Path) -> None:
-    """Refuse a folder that became a link after the limits allowed it.
+def _overlap(repository: str, chat_folder: str) -> bool:
+    """Tell whether a chat works in a repository, below it, or in a folder that holds it.
 
     Args:
-        folder: The real path that the limits allowed.
+        repository: The real path of the repository.
+        chat_folder: The folder of the chat. It can have links.
+
+    Returns:
+        False also when the disk gives an error.
+    """
+    if _holds(repository, chat_folder):
+        return True
+    try:
+        # Before anything follows a link: Windows would send the user's login to the server that it leads to.
+        check_links(chat_folder)
+        return _holds(os.path.realpath(chat_folder), repository)
+    except OSError:
+        return False
+
+
+def _check_place(folder: Path, approved: str) -> None:
+    """Refuse a repository that is not in the approved folder now, for example because a link replaced it.
+
+    Args:
+        folder: The real path of the repository.
+        approved: The approved folder.
 
     Raises:
         LimitError: The path leads to another place now.
     """
-    if os.path.realpath(folder) != str(folder):
+    if os.path.realpath(folder) != str(folder) or not _holds(approved, str(folder)):
         raise LimitError("folder")
 
 
-@contextmanager
-def _still_allowed(context: CommandContext, folder: Path) -> Generator[None]:
+@contextlib.contextmanager
+def _still_allowed(context: CommandContext, folder: Path, approved: str) -> Generator[None]:
     """Hold back a change of the limits while one step of a write starts.
 
     Args:
         context: The command.
         folder: The top folder of the repository.
+        approved: The approved folder.
 
     Yields:
         Nothing.
@@ -256,5 +287,5 @@ def _still_allowed(context: CommandContext, folder: Path) -> Generator[None]:
         LimitError: The limits do not allow the command any more.
     """
     with context.commit():
-        _check_place(folder)
+        _check_place(folder, approved)
         yield

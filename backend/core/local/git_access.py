@@ -182,18 +182,19 @@ def _run(
     )
 
 
-def _works(argv: list[str], expect: str | None = None) -> bool:
+def _works(argv: list[str], expect: str | None = None, seconds: float = _CHECK_TIMEOUT_SECONDS) -> bool:
     """Tell whether a check command succeeds.
 
     Args:
         argv: The check's command line.
         expect: Text that must be in the output; ``None`` asks for exit code 0.
+        seconds: The time limit.
 
     Returns:
         Whether the check passed in time.
     """
     try:
-        result = _run(argv, _CHECK_TIMEOUT_SECONDS)
+        result = _run(argv, seconds)
     except (OSError, subprocess.TimeoutExpired):
         return False
     if expect is not None:
@@ -201,14 +202,17 @@ def _works(argv: list[str], expect: str | None = None) -> bool:
     return result.returncode == 0
 
 
-def gh_signed_in() -> bool:
+def gh_signed_in(seconds: float = _CHECK_TIMEOUT_SECONDS) -> bool:
     """Check that the GitHub CLI is installed and signed in to github.com.
+
+    Args:
+        seconds: The time limit. Without an answer in time, it counts as signed out.
 
     Returns:
         Whether ``gh auth status`` passes.
     """
     gh = _gh_path()
-    return gh is not None and _works([gh, "auth", "status", "--hostname", "github.com"])
+    return gh is not None and _works([gh, "auth", "status", "--hostname", "github.com"], seconds=seconds)
 
 
 def ssh_signed_in() -> bool:

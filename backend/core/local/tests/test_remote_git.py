@@ -12,6 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -23,11 +24,13 @@ from ...storage.models import AgentConversationModel, RemoteControlCommandModel,
 from .. import git_access, git_actions
 from ..git_actions import Expected, GitActionError, to_answer
 from ..remote.handlers import git as git_handler
+from ..remote.policy import LimitError
 from . import test_remote_bridge as bridge_tests
 from .fake_phone import FakePhone
 
 # The backend conftest replaces this check in every test; here the fake ``gh`` answers it.
 _REAL_GH_SIGNED_IN = git_access.gh_signed_in
+_REAL_CONNECTION = git_actions._connection
 
 pytestmark = pytest.mark.skipif(IS_WINDOWS, reason="The hooks and the fake gh are shell scripts")
 
@@ -722,6 +725,33 @@ def test_commit_works_when_the_remote_does_not_answer(repo: _Folder, monkeypatch
     assert 0.9 < time.monotonic() - started < 15
 
 
+def test_all_questions_of_a_commit_share_one_time_limit(
+    repo: _Folder, github: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ``gh`` that does not answer uses up the time, so Git asks nothing more, and the commit goes on.
+
+    Args:
+        repo: The clone.
+        github: The folder of the fake ``gh``.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr(git_actions, "_connection", _REAL_CONNECTION)
+    monkeypatch.setattr(git_actions, "_ASK_SECONDS", 1.0)
+    monkeypatch.setattr(git_actions, "_LIVE_DEFAULTS", {})
+    asked: list[str] = []
+    monkeypatch.setattr(git_actions, "_ask_remote", lambda *_arguments: asked.append("git"))
+    repo.script(github.parent / "bin/gh", f"echo asked >> '{github}/calls'; exec sleep 30")
+    repo.write("a.txt", "three\n")
+    seen, files = repo.seen(), repo.files("a.txt")
+    started = time.monotonic()
+
+    assert repo.commit(expected=seen, files=files).changed
+
+    assert 0.9 < time.monotonic() - started < 6
+    assert (github / "calls").read_text().endswith("asked\n")
+    assert asked == []
+
+
 def test_a_file_that_is_the_same_after_its_filter_makes_no_commit(repo: _Folder) -> None:
     """The status runs no filter and shows the file, but the commit finds no change."""
     repo.run("config", "filter.lower.clean", "tr A-Z a-z")
@@ -1337,12 +1367,13 @@ def _make_github(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> Path:
     repo.run("remote", "set-url", "origin", "https://github.com/acme/app.git")
     real = git_actions._connection
 
-    def local(found: git_actions._Repo, remote: git_actions._Remote | None) -> Any:
+    def local(found: git_actions._Repo, remote: git_actions._Remote | None, *_seconds: float) -> Any:
         """Send the command to the bare repository, not to the internet.
 
         Args:
             found: The repository.
             remote: The remote.
+            *_seconds: The time limit.
 
         Returns:
             The connection to the bare repository.
@@ -1745,6 +1776,98 @@ async def test_the_repository_of_a_chat_below_the_approved_folder(desk: _Desk, t
     shutil.rmtree(parent / "app" / ".git")
     desk.repo.run("init", "-q", str(tmp_path / "many" / ".."))
     assert (await desk.ask("status", many, chat=bridge_tests.OUTSIDE))["reason"] == "not_repository_root"
+
+
+def _set_chat_folder(desk: _Desk, folder: Path) -> Any:
+    """Let a chat work in a folder, and make the part of a command that names it.
+
+    Args:
+        desk: The phone with its folder.
+        folder: The folder of the chat.
+
+    Returns:
+        The context of a command for the chat, with no approved folder yet.
+    """
+    with Session(desk.world.engine) as session, session.begin():
+        session.get_one(AgentConversationModel, bridge_tests.OUTSIDE).repo_path = str(folder)
+    return SimpleNamespace(folder=None, command=SimpleNamespace(chat_id=bridge_tests.OUTSIDE))
+
+
+async def test_letter_case_leads_to_no_repository_above_the_approved_folder(
+    desk: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a Mac disk, ``Code`` and ``code`` are one folder, and ``realpath`` keeps the letters of the chat.
+
+    Args:
+        desk: The phone with its folder.
+        tmp_path: Pytest temporary folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    home = Path(os.path.realpath(tmp_path)) / "home"
+    for folder in (".git", "Code/notes", "Code/app/.git", "Code/app/src"):
+        (home / folder).mkdir(parents=True)
+    for name in ("stat", "lstat"):
+        real = getattr(os, name)
+
+        def ignore_case(path: Any, *arguments: Any, real: Any = real, **named: Any) -> os.stat_result:
+            """Look up a path as a disk does that ignores the letter case of ``Code``.
+
+            Args:
+                path: The path, or a descriptor.
+                *arguments: Other arguments.
+                real: The function of the system.
+                **named: Other named arguments.
+            """
+            is_path = not isinstance(path, int)
+            return real(os.fspath(path).replace("/code", "/Code") if is_path else path, *arguments, **named)
+
+        monkeypatch.setattr(os, name, ignore_case)
+    handler = desk.world.bridge.handlers["git"]
+    assert isinstance(handler, git_handler.Handler)
+    for below, found in (("notes", "notes"), ("app/src", "app"), ("app", "app"), ("", "")):
+        context = _set_chat_folder(desk, home / "code" / below)
+        context.folder = str(home / "Code")
+        repository = handler._repository(context)
+        assert (below, repository) == (below, home / "code" / found)
+        git_handler._check_place(repository, context.folder)
+    for outside in (home, home.parent, home / "other"):
+        with pytest.raises(LimitError):
+            git_handler._check_place(outside, str(home / "Code"))
+
+
+async def test_a_search_that_never_meets_the_approved_folder_is_refused(
+    desk: _Desk, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A folder can move between the check and the search. Then nothing is found, also when a repository is near.
+
+    Args:
+        desk: The phone with its folder.
+        tmp_path: Pytest temporary folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    outside = tmp_path / "outside" / "app"
+    (outside / ".git").mkdir(parents=True)
+    context = _set_chat_folder(desk, outside)
+    context.folder = str(desk.world.project.resolve())
+    monkeypatch.setattr(git_handler, "_holds", lambda _root, _folder: True)
+    handler = desk.world.bridge.handlers["git"]
+    assert isinstance(handler, git_handler.Handler)
+    with pytest.raises(LimitError):
+        handler._repository(context)
+
+
+async def test_an_agent_behind_a_link_works_in_the_folder(desk: _Desk, tmp_path: Path) -> None:
+    """The folder of the chat holds the repository, and its path has a link."""
+    link = tmp_path / "link"
+    link.symlink_to(desk.world.project.parent)
+    _set_chat_folder(desk, link)
+    release = asyncio.Event()
+    desk.world.script = bridge_tests.holding(release)
+    window = desk.world.desk(bridge_tests.OUTSIDE)
+    await desk.world.turn(bridge_tests.OUTSIDE)
+    assert (await desk.ask("status"))["body"]["agent_works"]
+    release.set()
+    await window.task
 
 
 async def test_a_limit_that_goes_off_stops_a_commit_that_runs(desk: _Desk) -> None:

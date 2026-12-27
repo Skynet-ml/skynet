@@ -1555,8 +1555,12 @@ def commit_files(
     branch, _ = _check(before, expected)
     _refuse_default(before, branch)
     if not _default_is_fresh(before):
+        end = time.monotonic() + _ASK_SECONDS
         try:
-            _ask_remote(before, *_connection(before, before.push or before.pull), branch, _ASK_SECONDS)
+            connection = _connection(before, before.push or before.pull, _ASK_SECONDS)
+            # The check of the sign-in and the question share the time.
+            if (left := end - time.monotonic()) > 0:
+                _ask_remote(before, *connection, branch, left)
         except GitActionError as error:
             # Without an answer, the note of the folder and the usual names decide.
             if error.code == "default_branch":
@@ -1732,12 +1736,15 @@ def _write_commit(repo: _Repo, parent: str, tree: str, message: str, index: Path
     return done.text
 
 
-def _connection(repo: _Repo, remote: _Remote | None) -> tuple[str, tuple[tuple[str, str], ...]]:
+def _connection(
+    repo: _Repo, remote: _Remote | None, seconds: float = git_access._CHECK_TIMEOUT_SECONDS
+) -> tuple[str, tuple[tuple[str, str], ...]]:
     """Make a remote for one command that has only the compared address.
 
     Args:
         repo: The repository.
         remote: The remote.
+        seconds: The time limit for the check of the ``gh`` sign-in.
 
     Returns:
         The random name of the remote, and the settings that define it.
@@ -1761,7 +1768,7 @@ def _connection(repo: _Repo, remote: _Remote | None) -> tuple[str, tuple[tuple[s
         (f"url.{url}.insteadOf", f"{name}:"),
         (f"url.{url}.pushInsteadOf", f"{name}:"),
     ]
-    if re.match(r"https://(?:[^/@]*@)?github\.com/", url, re.IGNORECASE) and git_access.gh_signed_in():
+    if re.match(r"https://(?:[^/@]*@)?github\.com/", url, re.IGNORECASE) and git_access.gh_signed_in(seconds):
         settings += git_access.gh_credentials()
     return name, tuple(settings)
 
