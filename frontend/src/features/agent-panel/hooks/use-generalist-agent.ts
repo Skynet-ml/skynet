@@ -341,6 +341,8 @@ const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_
 // cap wait in a FIFO queue and start automatically as slots free up.
 const MAX_PARALLEL_STREAMS = 4;
 
+type ModelPick = { model: string | null; effort: string | null };
+
 // The abort reason of a turn that the user stopped or replaced. Every other abort only leaves the turn.
 const USER_STOP = new DOMException("The user stopped the turn.", "AbortError");
 // A stopped turn's connection closes after this time even when the server did not answer the stop.
@@ -390,6 +392,8 @@ interface SessionView {
 
 /** A turn captured at send time, replayed verbatim when a slot frees up. */
 interface PendingRun {
+  /** The model and effort at the send. A wait for a free stream must not change who pays. */
+  pick: ModelPick;
   message: string;
   chatHistory: ChatTurn[];
   /** The message index of each `chatHistory` turn, for the compaction's anchor. */
@@ -426,7 +430,7 @@ interface SessionRuntime {
   /** The server started the running turn: its conversation meta arrived. */
   started: boolean;
   /** The composer's pick when the user left this chat on the web. Its queued work still runs on it. */
-  leftPick?: { model: string | null; effort: string | null };
+  leftPick?: ModelPick;
   replyBuf: string;
   // Sticky overlay of wizard fields derived synchronously this session
   // (e.g. ``staged_dataset_id`` from an in-panel upload). The panel-only
@@ -1268,13 +1272,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // final stats, must not touch the turn that runs next.
       let settled = false;
       const ended = () => controller.signal.aborted || settled;
-      const turnPick = pickOf(key);
+      const turnPick = run.pick;
 
       patchSession(key, {
         status: "streaming",
         statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
         turnModel: turnPick.model ?? "",
-        keyPick: isSavedKeyPick(turnPick.model) ? turnPick.model : null,
         error: null,
         errorCode: null,
         pendingApprovals: [],
@@ -1957,7 +1960,6 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       patchMessages,
       patchSession,
       patchThinking,
-      pickOf,
       pushToolCall,
       requestPump,
       steerQueueFor,
@@ -2107,7 +2109,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         ...rt.persistentExtras,
         ...(wizardStateOverride ?? {}),
       };
+      const pick = pickOf(key);
       const run: PendingRun = {
+        pick,
         message: userMessage,
         chatHistory: sent.turns,
         historyIndices: sent.indices,
@@ -2136,13 +2140,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const usageStays =
         !regenerate &&
         !editUserTurn &&
-        (lastModel === pickOf(key).model || lastModel === hostCliTurnModel(pickOf(key).model));
+        (lastModel === pick.model || lastModel === hostCliTurnModel(pick.model));
       commit((draft) => {
         const cur = draft.get(key);
         if (!cur) return;
         draft.set(key, {
           ...cur,
           messages: [...history, userTurn, { role: "assistant", content: "", toolCalls: [] }],
+          keyPick: isSavedKeyPick(pick.model) ? pick.model : null,
           error: null,
           errorCode: null,
           pendingApprovals: [],

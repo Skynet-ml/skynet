@@ -4854,6 +4854,47 @@ test("a queued follow-up of a chat on credit stays on credit when a chat on a ke
   assert.deepEqual(await followUpBehind({}, { keyPick: KEY_PICK }), { composer: KEY_PICK, followUp: CREDIT_PICK });
 });
 
+/** Chat "b" waits for a free stream after a send on `sentOn`; the user then picks `later` in `pickedIn`. */
+async function waitsForAStream(sentOn: string, later: string, pickedIn: "b" | "d") {
+  const { agent, calls, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().setModel(sentOn));
+    for (const id of ["s1", "s2", "s3", "s4"]) {
+      await act(() => agent().openConversation(id, []));
+      await act(() => void agent().send("x"));
+    }
+    await act(() => agent().openConversation("b", []));
+    await act(() => void agent().send("waits"));
+    assert.equal(agent().status, "queued");
+    if (pickedIn === "d") await act(() => agent().openConversation("d", []));
+    await act(() => agent().setModel(later));
+    if (pickedIn === "d") await act(() => void agent().activateConversation("b"));
+    await act(() =>
+      calls[0]!.handlers.onDone!({ assistant_message: "hi", model: null, served_model: null, stats: null } as any),
+    );
+    await act(() => calls[0]!.close());
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)) as any);
+    assert.equal(calls.length, 5);
+    assert.equal(calls[4]!.req.conversation_id, "b");
+    const ranOn = askedModel();
+    await act(() => agent().openConversation("e", []));
+    await act(() => void agent().activateConversation("b"));
+    return { ranOn, composer: agent().model };
+  } finally {
+    await unmount();
+  }
+}
+
+test("a message that waits for a free stream runs on the pick it was sent with", async () => {
+  assert.equal((await waitsForAStream(KEY_PICK, CREDIT_PICK, "d")).ranOn, KEY_PICK);
+  assert.equal((await waitsForAStream(CREDIT_PICK, KEY_PICK, "d")).ranOn, CREDIT_PICK);
+});
+
+test("a pick made while a message waits is for the next message and stays in the chat", async () => {
+  assert.deepEqual(await waitsForAStream(KEY_PICK, CREDIT_PICK, "b"), { ranOn: KEY_PICK, composer: CREDIT_PICK });
+  assert.deepEqual(await waitsForAStream(CREDIT_PICK, KEY_PICK, "b"), { ranOn: CREDIT_PICK, composer: KEY_PICK });
+});
+
 test("a key picked by hand stays in the composer for a new chat", async () => {
   const { agent, act, unmount } = await mountHosted();
   try {
