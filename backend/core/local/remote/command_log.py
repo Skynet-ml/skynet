@@ -57,7 +57,8 @@ def _keyed_hash(command: Command) -> str:
         command: The command.
 
     Returns:
-        An HMAC with the vault key, which is not in the database.
+        An HMAC with the vault key, which is not in the database. It covers the command id too, so two commands with
+        the same content do not look the same.
 
     Raises:
         DomainError: 503 when there is no vault key.
@@ -65,7 +66,8 @@ def _keyed_hash(command: Command) -> str:
     if settings.byok_vault_key is None:
         raise DomainError("connectors.vault_not_configured", status=503)
     key = settings.byok_vault_key.get_secret_value().encode()
-    return hmac.new(key, f"skynet-remote/command-log\0{command.content_hash}".encode(), hashlib.sha256).hexdigest()
+    text = f"skynet-remote/command-log\0{command.command_id}\0{command.content_hash}"
+    return hmac.new(key, text.encode(), hashlib.sha256).hexdigest()
 
 
 def _state(row: RemoteControlCommandModel) -> str:
