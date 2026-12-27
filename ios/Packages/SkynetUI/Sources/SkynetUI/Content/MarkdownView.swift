@@ -83,6 +83,8 @@ private struct ListItemView: View {
         switch item.marker {
         case .bullet:
             SkynetText("•", color: ColorTokens.text2).accessibilityHidden(true)
+        case .continued:
+            SkynetText("•").hidden()
         case .number(let number):
             SkynetText("\(number).", color: ColorTokens.text2)
         case .task(let isDone):

@@ -40,6 +40,8 @@ struct MarkdownSource {
     private var styles: [OpenStyle] = []
     /// The places of each `[` or `![` without its end.
     private var brackets: [Range<Int>] = []
+    /// The starts of lines that no style, link or code goes across.
+    private(set) var breaks: [Int] = []
 
     /// More text can come at the end of this paragraph.
     private var canGrow = false
@@ -140,6 +142,7 @@ struct MarkdownSource {
         case UInt8(ascii: "\n"):
             var end = index + 1
             while end < paragraphEnd, MarkdownLine.isSpace(input[end]) || input[end] == UInt8(ascii: ">") { end += 1 }
+            if styles.isEmpty, brackets.isEmpty { breaks.append(index + 1) }
             copy(to: end)
             lineStart = end
         default:
@@ -243,9 +246,8 @@ struct MarkdownSource {
         let character = input[index]
         let count = input[index..<paragraphEnd].prefix { $0 == character }.count
         let end = index + count
-        guard canGrow else { return copy(to: end) }
         // The next characters decide if these open or close a style. `closeOpenSpans` closes the open ones.
-        if end == paragraphEnd { return hold() }
+        if end == paragraphEnd { return canGrow ? hold() : copy(to: end) }
         let before = index > lineStart ? input[index - 1] : UInt8(ascii: " ")
         let after = input[end]
         let isWordBefore = Self.isLetter(before), isWordAfter = Self.isLetter(after)

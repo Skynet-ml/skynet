@@ -2,7 +2,7 @@ import SwiftUI
 import Testing
 import UIKit
 import os
-@testable import SkynetUI
+import SkynetUI
 
 /// Draws the content blocks in the app. The tests of their logic are in the SkynetUI package.
 @Suite(.serialized) @MainActor struct ContentBlockTests {

@@ -10,18 +10,18 @@ enum MarkdownParser {
     private static let extensions: Void = cmark_gfm_core_extensions_ensure_registered()
 
     static func contents(
-        of text: ArraySlice<UInt8>, firstNumber: Int?, isStreaming: Bool
+        of text: ArraySlice<UInt8>, firstNumber: Int?, continuation: MarkdownContinuation? = nil, isStreaming: Bool
     ) -> [MarkdownBlock.Content] {
         guard !text.isEmpty else { return [] }
         let marked = MarkdownSource.markDefinitions(text)
-        let texts = read(marked, extensions: ["table"]) { TextFinder(source: marked).texts(in: $0) }
+        let texts = read(marked, extensions: ["table"]) { TextFinder(source: marked).blocks(in: $0).texts }
         let source = MarkdownSource(marked[...], texts: texts ?? [], isStreaming: isStreaming).output
         return read(source, extensions: ["table", "strikethrough", "autolink", "tasklist"]) {
-            Reader(source: source).contents(in: $0, depth: 0, firstNumber: firstNumber)
+            Reader(source: source, continuation: continuation).contents(in: $0, depth: 0, firstNumber: firstNumber, level: 0)
         } ?? []
     }
 
-    private static func read<Result>(_ source: [UInt8], extensions names: [String], _ use: (Node) -> Result) -> Result? {
+    static func read<Result>(_ source: [UInt8], extensions names: [String], _ use: (Node) -> Result) -> Result? {
         _ = extensions
         guard let parser = cmark_parser_new(CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE) else { return nil }
         defer { cmark_parser_free(parser) }
@@ -35,12 +35,19 @@ enum MarkdownParser {
     }
 }
 
-/// Finds the places that cmark reads as text.
-private struct TextFinder {
+typealias Node = UnsafeMutablePointer<cmark_node>
+
+/// Finds the blocks in the lines of a source, and the places that cmark reads as text.
+struct TextFinder {
     private let source: [UInt8]
     /// The start of each line, and the end of the source.
     private let lines: [Int]
     private var texts: [MarkdownSource.TextRange] = []
+    /// The first line of each paragraph, code block and other block without blocks in it.
+    private var starts: [Int] = []
+
+    /// The count of the lines. They have the numbers from 1.
+    var count: Int { lines.count - 1 }
 
     init(source: [UInt8]) {
         self.source = source
@@ -51,7 +58,7 @@ private struct TextFinder {
     }
 
     /// Goes over the tree with an iterator, because quotes and lists can nest deep.
-    func texts(in document: Node) -> [MarkdownSource.TextRange] {
+    func blocks(in document: Node) -> (starts: [Int], texts: [MarkdownSource.TextRange]) {
         var finder = self
         let iterator = cmark_iter_new(document)
         defer { cmark_iter_free(iterator) }
@@ -61,17 +68,20 @@ private struct TextFinder {
             case CMARK_NODE_DOCUMENT, CMARK_NODE_LIST, CMARK_NODE_ITEM, CMARK_NODE_BLOCK_QUOTE:
                 continue
             case CMARK_NODE_PARAGRAPH, CMARK_NODE_HEADING:
+                finder.addStart(of: node)
                 finder.addText(node)
             case CMARK_NODE_CODE_BLOCK, CMARK_NODE_HTML_BLOCK, CMARK_NODE_THEMATIC_BREAK:
+                finder.addStart(of: node)
                 finder.endLastText(at: lines[Int(cmark_node_get_start_line(node)) - 1])
                 continue
             default:
+                finder.addStart(of: node)
                 finder.addTable(node)
             }
             // Goes past the parts of the text.
             cmark_iter_reset(iterator, node, CMARK_EVENT_EXIT)
         }
-        return finder.texts
+        return (finder.starts, finder.texts)
     }
 
     private mutating func addText(_ node: Node) {
@@ -84,20 +94,41 @@ private struct TextFinder {
         add(from: start(of: node), to: end(of: last), canGrow: isParagraph)
     }
 
-    private mutating func addTable(_ table: Node) {
+    private mutating func addStart(of node: Node) {
+        let line = Int(cmark_node_get_start_line(node))
+        if line > 0 { starts.append(line) }
+    }
+
+    /// The place of a table is that of the paragraph that became its header, so its lines count from the end.
+    func headerLine(of table: Node) -> Int { lastLine(of: table) - rowCount(of: table) }
+
+    func header(of table: Node) -> [UInt8] {
+        let line = headerLine(of: table)
+        let start = line == Int(cmark_node_get_start_line(table)) ? start(of: table) : contentStart(of: line)
+        return Array(source[start..<end(of: line)].prefix { $0 != UInt8(ascii: "\n") })
+    }
+
+    private func rowCount(of table: Node) -> Int {
+        sequence(first: cmark_node_first_child(table)) { cmark_node_next($0) }.prefix { $0 != nil }.count
+    }
+
+    private func lastLine(of table: Node) -> Int {
         var last = Int(cmark_node_get_start_line(table))
         while last < Int(cmark_node_get_end_line(table)), !isBlank(last + 1) { last += 1 }
-        // The place of the table is that of the paragraph that became its header.
-        let rows = sequence(first: cmark_node_first_child(table)) { cmark_node_next($0) }.prefix { $0 != nil }.count
-        let header = last - rows
-        guard header >= Int(cmark_node_get_start_line(table)) else { return }
-        if header > Int(cmark_node_get_start_line(table)) {
+        return last
+    }
+
+    private mutating func addTable(_ table: Node) {
+        let first = Int(cmark_node_get_start_line(table))
+        let header = headerLine(of: table)
+        guard header >= first else { return }
+        if header > first {
             add(from: start(of: table), to: end(of: header - 1), canGrow: false)
             addCells(from: contentStart(of: header), line: header)
         } else {
             addCells(from: start(of: table), line: header)
         }
-        for line in header + 2..<max(last + 1, header + 2) { addCells(from: contentStart(of: line), line: line) }
+        for line in header + 2..<max(lastLine(of: table) + 1, header + 2) { addCells(from: contentStart(of: line), line: line) }
     }
 
     private mutating func addCells(from start: Int, line: Int) {
@@ -126,6 +157,12 @@ private struct TextFinder {
         texts.append(MarkdownSource.TextRange(range: last.range.lowerBound..<start, canGrow: false))
     }
 
+    func start(of line: Int) -> Int { lines[line - 1] }
+
+    func line(at offset: Int) -> Int {
+        lines.partitioningIndex { $0 > offset }
+    }
+
     private func start(of node: Node) -> Int {
         min(lines[Int(cmark_node_get_start_line(node)) - 1] + max(Int(cmark_node_get_start_column(node)) - 1, 0), source.count)
     }
@@ -136,36 +173,73 @@ private struct TextFinder {
         source[lines[line - 1]..<end(of: line)].firstIndex { !MarkdownLine.isSpace($0) && $0 != UInt8(ascii: ">") } ?? end(of: line)
     }
 
-    private func isBlank(_ line: Int) -> Bool {
+    func isBlank(_ line: Int) -> Bool {
         line >= lines.count || contentStart(of: line) == end(of: line) || source[contentStart(of: line)] == UInt8(ascii: "\n")
     }
 }
 
-private typealias Node = UnsafeMutablePointer<cmark_node>
+private extension [Int] {
+    /// The first index with a true condition, in a sorted list.
+    func partitioningIndex(where belongs: (Int) -> Bool) -> Int {
+        var low = 0, high = count
+        while low < high {
+            let middle = (low + high) / 2
+            if belongs(self[middle]) { high = middle } else { low = middle + 1 }
+        }
+        return low
+    }
+}
 
 private struct Reader {
     let source: [UInt8]
+    let continuation: MarkdownContinuation?
+    /// The lines that open the containers again are not in the text of the message.
+    let addedLines: Int
 
-    func contents(in parent: Node, depth: Int, firstNumber: Int? = nil) -> [MarkdownBlock.Content] {
+    init(source: [UInt8], continuation: MarkdownContinuation?) {
+        self.source = source
+        self.continuation = continuation
+        addedLines = continuation?.prelude(isInLine: false).count { $0 == UInt8(ascii: "\n") } ?? 0
+    }
+
+    /// - Parameter level: How many containers of the continuation are around this place, when all of them are.
+    func contents(in parent: Node, depth: Int, firstNumber: Int? = nil, level: Int?) -> [MarkdownBlock.Content] {
         var contents: [MarkdownBlock.Content] = []
         var firstNumber = firstNumber
+        let opened = continuation?.containers.count ?? 0
+        // The container or the block that the cut left open.
+        var isReopened = level.map { $0 < opened } ?? false
+        var openLeaf = level == opened ? continuation?.leaf : nil
         for node in children(of: parent) {
+            let next = isReopened ? level.map { $0 + 1 } : nil
+            // The lines that the cut added open it, not a line of the message.
+            if Int(cmark_node_get_start_line(node)) > addedLines { openLeaf = nil }
             switch cmark_node_get_type(node) {
             case CMARK_NODE_LIST:
-                contents += items(of: node, depth: depth, firstNumber: firstNumber)
+                contents += items(of: node, depth: depth, firstNumber: firstNumber, level: next)
                 firstNumber = nil
             case CMARK_NODE_BLOCK_QUOTE:
-                contents.append(depth < MarkdownParser.mostDepth
-                    ? .quote(blocks(in: node, depth: depth + 1)) : sourceCode(of: node))
+                guard depth < MarkdownParser.mostDepth else {
+                    contents += sourceCode(of: node)
+                    break
+                }
+                let blocks = blocks(in: node, depth: depth + 1, level: next)
+                if !blocks.isEmpty || !isReopened { contents.append(.quote(blocks)) }
             case CMARK_NODE_CODE_BLOCK:
                 let info = string(cmark_node_get_fence_info(node))
                 let language = info.split(whereSeparator: \.isWhitespace).first.map(String.init) ?? ""
-                contents.append(.code(CodeText(language: language, text: string(cmark_node_get_literal(node)))))
+                let code = CodeText(language: language, text: string(cmark_node_get_literal(node)))
+                if !code.chunks.isEmpty || openLeaf?.isCode != true { contents.append(.code(code)) }
+                openLeaf = nil
             case CMARK_NODE_HTML_BLOCK:
+                var html = rawString(cmark_node_get_literal(node))[...]
+                if openLeaf != nil, html.utf8.starts(with: MarkdownContinuation.htmlStart) {
+                    html = html.drop { $0 != "\n" }
+                }
                 var text = InlineText()
-                let html = string(cmark_node_get_literal(node)).trimmingCharacters(in: .whitespacesAndNewlines)
-                text.append(html, style: [], link: nil)
-                contents.append(.paragraph(text))
+                text.append(MarkdownSource.clean(String(html)).trimmingCharacters(in: .whitespacesAndNewlines), style: [], link: nil)
+                if !text.runs.isEmpty { contents.append(.paragraph(text)) }
+                openLeaf = nil
             case CMARK_NODE_HEADING:
                 let text = inlineText(of: node)
                 if !text.runs.isEmpty {
@@ -175,36 +249,47 @@ private struct Reader {
                 contents.append(.rule)
             default:
                 if name(of: node) == "table" {
-                    contents.append(.table(table(node)))
+                    let table = table(node, isContinued: openLeaf?.isTable == true)
+                    if !table.rows.isEmpty || !table.isContinued { contents.append(.table(table)) }
+                    openLeaf = nil
                 } else {
                     let text = inlineText(of: node)
                     if !text.runs.isEmpty { contents.append(.paragraph(text)) }
                 }
             }
+            isReopened = false
         }
         return contents
     }
 
-    private func blocks(in parent: Node, depth: Int) -> [MarkdownBlock] {
-        contents(in: parent, depth: depth).enumerated().map { MarkdownBlock(id: $0.offset, content: $0.element) }
+    private func blocks(in parent: Node, depth: Int, level: Int?) -> [MarkdownBlock] {
+        contents(in: parent, depth: depth, level: level).enumerated()
+            .map { MarkdownBlock(id: $0.offset, content: $0.element) }
     }
 
-    private func items(of list: Node, depth: Int, firstNumber: Int?) -> [MarkdownBlock.Content] {
-        guard depth < MarkdownParser.mostDepth else { return [sourceCode(of: list)] }
+    /// - Parameter level: The level in the first item, when that item is a container of the continuation.
+    private func items(of list: Node, depth: Int, firstNumber: Int?, level: Int?) -> [MarkdownBlock.Content] {
+        guard depth < MarkdownParser.mostDepth else { return sourceCode(of: list) }
         var number = firstNumber ?? Int(cmark_node_get_list_start(list))
+        if let level, case .item(_, _, let before?)? = continuation?.containers[level - 1] { number = before }
         let isOrdered = cmark_node_get_list_type(list) == CMARK_ORDERED_LIST
-        return children(of: list).map { item in
+        return children(of: list).enumerated().compactMap { index, item in
             defer { number += 1 }
-            let marker: MarkdownListItem.Marker = if name(of: item) == "tasklist" {
+            let isReopened = index == 0 && level != nil
+            let blocks = blocks(in: item, depth: depth + 1, level: isReopened ? level : nil)
+            if isReopened, blocks.isEmpty { return nil }
+            let marker: MarkdownListItem.Marker = if isReopened {
+                .continued
+            } else if name(of: item) == "tasklist" {
                 .task(isDone: cmark_gfm_extensions_get_tasklist_item_checked(item))
             } else {
                 isOrdered ? .number(number) : .bullet
             }
-            return .listItem(MarkdownListItem(marker: marker, blocks: blocks(in: item, depth: depth + 1)))
+            return .listItem(MarkdownListItem(marker: marker, blocks: blocks))
         }
     }
 
-    private func table(_ node: Node) -> MarkdownTable {
+    private func table(_ node: Node, isContinued: Bool) -> MarkdownTable {
         let count = Int(cmark_gfm_extensions_get_table_columns(node))
         let letters = cmark_gfm_extensions_get_table_alignments(node)
         let alignments = (0..<count).map { column -> MarkdownTable.Alignment in
@@ -217,15 +302,16 @@ private struct Reader {
         }
         var rows = children(of: node).map { row in children(of: row).map(inlineText) }
         let header = rows.isEmpty ? [] : rows.removeFirst()
-        return MarkdownTable(alignments: alignments, header: header, rows: rows)
+        return MarkdownTable(alignments: alignments, header: header, rows: rows, isContinued: isContinued)
     }
 
-    private func sourceCode(of node: Node) -> MarkdownBlock.Content {
+    private func sourceCode(of node: Node) -> [MarkdownBlock.Content] {
         let lines = source.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false)
-        let first = max(Int(cmark_node_get_start_line(node)) - 1, 0)
+        let first = max(Int(cmark_node_get_start_line(node)) - 1, addedLines)
         let last = min(max(Int(cmark_node_get_end_line(node)), first + 1), lines.count)
         let text = lines[min(first, last)..<last].joined(separator: [UInt8(ascii: "\n")])
-        return .code(CodeText(language: "", text: MarkdownSource.clean(String(decoding: Array(text), as: UTF8.self))))
+        let code = CodeText(language: "", text: MarkdownSource.clean(String(decoding: Array(text), as: UTF8.self)))
+        return code.chunks.isEmpty ? [] : [.code(code)]
     }
 
     /// Goes over the tree with an iterator, because styles can nest thousands of levels.
@@ -256,7 +342,8 @@ private struct Reader {
             case CMARK_NODE_TEXT, CMARK_NODE_HTML_INLINE:
                 add(string(cmark_node_get_literal(node)))
             case CMARK_NODE_SOFTBREAK:
-                add(" ")
+                // The first line of a paragraph that was cut has no text.
+                if !result.runs.isEmpty { add(" ") }
             case CMARK_NODE_LINEBREAK:
                 add("\n")
             case CMARK_NODE_CODE:

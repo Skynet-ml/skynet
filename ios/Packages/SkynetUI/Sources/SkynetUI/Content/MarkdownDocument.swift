@@ -22,23 +22,32 @@ public struct MarkdownDocument: Sendable {
 
     /// The blocks before this one do not change again.
     private var settledCount = 0
-    private var state = State()
+    private var state: State
     /// The last line, without its end.
     private var line: [UInt8] = []
     private var offset = 0
     private var skipsLineFeed = false
+    private let limits: MarkdownLimits
 
-    /// A longer line is cut. It keeps one line without an end inside the limits.
-    static let longestLineBytes = 16 * 1024
-    static let longestSegmentBytes = 32 * 1024
-    static let mostTableLines = 200
     static let mostTableColumns = 64
     static let mostNesting = 32
 
-    public init() {}
+    public init() {
+        self.init(limits: MarkdownLimits())
+    }
+
+    init(limits: MarkdownLimits) {
+        self.limits = limits
+        state = State(limits: limits)
+    }
 
     /// A text that does not grow.
     public init(_ text: String) {
+        self.init(text, limits: MarkdownLimits())
+    }
+
+    init(_ text: String, limits: MarkdownLimits) {
+        self.init(limits: limits)
         read(text)
         finish()
     }
@@ -77,12 +86,12 @@ public struct MarkdownDocument: Sendable {
                     continue
                 }
                 // The cut must not be inside a UTF-8 character.
-                if line.count >= Self.longestLineBytes, byte & 0xC0 != 0x80 {
+                if line.count >= limits.lineBytes, byte & 0xC0 != 0x80 {
                     endLine(hasLineEnd: false, closed: &closed)
                 }
                 var end = index + 1
                 while end < bytes.count, bytes[end] != UInt8(ascii: "\n"), bytes[end] != UInt8(ascii: "\r"),
-                      line.count + end - index < Self.longestLineBytes { end += 1 }
+                      line.count + end - index < limits.lineBytes { end += 1 }
                 line.append(contentsOf: bytes[index..<end])
                 index = end
             }
@@ -92,7 +101,7 @@ public struct MarkdownDocument: Sendable {
     }
 
     private mutating func endLine(hasLineEnd: Bool, closed: inout [MarkdownBlock]) {
-        state.add(line, at: offset, hasLineEnd: hasLineEnd, closed: &closed)
+        state.add(line[...], at: offset, hasLineEnd: hasLineEnd, closed: &closed)
         offset += line.count + (hasLineEnd ? 1 : 0)
         line.removeAll(keepingCapacity: true)
     }
@@ -102,7 +111,7 @@ public struct MarkdownDocument: Sendable {
         var open: [MarkdownBlock] = []
         var tail = state
         if !line.isEmpty, !(isStreaming && state.hides(line)) {
-            tail.add(line, at: offset, hasLineEnd: false, closed: &open)
+            tail.add(line[...], at: offset, hasLineEnd: false, closed: &open)
         }
         tail.segment?.appendBlocks(to: &open, isStreaming: isStreaming)
         add(open)
@@ -132,33 +141,74 @@ private struct State: Sendable {
         let number: Int
     }
 
+    let limits: MarkdownLimits
     var segment: MarkdownSegment?
     /// Set while the last segment is an item of an ordered list.
     private var list: ListEnd?
 
-    mutating func add(_ bytes: [UInt8], at offset: Int, hasLineEnd: Bool, closed: inout [MarkdownBlock]) {
-        let line = MarkdownLine(bytes[...])
-        var tableHead: [UInt8]?
-        if segment != nil {
-            switch segment!.add(line, hasLineEnd: hasLineEnd) {
-            case .open:
-                return
-            case .ended:
-                segment?.appendBlocks(to: &closed, isStreaming: false)
-                segment = nil
-                return
-            case .startsNext(let head):
-                let count = closed.count
-                segment?.appendBlocks(to: &closed, isStreaming: false)
-                segment = nil
-                if let head, closed.count > count, case .table = closed[closed.count - 1].content { tableHead = head }
-            }
-        }
-        if !line.isBlank { open(line, tableHead: tableHead, at: offset, hasLineEnd: hasLineEnd) }
+    init(limits: MarkdownLimits) {
+        self.limits = limits
     }
 
-    private mutating func open(_ line: MarkdownLine, tableHead: [UInt8]?, at offset: Int, hasLineEnd: Bool) {
-        var next = MarkdownSegment(line, tableHead: tableHead, at: offset, hasLineEnd: hasLineEnd)
+    mutating func add(_ bytes: ArraySlice<UInt8>, at offset: Int, hasLineEnd: Bool, closed: inout [MarkdownBlock]) {
+        let line = MarkdownLine(bytes)
+        switch segment?.add(line, hasLineEnd: hasLineEnd) {
+        case .open:
+            return
+        case .ended:
+            close(&closed)
+            return
+        case .startsNext:
+            close(&closed)
+        case .needsCut(let place):
+            guard let (rest, continuation) = segment?.cut(place) else {
+                segment?.appendLine(line, hasLineEnd: hasLineEnd)
+                return
+            }
+            var start = segment.map { $0.start + $0.size } ?? offset
+            close(&closed)
+            let endsItem = line.isBlank && continuation.endsInEmptyItem
+            goOn(continuation, endsItem: endsItem, isInLine: place == .inLine, at: place == .inLine ? offset : start)
+            if place == .inLine {
+                segment?.appendRest(bytes, hasLineEnd: hasLineEnd)
+                return
+            }
+            for line in rest.split(separator: UInt8(ascii: "\n"), omittingEmptySubsequences: false).dropLast() {
+                add(line, at: start, hasLineEnd: true, closed: &closed)
+                start += line.count + 1
+            }
+            add(bytes, at: offset, hasLineEnd: hasLineEnd, closed: &closed)
+            return
+        case nil:
+            break
+        }
+        if !line.isBlank { open(line, at: offset, hasLineEnd: hasLineEnd) }
+    }
+
+    private mutating func close(_ closed: inout [MarkdownBlock]) {
+        let count = closed.count
+        segment?.appendBlocks(to: &closed, isStreaming: false)
+        segment = nil
+        // Another block after the item ends its list.
+        if closed.count > count, case .listItem? = closed.last?.content { return }
+        if closed.count > count { list = nil }
+    }
+
+    private mutating func goOn(
+        _ continuation: MarkdownContinuation, endsItem: Bool, isInLine: Bool, at offset: Int
+    ) {
+        list = nil
+        if case .item(_, let delimiter, let number?)? = continuation.containers.first {
+            list = ListEnd(delimiter: delimiter, number: number)
+        }
+        var continuation = continuation
+        if endsItem { continuation.containers.removeLast() }
+        guard isInLine || !continuation.isEmpty else { return }
+        segment = MarkdownSegment(continuation, isInLine: isInLine, at: offset, limits: limits)
+    }
+
+    private mutating func open(_ line: MarkdownLine, at offset: Int, hasLineEnd: Bool) {
+        var next = MarkdownSegment(line, at: offset, hasLineEnd: hasLineEnd, limits: limits)
         if case .listItem(let marker) = next.kind, let number = marker.number {
             // CommonMark counts from the first number of the list.
             if let list, list.delimiter == marker.delimiter { next.number = list.number + 1 }

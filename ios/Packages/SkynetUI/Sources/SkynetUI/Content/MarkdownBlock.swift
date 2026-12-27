@@ -44,6 +44,8 @@ public struct MarkdownListItem: Equatable, Sendable {
         case bullet
         case number(Int)
         case task(isDone: Bool)
+        /// The item before this one goes on. A very long item has more than one part.
+        case continued
     }
 
     public let marker: Marker
@@ -56,6 +58,8 @@ public struct MarkdownTable: Equatable, Sendable {
     public let alignments: [Alignment]
     public let header: [InlineText]
     public let rows: [[InlineText]]
+    /// The table before this one goes on. Its header shows again, or is empty when it is very long.
+    public let isContinued: Bool
 
     enum Side { case left, center, right }
 

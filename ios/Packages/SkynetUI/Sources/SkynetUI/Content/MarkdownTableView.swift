@@ -9,11 +9,13 @@ struct MarkdownTableView: View {
     var body: some View {
         ScrollView(.horizontal) {
             Grid(alignment: .topLeading, horizontalSpacing: SpacingTokens.lg, verticalSpacing: SpacingTokens.sm) {
-                GridRow {
-                    ForEach(table.header.indices, id: \.self) { column in
-                        cell(table.header[column], column: column, style: TypeTokens.label)
-                            .accessibilityAddTraits(.isHeader)
-                            .gridColumnAlignment(columnAlignment(column))
+                // The next part of a table with a very long header has no header.
+                if table.header.contains(where: { !$0.runs.isEmpty }) {
+                    GridRow {
+                        ForEach(table.header.indices, id: \.self) { column in
+                            cell(table.header[column], column: column, style: TypeTokens.label)
+                                .accessibilityAddTraits(.isHeader)
+                            }
                     }
                 }
                 ForEach(table.rows.indices, id: \.self) { row in
@@ -35,6 +37,7 @@ struct MarkdownTableView: View {
         WidthLimit(width: widestCell) {
             InlineTextView(text, style: style, alignment: lineAlignment(column, in: text.direction))
         }
+        .gridColumnAlignment(columnAlignment(column))
     }
 
     private func columnAlignment(_ column: Int) -> HorizontalAlignment {

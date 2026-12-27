@@ -113,14 +113,18 @@ import Testing
     @Test func segmentsGiveTheBlocksOfTheWholeText() {
         let lines = [
             "- item", "  more", "  - inner", "    deep", "1. one", "2. two", "   three", "* star", "text", "**bold**", "# title", "> quote",
-            "> - in", "***", "", "", "", "| a | b |", "|---|---|", "---", "    indented", "~~~", "- [ ] task",
+            "> - in", "***", "", "", "", "| a | b |", "|---|---|", "---", "    indented", "~~~", "- [ ] task", "      ---", "  ~~~",
+            "- ", "1.", "> ", "> ~~~", "- ```", "===", "  ---",
         ]
-        var random = SeededRandom(state: 11)
-        for _ in 0..<2000 {
+        var random = SeededRandom(state: Self.fuzzSeed &+ 11)
+        for _ in 0..<Self.fuzzCount * 5 {
             let text = (0..<Int.random(in: 1...12, using: &random)).map { _ in lines.randomElement(using: &random)! }
                 .joined(separator: "\n")
             let whole = MarkdownParser.contents(of: Array(text.utf8)[...], firstNumber: nil, isStreaming: false)
-            #expect(MarkdownDocument(text).blocks.map(\.content) == whole, "\(text)")
+            let blocks = MarkdownDocument(text).blocks
+            if blocks.map(\.content) == whole { continue }
+            // An item or indented code can have two parts, when only cmark knows that it starts there.
+            #expect(flow(blocks) == flow(whole.map { MarkdownBlock(id: 0, content: $0) }), "\(text)")
         }
     }
 
@@ -238,12 +242,12 @@ import Testing
     /// Lines in quotes and lists that open and close, with a formula in each text line.
     ///
     /// - Returns: The text, and the same text with a plain word for each formula.
-    static func containerText(_ random: inout SeededRandom) -> (text: String, plain: String) {
+    static func containerText(_ random: inout SeededRandom, lines count: ClosedRange<Int> = 2...7) -> (text: String, plain: String) {
         let prefixes = ["", "", "> ", "> ", "- ", "1. ", "  ", "   ", "    ", "> > ", "> - ", "- > ", "  - ", "  > ", ">", "      "]
         let lines = ["```", "```", "~~~", "~~~ py", "| a | b |", "|---|---|", "| @ | **c** |", "", "", "# @", "[x]: https://a.b", "$$", "@", "@ **b** c",
                      "@ _c_ `d` e", "**@ b** x", "[@](https://a.b) x", "<https://a.b> @", "&amp; @"]
         var text = "", plain = ""
-        for number in 0..<Int.random(in: 2...7, using: &random) {
+        for number in 0..<Int.random(in: count, using: &random) {
             let line = prefixes.randomElement(using: &random)! + lines.randomElement(using: &random)!
             text += (number > 0 ? "\n" : "") + line.replacing("@", with: "\\(\(number)*b*\(number)\\)")
             plain += (number > 0 ? "\n" : "") + line.replacing("@", with: "F\(number)F")
@@ -260,8 +264,9 @@ import Testing
         var random = SeededRandom(state: Self.fuzzSeed)
         for _ in 0..<Self.fuzzCount {
             let (text, plain) = Self.containerText(&random)
-            // A formula between two `$$` holds the other formulas as its text.
-            if hasOpenSyntax(plain) || text.contains("$$") { continue }
+            // A formula between two `$$` or in a code span is no formula.
+            let isInCodeSpan = characters(MarkdownDocument(plain).blocks).contains { $0.hasPrefix("F ") && $0.hasSuffix(" 8") }
+            if hasOpenSyntax(plain) || text.contains("$$") || isInCodeSpan { continue }
             let expected = pieces(MarkdownDocument(plain).blocks).map { piece in
                 var piece = piece
                 for number in 0..<7 {
@@ -283,6 +288,104 @@ import Testing
             #expect(stream.blocks == MarkdownDocument(text).blocks, "\(text.debugDescription)")
             if !hasOpenSyntax(text) { expectNoJump(text) }
         }
+    }
+
+    /// Small limits, so that cuts come in each kind of block. They change no text, style, number or kind.
+    @Test func smallSegmentsGiveTheBlocksOfTheWholeText() {
+        var random = SeededRandom(state: Self.fuzzSeed &+ 2000)
+        for _ in 0..<Self.fuzzCount {
+            let text = (0..<Int.random(in: 1...4, using: &random)).map { _ in
+                Self.containerText(&random, lines: 1...6).text.replacing("$$", with: "$") + "\n" + Self.longBlock(&random)
+            }.joined(separator: "\n")
+            let whole = MarkdownDocument(text).blocks
+            if hasLongCodeSpan(whole) { continue }
+            var limits = MarkdownLimits()
+            limits.segmentBytes = [64, 120, 300].randomElement(using: &random)!
+            limits.tableLines = 3
+            limits.headerBytes = [10, 1024].randomElement(using: &random)!
+            let parts = MarkdownDocument(text, limits: limits).blocks
+            let (expected, found) = (flow(whole), flow(parts))
+            if found != expected {
+                let place = zip(found, expected).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? min(found.count, expected.count)
+                Issue.record("\(limits.segmentBytes) \(text.debugDescription) at \(place): \(found.dropFirst(place).prefix(2)) and not \(expected.dropFirst(place).prefix(2))")
+            }
+            #expect(Set(parts.map(\.id)).count == parts.count, "\(text.debugDescription)")
+            var stream = MarkdownDocument(limits: limits)
+            for piece in text.split(separator: " ", omittingEmptySubsequences: false) { stream.append(piece + " ") }
+            stream.finish()
+            #expect(stream.blocks == MarkdownDocument(text + " ", limits: limits).blocks, "\(text.debugDescription)")
+        }
+    }
+
+    /// A cut inside a line, also in the middle of a word.
+    @Test func cutLinesKeepTheirTextAndContainer() {
+        var random = SeededRandom(state: Self.fuzzSeed &+ 3000)
+        for _ in 0..<Self.fuzzCount {
+            var text = Self.containerText(&random, lines: 2...8).plain.filter { !"*`_|[]<>&$;:/.".contains($0) || $0 == ">" }
+            text = text.replacing("F", with: "F" + String(repeating: "word ", count: Int.random(in: 0...12, using: &random)))
+            var limits = MarkdownLimits()
+            limits.lineBytes = 40
+            limits.segmentBytes = 100
+            let (found, expected) = (flow(MarkdownDocument(text, limits: limits).blocks), flow(MarkdownDocument(text).blocks))
+            if found != expected {
+                let place = zip(found, expected).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? min(found.count, expected.count)
+                Issue.record("\(text.debugDescription) at \(place): \(found.dropFirst(place).prefix(2)) and not \(expected.dropFirst(place).prefix(2))")
+            }
+        }
+    }
+
+    /// The text of all blocks in their containers. The parts of one block are one again.
+    /// A cut in a title of some lines makes a paragraph of the first part, so both are text here.
+    private func flow(_ blocks: [MarkdownBlock]) -> [String] {
+        var result: [String] = []
+        func add(_ place: String, _ text: [String]) {
+            let text = text.filter { !$0.allSatisfy(\.isWhitespace) && $0.first?.isWhitespace != true }.joined(separator: ",")
+            if text.isEmpty, result.last?.hasPrefix(place + "\t") == true { return }
+            if let last = result.last, last == place + "\t" { result[result.count - 1] += text } else if let last = result.last, last.hasPrefix(place + "\t") { result[result.count - 1] += "," + text } else { result.append(place + "\t" + text) }
+        }
+        func inline(_ text: InlineText) -> [String] {
+            text.runs.flatMap { run in run.text.map { "\($0)\(run.style.rawValue)" } }
+        }
+        func read(_ blocks: [MarkdownBlock], in path: String) {
+            for block in blocks {
+                switch block.content {
+                case .heading(_, let text): add(path + " text ", inline(text))
+                case .paragraph(let text): add(path + " text ", inline(text))
+                case .quote(let blocks): read(blocks, in: path + ">")
+                case .code(let code): add(path + " code \(code.language) ", code.text.map(String.init))
+                case .rule: result.append(path + " rule")
+                case .listItem(let item):
+                    if item.marker != .continued { result.append(path + " item \(outline(item.marker))") }
+                    read(item.blocks, in: path + "-")
+                case .table(let table):
+                    if !table.isContinued { result.append(path + " header \(table.header.map(inline))") }
+                    for row in table.rows { result.append(path + " row \(row.map(inline))") }
+                }
+            }
+        }
+        read(blocks, in: "")
+        return result
+    }
+
+    /// A block of some lines in a container.
+    private static func longBlock(_ random: inout SeededRandom) -> String {
+        let (first, next) = [("", ""), ("> ", "> "), ("- ", "  "), ("7. ", "   "), ("> - ", ">   "), ("- a\n  > ", "  > "), ("  1)  ", "      ")]
+            .randomElement(using: &random)!
+        let count = Int.random(in: 1...9, using: &random)
+        let lines: [String] = switch Int.random(in: 0..<6, using: &random) {
+        case 0: ["| h | *i* |", "|--:|---|"] + (0..<count).map { "| \($0) | \\(a_\($0)\\) |" }
+        case 1: ["```py"] + (0..<count).map { $0 % 4 == 3 ? "" : "x = \($0) # *a* | b" } + ["```", "after"]
+        case 2: (0..<count).map { "text \($0) **bold** and _it_ [l](https://a.b)" }
+        case 3: ["a", ""] + (0..<count).map { "    code \($0) *a*" } + ["", "b"]
+        case 4: ["<div>"] + (0..<count).map { "<p a=\"*b*\">*\($0)*</p>" } + ["", "b"]
+        default: (0..<count).flatMap { ["3. item \($0)", $0 % 2 == 0 ? "   more" : ""] }
+        }
+        return first + lines.joined(separator: "\n" + next)
+    }
+
+    /// Whether a code span can go over some lines. There is no good cut in it.
+    private func hasLongCodeSpan(_ blocks: [MarkdownBlock]) -> Bool {
+        pieces(blocks).contains { !$0.hasPrefix("code") && $0.contains("```") }
     }
 
     /// Whether the text has a code span, formula or table that starts and never ends. It shows as text only at the end.
@@ -382,6 +485,32 @@ import Testing
         #expect(tables.flatMap(\.rows).map { $0[0].text } == (0..<1000).map(String.init))
     }
 
+    /// A cut in a long block of a quote or an item does not change what comes after it.
+    @Test(arguments: [
+        ("1. Create:\n   ```py\n", "   "), ("- a\n  > ```py\n", "  > "), ("> ~~~ py\n", "> "), ("> - ```py\n", ">   "),
+    ])
+    func longCodeInAContainerStaysCode(start: String, prefix: String) {
+        let code = (0..<4000).map { "x = \($0)  # **a**" }
+        let closer = start.contains("~") ? "~~~" : "```"
+        let text = start + code.map { prefix + $0 + "\n" }.joined() + prefix + closer + "\n" + prefix + "in **it**\n\nNext **step**\n"
+        let blocks = MarkdownDocument(text).blocks
+        #expect(blocks.last?.inline?.text == "Next step")
+        let shown = pieces(blocks)
+        #expect(shown.filter { $0.hasPrefix("code ") }.map { $0.dropFirst(5) }.joined(separator: "\n") == code.joined(separator: "\n"))
+        #expect(shown.filter { $0.hasPrefix("text ") } == (start.hasPrefix("1") ? ["text Create:"] : start.hasPrefix("- a") ? ["text a"] : [])
+            + ["text in it", "text Next step"])
+    }
+
+    @Test(arguments: ["", "> ", "- ", "> 1. "], [2, 1500]) func longTableInAContainerStaysATable(prefix: String, headSize: Int) {
+        let next = String(prefix.map { $0 == ">" ? ">" : " " })
+        let head = "| n | \(String(repeating: "v", count: headSize)) |"
+        let rows = (0..<900).map { "\(next)| \($0) | *x* |\n" }.joined()
+        let shown = pieces(MarkdownDocument("\(prefix)\(head)\n\(next)|--:|---|\n\(rows)\nend").blocks)
+        #expect(shown.filter { $0.hasPrefix("text") } == ["text end"])
+        let numbers = shown.compactMap { $0.hasPrefix("cell ") ? Int($0.dropFirst(5)) : nil }
+        #expect(numbers == Array(0..<900))
+    }
+
     @Test func longCodeKeepsItsText() {
         let code = (0..<5000).map { "line \($0)" }.joined(separator: "\n") + "\n" + String(repeating: "א", count: 100_000)
         guard case .code(let block)? = MarkdownDocument("```text\n\(code)\n```\n").blocks.first?.content else {
@@ -451,6 +580,7 @@ import Testing
     private func outline(_ marker: MarkdownListItem.Marker) -> String {
         switch marker {
         case .bullet: "-"
+        case .continued: "+"
         case .number(let number): "\(number)."
         case .task(let isDone): isDone ? "[x]" : "[ ]"
         }
