@@ -11,6 +11,9 @@ struct DevelopmentMenu: View {
             MeasurementButton()
             Button("Show the base parts") { showsBaseParts = true }
                 .sheet(isPresented: $showsBaseParts) { BasePartsView() }
+            #if DEBUG
+            RemoteKeyCheckButton()
+            #endif
         }
         .frame(maxWidth: .infinity)
     }
