@@ -1,0 +1,86 @@
+import SkynetCore
+import Testing
+
+@testable import Skynet
+
+@MainActor
+struct ComputerPanelsTests {
+    let world = World()
+
+    private var context: ComputerPanelContext {
+        ComputerPanelContext(
+            computer: World.studio, chatID: "chat", relay: NoRelay(), unlock: world.unlock, hasConsent: true)
+    }
+
+    private func fakePanels() -> ComputerPanels { ComputerPanels(context: context) { FakePanel(context: $1) } }
+
+    private func policy(
+        supported: Set<ComputerCommandGroup> = Set(ComputerCommandGroup.allCases),
+        allowed: Set<ComputerCommandGroup> = Set(ComputerCommandGroup.allCases)
+    ) -> ComputerPolicy {
+        ComputerPolicy(highestMode: .supervised, supportedGroups: supported, allowedGroups: allowed)
+    }
+
+    @Test func aPanelThatIsOffIsNotThere() {
+        let panels = fakePanels()
+        #expect(panels.visible.isEmpty)
+        panels.update(policy: policy())
+        #expect(panels.visible == [.controls, .changes, .tasks, .attachments, .terminal, .files, .git])
+        panels.update(policy: policy(supported: [.chats, .changes, .git], allowed: [.chats, .changes, .files]))
+        #expect(panels.visible == [.changes])
+        panels.open(.git)
+        #expect(panels.current == nil)
+        #expect(panels.entry(.git) == nil)
+    }
+
+    @Test func aPanelThatIsTurnedOffClosesAndForgets() throws {
+        let panels = fakePanels()
+        panels.update(policy: policy())
+        panels.context.draftFiles = FakeFiles()
+        let changes = try #require(panels.entry(.changes) as? FakePanel)
+        let files = try #require(panels.entry(.files) as? FakePanel)
+        changes.context.open(.files, item: "src/main.py:12")
+        #expect(panels.current == .files)
+        #expect(files.items == ["src/main.py:12"])
+        panels.update(policy: policy(allowed: [.changes]))
+        #expect(panels.current == nil)
+        #expect(panels.context.draftFiles == nil)
+        #expect(panels.entry(.changes) === changes)
+    }
+
+    @Test func aPanelHearsOnlyTheChangesThatItCanUse() throws {
+        let panels = fakePanels()
+        panels.update(policy: policy())
+        let tasks = try #require(panels.entry(.tasks) as? FakePanel)
+        #expect(tasks.changes == 1)
+        panels.update(connection: .connected)
+        panels.update(connection: .connected)
+        #expect(tasks.changes == 2)
+        var status = ComputerChatStatus(mode: .supervised, turnID: "t1")
+        panels.update(status: status)
+        #expect(tasks.changes == 3)
+        status.answeredBy = ["a": "b"]
+        panels.update(status: status)
+        #expect(tasks.changes == 3)
+        #expect(tasks.context.status == status)
+        panels.update(hasConsent: false)
+        #expect(tasks.changes == 4)
+        tasks.badge = 2
+        (panels.entry(.changes) as? FakePanel)?.badge = 1
+        #expect(panels.badge == 3)
+    }
+
+    @Test func eachPanelHasAStub() {
+        let stubs = ComputerPanels(context: context)
+        stubs.update(policy: policy())
+        #expect(stubs.visible == ComputerPanel.allCases)
+        #expect(stubs.badge == 0)
+        #expect(stubs.entry(.controls) is ComputerControlsEntry)
+        #expect(stubs.entry(.changes) is ComputerChangesEntry)
+        #expect(stubs.entry(.tasks) is ComputerTasksEntry)
+        #expect(stubs.entry(.attachments) is ComputerAttachmentsEntry)
+        #expect(stubs.entry(.terminal) is ComputerTerminalEntry)
+        #expect(stubs.entry(.files) is ComputerFilesEntry)
+        #expect(stubs.entry(.git) is ComputerGitEntry)
+    }
+}
