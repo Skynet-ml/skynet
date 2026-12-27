@@ -629,6 +629,10 @@ def account_devices(
 ) -> list[tuple[RemoteComputerModel, list[tuple[RemotePhoneModel, bool]]]]:
     """List each computer of an account with its phones, for the web.
 
+    A computer that a key change detached is left out, because nobody can act
+    on it. Its removals stay unconfirmed: if the old key comes back, that
+    computer still learns which phones it must delete.
+
     Args:
         session: Open session.
         username: The account.
@@ -640,7 +644,7 @@ def account_devices(
     phones = _open_phones(session, username, now)
     computers = session.scalars(
         select(RemoteComputerModel)
-        .where(RemoteComputerModel.username == username)
+        .where(RemoteComputerModel.username == username, RemoteComputerModel.link_id != _NO_LINK)
         .order_by(RemoteComputerModel.name, RemoteComputerModel.id)
     ).all()
     return [(computer, [entry for entry in phones if entry[0].computer_id == computer.id]) for computer in computers]

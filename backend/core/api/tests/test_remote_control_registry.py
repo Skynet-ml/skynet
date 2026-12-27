@@ -30,7 +30,8 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...config import app_env, settings
-from ...notifications.catalog import PHONE_PAIRED
+from ...notifications import dispatch
+from ...notifications.catalog import BUDGET_NEAR, CHANNELS, IOS, PHONE_PAIRED
 from ...remote_control import pairing, registry
 from ...storage.models import (
     ApiTokenModel,
@@ -38,6 +39,7 @@ from ...storage.models import (
     DesktopLinkModel,
     DesktopTokenModel,
     NotificationModel,
+    NotificationPreferenceModel,
     RemoteAuditModel,
     RemoteComputerModel,
     RemotePhoneModel,
@@ -651,6 +653,25 @@ def test_the_person_gets_an_email_and_an_inbox_notice(harness: Any, mailbox: Mai
     assert [phone["removed"] for phone in _devices(client)[0]["phones"]] == [False]
 
 
+def test_the_notice_goes_to_no_channel_that_leaves_the_app(harness: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The names go only into the security email and the inbox, also when a stored row asks for each channel."""
+    client, engine = harness
+    asked: list[str] = []
+    monkeypatch.setattr(dispatch, "get_channel", asked.append)
+    everywhere = dict.fromkeys(CHANNELS, True)
+    with Session(engine) as session, session.begin():
+        session.add(NotificationPreferenceModel(username=ALICE, channel_grid={PHONE_PAIRED: everywhere}))
+    monkeypatch.setattr("core.notifications.preferences._engine", engine)
+    _paired(client, engine)
+    assert asked == []
+    with Session(engine) as session:
+        notice = session.scalars(select(NotificationModel)).one()
+        assert (notice.event_type, notice.in_inbox, notice.deliveries) == (PHONE_PAIRED, True, {})
+    # The same probe does see an event that has channels.
+    dispatch.notify(ALICE, BUDGET_NEAR)
+    assert IOS in asked
+
+
 # --- Removal ---
 
 
@@ -751,8 +772,17 @@ def test_one_link_holds_one_computer(harness: Any) -> None:
     seen = client.get("/remote-control/computers", headers=phone.headers).json()
     assert [row["paired"] for row in seen] == [False, False]
     rows = {row["id"]: row for row in _devices(client)}
-    assert {name: row["enabled"] for name, row in rows.items()} == {old.id: False, new.id: True, bystander_key.id: True}
-    assert [(row["id"], row["removed"]) for row in rows[old.id]["phones"]] == [(pairing_id, True)]
+    # Nobody can act on the detached computer or its phones, so the web leaves them out.
+    assert {name: (row["enabled"], row["phones"]) for name, row in rows.items()} == {
+        new.id: (True, []),
+        bystander_key.id: (True, []),
+    }
+    with Session(engine) as session:
+        detached = session.get_one(RemoteComputerModel, (ALICE, old.id))
+        assert (detached.enabled, detached.link_id) == (False, "")
+        ended = session.get_one(RemotePhoneModel, pairing_id)
+        assert ended.removed_at is not None
+        assert ended.removal_confirmed_at is None
     audit = _audit(engine)
     assert audit.count(("computer", old.id, "turn_off")) == audit.count(("computer", old.id, "remove")) == 1
     path = f"/remote-control/computers/{bystander_key.id}/phones"
@@ -761,6 +791,9 @@ def test_one_link_holds_one_computer(harness: Any) -> None:
     assert _register(client, link, old).status_code == 200
     phones = client.get(f"/remote-control/computers/{old.id}/phones", headers=link.headers).json()
     assert [(row["id"], row["removed"]) for row in phones] == [(pairing_id, True)]
+    back = {row["id"]: row["phones"] for row in _devices(client)}
+    assert [row["removed"] for row in back[old.id]] == [True]
+    assert new.id not in back
 
 
 def test_key_changes_use_one_place_and_a_refused_key_changes_nothing(harness: Any) -> None:
@@ -972,9 +1005,10 @@ def test_one_link_keeps_one_computer_when_two_keys_register_and_a_phone_pairs(da
     )
     assert answers[0] == 200
     assert max(answers) < 500
-    rows = {row["id"]: row for row in _devices(client)}
-    assert (rows[first.id]["enabled"], rows[second.id]["enabled"]) == (False, True)
-    assert all(row["removed"] for row in rows[first.id]["phones"])
+    assert [(row["id"], row["enabled"], row["phones"]) for row in _devices(client)] == [(second.id, True, [])]
+    with Session(database) as session:
+        assert session.get_one(RemoteComputerModel, (ALICE, first.id)).enabled is False
+        assert all(session.scalars(select(RemotePhoneModel.removed_at.is_not(None))))
 
 
 def test_one_challenge_passes_one_time_when_used_together(database: Engine) -> None:
