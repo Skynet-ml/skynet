@@ -157,6 +157,7 @@ def phones(monkeypatch: pytest.MonkeyPatch, clock: _Clock) -> Iterator[app_termi
     """
     monkeypatch.setenv("SHELL", "/bin/sh")
     monkeypatch.setattr(app_terminal, "_PHONE_SWEEP_SECONDS", 0.1)
+    monkeypatch.setattr(app_terminal, "_HOLD_SECONDS", 0.0, raising=False)
     stub = bridge_tests.stub_module
     built = {"terminal": terminal_handler}
     monkeypatch.setattr(bridge_tests, "stub_module", lambda name: built.get(name) or stub(name))
@@ -339,12 +340,16 @@ async def test_an_older_follower_sends_nothing_after_a_new_read(desk: _Desk, mon
     pushed: list[Any] = []
     [session] = desk.world.bridge._sessions()
     monkeypatch.setattr(session, "push", pushed.extend)
-    shell.feed(b"new")
+    before = (shell.sent, shell.live_from)
+    # So much that the older follower would find a gap.
+    shell.feed(b"x" * 50_000 + b"new")
     await asyncio.sleep(0.3)
     assert pushed == []
+    # It also reads nothing: a read takes a part of the rate limit, and a gap makes the output old.
+    assert (shell.sent, shell.live_from) == before
     waiting[0]()
     await until(lambda: pushed)
-    assert [(event["data"], event["position"]) for event in pushed] == [("new", followed["position"] + 3)]
+    assert [(event["data"][-4:], event["position"]) for event in pushed] == [("xnew", followed["position"] + 50_003)]
 
 
 async def test_a_quiet_terminal_needs_the_command_key(desk: _Desk) -> None:

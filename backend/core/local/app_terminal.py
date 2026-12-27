@@ -17,6 +17,7 @@ routes of the tab, can find one. Each phone sees only the shells that it opened.
 from __future__ import annotations
 
 import asyncio
+import copy
 import itertools
 import logging
 import re
@@ -80,12 +81,13 @@ _PHONE_ROWS = range(2, 301)
 _PHONE_FEED_BYTES = 64 * 1024
 # Text, and the sequences without ``?`` or ``!``, such as colors. They set no mode, so a flood of them must cost little.
 _NO_MODE = re.compile("(?:[^\\x1b\\x90\\x98\\x9b\\x9d-\\x9f]|\\x1b\\[[0-9;:]*[@-~])*+")
-# More bytes in one line are lost while the kernel collects lines.
-_LINE_BYTES = 1023 if sys.platform == "darwin" else 4095
-_RAW_POLL_SECONDS = 0.05
-# These keys drop the input that the program did not read.
-_INTERRUPT = re.compile(rb"[\x03\x1a\x1c]")
-_LINE_END = re.compile(rb"[\r\n\x03\x04\x1a\x1c]")
+# The first input of a new shell waits until the shell reads single keys, but not longer than this.
+_HOLD_SECONDS = 3.0
+_HOLD_POLL_SECONDS = 0.05
+# These keys drop the input that the program did not read: Ctrl+C, Ctrl+Z and Ctrl+\ .
+_INTERRUPTS = b"\x03\x1a\x1c"
+# With Ctrl+D, a program can always end, also when it reads nothing.
+_CONTROL_KEYS = frozenset("\x03\x04\x1a\x1c")
 # How an escape sequence ends, also with the one-character forms of the C1 controls.
 _CONTROL_END = re.compile("[^\x00-\x3f\x7f]|[\x18\x1a\x1b]")
 _STRING_END = re.compile("[\x07\x18\x1a\x1b\x9c]")
@@ -97,6 +99,7 @@ _CONTROLS = r"[\x00-\x17\x19\x1c-\x1f\x7f]*+"
 _NUMBERS = r"[\x00-\x17\x19\x1c-\x1f\x7f0-9;:]*+"
 _STRING = r"[^\x18\x1a\x1b\x90\x98\x9b-\x9f]*"
 _TITLE = r"[^\x07\x18\x1a\x1b\x90\x98\x9b-\x9f]*"
+_PICTURE = r"(?:[^;\x18\x1a\x1b\x90\x98\x9b-\x9f]*,)?"
 _STRING_STOP = r"(?:\x1b\\|[\x18\x1a\x9c]|(?=\x1b))"
 # The sequences that a terminal answers as if the person typed: its state, size, colors, name and clipboard.
 _QUERY = re.compile(
@@ -111,7 +114,8 @@ _QUERY = re.compile(
     rf"|{_NUMBERS}(?:x|\*y|\$[uw]|&u|#\||'\||\"v)"
     r")"
     rf"|(?:\x1b{_CONTROLS}P|\x90){_NUMBERS}[$+]q{_STRING}+{_STRING_STOP}"
-    rf"|(?:\x1b{_CONTROLS}_|\x9f)G(?={_STRING}a=q){_STRING}+{_STRING_STOP}"
+    # A picture command with a number gets an answer, but not with q=2.
+    rf"|(?:\x1b{_CONTROLS}_|\x9f)G(?!{_PICTURE}q=2)(?={_PICTURE}(?:a=q|[iI]=)){_STRING}+{_STRING_STOP}"
     rf"|(?:\x1b{_CONTROLS}\]|\x9d)(?=1337;Re(?:port|quest)|{_TITLE}[;:=]\?(?:[;:\x07\x18\x1a\x1b\x9c]))"
     rf"{_TITLE}+(?:\x07|{_STRING_STOP})"
 )
@@ -1040,15 +1044,45 @@ class PhoneTerminal(TerminalSession):
         self.modes = _Modes()
         # Output before this position is old for a view, so it must not ask the view anything.
         self.live_from = 0
-        # Input that waits until a program reads single keys, and the length of the line before it.
-        self.held = bytearray()
-        self.line = 0
+        # The first input, which waits for the shell. ``None`` when nothing waits any more.
+        self.held: bytearray | None = None
+
+    def start(self, env: dict[str, str], cwd: Path | None = None, argv: list[str] | None = None) -> None:
+        """Start the shell, and hold its first input for a short time.
+
+        A new shell reads its first keys only after its setup. Until then the kernel collects lines, and on a Mac it
+        drops the end of a line with more than 1,023 bytes, so another command would run.
+
+        Args:
+            env: The environment.
+            cwd: The start folder.
+            argv: The command line of the shell.
+        """
+        if not IS_WINDOWS:
+            self.held = bytearray()
+        super().start(env, cwd, argv)
+        if not IS_WINDOWS:
+            threading.Thread(target=self._wait_for_shell, daemon=True).start()
+
+    def _wait_for_shell(self) -> None:
+        """Send the held input when the shell reads single keys, or when the time is over."""
+        end = time.monotonic() + _HOLD_SECONDS
+        while self.held is not None and time.monotonic() < end and self.reads_lines():
+            time.sleep(_HOLD_POLL_SECONDS)
+        with self.write_lock:
+            self._release()
+
+    def _release(self) -> None:
+        """Send the held input, and hold nothing any more. The caller holds ``write_lock``."""
+        if self.held is not None:
+            # A shell that ended keeps no input: it can be a password.
+            if self.master is not None:
+                self.pending += self.held
+            self.held = None
+            self._flush()
 
     def write(self, data: str) -> None:
-        """Send keys to the shell. A line that is too long for the kernel waits until a program reads single keys.
-
-        A new shell reads its first keys only after its setup. Until then the kernel collects lines, and it drops the
-        end of a long one, so another command would run. All later input waits too, but an interrupt drops what waits.
+        """Send keys to the shell, or keep them until it is ready. An interrupt drops what waits and goes first.
 
         Args:
             data: The keys.
@@ -1056,46 +1090,27 @@ class PhoneTerminal(TerminalSession):
         if IS_WINDOWS or self.status != "running":
             super().write(data)
             return
-        lines = self.reads_lines()
+        text = data.encode()
+        after = max(text.rfind(key) for key in _INTERRUPTS) + 1
         with self.write_lock:
-            text = data.encode()
-            lengths = _line_lengths(self.line, text)
-            waits = bool(self.held) or (lines and max(lengths) > _LINE_BYTES)
-            if waits and (stops := list(_INTERRUPT.finditer(text))):
-                self.held.clear()
-                text = text[stops[-1].start() :]
-                lengths = _line_lengths(0, text)
-                waits = lines and max(lengths) > _LINE_BYTES
-            if waits:
-                is_first = not self.held
-                self.held += text
-                if is_first:
-                    threading.Thread(target=self._send_held, daemon=True).start()
-            else:
-                self.pending += text
-                self.line = lengths[-1] if lines else 0
-            self._flush()
-
-    def _send_held(self) -> None:
-        """Send the held input as soon as a program reads single keys. It has no time limit, as typed keys have none."""
-        while self.held and self.status == "running":
-            if self.reads_lines():
-                time.sleep(_RAW_POLL_SECONDS)
-                continue
-            with self.write_lock:
-                # An interrupt can drop it while this thread waits for the lock.
-                if self.held:
-                    self.pending += self.held
+            if after and (self.held is not None or self.pending):
+                self.drop_input()
+                if self.held is not None:
                     self.held.clear()
-                    self.line = 0
-                    self._flush()
-        with self.write_lock:
-            if self.status != "running":
-                self.held.clear()
+                self.pending += text[after - 1 : after]
+                text = text[after:]
+            if self.held is None:
+                self.pending += text
+            else:
+                self.held += text
+                # The end of the input must not go before the input.
+                if b"\x04" in text:
+                    self._release()
+            self._flush()
 
     def waiting_input(self) -> int:
         """Return how many bytes of input the running program did not take yet, with the held input."""
-        return super().waiting_input() + len(self.held)
+        return super().waiting_input() + len(self.held or b"")
 
     def feed(self, data: bytes) -> str:
         """Keep the last output, and signal once until the next read.
@@ -1112,8 +1127,6 @@ class PhoneTerminal(TerminalSession):
             with self.lock:
                 cut = max(len(self.output) - _READ_CHARS, 0)
                 self.modes.advance(self.output[:cut], to_end=True)
-                # The kept output never starts in an escape sequence: the view would show the rest of it as text.
-                cut += self.modes.advance(self.output[cut:], to_end=False)
                 self.output = self.output[cut:]
                 self.dropped += cut
         with self.lock:
@@ -1128,8 +1141,9 @@ class PhoneTerminal(TerminalSession):
         Only a read counts against the limit. So a flood is skipped in the
         middle, and the last output of a command always arrives.
 
-        The text ends before a sequence that is not complete. Old output has NUL characters, which a view ignores, in
-        the place of each question to the view. So the count of the characters stays right.
+        New output is one stream, so a part can end in an escape sequence and the next part goes on with it. Old
+        output, which comes in a replay and after a gap, starts and ends outside of a sequence. It has NUL characters,
+        which a view ignores, in the place of each question to the view. So the count of the characters stays right.
 
         Args:
             since: The position that the phone has.
@@ -1146,26 +1160,28 @@ class PhoneTerminal(TerminalSession):
             if not 0 <= since <= end:
                 since = 0
             start = max(since, self.dropped)
+            modes = copy.deepcopy(self.modes)
+            # After a gap, nobody knows whether the program that asked still waits.
+            if replay or start > since:
+                self.live_from = end
+                modes.advance(self.output[: start - self.dropped], to_end=True)
+                start += modes.advance(self.output[start - self.dropped :], to_end=False)
             if now - self.window >= 1:
                 self.window, self.sent = now, 0
             data = self.output[start - self.dropped :].encode()
             part = data[: PHONE_OUTPUT_BYTES_PER_SECOND - self.sent]
             # The limit can cut a character in two; the next read sends it whole.
             text = part.decode(errors="ignore")
-            ends = _Modes()
-            ends.advance(text, to_end=True)
-            if ends.is_open:
-                text = text[: ends.begun]
-            self.sent += len(text.encode())
-            # After a gap, nobody knows whether the program that asked still waits.
-            if replay or start > since:
-                self.live_from = end
             if start < (old := self.live_from):
+                ends = _Modes()
+                ends.advance(text, to_end=True)
+                text = text[: ends.begun] if ends.is_open else text
                 text = _QUERY.sub(lambda query: _blank(query, old - start), text)
+            self.sent += len(text.encode())
             wait = max(self.window + 1 - now, 0.01) if len(part) < len(data) else 0.0
             if not text and wait:
                 return "", since, 0, "", wait
-            return text, start + len(text), start - since, self.modes.text() if start > since else "", wait
+            return text, start + len(text), start - since, modes.text() if start > since else "", wait
 
 
 def _blank(query: re.Match[str], old: int) -> str:
@@ -1179,20 +1195,6 @@ def _blank(query: re.Match[str], old: int) -> str:
         As many NUL characters, or the sequence itself in new output.
     """
     return "\x00" * len(query[0]) if query.start() < old else query[0]
-
-
-def _line_lengths(before: int, text: bytes) -> list[int]:
-    """Measure the lines of an input.
-
-    Args:
-        before: The length of the line that the input goes on with.
-        text: The input.
-
-    Returns:
-        The length of each line. The last one is not complete.
-    """
-    first, *rest = _LINE_END.split(text)
-    return [before + len(first), *map(len, rest)]
 
 
 class PhoneTerminals:
@@ -1313,7 +1315,7 @@ class PhoneTerminals:
                 raise PhoneTerminalError("other_shell")
             if self._locked(terminal):
                 raise PhoneTerminalError("locked")
-            if terminal.waiting_input() + size > PHONE_WAITING_BYTES:
+            if data not in _CONTROL_KEYS and terminal.waiting_input() + size > PHONE_WAITING_BYTES:
                 raise PhoneTerminalError("busy")
             # The view answers a program's questions by itself. That does not show that a person is there.
             if _TERMINAL_REPLY.sub("", data):

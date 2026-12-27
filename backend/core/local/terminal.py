@@ -298,6 +298,7 @@ class TerminalSession:
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.proc: subprocess.Popen[bytes] | _Console | None = None
         self.master: int | None = None
+        self.slave_name = ""
         self.lock = threading.Lock()
         # Keys the pty did not take yet; the read thread sends them when it can.
         self.pending = bytearray()
@@ -322,6 +323,7 @@ class TerminalSession:
             threading.Thread(target=self._pump_console, args=(console,), daemon=True).start()
             return
         master, slave = pty.openpty()
+        self.slave_name = os.ttyname(slave)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", self.rows, self.columns, 0, 0))
         try:
             proc = subprocess.Popen(
@@ -430,6 +432,22 @@ class TerminalSession:
                 return bool(termios.tcgetattr(self.master)[3] & termios.ICANON)
             except (OSError, termios.error):
                 return False
+
+    def drop_input(self) -> None:
+        """Drop the keys that no program read. The caller holds ``write_lock``.
+
+        When the kernel took no more keys, its own two queues are full too, and an interrupt could not pass them.
+        """
+        if not self.pending or self.master is None:
+            return
+        self.pending.clear()
+        with contextlib.suppress(OSError, termios.error):
+            termios.tcflush(self.master, termios.TCOFLUSH)
+            slave = os.open(self.slave_name, os.O_RDWR | os.O_NOCTTY)
+            try:
+                termios.tcflush(slave, termios.TCIFLUSH)
+            finally:
+                os.close(slave)
 
     def _flush(self) -> None:
         """Send the waiting keys that the pty takes now, and keep the rest.

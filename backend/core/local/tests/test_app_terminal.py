@@ -419,6 +419,8 @@ def phones(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Phones]:
         The terminals.
     """
     monkeypatch.setenv("SHELL", "/bin/sh")
+    # This shell never reads single keys, so each test would wait for its first input.
+    monkeypatch.setattr(app_terminal, "_HOLD_SECONDS", 0.0, raising=False)
     found = _Phones()
     monkeypatch.setattr(app_terminal, "phone_terminals", found)
     yield found
@@ -473,7 +475,7 @@ time.sleep(60)
 
 @pytest.mark.skipif(IS_WINDOWS, reason="The console of Windows has no such limit")
 def test_a_long_first_line_arrives_whole(phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Before the shell reads single keys, the kernel cuts a long line. So it waits, with all input after it.
+    """Before the shell reads single keys, the kernel cuts a long line. So the first input waits for that.
 
     Args:
         phones: The phone terminals.
@@ -481,49 +483,97 @@ def test_a_long_first_line_arrives_whole(phones: _Phones, tmp_path: Path, monkey
         monkeypatch: The patcher.
     """
     monkeypatch.setattr(app_terminal, "launch", lambda *_a, **_k: ([sys.executable, "-c", _READ_RAW], {}, None))
-    monkeypatch.setattr(app_terminal, "_LINE_BYTES", 1023)
+    monkeypatch.setattr(app_terminal, "_HOLD_SECONDS", 30.0)
     info = phones.open("phone-1", tmp_path, 80, 24)
     shell = phones.shell(info.id)
     phones.type("phone-1", info.id, "ab")
-    # The limit is for the line, not for one message.
     for _ in range(6):
         phones.type("phone-1", info.id, "x" * 1000)
     phones.type("phone-1", info.id, "\r")
     phones.type("phone-1", info.id, "second")
+    assert shell.waiting_input() == 6009
     assert _wait_until(lambda: "raw" in shell.output)
-    # A program that reads single keys gets each one, also an interrupt and what is before it.
     assert _wait_until(lambda: shell.waiting_input() == 0)
     phones.type("phone-1", info.id, "z\x03!")
     assert _wait_until(lambda: "6012" in shell.output.partition("raw")[2])
     assert "6012 b'ab' b'secondz\\x03!'" in shell.output
-    assert shell.waiting_input() == 0
 
 
 @pytest.mark.skipif(IS_WINDOWS, reason="The console of Windows has no such limit")
-def test_an_interrupt_drops_a_line_that_waits(phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Ctrl+C works at once, as it does in a terminal, and the held line never runs.
+def test_only_the_first_input_waits(phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a short time, or after the shell read single keys one time, a program that reads lines gets each line.
 
     Args:
         phones: The phone terminals.
         tmp_path: The start folder.
         monkeypatch: The patcher.
     """
-    monkeypatch.setattr(app_terminal, "launch", lambda *_a, **_k: (["/bin/sh"], {}, None))
-    monkeypatch.setattr(app_terminal, "_LINE_BYTES", 1023)
+    monkeypatch.setattr(app_terminal, "_HOLD_SECONDS", 1.0)
     info = phones.open("phone-1", tmp_path, 80, 24)
     shell = phones.shell(info.id)
-    phones.type("phone-1", info.id, "stty icanon isig; cat\r")
-    assert _wait_until(lambda: "cat" in shell.output)
+    phones.type("phone-1", info.id, "stty -echo; cat\r")
+    assert shell.waiting_input() > 0
+    assert _wait_until(lambda: shell.waiting_input() == 0)
     time.sleep(0.5)
-    phones.type("phone-1", info.id, "echo he''ld " + "x" * 2000 + "\r")
-    assert shell.waiting_input() > 2000
-    phones.type("phone-1", info.id, "y\x03")
-    assert _wait_until(lambda: "\n" in shell.output.partition("^C")[2])
-    time.sleep(0.3)
-    phones.type("phone-1", info.id, "echo af''ter\r")
-    assert _wait_until(lambda: "after" in shell.output)
+    phones.type("phone-1", info.id, "y" * 5000 + "\r")
+    phones.type("phone-1", info.id, "sho''rt\r")
+    assert _wait_until(lambda: "sho''rt" in shell.output)
     assert shell.waiting_input() == 0
-    assert "held" not in shell.output
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The console of Windows has no such limit")
+@pytest.mark.parametrize(("key", "shown"), [("\x03", "after"), ("\x04", "early")])
+def test_a_control_key_does_not_wait_with_the_first_input(
+    phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, shown: str
+) -> None:
+    """An interrupt drops what waits. The end of the input keeps its place after it.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        monkeypatch: The patcher.
+        key: The key.
+        shown: What the shell then prints.
+    """
+    monkeypatch.setattr(app_terminal, "_HOLD_SECONDS", 2.0)
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    phones.type("phone-1", info.id, "echo ear''ly\r")
+    waits = shell.waiting_input()
+    assert waits > 0
+    phones.type("phone-1", info.id, key)
+    assert shell.waiting_input() == 0
+    if key == "\x03":
+        phones.type("phone-1", info.id, "echo af''ter\r")
+    assert _wait_until(lambda: f"{shown}\r\n" in shell.output)
+    assert ("early\r\n" in shell.output) == (key == "\x04")
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The console of Windows cannot drop its input")
+@pytest.mark.parametrize("key", ["\x03", "\x1c"])
+def test_an_interrupt_works_when_much_input_waits(phones: _Phones, tmp_path: Path, key: str) -> None:
+    """The program reads nothing, so also the kernel is full. A wrong paste must not close the terminal for good.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        key: The key.
+    """
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    phones.type("phone-1", info.id, "echo re''ady; sleep 60\r")
+    assert _wait_until(lambda: "ready" in shell.output)
+    time.sleep(0.3)
+    with pytest.raises(app_terminal.PhoneTerminalError):
+        for _ in range(100):
+            phones.type("phone-1", info.id, ("y" * 50 + "\r") * 300)
+    phones.type("phone-1", info.id, "\x04")
+    phones.type("phone-1", info.id, key)
+    assert shell.waiting_input() == 0
+    time.sleep(0.5)
+    phones.type("phone-1", info.id, "echo al''ive\r")
+    assert _wait_until(lambda: "alive" in shell.output)
 
 
 def test_a_phone_reaches_only_its_own_terminals(phones: _Phones, chat: str, tmp_path: Path) -> None:
@@ -745,6 +795,11 @@ _QUERIES = [
     "\x1b]21;foreground=?\x07",
     "\x1b]1337;ReportCellSize\x07",
     "\x1b_Gi=1,a=q;AAAA\x1b\\",
+    "\x1b_Ga=q;AAAA\x1b\\",
+    "\x1b_Gi=1,a=T,f=100;AAAA\x1b\\",
+    "\x1b_Ga=t,i=5,q=1;AAAA\x1b\\",
+    "\x1b_GI=7;AAAA\x1b\\",
+    "\x9fGa=p,i=5\x9c",
     "\x05",
     # Ended by the start of another sequence, and with a control character in it.
     "\x1b]10;?\x1b[0m",
@@ -788,6 +843,7 @@ def test_a_replay_has_no_question_to_the_view(phones: _Phones, tmp_path: Path, q
         "\x1b]8;;https://x.test/?a=1\x1b\\link\x1b]8;;\x1b\\",
         "\x1b]11;#ffffff\x07\x1b]52;c;aGk=\x07",
         "\x1bPq#0;2;0;0;0\x1b\\",
+        "\x1b_Ga=T,f=100;AAAA\x1b\\\x1b_Gi=1,q=2,a=T;AAAA\x1b\\\x1b_Gm=0;i=1\x1b\\",
         "[6n 5c ?u",
     ],
 )
@@ -852,8 +908,8 @@ def test_the_rest_of_a_replay_has_no_question(phones: _Phones, tmp_path: Path) -
         "\x1b]0;a\x1b[31m",
     ],
 )
-def test_the_data_never_ends_in_an_escape_sequence(phones: _Phones, tmp_path: Path, sequence: str) -> None:
-    """The rate limit and a late write of the program can cut anywhere. The sequence comes whole in the next part.
+def test_old_output_never_ends_in_an_escape_sequence(phones: _Phones, tmp_path: Path, sequence: str) -> None:
+    """The rate limit and a late write of the program can cut a replay anywhere. The next part has the whole sequence.
 
     Args:
         phones: The phone terminals.
@@ -867,7 +923,7 @@ def test_the_data_never_ends_in_an_escape_sequence(phones: _Phones, tmp_path: Pa
         since = phones.read("phone-1", info.id, 0).position
         phones.now += 1
         shell.feed(f"a{sequence[:cut]}".encode())
-        part = phones.read("phone-1", info.id, since)
+        part = phones.read("phone-1", info.id, since, replay=True)
         assert (part.data, part.position, part.retry_after) == ("a", since + 1, 0)
         assert phones.read("phone-1", info.id, part.position).data == ""
         shell.feed(f"{sequence[cut:]}b".encode())
@@ -877,10 +933,57 @@ def test_the_data_never_ends_in_an_escape_sequence(phones: _Phones, tmp_path: Pa
         phones.now += 1
         shell.window, shell.sent = phones.now, 256 * 1024 - 1 - len(sequence[:cut].encode())
         shell.feed(f"a{sequence}b".encode())
-        part = phones.read("phone-1", info.id, since)
+        part = phones.read("phone-1", info.id, since, replay=True)
         assert (part.data, part.position, part.retry_after > 0) == ("a", since + 1, True)
         phones.now += 1
         assert phones.read("phone-1", info.id, part.position).data == f"{sequence}b"
+
+
+def test_a_long_sequence_reaches_a_live_phone(phones: _Phones, tmp_path: Path) -> None:
+    """An image is longer than the output that is kept. The parts go on with each other."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    position = phones.read("phone-1", info.id).position
+    image = "\x1bPq" + "#" * 100_000 + "\x1b\\"
+    got = ""
+    text = f"start {image}done"
+    for at in range(0, len(text), 4096):
+        shell.feed(text[at : at + 4096].encode())
+        out = phones.read("phone-1", info.id, position)
+        assert (out.skipped, out.modes) == (0, "")
+        position = out.position
+        got += out.data
+    assert got == text
+
+
+def test_a_gap_in_a_sequence_ends_the_sequence_of_the_view(phones: _Phones, tmp_path: Path) -> None:
+    """The view has the first part. It must leave the sequence, and it never gets the rest as text."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    shell.feed(b"\x1b[?25l\x1bPq##")
+    part = phones.read("phone-1", info.id, since)
+    assert part.data.endswith("q##")
+    shell.feed(b"#" * 50_000)
+    shell.feed(b"##\x1b\\after")
+    out = phones.read("phone-1", info.id, part.position)
+    assert (out.data, out.modes, out.skipped) == ("after", "\x18\x1b[?25l", 50_004)
+
+
+def test_a_replay_from_inside_a_question_does_not_end_it(phones: _Phones, tmp_path: Path) -> None:
+    """The view has the start of the question, and the old rest would complete it."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    shell.feed(b"\x1b[6")
+    part = phones.read("phone-1", info.id, since)
+    assert part.data == "\x1b[6"
+    shell.feed(b"nold")
+    out = phones.read("phone-1", info.id, part.position, replay=True)
+    assert (out.data, out.skipped, out.modes) == ("old", 1, "\x18")
 
 
 def _gap(phones: _Phones, tmp_path: Path, *parts: str, tail: str = "end") -> app_terminal.PhoneOutput:

@@ -452,9 +452,17 @@ class Handler(GroupHandler):
             news: Set when there is something to read.
             read: The read that this goes on with. A newer one ends it.
         """
+
+        def is_newest() -> bool:
+            """Tell whether no newer read of this terminal gave a result to this session."""
+            return self._last_reads.get(session, {}).get(terminal_id) is read
+
         while session.is_open:
             await session.has_room()
             news.clear()
+            # A read takes a part of the rate limit, and after a gap it makes the output old.
+            if not is_newest():
+                return
             try:
                 out = await asyncio.to_thread(self._phones.read, phone_id, terminal_id, position)
             except PhoneTerminalError:
@@ -462,7 +470,7 @@ class Handler(GroupHandler):
                 reason = self._reasons.get(terminal_id, "switched_off")
                 session.push([{"type": "terminal.ended", "terminal_id": terminal_id, "reason": reason}])
                 return
-            if self._last_reads.get(session, {}).get(terminal_id) is not read:
+            if not is_newest():
                 return
             if out.data:
                 position = out.position
