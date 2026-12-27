@@ -11,6 +11,18 @@ export function displayCandidateId(id: string): string {
   return Number.isFinite(n) ? String(n + 1) : id;
 }
 
+// A log line names its candidate the way the backend does. This gives the tag
+// and the message the number that the tree and the climb show.
+export function displayCandidateLog<T extends { candidate?: string | null; message: string }>(
+  log: T,
+): T {
+  if (!log.candidate) return log;
+  const candidate = displayCandidateId(log.candidate);
+  if (candidate === log.candidate) return log;
+  const named = new RegExp(`\\b(candidate )${log.candidate}(?!\\d)`, "i");
+  return { ...log, candidate, message: log.message.replace(named, `$1${candidate}`) };
+}
+
 export interface PerExampleScore {
   id: string;
   score: number;

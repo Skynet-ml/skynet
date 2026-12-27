@@ -54,7 +54,7 @@ function WorkspaceSection({
       {href ? (
         <Link
           href={href}
-          className="flex min-h-[44px] items-center rounded-md focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 lg:min-h-0"
+          className="flex min-h-[44px] items-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
         >
           {header}
         </Link>
@@ -62,7 +62,7 @@ function WorkspaceSection({
         <button
           type="button"
           onClick={onOpen}
-          className="flex min-h-[44px] w-full cursor-pointer items-center rounded-md text-start focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 lg:min-h-0"
+          className="flex min-h-[44px] w-full cursor-pointer items-center rounded-md text-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
         >
           {header}
         </button>
@@ -76,7 +76,7 @@ function ItemRow({ href, name, meta }: { href: string; name: string; meta: strin
   return (
     <Link
       href={href}
-      className="flex min-h-[44px] items-center justify-between gap-3 rounded-md text-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 lg:min-h-0"
+      className="flex min-h-[44px] items-center justify-between gap-3 rounded-md text-xs hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:min-h-0"
     >
       <span
         className="min-w-0 truncate text-foreground/80 hover:underline underline-offset-2"

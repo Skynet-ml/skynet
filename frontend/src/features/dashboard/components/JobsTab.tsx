@@ -126,7 +126,7 @@ function RoleBadge({ role }: { role?: ShareRole | null }) {
       <span
         tabIndex={0}
         aria-label={tip}
-        className="inline-flex rounded text-muted-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        className="inline-flex rounded text-muted-foreground/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Icon className="size-3.5" />
       </span>
@@ -484,7 +484,7 @@ export function JobsTab({
                                   type="button"
                                   dir="ltr"
                                   onClick={() => onOpenJob(job.optimization_id, job.source)}
-                                  className="font-mono text-xs text-primary truncate min-w-0 rounded-md cursor-pointer underline-offset-2 group-hover:underline focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                                  className="font-mono text-xs text-primary truncate min-w-0 rounded-md cursor-pointer underline-offset-2 group-hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                   aria-label={formatMsg(
                                     "auto.features.dashboard.components.jobstab.template.3",
                                     { p1: TERMS.optimization },

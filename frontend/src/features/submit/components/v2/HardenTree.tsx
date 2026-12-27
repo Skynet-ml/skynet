@@ -314,7 +314,7 @@ function NodeButton({
       onFocus={() => onFocus(id)}
       className={cn(
         "relative w-full space-y-1 rounded-xl border border-border/60 bg-card px-3 py-2.5 text-start outline-none transition-colors",
-        "hover:border-border focus-visible:ring-2 focus-visible:ring-ring/50",
+        "hover:border-border focus-visible:ring-2 focus-visible:ring-ring",
         selected && "border-primary/50 bg-primary/5",
       )}
     >

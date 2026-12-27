@@ -20,7 +20,7 @@ import {
 import { setServerLocale } from "@/shared/lib/runtime-locale";
 import { setServerMessages, type UiCatalog } from "@/shared/lib/runtime-messages";
 import { buildActiveCatalog } from "@/shared/lib/messages.server";
-import { DOCS_LOCALES, DOCS_PATH_HEADER, docsPathLocale, pickRequestLocale } from "@/features/docs";
+import { DOCS_LOCALES, DOCS_PAGES, DOCS_PATH_HEADER, docsPathLocale, pickRequestLocale } from "@/features/docs";
 
 /**
  * Resolve the request's locale by precedence: a docs page's URL locale wins (the
@@ -37,7 +37,11 @@ export const resolveRequestLocale = cache(async (): Promise<Locale> => {
   const requestHeaders = await headers();
   return pickRequestLocale(
     {
-      docsLocale: docsPathLocale(requestHeaders.get(DOCS_PATH_HEADER), DOCS_LOCALES),
+      docsLocale: docsPathLocale(
+        requestHeaders.get(DOCS_PATH_HEADER),
+        DOCS_LOCALES,
+        DOCS_PAGES.map((page) => page.slug),
+      ),
       cookieLocale: jar.get(LOCALE_COOKIE)?.value ?? jar.get(LEGACY_LOCALE_COOKIE)?.value,
       acceptLanguage: requestHeaders.get("accept-language"),
     },

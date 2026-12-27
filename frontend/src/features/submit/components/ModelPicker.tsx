@@ -7,7 +7,7 @@ import { Check, CaretDown, Info, Warning } from "@/shared/ui/icons";
 import { formatMsg, msg, type MessageKey } from "@/shared/lib/messages";
 
 import { cn } from "@/shared/lib/utils";
-import { FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
+import { FOCUS_RING_INSET, FOCUS_RING_OFFSET } from "@/shared/lib/focus-ring";
 import { moveByArrowKeys } from "@/shared/lib/radio-navigation";
 import { selectTriggerClass } from "@/shared/ui/primitives/select";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
@@ -499,6 +499,7 @@ export function ModelPicker({
               }}
               className={cn(
                 "flex min-h-[44px] w-full items-center gap-2 px-3 py-1.5 text-start text-sm transition-colors hover:bg-accent/70 lg:min-h-0",
+                FOCUS_RING_INSET,
                 !value && "bg-accent/50",
               )}
               role="option"
@@ -535,6 +536,7 @@ export function ModelPicker({
                     title={providerLabel(m, group)}
                     className={cn(
                       "flex min-h-[44px] min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-start text-sm lg:min-h-0",
+                      FOCUS_RING_INSET,
                       !m.available && "opacity-60",
                     )}
                     role="option"

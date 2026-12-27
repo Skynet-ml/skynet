@@ -382,6 +382,12 @@ export function ClimbChart({
       if (pinchMove(e)) return;
       const ps = panStateRef.current;
       if (!ps || ps.pointerId !== e.pointerId) return;
+      if (e.buttons === 0) {
+        // The release went elsewhere: the page moved the canvas away from the pointer.
+        panStateRef.current = null;
+        setIsDragging(false);
+        return;
+      }
       const dx = e.clientX - ps.startClientX;
       const dy = e.clientY - ps.startClientY;
       if (!ps.moved && Math.hypot(dx, dy) > DRAG_THRESHOLD_PX) {
@@ -389,17 +395,29 @@ export function ClimbChart({
         // A new version can move the view between the press and the drag.
         ps.startTx = view.tx;
         ps.startTy = view.ty;
-        followRef.current = "free";
         setIsDragging(true);
         (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       }
       if (ps.moved) {
-        setView((v) =>
-          clampClimbView({ k: v.k, tx: ps.startTx + dx, ty: ps.startTy + dy }, plot, bounds),
+        const next = clampClimbView(
+          { k: view.k, tx: ps.startTx + dx, ty: ps.startTy + dy },
+          plot,
+          bounds,
         );
+        // A drag with nothing to move does not stop the climb from following new
+        // versions. It starts again here, because one of them can move the view.
+        if (followRef.current !== "free" && next.tx === view.tx && next.ty === view.ty) {
+          ps.startClientX = e.clientX;
+          ps.startClientY = e.clientY;
+          ps.startTx = view.tx;
+          ps.startTy = view.ty;
+          return;
+        }
+        followRef.current = "free";
+        setView(next);
       }
     },
-    [plot, bounds, view.tx, view.ty, pinchMove],
+    [plot, bounds, view, pinchMove],
   );
 
   const handlePointerUp = useCallback(
@@ -1252,7 +1270,7 @@ function LegendToggle({
       aria-pressed={pressed}
       onClick={onToggle}
       className={cn(
-        "inline-flex min-h-[24px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 transition-[opacity,color,background-color] duration-150 hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
+        "inline-flex min-h-[24px] cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1.5 py-0.5 transition-[opacity,color,background-color] duration-150 hover:bg-accent/70 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         !pressed && "opacity-40",
       )}
     >

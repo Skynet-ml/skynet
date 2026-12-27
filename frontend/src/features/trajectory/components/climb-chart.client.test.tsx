@@ -114,10 +114,10 @@ async function mountLive(count: number, scores: Record<number, number> = {}, sta
     document.querySelector<HTMLElement>("[data-trajectory-controls]")!.parentElement!;
   const tx = () =>
     Number(/translate\(([-\d.]+)/.exec(canvas().querySelector("svg > g")!.getAttribute("transform")!)![1]);
-  const pointer = (type: string, clientX: number) =>
+  const pointer = (type: string, clientX: number, buttons = 1) =>
     React.act(async () => {
       canvas().dispatchEvent(
-        new dom.window.MouseEvent(type, { bubbles: true, clientX, clientY: 300, button: 0 }),
+        new dom.window.MouseEvent(type, { bubbles: true, clientX, clientY: 300, button: 0, buttons }),
       );
     });
   const close = async () => {
@@ -134,6 +134,35 @@ void test("a drag starts from the present view when a version arrives after the 
   const before = climb.tx();
   await climb.pointer("pointermove", 106);
   assert.equal(climb.tx() - before, 6);
+  await climb.close();
+});
+
+void test("a drag that moves nothing keeps the climb following new versions", async () => {
+  const start = await untouched(15);
+  const climb = await mountLive(3);
+  await climb.pointer("pointerdown", 100);
+  await climb.pointer("pointermove", 160);
+  assert.equal(climb.tx(), 0);
+  await climb.pointer("pointerup", 160, 0);
+  await climb.grow(15);
+  assert.equal(transformOf(climb.canvas()), start);
+  // A drag that moves the climb still stops it.
+  await climb.pointer("pointerdown", 100);
+  await climb.pointer("pointermove", 160);
+  await climb.pointer("pointerup", 160, 0);
+  const moved = climb.tx();
+  await climb.grow(16);
+  assert.equal(climb.tx(), moved);
+  await climb.close();
+});
+
+void test("a move with no button down does not pan after a release that went elsewhere", async () => {
+  const climb = await mountLive(12);
+  const before = climb.tx();
+  await climb.pointer("pointerdown", 100);
+  await climb.pointer("pointermove", 180, 0);
+  await climb.pointer("pointermove", 190, 1);
+  assert.equal(climb.tx(), before);
   await climb.close();
 });
 

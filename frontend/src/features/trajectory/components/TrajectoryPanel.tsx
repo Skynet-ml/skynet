@@ -10,7 +10,6 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/shared/ui/primitives
 import { FadeIn } from "@/shared/ui/motion";
 import { HelpTip } from "@/shared/ui/help-tip";
 import { formatMsg, msg } from "@/shared/lib/messages";
-import { TERMS } from "@/shared/lib/terms";
 import { runScoreDecimals } from "@/shared/lib/blackbox-scores";
 import {
   extractCandidates,
@@ -209,8 +208,7 @@ export function TrajectoryPanel({ job, blackbox, source, replay = false }: Traje
               className="flex shrink-0 items-center gap-1.5 rounded-md border border-border/50 bg-background/80 px-3 py-1 text-[0.6875rem] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground/80 backdrop-blur"
             >
               <PingDot size="sm" />
-              <PulseOnChange className="tabular-nums">{candidates.length}</PulseOnChange>
-              <span>{TERMS.candidatePlural}</span>
+              <PulseOnChange className="tabular-nums">{candidateCount}</PulseOnChange>
             </motion.div>
           ) : (
             <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider rtl:tracking-normal text-muted-foreground [font-variant-numeric:tabular-nums]">

@@ -7,5 +7,5 @@ export { climbEngineOf } from "./lib/climb";
 export { extractCandidates, scopeToLatestLane } from "./lib/extract-events";
 export { minimizesRun } from "./lib/layout";
 export { canReplay } from "./lib/replay";
-export { blackboxCandidateKey } from "./lib/types";
+export { blackboxCandidateKey, displayCandidateId, displayCandidateLog } from "./lib/types";
 export type { BlackboxTrajectoryContext, CandidateMetrics } from "./lib/types";

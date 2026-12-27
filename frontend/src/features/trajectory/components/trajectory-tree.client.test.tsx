@@ -196,18 +196,23 @@ void test("a drag starts from the present view when a candidate arrives after th
       .match(/-?[\d.]+/g)!
       .slice(0, 2)
       .map(Number);
-  const pointer = (type: string, clientY: number) =>
+  const pointer = (type: string, clientY: number, buttons = 1) =>
     React.act(async () => {
       tree.container
         .querySelector('[role="tree"]')!
         .dispatchEvent(
-          new dom.window.MouseEvent(type, { bubbles: true, clientX: 100, clientY, button: 0 }),
+          new dom.window.MouseEvent(type, { bubbles: true, clientX: 100, clientY, button: 0, buttons }),
         );
     });
   await pointer("pointerdown", 300);
   await tree.render(many);
   const [x, y] = at();
   await pointer("pointermove", 306);
+  assert.deepEqual(at(), [x, y! + 6]);
+  await pointer("pointerup", 306, 0);
+  // A release that went elsewhere: the next move has no button down.
+  await pointer("pointerdown", 300);
+  await pointer("pointermove", 400, 0);
   assert.deepEqual(at(), [x, y! + 6]);
   await tree.close();
 });
