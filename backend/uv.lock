@@ -5098,6 +5098,7 @@ dependencies = [
     { name = "pip" },
     { name = "prometheus-client" },
     { name = "prometheus-fastapi-instrumentator" },
+    { name = "psutil" },
     { name = "psycopg2-binary" },
     { name = "pyarrow" },
     { name = "pydantic" },
@@ -5121,6 +5122,7 @@ dependencies = [
     { name = "uvicorn" },
     { name = "vercel-sandbox" },
     { name = "webauthn" },
+    { name = "websockets" },
     { name = "xlrd" },
 ]
 
@@ -5241,6 +5243,7 @@ requires-dist = [
     { name = "prime-sandboxes", marker = "extra == 'prime'", specifier = ">=0.5.8,<0.6" },
     { name = "prometheus-client", specifier = ">=0.20" },
     { name = "prometheus-fastapi-instrumentator", specifier = ">=7.0" },
+    { name = "psutil", specifier = ">=7.2" },
     { name = "psycopg2-binary", specifier = ">=2.9" },
     { name = "pyarrow", specifier = ">=17" },
     { name = "pydantic", specifier = ">=2.5" },
@@ -5278,6 +5281,7 @@ requires-dist = [
     { name = "uvicorn", specifier = ">=0.23" },
     { name = "vercel-sandbox", specifier = ">=0.10.0,<0.11" },
     { name = "webauthn", specifier = ">=2.5,<3" },
+    { name = "websockets", specifier = ">=16,<17" },
     { name = "xlrd", specifier = ">=2" },
 ]
 provides-extras = ["dev", "training", "render", "langsmith", "e2b", "daytona", "modal", "runloop", "kernel", "mosaic", "prime", "sail", "sbx", "ec2", "smol", "gke", "novita", "blaxel", "hyperbrowser", "runta", "superserve", "hf-sandbox"]

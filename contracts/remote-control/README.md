@@ -10,6 +10,7 @@ screen code, and it does not know which route carries a message.
 | Phone | `ios/Packages/SkynetCore/Sources/SkynetCore/RemoteControl/`, keys in `ios/App/RemoteKey/` |
 | Shapes | `pairing.schema.json` |
 | Test vectors | `vectors/pairing.json` (made by Python), `vectors/pairing-swift.json` (made by Swift) |
+| Direct connection | `backend/core/local/remote/local_listener.py`, `network_addresses.py`, `vectors/direct.json` |
 
 ## Threats and controls
 
@@ -71,6 +72,7 @@ start with `skynet-remote/`. In the table, *roles* means the two text fields `co
 | `session/signature` | role that signs, transcript | ECDSA |
 | `session/traffic-key` | role that sends | HKDF info. Input: the ECDH result. Salt: SHA-256 of the transcript. 32 bytes. |
 | `session/message` | role that sends, chosen version, versions of the sender, computer id, phone id, session id, counter, type, size | Authenticated data of the cipher |
+| `direct/answer` | challenge, computer id, phone id, TLS key hash | ECDSA |
 
 ## Strict JSON
 
@@ -166,6 +168,74 @@ phone:     start --answer--> waiting --correct finish--> open --close / 24 hours
 error names the side whose newest version is older. The offer and the hello must keep their form in later versions, or
 an old app cannot name the older side.
 
+## Direct connection
+
+A paired phone can connect straight to the computer over a private network. The computer opens one TLS WebSocket port.
+This step only proves who is there. After it, the session above runs in the same way as through the server: the
+computer sends `session.hello` as the next message.
+
+The phone gets the addresses, the port and the TLS key hash from the computer through an open session. So the first
+pairing needs the server.
+
+| # | Step | From | The receiver checks |
+| --- | --- | --- | --- |
+| 1 | TLS 1.3 | both | The phone makes SHA-256 of the SubjectPublicKeyInfo (DER) in the certificate and compares it with the stored hash. It ignores all other parts of the certificate. If the hash is different, it ends the connection and signs nothing. |
+| 2 | WebSocket request | phone | The computer checks the form below |
+| 3 | `direct.challenge` | computer | 32 random bytes, new for each connection |
+| 4 | `direct.answer` | phone | paired phone, signature of the device key |
+
+```text
+{"kind":"direct.challenge","challenge":"<32 bytes>"}
+{"kind":"direct.answer","phone_id":"<phone id>","signature":"<64 bytes>"}
+```
+
+The phone signs `direct/answer`. The *TLS key hash* in it is the hash that the phone calculated in step 1. The
+challenge makes an old answer useless. The computer id and the TLS key hash make an answer useless on another computer
+or through a caller in the middle. The phone sends nothing after the answer until `session.hello` comes: before that, the
+small message limit can still apply.
+
+**WebSocket request.** `GET /direct HTTP/1.1` with `Host: <address>:<port>`, exactly the address and port that the phone
+connects to. No `Origin` header, no header twice, at most 20 headers and 4 KB. The answer has no compression and no
+subprotocol. All messages are text.
+
+**Refusal.** Each refusal looks the same: the connection ends with no HTTP answer, close frame or reason. An unknown
+phone costs the same signature check as a paired one. So the phone cannot know why it was refused. It uses the server
+route then.
+
+| Limit | Value |
+| --- | --- |
+| TLS, request and answer together | 5 seconds |
+| Connections that did not answer yet | 10 |
+| Tries for each address | 5 a minute. A correct answer does not count. |
+| Message before the answer is correct | 4 KB |
+| Message after it | 352 KB of text, which is a body of 256 KB |
+| Silent phone | a ping after 20 seconds, the end after 20 more |
+| Messages that the phone does not read | 4 MB, then the end |
+| Connections of one phone | 1. A new one ends the old one. |
+
+**Address and port.** Only a private IPv4 address (RFC 1918) of a real Ethernet or Wi-Fi adapter, and an address in
+`100.64.0.0/10` of the Tailscale adapter. Never all addresses at one time. The first port is 28417. If it is taken on one
+address, all addresses use the next free port. When the addresses change, connections on the other addresses stay.
+
+**Key and certificate.** P-256. The private key is in the encrypted vault. The certificate has the name `localhost`,
+fixed dates and serial number 1 on each computer.
+
+| Threat | Control | Test in `backend/core/local/tests/test_remote_local_listener.py` |
+| --- | --- | --- |
+| Someone in the network finds the port | No name, version or reason. Only a paired device key passes. | `test_wrong_callers_all_see_the_same`, `test_plain_requests_get_nothing` |
+| Someone records an answer or stands in the middle | Challenge, computer id and TLS key hash are signed | `test_old_answer_does_not_work_again`, `test_invalid_vector` |
+| A web page or a changed DNS name uses the port | `Origin` and another `Host` are refused | `test_other_request_is_refused` |
+| A caller tries to use up the computer | The limits above | `test_slow_caller_is_closed`, `test_ten_unknown_callers_at_most`, `test_sixth_try_in_a_minute_is_dropped` |
+| Someone has a lost phone | A removal closes the connection in 1 second, and waiting messages are not read | `test_removal_closes_the_socket_within_a_second`, `test_message_that_waits_is_lost_after_a_removal` |
+| The port is open in a wrong network | The choice of adapters is an allow list | `test_only_private_addresses_of_real_adapters` |
+
+What these controls do not stop:
+
+* The port is open on each private network that the computer joins, also in a hotel or a café.
+* A caller who knows this contract can see that the port is this listener. The TLS key stays the same, so such a caller
+  can also recognize the same computer in another network.
+* Someone in the same network can use up the 10 places or the tries. Then the phone uses the server route.
+
 ## Limits
 
 | Limit | Value |
@@ -224,7 +294,9 @@ random numbers in a signature, so a new run changes the signatures in `pairing-s
 ```bash
 cd backend
 PYTHONPATH=. uv run --extra dev python ../contracts/remote-control/generate_vectors.py
+PYTHONPATH=. uv run --extra dev python ../contracts/remote-control/generate_direct_vectors.py
 uv run --extra dev pytest core/remote_control/tests/test_pairing.py core/remote_control/tests/test_session.py -q
+uv run --extra dev pytest core/local/tests/test_remote_local_listener.py -q
 
 cd ../ios/Packages/SkynetCore
 WRITE_SWIFT_VECTORS=1 swift test    # writes pairing-swift.json; run the Python tests after it
