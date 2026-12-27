@@ -12,6 +12,7 @@ import { ShellNavControls } from "@/shared/layout/shell-nav-controls";
 import { useLocale } from "@/shared/providers";
 import { dirForLocale } from "@/shared/lib/locale";
 import { msg } from "@/shared/lib/messages";
+import { revealFocused } from "@/shared/lib/reveal-focused";
 import { JobsStreamProvider } from "@/shared/hooks/use-jobs-stream";
 import { PageContainer } from "@/shared/layout/page-container";
 import { MobileShell } from "@/shared/layout/mobile-shell";
@@ -57,6 +58,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // A page that lost its session is not a signed-out visit, and the Mac app has
   // no signed-out pages: neither may show the public view below.
   const publicVisit = status === "unauthenticated" && !hadSession && !isLocalMode();
+
+  React.useEffect(() => {
+    document.addEventListener("focusin", revealFocused);
+    return () => document.removeEventListener("focusin", revealFocused);
+  }, []);
 
   if (pathname === "/download") {
     return (
