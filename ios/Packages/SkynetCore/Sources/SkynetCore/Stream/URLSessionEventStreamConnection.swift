@@ -19,6 +19,11 @@ public struct URLSessionEventStreamConnection: EventStreamConnection {
         let task = bytes.task
         do {
             try checkEventStreamResponse(response)
+        } catch EventStreamError.contentType(let type, _) where type?.lowercased() == "application/json" {
+            defer { task.cancel() }
+            var body = Data()
+            for try await byte in bytes.prefix(65_536) { body.append(byte) }
+            throw EventStreamError.contentType(type, body: body)
         } catch {
             task.cancel()
             throw error

@@ -10,7 +10,16 @@ follows that log. The contract for a client:
   A stream that ends without it lost only its connection: join again with the
   last id.
 * 410 means that the log cannot give every event after that id. Read the
-  stored chat then.
+  stored chat then. When its ``turn_id`` still names the turn, join once more
+  without an id: a new log then starts from its first event.
+* A join without an id starts with ``turn_replay``, which has no ``id``. Its
+  ``last`` is the newest event at the join. The events up to it are old, so a
+  client shows them and does not act on them again.
+* A browser sends the last id as ``?last_event_id=``: the CORS rules of the API
+  do not allow the ``Last-Event-ID`` header.
+* A client that did not start the turn stops and steers it with the key
+  ``turn:<turn_id>`` in the place of the ``steer_key``. Only the owner of the
+  chat can. An approval needs only its ``call_id``.
 
 The logs are in Redis when ``REDIS_URL`` is set, so every API process can
 follow a turn that another one runs. Else they are in this process's memory.
@@ -22,6 +31,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
 import secrets
 import time
@@ -31,7 +41,7 @@ from dataclasses import dataclass, field
 from typing import Annotated, Any, NamedTuple, Protocol
 
 import anyio
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from redis import asyncio as aioredis
 from sqlalchemy import Engine
 from sqlalchemy.orm import Session
@@ -76,6 +86,8 @@ _MAX_WAITING_EVENTS = 5_000
 _READ_SECONDS = 2.0
 # A Redis that needs longer ends the log.
 _REDIS_SECONDS = 2.0
+_GONE = "The events of this turn are gone. Load the chat."
+_EVENT_ID = r"^[0-9a-f]{16}:[0-9]{1,12}$"
 # A store that is down can come back with a log that misses events, so its delete is tried again this often.
 _DROP_SECONDS = 0.5
 
@@ -736,7 +748,7 @@ async def _events(
                 await store.unfollow(turn_id, follower)
 
 
-async def _join(store: TurnLogStore, turn_id: str, last_event_id: str | None) -> AsyncGenerator[str]:
+async def _open(store: TurnLogStore, turn_id: str, last_event_id: str | None) -> tuple[int, AsyncGenerator[str]]:
     """Open a turn's log after an event.
 
     Args:
@@ -745,7 +757,7 @@ async def _join(store: TurnLogStore, turn_id: str, last_event_id: str | None) ->
         last_event_id: The last event that the client has, or ``None`` for the turn's start.
 
     Returns:
-        The SSE text from the next event on.
+        The number of the log's newest event now, and the SSE text from the next event on.
 
     Raises:
         HTTPException: 410 when the log cannot give every event after that one.
@@ -758,7 +770,7 @@ async def _join(store: TurnLogStore, turn_id: str, last_event_id: str | None) ->
     log_id, _, number = (last_event_id or "").partition(":")
     after = int(number or 0)
     if state is None or (log_id and log_id != state.log_id) or state.first > after + 1:
-        raise HTTPException(status_code=410, detail="The events of this turn are gone. Load the chat.")
+        raise HTTPException(status_code=410, detail=_GONE)
 
     async def read() -> list[Entry] | None:
         """Read on in the log.
@@ -785,10 +797,76 @@ async def _join(store: TurnLogStore, turn_id: str, last_event_id: str | None) ->
         after = entries[-1].n
         return entries
 
-    return _events(store, turn_id, state.log_id, read)
+    return state.last, _events(store, turn_id, state.log_id, read)
 
 
-def _may_follow(engine: Engine, turn_id: str, username: str) -> bool:
+async def _join(store: TurnLogStore, turn_id: str, last_event_id: str | None) -> AsyncGenerator[str]:
+    """Return only the events of :func:`_open`.
+
+    Args:
+        store: The store.
+        turn_id: The turn.
+        last_event_id: The last event that the client has, or ``None`` for the turn's start.
+
+    Returns:
+        The SSE text.
+    """
+    return (await _open(store, turn_id, last_event_id))[1]
+
+
+async def _replayed(events: AsyncGenerator[str], last: int) -> AsyncGenerator[str]:
+    """Tell a client that joins at the start which events are old, then send them all.
+
+    Args:
+        events: The turn's events.
+        last: The number of the newest event at the join.
+
+    Yields:
+        ``turn_replay``, then the events.
+    """
+    async with contextlib.aclosing(events) as stream:
+        yield f"event: turn_replay\ndata: {json.dumps({'last': last})}\n\n"
+        async for text in stream:
+            yield text
+
+
+async def join_turn(turn_id: str, last_event_id: str | None = None) -> StreamingResponse:
+    """Follow a turn that the caller may read.
+
+    Args:
+        turn_id: The turn.
+        last_event_id: The last event that the client has, or ``None`` for the turn's start.
+
+    Returns:
+        The response.
+
+    Raises:
+        HTTPException: 410 when the log cannot give every event after that one.
+    """
+    if last_event_id is not None:
+        return _FollowerResponse(await _join(turn_log_store(), turn_id, last_event_id))
+    last, events = await _open(turn_log_store(), turn_id, None)
+    return _FollowerResponse(_replayed(events, last))
+
+
+async def join_running_turn(turn_id: str) -> StreamingResponse | None:
+    """Follow a turn from its start, if it writes a log now.
+
+    Args:
+        turn_id: The turn.
+
+    Returns:
+        The response, or ``None`` for a turn that ended or has no log.
+    """
+    try:
+        state = await turn_log_store().state(turn_id)
+        return None if state is None or state.ended else await join_turn(turn_id)
+    except Exception as error:
+        logger.warning("Could not join a chat turn: %s", type(error).__name__)
+        return None
+
+
+def owns_turn(engine: Engine, turn_id: str, username: str) -> bool:
     """Tell whether a turn exists that the user sent in a chat of their own. A turn has the id of its user message.
 
     The events hold what only the sender may see, as the costs and the account that paid. So the owner cannot follow
@@ -832,7 +910,8 @@ def create_turn_events_router(*, job_store: Any) -> APIRouter:
     async def follow_turn(
         turn_id: str,
         current_user: AuthenticatedUserDep,
-        last_event_id: Annotated[str | None, Header(pattern=r"^[0-9a-f]{16}:[0-9]{1,12}$")] = None,
+        last_event_id: Annotated[str | None, Header(pattern=_EVENT_ID)] = None,
+        last_id: Annotated[str | None, Query(alias="last_event_id", pattern=_EVENT_ID, include_in_schema=False)] = None,
     ) -> StreamingResponse:
         """Send the turn's events after ``Last-Event-ID``, then its new ones until it ends.
 
@@ -841,6 +920,7 @@ def create_turn_events_router(*, job_store: Any) -> APIRouter:
             current_user: The authenticated caller; only the owner of the conversation can follow, and only a turn of
                 their own.
             last_event_id: The id of the last event that the client has; absent sends the turn from its start.
+            last_id: The same id from a browser, which may not send that header here.
 
         Returns:
             Server-Sent Events. ``turn_end`` is the last one. A stream without it lost only its connection.
@@ -850,9 +930,9 @@ def create_turn_events_router(*, job_store: Any) -> APIRouter:
             HTTPException: 410 when the events after ``Last-Event-ID`` are gone, so the client loads the chat.
         """
         engine = getattr(job_store, "engine", None)
-        if engine is None or not await asyncio.to_thread(_may_follow, engine, turn_id, current_user.username):
+        if engine is None or not await asyncio.to_thread(owns_turn, engine, turn_id, current_user.username):
             raise DomainError("agent.conversation.not_found", status=404)
-        return _FollowerResponse(await _join(turn_log_store(), turn_id, last_event_id))
+        return await join_turn(turn_id, last_event_id or last_id)
 
     return router
 
@@ -862,6 +942,9 @@ __all__ = [
     "TurnLog",
     "create_turn_events_router",
     "follower_count",
+    "join_running_turn",
+    "join_turn",
+    "owns_turn",
     "turn_log_store",
     "uses_turn_log",
 ]

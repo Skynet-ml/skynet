@@ -52,7 +52,7 @@ struct ProviderKeysChatTests {
     private let onKey = ProviderKeysChatTests.model("openai/gpt-x", "openai")!
 
     private func composer(
-        on other: FakeTurnServer? = nil, isNew: Bool = false, repeatsSends: Bool = true
+        on other: FakeTurnServer? = nil, isNew: Bool = false
     ) async -> ChatComposer {
         let server = other ?? server
         let chat =
@@ -61,7 +61,7 @@ struct ProviderKeysChatTests {
             : ChatModel(source: server.source("c-1"), pace: clock.pace)
         if !isNew, server.rows.isEmpty { server.rows = FakeChatBackend.turns(1) }
         let composer = ChatComposer(
-            chat: chat, client: server.client(repeatsSends: repeatsSends), locale: { "en" }, timeZone: { "UTC" },
+            chat: chat, client: server.client(), locale: { "en" }, timeZone: { "UTC" },
             keys: { [saved] in saved.keys })
         composer.start()
         await chatEventually("loaded") { chat.state.phase == .ready }
@@ -161,10 +161,8 @@ struct ProviderKeysChatTests {
         composer.setText("Hello")
         #expect(composer.action == .none(reason))
         #expect(reason.phrase?.argument == "OpenAI")
-        #expect(!composer.canCompact)
         await composer.tap()
         await composer.sendLastAgain()
-        await composer.compact()
         #expect(server.sends.isEmpty && server.charges == 0)
         #expect(composer.state.model == onKey)
         // Only the person moves the chat to credit.
@@ -302,39 +300,37 @@ struct ProviderKeysChatTests {
 
     // MARK: A lost message
 
-    /// A chat whose message "Hello" on `model` got no answer.
+    /// A chat whose message "Hello" on `model` got no answer, also not to its repeats.
     private func lost(
-        _ model: ChatModelChoice?, _ fault: FakeTurnServer.Fault = .neverArrives, isNew: Bool = false,
-        repeatsSends: Bool = false
+        _ model: ChatModelChoice?, _ fault: FakeTurnServer.Fault = .neverArrives, isNew: Bool = false
     ) async -> ChatComposer {
         saved.keys = [Self.key("a")]
-        server.isIdempotent = repeatsSends
-        let composer = await composer(isNew: isNew, repeatsSends: repeatsSends)
+        let composer = await composer(isNew: isNew)
         composer.setModel(model)
         composer.setText("Hello")
-        // A server that takes repeats gets one more try by itself.
-        if repeatsSends { server.isOnline = false } else { server.fault = fault }
+        (server.fault, server.faultStays) = (fault, true)
         await composer.tap()
+        (server.fault, server.faultStays) = (nil, false)
         #expect(composer.state.notice == .notConfirmed)
-        server.isOnline = true
         return composer
     }
 
-    @Test(arguments: [false, true]) func aRepeatKeepsItsOwnModel(repeatsSends: Bool) async {
-        let composer = await lost(onKey, repeatsSends: repeatsSends)
-        let before = server.sends.count
+    private var models: Set<String?> { Set(server.sends.map { $0.text("model") }) }
+
+    @Test(arguments: [true, false]) func aRepeatKeepsItsOwnModel(isNew: Bool) async {
+        let composer = await lost(onKey, isNew: isNew)
         composer.setModel(Self.model("openai/other", "openai"))
         await composer.tap()
-        #expect(server.sends.count == before + 1)
-        #expect(server.sends.last?["model"] == .string(onKey.id))
-        #expect(server.charges == 1)
+        #expect(models == [onKey.id])
+        #expect(server.ids("Hello").count == 1 && server.charges == 1)
+        #expect(composer.state.text == "")
         composer.stop()
     }
 
     @Test(arguments: [(true, false), (true, true), (false, false), (false, true)])
-    func aRepeatNeverChangesItsPayerInSilence(isOnKey: Bool, repeatsSends: Bool) async {
+    func aRepeatNeverChangesItsPayerInSilence(isOnKey: Bool, isNew: Bool) async {
         let (first, second) = isOnKey ? (onKey, nil) : (nil, onKey)
-        let composer = await lost(first, repeatsSends: repeatsSends)
+        let composer = await lost(first, isNew: isNew)
         let before = server.sends
         composer.setModel(second)
         await composer.tap()
@@ -345,79 +341,61 @@ struct ProviderKeysChatTests {
         #expect(composer.state.text == "Hello")
         await composer.tap()
         #expect(server.sends.count == before.count + 1)
-        #expect(server.sends.last?["model"] == first.map { .string($0.id) })
-        if let lost = before.first { #expect(server.sends.last?["client_turn_id"] == lost["client_turn_id"]) }
-        #expect(server.charges == 1)
+        #expect(models == [first?.id])
+        #expect(server.ids("Hello").count == 1 && server.charges == 1)
         composer.stop()
     }
 
-    /// A key that the server refuses for the repeat is no reason to hold the message for ever.
-    @Test func thePersonMovesARefusedRepeatToAnotherPayer() async {
-        let composer = await lost(onKey)
-        server.fault = .status(400)
-        await composer.tap()
-        #expect(composer.state.notice == .keyRefused("OpenAI"))
-        #expect(composer.state.model == onKey)
-        composer.setModel(nil)
-        await composer.tap()
-        #expect(server.sends.count == 3)
-        #expect(server.sends[2]["model"] == nil)
-        #expect(Set(server.sends.map { $0.text("client_turn_id") }).count == 1)
-        composer.stop()
-    }
-
+    /// The server gives the turn of a message that arrived, also when its key does not work any more.
     @Test(arguments: [[], [key("a", "openai", "invalid")], [key("a", off: true)]] as [[ProviderKey]])
-    func theLookSendsNothingAlsoWithABrokenKey(keys: [ProviderKey]) async {
-        let composer = await lost(onKey, isNew: true)
-        saved.keys = keys
-        #expect(composer.action == .check)
-        await composer.tap()
-        // The person sees why there is no "send again".
-        guard case .blocked = composer.state.notice else {
-            Issue.record("no reason: \(String(describing: composer.state.notice))")
-            return
-        }
-        #expect(composer.shownNotice?.phrase.argument == "OpenAI")
-        #expect(!composer.canSendAgain)
-        await composer.sendAgain()
-        #expect(server.sends.count == 1 && server.charges == 0)
-        #expect(composer.state.text == "Hello" && composer.state.model == onKey)
-        // Another payer is the person's own decision, and it still needs "send again".
-        composer.setModel(nil)
-        #expect(composer.action == .check && composer.canSendAgain)
-        #expect(server.sends.count == 1)
-        await composer.sendAgain()
-        #expect(server.sends.count == 2)
-        #expect(server.sends[1]["model"] == nil)
-        composer.stop()
-    }
-
-    @Test func theLookFindsAMessageOnABrokenKey() async {
+    func aRepeatFindsItsTurnAlsoWithABrokenKey(keys: [ProviderKey]) async {
         let composer = await lost(onKey, .losesReply, isNew: true)
-        saved.keys = []
+        saved.keys = keys
+        #expect(composer.action == .send)
         await composer.tap()
         #expect(composer.chat.state.conversationID == "c-1")
-        #expect(server.sends.count == 1 && server.charges == 1)
+        #expect(models == [onKey.id])
+        #expect(server.ids("Hello").count == 1 && server.charges == 1)
         #expect(composer.state.text == "")
         composer.stop()
     }
 
-    @Test func aKeyThatBreaksDuringTheLookStopsSendAgain() async {
-        let composer = await lost(onKey, isNew: true)
-        await composer.tap()
-        #expect(composer.canSendAgain)
-        let gate = ChatGate()
-        server.routes["/agent/conversations"] = { _ in
-            await gate.pass()
-            return (200, .array([]))
-        }
-        let sending = Task { await composer.sendAgain() }
-        await chatEventually("looks") { gate.isReached }
+    /// Only the lost message can go on a broken key, because the server can have its turn.
+    @Test func anotherTextDoesNotGoOnABrokenKey() async {
+        let composer = await lost(onKey)
         saved.keys = []
-        gate.open()
-        await sending.value
-        #expect(composer.state.notice == .blocked(.keyDeleted("OpenAI")))
-        #expect(server.sends.count == 1)
+        composer.setText("Hello again")
+        #expect(composer.action == .none(.keyDeleted("OpenAI")))
+        await composer.tap()
+        #expect(server.ids("Hello again").isEmpty)
+        composer.stop()
+    }
+
+    /// A refused key means that no turn ran. Then the person can move the message, and it keeps its id.
+    @Test(arguments: [true, false]) func thePersonMovesARefusedRepeatToAnotherPayer(isKeyDeleted: Bool) async {
+        let composer = await lost(onKey)
+        if isKeyDeleted { saved.keys = [] }
+        server.fault = .status(400)
+        await composer.tap()
+        #expect(composer.state.notice == .keyRefused("OpenAI"))
+        #expect(composer.state.model == onKey)
+        #expect(composer.action == (isKeyDeleted ? .none(.keyDeleted("OpenAI")) : .send))
+        composer.setModel(nil)
+        await composer.tap()
+        #expect(server.sends.last?["model"] == nil)
+        #expect(server.ids("Hello").count == 1 && server.charges == 1)
+        #expect(composer.state.text == "")
+        composer.stop()
+    }
+
+    /// A repeat gets the turn from its first event, and here nobody saw its error before.
+    @Test func aRepeatOfATurnThatFailedNamesItsKey() async {
+        let composer = await lost(onKey, .losesReply)
+        server.emit("error", #"{"error":"Server text","code":"agent.own_key.failed"}"#)
+        await composer.tap()
+        await chatEventually("failed") { composer.state.notice != nil }
+        #expect(composer.state.notice == .keyTurnFailed("OpenAI"))
+        #expect(server.charges == 1)
         composer.stop()
     }
 
@@ -447,14 +425,54 @@ struct ProviderKeysChatTests {
         composer.stop()
     }
 
-    @Test func skipObeysTheLostMessage() async {
+    /// A lost "Skip" keeps its payer too, and a broken key does not hold it for ever.
+    @Test func aLostSkipKeepsItsPayer() async {
         storeQuestion()
-        let composer = await lost(onKey, .losesReply)
-        #expect(composer.state.question != nil)
+        saved.keys = [Self.key("a")]
+        let composer = await composer()
+        composer.setModel(onKey)
+        (server.fault, server.faultStays) = (.neverArrives, true)
         await composer.declineQuestion()
-        // The lost message is in the chat with its turn, so nothing goes before the person saw it.
-        #expect(server.sends.count == 1 && server.charges == 1)
-        #expect(server.userRows.last == "Hello")
+        (server.fault, server.faultStays) = (nil, false)
+        #expect(composer.state.notice == .notConfirmed)
+        let count = server.sends.count
+        saved.keys = []
+        composer.setModel(nil)
+        await composer.declineQuestion()
+        #expect(composer.state.notice == .keepsModel("OpenAI"))
+        #expect(server.sends.count == count)
+        server.fault = .status(400)
+        await composer.declineQuestion()
+        #expect(composer.state.notice == .keyRefused("OpenAI"))
+        #expect(models == [onKey.id])
+        composer.setModel(nil)
+        await composer.declineQuestion()
+        #expect(server.sends.last?["model"] == nil)
+        #expect(server.ids("User declined to answer questions").count == 1 && server.charges == 1)
+        composer.stop()
+    }
+
+    /// The turn failed before the chat found it. Its row says so, and no notice comes for an old event.
+    @Test func anOldErrorOfAKeyIsNoNews() async {
+        let composer = await lost(onKey, .losesReply)
+        server.emit("error", #"{"error":"Server text","code":"agent.own_key.failed"}"#)
+        await composer.chat.refresh()
+        let failed = ChatRow.Content.ending(.failed(code: "agent.own_key.failed"))
+        await chatEventually("joined") { composer.chat.state.rows.contains { $0.content == failed } }
+        #expect(composer.state.text == "")
+        #expect(composer.state.notice == nil)
+        composer.stop()
+    }
+
+    /// The chat finds the lost message by itself, and then its key fails.
+    @Test func aFoundTurnThatFailsNamesItsKey() async {
+        let composer = await lost(onKey, .losesReply)
+        await composer.chat.refresh()
+        await chatEventually("found") { composer.state.text == "" && composer.chat.state.turnID != nil }
+        await chatSettle()
+        server.emit("error", #"{"error":"Server text","code":"agent.own_key.failed"}"#)
+        await chatEventually("failed") { composer.state.notice != nil }
+        #expect(composer.state.notice == .keyTurnFailed("OpenAI"))
         composer.stop()
     }
 
@@ -531,7 +549,7 @@ struct ProviderKeysChatTests {
         old.stop()
         let chat = ChatModel(source: server.source("c-1"), pace: clock.pace)
         let composer = ChatComposer(
-            chat: chat, client: server.client(repeatsSends: true), locale: { "en" }, timeZone: { "UTC" },
+            chat: chat, client: server.client(), locale: { "en" }, timeZone: { "UTC" },
             keys: { [saved] in saved.keys })
         if let pick = old.pick { composer.restore(pick) }
         composer.start()

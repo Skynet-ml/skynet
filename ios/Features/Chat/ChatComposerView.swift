@@ -228,7 +228,6 @@ extension ChatComposer.Action {
     fileprivate var icon: Ph {
         switch self {
         case .send, .busy, .none: .arrowUp
-        case .check: .magnifyingGlass
         case .steer: .arrowBendDownRight
         case .stop: .stop
         }

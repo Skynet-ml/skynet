@@ -20,7 +20,9 @@ import Testing
 
         func load(limit: Int, before: Int?) async throws -> ChatPage { page }
 
-        func follow(turnID: String, after place: String?) -> AsyncThrowingStream<ChatUpdate, any Error> {
+        func follow(
+            turnID: String, after place: String?, replayUntil: Int
+        ) -> AsyncThrowingStream<ChatUpdate, any Error> {
             AsyncThrowingStream { $0.finish() }
         }
     }
@@ -94,7 +96,9 @@ import Testing
                 ], hasMore: true)
         }
 
-        func follow(turnID: String, after place: String?) -> AsyncThrowingStream<ChatUpdate, any Error> {
+        func follow(
+            turnID: String, after place: String?, replayUntil: Int
+        ) -> AsyncThrowingStream<ChatUpdate, any Error> {
             AsyncThrowingStream { $0.finish() }
         }
     }

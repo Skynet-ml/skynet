@@ -68,6 +68,8 @@ public struct ChatApprovalCard: Sendable, Equatable, Identifiable {
     public static let longestNote = 500
 
     public let approval: ChatApproval
+    /// The turn asked before this phone joined it, so the question is no news.
+    public let isOld: Bool
     public internal(set) var phase = Phase.open
     /// The answers that this phone sent, also the ones that seemed to fail.
     var attempts: Set<Bool> = []
@@ -78,8 +80,9 @@ public struct ChatApprovalCard: Sendable, Equatable, Identifiable {
 
     public var id: String { approval.id }
 
-    init(_ approval: ChatApproval) {
+    init(_ approval: ChatApproval, isOld: Bool = false) {
         self.approval = approval
+        self.isOld = isOld
     }
 
     /// The agent asks for a secret value. The phone cannot save one, so here the person can only say no.

@@ -35,6 +35,8 @@ private typealias Schemas = Components.Schemas
         "POST /notifications/read-all": Schemas.MarkedRead.self,
         "DELETE /notifications/{notification_id}": Schemas.RemovedFromInbox.self,
         "POST /notifications/{notification_id}/read": Schemas.MarkedRead.self,
+        "PUT /notifications/push/devices": Schemas.PushDeviceState.self,
+        "DELETE /notifications/push/devices": Schemas.PushDeviceState.self,
         "GET /optimizations": Schemas.PaginatedJobsResponse.self,
         "GET /optimizations/counts": Schemas.OptimizationCountsResponse.self,
         "POST /optimizations/agent-steer": Schemas.SteerMessageResponse.self,

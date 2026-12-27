@@ -15,6 +15,8 @@ actor ChatFakeServer: ChatRequestSender, EventStreamConnection {
 
     private var messages: [[String: Any]] = []
     private var turnID: String?
+    /// The turn of each send, by its `client_turn_id`. A repeat starts no other one.
+    private var turns: [String: String] = [:]
     private var log: [ServerSentEvent] = []
     private var streams: [EventStream.Continuation] = []
 
@@ -40,17 +42,29 @@ actor ChatFakeServer: ChatRequestSender, EventStreamConnection {
     }
 
     func open(_ request: URLRequest) async throws -> EventStream {
-        if request.httpMethod == "POST" { start(Self.fields(request)["user_message"] as? String ?? "") }
-        let after = request.value(forHTTPHeaderField: "Last-Event-ID").flatMap(Int.init) ?? 0
+        if request.httpMethod == "POST" {
+            let fields = Self.fields(request)
+            let sendID = fields["client_turn_id"] as? String ?? ""
+            if turns[sendID] == nil {
+                start(fields["user_message"] as? String ?? "")
+                turns[sendID] = turnID
+            } else if let turn = turns[sendID], turn != turnID {
+                let first = try Self.json(["conversation_id": "chat", "turn_id": turn, "state": "finished"])
+                throw EventStreamError.contentType("application/json", body: first.body)
+            }
+        }
+        let after = request.value(forHTTPHeaderField: "Last-Event-ID").flatMap(Int.init)
         let (events, stream) = EventStream.makeStream()
-        for event in log.dropFirst(after) { stream.yield(event) }
+        if after == nil { stream.yield(.init(name: "turn_replay", data: #"{"last":\#(log.count)}"#)) }
+        for event in log.dropFirst(after ?? 0) { stream.yield(event) }
         if turnID == nil { stream.finish() } else { streams.append(stream) }
         return events
     }
 
     private func start(_ text: String) {
         messages.append(["id": messages.count + 1, "role": "user", "content": text])
-        let turn = "turn-\(messages.count)"
+        // As on the server, a turn has the id of its message.
+        let turn = "\(messages.count)"
         turnID = turn
         log = []
         emit(

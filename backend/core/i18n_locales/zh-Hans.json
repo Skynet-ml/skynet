@@ -270,6 +270,7 @@
     "auth.not_configured": "后端身份验证尚未配置。",
     "auth.desktop_token_not_allowed": "桌面应用的关联无法执行此操作。请在 {term.appName} 网站上执行。",
     "auth.phone_route_not_allowed": "iPhone 应用无法执行此操作。请在 {term.appName} 网站上执行。",
+    "auth.phone_session_required": "只有 iPhone 应用可以执行此操作。",
     "desktop.scope_missing": "桌面应用的关联没有 {scope} 权限。请重新关联桌面应用。",
     "dataset.column_roles_invalid": "角色取值无效（必须为 'input'、'output' 或 'ignore'）：{bad}",
     "dataset.column_roles_need_input": "至少要有一列的角色为 'input'。",

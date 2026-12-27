@@ -7,7 +7,8 @@ import FoundationNetworking
 public struct ChatTurnRequest: Sendable, Equatable {
     public var message: String
     public var conversationID: String?
-    /// The same id for each repeat of one message: the server then starts one turn only.
+    /// The same id for each repeat of one message: the server then starts one turn only. It has 16 to 64 of the
+    /// characters A-Z a-z 0-9 _ and -.
     public var clientTurnID: String
     /// Names the turn for a stop and for a message into it.
     public var steerKey: String
@@ -90,8 +91,25 @@ public enum ChatUpdate: Sendable, Equatable {
     /// The server has no events of the turn any more, or the turn ended with no reply event because somebody
     /// stopped it. Load the stored chat. This is the last update.
     case gone
+    /// The server had this send already, and it started no second turn. Load the stored chat, and do not send the
+    /// message again. This is the last update.
+    case alreadySent(ChatSentTurn)
     /// Nobody could say how the turn ended. Load the stored chat later. This is the last update.
     case lost
+}
+
+/// The turn that an earlier send with the same `clientTurnID` started, when nobody can follow it.
+public struct ChatSentTurn: Sendable, Equatable {
+    public var conversationID: String
+    public var turnID: String
+    /// Whether the stored chat holds the reply. Else the turn still runs, and the chat has to load again later.
+    public var isFinished: Bool
+
+    public init(conversationID: String, turnID: String, isFinished: Bool) {
+        self.conversationID = conversationID
+        self.turnID = turnID
+        self.isFinished = isFinished
+    }
 }
 
 /// The chat's calls to the server: send, follow a turn, stop, steer and approve.
@@ -106,23 +124,17 @@ public struct ChatClient: Sendable {
     private let host: URL
     let streams: any EventStreamConnection
     private let sender: any ChatRequestSender
-    /// Whether the server starts one turn for one `clientTurnID` (SKY-1714). Without it, a send that got no
-    /// answer throws `unreachable` and is never repeated here: the second one could start a second paid turn.
-    let repeatsSends: Bool
     private let pause: @Sendable (Duration) async throws -> Void
 
     public init(
-        host: URL, streams: any EventStreamConnection, sender: any ChatRequestSender, repeatsSends: Bool = false,
+        host: URL, streams: any EventStreamConnection, sender: any ChatRequestSender,
         pause: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
     ) {
         self.host = host
         self.streams = streams
         self.sender = sender
-        self.repeatsSends = repeatsSends
         self.pause = pause
     }
-
-    var history: ChatHistoryClient { ChatHistoryClient(host: host, sender: sender) }
 
     /// Start a turn and follow it to its end, over as many connections as that takes.
     ///
@@ -133,10 +145,15 @@ public struct ChatClient: Sendable {
         follow(start: turn, turnID: nil)
     }
 
-    /// Join a turn that runs, from its first event or after the `place` of a frame.
-    public func follow(turnID: String, after place: String? = nil) -> AsyncThrowingStream<ChatUpdate, any Error> {
-        follow(start: nil, turnID: turnID, after: place)
+    /// Join a turn that runs, from its first event or after the `place` of a frame. `replayUntil` is that frame's.
+    public func follow(
+        turnID: String, after place: String? = nil, replayUntil: Int = 0
+    ) -> AsyncThrowingStream<ChatUpdate, any Error> {
+        follow(start: nil, turnID: turnID, after: place, replayUntil: replayUntil)
     }
+
+    /// The steer key of a person's own turn that this device did not start, or whose key it lost.
+    public static func steerKey(ofTurn turnID: String) -> String { "turn:\(turnID)" }
 
     /// Stop the turn that runs under `steerKey`.
     public func stop(steerKey: String) async throws {
@@ -181,6 +198,15 @@ public struct ChatClient: Sendable {
         return (try? JSONDecoder().decode(ChatJSON.self, from: answer.body))?.object ?? [:]
     }
 
+    /// Which turn a repeated send found.
+    private static func sentTurn(_ body: Data) throws -> ChatSentTurn {
+        let object = (try? JSONDecoder().decode(ChatJSON.self, from: body))?.object
+        guard let conversationID = object?["conversation_id"]?.string, let turnID = object?["turn_id"]?.string,
+            let state = object?["state"]?.string
+        else { throw ChatFailure.unreadable }
+        return ChatSentTurn(conversationID: conversationID, turnID: turnID, isFinished: state == "finished")
+    }
+
     func request(_ path: String, body: ChatJSON? = nil) throws -> URLRequest {
         var request = URLRequest(url: host.appending(path: path))
         guard let body else { return request }
@@ -198,13 +224,14 @@ public struct ChatClient: Sendable {
     }
 
     private func follow(
-        start: ChatTurnRequest?, turnID: String?, after place: String? = nil
+        start: ChatTurnRequest?, turnID: String?, after place: String? = nil, replayUntil: Int = 0
     ) -> AsyncThrowingStream<ChatUpdate, any Error> {
         AsyncThrowingStream { updates in
             let task = Task {
                 do {
                     var follower = Follower(
-                        client: self, start: start, turnID: turnID, after: place, updates: updates)
+                        client: self, start: start, turnID: turnID, after: place, replayUntil: replayUntil,
+                        updates: updates)
                     try await follower.run()
                     updates.finish()
                 } catch {
@@ -228,9 +255,11 @@ public struct ChatClient: Sendable {
         private var received = false
         private var ended = false
         private var failures = 0
+        /// The number of the newest event when this client joined from the turn's start.
+        private var replayUntil = 0
 
         init(
-            client: ChatClient, start: ChatTurnRequest?, turnID: String?, after place: String?,
+            client: ChatClient, start: ChatTurnRequest?, turnID: String?, after place: String?, replayUntil: Int,
             updates: AsyncThrowingStream<ChatUpdate, any Error>.Continuation
         ) {
             self.client = client
@@ -238,7 +267,7 @@ public struct ChatClient: Sendable {
             self.turnID = turnID
             self.updates = updates
             guard let place, let known = Place(place) else { return }
-            (lastID, log) = (place, known.log)
+            (lastID, log, self.replayUntil) = (place, known.log, replayUntil)
         }
 
         mutating func run() async throws {
@@ -249,7 +278,7 @@ public struct ChatClient: Sendable {
                     // A turn that can be joined has a last event, so its stream closed too early.
                     case .closed: if ended && turnID == nil { return }
                     case .newLog:
-                        (log, lastID, ended) = (nil, nil, false)
+                        (log, lastID, ended, replayUntil) = (nil, nil, false, 0)
                         failures += 1
                         guard failures <= ChatClient.maxAttempts else {
                             updates.yield(.lost)
@@ -267,7 +296,6 @@ public struct ChatClient: Sendable {
                     // The connection broke. The turn can still run.
                 }
                 try Task.checkCancellation()
-                if start != nil, !received, !client.repeatsSends { throw ChatFailure.unreachable }
                 failures += 1
                 // Without a turn id and event ids, a rejoin would start a second turn or repeat text.
                 let canJoin = !received || (turnID != nil && lastID != nil)
@@ -292,6 +320,8 @@ public struct ChatClient: Sendable {
         /// Read one connection. Its request ends when this returns, so only one is open at a time.
         private mutating func readConnection() async throws -> End {
             let stream: EventStream
+            // The answer to a send that repeats also starts at the first event, but nobody saw that one here.
+            let isJoin = turnID != nil
             do {
                 stream = try await client.streams.open(try request())
             } catch EventStreamError.status(410) {
@@ -299,10 +329,9 @@ public struct ChatClient: Sendable {
                 return .finished
             } catch let EventStreamError.status(status) where status < 500 {
                 throw ChatFailure.refused(status: status, code: nil)
-            } catch EventStreamError.contentType {
-                guard failures > 0, turnID == nil else { throw ChatFailure.unreadable }
-                // The first send arrived, and its turn ended already (SKY-1714).
-                updates.yield(.gone)
+            } catch let EventStreamError.contentType(_, body) {
+                guard !isJoin else { throw ChatFailure.unreadable }
+                updates.yield(.alreadySent(try ChatClient.sentTurn(body)))
                 return .finished
             }
             var previous: (id: String, isNew: Bool)?
@@ -328,6 +357,13 @@ public struct ChatClient: Sendable {
                 guard isNew else { continue }
                 if place != nil { lastID = event.lastEventID }
                 guard var frame = ChatFrame(id: place?.number, event: event.name, data: event.data) else { continue }
+                if case let .turnReplay(last) = frame.event {
+                    // It is no event of the turn, so it proves nothing about a later join.
+                    if isJoin, lastID == nil { replayUntil = last }
+                    continue
+                }
+                if let number = place?.number { frame.isReplay = number <= replayUntil }
+                frame.replayUntil = replayUntil
                 // An event with no number can come again with each join, so it is no progress.
                 if place != nil {
                     frame.place = event.lastEventID

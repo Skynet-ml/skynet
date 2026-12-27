@@ -602,7 +602,9 @@ def test_a_phone_follows_only_its_own_turn_and_gets_no_key(turns: Any, form: str
     assert sent.status_code == 200, sent.text
     route = f"/optimizations/generalist-agent/turns/{_event(sent.text, 'conversation_meta')['turn_id']}/events"
     followed = client.get(route, headers=alice)
-    assert (followed.status_code, followed.text) == (200, sent.text)
+    last = re.findall(r"^id: .+:(\d+)$", sent.text, re.MULTILINE)[-1]
+    replay = f'event: turn_replay\ndata: {{"last": {last}}}\n\n'
+    assert (followed.status_code, followed.text) == (200, replay + sent.text)
     assert _event(followed.text, "error" if fails else "done")
     assert followed.text.endswith("event: turn_end\ndata: {}\n\n")
 
