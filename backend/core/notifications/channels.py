@@ -221,12 +221,14 @@ class ChromeChannel(NotificationChannel):
         data = json.dumps(push_payload(delivery), ensure_ascii=False)
         sent = False
         live = 0
-        with Session(engine) as session:
+        with Session(engine, expire_on_commit=False) as session:
             subscriptions = list(
                 session.scalars(
                     select(PushSubscriptionModel).where(PushSubscriptionModel.username == delivery.username)
                 )
             )
+            # Give the connection back: a push service that hangs must not hold one of the app's few.
+            session.commit()
             for subscription in subscriptions:
                 try:
                     webpush(
@@ -285,7 +287,7 @@ class SlackChannel(NotificationChannel):
         engine = notification_engine()
         if not slack.slack_configured() or engine is None:
             return "unavailable"
-        with Session(engine) as session:
+        with Session(engine, expire_on_commit=False) as session:
             row = session.get(SlackConnectionModel, delivery.username)
             if row is None or row.status != slack.STATUS_CONNECTED:
                 return "unavailable"
@@ -295,6 +297,8 @@ class SlackChannel(NotificationChannel):
                 slack.mark_broken(row, "invalid_auth")
                 session.commit()
                 return "unavailable"
+            # As in the Chrome channel: Slack can hang, and the connection goes back first.
+            session.commit()
             try:
                 facts = {key: value for key, value in delivery.facts.items() if key in _EMAIL_FACT_KEYS}
                 text, blocks = slack.message_blocks(

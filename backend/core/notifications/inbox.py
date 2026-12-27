@@ -5,14 +5,14 @@ from __future__ import annotations
 import base64
 import binascii
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal, cast
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import CursorResult, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from ..storage.models import NotificationModel
-from .catalog import EVENT_TYPES, FOCUSED_EVENTS, PRODUCT_NEWS
+from .catalog import CHAT_EVENTS, EVENT_TYPES, FOCUSED_EVENTS, PRODUCT_NEWS
 from .news import live_news_keys
 
 InboxTab = Literal["focused", "everything"]
@@ -165,6 +165,34 @@ def mark_read(session: Session, username: str, notification_id: str, now: dateti
         row.read_at = now or datetime.now(UTC)
         session.commit()
     return True
+
+
+def mark_chat_read(
+    session: Session, username: str, link: str, dedupe_key: str | None = None, now: datetime | None = None
+) -> int:
+    """Mark what a chat told the user as read, which also drops its held sends.
+
+    Args:
+        session: Open session; committed here.
+        username: Inbox owner.
+        link: The chat's link, as its items hold it.
+        dedupe_key: Only this item; ``None`` marks every item of the chat.
+        now: Clock override for tests.
+
+    Returns:
+        The number of items marked.
+    """
+    clauses = [
+        NotificationModel.username == username,
+        NotificationModel.event_type.in_(sorted(CHAT_EVENTS)),
+        NotificationModel.link == link,
+        NotificationModel.read_at.is_(None),
+    ]
+    if dedupe_key is not None:
+        clauses.append(NotificationModel.dedupe_key == dedupe_key)
+    result = session.execute(update(NotificationModel).where(*clauses).values(read_at=now or datetime.now(UTC)))
+    session.commit()
+    return int(cast(CursorResult[Any], result).rowcount or 0)
 
 
 def mark_all_read(session: Session, username: str, tab: InboxTab, now: datetime | None = None) -> int:

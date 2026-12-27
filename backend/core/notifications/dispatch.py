@@ -43,6 +43,32 @@ def run_link(optimization_id: str) -> str:
     return f"/optimizations/{optimization_id}"
 
 
+def chat_link(conversation_id: str) -> str:
+    """Return the app path that opens a chat, on the web and on a phone.
+
+    Args:
+        conversation_id: The chat.
+
+    Returns:
+        The path ``/chat?chat=<id>``.
+    """
+    return f"/chat?chat={conversation_id}"
+
+
+def chat_dedupe_key(event_type: str, conversation_id: str, key: str) -> str:
+    """Return the key with which the database keeps one row for each thing that a chat tells.
+
+    Args:
+        event_type: One of ``CHAT_EVENTS``.
+        conversation_id: The chat.
+        key: The tool call that waits, or the reply that is ready.
+
+    Returns:
+        The key, cut to its column.
+    """
+    return f"{event_type}:{conversation_id}:{key}"[:160]
+
+
 def _delivery(row: NotificationModel) -> Delivery:
     """Build the channel payload for a stored notification.
 
@@ -167,6 +193,29 @@ def notify(
     except Exception:
         logger.warning("Notification %s for %s failed", event_type, optimization_id, exc_info=True)
         return None
+
+
+def notify_chat(username: str, event_type: str, conversation_id: str, key: str) -> str | None:
+    """Tell one user that a chat waits or is done, at most once for each ``key``.
+
+    The only sender of the chat events. It takes no text on purpose: each channel shows the fixed text of
+    the event type, and a chat's title, prompt or answer has no way into a notification.
+
+    Args:
+        username: Whose turn it is.
+        event_type: One of ``CHAT_EVENTS``.
+        conversation_id: The chat, which the notification opens.
+        key: The tool call that waits, or the reply that is ready.
+
+    Returns:
+        The notification id, or ``None`` when nothing was recorded.
+    """
+    return notify(
+        username,
+        event_type,
+        link=chat_link(conversation_id),
+        dedupe_key=chat_dedupe_key(event_type, conversation_id, key),
+    )
 
 
 def _notify(

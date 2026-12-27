@@ -21,8 +21,18 @@ export const EVENT_TYPES: readonly NotificationEventType[] = [
   "new_best",
   "stuck",
   "shared",
+  "approval_needed",
+  "question",
+  "answer_ready",
   "product_news",
 ];
+
+/** Only the server sends these, for its own chats. */
+const CHAT_EVENTS: ReadonlySet<NotificationEventType> = new Set([
+  "approval_needed",
+  "question",
+  "answer_ready",
+]);
 
 /** The server's stop causes for a sandbox that its network traffic stopped. */
 const TRAFFIC_CAUSES: ReadonlySet<string> = new Set([
@@ -125,9 +135,10 @@ export function maybeLocalHost(hostname: string): boolean {
   return hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]";
 }
 
-/** Whether a grid cell exists at all: product news only ever lands in the inbox. */
+/** Whether a grid cell exists at all: product news only ever lands in the inbox, and no chat reaches macOS. */
 export function cellExists(event: NotificationEventType, channel: GridChannel): boolean {
-  return event !== "product_news" || channel === "inbox";
+  if (event === "product_news") return channel === "inbox";
+  return channel !== "macos" || !CHAT_EVENTS.has(event);
 }
 
 /** Whether the user may flip a grid cell now. */
@@ -139,6 +150,7 @@ export function cellEditable(
 ): boolean {
   // News is always in the inbox: the backend adds every entry for every user.
   if (event === "product_news") return false;
+  if (!cellExists(event, channel)) return false;
   if (channel === "macos") return local !== null && localOffReason(channel, local) === null;
   return channelLive(channel, slackConfigured);
 }
@@ -153,6 +165,15 @@ export const EVENT_KEYS: Record<NotificationEventType, { label: MessageKey; tip:
   new_best: { label: "notifications.event.new_best", tip: "notifications.event.new_best_tip" },
   stuck: { label: "notifications.event.stuck", tip: "notifications.event.stuck_tip" },
   shared: { label: "notifications.event.shared", tip: "notifications.event.shared_tip" },
+  approval_needed: {
+    label: "notifications.event.approval_needed",
+    tip: "notifications.event.approval_needed_tip",
+  },
+  question: { label: "notifications.event.question", tip: "notifications.event.question_tip" },
+  answer_ready: {
+    label: "notifications.event.answer_ready",
+    tip: "notifications.event.answer_ready_tip",
+  },
   product_news: {
     label: "notifications.event.product_news",
     tip: "notifications.event.product_news_tip",
@@ -238,6 +259,10 @@ export function itemLine(item: NotificationItem, fmt: FactFormatters): ItemLine 
       const which = facts.kind === "role" || facts.kind === "transfer" ? facts.kind : "invite";
       return { key: `notifications.item.shared_${which}` as MessageKey, params: { actor } };
     }
+    case "approval_needed":
+    case "question":
+    case "answer_ready":
+      return { key: `notifications.item.${item.event_type}`, params: {} };
     case "product_news":
       return { text: item.title };
   }

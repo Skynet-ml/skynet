@@ -1126,6 +1126,9 @@ export type NotificationEventType =
   | "new_best"
   | "stuck"
   | "shared"
+  | "approval_needed"
+  | "question"
+  | "answer_ready"
   | "product_news";
 export type NotificationChannel = "inbox" | "email" | "chrome" | "slack";
 /** The channels a non-urgent event may wait on before it goes out. */

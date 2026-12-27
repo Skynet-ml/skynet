@@ -116,6 +116,23 @@ test("a share line names who shared and the kind of share", () => {
   );
 });
 
+test("a chat line has fixed wording, whatever the item carries", () => {
+  for (const event_type of ["approval_needed", "question", "answer_ready"] as const) {
+    const line = itemLine(item({ event_type, title: "secret", facts: { detail: "secret" } }), fmt);
+    assert.deepEqual(line, { key: `notifications.item.${event_type}`, params: {} });
+  }
+});
+
+test("a chat event has every hosted channel and no macOS cell", () => {
+  for (const event of ["approval_needed", "question", "answer_ready"] as const) {
+    assert.deepEqual(
+      LOCAL_CHANNELS.filter((c) => cellExists(event, c)),
+      CHANNELS,
+    );
+    assert.equal(cellEditable(event, "macos", false, localState()), false);
+  }
+});
+
 test("news uses its headline as written", () => {
   assert.deepEqual(itemLine(item({ event_type: "product_news", title: "Inbox" }), fmt), {
     text: "Inbox",
