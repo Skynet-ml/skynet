@@ -44,6 +44,12 @@ _probe_cache: dict[tuple[str, str], tuple[float, str | None]] = {}
 _probe_cache_lock = threading.Lock()
 
 
+def forget_container_probe() -> None:
+    """Drop the kept answers, so the next availability check asks the service again."""
+    with _probe_cache_lock:
+        _probe_cache.clear()
+
+
 def container_jobs_refused_reason() -> str | None:
     """Return a refusal when the provider lacks a network mode of local jobs.
 

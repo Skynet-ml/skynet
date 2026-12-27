@@ -35,9 +35,11 @@ describe("Windows uninstall", () => {
     expect(staging).toContain('ReadRegStr $R0 HKCU "Software\\Classes\\skynet-staging\\shell\\open\\command" ""');
   });
 
-  it("keeps the shared updater folder while the other app can need it", () => {
-    expect(staging).not.toContain("skynet-desktop-updater");
-    expect(production).toMatch(/skynet-staging\\shell\\open\\command" ""\n\$\{If\} \$R0 == ""\nRMDir \/r "\$LOCALAPPDATA\\skynet-desktop-updater"/);
+  it("deletes the shared updater folder only when the other app is not there", () => {
+    const whenAbsent = (scheme: string) =>
+      `ReadRegStr $R0 HKCU "Software\\Classes\\${scheme}\\shell\\open\\command" ""\n\${If} $R0 == ""\nRMDir /r "$LOCALAPPDATA\\skynet-desktop-updater"`;
+    expect(production).toContain(whenAbsent("skynet-staging"));
+    expect(staging).toContain(whenAbsent("skynet"));
   });
 
   it("names the data folders of its own app", () => {

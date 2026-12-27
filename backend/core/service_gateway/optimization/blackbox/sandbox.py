@@ -27,7 +27,7 @@ from ....platform_compat import IS_WINDOWS, new_group_kwargs
 from ....sandbox.errors import SandboxFatalError
 from ....sandbox.local_image import bundled_image, ensure_bundled_image
 from . import sandbox_runtime as _sandbox_runtime
-from .container_sandbox import container_sandbox_unavailable_reason
+from .container_sandbox import container_sandbox_unavailable_reason, forget_container_probe
 
 # Re-exported: the scorer, agent and native runtimes and their tests import these names from here.
 from .sandbox_contract import (
@@ -297,6 +297,13 @@ def _probe_docker(settings: Settings) -> str | None:
     if found.returncode != 0:
         return t("sandbox.docker_image_missing")
     return None
+
+
+def forget_local_probes() -> None:
+    """Drop the kept answers, so the next availability check asks the local sandbox provider again."""
+    with _probe_cache_lock:
+        _probe_cache.clear()
+    forget_container_probe()
 
 
 def local_sandbox_unavailable_reason(settings: Settings) -> str | None:

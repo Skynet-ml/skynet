@@ -2,8 +2,10 @@
 ; The app id shows which app this is, as in VARIANTS of scripts/release-mac.mjs.
 !if "${APP_ID}" == "com.skynetml.desktop.staging"
   !define LINK_SCHEME "skynet-staging"
+  !define OTHER_LINK_SCHEME "skynet"
 !else
   !define LINK_SCHEME "skynet"
+  !define OTHER_LINK_SCHEME "skynet-staging"
 !endif
 !macro customUnInstall
   ${IfNot} ${isUpdated}
@@ -16,13 +18,11 @@
       DeleteRegKey HKCU "Software\Classes\${LINK_SCHEME}"
     ${EndIf}
     ; Each install keeps a copy of the whole installer here, for automatic updates.
-    ; Production and staging share this folder, so only production deletes it, and only when staging is not there.
-    !if "${LINK_SCHEME}" == "skynet"
-      ReadRegStr $R0 HKCU "Software\Classes\skynet-staging\shell\open\command" ""
-      ${If} $R0 == ""
-        RMDir /r "$LOCALAPPDATA\skynet-desktop-updater"
-      ${EndIf}
-    !endif
+    ; Production and staging share this folder, so delete it only when the other app is not there.
+    ReadRegStr $R0 HKCU "Software\Classes\${OTHER_LINK_SCHEME}\shell\open\command" ""
+    ${If} $R0 == ""
+      RMDir /r "$LOCALAPPDATA\skynet-desktop-updater"
+    ${EndIf}
     ; A one-click uninstaller always sets silent mode, so look for the /S of the user.
     ${GetParameters} $R0
     ClearErrors

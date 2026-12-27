@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from core.config import Settings
+from core.exceptions import ServiceError
 from core.i18n import t
 from core.local.cli_probe import DOCKER_NOT_INSTALLED, DOCKER_NOT_RUNNING, DOCKER_WINDOWS_CONTAINERS
 from core.worker import engine
@@ -172,6 +173,24 @@ def test_unavailable_reason_names_the_docker_step_on_windows(
     assert found == reason
     assert sandbox_mod.localized_sandbox_reason(found, "en") == reason
     assert sandbox_mod.localized_sandbox_reason(found, "he") == t(code) != code
+
+
+def test_docker_that_stops_before_the_image_check_gives_the_windows_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Docker can stop between the status and the image check, and Windows still names its own step."""
+
+    def stopped(*_args: object, **_kwargs: object) -> None:
+        """Fail as the CLI does without a daemon.
+
+        Raises:
+            ServiceError: Always.
+        """
+        raise ServiceError("docker image did not answer")
+
+    monkeypatch.setattr(sandbox_mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(sandbox_mod, "docker_status", lambda _settings: (True, None))
+    monkeypatch.setattr(sandbox_mod, "_docker", stopped)
+    settings = _settings(monkeypatch, local_sandbox_image=_IMAGE)
+    assert docker_sandbox_unavailable_reason(settings) == DOCKER_NOT_RUNNING
 
 
 def test_only_known_reasons_get_another_wording() -> None:

@@ -37,7 +37,7 @@ from core.sandbox.providers.vercel import VercelEnvironment
 from core.sandbox.resources import HostMount
 from core.sandbox.tests.test_provider_vercel import FakeClient, FakeClock, FakeCopier, FakeUsage, make_env, readback
 from core.sandbox.vcr_copy import VcrCopier
-from core.service_gateway.optimization.blackbox import sandbox_runtime
+from core.service_gateway.optimization.blackbox import sandbox, sandbox_runtime
 from core.service_gateway.optimization.blackbox.container_sandbox import CONTAINER_NETWORK_UNSUPPORTED
 from core.service_gateway.optimization.blackbox.sandbox_contract import SandboxSpec, UserImage
 from core.worker import repo_staging
@@ -542,30 +542,15 @@ def test_async_unavailable_reason_checks_local_docker(monkeypatch: pytest.Monkey
     assert bridge.protected_unavailable_reason(local) == "no docker"
 
 
-@pytest.mark.parametrize(
-    ("probe", "status", "expected"),
-    [
-        (None, (False, "not asked"), None),
-        ("no docker", (False, "Start Docker"), "Start Docker"),
-        # Docker is ready, so the problem is the image, which only the local probe knows.
-        ("no image", (True, None), "no image"),
-    ],
-)
-def test_async_unavailable_reason_names_the_docker_step_on_windows(
-    monkeypatch: pytest.MonkeyPatch, probe: str | None, status: tuple[bool, str | None], expected: str | None
-) -> None:
-    """Give the exact Docker step on Windows, and the general reason when Docker is ready.
-
-    Args:
-        monkeypatch: Pytest patch helper.
-        probe: The answer of the general local probe.
-        status: The answer of the Docker status.
-        expected: The reason for the user.
-    """
-    monkeypatch.setattr(bridge, "IS_WINDOWS", True)
-    monkeypatch.setattr(bridge, "local_sandbox_unavailable_reason", lambda settings: probe)
-    monkeypatch.setattr(bridge, "docker_status", lambda settings: status)
-    assert bridge.protected_unavailable_reason(_settings(local_mode=True)) == expected
+def test_async_unavailable_reason_names_the_docker_step_on_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the exact Docker step on Windows, and ask Docker only once for it."""
+    asked: list[Settings] = []
+    monkeypatch.setattr(sandbox, "_probe_cache", {})
+    monkeypatch.setattr(sandbox, "IS_WINDOWS", True)
+    monkeypatch.setattr(sandbox, "docker_status", lambda settings: (asked.append(settings), (False, "Start Docker"))[1])
+    local = _settings(local_mode=True, local_sandbox_provider="docker")
+    assert bridge.protected_unavailable_reason(local) == "Start Docker"
+    assert len(asked) == 1
 
 
 @pytest.mark.parametrize(

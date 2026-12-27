@@ -730,7 +730,9 @@ async function signIn(provider?: SignInProvider): Promise<void> {
   try {
     result = await hostedLink.start(provider);
   } catch (err) {
-    result = { ok: false as const, reason: "failed" as const, detail: err instanceof Error ? err.message : String(err) };
+    log(`sign-in start failed: ${err instanceof Error ? err.message : String(err)}`);
+    if (state.kind === "sign_in") setState({ ...state, signIn: "failed", error: undefined });
+    return;
   }
   if (state.kind !== "sign_in") return;
   if (!result.ok) {
@@ -820,7 +822,7 @@ async function handleAppLink(link: AppLink): Promise<void> {
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     log(`sign-in finish failed: ${detail}`);
-    if (state.kind === "sign_in") setState({ ...state, signIn: "failed", error: detail });
+    if (state.kind === "sign_in") setState({ ...state, signIn: "failed", error: undefined });
   } finally {
     finishingSignIn = false;
   }

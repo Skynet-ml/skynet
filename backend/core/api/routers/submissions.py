@@ -88,6 +88,7 @@ from ...models.unified import METRIC_SIGNATURE, RUN_ENTRY
 from ...sandbox.bridge import default_provider
 from ...service_gateway.agents.folder_workspace import close_workspace
 from ...service_gateway.optimization.blackbox.loop_tools import HARNESS_STEP_ENGINES
+from ...service_gateway.optimization.blackbox.sandbox import forget_local_probes
 from ...service_gateway.optimization.blackbox.service import engine_catalog, validate_blackbox_payload
 from ...service_gateway.optimization.blackbox.upstream import AUTO_ENGINES
 from ...storage.artifacts import make_storable
@@ -1161,6 +1162,8 @@ def create_submissions_router(*, job_store) -> APIRouter:
             The relevant options, with what Auto resolves to.
         """
         del current_user
+        # The wizard asks again when the user comes back from Docker, so an answer from before must not count.
+        forget_local_probes()
         catalog = engine_catalog(request_locale(None, accept_language))
         options = [_optimizer_option(option, catalog) for option in optimizers_for(data_mode)]
         auto_resolves_to = ["auto"] if any(option.id == "auto" for option in options) else []
@@ -1183,6 +1186,7 @@ def create_submissions_router(*, job_store) -> APIRouter:
     def blackbox_engines(
         current_user: AuthenticatedUserDep,
         target: Literal["repo"] = "repo",
+        accept_language: AcceptLanguageDep = None,
     ) -> BlackboxEngineCatalogResponse:
         """Describe every engine so the wizard can show why one cannot run here.
 
@@ -1192,11 +1196,12 @@ def create_submissions_router(*, job_store) -> APIRouter:
         Args:
             current_user: Authenticated caller resolved from the bearer token.
             target: The target kind the job will use.
+            accept_language: The language of the caller, for the reasons.
 
         Returns:
             The catalog in registry order.
         """
         del current_user, target
-        return engine_catalog()
+        return engine_catalog(request_locale(None, accept_language))
 
     return router

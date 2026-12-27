@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -24,6 +25,7 @@ from core.api.tests.turn_ends import quiet_background
 from core.billing.signals import TRAFFIC_USED, BudgetReached
 from core.platform_compat import IS_WINDOWS, lock_file
 from core.service_gateway.agents import code, generalist, pi_bridge
+from core.service_gateway.agents.command_groups import Job
 from core.service_gateway.agents.pi_bridge import (
     ALLOWED_EXTENSIONS,
     TOOL_BRIDGE_EXTENSION,
@@ -1265,6 +1267,84 @@ async def test_a_windows_turn_ends_the_launcher_and_pi(
     assert "Pi" not in caplog.text
 
 
+async def test_a_launcher_that_ended_first_still_ends_its_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pi can outlive its launcher on Windows, and then only the job leads to it."""
+    job = Job(7)
+    calls: list[tuple] = []
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi_bridge, "remember", lambda _pid: job)
+    monkeypatch.setattr(pi_bridge, "end_session", lambda pid, **kwargs: calls.append((pid, kwargs)))
+    monkeypatch.setattr(pi_bridge, "forget", lambda pid: calls.append((pid, "forget")))
+    launcher = await pi_bridge._PiProcess.start([sys.executable, "-c", ""], dict(os.environ), tmp_path)
+    await launcher._proc.wait()
+
+    await launcher.stop()
+
+    pid = launcher._proc.pid
+    assert calls == [(pid, {"leader_reaped": True, "job": job}), (pid, "forget")]
+
+
+@pytest.mark.windows
+@pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
+async def test_pi_ends_when_only_its_launcher_was_killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Another program can end ``pi.cmd`` alone, and the turn still leaves no process and no folder."""
+    binary, record, lock = _launched_pi(tmp_path)
+    in_tool = asyncio.Event()
+    started: list[asyncio.subprocess.Process] = []
+    start = asyncio.create_subprocess_exec
+
+    async def kept_start(*argv: str, **kwargs: Any) -> asyncio.subprocess.Process:
+        """Start the process and keep it for the test.
+
+        Args:
+            *argv: The command line.
+            **kwargs: The options.
+
+        Returns:
+            The process.
+        """
+        started.append(await start(*argv, **kwargs))
+        return started[-1]
+
+    class _Waiting(_Handlers):
+        """Handlers whose tool runs until the turn stops."""
+
+        async def call_tool(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+            """Wait for the stop.
+
+            Args:
+                name: The tool name.
+                args: The call's arguments.
+
+            Returns:
+                Never.
+            """
+            in_tool.set()
+            await anyio.sleep(60)
+            raise AssertionError("the turn did not stop")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", kept_start)
+    turn = run_pi_turn(binary=binary, handlers=_Waiting(), translator=_translator([]), prompt="q")
+    task = asyncio.ensure_future(turn)
+    await in_tool.wait()
+    started[0].kill()
+    with anyio.fail_after(10):
+        # Some Python versions end wait() only when Pi, too, closes the pipes.
+        while started[0].returncode is None:  # noqa: ASYNC110 - see above
+            await anyio.sleep(0.05)
+    with lock.open("a") as file, pytest.raises(OSError):
+        lock_file(file, blocking=False)
+
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError, PiBridgeError):
+        await task
+
+    with lock.open("a") as file:
+        lock_file(file, blocking=False)
+    folder = Path(json.loads(record.read_text())["env"]["HOME"])
+    assert not folder.exists()  # noqa: ASYNC240 - one stat of a local folder
+
+
 async def test_a_folder_that_windows_still_holds_is_deleted_a_moment_later(monkeypatch: pytest.MonkeyPatch) -> None:
     """A killed process can hold its files for a moment."""
     tries: list[Path] = []
@@ -1287,12 +1367,50 @@ async def test_a_folder_that_windows_still_holds_is_deleted_a_moment_later(monke
     assert tries == [root] * 3
 
 
-@pytest.mark.parametrize("windows", [True, False])
+async def test_a_client_that_leaves_does_not_stop_the_delete(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The folder still goes when the cancel of the turn lands in the wait between two tries."""
+    ready = asyncio.Event()
+
+    def held_until_ready(folder: Path) -> None:
+        """Delete the folder only after the cancel.
+
+        Args:
+            folder: The folder.
+        """
+        if ready.is_set():
+            shutil.rmtree(folder)
+
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi_bridge, "remove_tree", held_until_ready)
+    with anyio.CancelScope() as client:
+        async with pi_bridge._turn_folder() as root:
+            client.cancel()
+            asyncio.get_running_loop().call_soon(ready.set)
+    gone = not root.exists()
+    shutil.rmtree(root, ignore_errors=True)
+    assert gone
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="needs real Unix")
+async def test_a_read_only_subfolder_goes_with_the_turn_on_unix() -> None:
+    """The delete on Mac and Linux opens a folder that forbids changes."""
+    async with pi_bridge._turn_folder() as root:
+        locked = root / "locked"
+        locked.mkdir()
+        (locked / "file").touch()
+        locked.chmod(0o500)
+    gone = not root.exists()
+    if not gone:
+        locked.chmod(0o700)
+        shutil.rmtree(root)
+    assert gone
+
+
 async def test_a_folder_that_stays_goes_to_the_log_and_not_to_the_chat(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, windows: bool
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The turn ended well, so a cleanup failure must not turn it into an error."""
-    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", windows)
+    """The turn ended well, so a cleanup failure on Windows must not turn it into an error."""
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
     monkeypatch.setattr(pi_bridge, "_FOLDER_REMOVE_SECONDS", 0.2)
     monkeypatch.setattr(pi_bridge, "remove_tree", lambda _folder: None)
     async with pi_bridge._turn_folder() as root:

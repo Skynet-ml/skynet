@@ -1,0 +1,57 @@
+import { useCallback, useEffect, useState } from "react";
+
+import { getOptimizerCatalog } from "@/shared/lib/api";
+import type { ApiSource } from "@/shared/lib/api-route";
+import { isLocalMode } from "@/shared/lib/runtime-env";
+import type { DataMode, OptimizerCatalogResponse } from "@/shared/types/unified-run";
+
+/** The optimizers of the server that the run uses, and whether each one can run there. */
+export function useOptimizerCatalog(mode: DataMode | null, runSource: ApiSource) {
+  const [catalogEntry, setCatalogEntry] = useState<{
+    source: ApiSource;
+    catalog: OptimizerCatalogResponse;
+  } | null>(null);
+  const optimizerCatalog = catalogEntry?.source === runSource ? catalogEntry.catalog : null;
+  const [optimizerCatalogLoading, setOptimizerCatalogLoading] = useState(false);
+  const [catalogFailedOn, setCatalogFailedOn] = useState<ApiSource | null>(null);
+  const [catalogLoads, setCatalogLoads] = useState(0);
+  const reloadCatalog = useCallback(() => setCatalogLoads((count) => count + 1), []);
+  useEffect(() => {
+    if (!mode) return;
+    const controller = new AbortController();
+    setOptimizerCatalogLoading(true);
+    setCatalogFailedOn(null);
+    getOptimizerCatalog(mode, controller.signal, runSource)
+      .then((catalog) => {
+        if (!controller.signal.aborted) setCatalogEntry({ source: runSource, catalog });
+      })
+      // The Web choice states this failure and offers a retry.
+      .catch(() => {
+        if (!controller.signal.aborted) setCatalogFailedOn(runSource);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setOptimizerCatalogLoading(false);
+      });
+    return () => controller.abort();
+  }, [mode, runSource, catalogLoads]);
+
+  // The user starts Docker in another window, so an unavailable option can work when they come back.
+  const canChange =
+    runSource === "local" &&
+    isLocalMode() &&
+    Boolean(optimizerCatalog?.options.some((option) => !option.available));
+  useEffect(() => {
+    if (!canChange) return;
+    const onVisible = () => {
+      if (document.visibilityState === "visible") reloadCatalog();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [canChange, reloadCatalog]);
+
+  return { optimizerCatalog, optimizerCatalogLoading, catalogFailedOn, reloadCatalog };
+}

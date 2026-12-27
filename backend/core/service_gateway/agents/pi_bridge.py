@@ -58,6 +58,7 @@ from ...connectors.github_repo import remove_tree
 from ...platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from ...storage.artifacts import make_well_formed
 from .code import _NativeSubmitArgExtractor
+from .command_groups import Job, end_session, forget, remember
 from .tool_pending import TOOL_PENDING_CLEAR_EVENT, TOOL_PENDING_EVENT
 
 logger = logging.getLogger(__name__)
@@ -870,13 +871,15 @@ class PiEventTranslator:
 class _PiProcess:
     """One Pi process in RPC mode."""
 
-    def __init__(self, proc: asyncio.subprocess.Process) -> None:
+    def __init__(self, proc: asyncio.subprocess.Process, job: Job | None = None) -> None:
         """Wrap a started process.
 
         Args:
             proc: The process with piped stdin and stdout.
+            job: The Windows job that holds the process and what it starts.
         """
         self._proc = proc
+        self._job = job
         self._stderr: list[str] = []
         self._stderr_task = asyncio.ensure_future(self._drain_stderr())
 
@@ -903,7 +906,7 @@ class _PiProcess:
             limit=_STDOUT_LIMIT,
             **group,
         )
-        return cls(proc)
+        return cls(proc, remember(proc.pid) if IS_WINDOWS else None)
 
     async def _drain_stderr(self) -> None:
         """Keep the tail of Pi's stderr for error reports."""
@@ -973,38 +976,45 @@ class _PiProcess:
     async def _stop_tree(self) -> None:
         """End the Windows launcher with the Pi process below it, and wait for their end."""
         proc = self._proc
+        if proc.returncode is None:
+            # A client that leaves cancels each wait. Without the kill, Pi goes on and holds the turn's folder.
+            with anyio.CancelScope(shield=True):
+                # Not terminate: it ends only the launcher, and the job can miss a process from before its start.
+                await asyncio.to_thread(kill_tree, proc)
+                try:
+                    await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
+                except TimeoutError:
+                    logger.warning("The Pi process %s did not end after the kill", proc.pid)
+        if self._job is not None:
+            # A launcher that ended first leaves Pi running, and only the job still leads to it.
+            end_session(proc.pid, leader_reaped=True, job=self._job)
         if proc.returncode is not None:
-            return
-        # A client that leaves cancels each wait. Without the kill, Pi goes on and holds the turn's folder.
-        with anyio.CancelScope(shield=True):
-            # Not terminate: it ends only the launcher, and then nothing leads to Pi any more.
-            await asyncio.to_thread(kill_tree, proc)
-            try:
-                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
-            except TimeoutError:
-                logger.warning("The Pi process %s did not end after the kill", proc.pid)
+            forget(proc.pid)
 
 
 @contextlib.asynccontextmanager
 async def _turn_folder() -> AsyncGenerator[Path]:
     """Make the turn's private folder and delete it after the block.
 
-    A folder that stays goes to the log: it must not fail a turn that ended.
+    On Windows a folder that stays goes to the log: it must not fail a turn that ended.
 
     Yields:
         The folder.
     """
+    if not IS_WINDOWS:
+        with tempfile.TemporaryDirectory(prefix="skynet-pi-") as folder:
+            yield Path(folder)
+        return
     root = Path(tempfile.mkdtemp(prefix="skynet-pi-"))
     try:
         yield root
     finally:
         remove_tree(root)
-        if IS_WINDOWS:
-            deadline = monotonic() + _FOLDER_REMOVE_SECONDS
-            with anyio.CancelScope(shield=True):
-                while root.exists() and monotonic() < deadline:  # noqa: ASYNC240 - one stat of a local folder
-                    await asyncio.sleep(_FOLDER_RETRY_SECONDS)
-                    remove_tree(root)
+        deadline = monotonic() + _FOLDER_REMOVE_SECONDS
+        with anyio.CancelScope(shield=True):
+            while root.exists() and monotonic() < deadline:  # noqa: ASYNC240 - one stat of a local folder
+                await asyncio.sleep(_FOLDER_RETRY_SECONDS)
+                remove_tree(root)
         if root.exists():  # noqa: ASYNC240 - one stat of a local folder
             logger.warning("Could not delete the folder of a Pi turn: %s", root)
 
