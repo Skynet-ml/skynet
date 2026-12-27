@@ -43,6 +43,8 @@ PhoneEnd = Literal[
     "shell_ended", "ended_by_phone", "ended_by_desk", "idle", "phone_removed", "switched_off", "app_quit"
 ]
 Phase = Literal["starting", "idle", "running", "exited"]
+# What an escape sequence is, for the reader of the modes; empty is normal output.
+Inside = Literal["", "escape", "control", "title", "string"]
 RunOutcome = Literal["typed", "unfinished", "busy", "in_use", "not_ready", "shell_gone"]
 
 # The agent reads the end of the screen, not the whole history.
@@ -72,6 +74,18 @@ _PHONE_ENDED_SECONDS = 300.0
 _PHONE_SWEEP_SECONDS = 15.0
 _PHONE_COLUMNS = range(2, 501)
 _PHONE_ROWS = range(2, 301)
+# ``TerminalSession`` cuts its own output at a larger size. A smaller part never reaches that size.
+_PHONE_FEED_BYTES = 64 * 1024
+# How an escape sequence starts and ends, also with the one-character forms of the C1 controls.
+_ESCAPE_START = re.compile("[\x1b\x90\x98\x9b\x9d-\x9f]")
+_CONTROL_END = re.compile("[^\x00-\x3f\x7f]|[\x18\x1a\x1b]")
+_STRING_END = re.compile("[\x07\x18\x1a\x1b\x9c]")
+# Longer parameters set no mode.
+_PARAMETERS_MAX = 256
+_ALTERNATE_SCREEN = ("47", "1047", "1049")
+_MOUSE = ("1000", "1002", "1003")
+# The order in which a view gets the modes. The screen comes first, because a view can keep modes for each screen.
+_MODE_ORDER = ("screen", "1", "6", "7", "25", "mouse", "1004", "1006", "2004", "keypad")
 # Shells whose -n flag parses without running. In nushell -n skips the config and runs.
 _PARSE_SHELLS = frozenset({"sh", "bash", "zsh", "ksh", "dash", "fish"})
 _MAX_LINE = 4000
@@ -773,14 +787,18 @@ class PhoneTerminalInfo:
 class PhoneOutput:
     """The output after a position.
 
-    ``skipped`` counts the characters between the asked position and ``data`` that are gone. When
-    ``retry_after`` is not 0, more output waits for the rate limit, and no new signal comes for it.
+    ``skipped`` counts the characters between the asked position and ``data`` that are gone. ``modes`` is
+    then a control string for the view, to write before ``data``: it sets the modes that programs changed
+    in the part that is gone.
+
+    When ``retry_after`` is not 0, more output waits for the rate limit, and no new signal comes for it.
     """
 
     terminal: PhoneTerminalInfo
     data: str = field(repr=False)
     position: int
     skipped: int
+    modes: str
     retry_after: float
 
 
@@ -798,6 +816,137 @@ def _awake_or_asleep() -> float:
     if sys.platform == "linux":
         return time.clock_gettime(time.CLOCK_BOOTTIME)
     return time.monotonic()
+
+
+class _Modes:
+    """Follow the terminal modes in an output, so that a view that missed a part can get them.
+
+    It knows only the modes that the output changed. All others are as in a new view.
+    """
+
+    def __init__(self) -> None:
+        """Start as a new view does."""
+        self.found: dict[str, str] = {}
+        self._inside: Inside = ""
+        self._text = ""
+
+    def text(self) -> str:
+        """Return the control string that gives a view these modes.
+
+        Returns:
+            At most some hundred characters. CAN comes first and ends a sequence that the view has only in part.
+        """
+        return "\x18" + "".join(self.found[name] for name in _MODE_ORDER if name in self.found)
+
+    def advance(self, text: str, *, to_end: bool) -> int:
+        """Read output.
+
+        Args:
+            text: The next output.
+            to_end: Read all of it; else only the rest of an escape sequence that started before.
+
+        Returns:
+            How many characters were read.
+        """
+        at = 0
+        while at < len(text) and (to_end or self._inside):
+            if not self._inside:
+                match = _ESCAPE_START.search(text, at)
+                if match is None:
+                    return len(text)
+                at = match.end()
+                starts: dict[str, Inside] = {"\x1b": "escape", "\x9b": "control", "\x9d": "title"}
+                self._start(starts.get(match[0], "string"))
+            elif self._inside == "escape":
+                self._escape(text[at])
+                at += 1
+            else:
+                match = (_CONTROL_END if self._inside == "control" else _STRING_END).search(text, at)
+                if self._inside == "control" and len(self._text) < _PARAMETERS_MAX:
+                    self._text += text[at : match.start() if match else len(text)]
+                if match is None:
+                    return len(text)
+                at = match.end()
+                self._end(match[0])
+        return at
+
+    def _start(self, inside: Inside) -> None:
+        """Go into a sequence, or out of one.
+
+        Args:
+            inside: The kind of the sequence; empty for normal output.
+        """
+        self._inside, self._text = inside, ""
+
+    def _escape(self, char: str) -> None:
+        """Read one character after ESC.
+
+        Args:
+            char: The character.
+        """
+        kinds: dict[str, Inside] = {"[": "control", "]": "title", **dict.fromkeys("PX^_", "string")}
+        if char == "\x1b":
+            self._start("escape")
+        elif char in "\x18\x1a":
+            self._start("")
+        elif char in kinds and not self._text:
+            self._start(kinds[char])
+        elif char < "0":
+            # A control character acts at once; the others belong to the sequence, as in ``ESC ( B``.
+            self._text += char if char >= " " and len(self._text) < _PARAMETERS_MAX else ""
+        else:
+            if not self._text and char in "=>":
+                self.found["keypad"] = f"\x1b{char}"
+            elif not self._text and char == "c":
+                self._reset(_MODE_ORDER)
+            self._start("")
+
+    def _end(self, char: str) -> None:
+        """Read the character that can end a control sequence or a string.
+
+        Args:
+            char: The character.
+        """
+        if char == "\x07" and self._inside == "string":
+            return
+        if self._inside == "control":
+            parameters = re.sub(r"[\x00-\x1f\x7f]", "", self._text)
+            if char in "hl" and parameters.startswith("?"):
+                for mode in parameters[1:].split(";"):
+                    self._set(mode, char)
+            elif (parameters, char) == ("!", "p"):
+                self._reset(("1", "6", "7", "25", "keypad"))
+        self._start("escape" if char == "\x1b" else "")
+
+    def _set(self, mode: str, end: str) -> None:
+        """Keep one mode.
+
+        Args:
+            mode: The number of the mode.
+            end: ``h`` sets it and ``l`` resets it.
+        """
+        if mode in _ALTERNATE_SCREEN:
+            # 1049 l also moves the cursor, which is wrong for a view that is on the normal screen.
+            self.found["screen"] = f"\x1b[?{mode}h" if end == "h" else "\x1b[?1047l"
+        elif mode in _MOUSE:
+            # A view has only one of them at a time, and a reset of any one turns the mouse off.
+            off = "".join(f"\x1b[?{one}l" for one in _MOUSE)
+            self.found["mouse"] = f"\x1b[?{mode}h" if end == "h" else off
+        elif mode in _MODE_ORDER:
+            self.found[mode] = f"\x1b[?{mode}{end}"
+
+    def _reset(self, names: Iterable[str]) -> None:
+        """Give modes that the output changed the value of a new view.
+
+        Args:
+            names: The modes.
+        """
+        for name in self.found.keys() & set(names):
+            if name == "keypad":
+                self.found[name] = "\x1b>"
+            else:
+                number = {"screen": _ALTERNATE_SCREEN[0], "mouse": _MOUSE[0]}.get(name, name)
+                self._set(number, "h" if name in ("7", "25") else "l")
 
 
 class PhoneTerminal(TerminalSession):
@@ -828,6 +977,8 @@ class PhoneTerminal(TerminalSession):
         self.signalled = False
         self.window = now
         self.sent = 0
+        # The modes at the start of ``output``.
+        self.modes = _Modes()
 
     def feed(self, data: bytes) -> str:
         """Keep the last output, and signal once until the next read.
@@ -838,17 +989,23 @@ class PhoneTerminal(TerminalSession):
         Returns:
             The decoded text.
         """
-        text = super().feed(data)
+        text = ""
+        for start in range(0, len(data), _PHONE_FEED_BYTES):
+            text += super().feed(data[start : start + _PHONE_FEED_BYTES])
+            with self.lock:
+                cut = max(len(self.output) - _READ_CHARS, 0)
+                self.modes.advance(self.output[:cut], to_end=True)
+                # The kept output never starts in an escape sequence: the view would show the rest of it as text.
+                cut += self.modes.advance(self.output[cut:], to_end=False)
+                self.output = self.output[cut:]
+                self.dropped += cut
         with self.lock:
-            cut = max(len(self.output) - _READ_CHARS, 0)
-            self.output = self.output[cut:]
-            self.dropped += cut
             silent, self.signalled = self.signalled, True
         if not silent:
             self.signal(self)
         return text
 
-    def take(self, since: int, now: float) -> tuple[str, int, int, float]:
+    def take(self, since: int, now: float) -> tuple[str, int, int, str, float]:
         """Return the output after a position, as much as the rate limit allows now.
 
         Only a read counts against the limit. So a flood is skipped in the
@@ -859,7 +1016,8 @@ class PhoneTerminal(TerminalSession):
             now: The time.
 
         Returns:
-            The text, the position after it, the skipped characters, and the seconds to wait for the rest.
+            The text, the position after it, the skipped characters, the modes at the start of the text when
+            characters were skipped, and the seconds to wait for the rest.
         """
         with self.lock:
             self.signalled = False
@@ -876,8 +1034,8 @@ class PhoneTerminal(TerminalSession):
             self.sent += len(part)
             wait = max(self.window + 1 - now, 0.01) if len(part) < len(data) else 0.0
             if not text and wait:
-                return "", since, 0, wait
-            return text, start + len(text), start - since, wait
+                return "", since, 0, "", wait
+            return text, start + len(text), start - since, self.modes.text() if start > since else "", wait
 
 
 class PhoneTerminals:
@@ -950,7 +1108,10 @@ class PhoneTerminals:
             return self._info(terminal)
 
     def unlock(self, phone_id: str, terminal_id: str) -> PhoneTerminalInfo:
-        """Allow input again after the quiet time. The caller first checks the command key of the phone.
+        """Allow input again after the quiet time.
+
+        ``terminal.open`` with a terminal id is this and then :meth:`read`. The caller first checks the
+        command key of the phone. No other method allows input again.
 
         Args:
             phone_id: The phone.
@@ -1014,6 +1175,9 @@ class PhoneTerminals:
 
     def read(self, phone_id: str, terminal_id: str, since: int = 0) -> PhoneOutput:
         """Return the output after a position, without a wait.
+
+        ``terminal.follow`` is this. It needs only the device key, so it does not count as input and does not
+        unlock the terminal.
 
         Args:
             phone_id: The phone.

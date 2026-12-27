@@ -598,6 +598,142 @@ def test_a_flood_is_skipped_with_a_count_and_the_last_output_arrives(phones: _Ph
         assert again.skipped == out.position - 40_000
 
 
+def _gap(phones: _Phones, tmp_path: Path, *parts: str, tail: str = "end") -> app_terminal.PhoneOutput:
+    """Write output, then so much more that the first part is gone, and read from before it.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        *parts: The output, one read of the shell for each part.
+        tail: The last output.
+
+    Returns:
+        What the phone gets.
+    """
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    for part in parts:
+        shell.feed(part.encode())
+    assert phones.read("phone-1", info.id, since).modes == ""
+    shell.feed(b"x" * 40_000 + tail.encode())
+    out = phones.read("phone-1", info.id, since)
+    assert out.skipped > 0
+    return out
+
+
+@pytest.mark.parametrize(
+    ("parts", "modes"),
+    [
+        (["plain"], ""),
+        (["\x1b[?1049h\x1b[?25l"], "\x1b[?1049h\x1b[?25l"),
+        (["\x1b[?1049h\x1b[?25l", "\x1b[?25h\x1b[?1049l"], "\x1b[?1047l\x1b[?25h"),
+        (["\x1b[?47h"], "\x1b[?47h"),
+        (["\x1b[?1;2004;1004h\x1b="], "\x1b[?1h\x1b[?1004h\x1b[?2004h\x1b="),
+        (["\x1b=\x1b>"], "\x1b>"),
+        (["\x1b[?1000h\x1b[?1003h\x1b[?1006h"], "\x1b[?1003h\x1b[?1006h"),
+        (["\x1b[?1002h\x1b[?1002l"], "\x1b[?1000l\x1b[?1002l\x1b[?1003l"),
+        (["\x1b[?7l\x1b[?6h"], "\x1b[?6h\x1b[?7l"),
+        # Cut between two reads, at each place.
+        (["\x1b", "[?25l"], "\x1b[?25l"),
+        (["\x1b[", "?2", "5", "l"], "\x1b[?25l"),
+        # The full reset and the soft reset.
+        (["\x1b[?1049h\x1b[?2004h\x1b[?7l\x1b=\x1bc"], "\x1b[?1047l\x1b[?7h\x1b[?2004l\x1b>"),
+        (["\x1b[?1049h\x1b[?25l\x1b[?1h\x1b[!p"], "\x1b[?1049h\x1b[?1l\x1b[?25h"),
+        # Not modes: another meaning, a mode that is not in the list, and text in a title.
+        (["\x1b[25l\x1b[?12h\x1b[?25$p\x1b]0;[?25l\x07\x1b]0;x[?25l\x1b\\"], ""),
+        # A sequence that starts in another one ends it.
+        (["\x1b[?2\x1b[?25l\x1b]0;t\x1b[?1h"], "\x1b[?1h\x1b[?25l"),
+        (["\x1b[?25\x18l"], ""),
+    ],
+)
+def test_a_gap_comes_with_the_modes_of_the_screen(
+    phones: _Phones, tmp_path: Path, parts: list[str], modes: str
+) -> None:
+    """The phone missed the output that set them. Without a gap it gets none.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        parts: What a program wrote.
+        modes: The control string.
+    """
+    # The end of an unfinished sequence of the phone's view comes first.
+    out = _gap(phones, tmp_path, *parts)
+    assert out.modes == "\x18" + modes
+    assert out.data.endswith("xend")
+
+
+def test_the_modes_are_those_at_the_start_of_the_data(phones: _Phones, tmp_path: Path) -> None:
+    """What the data itself sets is not in the modes, and each new gap gives the state of that time."""
+    out = _gap(phones, tmp_path, "\x1b[?1049h", tail="\x1b[?1049l\x1b[?25l")
+    assert out.modes == "\x18\x1b[?1049h"
+    assert out.data.endswith("\x1b[?1049l\x1b[?25l")
+    assert phones.read("phone-1", out.terminal.id, out.position).modes == ""
+
+    phones.shell(out.terminal.id).feed(b"y" * 90_000)
+    later = phones.read("phone-1", out.terminal.id, out.position)
+    assert later.modes == "\x18\x1b[?1047l\x1b[?25l"
+    # A new load after a reconnect also starts after a gap.
+    assert phones.read("phone-1", out.terminal.id).modes == later.modes
+
+
+def test_the_modes_fit_in_one_kilobyte(phones: _Phones, tmp_path: Path) -> None:
+    """All modes together, set and reset many times."""
+    every = ["47", "1047", "1049", "25", "1", "2004", "1000", "1002", "1003", "1006", "1004", "7", "6"]
+    text = "".join(f"\x1b[?{mode}{end}" for end in "hlhl" for mode in every) + "\x1b="
+    assert len(_gap(phones, tmp_path, text).modes.encode()) < 1024
+
+
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        "\x1b[38;5;200m",
+        "\x1b[?25l",
+        "\x1b]0;a long title\x07",
+        "\x1b]8;;http://x\x1b\\",
+        "\x1bPq#0\x1b\\",
+        "\x1b(B",
+        "\x9b31m",
+    ],
+)
+def test_the_data_never_starts_in_an_escape_sequence(phones: _Phones, tmp_path: Path, sequence: str) -> None:
+    """At each place of the cut, the data starts after the sequence, and the count is still right.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        sequence: The sequence at the cut.
+    """
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    for cut in range(1, len(sequence)):
+        since = shell.dropped + len(shell.output)
+        shell.feed((sequence + "z" * (40_000 - len(sequence) + cut)).encode())
+        out = phones.read("phone-1", info.id, since)
+        phones.now += 1
+        assert out.data == "z" * (40_000 - len(sequence) + cut)
+        assert out.skipped == len(sequence)
+        assert out.position == since + out.skipped + len(out.data)
+
+
+def test_a_very_long_sequence_is_skipped_as_a_whole(phones: _Phones, tmp_path: Path) -> None:
+    """The content of an image or of a clipboard text never shows as text, also when its end comes later."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    shell.feed(b"\x1bP" + b"q" * 50_000)
+    shell.feed(b"q" * 50_000)
+    assert phones.read("phone-1", info.id, since).data == ""
+    shell.feed(b"q\x1b")
+    shell.feed(b"\\after")
+    out = phones.read("phone-1", info.id, since)
+    assert (out.data, out.skipped) == ("after", 2 + 100_000 + 3)
+
+
 def test_output_has_a_limit_for_each_second(phones: _Phones, tmp_path: Path) -> None:
     """One second gives at most 256 KB of UTF-8, and the reader learns when to ask again."""
     info = phones.open("phone-1", tmp_path, 80, 24)
@@ -663,7 +799,10 @@ def test_input_after_five_quiet_minutes_needs_an_unlock(phones: _Phones, tmp_pat
     assert phones.terminals("phone-1")[0].locked
     for data in ("x", "\x1b[12;40R"):
         _phone_error("locked", lambda data=data: phones.input("phone-1", info.id, data))
-    assert phones.read("phone-1", info.id).terminal.ended is None
+    # ``terminal.follow`` is this read, and it needs only the device key.
+    followed = phones.read("phone-1", info.id, 1)
+    assert (followed.terminal.ended, followed.terminal.locked) == (None, True)
+    _phone_error("locked", lambda: phones.input("phone-1", info.id, "x"))
 
     assert not phones.unlock("phone-1", info.id).locked
     # Ctrl+U takes the reply out of the line.
