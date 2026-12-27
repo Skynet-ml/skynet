@@ -17,16 +17,11 @@ rows of this module.
 
 from __future__ import annotations
 
-import base64
-import binascii
-import hashlib
 import secrets
 import uuid
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from cryptography.exceptions import InvalidSignature
-from cryptography.hazmat.primitives import hashes
-from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import ColumnElement, Engine, and_, delete, exists, func, select, update
 from sqlalchemy.orm import Session
 
@@ -42,6 +37,17 @@ from ..storage.models import (
     RemotePhoneModel,
     UserModel,
 )
+from .pairing import (
+    SIGNATURE_BYTES,
+    RemoteControlError,
+    canonical,
+    computer_id_for,
+    phone_id_for,
+    read_exact,
+    read_public_key,
+    to_base64,
+    verify_signature,
+)
 
 CHALLENGE_TTL = timedelta(seconds=120)
 AUDIT_RETENTION = timedelta(days=90)
@@ -52,18 +58,15 @@ RESULT_OK = "ok"
 _CHALLENGE_BYTES = 32
 # The link of a computer whose own link proved another key. No link has this id.
 _NO_LINK = ""
-_REGISTER_LABEL = b"skynet-remote-register-v1"
 
 
-# --- The byte formats. SKY-1727 owns the contract; only these functions know it. ---
-
-
-def _decode(value: str, code: str) -> bytes:
-    """Decode standard base64 text with padding.
+def _contract(read: Callable[[object], bytes], value: str, code: str) -> bytes:
+    """Read one value with a reader of the pairing contract.
 
     Args:
+        read: Reader from :mod:`core.remote_control.pairing`.
         value: Text from the request.
-        code: Error code for text that is not base64.
+        code: Error code of the API for a value that the contract refuses.
 
     Returns:
         The bytes.
@@ -72,45 +75,18 @@ def _decode(value: str, code: str) -> bytes:
         DomainError: 400 with ``code``.
     """
     try:
-        return base64.b64decode(value, validate=True)
-    except (binascii.Error, ValueError) as error:
+        return read(value)
+    except RemoteControlError as error:
         raise DomainError(code, status=400) from error
 
 
-def load_public_key(value: str) -> tuple[ec.EllipticCurvePublicKey, bytes]:
-    """Read a P-256 public key: base64 of the 65 byte uncompressed X9.63 point.
-
-    Only this one form is accepted, so one key has one text and one id.
-
-    Args:
-        value: Key text from the request.
-
-    Returns:
-        The key and its 65 bytes.
-
-    Raises:
-        DomainError: 400 ``remote.invalid_key`` for any other form or curve.
-    """
-    raw = _decode(value, "remote.invalid_key")
-    try:
-        if len(raw) != 65 or base64.b64encode(raw).decode() != value:
-            raise ValueError("not the one accepted form")
-        return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), raw), raw
-    except ValueError as error:
-        raise DomainError("remote.invalid_key", status=400) from error
-
-
-def computer_id(public_key: bytes) -> str:
-    """Return the id of a computer: the SHA-256 hex of its public key bytes."""
-    return hashlib.sha256(public_key).hexdigest()
-
-
 def registration_message(challenge: bytes, computer: str, link_id: str) -> bytes:
-    """Build the bytes that a computer signs to prove its key.
+    """Build the canonical bytes that a computer signs to prove its key to this server.
 
-    The label keeps this signature apart from each other use of the key. The
-    link id keeps it apart from each other session. Each field has its length
-    before it, as 4 bytes, big-endian.
+    The contract has no message between a device and the server, so this label
+    is only here and in its table of labels. It keeps the signature apart from
+    each other use of the key. The link id keeps it apart from each other
+    session.
 
     Args:
         challenge: The raw challenge of the server.
@@ -120,25 +96,7 @@ def registration_message(challenge: bytes, computer: str, link_id: str) -> bytes
     Returns:
         The message.
     """
-    fields = (_REGISTER_LABEL, challenge, computer.encode(), link_id.encode())
-    return b"".join(len(field).to_bytes(4, "big") + field for field in fields)
-
-
-def _verify(key: ec.EllipticCurvePublicKey, signature: str, message: bytes) -> None:
-    """Check an ECDSA signature with SHA-256: base64 of the DER form.
-
-    Args:
-        key: The public key of the computer.
-        signature: Signature text from the request.
-        message: The signed bytes.
-
-    Raises:
-        DomainError: 400 ``remote.invalid_signature`` when it does not match.
-    """
-    try:
-        key.verify(_decode(signature, "remote.invalid_signature"), message, ec.ECDSA(hashes.SHA256()))
-    except InvalidSignature as error:
-        raise DomainError("remote.invalid_signature", status=400) from error
+    return canonical("skynet-remote/server/register", challenge, computer, link_id)
 
 
 # --- Rows ---
@@ -346,12 +304,12 @@ def create_challenge(session: Session, link_id: str, now: datetime) -> str:
         now: Current UTC time.
 
     Returns:
-        The challenge, as base64. The database holds only its hash.
+        The challenge, as base64url. The database holds only its hash.
 
     Raises:
         DomainError: 401 ``desktop.link_revoked`` when the link ended.
     """
-    challenge = base64.b64encode(secrets.token_bytes(_CHALLENGE_BYTES)).decode()
+    challenge = to_base64(secrets.token_bytes(_CHALLENGE_BYTES))
     stored = session.scalar(
         update(DesktopLinkModel)
         .where(DesktopLinkModel.id == link_id, DesktopLinkModel.revoked_at.is_(None))
@@ -418,9 +376,14 @@ def register_computer(
     session.commit()
     if used is None:
         raise DomainError("remote.challenge_invalid", status=400)
-    key, raw = load_public_key(public_key)
-    computer = computer_id(raw)
-    _verify(key, signature, registration_message(_decode(challenge, "remote.challenge_invalid"), computer, link_id))
+    raw = _contract(read_public_key, public_key, "remote.invalid_key")
+    proof = _contract(read_exact(SIGNATURE_BYTES), signature, "remote.invalid_signature")
+    nonce = _contract(read_exact(_CHALLENGE_BYTES), challenge, "remote.challenge_invalid")
+    computer = computer_id_for(raw)
+    try:
+        verify_signature(raw, proof, registration_message(nonce, computer, link_id))
+    except RemoteControlError as error:
+        raise DomainError("remote.invalid_signature", status=400) from error
 
     _lock_account(session, username)
     _detach_other_computers(session, username, link_id, computer, now)
@@ -511,14 +474,14 @@ def add_phone(
             409 ``remote.phone_control_off``, ``remote.phone_key_used`` or
             ``remote.phone_limit``.
     """
-    load_public_key(device_public_key)
-    load_public_key(command_public_key)
-    # One key for both would skip the Face ID question of the command key.
-    if device_public_key == command_public_key:
-        raise DomainError("remote.invalid_key", status=400)
+    device_key = _contract(read_public_key, device_public_key, "remote.invalid_key")
+    command_key = _contract(read_public_key, command_public_key, "remote.invalid_key")
     _lock_account(session, username)
     row = _own_computer(session, username, computer, link_id)
     computer_name = row.name
+    # The contract refuses a shared key. One key for both roles would skip the Face ID question of the command key.
+    if len({row.public_key, device_public_key, command_public_key}) != 3:
+        raise DomainError("remote.invalid_key", status=400)
     if not row.enabled:
         raise DomainError("remote.phone_control_off", status=409)
     owned = session.scalar(
@@ -566,6 +529,7 @@ def add_phone(
         id=f"rp_{uuid.uuid4()}",
         username=username,
         computer_id=computer,
+        phone_id=phone_id_for(device_key, command_key),
         link_id=phone_link_id,
         name=name,
         device_public_key=device_public_key,

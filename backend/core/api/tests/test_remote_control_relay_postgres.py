@@ -225,7 +225,7 @@ async def test_a_phone_removed_on_the_web_is_closed_and_named(
     assert (await home.client.delete(url, headers=_web())).status_code == 204
     closed, removed = await asyncio.gather(phone.next("closed"), computer.next("removed_phones"))
     assert closed == {"code": "remote.not_paired"}
-    assert [entry["phone_id"] for entry in removed["removed_phones"]] == [home.pairing]
+    assert removed["removed_phones"] == [home.names]
     assert time.monotonic() - started < 5
     assert not computer.ended.is_set()
     with Session(home.engine) as session:

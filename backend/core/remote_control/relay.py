@@ -54,7 +54,25 @@ from ..api.errors import DomainError
 from ..api.phone_auth import AI_CONSENT_COMMANDS
 from ..config import settings
 from ..storage.models import DesktopLinkModel, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
+from .pairing import (
+    MAX_HANDSHAKE_WIRE_BYTES,
+    NONCE_BYTES,
+    SIGNATURE_BYTES,
+    Reader,
+    RemoteControlError,
+    _read_account,
+    _read_phone_name,
+    decode_wire,
+    read_base64,
+    read_device_id,
+    read_exact,
+    read_fields,
+    read_public_key,
+    read_versions,
+    to_base64,
+)
 from .registry import RESULT_OK, _computer_linked, _live_link, _open_phones, pairing_ended
+from .session import _HEADER_READERS, MAX_MESSAGE_WIRE_BYTES, SESSION_ID_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -139,36 +157,62 @@ COMMANDS = PART_COMMANDS | frozenset(
 _PAIR_REQUEST = "pair.request"
 _PAIR_OFFER = "pair.offer"
 _SESSION_MESSAGE = "session.message"
-# The fields of each message, so that no readable text can pass next to them.
-_PHONE_FIELDS = {
-    _PAIR_REQUEST: frozenset(
-        [
-            "versions",
-            "account",
-            "computer_id",
-            "commitment",
-            "phone_name",
-            "device_key",
-            "command_key",
-            "phone_nonce",
-            "mac",
-        ]
-    ),
-    "session.answer": frozenset(["versions", "session_id", "one_time_key", "signature"]),
-    _SESSION_MESSAGE: frozenset({"header", "ciphertext"}),
+
+
+def _read_decision(value: object) -> str:
+    """Read the answer of the person at the computer."""
+    if value not in ("allowed", "refused"):
+        raise RemoteControlError("malformed")
+    return str(value)
+
+
+# The fields of each message with their readers, so that no readable text can pass next to them.
+_SESSION_READERS: dict[str, Reader] = {
+    "header": lambda value: read_fields(value, _HEADER_READERS),
+    "ciphertext": read_base64,
 }
-_COMPUTER_FIELDS = {
-    _PAIR_OFFER: frozenset(["versions", "account", "computer_id", "computer_key", "commitment", "mac"]),
-    "pair.reveal": frozenset({"computer_nonce", "mac"}),
-    "pair.result": frozenset({"decision", "mac"}),
-    "session.hello": frozenset(["versions", "computer_id", "phone_id", "session_id", "one_time_key"]),
-    "session.finish": frozenset({"session_id", "signature"}),
-    _SESSION_MESSAGE: frozenset({"header", "ciphertext"}),
+_PHONE_READERS: dict[str, dict[str, Reader]] = {
+    _PAIR_REQUEST: {
+        "versions": read_versions,
+        "account": _read_account,
+        "computer_id": read_device_id,
+        "commitment": read_exact(32),
+        "phone_name": _read_phone_name,
+        "device_key": read_public_key,
+        "command_key": read_public_key,
+        "phone_nonce": read_exact(NONCE_BYTES),
+        "mac": read_exact(32),
+    },
+    "session.answer": {
+        "versions": read_versions,
+        "session_id": read_exact(SESSION_ID_BYTES),
+        "one_time_key": read_public_key,
+        "signature": read_exact(SIGNATURE_BYTES),
+    },
+    _SESSION_MESSAGE: _SESSION_READERS,
+}
+_COMPUTER_READERS: dict[str, dict[str, Reader]] = {
+    _PAIR_OFFER: {
+        "versions": read_versions,
+        "account": _read_account,
+        "computer_id": read_device_id,
+        "computer_key": read_public_key,
+        "commitment": read_exact(32),
+        "mac": read_exact(32),
+    },
+    "pair.reveal": {"computer_nonce": read_exact(NONCE_BYTES), "mac": read_exact(32)},
+    "pair.result": {"decision": _read_decision, "mac": read_exact(32)},
+    "session.hello": {
+        "versions": read_versions,
+        "computer_id": read_device_id,
+        "phone_id": read_device_id,
+        "session_id": read_exact(SESSION_ID_BYTES),
+        "one_time_key": read_public_key,
+    },
+    "session.finish": {"session_id": read_exact(SESSION_ID_BYTES), "signature": read_exact(SIGNATURE_BYTES)},
+    _SESSION_MESSAGE: _SESSION_READERS,
 }
 _COMPUTER_MESSAGES = frozenset({"remote.ready", "remote.result", "remote.events"})
-_HEADER_FIELDS = frozenset({"versions", "computer_id", "phone_id", "session_id", "counter", "type", "size"})
-_BASE64URL = re.compile(r"[A-Za-z0-9_-]+")
-_DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 @dataclass(frozen=True)
@@ -181,6 +225,9 @@ class WireMessage:
     command: str = ""
     # One message has one session and counter, so a repeat of a lost POST has the same id.
     dedup_id: str = ""
+    # The devices that the message names. Empty when it names none.
+    computer_id: str = ""
+    phone_id: str = ""
 
     @property
     def is_pairing(self) -> bool:
@@ -188,19 +235,11 @@ class WireMessage:
         return self.kind.startswith("pair.")
 
 
-def _unique(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """Build an object and refuse a repeated field, which two decoders could read in two ways."""
-    value = dict(pairs)
-    if len(value) != len(pairs):
-        raise ValueError("repeated field")
-    return value
-
-
 def read_message(text: str, *, from_phone: bool) -> WireMessage:
-    """Read the kind and the header of one message.
+    """Read one message as the other device does, and keep only its kind and header.
 
     A message has exactly the fields of the contract, and the body of a session
-    message is encrypted, so no readable content can pass next to it.
+    message is encrypted, so no other readable text can pass next to it.
 
     Args:
         text: The JSON text of the device.
@@ -214,31 +253,31 @@ def read_message(text: str, *, from_phone: bool) -> WireMessage:
             ``remote.unknown_command`` for a type that is not in the list.
     """
     try:
-        # Half a character cannot be sent on.
-        text.encode()
-        value = json.loads(text, object_pairs_hook=_unique)
-        kind = value.pop("kind")
-        if value.keys() != (_PHONE_FIELDS if from_phone else _COMPUTER_FIELDS)[kind]:
-            raise ValueError("fields")
-        if kind != _SESSION_MESSAGE:
-            return WireMessage(text, kind)
-        header = value["header"]
-        name, session_id, counter = header["type"], header["session_id"], header["counter"]
-        ids = (session_id, header["computer_id"], header["phone_id"])
-        numbers = (counter, header["size"], *header["versions"])
-        if (
-            header.keys() != _HEADER_FIELDS
-            or not _BASE64URL.fullmatch(value["ciphertext"])
-            or not all(_DEVICE_ID.fullmatch(id_) for id_ in ids)
-            or not all(type(number) is int and number >= 0 for number in numbers)
-        ):
-            raise ValueError("header")
-        is_known = name in (COMMANDS if from_phone else _COMPUTER_MESSAGES)
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        kind = json.loads(text)["kind"]
+        value = decode_wire(
+            text,
+            kind,
+            (_PHONE_READERS if from_phone else _COMPUTER_READERS)[kind],
+            MAX_MESSAGE_WIRE_BYTES if kind == _SESSION_MESSAGE else MAX_HANDSHAKE_WIRE_BYTES,
+        )
+    except (RemoteControlError, ValueError, KeyError, TypeError, RecursionError):
         raise DomainError("remote.invalid_message", status=400) from None
-    if not is_known:
+    # Only these messages name the devices, and a session message does it in its header.
+    header = value.get("header", value)
+    computer_id, phone_id = header.get("computer_id", ""), header.get("phone_id", "")
+    if kind != _SESSION_MESSAGE:
+        return WireMessage(text, kind, computer_id=computer_id, phone_id=phone_id)
+    name = header["type"]
+    if name not in (COMMANDS if from_phone else _COMPUTER_MESSAGES):
         raise DomainError("remote.unknown_command", status=400)
-    return WireMessage(text, kind, name if from_phone else "", f"{session_id}:{counter}")
+    return WireMessage(
+        text,
+        kind,
+        name if from_phone else "",
+        f"{to_base64(header['session_id'])}:{header['counter']}",
+        computer_id,
+        phone_id,
+    )
 
 
 # --- Mailboxes ---
@@ -824,13 +863,31 @@ def build_store() -> RelayStore | None:
 
 
 @dataclass(frozen=True)
+class Phone:
+    """One paired phone. ``pairing_id`` is the row, and ``phone_id`` is the id that both devices make from its keys."""
+
+    link_id: str
+    pairing_id: str
+    phone_id: str
+
+    def names(self) -> dict[str, str | None]:
+        """Return the ids in the form of the stream."""
+        return {"phone_link_id": self.link_id, "pairing_id": self.pairing_id, "phone_id": self.phone_id}
+
+
+def _unpaired(link_id: str) -> dict[str, str | None]:
+    """Return the names of a phone that is not paired yet. The computer needs the link to add it."""
+    return {"phone_link_id": link_id, "pairing_id": None, "phone_id": None}
+
+
+@dataclass(frozen=True)
 class ComputerAccess:
     """The phones of a computer that may use the relay now."""
 
-    # The id of the pairing by the link of the phone.
-    paired: dict[str, str]
-    # Pairing id and link of each phone that the computer must still delete.
-    removed: tuple[tuple[str, str], ...]
+    # By the link of the phone.
+    paired: dict[str, Phone]
+    # Each phone that the computer must still delete.
+    removed: tuple[Phone, ...]
 
 
 def computer_access(session: Session, username: str, computer: str, link_id: str) -> ComputerAccess:
@@ -864,10 +921,13 @@ def computer_access(session: Session, username: str, computer: str, link_id: str
         raise DomainError("desktop.link_revoked", status=401)
     if not enabled:
         raise DomainError("remote.phone_control_off", status=409)
-    phones = _open_phones(session, username, now, RemotePhoneModel.computer_id == computer)
+    phones = [
+        (Phone(row.link_id, row.id, row.phone_id), ended)
+        for row, ended in _open_phones(session, username, now, RemotePhoneModel.computer_id == computer)
+    ]
     access = ComputerAccess(
-        paired={phone.link_id: phone.id for phone, ended in phones if not ended},
-        removed=tuple((phone.id, phone.link_id) for phone, ended in phones if ended),
+        paired={phone.link_id: phone for phone, ended in phones if not ended},
+        removed=tuple(phone for phone, ended in phones if ended),
     )
     session.execute(
         update(RemoteComputerModel)
@@ -883,7 +943,7 @@ def computer_access(session: Session, username: str, computer: str, link_id: str
     return access
 
 
-def phone_access(session: Session, username: str, computer: str, link_id: str) -> str | None:
+def phone_access(session: Session, username: str, computer: str, link_id: str) -> Phone | None:
     """Check that a phone may send to a computer now.
 
     Args:
@@ -893,7 +953,7 @@ def phone_access(session: Session, username: str, computer: str, link_id: str) -
         link_id: The link of the phone session.
 
     Returns:
-        The id of its pairing, or ``None`` for a phone that is not paired.
+        The paired phone, or ``None`` for a phone that is not paired.
 
     Raises:
         DomainError: 404 ``remote.computer_not_found``, also for the computer of
@@ -916,17 +976,18 @@ def phone_access(session: Session, username: str, computer: str, link_id: str) -
         raise DomainError("remote.phone_control_off", status=409)
     if not linked:
         raise DomainError("remote.offline", status=409)
-    return session.scalar(
-        select(RemotePhoneModel.id).where(
+    row = session.execute(
+        select(RemotePhoneModel.id, RemotePhoneModel.phone_id).where(
             RemotePhoneModel.username == username,
             RemotePhoneModel.computer_id == computer,
             RemotePhoneModel.link_id == link_id,
             ~pairing_ended(now),
         )
-    )
+    ).one_or_none()
+    return None if row is None else Phone(link_id, row.id, row.phone_id)
 
 
-def paired_access(session: Session, username: str, computer: str, link_id: str) -> str:
+def paired_access(session: Session, username: str, computer: str, link_id: str) -> Phone:
     """Check that a phone is paired with a computer now.
 
     Args:
@@ -936,15 +997,15 @@ def paired_access(session: Session, username: str, computer: str, link_id: str) 
         link_id: The link of the phone session.
 
     Returns:
-        The id of its pairing.
+        The paired phone.
 
     Raises:
         DomainError: 403 ``remote.not_paired``, or an error of :func:`phone_access`.
     """
-    pairing = phone_access(session, username, computer, link_id)
-    if pairing is None:
+    phone = phone_access(session, username, computer, link_id)
+    if phone is None:
         raise DomainError("remote.not_paired", status=403)
-    return pairing
+    return phone
 
 
 def pairing_links(session: Session, username: str, link_id: str | None = None) -> set[str]:
@@ -1062,13 +1123,13 @@ class RelayStream(Response):
         self._loop.call_soon_threadsafe(self._stopped.set)
 
     @property
-    def _removed(self) -> tuple[tuple[str, str], ...]:
+    def _removed(self) -> tuple[Phone, ...]:
         """Return the phones that this computer must still delete."""
         return self._access.removed if isinstance(self._access, ComputerAccess) else ()
 
     def _removed_list(self) -> dict[str, Any]:
         """Return the removed phones in the form of the stream."""
-        return {"removed_phones": [{"phone_id": phone, "phone_link_id": link} for phone, link in self._removed]}
+        return {"removed_phones": [phone.names() for phone in self._removed]}
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Serve the stream until one side ends it.
@@ -1165,7 +1226,7 @@ class RelayStream(Response):
             for entry in entries:
                 after = entry.id
                 # A command that waited while the person removed the phone.
-                if entry.meta.get("phone_id") in {phone for phone, _ in self._removed}:
+                if entry.meta.get("pairing_id") in {phone.pairing_id for phone in self._removed}:
                     continue
                 data = dict(entry.meta)
                 event = data.pop("event", "message")
@@ -1313,17 +1374,15 @@ class Relay:
             access=access,
         )
 
-    async def _tell_computer(self, box: str, link_id: str, phone_id: str | None) -> None:
+    async def _tell_computer(self, box: str, names: dict[str, str | None]) -> None:
         """Tell a computer that a phone opened a new stream, because the computer starts each session.
 
         Args:
             box: The mailbox of the computer.
-            link_id: The link of the phone.
-            phone_id: The pairing, or ``None`` for a phone that wants to pair.
+            names: The ids of the phone.
         """
-        meta = {"event": "phone_connected", "phone_link_id": link_id, "phone_id": phone_id}
         try:
-            await self._require_store().put(box, [Item(meta)], need_reader=False)
+            await self._require_store().put(box, [Item({"event": "phone_connected", **names})], need_reader=False)
         except DomainError as error:
             # A computer that connects later asks for the phones itself.
             if error.code != "remote.offline":
@@ -1348,12 +1407,12 @@ class Relay:
         async def greet(access: ComputerAccess) -> None:
             """Name the phones that are connected already."""
             store = self._require_store()
-            for phone in await run_in_threadpool(self._read, pairing_links, username):
-                pairing = access.paired.get(phone)
-                if pairing and await store.has_reader(phone_box(username, computer, phone)):
-                    await self._tell_computer(box, phone, pairing)
-                if await store.has_reader(pairing_box(phone)):
-                    await self._tell_computer(box, phone, None)
+            for link in await run_in_threadpool(self._read, pairing_links, username):
+                phone = access.paired.get(link)
+                if phone and await store.has_reader(phone_box(username, computer, link)):
+                    await self._tell_computer(box, phone.names())
+                if await store.has_reader(pairing_box(link)):
+                    await self._tell_computer(box, _unpaired(link))
 
         return await self._open(
             box, last_event_id, OFFLINE_SECONDS, None, greet, computer_access, username, computer, link_id
@@ -1372,9 +1431,9 @@ class Relay:
             The SSE answer.
         """
 
-        async def greet(pairing: str) -> None:
+        async def greet(phone: Phone) -> None:
             """Ask the computer for a new session."""
-            await self._tell_computer(computer_box(username, computer), link_id, pairing)
+            await self._tell_computer(computer_box(username, computer), phone.names())
 
         box = phone_box(username, computer, link_id)
         life = MESSAGE_SECONDS
@@ -1395,7 +1454,7 @@ class Relay:
         async def greet(_: None) -> None:
             """Ask each computer that a phone can pair with for its offer."""
             for computer in await run_in_threadpool(self._read, _open_computers, username):
-                await self._tell_computer(computer_box(username, computer), link_id, None)
+                await self._tell_computer(computer_box(username, computer), _unpaired(link_id))
 
         life = PAIRING_SECONDS
         return await self._open(
@@ -1422,16 +1481,18 @@ class Relay:
         """
         store = self._require_store()
         messages = [read_message(text, from_phone=True) for text in texts]
-        pairing = await run_in_threadpool(self._read, phone_access, username, computer, link_id)
-        if pairing is None and not all(message.is_pairing for message in messages):
+        phone = await run_in_threadpool(self._read, phone_access, username, computer, link_id)
+        if phone is None and not all(message.is_pairing for message in messages):
             raise DomainError("remote.not_paired", status=403)
+        if any(_names_another(message, computer, phone) for message in messages):
+            raise DomainError("remote.wrong_device", status=400)
         if tries := sum(message.is_pairing for message in messages):
             await self._count_tries(store, username, computer, tries)
         commands = [message.command for message in messages if message.command]
 
         def audit(result: str) -> list[str]:
             """Write one row for each command."""
-            return self._read(_add_audit, username, pairing, computer, commands, result)
+            return self._read(_add_audit, username, phone and phone.pairing_id, computer, commands, result)
 
         parts = sum(command in PART_COMMANDS for command in commands)
         rates = (
@@ -1457,7 +1518,7 @@ class Relay:
         rows = await run_in_threadpool(audit, RESULT_OK) if commands else []
         items = [
             Item(
-                {"phone_link_id": link_id, "phone_id": None if message.is_pairing else pairing},
+                phone.names() if phone and not message.is_pairing else _unpaired(link_id),
                 message.text,
                 message.dedup_id,
             )
@@ -1512,7 +1573,7 @@ class Relay:
             For each message ``sent``, ``repeated``, or the code of its refusal.
         """
         store = self._require_store()
-        messages = [(phone, read_message(text, from_phone=False)) for phone, text in batch]
+        messages = [(link, read_message(text, from_phone=False)) for link, text in batch]
         access = await run_in_threadpool(self._read, computer_access, username, computer, link_id)
         links: set[str] = set()
         if any(message.is_pairing for _, message in messages):
@@ -1520,11 +1581,14 @@ class Relay:
         await store.touch(computer_box(username, computer), OFFLINE_SECONDS)
         results = [""] * len(messages)
         groups: dict[str, list[int]] = {}
-        for index, (phone, message) in enumerate(messages):
-            if phone not in (links if message.is_pairing else access.paired):
+        for index, (link, message) in enumerate(messages):
+            if link not in (links if message.is_pairing else access.paired):
                 results[index] = "remote.not_paired"
                 continue
-            box = pairing_box(phone) if message.is_pairing else phone_box(username, computer, phone)
+            if _names_another(message, computer, access.paired.get(link)):
+                results[index] = "remote.wrong_device"
+                continue
+            box = pairing_box(link) if message.is_pairing else phone_box(username, computer, link)
             groups.setdefault(box, []).append(index)
             if message.kind == _PAIR_OFFER:
                 # A new secret makes a new offer, and with it a new count of tries.
@@ -1543,15 +1607,31 @@ class Relay:
         return results
 
 
+def _names_another(message: WireMessage, computer: str, phone: Phone | None) -> bool:
+    """Return whether a message names another computer or phone than the call.
+
+    Args:
+        message: The message.
+        computer: The computer id from the path.
+        phone: The paired phone of the call, if any.
+
+    Returns:
+        True when the other device would refuse it too.
+    """
+    return (message.computer_id or computer) != computer or (
+        phone is not None and (message.phone_id or phone.phone_id) != phone.phone_id
+    )
+
+
 def _add_audit(
-    session: Session, username: str, pairing: str, computer: str, commands: Sequence[str], result: str
+    session: Session, username: str, pairing_id: str, computer: str, commands: Sequence[str], result: str
 ) -> list[str]:
     """Write one audit row for each command. It never has a body.
 
     Args:
         session: Open session; committed here.
         username: Owner of the computer.
-        pairing: The pairing id of the phone.
+        pairing_id: The pairing of the phone.
         computer: The computer id.
         commands: The command types.
         result: The result code of all of them.
@@ -1564,7 +1644,7 @@ def _add_audit(
         RemoteAuditModel(
             id=str(uuid.uuid4()),
             username=username,
-            actor=pairing,
+            actor=pairing_id,
             computer_id=computer,
             command_type=command,
             result=result,

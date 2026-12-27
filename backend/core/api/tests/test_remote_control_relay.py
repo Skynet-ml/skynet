@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...error_reporting import configure_error_reporting
-from ...remote_control import registry, relay
+from ...remote_control import pairing, registry, relay
 from ...remote_control.relay import Cursor, Item, MemoryStore, RedisStore, RelayStore, StreamEndedError
 from ...storage.models import Base, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
 from .. import phone_auth
@@ -237,10 +237,11 @@ async def open_sse(client: httpx.AsyncClient, url: str, headers: dict[str, str],
 
 
 class Channel:
-    """The encrypted session of one phone and computer, in the wire form of SKY-1727 and SKY-1733."""
+    """One direction of a session, in the wire form of ``contracts/remote-control``."""
 
-    def __init__(self) -> None:
+    def __init__(self, computer_id: str = "c" * 32, phone_id: str = "p" * 32) -> None:
         """Make a key and a session id."""
+        self._ids = {"computer_id": computer_id, "phone_id": phone_id}
         self._cipher = ChaCha20Poly1305(secrets.token_bytes(32))
         self.session_id = base64.urlsafe_b64encode(secrets.token_bytes(32)).rstrip(b"=").decode()
         self._sent = 0
@@ -252,8 +253,7 @@ class Channel:
         box = self._cipher.encrypt(nonce, text.encode(), None)
         header = {
             "versions": [1],
-            "computer_id": "c",
-            "phone_id": "p",
+            **self._ids,
             "session_id": self.session_id,
             "counter": self._sent,
             "type": name,
@@ -278,7 +278,6 @@ class Home:
         self.engine, self.client, self.first, self.second = engine, client, first, second
         self.redis_url = ""
         self.mac, self.phone, self.key = Link(engine), _phone_link(engine), Key()
-        self.channel, self.answers = Channel(), Channel()
         now = registry.datetime.now(registry.UTC)
         with Session(engine) as session, session.begin():
             session.add(
@@ -295,6 +294,18 @@ class Home:
                 )
             )
         self.pairing = self.pair(self.phone)
+        self.names = self.names_of(self.pairing)
+        self.channel, self.answers = self.new_channel(), self.new_channel()
+
+    def names_of(self, pairing: str) -> dict[str, str]:
+        """Return the ids of a phone as the stream gives them."""
+        with Session(self.engine) as session:
+            row = session.get_one(RemotePhoneModel, pairing)
+            return {"phone_link_id": row.link_id, "pairing_id": row.id, "phone_id": row.phone_id}
+
+    def new_channel(self, pairing: str | None = None) -> Channel:
+        """Start a session of a paired phone."""
+        return Channel(self.key.id, self.names_of(pairing or self.pairing)["phone_id"])
 
     @property
     def path(self) -> str:
@@ -571,6 +582,22 @@ def _changed(change: Callable[[dict[str, Any]], Any]) -> str:
     return json.dumps(value)
 
 
+def pair_request(computer_id: str) -> str:
+    """Return a pairing request with the right form. Only the computer can check its MAC."""
+    fields = {
+        "versions": [1],
+        "account": ALICE,
+        "computer_id": computer_id,
+        "commitment": pairing.to_base64(b"c" * 32),
+        "phone_name": "Phone",
+        "device_key": Key().public,
+        "command_key": Key().public,
+        "phone_nonce": pairing.to_base64(b"n" * pairing.NONCE_BYTES),
+        "mac": pairing.to_base64(b"m" * 32),
+    }
+    return json.dumps({"kind": "pair.request", **fields})
+
+
 INVALID = {
     "not json": MARKER,
     "a list": "[]",
@@ -586,9 +613,7 @@ INVALID = {
     "half a character": '{"kind": "session.answer", "x": "\ud800"}',
     "a readable version": _changed(lambda value: value["header"].update(versions=[MARKER])),
     "a readable id": _changed(lambda value: value["header"].update(phone_id=f"{MARKER} text")),
-    "a pairing message with a readable field": json.dumps(
-        {"kind": "pair.request", **dict.fromkeys(relay._PHONE_FIELDS["pair.request"], "x"), "note": MARKER}
-    ),
+    "a pairing message with a readable field": json.dumps({**json.loads(pair_request("c" * 32)), "note": MARKER}),
     "deep": "[" * 100_000,
 }
 
@@ -616,14 +641,48 @@ def test_the_command_list_is_closed_and_equal_to_the_contract() -> None:
     assert set(protocol.COMMANDS) == relay.COMMANDS
     assert {name for name, spec in protocol.COMMANDS.items() if spec.rate == "parts"} == relay.PART_COMMANDS
     assert {name for name, spec in protocol.COMMANDS.items() if spec.consent} == phone_auth.AI_CONSENT_COMMANDS
-    contract = json.loads((Path(__file__).parents[4] / "contracts/remote-control/pairing.schema.json").read_text())
+
+
+def test_the_relay_reads_every_message_of_the_contract() -> None:
+    """Each kind has the fields of the schema, and the valid test vectors pass in their direction only."""
+    folder = Path(__file__).parents[4] / "contracts" / "remote-control"
+    shapes = json.loads((folder / "pairing.schema.json").read_text())["$defs"].values()
     kinds = {
         shape["properties"]["kind"]["const"]: shape["properties"].keys() - {"kind"}
-        for shape in contract["$defs"].values()
+        for shape in shapes
         if "kind" in shape.get("properties", {})
     }
-    assert kinds == relay._PHONE_FIELDS | relay._COMPUTER_FIELDS
-    assert contract["$defs"]["header"]["properties"].keys() == relay._HEADER_FIELDS
+    readers = relay._PHONE_READERS | relay._COMPUTER_READERS
+    assert kinds == {kind: fields.keys() for kind, fields in readers.items()}
+    vectors = json.loads((folder / "vectors" / "pairing.json").read_text())
+    texts = [*_wire_texts(vectors["pairing"]), *_wire_texts(vectors["session"])]
+    passed = {
+        (message.kind, from_phone)
+        for text in texts
+        for from_phone in (True, False)
+        if (message := _try_read(text, from_phone)) is not None
+    }
+    assert passed >= {(kind, kind in relay._PHONE_READERS) for kind in kinds}
+    assert {kind for kind, from_phone in passed if from_phone} == set(relay._PHONE_READERS)
+
+
+def _wire_texts(value: Any) -> Iterator[str]:
+    """Yield each message text in a part of the vectors."""
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, list):
+        for item in value:
+            yield from _wire_texts(item)
+    elif isinstance(value, str) and value.startswith('{"kind"'):
+        yield value
+
+
+def _try_read(text: str, from_phone: bool) -> relay.WireMessage | None:
+    """Read a message, or return ``None`` when it is refused."""
+    try:
+        return relay.read_message(text, from_phone=from_phone)
+    except DomainError:
+        return None
 
 
 def test_the_heartbeat_is_shorter_than_the_idle_limit_of_the_load_balancer() -> None:
@@ -647,7 +706,9 @@ async def test_two_copies_pass_messages_in_order_over_reconnects(home: Home) -> 
     assert await computer.next("ready") == {"resumed": False, "removed_phones": []}
     phone = await home.reader()
     assert await phone.next("ready") == {"resumed": False}
-    assert await computer.next("phone_connected") == {"phone_link_id": home.phone.id, "phone_id": home.pairing}
+    assert await computer.next("phone_connected") == home.names
+    assert set(home.names) == {"phone_link_id", "pairing_id", "phone_id"}
+    assert len(set(home.names.values())) == 3
 
     texts = [f"{MARKER} {n}" for n in range(30)]
     sealed = [home.stop_command(text) for text in texts]
@@ -716,6 +777,20 @@ async def test_who_can_reach_a_computer(home: Home) -> None:
     home.phone.revoke()
     assert await phone_answers(home.phone) == {(401, "desktop.link_revoked")}
     await computer.close()
+
+
+@needs_redis
+async def test_a_message_names_the_devices_of_its_call(home: Home) -> None:
+    """A session or request for another computer or phone does not go through."""
+    computer = await home.computer()
+    await computer.next("ready")
+    wrong = (400, "remote.wrong_device")
+    other_phone, other_computer = Channel(home.key.id), Channel(phone_id=home.names["phone_id"])
+    for channel in (other_phone, other_computer):
+        assert await home.command(channel.seal("chats.stop", "")) == wrong
+        assert await home.answer(channel.seal("remote.events", "")) == ["remote.wrong_device"]
+    assert await home.command(pair_request("c" * 32)) == wrong
+    await computer.quiet()
 
 
 @needs_redis
@@ -790,7 +865,7 @@ async def test_a_new_session_of_the_computer_deletes_what_waits(home: Home) -> N
     computer = await home.computer()
     await computer.next("ready")
     # The computer learns of the phone that is already there, because it starts the session.
-    assert (await computer.next("phone_connected"))["phone_id"] == home.pairing
+    assert await computer.next("phone_connected") == home.names
     assert await home.command(home.stop_command("new")) == (200, 1)
     assert await home.got(computer, 1) == ["new"]
 
@@ -821,11 +896,11 @@ async def test_the_computer_gets_the_removals_first_and_confirms_them(home: Home
     second_id = home.pair(second)
     home.remove()
     computer = await home.computer()
-    removed = [{"phone_id": home.pairing, "phone_link_id": home.phone.id}]
-    assert await computer.next("ready") == {"resumed": False, "removed_phones": removed}
+    assert await computer.next("ready") == {"resumed": False, "removed_phones": [home.names]}
     assert await home.command(home.stop_command()) == (403, "remote.not_paired")
-    assert await home.command(home.stop_command("good"), phone=second) == (200, 1)
-    assert await home.got(computer, 1) == ["good"]
+    other = home.new_channel(second_id)
+    assert await home.command(other.seal("chats.stop", "good"), phone=second) == (200, 1)
+    assert await home.got(computer, 1, other) == ["good"]
 
     def confirmed(pairing: str) -> bool:
         """Return whether the server stored the confirmation."""
@@ -842,7 +917,7 @@ async def test_the_computer_gets_the_removals_first_and_confirms_them(home: Home
     home.remove(second_id)
     while True:
         phones = (await computer.next("removed_phones"))["removed_phones"]
-        if [phone["phone_id"] for phone in phones] == [second_id]:
+        if [phone["pairing_id"] for phone in phones] == [second_id]:
             break
     assert time.monotonic() - started < 5
     assert not confirmed(second_id)
@@ -900,7 +975,7 @@ async def test_an_empty_redis_in_a_turn_starts_new_sessions_and_runs_nothing_twi
     await computer.next("ready")
     await computer.next("phone_connected")
     await phone.next("ready")
-    home.channel = Channel()
+    home.channel = home.new_channel()
     assert await home.command(home.stop_command("command id 1")) == (200, 1)
     await work(computer)
     assert await home.command(home.stop_command("command id 2")) == (200, 1)
@@ -988,8 +1063,9 @@ async def test_a_full_batch_of_one_message_passes(home: Home, monkeypatch: pytes
 async def test_pairing_uses_the_same_transport_and_counts_its_tries(home: Home) -> None:
     """A phone that knows no computer gets the offer. Five tries for one offer pass, and a new offer starts again."""
     new_phone = _phone_link(home.engine)
-    offer = json.dumps({"kind": "pair.offer", **dict.fromkeys(relay._COMPUTER_FIELDS["pair.offer"], "one")})
-    request = json.dumps({"kind": "pair.request", **dict.fromkeys(relay._PHONE_FIELDS["pair.request"], "x")})
+    pairings = [pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE) for _ in range(2)]
+    offer, second_offer = (opened.offer() for opened in pairings)
+    request = pair_request(home.key.id)
 
     async def pairing_stream(copy: str) -> Sse:
         """Open the pairing stream of the new phone."""
@@ -1000,7 +1076,7 @@ async def test_pairing_uses_the_same_transport_and_counts_its_tries(home: Home) 
     await phone.next("ready")
     computer = await home.computer()
     await computer.next("ready")
-    connected = {"phone_link_id": new_phone.id, "phone_id": None}
+    connected = {"phone_link_id": new_phone.id, "pairing_id": None, "phone_id": None}
     assert await computer.next("phone_connected") == connected
     phone = await pairing_stream(home.first)
     await phone.next("ready")
@@ -1015,7 +1091,7 @@ async def test_pairing_uses_the_same_transport_and_counts_its_tries(home: Home) 
     # The same offer again does not give new tries.
     assert await home.answer(offer, phone=new_phone) == ["sent"]
     assert await home.command(request, phone=new_phone) == (429, "remote.pairing_tries")
-    assert await home.answer(offer.replace("one", "two"), phone=new_phone) == ["sent"]
+    assert await home.answer(second_offer, phone=new_phone) == ["sent"]
     assert await home.command(request, phone=new_phone) == (200, 1)
     # Before the pairing, the phone can send nothing else, and the computer cannot send it a session message.
     assert await home.command(request, home.stop_command(), phone=new_phone) == (403, "remote.not_paired")

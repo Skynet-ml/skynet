@@ -7,16 +7,18 @@ ignores ``FOR UPDATE``, so the race tests need PostgreSQL: point
 
 from __future__ import annotations
 
-import base64
+import hashlib
+import json
+import re
 import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
 import pytest
-from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from fastapi import Depends, FastAPI
@@ -29,7 +31,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...config import app_env, settings
 from ...notifications.catalog import PHONE_PAIRED
-from ...remote_control import registry
+from ...remote_control import pairing, registry
 from ...storage.models import (
     ApiTokenModel,
     Base,
@@ -59,22 +61,24 @@ MAC_SCOPES = "identity sync remote"
 _KEY = "test-backend-auth-secret-0123456789"
 _PG_URL = app_env("APP_DESKTOP_LINK_TEST_DB_URL")
 
+_CONTRACT = Path(__file__).parents[4] / "contracts" / "remote-control"
+
 Mailbox = list[tuple[str, str, str, str]]
 
 
 class Key:
-    """A software P-256 key in the wire form of the routes."""
+    """A software P-256 key in the forms of the pairing contract."""
 
     def __init__(self) -> None:
         """Make a fresh key."""
         self.private = ec.generate_private_key(ec.SECP256R1())
-        raw = self.private.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
-        self.public = base64.b64encode(raw).decode()
-        self.id = registry.computer_id(raw)
+        raw = pairing.public_key_bytes(self.private)
+        self.public = pairing.to_base64(raw)
+        self.id = pairing.computer_id_for(raw)
 
     def sign(self, message: bytes) -> str:
-        """Return the base64 DER signature of ``message``."""
-        return base64.b64encode(self.private.sign(message, ec.ECDSA(hashes.SHA256()))).decode()
+        """Return the contract signature of ``message``."""
+        return pairing.to_base64(pairing.sign(self.private, message))
 
 
 class Link:
@@ -195,7 +199,7 @@ def _challenge(client: TestClient, link: Link) -> str:
 def _register(client: TestClient, link: Link, key: Key, **extra: Any) -> Any:
     """Prove a key on a link and return the response."""
     challenge = extra.pop("challenge", None) or _challenge(client, link)
-    message = registry.registration_message(base64.b64decode(challenge), key.id, link.id)
+    message = registry.registration_message(pairing.read_base64(challenge), key.id, link.id)
     body = {
         "challenge": challenge,
         "public_key": key.public,
@@ -370,11 +374,70 @@ def test_the_session_token_of_a_linked_mac_cannot_approve_the_scope(harness: Any
 # --- The computer key ---
 
 
-def test_the_signed_bytes_are_fixed() -> None:
-    """Each field has its length before it, so no two sets of fields give the same bytes."""
+def test_the_signed_bytes_are_canonical_and_have_their_own_label() -> None:
+    """The bytes have the form of the contract, and its table names the label one time."""
     assert registry.registration_message(b"\x01\x02", "c1", "dl_1") == (
-        b"\x00\x00\x00\x19skynet-remote-register-v1\x00\x00\x00\x02\x01\x02\x00\x00\x00\x02c1\x00\x00\x00\x04dl_1"
+        b"skynet-remote/server/register\x00\x00\x00\x02\x01\x02\x00\x00\x00\x02c1\x00\x00\x00\x04dl_1"
     )
+    labels = re.findall(r"^\| `([a-z-]+(?:/[a-z-]+)?)` \|", (_CONTRACT / "README.md").read_text(), re.MULTILINE)
+    assert labels.count("server/register") == 1
+    assert not [one for one in labels for two in labels if one is not two and two.startswith(one)]
+
+
+def _vectors() -> dict[str, Any]:
+    """Return the test vectors of the pairing contract."""
+    return json.loads((_CONTRACT / "vectors" / "pairing.json").read_text())
+
+
+def _vector_key(name: str) -> Key:
+    """Return a public test key of the vectors with its private half, which the contract makes from its name."""
+    seed = b"\x00" + hashlib.sha256(f"skynet-remote TEST ONLY {name} key".encode()).digest()[:31]
+    key = Key()
+    key.private = ec.derive_private_key(int.from_bytes(seed, "big"), ec.SECP256R1())
+    raw = pairing.public_key_bytes(key.private)
+    assert raw.hex() == _vectors()["keys"][name]
+    key.public, key.id = pairing.to_base64(raw), pairing.computer_id_for(raw)
+    return key
+
+
+def test_the_registry_stores_the_devices_of_the_contract_vectors(harness: Any) -> None:
+    """The ids of the server are the ids that both devices make, with the keys and name of the pairing messages."""
+    client, engine = harness
+    vectors = _vectors()["pairing"]
+    request = json.loads(vectors["request"])
+    computer, link, phone = _vector_key("computer"), Link(engine), _phone_link(engine)
+    assert json.loads(vectors["offer"])["computer_key"] == computer.public
+    assert _register(client, link, computer).json()["id"] == vectors["computer_id"]
+    response = _pair(
+        client,
+        link,
+        computer,
+        phone,
+        name=request["phone_name"],
+        device_public_key=request["device_key"],
+        command_public_key=request["command_key"],
+    )
+    assert response.status_code == 200, response.text
+    stored = response.json()
+    assert (stored["phone_id"], stored["name"]) == (vectors["phone_id"], vectors["phone_name"])
+    assert stored["device_public_key"] == _vector_key("device").public
+    # The computer key signed a session in the vectors. That signature proves nothing here.
+    session_signature = json.loads(_vectors()["session"]["finish"])["signature"]
+    assert _answer(_register(client, link, computer, signature=session_signature)) == (400, "remote.invalid_signature")
+
+
+def test_the_registry_accepts_the_phone_names_of_the_contract(harness: Any) -> None:
+    """Each clean name of the vectors pairs, and each other form of it is refused."""
+    client, engine = harness
+    link, key = _computer(client, engine)
+    phone = _phone_link(engine)
+    names = _vectors()["phone_names"]
+    assert len(names) > 10
+    for entry in names:
+        if entry["clean"]:
+            assert _pair(client, link, key, phone, name=entry["clean"]).status_code == 200, entry
+        if entry["typed"] != entry["clean"]:
+            assert _pair(client, link, key, phone, name=entry["typed"]).status_code == 422, entry
 
 
 def test_a_challenge_works_one_time_also_after_a_wrong_signature(harness: Any) -> None:
@@ -415,7 +478,7 @@ def test_a_signature_over_other_bytes_is_refused(harness: Any, case: str) -> Non
     client, engine = harness
     link, key = Link(engine), Key()
     challenge = _challenge(client, link)
-    raw = base64.b64decode(challenge)
+    raw = pairing.read_base64(challenge)
     signature = {
         "no label": lambda: key.sign(raw),
         "other link": lambda: key.sign(registry.registration_message(raw, key.id, "dl_other")),
@@ -435,10 +498,10 @@ def test_only_one_form_of_a_p256_key_is_accepted(harness: Any) -> None:
     numbers = key.private.public_key()
     other_curve = ec.generate_private_key(ec.SECP256K1()).public_key()
     bad = [
-        base64.b64encode(numbers.public_bytes(Encoding.X962, PublicFormat.CompressedPoint)).decode(),
-        base64.b64encode(b"\x04" + b"\x01" * 64).decode(),
-        base64.b64encode(other_curve.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)).decode(),
-        key.public.rstrip("="),
+        pairing.to_base64(numbers.public_bytes(Encoding.X962, PublicFormat.CompressedPoint)),
+        pairing.to_base64(b"\x04" + b"\x01" * 64),
+        pairing.to_base64(other_curve.public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)),
+        f"{key.public}=",
         "",
     ]
     for public_key in bad:
@@ -448,14 +511,14 @@ def test_only_one_form_of_a_p256_key_is_accepted(harness: Any) -> None:
 def test_a_new_link_of_the_same_computer_keeps_its_phones(harness: Any) -> None:
     """The proof on a new approval moves the computer to the new link, and the old link loses it."""
     client, engine = harness
-    old, key, _, pairing = _paired(client, engine)
+    old, key, _, pairing_id = _paired(client, engine)
     new = Link(engine)
     path = f"/remote-control/computers/{key.id}/phones"
     # The scope alone gives no access to a computer of the same account.
     assert _answer(client.get(path, headers=new.headers)) == (404, "remote.computer_not_found")
     assert _register(client, new, key, name="Renamed Mac").status_code == 200
     phones = client.get(path, headers=new.headers).json()
-    assert [(phone["id"], phone["removed"]) for phone in phones] == [(pairing, False)]
+    assert [(phone["id"], phone["removed"]) for phone in phones] == [(pairing_id, False)]
     assert _answer(client.get(path, headers=old.headers)) == (404, "remote.computer_not_found")
     assert [(row["id"], row["name"]) for row in _devices(client)] == [(key.id, "Renamed Mac")]
 
@@ -463,19 +526,19 @@ def test_a_new_link_of_the_same_computer_keeps_its_phones(harness: Any) -> None:
 def test_another_key_never_takes_the_place_of_a_computer(harness: Any) -> None:
     """Another key gives another id, also on the same link, and changes nothing of the first computer."""
     client, engine = harness
-    link, key, _, pairing = _paired(client, engine)
+    link, key, _, pairing_id = _paired(client, engine)
     thief, thief_key = Link(engine), Key()
     response = _register(client, thief, thief_key, name="Studio Mac")
     assert response.json()["id"] == thief_key.id != key.id
     signed_for_victim = thief_key.sign(b"x")
     refused = _register(client, thief, key, signature=signed_for_victim)
     assert _answer(refused) == (400, "remote.invalid_signature")
-    calls = (("GET", "/phones"), ("POST", "/off"), ("POST", f"/phones/{pairing}/removed"))
+    calls = (("GET", "/phones"), ("POST", "/off"), ("POST", f"/phones/{pairing_id}/removed"))
     for method, suffix in calls:
         response = client.request(method, f"/remote-control/computers/{key.id}{suffix}", headers=thief.headers)
         assert _answer(response) == (404, "remote.computer_not_found"), suffix
     assert _pair(client, thief, key, _phone_link(engine)).status_code == 404
-    assert client.get(f"/remote-control/computers/{key.id}/phones", headers=link.headers).json()[0]["id"] == pairing
+    assert client.get(f"/remote-control/computers/{key.id}/phones", headers=link.headers).json()[0]["id"] == pairing_id
 
 
 def test_off_needs_a_new_proof_to_turn_on(harness: Any) -> None:
@@ -498,14 +561,14 @@ def test_off_needs_a_new_proof_to_turn_on(harness: Any) -> None:
 def test_a_phone_sees_only_the_name_of_a_computer_that_it_is_not_paired_with(harness: Any) -> None:
     """A paired phone gets the row; another phone gets the name and nothing else."""
     client, engine = harness
-    _, key, phone, pairing = _paired(client, engine)
+    _, key, phone, pairing_id = _paired(client, engine)
     row = client.get("/remote-control/computers", headers=phone.headers).json()[0]
     assert row.pop("last_seen_at") is not None
     assert row == {
         "name": "Studio Mac",
         "paired": True,
         "id": key.id,
-        "phone_id": pairing,
+        "pairing_id": pairing_id,
         "platform": "mac",
         "enabled": True,
     }
@@ -529,12 +592,13 @@ def test_only_a_live_phone_of_the_same_account_can_be_added(harness: Any) -> Non
 
 
 def test_a_phone_needs_two_different_valid_keys(harness: Any) -> None:
-    """One key for both roles would skip the Face ID question."""
+    """One key for both roles would skip the Face ID question. The key of the computer is no phone key."""
     client, engine = harness
     link, key = _computer(client, engine)
     phone, one = _phone_link(engine), Key().public
     same = _pair(client, link, key, phone, device_public_key=one, command_public_key=one)
     assert _answer(same) == (400, "remote.invalid_key")
+    assert _answer(_pair(client, link, key, phone, device_public_key=key.public)) == (400, "remote.invalid_key")
     assert _answer(_pair(client, link, key, phone, command_public_key="AAAA")) == (400, "remote.invalid_key")
 
 
@@ -545,7 +609,8 @@ def test_a_name_with_hidden_characters_is_refused(harness: Any, name: str) -> No
     link, key = _computer(client, engine)
     assert _pair(client, link, key, _phone_link(engine), name=name).status_code == 422
     assert _register(client, link, key, name=name).status_code == 422
-    assert _pair(client, link, key, _phone_link(engine), name="של אליס 👩‍💻").status_code == 200
+    assert _pair(client, link, key, _phone_link(engine), name="של אליס 📱").status_code == 200
+    assert _register(client, link, key, name="של אליס 👩‍💻").status_code == 200
 
 
 def test_a_repeated_add_is_one_phone_and_a_removed_phone_never_returns(harness: Any, mailbox: Mailbox) -> None:
@@ -571,7 +636,7 @@ def test_a_phone_that_pairs_again_replaces_its_old_keys(harness: Any) -> None:
     rows = client.get(f"/remote-control/computers/{key.id}/phones", headers=link.headers).json()
     assert {row["id"]: row["removed"] for row in rows} == {old: True, new: False}
     seen = client.get("/remote-control/computers", headers=phone.headers).json()
-    assert [row["phone_id"] for row in seen] == [new]
+    assert [row["pairing_id"] for row in seen] == [new]
 
 
 def test_the_person_gets_an_email_and_an_inbox_notice(harness: Any, mailbox: Mailbox) -> None:
@@ -604,32 +669,32 @@ def test_the_person_gets_an_email_and_an_inbox_notice(harness: Any, mailbox: Mai
 def test_a_removal_is_not_confirmed_until_the_computer_confirms_it(harness: Any) -> None:
     """The web removes at once for the server; the row stays until the computer deleted the phone."""
     client, engine = harness
-    link, key, phone, pairing = _paired(client, engine)
-    path = f"/remote-control/phones/{pairing}"
+    link, key, phone, pairing_id = _paired(client, engine)
+    path = f"/remote-control/phones/{pairing_id}"
     assert client.delete(path, headers=_web()).status_code == 204
     assert client.delete(path, headers=_web()).status_code == 204
     # The phone is out now, with or without the computer.
     assert client.get("/remote-control/computers", headers=phone.headers).json()[0]["paired"] is False
-    assert [(row["id"], row["removed"]) for row in _devices(client)[0]["phones"]] == [(pairing, True)]
+    assert [(row["id"], row["removed"]) for row in _devices(client)[0]["phones"]] == [(pairing_id, True)]
     with Session(engine) as session:
-        assert session.get_one(RemotePhoneModel, pairing).removal_confirmed_at is None
+        assert session.get_one(RemotePhoneModel, pairing_id).removal_confirmed_at is None
 
-    confirm = f"/remote-control/computers/{key.id}/phones/{pairing}/removed"
+    confirm = f"/remote-control/computers/{key.id}/phones/{pairing_id}/removed"
     assert client.post(confirm, headers=link.headers).status_code == 204
     assert _devices(client)[0]["phones"] == []
     assert client.get(f"/remote-control/computers/{key.id}/phones", headers=link.headers).json() == []
     with Session(engine) as session:
-        confirmed = session.get_one(RemotePhoneModel, pairing).removal_confirmed_at
+        confirmed = session.get_one(RemotePhoneModel, pairing_id).removal_confirmed_at
     assert client.post(confirm, headers=link.headers).status_code == 204
     with Session(engine) as session:
-        assert session.get_one(RemotePhoneModel, pairing).removal_confirmed_at == confirmed
+        assert session.get_one(RemotePhoneModel, pairing_id).removal_confirmed_at == confirmed
 
 
 def test_the_computer_removes_a_phone_in_one_call(harness: Any) -> None:
     """A removal at the computer is confirmed from the start."""
     client, engine = harness
-    link, key, phone, pairing = _paired(client, engine)
-    done = client.post(f"/remote-control/computers/{key.id}/phones/{pairing}/removed", headers=link.headers)
+    link, key, phone, pairing_id = _paired(client, engine)
+    done = client.post(f"/remote-control/computers/{key.id}/phones/{pairing_id}/removed", headers=link.headers)
     assert done.status_code == 204
     assert _devices(client)[0]["phones"] == []
     assert client.get("/remote-control/computers", headers=phone.headers).json()[0]["paired"] is False
@@ -638,10 +703,10 @@ def test_the_computer_removes_a_phone_in_one_call(harness: Any) -> None:
 def test_a_phone_removes_only_its_own_pairing(harness: Any) -> None:
     """Another phone of the same account gets 404. Both token forms of the phone work."""
     client, engine = harness
-    link, key, phone, pairing = _paired(client, engine)
+    link, key, phone, pairing_id = _paired(client, engine)
     other = _phone_link(engine)
     assert _pair(client, link, key, other).status_code == 200
-    path = f"/remote-control/phones/{pairing}"
+    path = f"/remote-control/phones/{pairing_id}"
     assert _answer(client.delete(path, headers=other.headers)) == (404, "remote.phone_not_found")
     assert client.delete(path, headers=phone.headers).status_code == 204
     assert sorted(row["removed"] for row in _devices(client)[0]["phones"]) == [False, True]
@@ -650,7 +715,7 @@ def test_a_phone_removes_only_its_own_pairing(harness: Any) -> None:
 def test_the_end_of_the_phone_link_ends_its_pairings(harness: Any) -> None:
     """The computer must delete a phone that signed out, but the web does not call it removed by a person."""
     client, engine = harness
-    link, key, phone, pairing = _paired(client, engine)
+    link, key, phone, pairing_id = _paired(client, engine)
 
     def web() -> tuple[bool, bool]:
         """Return the two states of the one phone in the web list."""
@@ -660,9 +725,9 @@ def test_the_end_of_the_phone_link_ends_its_pairings(harness: Any) -> None:
     assert web() == (False, False)
     phone.revoke()
     rows = client.get(f"/remote-control/computers/{key.id}/phones", headers=link.headers).json()
-    assert [(row["id"], row["removed"]) for row in rows] == [(pairing, True)]
+    assert [(row["id"], row["removed"]) for row in rows] == [(pairing_id, True)]
     assert web() == (False, True)
-    assert client.delete(f"/remote-control/phones/{pairing}", headers=_web()).status_code == 204
+    assert client.delete(f"/remote-control/phones/{pairing_id}", headers=_web()).status_code == 204
     assert web() == (True, False)
 
 
@@ -688,18 +753,18 @@ def test_a_new_pairing_audits_the_one_that_it_ends(harness: Any) -> None:
 def test_one_link_holds_one_computer(harness: Any) -> None:
     """A new key on the same link ends the old computer row, its pairings and its access."""
     client, engine = harness
-    link, old, phone, pairing = _paired(client, engine)
+    link, old, phone, pairing_id = _paired(client, engine)
     bystander, bystander_key = _computer(client, engine)
     new = Key()
     assert _register(client, link, new).status_code == 200
-    for method, suffix in (("GET", "/phones"), ("POST", f"/phones/{pairing}/removed")):
+    for method, suffix in (("GET", "/phones"), ("POST", f"/phones/{pairing_id}/removed")):
         response = client.request(method, f"/remote-control/computers/{old.id}{suffix}", headers=link.headers)
         assert _answer(response) == (404, "remote.computer_not_found")
     seen = client.get("/remote-control/computers", headers=phone.headers).json()
     assert [row["paired"] for row in seen] == [False, False]
     rows = {row["id"]: row for row in _devices(client)}
     assert {name: row["enabled"] for name, row in rows.items()} == {old.id: False, new.id: True, bystander_key.id: True}
-    assert [(row["id"], row["removed"]) for row in rows[old.id]["phones"]] == [(pairing, True)]
+    assert [(row["id"], row["removed"]) for row in rows[old.id]["phones"]] == [(pairing_id, True)]
     audit = _audit(engine)
     assert audit.count(("computer", old.id, "turn_off")) == audit.count(("computer", old.id, "remove")) == 1
     path = f"/remote-control/computers/{bystander_key.id}/phones"
@@ -707,7 +772,7 @@ def test_one_link_holds_one_computer(harness: Any) -> None:
     # The old key can come back; it then learns which phone it must delete.
     assert _register(client, link, old).status_code == 200
     phones = client.get(f"/remote-control/computers/{old.id}/phones", headers=link.headers).json()
-    assert [(row["id"], row["removed"]) for row in phones] == [(pairing, True)]
+    assert [(row["id"], row["removed"]) for row in phones] == [(pairing_id, True)]
 
 
 def test_key_changes_use_one_place_and_a_refused_key_changes_nothing(harness: Any) -> None:
@@ -728,34 +793,36 @@ def test_key_changes_use_one_place_and_a_refused_key_changes_nothing(harness: An
 def test_another_account_sees_and_changes_nothing(harness: Any) -> None:
     """Each id of Alice is a 404 for Bob, from his computer, his phone and his browser."""
     client, engine = harness
-    link, key, _, pairing = _paired(client, engine)
+    link, key, _, pairing_id = _paired(client, engine)
     bob = Link(engine, BOB)
     base = f"/remote-control/computers/{key.id}"
     for method, path, headers in (
         ("GET", f"{base}/phones", bob.headers),
         ("POST", f"{base}/off", bob.headers),
-        ("POST", f"{base}/phones/{pairing}/removed", bob.headers),
-        ("DELETE", f"/remote-control/phones/{pairing}", _web(BOB)),
-        ("DELETE", f"/remote-control/phones/{pairing}", _phone_link(engine, BOB).headers),
+        ("POST", f"{base}/phones/{pairing_id}/removed", bob.headers),
+        ("DELETE", f"/remote-control/phones/{pairing_id}", _web(BOB)),
+        ("DELETE", f"/remote-control/phones/{pairing_id}", _phone_link(engine, BOB).headers),
     ):
         assert client.request(method, path, headers=headers).status_code == 404, (method, path)
     assert _pair(client, bob, key, _phone_link(engine, BOB)).status_code == 404
     assert _devices(client, BOB) == []
     # Bob's own computer cannot confirm a removal for a phone of Alice.
     bob_link, bob_key = _computer(client, engine, BOB)
-    response = client.post(f"/remote-control/computers/{bob_key.id}/phones/{pairing}/removed", headers=bob_link.headers)
+    response = client.post(
+        f"/remote-control/computers/{bob_key.id}/phones/{pairing_id}/removed", headers=bob_link.headers
+    )
     assert _answer(response) == (404, "remote.phone_not_found")
     rows = client.get(f"{base}/phones", headers=link.headers).json()
-    assert [(row["id"], row["removed"]) for row in rows] == [(pairing, False)]
+    assert [(row["id"], row["removed"]) for row in rows] == [(pairing_id, False)]
 
 
 def test_one_computer_under_two_accounts_is_two_rows(harness: Any) -> None:
     """The key holder can use another account, and neither account sees or changes the row of the other."""
     client, engine = harness
-    link, key, _, pairing = _paired(client, engine)
+    link, key, _, pairing_id = _paired(client, engine)
     assert _register(client, Link(engine, BOB), key, name="Bob's name").status_code == 200
     assert _devices(client, BOB)[0]["phones"] == []
-    assert [(row["name"], row["phones"][0]["id"]) for row in _devices(client)] == [("Studio Mac", pairing)]
+    assert [(row["name"], row["phones"][0]["id"]) for row in _devices(client)] == [("Studio Mac", pairing_id)]
     assert client.get(f"/remote-control/computers/{key.id}/phones", headers=link.headers).status_code == 200
 
 
@@ -797,15 +864,15 @@ def test_a_sixth_phone_is_refused(harness: Any) -> None:
 def test_the_audit_holds_no_name_and_ends_after_90_days(harness: Any) -> None:
     """Each change adds one row with ids and types only, and the sweep deletes the old ones."""
     client, engine = harness
-    link, key, _, pairing = _paired(client, engine)
-    client.delete(f"/remote-control/phones/{pairing}", headers=_web())
-    client.post(f"/remote-control/computers/{key.id}/phones/{pairing}/removed", headers=link.headers)
+    link, key, _, pairing_id = _paired(client, engine)
+    client.delete(f"/remote-control/phones/{pairing_id}", headers=_web())
+    client.post(f"/remote-control/computers/{key.id}/phones/{pairing_id}/removed", headers=link.headers)
     client.post(f"/remote-control/computers/{key.id}/off", headers=link.headers)
     with Session(engine) as session, session.begin():
         rows = session.scalars(select(RemoteAuditModel).order_by(RemoteAuditModel.created_at)).all()
         assert [(row.actor, row.command_type, row.result) for row in rows] == [
             ("computer", "turn_on", "ok"),
-            (pairing, "pair", "ok"),
+            (pairing_id, "pair", "ok"),
             ("web", "remove", "ok"),
             ("computer", "confirm_removal", "ok"),
             ("computer", "turn_off", "ok"),
@@ -820,12 +887,12 @@ def test_the_audit_holds_no_name_and_ends_after_90_days(harness: Any) -> None:
 def test_the_export_has_the_rows_and_the_deletion_removes_them(harness: Any) -> None:
     """All three tables are in the export, and only the rows of the deleted account go."""
     client, engine = harness
-    _, key, _, pairing = _paired(client, engine)
+    _, key, _, pairing_id = _paired(client, engine)
     _computer(client, engine, BOB)
     with Session(engine) as session:
         bundle = export_account(session, ALICE)["remote_control"]
         assert [row["id"] for row in bundle["computers"]] == [key.id]
-        assert [row["id"] for row in bundle["phones"]] == [pairing]
+        assert [row["id"] for row in bundle["phones"]] == [pairing_id]
         assert [row["command_type"] for row in bundle["audit"]] == ["turn_on", "pair"]
         delete_account(session, ALICE, registry_for=lambda: None)
         session.commit()
@@ -947,7 +1014,7 @@ def test_a_repeated_add_makes_one_row_when_sent_together(database: Engine, mailb
 def test_a_deletion_leaves_no_row_of_a_change_at_the_same_time(database: Engine, attempt: int) -> None:
     """The deletion and each change end without a deadlock, and no row outlives the account."""
     client = _app_client(database)
-    link, key, _, pairing = _paired(client, database)
+    link, key, _, pairing_id = _paired(client, database)
     phone, spare = _phone_link(database), Link(database)
     value = _challenge(client, spare)
 
@@ -958,14 +1025,14 @@ def test_a_deletion_leaves_no_row_of_a_change_at_the_same_time(database: Engine,
             session.commit()
         return 204
 
-    confirm = f"/remote-control/computers/{key.id}/phones/{pairing}/removed"
+    confirm = f"/remote-control/computers/{key.id}/phones/{pairing_id}/removed"
     answers = _together(
         [
             delete,
             lambda: _pair(client, link, key, phone).status_code,
             lambda: _register(client, spare, Key(), challenge=value).status_code,
             lambda: client.post(confirm, headers=link.headers).status_code,
-            lambda: client.delete(f"/remote-control/phones/{pairing}", headers=_web()).status_code,
+            lambda: client.delete(f"/remote-control/phones/{pairing_id}", headers=_web()).status_code,
         ]
     )
     assert max(answers) < 500
