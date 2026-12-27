@@ -62,7 +62,10 @@ Object.assign(globalThis, {
 const phone = (id: string, name: string, removed = false, signed_out = false) => ({
   id, name, created_at: "2026-12-01T10:00:00Z", removed, signed_out,
 });
-type Computer = { id: string; name: string; phones: Array<ReturnType<typeof phone>> };
+type Computer = ReturnType<typeof mac>;
+const mac = (id: string, name: string, phones: Array<ReturnType<typeof phone>>) => ({
+  id, name, phones, removal_id: `rc_${id}`, enabled: true, last_seen_at: "2026-12-02T10:00:00Z",
+});
 let computers: Computer[] = [];
 let duringDelete = () => {};
 let listAnswer: Promise<void> | null = null;
@@ -79,6 +82,10 @@ globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   if (call === "DELETE /remote-control/phones/p1") {
     computers = computers.map((c) => ({ ...c, phones: c.phones.map((p) => ({ ...p, removed: p.removed || p.id === "p1" })) }));
     duringDelete();
+    return new Response(null, { status: 204 });
+  }
+  if (call === "DELETE /remote-control/computers/rc_c1") {
+    computers = computers.filter((c) => c.id !== "c1");
     return new Response(null, { status: 204 });
   }
   // The approval stops here, so the page never opens the app URL.
@@ -157,14 +164,14 @@ void test("the section is empty while no computer is known", async () => {
 });
 
 void test("a computer with no phone shows an empty list", async () => {
-  computers = [{ id: "c1", name: "Studio Mac", phones: [] }];
+  computers = [mac("c1", "Studio Mac", [])];
   await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
     assert.match(box.textContent ?? "", /No phones are paired\./);
   });
 });
 
 void test("a removal needs a confirmation and stays until the computer confirms it", async () => {
-  computers = [{ id: "c1", name: "Studio Mac", phones: [phone("p1", "Ada's phone"), phone("p2", "Old phone", true)] }];
+  computers = [mac("c1", "Studio Mac", [phone("p1", "Ada's phone"), phone("p2", "Old phone", true)])];
   await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
     assert.match(box.textContent ?? "", /Ada's phonePaired with Studio Mac on 2026-12-01/);
     const waiting = () => (box.textContent ?? "").split(OFFLINE).length - 1;
@@ -183,7 +190,7 @@ void test("a removal needs a confirmation and stays until the computer confirms 
 });
 
 void test("a phone that signed out is not called removed, and can be removed", async () => {
-  computers = [{ id: "c1", name: "Studio Mac", phones: [phone("p1", "Ada's phone", false, true)] }];
+  computers = [mac("c1", "Studio Mac", [phone("p1", "Ada's phone", false, true)])];
   await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
     assert.equal((box.textContent ?? "").includes(OFFLINE), false);
     assert.match(box.textContent ?? "", /This phone is signed out\./);
@@ -192,12 +199,12 @@ void test("a phone that signed out is not called removed, and can be removed", a
 });
 
 void test("a late removal answer does not bring back an older list", async () => {
-  computers = [{ id: "c1", name: "Studio Mac", phones: [phone("p1", "Ada's phone"), phone("p2", "Old phone")] }];
+  computers = [mac("c1", "Studio Mac", [phone("p1", "Ada's phone"), phone("p2", "Old phone")])];
   let answer = () => {};
   await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
     // A newer answer lands while the removal runs, and the read after the removal stays open.
     duringDelete = () => {
-      computers = [{ id: "c1", name: "Studio Mac", phones: [phone("p1", "Ada's phone", true)] }];
+      computers = [mac("c1", "Studio Mac", [phone("p1", "Ada's phone", true)])];
       setResource("settings:paired-phones", computers);
       listAnswer = new Promise((done) => { answer = done; });
     };
@@ -211,5 +218,23 @@ void test("a late removal answer does not bring back an older list", async () =>
       listAnswer = null;
       await React.act(async () => answer());
     }
+  });
+});
+
+void test("a person removes a computer after a confirmation", async () => {
+  computers = [mac("c1", "Old Mac", [phone("p1", "Ada's phone")]), mac("c2", "Studio Mac", [])];
+  await mounted(<PairedPhonesSection formatDate={(iso) => iso.slice(0, 10)} />, async (box) => {
+    assert.match(box.textContent ?? "", /Old MacPhone control is on · Last used 2026-12-02/);
+    await React.act(async () => button(box, "Remove Old Mac")!.click());
+    assert.match(document.body.textContent ?? "", /No phone can control Old Mac any more\./);
+    assert.equal(calls.some(({ call }) => call.startsWith("DELETE")), false);
+    await React.act(async () => button(document, "Remove")!.click());
+    await settle();
+    assert.deepEqual(calls.filter(({ call }) => call.startsWith("DELETE")).map(({ call }) => call), [
+      "DELETE /remote-control/computers/rc_c1",
+    ]);
+    assert.equal((box.textContent ?? "").includes("Old Mac"), false);
+    assert.equal((box.textContent ?? "").includes("Ada's phone"), false);
+    assert.ok(button(box, "Remove Studio Mac"));
   });
 });

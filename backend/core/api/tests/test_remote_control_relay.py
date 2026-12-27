@@ -43,7 +43,7 @@ from ...error_reporting import configure_error_reporting
 from ...remote_control import pairing, registry, relay
 from ...remote_control.relay import Cursor, Item, Limit, MemoryStore, RedisStore, RelayStore, StreamEndedError
 from ...remote_control.tests.test_pairing import vectors
-from ...storage.models import Base, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
+from ...storage.models import Base, DesktopLinkModel, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
 from .. import phone_auth
 from ..auth import refuse_phone_off_list
 from ..errors import DomainError
@@ -294,6 +294,7 @@ class Home:
                     username=ALICE,
                     id=self.key.id,
                     link_id=self.mac.id,
+                    removal_id=f"remove-{self.key.id[:8]}",
                     public_key=self.key.public,
                     name="Studio Mac",
                     platform="mac",
@@ -964,6 +965,30 @@ async def test_a_computer_that_is_off_or_has_no_link_is_closed(
         with pytest.raises(SseError) as refused:
             await open_again()
         assert refused.value.answer[1] == code
+
+
+@needs_redis
+async def test_a_computer_without_the_approval_of_a_person_is_closed(home: Home) -> None:
+    """Its link stays signed in, but it has no ``remote`` scope any more. Open streams end, and no call works."""
+    computer, phone = await home.computer(), await home.reader()
+    await phone.next("ready")
+    await computer.next("ready")
+    await computer.next("phone_connected")
+    with Session(home.engine) as session, session.begin():
+        session.execute(
+            update(DesktopLinkModel).where(DesktopLinkModel.id == home.mac.id).values(scopes="identity remotely sync")
+        )
+    assert await home.command(home.stop_command()) == (409, "remote.computer_signed_out")
+    assert (await phone.next("closed", 5))["code"] == "remote.computer_signed_out"
+    assert (await computer.next("closed", 5))["code"] == "desktop.scope_missing"
+    assert await home.answer() == "desktop.scope_missing"
+    for open_again, code in ((home.computer, "desktop.scope_missing"), (home.reader, "remote.computer_signed_out")):
+        with pytest.raises(SseError) as refused:
+            await open_again()
+        assert refused.value.answer[1] == code
+    # It is also not among the computers that a phone can pair with.
+    with Session(home.engine) as session:
+        assert relay._open_computers(session, ALICE) == []
 
 
 @needs_redis
@@ -1839,7 +1864,7 @@ async def test_many_streams_stay_open_with_a_slow_database_and_close_with_a_sile
     with Session(engine) as session, session.begin():
         row = {"username": ALICE, "public_key": "k", "name": "Mac", "platform": "mac", "enabled": True}
         times = {"created_at": now, "last_seen_at": now}
-        session.add(RemoteComputerModel(id=computer, link_id=Link(engine).id, **row, **times))
+        session.add(RemoteComputerModel(id=computer, link_id=Link(engine).id, removal_id="r", **row, **times))
         for link in links:
             keys = {"device_public_key": "d", "command_public_key": "c", "phone_id": "p" * 32}
             pairing_row = {"id": f"rp_{link.id[3:]}", "username": ALICE, "computer_id": computer, "link_id": link.id}

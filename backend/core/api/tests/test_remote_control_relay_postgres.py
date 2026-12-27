@@ -32,11 +32,11 @@ from sqlalchemy.orm import Session
 
 from ...config import app_env
 from ...remote_control.relay import RedisStore
-from ...storage.models import Base, RemotePhoneModel
+from ...storage.models import Base, RemoteComputerModel, RemotePhoneModel
 from ..app import _graceful_shutdown_handler
 from ..routers.desktop_link import create_desktop_link_router
 from .test_desktop_link import _Store
-from .test_remote_control_registry import _add_users, _phone_link, _web
+from .test_remote_control_registry import ALICE, _add_users, _phone_link, _web
 from .test_remote_control_relay import (
     MARKER,
     REDIS_SERVER,
@@ -235,6 +235,27 @@ async def test_a_phone_removed_on_the_web_is_closed_and_named(
     assert not computer.ended.is_set()
     with Session(home.engine) as session:
         assert session.get_one(RemotePhoneModel, home.pairing).removal_confirmed_at is None
+
+
+@pytest.mark.parametrize("by", ["web", "phone"])
+async def test_the_removal_of_a_computer_on_another_copy_closes_both_streams(home: Home, by: str) -> None:
+    """A person removes the computer on copy B. Both streams on copy A end within 5 seconds, and no call works."""
+    computer, phone = await _streams_on(home, home.first)
+    with Session(home.engine) as session:
+        removal_id = session.get_one(RemoteComputerModel, (ALICE, home.key.id)).removal_id
+    headers = _web() if by == "web" else home.phone.headers
+    started = time.monotonic()
+    response = await home.client.delete(f"{home.second}/remote-control/computers/{removal_id}", headers=headers)
+    assert response.status_code == 204, response.text
+    codes = await asyncio.gather(computer.next("closed"), phone.next("closed"))
+    assert [code["code"] for code in codes] == ["remote.computer_not_found", "remote.phone_control_off"]
+    assert time.monotonic() - started < 5
+    assert await home.command(home.stop_command()) == (409, "remote.phone_control_off")
+    # The link lost the scope, so the program on the computer cannot come back by itself.
+    assert await home.answer() == "desktop.scope_missing"
+    with pytest.raises(SseError) as refused:
+        await home.computer()
+    assert refused.value.answer == (403, "desktop.scope_missing")
 
 
 async def test_a_silent_database_closes_the_streams(home: Home) -> None:

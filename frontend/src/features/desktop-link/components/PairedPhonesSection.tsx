@@ -7,19 +7,22 @@ import { prefetchResource, useCachedResource } from "@/shared/hooks/use-cached-r
 import {
   listPhoneControlComputers,
   removePairedPhone,
+  removePhoneControlComputer,
   type PairedPhone,
   type PhoneControlComputer,
 } from "@/shared/lib/api";
 import { formatMsg, msg } from "@/shared/lib/messages";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { ConfirmDialog } from "@/shared/ui/confirm-dialog";
-import { DeviceMobile, Trash } from "@/shared/ui/icons";
+import { Desktop, DeviceMobile, Trash } from "@/shared/ui/icons";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { Button } from "@/shared/ui/primitives/button";
 import { SettingsRow } from "@/shared/ui/settings-row";
 import { Spinner } from "@/shared/ui/spinner";
 
 type Pairing = { phone: PairedPhone; computer: PhoneControlComputer };
+/** What the person removes: one phone of a computer, or the computer itself. */
+type Removal = { phone: PairedPhone | null; computer: PhoneControlComputer };
 
 /**
  * The rows of the paired phones list. It has no state, so a render test can
@@ -76,20 +79,88 @@ export function PairedPhonesList({
             )}
           </div>
           {!phone.removed && (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={formatMsg("settings.security.macs.remove_aria", { name: phone.name })}
+            <RemoveButton
+              name={phone.name}
+              pending={removing === phone.id}
               disabled={removing !== null}
               onClick={() => onRemove({ phone, computer })}
-              className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-            >
-              {removing === phone.id ? <Spinner /> : <Trash className="size-4" />}
-            </Button>
+            />
           )}
         </RemovableRow>
       ))}
     </RowList>
+  );
+}
+
+/** The rows of the computers with phone control, also without state. */
+export function PhoneControlComputersList({
+  computers,
+  formatDate,
+  removing,
+  onRemove,
+}: {
+  computers: PhoneControlComputer[];
+  formatDate: (iso: string) => string;
+  removing: string | null;
+  onRemove: (computer: PhoneControlComputer) => void;
+}) {
+  return (
+    <RowList className="flex flex-col gap-2.5 ps-7">
+      {computers.map((computer) => (
+        <RemovableRow
+          key={computer.id}
+          className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5"
+        >
+          <div className="flex min-w-0 flex-col items-start">
+            <p
+              dir="auto"
+              title={computer.name}
+              className="max-w-full truncate text-sm font-medium text-foreground"
+            >
+              {computer.name}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {msg(computer.enabled ? "settings.security.computers.on" : "settings.security.computers.off")}
+              {" · "}
+              {formatMsg("settings.security.macs.last_used", {
+                date: formatDate(computer.last_seen_at).replace(/\s/g, "\u00a0"),
+              })}
+            </p>
+          </div>
+          <RemoveButton
+            name={computer.name}
+            pending={removing === computer.removal_id}
+            disabled={removing !== null}
+            onClick={() => onRemove(computer)}
+          />
+        </RemovableRow>
+      ))}
+    </RowList>
+  );
+}
+
+function RemoveButton({
+  name,
+  pending,
+  disabled,
+  onClick,
+}: {
+  name: string;
+  pending: boolean;
+  disabled: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={formatMsg("settings.security.macs.remove_aria", { name })}
+      disabled={disabled}
+      onClick={onClick}
+      className="shrink-0 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+    >
+      {pending ? <Spinner /> : <Trash className="size-4" />}
+    </Button>
   );
 }
 
@@ -101,22 +172,22 @@ export function prefetchPairedPhones(): void {
 }
 
 /**
- * Settings > Security: the phones that can control a computer of this account.
+ * Settings > Security: the phones that can control a computer of this account, and these computers.
  * The pairing email sends the person here. It shows nothing while the server
  * knows no computer with phone control.
  */
 export function PairedPhonesSection({ formatDate }: { formatDate: (iso: string) => string }) {
   const { data, reload } = useCachedResource(PAIRED_PHONES_KEY, listPhoneControlComputers);
-  const [confirm, setConfirm] = React.useState<Pairing | null>(null);
+  const [confirm, setConfirm] = React.useState<Removal | null>(null);
   const [removing, setRemoving] = React.useState<string | null>(null);
 
-  async function remove({ phone }: Pairing) {
-    setRemoving(phone.id);
+  async function remove({ phone, computer }: Removal) {
+    setRemoving(phone?.id ?? computer.removal_id);
     try {
-      await removePairedPhone(phone.id);
+      await (phone ? removePairedPhone(phone.id) : removePhoneControlComputer(computer.removal_id));
       // Only the server knows if the computer confirmed it. The list can be newer than this render.
       reload();
-      toast.success(msg("settings.security.phones.removed"));
+      toast.success(msg(phone ? "settings.security.phones.removed" : "settings.security.macs.removed"));
       setConfirm(null);
     } catch (err) {
       toast.error(userErrorMessage(err, msg("settings.security.error")));
@@ -143,14 +214,38 @@ export function PairedPhonesSection({ formatDate }: { formatDate: (iso: string) 
         removing={removing}
         onRemove={setConfirm}
       />
+      <SettingsRow
+        inline
+        icon={Desktop}
+        label={msg("settings.security.computers.label")}
+        description={msg("settings.security.computers.description")}
+      >
+        <span />
+      </SettingsRow>
+      <PhoneControlComputersList
+        computers={data}
+        formatDate={formatDate}
+        removing={removing}
+        onRemove={(computer) => setConfirm({ phone: null, computer })}
+      />
       <ConfirmDialog
         open={confirm !== null}
         onOpenChange={(open) => !open && setConfirm(null)}
-        title={msg("settings.security.phones.confirm_title")}
-        description={formatMsg("settings.security.phones.confirm_body", {
-          name: confirm?.phone.name ?? "",
-          computer: confirm?.computer.name ?? "",
-        })}
+        title={msg(
+          confirm?.phone
+            ? "settings.security.phones.confirm_title"
+            : "settings.security.macs.confirm_title",
+        )}
+        description={
+          confirm?.phone
+            ? formatMsg("settings.security.phones.confirm_body", {
+                name: confirm.phone.name,
+                computer: confirm.computer.name,
+              })
+            : formatMsg("settings.security.computers.confirm_body", {
+                name: confirm?.computer.name ?? "",
+              })
+        }
         confirmLabel={msg("settings.security.macs.remove")}
         cancelLabel={msg("settings.security.macs.cancel")}
         onConfirm={() => confirm && void remove(confirm)}

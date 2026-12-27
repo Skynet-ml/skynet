@@ -356,10 +356,10 @@ def test_the_list_holds_only_live_routes_and_no_closed_one(full_app: FastAPI) ->
     assert [call for call in PHONE_ROUTES if "byok" in call[1]] == []
 
 
-def test_phone_control_opens_only_the_list_the_relay_and_the_own_removal(full_app: FastAPI) -> None:
+def test_phone_control_opens_only_the_list_the_relay_and_the_removals(full_app: FastAPI) -> None:
     """The routes of the computer and of the web stay closed to a phone, and its scopes hold no ``remote`` (SKY-1736)."""
     served = {(method, path) for method, path, _ in _calls(full_app) if path.startswith("/remote-control/")}
-    assert len(served) == 16
+    assert len(served) == 18
     assert served & PHONE_ROUTES == {
         ("GET", "/remote-control/computers"),
         # The relay (SKY-1700). The same paths with the other method belong to the computer.
@@ -367,6 +367,7 @@ def test_phone_control_opens_only_the_list_the_relay_and_the_own_removal(full_ap
         ("GET", "/remote-control/computers/{computer_id}/events"),
         ("POST", "/remote-control/computers/{computer_id}/commands"),
         ("DELETE", "/remote-control/phones/{phone_id}"),
+        ("DELETE", "/remote-control/computers/{removal_id}"),
     }
     assert "remote" not in PHONE_SCOPES
 

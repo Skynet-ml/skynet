@@ -87,11 +87,12 @@ Each failed step has its own code. 429 has `retry_after` in seconds and the head
 | Step | Status and code | What the device does |
 | --- | --- | --- |
 | Sign-in of this device | 401 `desktop.link_revoked` | Sign in again |
+| Computer | 403 `desktop.scope_missing` | A person removed this computer: ask for a new approval in the browser |
 | Caller | 403 `remote.phone_required` | Only a phone can call this route |
 | Relay | 503 `remote.unavailable` | Try again with growing waits, with the last id |
-| Computer | 404 `remote.computer_not_found` | Computer: prove the key again. Phone: read the list again. |
-| Computer | 409 `remote.phone_control_off` | Tell the person to turn it on |
-| Computer | 409 `remote.computer_signed_out` | Tell the person to sign in on the computer |
+| Computer | 404 `remote.computer_not_found` | Computer: prove the key again. This fails after a removal by a person. Phone: read the list again. |
+| Computer | 409 `remote.phone_control_off` | Tell the person to turn it on. Also after a person removed the computer. |
+| Computer | 409 `remote.computer_signed_out` | Tell the person to sign in on the computer and allow phone control |
 | Computer | 409 `remote.offline` | The computer is not connected. Nothing waits. |
 | Pairing | 403 `remote.not_paired` | The pairing ended: end the session |
 | Pairing | 409 `remote.not_pairing` | The computer shows no code now |

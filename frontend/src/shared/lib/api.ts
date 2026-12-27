@@ -1041,6 +1041,8 @@ export interface PairedPhone {
 /** A computer with phone control and its paired phones. */
 export interface PhoneControlComputer {
   id: string;
+  /** Names the computer in a removal. */
+  removal_id: string;
   name: string;
   platform: "mac" | "windows";
   enabled: boolean;
@@ -1051,6 +1053,13 @@ export interface PhoneControlComputer {
 /** List the computers with phone control of the caller, each with its paired phones. */
 export function listPhoneControlComputers() {
   return request<PhoneControlComputer[]>("/remote-control/devices");
+}
+
+/** Remove a computer from phone control. It ends all its pairings; the computer stays signed in. */
+export function removePhoneControlComputer(removalId: string) {
+  return request<void>(`/remote-control/computers/${encodeURIComponent(removalId)}`, {
+    method: "DELETE",
+  });
 }
 
 /** Remove a paired phone. The server stops it at once; the computer confirms it later. */

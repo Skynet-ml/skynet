@@ -66,11 +66,12 @@ from cryptography.fernet import InvalidToken
 from fastapi.concurrency import run_in_threadpool
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import ColumnElement, delete, exists, literal, select, text, update
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
+from ..api.desktop_auth import REMOTE_SCOPE
 from ..api.errors import DomainError
 from ..api.phone_auth import AI_CONSENT_COMMANDS
 from ..config import settings
@@ -1147,6 +1148,18 @@ class StreamKey:
 Access = ComputerAccess | Phone | None
 
 
+def _computer_approved() -> ColumnElement[bool]:
+    """Build the clause for a computer whose link still has the ``remote`` scope, which only a person gives."""
+    return (
+        exists()
+        .where(
+            DesktopLinkModel.id == RemoteComputerModel.link_id,
+            (literal(" ") + DesktopLinkModel.scopes + " ").contains(f" {REMOTE_SCOPE} "),
+        )
+        .correlate(RemoteComputerModel)
+    )
+
+
 def check_streams(session: Session, keys: Collection[StreamKey]) -> dict[StreamKey, Access | DomainError]:
     """Read who may use the relay now, for any number of streams with at most three queries.
 
@@ -1161,7 +1174,9 @@ def check_streams(session: Session, keys: Collection[StreamKey]) -> dict[StreamK
         that only pairs ``None``, and for each refused one the error:
 
         * computer: 404 ``remote.computer_not_found``, 401
-          ``desktop.link_revoked`` or 409 ``remote.phone_control_off``;
+          ``desktop.link_revoked``, 403 ``desktop.scope_missing`` when no
+          person allows phone control there any more, or 409
+          ``remote.phone_control_off``;
         * phone: 404 ``remote.computer_not_found``, also for the computer of
           another account; 401 ``desktop.link_revoked``; 409
           ``remote.phone_control_off``; 409 ``remote.computer_signed_out``; 403
@@ -1179,6 +1194,7 @@ def check_streams(session: Session, keys: Collection[StreamKey]) -> dict[StreamK
                     RemoteComputerModel.link_id,
                     RemoteComputerModel.enabled,
                     _computer_linked(now).label("linked"),
+                    _computer_approved().label("approved"),
                 ).where(RemoteComputerModel.id.in_(wanted))
             )
             if wanted
@@ -1225,9 +1241,11 @@ def check_streams(session: Session, keys: Collection[StreamKey]) -> dict[StreamK
             return None
         if not key.is_phone and not computer.linked:
             raise DomainError("desktop.link_revoked", status=401)
+        if not key.is_phone and not computer.approved:
+            raise DomainError("desktop.scope_missing", status=403, scope=REMOTE_SCOPE)
         if not computer.enabled:
             raise DomainError("remote.phone_control_off", status=409)
-        if not computer.linked:
+        if not computer.linked or not computer.approved:
             raise DomainError("remote.computer_signed_out", status=409)
         if not key.is_phone:
             return ComputerAccess(
@@ -1365,6 +1383,7 @@ def _open_computers(session: Session, username: str) -> list[str]:
                 RemoteComputerModel.username == username,
                 RemoteComputerModel.enabled.is_(True),
                 _computer_linked(datetime.now(UTC)),
+                _computer_approved(),
             )
         )
     )

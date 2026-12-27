@@ -112,9 +112,10 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/connectors/github/branches"),
         # A phone gets a short view with no script, variable or image.
         ("GET", "/agent/environments"),
-        # Phone control (SKY-1736): the computers of the account, and the end of the phone's own pairing.
+        # Phone control (SKY-1736): the computers of the account and their removal, and the end of the phone's own pairing.
         ("GET", "/remote-control/computers"),
         ("DELETE", "/remote-control/phones/{phone_id}"),
+        ("DELETE", "/remote-control/computers/{removal_id}"),
         # The relay (SKY-1700): pair, read the answers of a computer and send it commands.
         ("GET", "/remote-control/pairing"),
         ("GET", "/remote-control/computers/{computer_id}/events"),

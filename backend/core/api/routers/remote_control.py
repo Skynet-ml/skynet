@@ -9,7 +9,7 @@ Three callers, each with its own routes:
   browser approval gives. It proves its key, turns phone control off, adds a
   phone after "Allow" and confirms a removal. Each route after the proof also
   needs the link that proved the key.
-* **The phone:** a phone session. It lists the computers and ends its own pairing.
+* **The phone:** a phone session. It lists the computers, removes one, and ends its own pairing.
   In the relay it reads ``events`` and sends ``commands``. The computer does the reverse.
 * **The web:** a browser session. It can only list and remove.
 
@@ -216,9 +216,16 @@ class ComputerPhone(BaseModel):
     )
 
 
+class PhoneList(BaseModel):
+    phone_ids: list[Annotated[str, Field(pattern=r"^[a-z2-7]{32}$")]] = Field(
+        max_length=1000, description="Phone id of the pairing contract, for each phone that is paired on the computer."
+    )
+
+
 class PhoneComputer(BaseModel):
     name: str
-    paired: bool = Field(description="False: the phone is not paired, and each other field is null.")
+    removal_id: str = Field(description="Removes the computer. It is random and says nothing about the computer.")
+    paired: bool = Field(description="False: the phone is not paired, and each field below is null.")
     id: str | None = None
     pairing_id: str | None = Field(default=None, description="Id of the pairing of this phone.")
     platform: str | None = Field(default=None, description="`mac` or `windows`.")
@@ -236,6 +243,7 @@ class PairedPhone(BaseModel):
 
 class ComputerWithPhones(BaseModel):
     id: str
+    removal_id: str = Field(description="Removes the computer.")
     name: str
     platform: str = Field(description="`mac` or `windows`.")
     enabled: bool
@@ -446,6 +454,24 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
             )
         return answer
 
+    @router.put(
+        "/computers/{computer_id}/phones",
+        status_code=204,
+        summary="Say which phones are paired on this computer now",
+    )
+    def sync_phones(computer_id: str, body: PhoneList, computer: ComputerDep) -> None:
+        """Confirm the removal of each phone that is not in the list. It never adds a phone or brings one back.
+
+        Args:
+            computer_id: The computer.
+            body: All phones that are paired there.
+            computer: Desktop principal with the ``remote`` scope.
+        """
+        with Session(job_store.engine) as session:
+            registry.sync_phones(
+                session, computer.username, computer_id, computer.link_id, body.phone_ids, datetime.now(UTC)
+            )
+
     @router.post(
         "/computers/{computer_id}/phones/{phone_id}/removed",
         status_code=204,
@@ -481,10 +507,11 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
         with Session(job_store.engine) as session:
             rows = registry.phone_computers(session, user.username, link_id, datetime.now(UTC))
             return [
-                PhoneComputer(name=row.name, paired=False)
+                PhoneComputer(name=row.name, removal_id=row.removal_id, paired=False)
                 if pairing is None
                 else PhoneComputer(
                     name=row.name,
+                    removal_id=row.removal_id,
                     paired=True,
                     id=row.id,
                     pairing_id=pairing,
@@ -511,6 +538,7 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
             return [
                 ComputerWithPhones(
                     id=computer.id,
+                    removal_id=computer.removal_id,
                     name=computer.name,
                     platform=computer.platform,
                     enabled=computer.enabled,
@@ -548,6 +576,29 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
                 datetime.now(UTC),
                 # A phone always has a link; an empty one matches no pairing, so it can never act as the web.
                 phone_link_id=(user.link_id or "") if user.phone else None,
+            )
+
+    @router.delete("/computers/{removal_id}", status_code=204, summary="Remove a computer from phone control")
+    def remove_computer(removal_id: str, request: Request, user: UserDep) -> None:
+        """Remove a computer of the account and end all its pairings.
+
+        The computer stays signed in. Phone control works there again only
+        after a new approval in the browser.
+
+        Args:
+            removal_id: The id from the list of the web or of the phone.
+            request: Incoming request; it says how the caller signed in.
+            user: The caller; a browser session or a phone.
+        """
+        if not user.phone:
+            _require_web(request, user)
+        with Session(job_store.engine) as session:
+            registry.remove_computer(
+                session,
+                user.username,
+                removal_id,
+                datetime.now(UTC),
+                actor=(user.link_id or "phone") if user.phone else registry.ACTOR_WEB,
             )
 
     @router.get(
