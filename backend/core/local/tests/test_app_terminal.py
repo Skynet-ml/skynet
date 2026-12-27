@@ -1058,7 +1058,7 @@ def test_a_replay_in_an_open_sequence_goes_on_with_it(phones: _Phones, tmp_path:
 
 
 def test_a_replay_in_an_open_title_brings_all_of_it(phones: _Phones, tmp_path: Path) -> None:
-    """A character in the title that starts a sequence elsewhere does not cut the text, also not at the rate limit."""
+    """The view goes on with the title, also at the rate limit."""
     info = phones.open("phone-1", tmp_path, 80, 24)
     shell = phones.shell(info.id)
     assert _wait_until(lambda: bool(shell.output))
@@ -1066,27 +1066,41 @@ def test_a_replay_in_an_open_title_brings_all_of_it(phones: _Phones, tmp_path: P
     shell.feed(b"\x1b]0;")
     since = phones.read("phone-1", info.id, since).position
     phones.now += 1
-    shell.feed("ab\x9dcd\x9def".encode())
-    shell.window, shell.sent = phones.now, 256 * 1024 - 6
+    shell.feed(b"ab;cd;ef")
+    shell.window, shell.sent = phones.now, 256 * 1024 - 5
     out = phones.read("phone-1", info.id, since, replay=True)
-    assert (out.data, out.position) == ("ab\x9dcd", since + 5)
+    assert (out.data, out.position) == ("ab;cd", since + 5)
     phones.now += 1
-    assert phones.read("phone-1", info.id, out.position).data == "\x9def"
+    assert phones.read("phone-1", info.id, out.position).data == ";ef"
 
 
-def test_a_question_that_starts_at_the_end_of_an_open_title_stays_out(phones: _Phones, tmp_path: Path) -> None:
-    """ESC ends the title and starts the question. The old half must not wait in the view for its last character."""
+@pytest.mark.parametrize("opened", ["\x1b]0;", "\x1bP1$r", "\x1b[1"])
+@pytest.mark.parametrize(("half", "rest"), [("\x1b[6", "n"), ("\x9b6", "n"), ("\x90$q", "m\x9c"), ("\x1b\x9b6", "n")])
+def test_a_question_that_starts_in_an_open_sequence_stays_out(
+    phones: _Phones, tmp_path: Path, opened: str, half: str, rest: str
+) -> None:
+    """It ends the open sequence of the view. Its old half must not wait there for the last character.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        opened: The sequence that the view has in part.
+        half: The old half of the question.
+        rest: The new half.
+    """
     info = phones.open("phone-1", tmp_path, 80, 24)
     shell = phones.shell(info.id)
     assert _wait_until(lambda: bool(shell.output))
     since = phones.read("phone-1", info.id).position
-    shell.feed(b"\x1b]0;")
+    shell.feed(opened.encode())
     since = phones.read("phone-1", info.id, since).position
-    shell.feed(b"ab\x1b[6")
+    shell.feed(f"00{half}".encode())
     out = phones.read("phone-1", info.id, since, replay=True)
-    assert (out.data, out.position) == ("ab", since + 2)
-    shell.feed(b"n after")
-    assert phones.read("phone-1", info.id, out.position).data == "\x00" * 4 + " after"
+    assert (out.data, out.position) == ("00", since + 2)
+    shell.feed(f"{rest} after".encode())
+    late = phones.read("phone-1", info.id, out.position).data
+    assert late.endswith(" after")
+    assert half[-1] not in late
 
 
 def test_a_terminal_that_keeps_its_input_has_no_interrupt_key(phones: _Phones, tmp_path: Path) -> None:

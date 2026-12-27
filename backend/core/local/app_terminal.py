@@ -86,7 +86,9 @@ _HOLD_SECONDS = 3.0
 _HOLD_POLL_SECONDS = 0.05
 # How an escape sequence ends, also with the one-character forms of the C1 controls.
 _CONTROL_END = re.compile("[^\x00-\x3f\x7f]|[\x18\x1a\x1b]")
-_STRING_END = re.compile("[\x07\x18\x1a\x1b\x9c]")
+_STRING_END = re.compile("[\x07\x18\x1a\x1b\x80-\x9f]")
+# A view starts these from each place, also in the middle of another sequence.
+_C1_STARTS: dict[str, Inside] = {"\x9b": "control", "\x9d": "title", **dict.fromkeys("\x90\x98\x9e\x9f", "string")}
 # Longer parameters set no mode.
 _PARAMETERS_MAX = 256
 # Control characters that a terminal obeys also in a sequence, and what the text of a string can have. No part tries a
@@ -911,12 +913,11 @@ class _Modes:
                 at = match.end() if match else at
                 if at == len(text):
                     return at
-                starts: dict[str, Inside] = {"\x1b": "escape", "\x9b": "control", "\x9d": "title"}
-                self._start(starts.get(text[at], "string"))
+                self._start("escape" if text[at] == "\x1b" else _C1_STARTS[text[at]])
                 self.begun = at
                 at += 1
             elif self._inside == "escape":
-                self.begun = at if text[at] == "\x1b" and self.begun < 0 else self.begun
+                self._mark(text[at], at)
                 self._escape(text[at])
                 at += 1
             else:
@@ -925,11 +926,20 @@ class _Modes:
                     self._text += text[at : match.start() if match else len(text)]
                 if match is None:
                     return len(text)
-                # ESC ends a sequence that started before this text, and starts the next one.
-                self.begun = match.start() if match[0] == "\x1b" and self.begun < 0 else self.begun
+                self._mark(match[0], match.start())
                 at = match.end()
                 self._end(match[0])
         return at
+
+    def _mark(self, char: str, at: int) -> None:
+        """Keep the place where a sequence that started before this text ends, and the next one starts.
+
+        Args:
+            char: The character.
+            at: Its place in the text.
+        """
+        if self.begun < 0 and (char == "\x1b" or char in _C1_STARTS):
+            self.begun = at
 
     def _start(self, inside: Inside) -> None:
         """Go into a sequence, or out of one.
@@ -948,6 +958,8 @@ class _Modes:
         kinds: dict[str, Inside] = {"[": "control", "]": "title", **dict.fromkeys("PX^_", "string")}
         if char == "\x1b":
             self._start("escape")
+        elif char in _C1_STARTS:
+            self._start(_C1_STARTS[char])
         elif char in "\x18\x1a":
             self._start("")
         elif char in kinds and not self._text:
@@ -977,7 +989,7 @@ class _Modes:
                     self._set(mode, char)
             elif (parameters, char) == ("!", "p"):
                 self._reset(("1", "6", "7", "25", "keypad"))
-        self._start("escape" if char == "\x1b" else "")
+        self._start("escape" if char == "\x1b" else _C1_STARTS.get(char, ""))
 
     def _set(self, mode: str, end: str) -> None:
         """Keep one mode.
