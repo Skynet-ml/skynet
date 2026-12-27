@@ -18,17 +18,18 @@ struct RunRepeatTests {
     }
 
     @Test func onlyAFailedOrCancelledRunCanRestart() {
-        let states = ["pending", "running", "paused", "success", "stopped", "failed", "cancelled", "new"]
-        #expect(states.filter { RunRepeatModel.canRestart(status: $0) } == ["failed", "cancelled"])
+        let states = RunStatus.known + [.unknown("new")]
+        #expect(states.filter { RunRepeatModel.canRestart($0) } == [.failed, .cancelled])
     }
 
     @Test func aRestartAsksFirstAndGoesOutOnce() async {
-        await model.confirmPrompt()
-        #expect(server.requests.isEmpty)
         model.askRestart()
         #expect(model.state.prompt == .restart)
-        async let first: Void = model.confirmPrompt()
-        async let second: Void = model.confirmPrompt()
+        #expect(server.requests.isEmpty)
+        // SwiftUI can clear the prompt before the button works.
+        model.dismissPrompt()
+        async let first: Void = model.confirm(.restart)
+        async let second: Void = model.confirm(.restart)
         _ = await (first, second)
         #expect(server.log == ["POST /optimizations/run%2F1/restart"])
         #expect(model.state.outcome == .restarted)
@@ -44,7 +45,7 @@ struct RunRepeatTests {
     func aRefusedRestartHasAReason(code: String, problem: RunRepeatModel.Problem) async {
         answer(["POST /optimizations/run%2F1/restart": .error(409, code)])
         model.askRestart()
-        await model.confirmPrompt()
+        await model.confirm(.restart)
         #expect(model.state.problem == problem)
         #expect(model.state.outcome == nil)
     }
@@ -52,7 +53,7 @@ struct RunRepeatTests {
     @Test func aLostRestartIsNotRepeated() async {
         server.isOnline = false
         model.askRestart()
-        await model.confirmPrompt()
+        await model.confirm(.restart)
         #expect(model.state.problem == .unconfirmed)
         #expect(server.requests.count == 1)
     }
@@ -79,7 +80,7 @@ struct RunRepeatTests {
         await model.copy(into: "chat-2")
         #expect(model.state.prompt == .replaceSetup)
         #expect(model.state.outcome == nil)
-        await model.confirmPrompt()
+        await model.confirm(.replaceSetup)
         #expect(model.state.outcome == .copied(conversationID: "chat-2"))
         #expect(server.requests.count == 2)
     }

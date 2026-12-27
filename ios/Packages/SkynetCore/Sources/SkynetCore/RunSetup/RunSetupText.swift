@@ -54,7 +54,7 @@ extension RunSetupProblem {
         case .gitHubNeeded: RunSetupText("connect.expired")
         case .consentNeeded: RunSetupText("problem.consent")
         case .balanceEmpty: RunSetupBlocker.balanceEmpty.text
-        case .limitAboveBalance: RunSetupBlocker.limitAboveBalance.text
+        case .notCovered: RunSetupText(shared: MoneyNotice.notCovered.rawValue)
         case .limitTooLow: RunSetupText("problem.limit_low")
         case .keyFailed: RunSetupText("problem.key")
         case .setupChanged: RunSetupText("problem.changed")
@@ -163,6 +163,33 @@ extension RunSetupReviewModel.State {
             case .missing, .onComputer: false
             default: true
             }
+        }
+    }
+}
+
+extension RunRepeatModel.Prompt {
+    public var title: RunSetupText { RunSetupText("repeat.\(name)_title") }
+    public var explanation: RunSetupText { RunSetupText("repeat.\(name)_body") }
+    public var action: RunSetupText { RunSetupText("repeat.\(name)") }
+
+    private var name: String {
+        switch self {
+        case .restart: "restart"
+        case .replaceSetup: "replace"
+        }
+    }
+}
+
+extension RunRepeatModel.Problem {
+    public var text: RunSetupText {
+        switch self {
+        case .stateChanged: RunSetupText(shared: RunControlProblem.stateChanged.textKey)
+        case .restartNeedsCopy: RunSetupText("repeat.needs_copy")
+        case .cannotRestart: RunSetupText("repeat.cannot_restart")
+        case .cannotCopy: RunSetupText("repeat.cannot_copy")
+        case .needsChat: RunSetupText("repeat.needs_chat")
+        case .unconfirmed: RunSetupText(shared: RunControlProblem.unconfirmed.textKey)
+        case .other(let problem): problem.text
         }
     }
 }

@@ -3,8 +3,7 @@ import Foundation
 /// The names of server parts that did not exist when this file was written. All assumptions are here,
 /// so a change of a name changes only this file.
 ///
-/// The review and submit routes (SKY-1718), the phone sign-in to GitHub (SKY-1704) and the consent
-/// answer (SKY-1740) are assumed. A name that stays unknown makes a start impossible, never wrong:
+/// The review and submit routes (SKY-1718) and the consent answer (SKY-1740) are assumed. A name that stays unknown makes a start impossible, never wrong:
 /// - a review with no `revision` cannot be read;
 /// - a model with no known payment source asks the person to choose one;
 /// - a secret with no id counts as a secret that is not saved.
@@ -89,7 +88,9 @@ enum RunSetupContract {
                 },
                 "secret_ids": start.secretIDs,
             ],
-            idempotencyKey: start.key)
+            idempotencyKey: start.key,
+            // The server checks the repository and the metric in a sandbox before it answers.
+            timeout: 300)
     }
 
     static func runID(_ json: SetupJSON) throws(RunSetupFailure) -> String {
@@ -103,15 +104,4 @@ enum RunSetupContract {
     static let incomplete = "wizard.setup_draft.incomplete"
     static let unsupported = "wizard.setup_draft.unsupported"
     static let consent = "ai_consent.required"
-
-    // MARK: GitHub sign-in
-
-    static func gitHubStart(client: String) throws(RunSetupFailure) -> RunSetupRequest {
-        try RunSetupRequest(.post, ["connectors", "github", "oauth", "start"], body: ["client": client])
-    }
-
-    /// The names of the callback values. The web callback uses the `oauth_` names.
-    static let callbackState = ["state", "oauth_state"]
-    static let callbackCode = ["code", "oauth_code"]
-    static let callbackError = ["error", "connector_error"]
 }

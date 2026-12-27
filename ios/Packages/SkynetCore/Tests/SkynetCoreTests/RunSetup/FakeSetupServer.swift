@@ -107,15 +107,16 @@ final class FakeSetupServer: RunSetupConnection {
         return .ok(["optimization_id": id, "status": "pending"])
     }
 
+    /// The exact shape of `ConnectorListResponse` for a phone, which gets only GitHub (SKY-1704).
     private var connectors: [String: Any] {
-        [
+        func linked(_ value: String) -> Any { isGitHubConnected ? value : NSNull() }
+        return [
             "connectors": [
-                ["provider": "huggingface", "connected": true, "oauth_available": true],
                 [
-                    "provider": "github", "connected": isGitHubConnected,
-                    "status": isGitHubConnected ? gitHubStatus : NSNull(), "account_label": "octo",
-                    "oauth_available": true,
-                ] as [String: Any],
+                    "provider": "github", "connected": isGitHubConnected, "status": linked(gitHubStatus),
+                    "account_label": linked("octo"), "auth_method": linked("oauth"), "oauth_available": true,
+                    "connected_at": linked("2026-12-27T10:00:00.123456+00:00"),
+                ]
             ]
         ]
     }

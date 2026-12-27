@@ -37,11 +37,39 @@ struct GitHubConnectionTests {
         #expect(GitHubCallback(urlScheme: "https") == nil)
     }
 
-    @Test func theFragmentWithTheWebNamesAlsoWorks() async {
-        returns("skynet-ios-staging://connectors/callback#oauth_flow=connector%3Agithub&oauth_state=state-1&oauth_code=a%2Bb")
+    /// What `phone_callback_url` in `connectors/oauth.py` writes for a code with special characters.
+    @Test func theCodeArrivesAsGitHubSentIt() async throws {
+        server.gitHubState = "gAAAAA_-x="
+        returns(
+            "skynet-ios-staging://connectors/callback?state=gAAAAA_-x%3D&code=c%201%2B2%26error%3Dx%23f/%C3%A9")
         let model = model()
         await model.signIn()
         #expect(model.state.isConnected == true)
+        let finish = try SetupJSON(data: server.sent("POST /connectors/github/oauth/finish")[0].body!)
+        #expect(finish["state"].string == "gAAAAA_-x=")
+        #expect(finish["code"].string == "c 1+2&error=x#f/é")
+    }
+
+    @Test(arguments: [
+        (400, "connectors.oauth_state_invalid", GitHubConnectModel.Notice.wrongAnswer),
+        (403, "connectors.oauth_state_invalid", .wrongAnswer), (400, "connectors.oauth_failed", .declined),
+        (503, "connectors.oauth_not_configured", .failed(.other(status: 503))),
+    ])
+    func aRefusedFinishHasAReason(status: Int, code: String, notice: GitHubConnectModel.Notice) async {
+        returns("skynet-ios-staging://connectors/callback?state=state-1&code=abc")
+        server.intercept = { $0.target.hasSuffix("/finish") ? .error(status, code) : nil }
+        let model = model()
+        await model.signIn()
+        #expect(model.state.notice == notice)
+        #expect(model.state.isConnected != true)
+    }
+
+    @Test func aServerThatDoesNotServeThisAppOpensNoSheet() async {
+        server.intercept = { $0.target.hasSuffix("/start") ? .error(400, "connectors.phone_client_refused") : nil }
+        let model = model()
+        await model.signIn()
+        #expect(sheet.opened.isEmpty)
+        #expect(model.state.notice == .failed(.other(status: 400)))
     }
 
     @Test func aClosedSheetOffersACheckAndSendsNothing() async {
@@ -73,7 +101,10 @@ struct GitHubConnectionTests {
         "skynet-ios-staging://me@connectors/callback?state=state-1&code=abc",
         "skynet-ios-staging://connectors/callback?state=other&code=abc",
         "skynet-ios-staging://connectors/callback?state=state-1&state=other&code=abc",
-        "skynet-ios-staging://connectors/callback?state=state-1&code=abc#oauth_code=other",
+        "skynet-ios-staging://connectors/callback?state=state-1&code=abc#code=other",
+        "skynet-ios-staging://connectors/callback#oauth_flow=connector%3Agithub&oauth_state=state-1&oauth_code=abc",
+        "skynet-ios-staging://connectors/callback?state=state-1",
+        "skynet-ios-staging://connectors/callback?code=abc",
     ])
     func aForeignCallbackIsNotUsed(address: String) async {
         returns(address)
@@ -85,15 +116,14 @@ struct GitHubConnectionTests {
     }
 
     @Test func aRefusalOnGitHubIsNotAnError() async {
-        returns("skynet-ios-staging://connectors/callback?state=state-1&error=access_denied")
+        returns("skynet-ios-staging://connectors/callback?error=connectors.oauth_failed")
         let model = model()
         await model.signIn()
         #expect(model.state.notice == .declined)
     }
 
-    @Test(arguments: ["", "?code=abc&installation_id=1&setup_action=install"])
-    func anInstallWithNoStateAsksTheServer(query: String) async {
-        returns("skynet-ios-staging://connectors/callback\(query)")
+    @Test func aReturnWithNoAnswerAsksTheServer() async {
+        returns("skynet-ios-staging://connectors/callback")
         let model = model()
         await model.signIn()
         #expect(model.state.notice == .notConnectedYet)
@@ -178,7 +208,7 @@ struct GitHubConnectionTests {
         #expect(runs.last == RunSetupOpenRun(id: "p", name: "Run p"))
         #expect(server.isGitHubConnected)
         await model.confirm()
-        #expect(model.state.isDisconnected)
+        #expect(model.state.prompt == .notConnected)
         #expect(!server.isGitHubConnected)
     }
 
@@ -199,8 +229,21 @@ struct GitHubConnectionTests {
         await model.ask()
         #expect(model.state.prompt == .ready(runs: []))
         await model.confirm()
-        #expect(model.state.isDisconnected)
+        #expect(model.state.prompt == .notConnected)
         #expect(model.state.problem == nil)
+        await model.confirm()
+        #expect(server.log.filter { $0.hasPrefix("DELETE") }.count == 1)
+    }
+
+    @Test func anExpiredLinkCanBeRemovedAndAMissingOneNot() async {
+        openRuns([:])
+        server.gitHubStatus = "invalid"
+        let model = GitHubDisconnectModel(connection: server, me: "dana")
+        await model.ask()
+        #expect(model.state.prompt == .ready(runs: []))
+        server.isGitHubConnected = false
+        await model.ask()
+        #expect(model.state.prompt == .notConnected)
     }
 
     @Test func aFailedDisconnectStaysConnected() async {
@@ -209,7 +252,7 @@ struct GitHubConnectionTests {
         await model.ask()
         server.isOnline = false
         await model.confirm()
-        #expect(!model.state.isDisconnected)
+        #expect(model.state.prompt == .ready(runs: []))
         #expect(model.state.problem == .noConnection)
     }
 }

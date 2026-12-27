@@ -7,7 +7,7 @@ import Foundation
 /// - It sends `idempotencyKey` as the `Idempotency-Key` header, and `body` as JSON.
 /// - A send that fails with no HTTP answer throws; any thrown error reads as "no answer".
 /// - It never repeats a `POST` by itself, and it does not use a local cache.
-/// - A submit checks the setup on the server before it answers, so its time limit must be minutes.
+/// - It waits for an answer as long as `timeout` says.
 public protocol RunSetupConnection: Sendable {
     func send(_ request: RunSetupRequest) async throws -> RunSetupResponse
 }
@@ -25,10 +25,12 @@ public struct RunSetupRequest: Sendable, Equatable {
     public let target: String
     public let body: Data?
     public let idempotencyKey: String?
+    /// Seconds without an answer until the call fails.
+    public let timeout: TimeInterval
 
     init(
         _ method: Method, _ path: [String], query: [(String, String?)] = [], body: [String: Any]? = nil,
-        idempotencyKey: String? = nil
+        idempotencyKey: String? = nil, timeout: TimeInterval = 30
     ) throws(RunSetupFailure) {
         // `+` stays out of the allowed set: the server reads a bare `+` in a query as a space.
         let allowed = CharacterSet(
@@ -42,6 +44,7 @@ public struct RunSetupRequest: Sendable, Equatable {
             "/" + path.map(encode).joined(separator: "/")
             + (items.isEmpty ? "" : "?" + items.joined(separator: "&"))
         self.idempotencyKey = idempotencyKey
+        self.timeout = timeout
         if let body {
             guard let data = try? JSONSerialization.data(withJSONObject: body, options: [.sortedKeys]) else {
                 throw .unreadable

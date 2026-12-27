@@ -145,7 +145,7 @@ struct RunSetupReviewTests {
 
     @Test(arguments: [
         (402, "billing.insufficient_funds", RunSetupProblem.balanceEmpty),
-        (402, "budget.insufficient", .limitAboveBalance), (402, "new.code", .balanceEmpty),
+        (402, "budget.insufficient", .notCovered), (402, "new.code", .notCovered),
         (422, "budget.invalid", .limitTooLow), (400, "billing.byok_model_not_served", .keyFailed),
         (400, "submission.byok_provider_unsupported", .keyFailed), (400, "submission.validation_failed", .checkFailed),
         (409, "quota.reached", .tooManyRuns), (429, "quota.concurrent_reached", .tooManyRuns),

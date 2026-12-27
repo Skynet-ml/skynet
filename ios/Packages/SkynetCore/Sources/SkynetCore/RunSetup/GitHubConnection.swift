@@ -20,7 +20,8 @@ struct GitHubLink: Sendable, Equatable {
     }
 }
 
-/// The address that ends the sign-in, for the installed variant of the app.
+/// The address that ends the sign-in, for the installed variant of the app. The server sends
+/// `<scheme>://connectors/callback?state=…&code=…`, or only `?error=connectors.oauth_failed`.
 public struct GitHubCallback: Sendable, Equatable {
     public let scheme: String
     let client: String
@@ -39,7 +40,7 @@ public struct GitHubCallback: Sendable, Equatable {
         case finish(state: String, code: String)
         /// The person said no on GitHub, or GitHub refused.
         case declined
-        /// An install that started on github.com returns no state. Only the server knows the result.
+        /// No state, no code and no error. Only the server knows the result.
         case unknown
         /// Not an answer to this sign-in.
         case foreign
@@ -48,22 +49,23 @@ public struct GitHubCallback: Sendable, Equatable {
     func read(_ url: URL, expectedState: String) -> Answer {
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
             parts.scheme?.lowercased() == scheme, parts.host == "connectors", parts.path == "/callback",
-            parts.user == nil, parts.password == nil, parts.port == nil
+            parts.user == nil, parts.password == nil, parts.port == nil, parts.fragment == nil
         else { return .foreign }
-        var fragment = URLComponents()
-        fragment.percentEncodedQuery = parts.percentEncodedFragment
-        let items = (parts.queryItems ?? []) + (fragment.queryItems ?? [])
-        func values(_ names: [String]) -> [String] {
-            items.filter { names.contains($0.name) }.compactMap(\.value).filter { !$0.isEmpty }
+        func values(_ name: String) -> [String] {
+            (parts.queryItems ?? []).filter { $0.name == name }.compactMap(\.value).filter { !$0.isEmpty }
         }
-        let states = values(RunSetupContract.callbackState)
-        let codes = values(RunSetupContract.callbackCode)
+        let states = values("state")
+        let codes = values("code")
         guard states.count <= 1, codes.count <= 1 else { return .foreign }
         if let state = states.first, state != expectedState { return .foreign }
-        if !values(RunSetupContract.callbackError).isEmpty { return .declined }
-        guard let state = states.first else { return .unknown }
-        guard let code = codes.first else { return .declined }
-        return .finish(state: state, code: code)
+        // The server leaves the state out of an error.
+        if !values("error").isEmpty { return .declined }
+        switch (states.first, codes.first) {
+        case (let state?, let code?): return .finish(state: state, code: code)
+        case (nil, nil): return .unknown
+        // The server never sends one of them alone.
+        default: return .foreign
+        }
     }
 
     static func state(in url: URL) -> String? {
@@ -174,14 +176,20 @@ public final class GitHubConnectModel {
                 // The code works one time, so a lost answer is not sent again. The connection tells.
                 let failure = RunSetupFailure(error)
                 if failure.leavesResultOpen { await readAfterSheet() }
-                return .failed(RunSetupProblem(failure))
+                switch failure {
+                // The state is of another person, more than ten minutes old, or used.
+                case .refused(_, "connectors.oauth_state_invalid"): return .wrongAnswer
+                case .refused(_, "connectors.oauth_failed"): return .declined
+                default: return .failed(RunSetupProblem(failure))
+                }
             }
         case .foreign:
             return .wrongAnswer
         case .declined:
             return .declined
         case .unknown, nil:
-            // After an install on github.com the sheet can stay on a web page, and the person closes it.
+            // An install that started on github.com has no state, so the server sends it to the web app
+            // and not to this app. The sheet stays on that page until the person closes it.
             await readAfterSheet()
             return answer == nil ? .cancelled : .notConnectedYet
         }
@@ -227,10 +235,9 @@ public struct RunSetupOpenRun: Sendable, Equatable, Identifiable {
 @MainActor
 public final class GitHubDisconnectModel {
     public struct State: Sendable, Equatable {
-        /// The confirmation shows while this is not `nil`.
+        /// What the confirmation says. `nil` before `ask()`.
         public internal(set) var prompt: Prompt?
         public internal(set) var isBusy = false
-        public internal(set) var isDisconnected = false
         public internal(set) var problem: RunSetupProblem?
     }
 
@@ -240,6 +247,7 @@ public final class GitHubDisconnectModel {
         case ready(runs: [RunSetupOpenRun])
         /// The list did not load. The person can still disconnect, but the text must say this.
         case runsUnknown
+        case notConnected
     }
 
     public private(set) var state = State() {
@@ -262,9 +270,17 @@ public final class GitHubDisconnectModel {
         let number = askNumber
         state.problem = nil
         state.prompt = .loading
-        let runs = try? await client.openRuns(me: me)
+        async let runs = try? client.openRuns(me: me)
+        let link = try? await client.gitHubLink()
+        let prompt: Prompt
+        // The server still keeps an expired link, so the person can remove it.
+        if let link, !link.isConnected, !link.isExpired {
+            prompt = .notConnected
+        } else {
+            prompt = await runs.map { .ready(runs: $0) } ?? .runsUnknown
+        }
         guard number == askNumber else { return }
-        state.prompt = runs.map { .ready(runs: $0) } ?? .runsUnknown
+        state.prompt = prompt
     }
 
     public func dismiss() {
@@ -273,16 +289,24 @@ public final class GitHubDisconnectModel {
     }
 
     public func confirm() async {
-        guard !state.isBusy, let prompt = state.prompt, prompt != .loading else { return }
-        dismiss()
+        switch state.prompt {
+        case .ready, .runsUnknown: break
+        case nil, .loading, .notConnected: return
+        }
+        guard !state.isBusy else { return }
         state.isBusy = true
+        state.problem = nil
         do {
-            state.isDisconnected = try await !client.disconnectGitHub().isConnected
+            _ = try await client.disconnectGitHub()
+            state.prompt = .notConnected
         } catch {
             // The server can have done it. Only the connection tells.
             let link = try? await client.gitHubLink()
-            state.isDisconnected = link.map { !$0.isConnected && !$0.isExpired } ?? false
-            if !state.isDisconnected { state.problem = RunSetupProblem(RunSetupFailure(error)) }
+            if let link, !link.isConnected, !link.isExpired {
+                state.prompt = .notConnected
+            } else {
+                state.problem = RunSetupProblem(RunSetupFailure(error))
+            }
         }
         state.isBusy = false
     }

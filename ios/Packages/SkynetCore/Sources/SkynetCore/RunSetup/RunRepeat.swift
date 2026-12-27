@@ -52,8 +52,8 @@ public final class RunRepeatModel {
     }
 
     /// The server restarts only a run in one of these states.
-    public nonisolated static func canRestart(status: String) -> Bool {
-        status == "failed" || status == "cancelled"
+    public nonisolated static func canRestart(_ status: RunStatus) -> Bool {
+        status == .failed || status == .cancelled
     }
 
     public func askRestart() {
@@ -67,8 +67,13 @@ public final class RunRepeatModel {
         state.prompt = nil
     }
 
-    public func confirmPrompt() async {
-        guard !state.isBusy, let prompt = state.prompt else { return }
+    public func dismissProblem() {
+        state.problem = nil
+    }
+
+    /// - Parameter prompt: What the dialog showed. SwiftUI can clear the state before it calls this.
+    public func confirm(_ prompt: Prompt) async {
+        guard !state.isBusy else { return }
         state.prompt = nil
         switch prompt {
         case .restart: await restart()

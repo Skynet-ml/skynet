@@ -16,7 +16,10 @@ actor RunSetupClient {
     }
 
     func gitHubSignInURL(_ callback: GitHubCallback) async throws -> URL {
-        let answer = try await json(RunSetupContract.gitHubStart(client: callback.client))
+        // The server refuses any other field: it alone decides where the sign-in returns.
+        let answer = try await json(
+            RunSetupRequest(
+                .post, ["connectors", "github", "oauth", "start"], body: ["client": callback.client]))
         guard let url = answer["authorize_url"].text.flatMap(URL.init(string:)), url.scheme == "https" else {
             throw RunSetupFailure.unreadable
         }

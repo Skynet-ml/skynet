@@ -124,8 +124,9 @@ public enum RunSetupProblem: Sendable, Equatable {
     case gitHubNeeded
     case consentNeeded
     case balanceEmpty
-    case limitAboveBalance
     case limitTooLow
+    /// The balance or the limit: the server does not say which one.
+    case notCovered
     case keyFailed
     case setupChanged
     case openOnAnotherDevice
@@ -147,9 +148,6 @@ public enum RunSetupProblem: Sendable, Equatable {
             switch code {
             case "connectors.not_connected", "connectors.expired", "connectors.reconnect_required": .gitHubNeeded
             case RunSetupContract.consent: .consentNeeded
-            case "billing.insufficient_funds": .balanceEmpty
-            case "budget.insufficient": .limitAboveBalance
-            case "budget.invalid": .limitTooLow
             case "wizard.setup_draft.locked": .openOnAnotherDevice
             case RunSetupContract.incomplete: .fieldMissing
             case RunSetupContract.unsupported: .onComputer
@@ -159,10 +157,11 @@ public enum RunSetupProblem: Sendable, Equatable {
             case let code? where RunSetupContract.changedRevision.contains(code): .setupChanged
             case let code? where code.hasPrefix("billing.byok_") || code.hasPrefix("submission.byok_"): .keyFailed
             default:
-                switch status {
-                case 402: .balanceEmpty
-                case 404: .notFound
-                default: .other(status: status)
+                switch MoneyNotice(code: code, status: status) {
+                case .balanceTooLow: .balanceEmpty
+                case .limitReached, .limitTooLow: .limitTooLow
+                case .notCovered: .notCovered
+                case nil: status == 404 ? .notFound : .other(status: status)
                 }
             }
     }
