@@ -54,6 +54,18 @@ final class SmokeTests: XCTestCase {
         XCTAssertTrue(app.element(saying: "Your account was deleted.").waitForExistence(timeout: Self.wait))
     }
 
+    @MainActor func testAPhoneRemovedOnTheWebGoesToSignInOnReturn() {
+        // The tabs get the first answer, and the return to the app gets the second one.
+        let app = launch("-fakeWalletErrors", "billing.insufficient_funds:402,desktop.link_revoked:401")
+        signIn(app)
+        app.tabBars.buttons["Account"].tap()
+        XCTAssertTrue(app.element(saying: "Your balance is too low for this.").waitForExistence(timeout: Self.wait))
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(app.element(saying: "This phone is no longer signed in.").waitForExistence(timeout: Self.wait))
+        XCTAssertTrue(app.buttons["continue"].exists)
+    }
+
     @MainActor func testAnOldVersionSeesOnlyTheUpdateScreen() {
         let app = launch("-fakeMinimumVersion", "999.0.0")
         XCTAssertTrue(app.staticTexts["Update required"].waitForExistence(timeout: Self.wait))

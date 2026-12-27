@@ -67,7 +67,9 @@ actor FakeServer: SessionTransport {
             }
             return Self.answer(200, ["balance_cents": 0])
         case "/account/delete":
-            guard body["code"] == Self.code else { return Self.answer(400, ["code": "accounts.invalid_verification_code"]) }
+            guard body["code"] == Self.code else {
+                return Self.answer(400, ["code": "accounts.invalid_verification_code"])
+            }
             return Self.answer(200, ["deleted_rows": 1, "anonymized_rows": 0])
         default:
             return Self.answer(404, ["code": "not_found"])
