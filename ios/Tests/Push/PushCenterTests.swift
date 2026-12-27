@@ -5,7 +5,10 @@ import Testing
 
 extension Launch {
     /// A phone that allows notifications, with its own store.
-    fileprivate init(server: StubServer, notifications store: AppNotificationStore, tokens: StubStore = StubStore()) {
+    fileprivate init(
+        server: StubServer, notifications store: AppNotificationStore, tokens: StubStore = StubStore(),
+        status: PushAuthorization = .allowed
+    ) {
         let session = PhoneSession(transport: server, store: tokens, install: tokens)
         let client = PhoneClient(redirectURI: "skynet-ios://link/callback", deviceName: "iPhone")
         self.server = server
@@ -16,7 +19,7 @@ extension Launch {
                 session: session,
                 makeSignInFlow: { SignInFlow(transport: server, session: session, client: client) },
                 appVersion: "1.0.0",
-                notificationSystem: StubNotificationSystem(status: .allowed),
+                notificationSystem: StubNotificationSystem(status: status),
                 notificationStore: store
             )
         )
@@ -166,6 +169,55 @@ extension Launch {
             #expect(!push.arrived(Self.chat))
             push.screenChanged(from: Self.chat, to: nil)
             #expect(push.arrived(Self.chat))
+        }
+    }
+
+    @Test func aNewChatHasNoBannerAfterItGotItsID() async throws {
+        try await launch.run {
+            try await signInAndRegister()
+            push.screenChanged(from: nil, to: nil)
+            #expect(push.arrived(Self.chat))
+            push.screenChanged(from: nil, to: Self.chat)
+            #expect(!push.arrived(Self.chat))
+            push.screenChanged(from: Self.chat, to: Self.run)
+            #expect(push.arrived(Self.chat))
+            #expect(!push.arrived(Self.run))
+            push.screenChanged(from: Self.run, to: nil)
+            #expect(push.arrived(Self.run))
+        }
+    }
+
+    @Test func theFirstMessageOfANewChatAsksForNotifications() async throws {
+        let launch = Launch(server: server, notifications: store, status: .notDetermined)
+        try await launch.run {
+            try await launch.signIn()
+            let session = try #require(launch.model.signedIn)
+            let pages = ChatPages(
+                host: try #require(URL(string: "https://api.example.com")), connection: ChatFakeServer(),
+                onTurnAccepted: { [weak session] in session?.chatTurnStarted() })
+            let page = pages.newChat()
+            page.composer.start()
+            #expect(page.id == nil)
+            #expect(!launch.model.push.prompt.isShown)
+            page.composer.setText("Say hello")
+            await page.composer.tap()
+            #expect(page.id == "chat")
+            try await launch.wait { launch.model.push.prompt.isShown }
+            page.composer.stop()
+        }
+    }
+
+    @Test func aLateAnswerAfterTheSignOutAsksNobody() async throws {
+        let launch = Launch(server: server, notifications: store, status: .notDetermined)
+        try await launch.run {
+            try await launch.signIn()
+            let session = try #require(launch.model.signedIn)
+            #expect(await launch.model.signOut())
+            try await launch.wait { launch.model.screen == .signIn }
+            await launch.model.push.reached(.chatTurnStarted, in: session)
+            #expect(!launch.model.push.prompt.isShown)
+            try await launch.signIn()
+            #expect(!launch.model.push.prompt.isShown)
         }
     }
 }

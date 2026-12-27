@@ -8,7 +8,9 @@ final class SmokeTests: XCTestCase {
 
     @MainActor private func launch(_ arguments: String...) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-fakeServer", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"] + arguments
+        // iOS reads `-push.declined YES` as a user default, so no question about notifications covers a screen.
+        app.launchArguments =
+            ["-fakeServer", "-AppleLanguages", "(en)", "-AppleLocale", "en_US", "-push.declined", "YES"] + arguments
         app.launch()
         return app
     }

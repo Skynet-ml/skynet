@@ -75,6 +75,14 @@ import SkynetCore
 
     // MARK: Screens
 
+    /// A good time to ask for notifications came in this session. An answer of the server can be late, so the
+    /// session can be over: then nobody is asked.
+    func reached(_ moment: PushPermission.Moment, in session: AppSession) async {
+        guard session === self.session else { return }
+        await prompt.reached(moment)
+        if session !== self.session { await prompt.closed() }
+    }
+
     /// The chat or run of a visible screen changed. The new one comes first, so that a push between them has no banner.
     func screenChanged(from old: PushTarget?, to new: PushTarget?) {
         if let new { appeared(new) }
@@ -132,13 +140,13 @@ extension AppSession {
         }
     }
 
-    /// Call after the person starts a turn in a chat. The first time, the app asks for notifications.
+    /// Call after the server took a turn that the person sent. The first time, the app asks for notifications.
     func chatTurnStarted() {
-        Task { await push.prompt.reached(.chatTurnStarted) }
+        Task { await push.reached(.chatTurnStarted, in: self) }
     }
 
     /// Call when a run that works now is on the screen.
     func activeRunOpened() {
-        Task { await push.prompt.reached(.activeRunOpened) }
+        Task { await push.reached(.activeRunOpened, in: self) }
     }
 }

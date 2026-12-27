@@ -66,6 +66,8 @@ struct AccountTab: View {
                 }
                 Button(Localized.text("mobile.common.cancel"), role: .cancel) {}
             }
+            // A tap on a notification opens another tab, below an open sheet. A deletion that runs must stay.
+            .onChange(of: session.tab) { if sheet != .delete { sheet = nil } }
             .sheet(item: $sheet) { sheet in
                 switch sheet {
                 case .licenses:

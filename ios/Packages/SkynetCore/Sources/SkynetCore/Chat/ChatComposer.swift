@@ -108,6 +108,8 @@ public final class ChatComposer {
         didSet { if state != oldValue { onChange?(state) } }
     }
     public var onChange: ((State) -> Void)?
+    /// The server took a turn that the person sent. Not for a message into a running turn.
+    public var onTurnAccepted: (() -> Void)?
 
     private let client: ChatClient
     private let locale: @MainActor () -> String
@@ -480,6 +482,7 @@ public final class ChatComposer {
             return true
         }
         if state.text == sent.draft { state.text = "" }
+        onTurnAccepted?()
     }
 
     private func refuse(_ failure: ChatFailure) async {
