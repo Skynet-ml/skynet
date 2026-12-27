@@ -1486,7 +1486,7 @@
   "mobile.computer_git.old_name": "Прежнее имя",
   "mobile.computer_git.other_branch": "Перейти на",
   "mobile.computer_git.present_branch": "Текущая ветка",
-  "mobile.computer_git.private_file": "Сделайте этот коммит на компьютере",
+  "mobile.computer_git.private_file": "Сделайте коммит этого файла на компьютере",
   "mobile.computer_git.problem.agent_works": "В этой папке работает агент. Подождите, пока он остановится.",
   "mobile.computer_git.problem.answer_lost": "Неизвестно, выполнил ли это компьютер. Проверьте новое состояние, прежде чем повторять.",
   "mobile.computer_git.problem.branch_exists": "Ветка с таким именем уже есть. Выберите другое имя.",

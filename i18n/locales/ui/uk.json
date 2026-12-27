@@ -1486,7 +1486,7 @@
   "mobile.computer_git.old_name": "Попередня назва",
   "mobile.computer_git.other_branch": "Перейти на",
   "mobile.computer_git.present_branch": "Поточна гілка",
-  "mobile.computer_git.private_file": "Зробіть цей коміт на комп’ютері",
+  "mobile.computer_git.private_file": "Зробіть коміт цього файлу на комп’ютері",
   "mobile.computer_git.problem.agent_works": "У цій папці працює агент. Зачекайте, доки він зупиниться.",
   "mobile.computer_git.problem.answer_lost": "Невідомо, чи виконав це комп’ютер. Перевірте новий стан, перш ніж повторювати.",
   "mobile.computer_git.problem.branch_exists": "Гілка з такою назвою вже є. Виберіть іншу назву.",

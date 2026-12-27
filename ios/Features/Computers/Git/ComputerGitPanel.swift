@@ -21,7 +21,7 @@ struct ComputerGitPanel<Diff: View>: View {
             if !git.isAllowed {
                 ComputerGitProblemText(problem: .notAllowed)
             }
-            if let problem = git.statusProblem {
+            if let problem = git.statusProblem, !git.isWriting {
                 ComputerGitTryAgainRow(problem: problem) { await git.load() }
             }
             ComputerGitStepsSection(git: git)
@@ -36,6 +36,8 @@ struct ComputerGitPanel<Diff: View>: View {
         .navigationTitle("mobile.computer_git.title")
         .task(id: git.isAllowed) { await git.load() }
         .refreshable { await git.load() }
+        // A question must not come back later with an old state of the folder.
+        .onDisappear { git.cancel() }
         .onChange(of: git.isAllowed) { _, isAllowed in if !isAllowed { sheet = nil } }
         // The open sheet shows the question itself, because this view can show one sheet at a time.
         .computerGitQuestion(git, isActive: sheet == nil)

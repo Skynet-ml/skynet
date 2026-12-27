@@ -55,7 +55,7 @@ final class ComputerGit {
     var message = ""
     var pullRequestDraft = PullRequestDraft()
     var branchSearch = ""
-    /// The files that the person switched off.
+    /// The files that the person switched off for the next commit.
     private var leftOut: Set<String> = []
     private var typedBranch: String?
 
@@ -63,11 +63,15 @@ final class ComputerGit {
     @ObservationIgnored private let chatTitle: String
     @ObservationIgnored private let commands: any ComputerGitCommanding
     @ObservationIgnored private let confirming: any ComputerGitConfirming
-    /// Only the answer to the newest read counts.
+    /// The number of the last read, and of the newest one that has an answer. An older answer does not count.
     @ObservationIgnored private var statusRead = 0
+    @ObservationIgnored private var statusAnswer = 0
     @ObservationIgnored private var branchesRead = 0
-    /// The commit that the last write made.
-    @ObservationIgnored private var newCommit: String?
+    @ObservationIgnored private var branchesAnswer = 0
+    /// The folder with the commit that the last write made.
+    @ObservationIgnored private var newCommit: ComputerGitSeen?
+    /// The folder of the last status, also after the limits went off.
+    @ObservationIgnored private var lastSeen: ComputerGitSeen?
 
     init(
         computerName: String, chatTitle: String, isAllowed: Bool, commands: any ComputerGitCommanding,
@@ -82,12 +86,13 @@ final class ComputerGit {
 
     // MARK: - Reading
 
-    /// Call it when the computer sends new limits.
+    /// Call it when the computer sends new limits. Call it with false when the chat closes: a write that
+    /// waits for Face ID then does not go out.
     func limitsChanged(isAllowed: Bool) {
         self.isAllowed = isAllowed
         guard !isAllowed else { return }
-        statusRead += 1
-        branchesRead += 1
+        statusAnswer = statusRead
+        branchesAnswer = branchesRead
         status = nil
         statusProblem = nil
         pullRequest = nil
@@ -104,10 +109,13 @@ final class ComputerGit {
         let read = statusRead
         do {
             let status = try await commands.status()
-            guard read == statusRead else { return }
+            guard read > statusAnswer else { return }
+            statusAnswer = read
             show(status)
         } catch {
-            guard read == statusRead else { return }
+            // A screen that closes cancels its read. That says nothing about the folder.
+            guard read > statusAnswer, !Task.isCancelled else { return }
+            statusAnswer = read
             statusProblem = readProblem(error)
             return
         }
@@ -120,11 +128,13 @@ final class ComputerGit {
         let read = branchesRead
         do {
             let branches = try await commands.branches()
-            guard read == branchesRead else { return }
+            guard read > branchesAnswer else { return }
+            branchesAnswer = read
             self.branches = branches
             branchesProblem = nil
         } catch {
-            guard read == branchesRead else { return }
+            guard read > branchesAnswer, !Task.isCancelled else { return }
+            branchesAnswer = read
             branchesProblem = readProblem(error)
         }
     }
@@ -137,20 +147,29 @@ final class ComputerGit {
         }
         do {
             let pullRequest = try await commands.pullRequest(of: branch)
-            guard read == statusRead else { return }
+            guard read == statusAnswer else { return }
             self.pullRequest = pullRequest
             pullRequestProblem = nil
+            // The text went into this pull request, or nobody can use it now.
+            if pullRequest?.state == .open { pullRequestDraft = PullRequestDraft() }
         } catch {
-            guard read == statusRead else { return }
+            guard read == statusAnswer, !Task.isCancelled else { return }
             pullRequestProblem = readProblem(error)
         }
     }
 
     private func show(_ status: ComputerGitStatus) {
-        if status.branch != self.status?.branch || status.remote != self.status?.remote {
+        let seen = ComputerGitSeen(status)
+        if let lastSeen,
+            seen.folderID != lastSeen.folderID || seen.branch != lastSeen.branch || seen.remote != lastSeen.remote
+        {
             pullRequest = nil
             pullRequestProblem = nil
+            pullRequestDraft = PullRequestDraft()
         }
+        lastSeen = seen
+        leftOut.formIntersection(status.files.map(\.path))
+        if typedBranch == status.branch { typedBranch = nil }
         self.status = status
         statusProblem = nil
     }
@@ -258,7 +277,7 @@ final class ComputerGit {
 
     /// The last write made a commit that the remote does not have.
     var canPushAgain: Bool {
-        guard canPush, let newCommit, newCommit == status?.commit, let last = steps.last, last.action == .push,
+        guard canPush, let newCommit, newCommit == status.map(ComputerGitSeen.init), let last = steps.last, last.action == .push,
             case .failed = last.state
         else { return false }
         return true
@@ -319,20 +338,20 @@ final class ComputerGit {
     func confirm() async {
         guard let question, !isWriting else { return }
         self.question = nil
-        let isPushOfNewCommit = question.actions == [.push] && question.seen.commit == newCommit
+        let isPushOfNewCommit = question.actions == [.push] && question.seen == newCommit
         if !isPushOfNewCommit { newCommit = nil }
         steps = question.actions.map { Step(action: $0, state: .waiting) }
         isWriting = true
         var seen = question.seen
         var isSent = false
         for index in steps.indices {
-            // The agent can start, and the limits can change, while a question or Face ID is open.
-            if let writeProblem {
-                fail(index, writeProblem)
+            let action = steps[index].action
+            // The folder, the agent and the limits can change while the question is open.
+            if let problem = stopProblem(action, seen) {
+                fail(index, problem)
                 break
             }
             steps[index].state = .running
-            let action = steps[index].action
             do {
                 try await confirming.confirm(action, seen: seen)
             } catch {
@@ -343,21 +362,21 @@ final class ComputerGit {
                 }
                 break
             }
-            guard isAllowed else {
-                fail(index, .notAllowed)
+            // They can also change while Face ID is open.
+            if let problem = stopProblem(action, seen) {
+                fail(index, problem)
                 break
             }
             isSent = true
             do {
                 let result = try await commands.run(action, seen: seen)
-                try finish(action, result)
+                try finish(action, result, &seen)
                 steps[index].state = .done
-                if case .committed(let commit) = result { seen.commit = commit }
             } catch {
                 fail(index, ComputerGitProblem(error))
                 if case ComputerGitError.refused(.changed(let status)) = error, isAllowed {
                     // An older read must not replace the status that came with the answer.
-                    statusRead += 1
+                    statusAnswer = statusRead
                     show(status)
                 }
                 if case ComputerGitError.refused(.notAllowed) = error { limitsChanged(isAllowed: false) }
@@ -365,23 +384,45 @@ final class ComputerGit {
             }
         }
         if isSent {
+            // The writes stay closed when the next read fails or does not end.
+            if isAllowed { statusProblem = .oldStatus }
             await load()
-            if branches != nil { await loadBranches() }
+            if branchesRead > 0 { await loadBranches() }
         }
         isWriting = false
     }
 
     private func fail(_ index: Int, _ problem: ComputerGitProblem) { steps[index].state = .failed(problem) }
 
-    /// Takes the result of a step and empties its form.
-    private func finish(_ action: ComputerGitAction, _ result: ComputerGitResult) throws {
+    /// Why a confirmed write must not go out. The phone can know that the folder is not as in the question.
+    private func stopProblem(_ action: ComputerGitAction, _ seen: ComputerGitSeen) -> ComputerGitProblem? {
+        if let writeProblem { return writeProblem }
+        guard let status, ComputerGitSeen(status) == seen else { return .changed }
+        guard case .commit(_, let files) = action else { return nil }
+        let isSame = files.allSatisfy { file in
+            status.files.contains { $0.path == file.path && $0.hash == file.hash }
+        }
+        return isSame ? nil : .changed
+    }
+
+    /// Takes the result of a step and empties its form, but not text that the person typed after it.
+    private func finish(
+        _ action: ComputerGitAction, _ result: ComputerGitResult, _ seen: inout ComputerGitSeen
+    ) throws {
         switch (action, result) {
-        case (.commit, .committed(let commit)):
-            newCommit = commit
-            message = ""
-        case (.makeBranch, .done):
-            typedBranch = nil
+        case (.commit(let sent, _), .committed(let commit)):
+            // A read from before the commit must not replace the new state.
+            statusAnswer = statusRead
+            if let status, ComputerGitSeen(status) == seen { self.status?.commit = commit }
+            seen.commit = commit
+            newCommit = seen
+            leftOut = []
+            if trimmed(message) == sent { message = "" }
+        case (.makeBranch(let name), .done):
+            if typedBranch == name { typedBranch = nil }
         case (.openPullRequest, .opened(let opened)):
+            // The answer can come after a switch to another branch, or after the limits went off.
+            guard let status, status.branch == seen.branch else { break }
             pullRequest = opened
             pullRequestDraft = PullRequestDraft()
         case (.switchBranch, .done), (.pull, .done), (.push, .done):

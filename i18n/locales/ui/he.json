@@ -1725,7 +1725,7 @@
   "mobile.computer_git.old_name": "השם הקודם",
   "mobile.computer_git.other_branch": "מעבר אל",
   "mobile.computer_git.present_branch": "הענף הנוכחי",
-  "mobile.computer_git.private_file": "את הקומיט הזה עושים במחשב",
+  "mobile.computer_git.private_file": "צריך לעשות קומיט לקובץ הזה במחשב",
   "mobile.computer_git.problem.agent_works": "סוכן עובד בתיקייה הזאת. צריך לחכות עד שהוא יעצור.",
   "mobile.computer_git.problem.answer_lost": "לא ידוע אם המחשב ביצע את הפעולה. כדאי לבדוק את המצב החדש לפני ניסיון נוסף.",
   "mobile.computer_git.problem.branch_exists": "כבר יש ענף בשם הזה. צריך לבחור שם אחר.",

@@ -308,7 +308,6 @@ import Testing
         git.askToCommit(andPush: false)
         computer.current.commit = "agent-commit"
         computer.current.files[0].hash = "other-hash"
-        await git.load()
         await git.confirm()
         #expect(computer.writes[0].seen.commit == "commit-0")
         #expect(computer.writes[0].action == .commit(message: "Fix", files: chosen("a.py", "b.py", "c.py")))
@@ -550,5 +549,219 @@ import Testing
             pullRequest.address = address
             #expect(pullRequest.link == nil)
         }
+    }
+
+    // MARK: - Changes while something waits
+
+    @Test func anAgentThatStartsWhileFaceIDIsOpenStopsEachWrite() async {
+        computer.current.ahead = 1
+        await git.load()
+        await git.loadBranches()
+        confirming.onConfirm = { [git, computer] in
+            computer.current.isAgentWorking = true
+            await git.load()
+        }
+        for ask in [git.askToPush, git.askToPull, git.askToMakeBranch] {
+            ask()
+            #expect(git.question != nil)
+            await git.confirm()
+            #expect(problems == [.agentWorks] && computer.writes.isEmpty)
+            computer.current.isAgentWorking = false
+            await git.load()
+        }
+        #expect(confirming.asked.count == 3)
+    }
+
+    @Test func aFileThatWasOffIsOnAgainAfterTheCommit() async {
+        await git.load()
+        git.choose(.sample("b.py"), false)
+        await commit()
+        #expect(git.chosenFiles == chosen("b.py"))
+    }
+
+    @Test func aFileThatLeavesTheListLosesItsSwitch() async {
+        await git.load()
+        git.choose(.sample("b.py"), false)
+        computer.current.files = [.sample("a.py")]
+        await git.load()
+        computer.current.files.append(.sample("b.py"))
+        await git.load()
+        #expect(git.chosenFiles == chosen("a.py", "b.py"))
+    }
+
+    @Test func aRefusedCommitKeepsTheSwitches() async {
+        await git.load()
+        git.choose(.sample("b.py"), false)
+        computer.current.commit = "agent-commit"
+        computer.writeErrors[0] = ComputerGitError.refused(.changed(computer.current))
+        await commit()
+        #expect(git.chosenFiles == chosen("a.py", "c.py"))
+    }
+
+    @Test func aFolderThatChangedUnderTheQuestionStopsTheWrite() async {
+        let changes: [(FakeGitComputer) -> Void] = [
+            { $0.current.commit = "agent-commit" }, { $0.current.branch = "other" },
+            { $0.current.remote = "git@github.com:other/app.git" }, { $0.current.files[0].hash = "other-hash" },
+            { $0.current.files[0].hash = nil }, { $0.current.files.removeFirst() },
+        ]
+        for change in changes {
+            computer.current = .sample()
+            await git.load()
+            git.message = "Fix"
+            git.askToCommit(andPush: false)
+            change(computer)
+            await git.load()
+            await git.confirm()
+            #expect(problems == [.changed])
+        }
+        #expect(confirming.asked.isEmpty && computer.writes.isEmpty)
+    }
+
+    @Test func aFolderThatChangedWhileFaceIDIsOpenStopsTheWrite() async {
+        await git.load()
+        confirming.onConfirm = { [git, computer] in
+            computer.current.branch = "other"
+            await git.load()
+        }
+        await commit()
+        #expect(problems == [.changed] && computer.writes.isEmpty)
+    }
+
+    @Test func aNewCommitBeforeThePushStopsThePush() async {
+        await git.load()
+        confirming.onConfirm = { [git, computer, confirming] in
+            guard confirming.asked.count == 2 else { return }
+            computer.current.commit = "agent-commit"
+            await git.load()
+        }
+        await commit(andPush: true)
+        #expect(problems == [nil, .changed] && computer.writes.count == 1)
+        #expect(git.hasCommitWithoutPush && !git.canPushAgain)
+    }
+
+    @Test func anOldStatusThatComesAfterTheCommitDoesNotStopThePush() async {
+        await git.load()
+        computer.holdsStatus = true
+        let old = Task { await git.load() }
+        await computer.waitUntilStatusIsHeld()
+        confirming.onConfirm = { [computer, confirming] in
+            guard confirming.asked.count == 2 else { return }
+            computer.releaseStatus()
+            await old.value
+        }
+        await commit(andPush: true)
+        #expect(git.steps.map(\.state) == [.done, .done] && git.status?.commit == "commit-1")
+    }
+
+    @Test func aWriteWhoseTaskIsCancelledLeavesTheWritesClosed() async {
+        computer.current.ahead = 1
+        await git.load()
+        computer.onWrite = { [computer] in
+            withUnsafeCurrentTask { $0?.cancel() }
+            computer.statusError = CancellationError()
+        }
+        git.askToPush()
+        await Task { await git.confirm() }.value
+        #expect(computer.writes.count == 1 && git.writeProblem == .oldStatus && !git.isWriting)
+    }
+
+    @Test func aCancelledReadDoesNotDropAnEarlierOne() async {
+        await git.load()
+        computer.holdsStatus = true
+        computer.current.isAgentWorking = true
+        let first = Task { await git.load() }
+        await computer.waitUntilStatusIsHeld()
+        computer.statusError = CancellationError()
+        let second = Task { await git.load() }
+        second.cancel()
+        await second.value
+        computer.releaseStatus()
+        await first.value
+        #expect(git.writeProblem == .agentWorks)
+    }
+
+    @Test func aReadThatTheScreenCancelsIsNotAnError() async {
+        await git.load()
+        await git.loadBranches()
+        computer.statusError = CancellationError()
+        computer.branchesError = CancellationError()
+        let read = Task {
+            await git.load()
+            await git.loadBranches()
+        }
+        read.cancel()
+        await read.value
+        #expect(git.statusProblem == nil && git.branchesProblem == nil && git.writeProblem == nil)
+    }
+
+    @Test func limitsThatGoOffDuringAWriteLeaveNoPullRequestBehind() async {
+        await git.load()
+        git.pullRequestDraft.title = "Fix login"
+        computer.onWrite = { [git] in git.limitsChanged(isAllowed: false) }
+        git.askToOpenPullRequest()
+        await git.confirm()
+        #expect(git.steps.map(\.state) == [.done] && git.pullRequest == nil && git.status == nil)
+    }
+
+    @Test func aPullRequestIsNotShownOnAnotherBranch() async {
+        await git.load()
+        git.pullRequestDraft.title = "Fix login"
+        computer.onWrite = { [git, computer] in
+            computer.current.branch = "other"
+            await git.load()
+            computer.statusError = ComputerGitError.notSent
+        }
+        git.askToOpenPullRequest()
+        await git.confirm()
+        #expect(git.status?.branch == "other" && git.pullRequest == nil)
+    }
+
+    @Test func pushAgainIsOnlyForTheBranchOfTheCommit() async {
+        await git.load()
+        computer.writeErrors[1] = ComputerGitError.refused(.other)
+        await commit(andPush: true)
+        #expect(git.canPushAgain)
+        computer.current.branch = "other"
+        await git.load()
+        #expect(!git.canPushAgain)
+    }
+
+    @Test func thePullRequestDraftBelongsToItsBranch() async {
+        await git.load()
+        git.pullRequestDraft.title = "Fix login"
+        git.pullRequestBase = "release"
+        await git.load()
+        #expect(git.pullRequestDraft.title == "Fix login")
+        git.limitsChanged(isAllowed: false)
+        git.limitsChanged(isAllowed: true)
+        computer.current.branch = "other"
+        await git.load()
+        #expect(git.pullRequestDraft == .init() && git.pullRequestBase == "main")
+    }
+
+    @Test func theDraftOfAPullRequestThatIsThereIsGone() async {
+        await git.load()
+        git.pullRequestDraft.title = "Fix login"
+        computer.lostAnswers = [0]
+        git.askToOpenPullRequest()
+        await git.confirm()
+        #expect(git.pullRequest?.state == .open && git.pullRequestDraft == .init())
+    }
+
+    @Test func textThatIsTypedDuringTheCommitStays() async {
+        await git.load()
+        computer.onWrite = { [git] in git.message = "Next" }
+        await commit()
+        #expect(git.message == "Next")
+    }
+
+    @Test func aLostAnswerToANewBranchGivesANewSuggestion() async {
+        await git.load()
+        await git.loadBranches()
+        git.newBranch = "fix/2"
+        computer.lostAnswers = [0]
+        git.askToMakeBranch()
+        await git.confirm()
+        #expect(git.status?.branch == "fix/2" && git.newBranch == "skynet/fix-the-login-bug")
     }
 }
