@@ -1,0 +1,70 @@
+import Foundation
+import SkynetCore
+
+/// The computers of the account on the server. Errors are `RelayFailure`.
+protocol ComputerDirectory: Sendable {
+    func computers() async throws -> [Computer]
+    /// Removes the pairing of this phone with the computer.
+    func remove(_ computerID: String) async throws
+}
+
+/// The pairings and the device keys of this phone.
+@MainActor
+protocol ComputerPairingStore {
+    func pairings() throws -> [PairedComputer]
+    func save(_ computer: PairedComputer) throws
+    /// Deletes the pairing and the keys that this phone made for it.
+    func delete(_ computerID: String) throws
+    func deleteAll() throws
+}
+
+/// One pairing. Errors are `PairingFailure` or `RelayFailure`.
+protocol ComputerPairing: AnyObject, Sendable {
+    /// Reads the code, makes the device keys and sends the request.
+    func start(code: String) async throws -> PairingOffer
+    /// Returns after "Allow" on the computer. It ends with an error when its task is cancelled.
+    func waitForAllow() async throws -> PairedComputer
+    /// Ends the request and deletes the new device keys.
+    func cancel()
+}
+
+@MainActor
+protocol CameraPermission {
+    /// Asks the person only when they did not answer before.
+    func request() async -> Bool
+}
+
+enum UnlockFailure: Error, Equatable {
+    case cancelled
+    /// The phone has no Face ID, no Touch ID and no passcode.
+    case noPasscode
+}
+
+/// Opens the command key of a computer with Face ID or the passcode. It throws `UnlockFailure`.
+@MainActor
+protocol ComputerKeyUnlocking {
+    func unlock(_ computerID: String) async throws
+    func lock()
+}
+
+/// The open connection to one computer. The adapter has a `RelayClient` and reads its messages.
+@MainActor
+protocol ComputerConnection {
+    func states() async -> AsyncStream<RelayState>
+    /// Gives the complete list at the start and after each change.
+    func chats() async -> AsyncThrowingStream<[ComputerChat], any Error>
+    /// Connects, or tries again at once.
+    func start() async
+    func stop() async
+}
+
+/// Everything that the computer screens need from the app.
+@MainActor
+struct ComputerServices {
+    let directory: any ComputerDirectory
+    let store: any ComputerPairingStore
+    let camera: any CameraPermission
+    let unlock: ComputerUnlock
+    let makePairing: () -> any ComputerPairing
+    let connect: (PairedComputer) -> any ComputerConnection
+}
