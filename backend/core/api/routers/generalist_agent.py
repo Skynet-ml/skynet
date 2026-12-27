@@ -239,6 +239,7 @@ from .agent_history import (
     unanswered_helpers,
 )
 from .agent_instructions import load_agent_instructions
+from .ai_consent import is_phone_session
 from .billing import byok_catalog_for_user
 from .chat_environments import usable_environment
 from .chat_media import (
@@ -6459,6 +6460,7 @@ def create_generalist_agent_router(
                 and (req.conversation_id or not (req.chat_history or req.compaction_summary))
                 else None,
                 command_variables=command_variables,
+                phone=is_phone_session(current_user),
             ):
                 if event.get("event") == "context_usage":
                     reported = _ring_total(event.get("data"))

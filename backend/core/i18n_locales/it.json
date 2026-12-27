@@ -588,6 +588,9 @@
     "agent.conversation.extra_twice": "Puoi aggiungere ogni repository una sola volta. {repository} è già in questa chat.",
     "agent.follow_up.busy": "Un altro turno di questa chat è in corso.",
     "agent.follow_up.message": "È successo qualcosa nella pull request #{number} di {repository}. Controlla e correggi il codice se serve.",
-    "agent.follow_up.shared": "Un’altra persona può scrivere in questa chat, o poteva farlo in passato, quindi il follow-up resta disattivato."
+    "agent.follow_up.shared": "Un’altra persona può scrivere in questa chat, o poteva farlo in passato, quindi il follow-up resta disattivato.",
+    "ai_consent.required": "Consenti l'uso di servizi di IA esterni prima di procedere.",
+    "ai_consent.text_outdated": "Il testo del consenso è cambiato. Leggi il nuovo testo e scegli di nuovo.",
+    "content_reports.message_not_found": "Questa risposta dell'IA non è stata trovata."
   }
 }

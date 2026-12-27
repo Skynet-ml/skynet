@@ -129,6 +129,7 @@ from .routers.agent_ide_completion import create_agent_ide_completion_router
 from .routers.agent_instructions import create_agent_instructions_router
 from .routers.agent_settings import create_agent_settings_router
 from .routers.agent_tabs import create_agent_tabs_router
+from .routers.ai_consent import create_ai_consent_router
 from .routers.analytics import create_analytics_router
 from .routers.api_tokens import create_api_tokens_router
 from .routers.app_theme import create_app_theme_router
@@ -147,6 +148,7 @@ from .routers.chat_schedules import create_chat_schedules_router
 from .routers.chat_share import create_chat_share_router
 from .routers.code_validation import create_code_validation_router
 from .routers.connectors import create_connectors_router
+from .routers.content_reports import create_content_reports_router
 from .routers.continuous import create_continuous_router
 from .routers.dashboard import create_dashboard_router
 from .routers.dataset_library import create_dataset_library_router
@@ -1730,6 +1732,8 @@ def create_app(
     app.include_router(create_user_preferences_router(), tags=["Settings"])
     app.include_router(create_agent_settings_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_app_theme_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_ai_consent_router(job_store=job_store), tags=["Settings"])
+    app.include_router(create_content_reports_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_mods_router(job_store=job_store), tags=["Settings"])
     app.include_router(create_agent_tabs_router(job_store=job_store), tags=["Wizard"])
     app.include_router(create_telemetry_router(job_store=job_store), tags=["Telemetry"])
