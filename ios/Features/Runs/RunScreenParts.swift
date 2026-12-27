@@ -90,9 +90,10 @@ extension View {
         onConfirm: @escaping (Item) -> Void
     ) -> some View {
         let isShown = item != nil
+        let isPresented = Binding(get: { isShown }, set: { if !$0 { onDismiss() } })
         return confirmationDialog(
             Text(verbatim: item.map { Localized.text(control($0).questionKey) } ?? ""),
-            isPresented: Binding(get: { isShown }, set: { if !$0 { onDismiss() } }),
+            isPresented: isPresented,
             titleVisibility: .visible,
             presenting: item
         ) { item in
@@ -108,6 +109,7 @@ extension View {
         } message: { item in
             Text(verbatim: Localized.text(control(item).explanationKey))
         }
+        .closesForNewScreen(isPresented)
     }
 
     /// Tells a model each change of the phone's network while the screen is on top.

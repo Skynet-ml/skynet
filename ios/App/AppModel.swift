@@ -27,13 +27,18 @@ final class AppModel {
     private(set) var signedIn: AppSession?
     private(set) var notice: Notice?
 
+    let push: PushCenter
+
     private let environment: AppEnvironment
     private var versionChecks = AnswerOrder()
     /// Counts the sign-ins since the start of the app.
     private var signIns = 0
+    /// The sign-in that `signOut` ends now.
+    private var signingOut: Int?
 
     init(environment: AppEnvironment) {
         self.environment = environment
+        push = PushCenter(environment: environment)
     }
 
     var screen: Screen {
@@ -51,12 +56,16 @@ final class AppModel {
                 signIns += 1
                 signIn = nil
                 notice = nil
-                signedIn = AppSession(account: account, environment: environment)
+                let session = AppSession(account: account, environment: environment, push: push)
+                signedIn = session
+                await push.signedIn(session)
             case .signedOut(let reason):
+                let ended = signedIn
                 signedIn = nil
                 signIn = SignInModel(flow: environment.makeSignInFlow())
                 // Without a reason the person signed out, and `signOut` can have set a notice before.
                 if let reason { notice = Notice(reason) }
+                await push.signedOut(ended, accountDeleted: reason == .accountDeleted)
             }
         }
     }
@@ -97,12 +106,16 @@ final class AppModel {
     /// - Returns: False when the phone could not delete the session, so the person is still signed in.
     func signOut() async -> Bool {
         let ending = signIns
+        // A second tap while the device is removed must not revoke the link before that.
+        guard signingOut != ending else { return true }
+        signingOut = ending
         do {
-            let isRevoked = try await environment.session.signOut()
+            let isRevoked = try await push.signOut { [session = environment.session] in try await session.signOut() }
             // The answer can come late, after the person signed in again.
             if !isRevoked, signIns == ending { notice = .linkNotRevoked }
             return true
         } catch {
+            signingOut = nil
             return false
         }
     }

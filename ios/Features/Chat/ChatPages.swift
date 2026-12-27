@@ -67,9 +67,14 @@ final class ChatPageStore: Hashable {
 final class ChatPages {
     private let history: ChatHistoryClient
     private let client: ChatClient
+    private let onTurnAccepted: () -> Void
     private var pages: [ChatPageStore] = []
 
-    init(host: URL, connection: any ChatRequestSender & EventStreamConnection) {
+    init(
+        host: URL, connection: any ChatRequestSender & EventStreamConnection,
+        onTurnAccepted: @escaping () -> Void = {}
+    ) {
+        self.onTurnAccepted = onTurnAccepted
         history = ChatHistoryClient(host: host, sender: connection)
         client = ChatClient(host: host, streams: connection, sender: connection)
     }
@@ -87,6 +92,7 @@ final class ChatPages {
         pages.removeAll { !$0.composer.holdsWork }
         if let page = pages.first(where: { $0.id == id }) { return page }
         let page = ChatPageStore(id: id, make(), client: client, history: history)
+        page.composer.onTurnAccepted = onTurnAccepted
         pages.append(page)
         return page
     }

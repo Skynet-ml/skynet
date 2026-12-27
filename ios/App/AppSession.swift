@@ -13,13 +13,22 @@ final class AppSession {
 
     let client: SignedInClient
     let balance: BalanceModel
+    let push: PushCenter
+    let inbox: InboxModel
+    let pushSettings: PushSettingsModel
     /// A feature sets it to open another tab.
     var tab = Tab.runs
+    /// Counts the screens that notifications opened. Each one closes the sheets that would cover it.
+    var openedTargets = 0
 
     var account: SessionAccount { client.account }
 
-    init(account: SessionAccount, environment: AppEnvironment) {
+    init(account: SessionAccount, environment: AppEnvironment, push: PushCenter) {
         client = SignedInClient(account: account, session: environment.session, transport: environment.transport)
         balance = BalanceModel(client: client)
+        self.push = push
+        inbox = InboxModel(inbox: Inbox(account: account, transport: push.transport, system: push.system))
+        pushSettings = PushSettingsModel(
+            preferences: PushPreferences(account: account, transport: push.transport), permission: push.permission)
     }
 }

@@ -57,6 +57,7 @@ struct ChatListScreen: View {
             }
             cancelButton
         }
+        .closesForNewScreen($isRenaming)
         .chatWhileOnScreen(start: { model.start() }, stop: { model.stop() })
         .onChatNetworkChange { model.networkChanged(isOnline: $0) }
     }
@@ -186,9 +187,10 @@ private struct ChatDeleteDialog: ViewModifier {
 
     func body(content: Content) -> some View {
         let isShown = chat != nil
+        let isPresented = Binding(get: { isShown }, set: { if !$0 { model.dismissPrompt() } })
         return content.confirmationDialog(
             Text(verbatim: Localized.text("mobile.chat.delete.title")),
-            isPresented: Binding(get: { isShown }, set: { if !$0 { model.dismissPrompt() } }),
+            isPresented: isPresented,
             titleVisibility: .visible,
             presenting: chat
         ) { chat in
@@ -204,5 +206,6 @@ private struct ChatDeleteDialog: ViewModifier {
         } message: { chat in
             Text(verbatim: "\(chat.shownTitle)\n\(Localized.text("mobile.chat.delete.body"))")
         }
+        .closesForNewScreen(isPresented)
     }
 }
