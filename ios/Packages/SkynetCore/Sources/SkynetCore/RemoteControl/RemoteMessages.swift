@@ -86,6 +86,51 @@ public struct RemoteLimits: Decodable, Sendable, Equatable {
     }
 }
 
+/// What the computer knows about an earlier command of this phone.
+public struct RemoteCommandStatus: Decodable, Sendable, Equatable {
+    /// `refused` means that the computer did not do it. With `notKnown`, the command never came to the computer.
+    public enum State: String, Decodable, Sendable {
+        case done, refused, running
+        case notKnown = "not_known"
+    }
+
+    public let state: State
+    /// `ok`, or why it was refused. `result_unknown` after a stop of the app: the work can have happened.
+    public let code, reason, message: String?
+    /// What the command made, such as `turn_id` or `queued_message_id`.
+    public let ids: [String: String]?
+}
+
+/// All messages that wait for the end of a turn.
+public struct RemoteQueue: Decodable, Sendable, Equatable {
+    public struct Message: Decodable, Sendable, Equatable {
+        public let id, text: String
+        public let mediaNames: [String]
+        /// `nil` for a message from the computer.
+        public let fromDevice: String?
+        public let model: String?
+        public let permissionMode: String
+        public let planMode: Bool
+        public let queuedAt: Int
+        /// Why the message could not start.
+        public let problem: String?
+
+        enum CodingKeys: String, CodingKey {
+            case text, model, problem
+            case id = "queued_message_id"
+            case mediaNames = "media_names"
+            case fromDevice = "from_device"
+            case permissionMode = "permission_mode"
+            case planMode = "plan_mode"
+            case queuedAt = "queued_at"
+        }
+    }
+
+    /// `true` when nothing starts until the person says so.
+    public let held: Bool
+    public let messages: [Message]
+}
+
 /// The answer to one command.
 public struct RemoteResult: Sendable {
     public let commandID: String
@@ -106,7 +151,7 @@ public struct RemoteResult: Sendable {
 public struct RemoteEvent: Decodable, Sendable {
     /// Such as `chat.event`. All types are in `protocol.schema.json`.
     public let type: String
-    public let chatID, eventID, turnID, callID, device, terminalID, reason: String?
+    public let chatID, eventID, turnID, callID, device, terminalID, shellID, reason: String?
     /// In `chat.event`, the JSON text of one event of the chat stream contract. In `terminal.output`, the output.
     public let data: String?
     public let isExpired: Bool?
@@ -116,9 +161,15 @@ public struct RemoteEvent: Decodable, Sendable {
     public let modes: String?
     public let approval: RemoteApproval?
     public let limits: RemoteLimits?
+    public let queue: RemoteQueue?
+    /// In `new_chat.progress`: the start that it belongs to, `clone` or `start`, and how far it is.
+    public let clientTurnID, step: String?
+    public let percent: Int?
 
     enum CodingKeys: String, CodingKey {
-        case type, device, reason, data, position, skipped, modes, approval, limits
+        case type, device, reason, data, position, skipped, modes, approval, limits, queue, step, percent
+        case clientTurnID = "client_turn_id"
+        case shellID = "shell_id"
         case chatID = "chat_id"
         case eventID = "event_id"
         case turnID = "turn_id"
