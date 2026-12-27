@@ -24,7 +24,7 @@ from core.local import cli_settings
 from core.local.chat_providers import acp_registry, antigravity_sign_in, provider_choices
 from core.local.chat_providers.base import ProviderFactory, ProviderModel, SignedOutModels
 from core.local.claude_code import search_path
-from core.local.cli_accounts import FIRST, AccountError, choose, listing_env, login_change_listeners
+from core.local.cli_accounts import FIRST, AccountError, accounts, choose, listing_env, login_change_listeners
 
 logger = logging.getLogger(__name__)
 
@@ -488,6 +488,40 @@ def _known_installed(provider: ProviderFactory) -> bool:
     return _installed.get(provider.provider_id, False) or shutil.which(provider.binary, path=search_path()) is not None
 
 
+def _known_codex_rows() -> list[dict[str, Any]]:
+    """Collect the Codex models of each account that a new chat can use, because the plan decides them.
+
+    Returns:
+        The rows of the default account, then the other models of the other accounts.
+    """
+    try:
+        usable = [
+            account.id for account in sorted(accounts(_CODEX), key=lambda one: not one.default) if not account.paused
+        ]
+    except AccountError:
+        usable = [FIRST]
+    rows: dict[str, dict[str, Any]] = {}
+    for account in usable:
+        for row in _codex_rows.get(account, []):
+            rows.setdefault(row["value"], row)
+    return list(rows.values())
+
+
+def account_lacks_model(provider_id: str, account_id: str, value: str) -> bool:
+    """Tell whether the last list of an account shows that its plan does not have a model.
+
+    Args:
+        provider_id: The provider. Only the models of Codex depend on the account.
+        account_id: The account.
+        value: The model as in the menu.
+
+    Returns:
+        False also when nobody listed the account, or its list failed: then the CLI itself decides.
+    """
+    rows = _codex_rows.get(account_id) if provider_id == _CODEX else None
+    return bool(rows) and all(row["value"] != value for row in rows or [])
+
+
 def known_clis() -> list[KnownCli]:
     """List the providers of :func:`provider_list` with the models of their last listing, for a paired phone.
 
@@ -508,7 +542,7 @@ def known_clis() -> list[KnownCli]:
         if not installed:
             rows = []
         elif provider.provider_id == _CODEX:
-            rows = _codex_rows.get(_account_key(_CODEX, None), [])
+            rows = _known_codex_rows()
         elif provider.provider_id == _ANTIGRAVITY:
             rows = _menu_rows(provider, label, _known_antigravity(), {})
         else:

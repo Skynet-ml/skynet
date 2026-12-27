@@ -11,6 +11,7 @@ import json
 import re
 import socket
 import subprocess
+import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -34,9 +35,11 @@ from ...storage.models import (
     AgentConversationModel,
     Base,
     BillingProviderKeyModel,
+    RemoteControlChatModel,
     RemoteControlCommandModel,
     RemoteControlFolderModel,
     RemoteControlLimitsModel,
+    RemoteControlPhoneModel,
 )
 from .. import byok_sync, cli_accounts, cli_commands, cli_quota, command_sandbox, workspace
 from ..chat_providers import acp_registry, antigravity_sign_in, registry
@@ -562,6 +565,95 @@ def test_nothing_private_is_in_the_report(computer: Computer) -> None:
     assert {f"pi/{folder}", "pi/big[1m]", f"lab::openai/{folder[1:]}"} <= real
 
 
+@pytest.mark.parametrize(
+    "root",
+    ["/data", "/media", "/usr", "/workspace", "/models", "/nix", "/vault", "/Users", "/home", "~", "D:", "file:///srv",
+     r"\\server\share", "../up"],
+)  # fmt: skip
+def test_no_part_of_a_path_but_the_last_reaches_the_phone(computer: Computer, root: str) -> None:
+    """A model id or label has a known form, or the phone gets an opaque id and the last part of the text."""
+    paths = [f"{root}/MARKER/dir/x.gguf", f"{root}/MARKER/x.gguf", f"{root}\\MARKER\\x.gguf", f"MARKER{root}/x.gguf"]
+    paths += [f"%2Fdata%2FMARKER%2Fx.gguf{root}/x.gguf"]
+    # The catalog takes the first "/" away.
+    names = [name for path in paths for name in (path, path.lstrip("/"))]
+    texts = [text for name in names for text in (name, f"Llama [{name}]", f"a;{name}", f"a|{name}", f"a,{name}")]
+    computer.menu += [
+        CatalogModel(value=f"lab::openai/{text}", label=text, provider="lab", byok_provider="lab", available=True)
+        for text in texts
+    ]
+    registry._last_models["pi"] = [ProviderModel(text, text) for text in texts]
+    computer.add_key("third", "verified", f"{root}/MARKER/x.gguf")
+    computer.accounts(CliAccount("first", "codex-cli", f"{root}/MARKER/work", default=True))
+    made = capabilities.report(computer.read(), name=f"{root}/MARKER/desk", app_version="1.0", limits=LIMITS_BODY)
+    text = _dump(made, CAPABILITIES).decode()
+    assert "MARKER" not in text
+    rows = [*made["models"], *made["saved_keys"], *made["accounts"], made["computer"]]
+    names = [row[field] for row in rows for field in ("model", "label", "name") if field in row]
+    assert not [name for name in names if root in name or root.lstrip("/") + "/" in name]
+    for model in made["models"]:
+        assert re.fullmatch(r"c[0-9a-f]{32}|[^/\\]+/[^/\\]+|(openrouter::)?openrouter/a/[a-z]+", model["model"])
+        assert not re.search(r"[/\\]", model["label"])
+    assert "x.gguf" in {model["label"] for model in made["models"]}
+
+
+def test_a_name_with_an_organization_is_opaque_on_an_own_endpoint(computer: Computer) -> None:
+    """Nobody can tell ``org/name`` from the path ``/org/name`` there. The catalog of OpenRouter has no paths."""
+    computer.menu.append(
+        CatalogModel(value="lab::openai/org/big", label="org/big", provider="lab", byok_provider="lab", available=True)
+    )
+    choices = computer.read()
+    [big] = [model for model in choices.models.values() if model.value == "lab::openai/org/big"]
+    assert (big.id.startswith("c"), big.label) == (True, "big")
+    assert {"openrouter/a/managed", "openrouter::openrouter/a/keyed", "lab::openai/local-1"} <= set(choices.models)
+    # A key of OpenRouter with an own endpoint is no catalog.
+    with Session(computer.engine) as session, session.begin():
+        row = session.query(BillingProviderKeyModel).filter_by(provider="openrouter").one()
+        row.api_base = "https://proxy.example/v1"
+    assert "openrouter::openrouter/a/keyed" not in computer.read().models
+
+
+def test_a_model_names_the_key_that_pays(computer: Computer) -> None:
+    """The id is the one of the saved key, and only a model of a key has it."""
+    computer.add_key("lab", "invalid", "Old")
+    made = computer.report()
+    keys = {row["key_id"]: (row["provider"], row["state"]) for row in made["saved_keys"]}
+    paying = {model["model"]: keys[model["key_id"]] for model in made["models"] if "key_id" in model}
+    assert paying == {"openrouter::openrouter/a/keyed": ("openrouter", "ok"), "lab::openai/local-1": ("lab", "ok")}
+    assert all(("key_id" in model) == (model["paid_by"] == "own_key") for model in made["models"])
+
+
+def test_the_models_of_each_codex_account(computer: Computer) -> None:
+    """The plan of an account decides its models. The report has all of them, and the start checks the account."""
+    codex = registry.PROVIDERS["codex-cli"]
+    second = CliAccount("b" * 32, "codex-cli", "Second")
+    computer.accounts(
+        CliAccount("first", "codex-cli", "Main", default=True),
+        second,
+        CliAccount("d" * 32, "codex-cli", "Paused", paused=True),
+    )
+    for account, name in ((second.id, "m2"), ("d" * 32, "m3"), ("e" * 32, "m4")):
+        registry._codex_rows[account] = registry._menu_rows(codex, None, [ProviderModel(name, name)], {})
+
+    def listed() -> list[str]:
+        """Return the Codex models of the report."""
+        return [row["model"] for row in computer.report()["models"] if row.get("cli_id") == "codex-cli"]
+
+    # Nobody can use a paused account, and the last one is gone.
+    assert listed() == ["codex-cli/m1", "codex-cli/m2"]
+    chosen = _account_id(computer, "Second")
+    assert computer.refusal(model="codex-cli/m1", account_id=chosen) == "model_not_found"
+    assert computer.refusal(model="codex-cli/m2") == "model_not_found"
+    choice = capabilities.resolve(computer.read(), computer.body(model="codex-cli/m2", account_id=chosen))
+    assert choice.account == second
+    # Only another account was listed: its models are there, and an account with no list can try.
+    del registry._codex_rows["first"]
+    assert listed() == ["codex-cli/m2"]
+    assert capabilities.resolve(computer.read(), computer.body(model="codex-cli/m2"))
+    # A list that failed is empty, and is no answer about the plan.
+    registry._codex_rows["first"] = []
+    assert capabilities.resolve(computer.read(), computer.body(model="codex-cli/m2"))
+
+
 def test_the_error_texts_are_fixed(computer: Computer) -> None:
     """No text of a refusal can hold a value, and each code has the form of the contract."""
     for reason, text in capabilities.REFUSALS.items():
@@ -751,12 +843,50 @@ def test_repositories_and_branches(computer: Computer) -> None:
     assert computer.refusal(folder_id=None, repository={**wanted, "branch": "main"}) == "branch_not_found"
 
 
-def test_a_repository_of_a_hidden_chat_is_not_told(computer: Computer) -> None:
-    """A chat that the person took out of the phone gives no repository."""
+def _hide(computer: Computer, chat_id: str) -> None:
+    """Take a chat out of the phone.
+
+    Args:
+        computer: The computer.
+        chat_id: The chat.
+    """
+    with Session(computer.engine) as session, session.begin():
+        session.add(RemoteControlChatModel(conversation_id=chat_id, username=USER, allowed=False))
+
+
+@pytest.mark.parametrize("cloned", [True, False])
+def test_a_repository_of_a_hidden_chat_is_not_told(computer: Computer, cloned: bool) -> None:
+    """A repository whose only chats are hidden is not in the report, and an old id does not start a chat."""
     computer.approve_clones()
-    computer.chat("owner/secret", "main")
-    computer.limit(all_chats=False)
+    if cloned:
+        computer.clone("owner/secret")
+        computer.clone("owner/extra")
+    computer.chat("Owner/Secret", "main")
+    with Session(computer.engine) as session, session.begin():
+        row = session.get_one(AgentConversationModel, "chat-1")
+        row.extra_repositories = [{"repository": "owner/extra", "repo_branch": None}]
+    before = computer.report()["repositories"]
+    assert [row["name"] for row in before] == (["owner/extra", "Owner/Secret"] if cloned else ["Owner/Secret"])
+    _hide(computer, "chat-1")
     assert computer.report()["repositories"] == []
+    old = {"repository_id": before[-1]["repository_id"], "branch": "main"}
+    assert computer.refusal(folder_id=None, repository=old) == "repository_not_allowed"
+    limits = policy.read_limits(computer.engine, USER)
+    found = capabilities.repository_folder(
+        computer.engine, limits, old["repository_id"], computer_id=COMPUTER, secret=TEST_SECRET
+    )
+    assert found is None
+    # One chat that the phone may see is enough.
+    computer.chat("owner/secret", "main", "chat-2")
+    assert [row["name"] for row in computer.report()["repositories"]] == ["owner/secret"]
+
+
+def test_the_entry_for_the_clones_covers_a_clone_with_no_chat(computer: Computer) -> None:
+    """The person approved all repositories that Skynet clones, and hid no chat of this one."""
+    computer.approve_clones()
+    computer.clone("owner/alone")
+    computer.limit(all_chats=False)
+    assert [row["name"] for row in computer.report()["repositories"]] == ["owner/alone"]
 
 
 # --- The start ---
@@ -812,6 +942,7 @@ class Desk:
             start=self.start,
             signed_in=capabilities.known_sign_in,
             clone=lambda choice: self.cloned.append(choice.repository),
+            check_limits=lambda: None,
         )
         result = await new_chat.start_chat(USER, phone, body, steps)
         if result.code == Code.OK:
@@ -1267,6 +1398,71 @@ async def test_a_limit_that_falls_before_the_store_wins(
     answer = await phoned.phone.ask("new_chat.start", body)
     expected = ("not_allowed", "mode_above_limit") if limit == "mode" else ("failed", "folder_not_allowed")
     assert (answer["code"], answer["reason"]) == expected
+    assert (phoned.new_chats(), phoned.world.calls) == ([], [])
+
+
+@pytest.mark.parametrize("change", ["phone", "clones", "off"])
+async def test_a_limit_that_falls_before_the_clone_stops_it(
+    phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    """The computer asks the limits directly before it clones, and does not hold back changes during the clone."""
+    wanted = await phoned.approve_clones(monkeypatch)
+    body = await phoned.body(folder_id=None, repository=wanted)
+    cloned: list[bool] = []
+    choose = new_chat._choose
+
+    def lower(*arguments: Any) -> Any:
+        """Change a limit after the choices are checked."""
+        choice = choose(*arguments)
+        with Session(phoned.world.engine) as session, session.begin():
+            if change == "phone":
+                session.query(RemoteControlPhoneModel).delete()
+            elif change == "clones":
+                session.query(RemoteControlFolderModel).filter_by(kind="clones").delete()
+            else:
+                session.get_one(RemoteControlLimitsModel, USER).enabled = False
+        return choice
+
+    monkeypatch.setattr(new_chat, "_choose", lower)
+    monkeypatch.setattr(workspace, "ensure_clone", lambda *_: cloned.append(True))
+    phoned.phone.command("new_chat.start", body)
+    log = await until(
+        lambda: [
+            row
+            for row in phoned.world.rows(RemoteControlCommandModel)
+            if row.result and row.command == "new_chat.start"
+        ]
+    )
+    assert log[0].result == ("failed" if change == "clones" else "not_allowed")
+    assert cloned == []
+    assert phoned.new_chats() == []
+
+
+async def test_a_limit_can_change_during_the_clone(phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long clone does not hold the switch of the person, and the chat then does not start."""
+    wanted = await phoned.approve_clones(monkeypatch)
+    body = await phoned.body(folder_id=None, repository=wanted)
+    cloning, go_on = threading.Event(), threading.Event()
+
+    def clone(*_args: Any) -> None:
+        """Clone for a long time."""
+        cloning.set()
+        assert go_on.wait(10)
+
+    monkeypatch.setattr(workspace, "ensure_clone", clone)
+    phoned.phone.command("new_chat.start", body)
+    await asyncio.to_thread(cloning.wait, 10)
+    try:
+        await asyncio.wait_for(phoned.world.change(enabled=False), 5)
+    finally:
+        go_on.set()
+    await until(
+        lambda: [
+            row
+            for row in phoned.world.rows(RemoteControlCommandModel)
+            if row.result and row.command == "new_chat.start"
+        ]
+    )
     assert (phoned.new_chats(), phoned.world.calls) == ([], [])
 
 

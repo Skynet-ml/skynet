@@ -53,12 +53,14 @@ _ANTIGRAVITY = "antigravity"
 _LOW_PERCENT = 80
 _PLATFORMS = {"darwin": "macos", "win32": "windows"}
 _EMAIL = re.compile(r"[^\s@<>()]+@[^\s@]+\.[^\W\d_]{2,}")
-# A path up to its last separator. A model server can list a file, and the catalog takes the first "/" away.
-_PATH = re.compile(
-    r"(?:^|(?<=[\s:(\"'=/]))(?:(?:~|[A-Za-z]:)?[\\/](?=\S)|(?:Users|home|root|private|var|tmp|mnt|opt|srv|Volumes)[\\/])"
-    r"(?:.*[\\/])?",
-    re.DOTALL,
-)
+# Between the parts of a path, also in the forms of a URL and with signs that look the same.
+_SEPARATOR = re.compile(r"[\\/\u2044\u2215\u29f8\uff0f\uff3c]|%2f|%5c", re.IGNORECASE)
+_LAST_PART = re.compile(r"[^\W_][\w.+:-]*")
+_NAME = r"[A-Za-z0-9][A-Za-z0-9._+:-]*"
+# The prefix that Skynet gives and one name. A name with a "/" can be a path without its first sign.
+_ONE_NAME = re.compile(rf"{_NAME}/{_NAME}")
+# OpenRouter's own catalog has only ``org/name``.
+_CATALOG_NAME = re.compile(rf"(?:openrouter::)?openrouter/{_NAME}/{_NAME}")
 # A person can paste a whole key into the name of a key, also one of a form that nobody knows.
 _LONG_RUN = re.compile(r"(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,}")
 
@@ -105,8 +107,10 @@ class Model:
     modes: tuple[str, ...]
     plan: bool
     cli_id: str | None = None
-    # The provider of the saved key that pays.
-    key_provider: str | None = None
+    # The opaque id of the saved key that pays. A model of a key has none when no key works.
+    key_id: str | None = None
+    # Whether the name comes from OpenRouter's catalog, and not from a CLI or a server of the person.
+    from_catalog: bool = False
 
 
 @dataclass(frozen=True)
@@ -157,12 +161,30 @@ def _shown(text: str | None, fallback: str, *, typed: bool = False) -> str:
         typed: Whether a person typed the text, so that a long run of letters and digits can be a key.
 
     Returns:
-        One short line. Of a path, only the last part stays.
+        One short line. Of a text with parts, as a path has them, only the last part stays, and only as one name.
     """
-    safe = safe_failure_text(_PATH.sub("", text or ""))[:_NAME_CHARS].strip()
-    if not safe or REDACTED_CREDENTIAL in safe or _EMAIL.search(safe) or (typed and _LONG_RUN.search(safe)):
+    text = text or ""
+    if REDACTED_CREDENTIAL in safe_failure_text(text) or _EMAIL.search(text) or (typed and _LONG_RUN.search(text)):
         return fallback
-    return safe
+    parts = _SEPARATOR.split(text)
+    if len(parts) > 1:
+        text = next((part for part in reversed(parts) if part.strip()), "").strip(" \t'\")]}>.,;|")
+        if _LAST_PART.fullmatch(text) is None:
+            return fallback
+    return safe_failure_text(text)[:_NAME_CHARS].strip() or fallback
+
+
+def _is_harmless(model: Model) -> bool:
+    """Tell whether the phone may see the real value of a model.
+
+    Args:
+        model: The model.
+
+    Returns:
+        True only for one name after the prefix of Skynet, or for a name of OpenRouter's catalog.
+    """
+    known = _ONE_NAME.fullmatch(model.value) or (model.from_catalog and _CATALOG_NAME.fullmatch(model.value))
+    return bool(known) and _is(model.value, MODEL) and _shown(model.value.rpartition("/")[2], "") != ""
 
 
 def _is(value: str | None, schema: Mapping[str, Any]) -> bool:
@@ -234,13 +256,17 @@ def read_choices(
     """
     opaque = partial(_opaque, secret, computer_id, limits.username)
     clis = [cli for cli in registry.known_clis() if _is(cli.id, ID)][:_MAX_CLIS]
+    vault = ProviderKeyVault(engine=engine)
+    # The run path uses this one key of each provider.
+    paying = {key.provider: key for key in vault.run_keys(limits.username, verified_only=True)}
+    own = [_cli_model(cli, row) for cli in clis for row in cli.rows]
     models: dict[str, Model] = {}
-    for model in [*(_cli_model(cli, row) for cli in clis for row in cli.rows), *map(_menu_model, menu)]:
+    for model in [*own, *(_menu_model(row, paying.get(row.byok_provider or "")) for row in menu)]:
         if model is None:
             continue
-        # A model server can name a model with a path, and a CLI with a sign that the contract does not take.
-        plain = _is(model.value, MODEL) and _shown(model.value, "") == model.value
-        model_id = model.value if plain else opaque("model", model.value)
+        model_id = model.value if _is_harmless(model) else opaque("model", model.value)
+        if model.key_id is not None:
+            model = replace(model, key_id=opaque("key", model.key_id))
         if len(models) < _MAX_MODELS:
             models.setdefault(model_id, replace(model, id=model_id))
     return Choices(
@@ -255,9 +281,7 @@ def read_choices(
             for account in _accounts(cli.id)
         },
         keys={
-            opaque("key", key.id): key
-            for key in ProviderKeyVault(engine=engine).list_keys(limits.username).keys[:_MAX_ROWS]
-            if not key.disabled
+            opaque("key", key.id): key for key in vault.list_keys(limits.username).keys[:_MAX_ROWS] if not key.disabled
         },
         folders={
             folder.id: folder.path
@@ -299,18 +323,19 @@ def _cli_model(cli: KnownCli, row: Mapping[str, Any]) -> Model:
     )
 
 
-def _menu_model(row: CatalogModel) -> Model | None:
+def _menu_model(row: CatalogModel, key: ProviderKeyView | None) -> Model | None:
     """Read a model that Skynet's own agent runs on a saved key or on credit.
 
     Args:
         row: The menu row.
+        key: The working key of the row's provider, or ``None``.
 
     Returns:
-        The model, still without its id, or ``None`` when no chat can run it: the router takes a model of a key only
+        The model, still without its id and with the real id of its key, or ``None`` when no chat can run it: the router takes a model of a key only
         with the name of the key in front.
     """
-    key = row.byok_provider
-    if not row.available or (key and not row.value.startswith(f"{key}::")):
+    provider = row.byok_provider
+    if not row.available or (provider and not row.value.startswith(f"{provider}::")):
         return None
     efforts = tuple(level for level in row.reasoning_efforts or [] if _is(level, EFFORT))
     default = row.default_reasoning_effort
@@ -318,7 +343,7 @@ def _menu_model(row: CatalogModel) -> Model | None:
         id="",
         value=row.value,
         label=_shown(row.display_name or row.label, "Model"),
-        paid_by="own_key" if key else "skynet_credit",
+        paid_by="own_key" if provider else "skynet_credit",
         efforts=efforts,
         default_effort=default if default in efforts else None,
         # Nothing on this computer knows it, and to ask would be one request for each model.
@@ -326,7 +351,9 @@ def _menu_model(row: CatalogModel) -> Model | None:
         modes=tuple(ChatMode),
         # Skynet's own agent has no plan mode.
         plan=False,
-        key_provider=key,
+        key_id=key.id if key else None,
+        # A key with an own endpoint lists what that server names, also under the name of OpenRouter.
+        from_catalog=not provider or (key is not None and not key.api_base),
     )
 
 
@@ -348,6 +375,9 @@ def _accounts(provider_id: str) -> list[CliAccount]:
 def _repositories(engine: Engine, limits: Limits) -> list[Repository]:
     """List the repositories that this computer knows, when the person approved the clones for the phone.
 
+    The entry for the clones covers each repository that Skynet clones, also a clone that no chat uses. But the person
+    can hide chats, so a repository whose chats are all hidden from the phone stays hidden, with its clone.
+
     A chat works in the clone as it is, so a clone has only the branch that it is on. A repository with no clone has
     the branches of the user's chats, because a question to GitHub can open a window of the keychain.
 
@@ -359,26 +389,42 @@ def _repositories(engine: Engine, limits: Limits) -> list[Repository]:
         The repositories by name.
     """
     state, names, branches = settings.local_state_dir, dict[str, str](), dict[str, list[str]]()
-    if not state or all(folder.kind != "clones" for folder in limits.folders):
+    if not state or not limits.enabled or all(folder.kind != "clones" for folder in limits.folders):
         return []
     query = (
-        select(AgentConversationModel)
+        select(
+            AgentConversationModel.id,
+            AgentConversationModel.repository,
+            AgentConversationModel.repo_branch,
+            AgentConversationModel.extra_repositories,
+        )
         .where(AgentConversationModel.username == limits.username, AgentConversationModel.repo_provider == "github")
         .order_by(AgentConversationModel.updated_at.desc())
-        .limit(_MAX_REPOSITORIES)
     )
+    hidden: set[str] = set()
     with Session(engine) as session:
-        for row in session.scalars(query):
-            if row.repository and limits.allows_chat(row):
-                key = row.repository.lower()
-                names.setdefault(key, row.repository)
+        for chat_id, repository, branch, extras in session.execute(query):
+            used = [
+                (repository, branch),
+                *((extra.get("repository"), extra.get("repo_branch")) for extra in extras or []),
+            ]
+            for name, on in used:
+                if not name:
+                    continue
+                key = name.lower()
+                if not limits.chats.get(chat_id, limits.all_chats):
+                    hidden.add(key)
+                    continue
+                names.setdefault(key, name)
                 known = branches.setdefault(key, [])
-                if row.repo_branch and row.repo_branch not in known:
-                    known.append(row.repo_branch)
+                if on and on not in known:
+                    known.append(on)
+    hidden -= names.keys()
     # The names of the folders are in lower case, so the name from a chat wins.
     for folder in Path(state, CLONES_FOLDER).glob("*/*"):
         name = f"{folder.parent.name}/{folder.name}"
-        names.setdefault(name.lower(), name)
+        if name.lower() not in hidden:
+            names.setdefault(name.lower(), name)
     found = []
     for key, name in names.items():
         try:
@@ -524,13 +570,14 @@ def _model_rows(models: Iterable[Model]) -> list[dict[str, Any]]:
             "plan_mode": model.plan,
             **({"cli_id": model.cli_id} if model.cli_id else {}),
             **({"default_effort": model.default_effort} if model.default_effort else {}),
+            **({"key_id": model.key_id} if model.key_id else {}),
         }
         for model in models
     ]
 
 
 def chat_models(choices: Choices, value: str | None) -> dict[str, Any]:
-    """Write the models that a present chat can change to, for ``controls.read``.
+    """Write the models that a present chat can change to, for ``controls.read`` (SKY-1728).
 
     A chat of a CLI stays with that CLI, and a chat of Skynet's own agent stays with that agent. The real value of a
     model that the phone then sends is ``choices.models[id].value``.
@@ -671,9 +718,7 @@ def resolve(
         answer = signed_in(model.cli_id, account)
         if _is_signed_out(model.cli_id, answer):
             raise ChoiceError("cli_signed_out")
-    if model.key_provider is not None and not any(
-        key.provider == model.key_provider and key.status == STATUS_VERIFIED for key in choices.keys.values()
-    ):
+    if model.paid_by == "own_key" and model.key_id is None:
         raise ChoiceError("key_not_working")
     return Choice(
         model=model,
@@ -743,4 +788,6 @@ def _account(choices: Choices, model: Model, account_id: str | None) -> CliAccou
         raise ChoiceError("account_not_found")
     if account.paused:
         raise ChoiceError("account_paused")
+    if registry.account_lacks_model(account.provider_id, account.id, model.value):
+        raise ChoiceError("model_not_found")
     return account

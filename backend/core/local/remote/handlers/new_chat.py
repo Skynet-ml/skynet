@@ -30,7 +30,7 @@ from .. import capabilities, policy
 from ..capabilities import Choice, ChoiceError, Choices
 from ..policy import LimitError, Limits
 from ..turns import RemoteTurn
-from .base import CommandContext, GroupHandler, Run, Services
+from .base import CommandContext, GroupHandler, Run
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +163,8 @@ class Steps:
     sync_keys: Callable[[], None]
     # Runs the message of :meth:`NewChat.request_fields` as the chat route does, and returns after it is stored.
     start: Callable[[NewChat], Awaitable[None]]
+    # Asks the limits again, and raises ``LimitError``.
+    check_limits: Callable[[], None]
     signed_in: Callable[[str, cli_accounts.CliAccount | None], bool | None] = ask_sign_in
     clone: Callable[[Choice], None] = clone
 
@@ -234,7 +236,7 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
         try:
             choice = await asyncio.to_thread(_choose, body, steps)
             if choice.repository is not None:
-                await asyncio.to_thread(steps.clone, choice)
+                await asyncio.to_thread(_clone, choice, steps)
             await steps.start(
                 NewChat(
                     chat_id=chat_id,
@@ -261,6 +263,23 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
     return started
 
 
+def _clone(choice: Choice, steps: Steps) -> None:
+    """Clone the repository directly after a new check of the limits.
+
+    Both are in one call, because a change of a limit can cancel the task only between two calls. The clone can take
+    minutes, so it does not hold back a change. The start asks the limits again before it stores the message.
+
+    Args:
+        choice: The choice, with a repository.
+        steps: What the start calls.
+
+    Raises:
+        LimitError: A limit changed after the choices were checked.
+    """
+    steps.check_limits()
+    steps.clone(choice)
+
+
 def _choose(body: Mapping[str, Any], steps: Steps) -> Choice:
     """Check the choices, after a sync of the keys when a saved key can pay.
 
@@ -277,7 +296,7 @@ def _choose(body: Mapping[str, Any], steps: Steps) -> Choice:
     choices = steps.read()
     model = choices.models.get(body["model"])
     # A model that is not there can be one of a key that is new on the phone.
-    if model is None or model.key_provider is not None:
+    if model is None or model.paid_by == "own_key":
         steps.sync_keys()
         choices = steps.read()
     return capabilities.resolve(choices, body, signed_in=steps.signed_in)
@@ -287,17 +306,6 @@ class Handler(GroupHandler):
     """The handler of the group ``new_chat``."""
 
     group = "new_chat"
-
-    def __init__(self, services: Services) -> None:
-        """Start with no known repository.
-
-        Args:
-            services: The services.
-        """
-        super().__init__(services)
-        # The place of each repository id. An id always means one place, so the second look, which holds back the
-        # changes of the limits, does not read the disk again.
-        self._places: dict[str, str] = {}
 
     def commands(self) -> Mapping[str, Run]:
         """Return the report and the start."""
@@ -316,13 +324,10 @@ class Handler(GroupHandler):
         wanted = command.body.get("repository")
         if wanted is None:
             return None
-        repository_id, computer = wanted["repository_id"], self.services.computer
-        place = self._places.get(repository_id) or capabilities.repository_folder(
-            self.services.engine, limits, repository_id, computer_id=computer.id(), secret=computer.id_key()
+        computer = self.services.computer
+        return capabilities.repository_folder(
+            self.services.engine, limits, wanted["repository_id"], computer_id=computer.id(), secret=computer.id_key()
         )
-        if place is not None:
-            self._places[repository_id] = place
-        return place
 
     def limit_refused(self, error: LimitError, command: Command) -> Result:
         """Say which choice of a start is outside the limits.
@@ -405,7 +410,13 @@ class Handler(GroupHandler):
                 )
             )
 
+        def check_limits() -> None:
+            """Ask the limits again, after each change that runs now."""
+            with context.commit(context.body["permission_mode"]):
+                pass
+
         steps = Steps(
+            check_limits=check_limits,
             read=lambda: self._read(policy.read_limits(engine, username)),
             is_stored=partial(is_stored, engine, username),
             sync_keys=partial(sync_keys, engine, username),
