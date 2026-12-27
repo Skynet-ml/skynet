@@ -9,7 +9,7 @@ private let messages = ProtocolVectors.shared
 /// The message vectors that Python made.
 private struct ProtocolVectors: Decodable, Sendable {
     struct Command: Decodable, Sendable {
-        let type, group, key, body, signed_bytes, plaintext: String
+        let type, group, key, body, signed_bytes, plaintext, result: String
         let ids, optional_ids: [String]
     }
 
@@ -209,13 +209,14 @@ private struct SwiftCommands: Codable {
         for text in messages.from_computer.first(where: { $0.name == "start" })!.texts {
             if let message = try await phone.receive(text) { incoming.append(message) }
         }
-        guard case .ready(let limits, let version) = incoming[0], case .result(let snapshot) = incoming[1],
+        guard case .ready(let limits, let version, let features) = incoming[0], case .result(let snapshot) = incoming[1],
             case .result(let refused) = incoming[2], case .events(let events, _) = incoming[3]
         else {
             Issue.record("Other messages")
             return
         }
         #expect(version == "1.0.0")
+        #expect(features.isEmpty)
         #expect(limits.highestMode == "supervised")
         struct Snapshot: Decodable { let approvals: [RemoteApproval] }
         #expect(snapshot.error == nil)
@@ -227,6 +228,39 @@ private struct SwiftCommands: Codable {
         let output = events.first { $0.type == "terminal.output" }
         #expect(output?.skipped == 1)
         #expect(output?.data == "text")
+        #expect(output?.shellID == "id-1")
+        let queue = events.first { $0.type == "chat.queue" }?.queue
+        #expect(queue?.held == true)
+        #expect(queue?.messages.first?.id == "id-1")
+        #expect(queue?.messages.first?.permissionMode == "supervised")
+        #expect(events.contains { $0.type == "chat.removed" && $0.chatID == "id-1" })
+        let progress = events.first { $0.type == "new_chat.progress" }
+        #expect(progress?.clientTurnID == "id-1")
+        #expect(progress?.step == "clone")
+    }
+
+    @Test func readsTheStateOfACommand() throws {
+        let sample = try #require(messages.commands.first { $0.type == "command.status" })
+        let read = try JSONDecoder().decode(RemoteCommandStatus.self, from: Data(sample.result.utf8))
+        #expect(read.state == .done)
+        #expect(read.ids?["turn_id"] == "id-1")
+        let short = Data("{\"state\":\"not_known\"}".utf8)
+        #expect(try JSONDecoder().decode(RemoteCommandStatus.self, from: short).state == .notKnown)
+        let command = try RemoteCommand(.chatsQueue, chatID: "c", body: ["client_turn_id": "t", "text": "x"])
+        let question = try RemoteCommand.status(of: command)
+        #expect(question.type == .commandStatus)
+        #expect(String(decoding: question.body, as: UTF8.self) == "{\"command_id\":\"\(command.id)\"}")
+        #expect(question.id != command.id)
+    }
+
+    @Test func aNewFieldGoesOnlyToAComputerThatListsIt() async throws {
+        let phone = try await channel()
+        _ = try await phone.receive(readyText)
+        let command = try RemoteCommand(.chatsCompact, chatID: "c", body: ["focus": "tests"], feature: "compact_focus")
+        await #expect(throws: RemoteControlError.updateComputer) { try await phone.send(command) }
+        // The refused command used no counter.
+        var head = try await head(of: phone.send(RemoteCommand(.chatsList)), with: vectors.computerSession())
+        #expect(try head.integer("counter") == 1)
     }
 
     @Test func noCommandBeforeTheTimeOfTheComputer() async throws {
