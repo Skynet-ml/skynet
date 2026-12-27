@@ -28,6 +28,8 @@ struct ProviderKeysChatTests {
     /// The keys as the app knows them now.
     private final class Saved {
         var keys: [ProviderKey]?
+        /// How many turns the composer told as accepted.
+        var accepted = 0
     }
 
     private let server = FakeTurnServer()
@@ -63,6 +65,7 @@ struct ProviderKeysChatTests {
         let composer = ChatComposer(
             chat: chat, client: server.client(), locale: { "en" }, timeZone: { "UTC" },
             keys: { [saved] in saved.keys })
+        composer.onTurnAccepted = { [saved] in saved.accepted += 1 }
         composer.start()
         await chatEventually("loaded") { chat.state.phase == .ready }
         return composer
@@ -142,6 +145,7 @@ struct ProviderKeysChatTests {
         #expect(composer.action == .send)
         await composer.tap()
         #expect(server.sends.map { $0["model"] } == [.string("openai::openai/gpt-x")])
+        #expect(saved.accepted == 1)
         composer.stop()
     }
 
@@ -339,10 +343,12 @@ struct ProviderKeysChatTests {
         #expect(composer.state.notice == .keepsModel(first?.keyName))
         #expect(composer.state.model == first)
         #expect(composer.state.text == "Hello")
+        #expect(saved.accepted == 0)
         await composer.tap()
         #expect(server.sends.count == before.count + 1)
         #expect(models == [first?.id])
         #expect(server.ids("Hello").count == 1 && server.charges == 1)
+        #expect(saved.accepted == 1)
         composer.stop()
     }
 
@@ -356,6 +362,7 @@ struct ProviderKeysChatTests {
         #expect(composer.chat.state.conversationID == "c-1")
         #expect(models == [onKey.id])
         #expect(server.ids("Hello").count == 1 && server.charges == 1)
+        #expect(saved.accepted == 1)
         #expect(composer.state.text == "")
         composer.stop()
     }
@@ -390,10 +397,12 @@ struct ProviderKeysChatTests {
         #expect(composer.state.notice == .keyRefused("OpenAI"))
         #expect(composer.state.model == onKey)
         #expect(composer.action == (isKeyDeleted ? .none(.keyDeleted("OpenAI")) : .send))
+        #expect(saved.accepted == 0)
         composer.setModel(nil)
         await composer.tap()
         #expect(server.sends.last?["model"] == nil)
         #expect(server.ids("Hello").count == 1 && server.charges == 1)
+        #expect(saved.accepted == 1)
         #expect(composer.state.text == "")
         composer.stop()
     }
@@ -483,6 +492,7 @@ struct ProviderKeysChatTests {
         server.emit("error", #"{"error":"Server text","code":"agent.own_key.failed"}"#)
         await chatEventually("failed") { composer.state.notice != nil }
         #expect(composer.state.notice == .keyTurnFailed("OpenAI"))
+        #expect(saved.accepted == 1)
         composer.stop()
     }
 

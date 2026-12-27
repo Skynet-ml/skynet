@@ -88,7 +88,9 @@ struct ProviderKeysView: View {
         } message: { asked in
             Text(verbatim: questionText(asked.question, asked.key))
         }
+        .closesForNewScreen($isAsking)
         .sheet(isPresented: $isAddOpen) { ProviderKeyAddView(model: model) }
+        .closesForNewScreen($isAddOpen)
         .hiddenInAppSwitcher()
     }
 

@@ -73,14 +73,17 @@ final class ChatPages {
     private let history: ChatHistoryClient
     private let client: ChatClient
     private let keys: ProviderKeysModel?
+    private let onTurnAccepted: () -> Void
     private var pages: [ChatPageStore] = []
     /// The person's picks, by the chat's id. A chat that opens again must not change who pays without a word.
     private var picks: [String: ChatModelPick] = [:]
 
     init(
-        host: URL, connection: any ChatRequestSender & EventStreamConnection, keys: ProviderKeysModel? = nil
+        host: URL, connection: any ChatRequestSender & EventStreamConnection, keys: ProviderKeysModel? = nil,
+        onTurnAccepted: @escaping () -> Void = {}
     ) {
         self.keys = keys
+        self.onTurnAccepted = onTurnAccepted
         history = ChatHistoryClient(host: host, sender: connection)
         client = ChatClient(host: host, streams: connection, sender: connection)
     }
@@ -102,6 +105,7 @@ final class ChatPages {
         if let page = pages.first(where: { $0.id == id }) { return page }
         let page = ChatPageStore(id: id, make(), client: client, history: history, keys: keys)
         if let pick = id.flatMap({ picks[$0] }) { page.composer.restore(pick) }
+        page.composer.onTurnAccepted = onTurnAccepted
         pages.append(page)
         return page
     }

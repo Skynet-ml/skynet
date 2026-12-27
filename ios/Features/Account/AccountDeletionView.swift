@@ -51,5 +51,6 @@ struct AccountDeletionView: View {
         .overlay { if model.isWorking { WorkingIndicator() } }
         .background(ColorTokens.background.color)
         .interactiveDismissDisabled(model.isWorking)
+        .closesForNewScreen(Binding(get: { !model.isWorking }, set: { if !$0 { dismiss() } }))
     }
 }

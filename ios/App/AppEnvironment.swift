@@ -7,4 +7,6 @@ struct AppEnvironment: Sendable {
     let makeSignInFlow: @Sendable () -> SignInFlow
     /// `CFBundleShortVersionString`.
     let appVersion: String
+    var notificationSystem: any NotificationSystem = AppNotificationSystem()
+    var notificationStore: any NotificationStore = AppNotificationStore()
 }

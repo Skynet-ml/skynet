@@ -23,6 +23,7 @@ struct TabsView: View {
             } label: {
                 Label(Localized.text("mobile.tab.inbox"), systemImage: "tray")
             }
+            .badge(session.inbox.snapshot.unread ?? 0)
             Tab(value: AppSession.Tab.account) {
                 AccountTab(session: session, signOut: signOut)
             } label: {

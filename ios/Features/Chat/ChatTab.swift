@@ -29,7 +29,9 @@ private struct ChatRoot: View {
         self.session = session
         _list = State(
             initialValue: ChatListStore(ChatListModel(client: ChatHistoryClient(host: host, sender: connection))))
-        _pages = State(initialValue: ChatPages(host: host, connection: connection, keys: session.keys))
+        _pages = State(initialValue: ChatPages(
+            host: host, connection: connection, keys: session.keys,
+            onTurnAccepted: { [weak session] in session?.chatTurnStarted() }))
     }
 
     private static func connection(
@@ -53,7 +55,7 @@ private struct ChatRoot: View {
                     }
                 }
                 .navigationDestination(for: ChatPageStore.self) { page in
-                    ChatPageView(page: page, balance: session.balance)
+                    ChatPageView(page: page, session: session)
                         // Another chat at the same place starts its own work.
                         .id(page)
                 }
@@ -71,7 +73,7 @@ private struct ChatRoot: View {
 /// One chat: its transcript, with the composer below it.
 private struct ChatPageView: View {
     let page: ChatPageStore
-    let balance: BalanceModel
+    let session: AppSession
     @Environment(Connectivity.self) private var connectivity
 
     var body: some View {
@@ -81,12 +83,13 @@ private struct ChatPageView: View {
                 ChatComposerView(page: page).layoutPriority(1)
             }
         }
+        .notificationTarget(page.id.map(PushTarget.chat), in: session)
         .chatWhileOnScreen(start: { page.composer.start() }, stop: { page.composer.stop() })
         .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
             page.composer.chat.networkChanged(isOnline: !isOffline)
         }
         .onChange(of: page.input.state.notice) { _, notice in
-            if notice == .emptyBalance { Task { await balance.load() } }
+            if notice == .emptyBalance { Task { await session.balance.load() } }
             if notice?.isAboutKey == true { Task { await page.keys?.flow.load() } }
         }
         .task(id: page.input.state.model?.keyProvider) {
