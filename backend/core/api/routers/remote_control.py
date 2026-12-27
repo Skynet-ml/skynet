@@ -35,7 +35,7 @@ from ...notifications.catalog import PHONE_PAIRED
 from ...notifications.dispatch import notify
 from ...notifications.email_render import absolute_url
 from ...remote_control import registry
-from ...remote_control.pairing import MAX_PHONE_NAME_CHARACTERS, RemoteControlError, _read_phone_name
+from ...remote_control.pairing import MAX_PHONE_NAME_CHARACTERS, RemoteControlError, read_phone_name
 from ...remote_control.relay import MAX_BATCH_MESSAGES, Relay, RelayStore, RelayStream
 from ...storage.models import RemotePhoneModel
 from .. import phone_auth
@@ -63,7 +63,7 @@ def _contract_phone_name(value: str) -> str:
         ValueError: The contract refuses the name.
     """
     try:
-        return _read_phone_name(value)
+        return read_phone_name(value)
     except RemoteControlError as error:
         raise ValueError("a phone name needs the form of the pairing contract") from error
 
@@ -248,6 +248,10 @@ class ComputerWithPhones(BaseModel):
     platform: str = Field(description="`mac` or `windows`.")
     enabled: bool = Field(description="Whether phone control is on. False for a computer that signed out.")
     signed_out: bool = Field(description="True when the sign-in of the computer ended.")
+    removed: bool = Field(
+        description="True when the computer was removed, or has a new key. It comes only with phones that it did not "
+        "delete yet, for 24 hours at most, and nobody can remove it again."
+    )
     last_seen_at: datetime
     phones: list[PairedPhone]
 
@@ -545,7 +549,8 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
                     name=computer.name,
                     platform=computer.platform,
                     enabled=computer.enabled and computer.id not in signed_out,
-                    signed_out=computer.id in signed_out,
+                    signed_out=computer.id in signed_out and not registry.is_detached(computer),
+                    removed=registry.is_detached(computer),
                     last_seen_at=as_utc(computer.last_seen_at),
                     phones=[
                         PairedPhone(

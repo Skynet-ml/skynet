@@ -548,7 +548,9 @@ async function followTurn(
       } catch {
         // The connection broke, or it was silent for too long.
       }
-      if (signal?.aborted || over) return;
+      if (signal?.aborted) return;
+      // A turn that another tab stopped has no `done` or `error`, and the saved chat shows how it ended.
+      if (over) return await gone();
       // A first request that fails at once with the network up shows the error and the manual retry, as in the
       // Mac app. That retry keeps the message's id, so it takes the turn if the server started one.
       if (!answered && !joining && failures === 1 && !last && !offlineBeforeSend && !offline()) return lost();

@@ -433,8 +433,8 @@ def test_a_payload_never_holds_private_text(engine: Engine, servers: dict[str, _
     apns._queue.join()
 
     bodies = [request.body.decode() for request in servers["production"].requests]
-    # Three default events, each event but news on the channel, and the failed run.
-    assert len(bodies) == 3 + 6 + 1
+    # Six default events, each event but news on the channel, and the failed run.
+    assert len(bodies) == 6 + 9 + 1
     for body in bodies:
         assert set(json.loads(body)) == {"aps", "path"}
         assert set(json.loads(body)["aps"]) == {"alert", "badge", "thread-id"}
@@ -453,7 +453,7 @@ def test_the_text_is_in_the_language_of_the_phone(
         _send(event_type=event_type)
     messages = json.loads((CATALOG_PATH.parent / f"{locale}.json").read_text(encoding="utf-8"))["messages"]
     alerts = [json.loads(request.body)["aps"]["alert"] for request in servers["production"].requests]
-    assert len(alerts) == 12
+    assert len(alerts) == 18
     for number, event_type in enumerate(PUSH_TEXTS):
         named, plain = alerts[2 * number : 2 * number + 2]
         assert named["title"] == messages[f"email.event.{event_type}.headline"].replace("{title}", "Bot")

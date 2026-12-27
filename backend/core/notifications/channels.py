@@ -27,7 +27,7 @@ from ..i18n import t_locale
 from ..storage.models import PushSubscriptionModel, SlackConnectionModel
 from . import slack
 from .apns import send_push
-from .catalog import CHROME, EMAIL, IOS, MACOS, SLACK
+from .catalog import CHAT_EVENTS, CHAT_PATH, CHROME, EMAIL, IOS, MACOS, SLACK
 from .comms import mailable, resolve_email, send_mail
 from .email_render import EMAIL_LOCALE, FRONTEND_URL, render_notification_email
 from .email_render import EVENT_TYPES as EMAIL_EVENT_TYPES
@@ -222,12 +222,14 @@ class ChromeChannel(NotificationChannel):
         data = json.dumps(push_payload(delivery), ensure_ascii=False)
         sent = False
         live = 0
-        with Session(engine) as session:
+        with Session(engine, expire_on_commit=False) as session:
             subscriptions = list(
                 session.scalars(
                     select(PushSubscriptionModel).where(PushSubscriptionModel.username == delivery.username)
                 )
             )
+            # Give the connection back: a push service that hangs must not hold one of the app's few.
+            session.commit()
             for subscription in subscriptions:
                 try:
                     webpush(
@@ -286,7 +288,7 @@ class SlackChannel(NotificationChannel):
         engine = notification_engine()
         if not slack.slack_configured() or engine is None:
             return "unavailable"
-        with Session(engine) as session:
+        with Session(engine, expire_on_commit=False) as session:
             row = session.get(SlackConnectionModel, delivery.username)
             if row is None or row.status != slack.STATUS_CONNECTED:
                 return "unavailable"
@@ -296,6 +298,8 @@ class SlackChannel(NotificationChannel):
                 slack.mark_broken(row, "invalid_auth")
                 session.commit()
                 return "unavailable"
+            # As in the Chrome channel: Slack can hang, and the connection goes back first.
+            session.commit()
             try:
                 facts = {key: value for key, value in delivery.facts.items() if key in _EMAIL_FACT_KEYS}
                 text, blocks = slack.message_blocks(
@@ -362,11 +366,14 @@ class IosChannel(NotificationChannel):
             ``"failed"`` when too many pushes wait.
         """
         score = delivery.facts.get("score")
+        link = delivery.link or "/"
+        # The pushes of one chat group under its id.
+        chat_id = link.removeprefix(CHAT_PATH) if delivery.event_type in CHAT_EVENTS else None
         return send_push(
             delivery.username,
             delivery.event_type,
-            delivery.link or "/",
-            delivery.optimization_id or delivery.link or delivery.event_type,
+            link,
+            chat_id or delivery.optimization_id or delivery.link or delivery.event_type,
             name=delivery.title,
             score=score if isinstance(score, int | float) and not isinstance(score, bool) else None,
         )

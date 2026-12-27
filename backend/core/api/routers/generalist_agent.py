@@ -84,6 +84,7 @@ from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...models import ModelConfig
+from ...notifications.catalog import APPROVAL_NEEDED, QUESTION
 from ...service_gateway.agents import compaction
 from ...service_gateway.agents.approval_choices import DECLINE_NOTE_MAX_CHARS, ApprovalScope, post_approval_choice
 from ...service_gateway.agents.attachment_sandbox import (
@@ -295,7 +296,15 @@ from .setup_draft import (
     hold_agent_setup_lock,
     release_agent_setup_lock,
 )
-from .turn_events import TURN_END, TurnLog, join_running_turn, owns_turn, uses_turn_log
+from .turn_events import (
+    TURN_END,
+    TurnLog,
+    TurnNotices,
+    join_running_turn,
+    owns_turn,
+    read_chat_notices,
+    uses_turn_log,
+)
 
 logger = logging.getLogger(__name__)
 # A suggestion has a larger prompt than a thinking label, and on a CLI engine a
@@ -3447,6 +3456,7 @@ async def _wrap_with_persistence(
     late_subagents: LateSubagents | None = None,
     turn_end: TurnEnd | None = None,
     turn_id: str | None = None,
+    turn_notices: TurnNotices | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """Mirror upstream SSE events, accumulate state, persist on ``done``.
 
@@ -3496,6 +3506,7 @@ async def _wrap_with_persistence(
         late_subagents: Stores the ends of the subagents that work on after the reply.
         turn_end: Why the turn ended. A cut-off turn stores its open calls by it.
         turn_id: The id with which a client can follow the turn again, or ``None`` when none can.
+        turn_notices: Tells the person that the chat waits or is done, or ``None`` when the turn tells nobody.
 
     Yields:
         The same ``{event, data}`` mappings the SSE serializer expects, with
@@ -3920,12 +3931,19 @@ async def _wrap_with_persistence(
             # so the chat works again only when the last one is answered.
             if name in ("pending_approval", "user_input_request"):
                 waiting_cards.add((name == "user_input_request", data.get("request_id") or data.get("id")))
+                if turn_notices is not None:
+                    turn_notices.waits(
+                        QUESTION if name == "user_input_request" else APPROVAL_NEEDED,
+                        str(data.get("request_id") or data.get("id")),
+                    )
                 await _mark(ACTIVITY_APPROVAL)
             elif name in ("approval_resolved", "approval_expired", "user_input_resolved") or (
                 # A stopped subagent ends its waiting call with no resolve event, while the turn goes on.
                 name == "tool_end" and (False, data.get("id")) in waiting_cards
             ):
                 waiting_cards.discard((name == "user_input_resolved", data.get("request_id") or data.get("id")))
+                if turn_notices is not None:
+                    turn_notices.answered(str(data.get("request_id") or data.get("id")))
                 if not waiting_cards:
                     await _mark(ACTIVITY_WORKING)
             parent = data.get("parent_id")
@@ -4088,6 +4106,10 @@ async def _wrap_with_persistence(
                 await _wait_for_pending_stops(tool_calls)
                 await _do_persist(finished)
                 await _settle()
+                if turn_notices is not None and saved_message_id is not None:
+                    calls = parts[-1].tool_calls
+                    asked = [call["id"] for call in calls if call["tool"] == ASK_USER_TOOL and call["status"] == "done"]
+                    turn_notices.finished(saved_message_id, asked[-1] if ends_on_question("assistant", calls) else None)
                 if background_ends is not None:
                     # Before ``done``: the client ignores what comes after it.
                     for end_event in await background_ends.take():
@@ -4129,6 +4151,8 @@ async def _wrap_with_persistence(
         turn_end.record("failed")
         raise
     finally:
+        if turn_notices is not None:
+            turn_notices.end(turn_end.cause == "stopped")
         try:
             for index, part in enumerate(parts if persisted else ()):
                 late: dict[str, Any] = {"thinking": _thinking_of(index)} if late_labels else {}
@@ -6663,6 +6687,10 @@ def create_generalist_agent_router(
             )
             async with store_lock:
                 conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if conversation_id and req.conversation_id and schedule is None and follow_up is None and not away:
+                # Who writes in the chat saw what it told. After the message is stored, as ``_settled`` needs it, and
+                # before the turn runs, so its own items stay unread.
+                await asyncio.to_thread(read_chat_notices, current_user.username, conversation_id)
             if uses_turn_log(req.detach) and user_message_id is not None:
                 # The turn can outlive the caller's token. A turn that is not stored ends with its client.
                 authorization = _wake_authorization(
@@ -7222,6 +7250,13 @@ def create_generalist_agent_router(
             # Clients that do not send ``detach`` compare on the stream as it was, and their turn has no events to follow.
             # Only the chat's owner can follow a turn.
             turn_id=turn_id if uses_turn_log(req.detach) and not guest else None,
+            # Only a turn with a log knows who follows it, also an editor's, whose own request follows it. The others
+            # tell nobody: an attached turn has its client, and nobody waits for a turn that Skynet starts.
+            turn_notices=(
+                TurnNotices(turn_id, conversation_id, current_user.username)
+                if turn_id is not None and conversation_id and uses_turn_log(req.detach)
+                else None
+            ),
         )
         if title_task is not None and conversation_id:
             if cli_title:
