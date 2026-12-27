@@ -1417,14 +1417,15 @@ async def test_a_started_chat_stays_on_the_phone_with_all_chats_off(
 
 
 async def test_a_repeat_does_not_put_a_chat_back(phoned: PhoneWorld) -> None:
-    """The repeat of a start in a folder gives the first ids, but the phone does not see the chat again."""
+    """The person took the chat out. A repeat of its start is refused, and the phone does not see the chat again."""
     body = await phoned.body()
     first = await phoned.phone.ask("new_chat.start", body)
     chat_id = first["body"]["chat_id"]
     await phoned.finished(chat_id)
     await asyncio.to_thread(policy.set_chat, phoned.world.engine, USER, chat_id, False)
     await asyncio.to_thread(phoned.world.bridge.limits_changed)
-    assert (await phoned.phone.ask("new_chat.start", body))["body"] == first["body"]
+    repeat = await phoned.phone.ask("new_chat.start", body)
+    assert (repeat["code"], repeat["body"]) == ("not_allowed", {})
     assert (await phoned.opened(chat_id))["code"] == "not_allowed"
 
 
