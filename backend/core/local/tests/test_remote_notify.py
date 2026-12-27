@@ -1,0 +1,366 @@
+"""Tests for the push signals of a computer chat (SKY-1738)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+
+from core.local.remote.handlers import notify
+from core.local.remote.handlers.notify import (
+    GIVE_UP_SECONDS,
+    MAX_SEEN,
+    RETRY_SECONDS,
+    WINDOW_USE_FILE,
+    PushSignals,
+    Signal,
+    SignalType,
+    window_in_use,
+)
+
+NEEDS_YOU, DONE, FAILED, ANSWERED = SignalType
+
+
+class Computer:
+    """A computer with a clock that only the test moves, and a server that keeps each signal."""
+
+    def __init__(self, path: Path) -> None:
+        """Start the backend for the first time.
+
+        Args:
+            path: The file of the signals.
+        """
+        self.path = path
+        self.time = 1000.0
+        self.at_desk = False
+        self.taken_out: set[str] = set()
+        self.sent: list[Signal] = []
+        self.errors: list[Exception] = []
+        self.gate: asyncio.Event | None = None
+        self.sending = asyncio.Event()
+        self.restart()
+
+    def restart(self) -> None:
+        """Start the backend again. Only the file stays."""
+        self.signals = PushSignals(
+            self.path,
+            send=self._send,
+            allowed=lambda chat_id: chat_id not in self.taken_out,
+            at_desk=lambda: self.at_desk,
+            now=lambda: self.time,
+        )
+
+    async def _send(self, signal: Signal) -> None:
+        """Take one signal, after the gate opens.
+
+        Args:
+            signal: The signal.
+        """
+        self.sending.set()
+        if self.gate:
+            await self.gate.wait()
+        if self.errors:
+            raise self.errors.pop(0)
+        self.sent.append(signal)
+
+    async def after(self, seconds: float = 0.0) -> list[tuple[str, str, str]]:
+        """Move the clock and send what is due.
+
+        Args:
+            seconds: The seconds to move.
+
+        Returns:
+            All signals until now, as type, chat and event.
+        """
+        self.time += seconds
+        await self.signals.send_due()
+        return [(signal.type.value, signal.chat_id, signal.event_id) for signal in self.sent]
+
+
+@pytest.fixture
+def computer(tmp_path: Path) -> Computer:
+    """Give a computer with phone control on and nobody at the desk.
+
+    Args:
+        tmp_path: The folder of the test.
+
+    Returns:
+        The computer.
+    """
+    return Computer(tmp_path / "state" / "push-signals.json")
+
+
+async def test_each_change_gives_its_signal(computer: Computer) -> None:
+    """A request, a good end and a failed end each send one signal at once."""
+    computer.signals.waiting("a", "call", "e1")
+    computer.signals.ended("b", "e2", DONE)
+    computer.signals.ended("c", "e3", FAILED)
+    assert await computer.after() == [("needs_you", "a", "e1"), ("done", "b", "e2"), ("failed", "c", "e3")]
+
+
+async def test_a_signal_has_only_a_type_a_chat_and_an_event(computer: Computer) -> None:
+    """Nothing else can reach the server, so no title and no text can."""
+    computer.signals.waiting("a", "call", "e1")
+    await computer.after()
+    assert asdict(computer.sent[0]) == {"type": "needs_you", "chat_id": "a", "event_id": "e1"}
+
+
+async def test_a_stopped_turn_sends_nothing(computer: Computer) -> None:
+    """The person who stopped the turn knows it."""
+    computer.signals.ended("a", "e1", None)
+    assert await computer.after() == []
+
+
+async def test_one_signal_for_each_event_also_after_a_restart(computer: Computer) -> None:
+    """A repeated event sends nothing: before the send, after it, and after a restart."""
+    for _ in range(2):
+        computer.signals.ended("a", "e1", DONE)
+        computer.signals.waiting("b", "call", "e2")
+    assert len(await computer.after()) == 2
+    computer.signals.ended("a", "e1", DONE)
+    computer.signals.waiting("b", "call", "e2")
+    assert len(await computer.after()) == 2
+    computer.restart()
+    computer.signals.ended("a", "e1", DONE)
+    assert [signal for signal in await computer.after() if signal[0] == "done"] == [("done", "a", "e1")]
+
+
+async def test_one_signal_for_a_request_with_a_new_event_id(computer: Computer) -> None:
+    """A new event log can give the same request a new id. Another chat can use the same call id."""
+    computer.signals.waiting("a", "call", "e1")
+    computer.signals.waiting("a", "call", "e2")
+    await computer.after()
+    computer.signals.waiting("a", "call", "e3")
+    computer.signals.waiting("b", "call", "e4")
+    assert await computer.after() == [("needs_you", "a", "e1"), ("needs_you", "b", "e4")]
+
+
+async def test_an_end_that_the_person_sees_at_the_desk_sends_nothing(computer: Computer) -> None:
+    """The end is on the screen of the person. It also sends nothing after the person left."""
+    computer.at_desk = True
+    computer.signals.ended("a", "e1", DONE)
+    computer.signals.ended("b", "e2", FAILED)
+    computer.at_desk = False
+    computer.signals.ended("a", "e1", DONE)
+    assert await computer.after(GIVE_UP_SECONDS) == []
+
+
+async def test_a_request_at_the_desk_goes_out_after_60_seconds(computer: Computer) -> None:
+    """A request that still waits then goes out one time, also when the person still uses the window."""
+    computer.at_desk = True
+    computer.signals.waiting("a", "call", "e1")
+    assert await computer.after(59.9) == []
+    assert await computer.after(0.1) == [("needs_you", "a", "e1")]
+    assert len(await computer.after(600)) == 1
+
+
+async def test_an_answer_or_an_end_within_60_seconds_sends_nothing(computer: Computer) -> None:
+    """Only the request of the answer stops to wait. The end of a turn ends each request of its chat."""
+    computer.at_desk = True
+    for chat, call, event in (("a", "1", "e1"), ("a", "2", "e2"), ("b", "1", "e3"), ("c", "1", "e4")):
+        computer.signals.waiting(chat, call, event)
+    computer.signals.answered("a", "1")
+    computer.signals.ended("b", "e5", DONE)
+    assert await computer.after(60) == [("needs_you", "a", "e2"), ("needs_you", "c", "e4")]
+
+
+async def test_an_answer_removes_the_push(computer: Computer) -> None:
+    """An answer from any device sends the event of the push one time."""
+    computer.signals.waiting("a", "1", "e1")
+    computer.signals.waiting("a", "2", "e2")
+    await computer.after()
+    computer.signals.answered("a", "1")
+    computer.signals.answered("a", "1")
+    assert (await computer.after())[2:] == [("answered", "a", "e1")]
+    computer.signals.ended("a", "e3", DONE)
+    assert (await computer.after())[3:] == [("answered", "a", "e2"), ("done", "a", "e3")]
+
+
+async def test_a_chat_that_is_taken_out_sends_nothing(computer: Computer) -> None:
+    """The person can take a chat out before the event, during the wait, and before the answer."""
+    computer.signals.waiting("late", "1", "e0")
+    await computer.after()
+    computer.taken_out = {"a", "late"}
+    computer.at_desk = True
+    computer.signals.waiting("b", "1", "e1")
+    computer.at_desk = False
+    computer.signals.waiting("a", "1", "e2")
+    computer.signals.ended("a", "e3", DONE)
+    computer.signals.answered("late", "1")
+    computer.taken_out.add("b")
+    assert await computer.after(60) == [("needs_you", "late", "e0")]
+
+
+async def test_an_answer_during_the_send_removes_the_push(computer: Computer) -> None:
+    """The answer goes out after the signal, not before it."""
+    computer.gate = asyncio.Event()
+    computer.signals.waiting("a", "1", "e1")
+    sending = asyncio.create_task(computer.signals.send_due())
+    await computer.sending.wait()
+    computer.signals.answered("a", "1")
+    computer.gate.set()
+    await sending
+    assert await computer.after() == [("needs_you", "a", "e1"), ("answered", "a", "e1")]
+
+
+async def test_two_chats_during_one_send(computer: Computer) -> None:
+    """An answer in one chat and a new request in another one do not mix during a send."""
+    computer.gate = asyncio.Event()
+    computer.signals.waiting("a", "1", "e1")
+    computer.signals.waiting("b", "1", "e2")
+    sending = asyncio.create_task(computer.signals.send_due())
+    await computer.sending.wait()
+    computer.signals.answered("b", "1")
+    computer.signals.waiting("c", "1", "e3")
+    computer.gate.set()
+    await sending
+    assert await computer.after() == [("needs_you", "a", "e1"), ("needs_you", "c", "e3")]
+
+
+async def test_a_failed_send_goes_out_again(computer: Computer) -> None:
+    """The next try has the same event id, and the other chats do not wait for it."""
+    computer.errors = [ConnectionError()]
+    computer.signals.waiting("a", "1", "e1")
+    computer.signals.ended("b", "e2", DONE)
+    assert await computer.after() == [("done", "b", "e2")]
+    computer.signals.waiting("a", "1", "e1")
+    assert len(await computer.after(RETRY_SECONDS - 1)) == 1
+    assert (await computer.after(1))[1:] == [("needs_you", "a", "e1")]
+
+
+async def test_a_lost_signal_with_an_answer_removes_its_push(computer: Computer) -> None:
+    """The server can have a signal that looks failed here."""
+    computer.errors = [ConnectionError()]
+    computer.signals.waiting("a", "1", "e1")
+    await computer.after()
+    computer.signals.answered("a", "1")
+    assert await computer.after(RETRY_SECONDS) == [("answered", "a", "e1")]
+
+
+async def test_an_old_signal_does_not_go_out(computer: Computer) -> None:
+    """After 15 minutes without a server the push helps nobody."""
+    computer.errors = [ConnectionError()]
+    computer.signals.ended("a", "e1", DONE)
+    await computer.after()
+    assert await computer.after(GIVE_UP_SECONDS) == []
+
+
+async def test_a_restart_ends_the_requests(computer: Computer) -> None:
+    """The turns end with the backend: a sent push goes away, and a request that waited sends nothing."""
+    computer.signals.waiting("a", "1", "e1")
+    await computer.after()
+    computer.at_desk = True
+    computer.signals.waiting("b", "1", "e2")
+    computer.restart()
+    computer.restart()
+    assert await computer.after(60) == [("needs_you", "a", "e1"), ("answered", "a", "e1")]
+    computer.restart()
+    assert len(await computer.after()) == 2
+
+
+async def test_a_stop_of_the_app_during_the_send(computer: Computer) -> None:
+    """The server can have the signal, so the next start removes its push."""
+    computer.gate = asyncio.Event()
+    computer.signals.waiting("a", "1", "e1")
+    running = asyncio.create_task(computer.signals.run())
+    await computer.sending.wait()
+    running.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await running
+    computer.gate = None
+    computer.restart()
+    assert await computer.after() == [("answered", "a", "e1")]
+
+
+async def test_the_task_sends_a_new_signal_at_once(computer: Computer) -> None:
+    """A signal wakes the task while it waits for nothing and while it waits for a later one."""
+    running = asyncio.create_task(computer.signals.run())
+    computer.at_desk = True
+    computer.signals.waiting("a", "1", "e1")
+    await asyncio.sleep(0)
+    computer.at_desk = False
+    computer.signals.ended("b", "e2", DONE)
+    await asyncio.wait_for(computer.sending.wait(), 5)
+    running.cancel()
+    assert [signal.event_id for signal in computer.sent] == ["e2"]
+
+
+async def test_the_task_wakes_up_for_a_request_that_still_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No other event wakes the task when the time of a request comes.
+
+    Args:
+        tmp_path: The folder of the test.
+        monkeypatch: Makes the 60 seconds short.
+    """
+    monkeypatch.setattr(notify, "WAIT_SECONDS", 0.1)
+    sent: asyncio.Queue[Signal] = asyncio.Queue()
+    signals = PushSignals(tmp_path / "s.json", send=sent.put, allowed=lambda _: True, at_desk=lambda: True)
+    running = asyncio.create_task(signals.run())
+    signals.waiting("a", "1", "e1")
+    await asyncio.sleep(0.02)
+    assert sent.empty()
+    assert (await asyncio.wait_for(sent.get(), 5)).event_id == "e1"
+    running.cancel()
+
+
+@pytest.mark.parametrize("text", ["", "{", "[]", '{"seen": 1, "open": {}}', '{"seen": [], "open": []}'])
+async def test_a_damaged_file_starts_empty(computer: Computer, text: str) -> None:
+    """A damaged file must not stop the backend or a push.
+
+    Args:
+        computer: The computer.
+        text: The content of the file.
+    """
+    computer.path.parent.mkdir()
+    computer.path.write_text(text, encoding="utf-8")
+    computer.restart()
+    computer.signals.ended("a", "e1", DONE)
+    assert await computer.after() == [("done", "a", "e1")]
+
+
+async def test_a_disk_that_refuses_the_file_does_not_stop_a_push(computer: Computer) -> None:
+    """A file stands where the folder must be."""
+    computer.path.parent.write_text("", encoding="utf-8")
+    computer.signals.ended("a", "e1", DONE)
+    assert await computer.after() == [("done", "a", "e1")]
+
+
+async def test_the_file_stays_small(computer: Computer) -> None:
+    """The file keeps the newest events only."""
+    for number in range(MAX_SEEN + 5):
+        computer.signals.ended("a", f"e{number}", DONE)
+    await computer.after()
+    seen = json.loads(computer.path.read_text(encoding="utf-8"))["seen"]
+    assert (len(seen), seen[-1]) == (MAX_SEEN, f"e{MAX_SEEN + 4}")
+
+
+@pytest.mark.parametrize(
+    ("use", "expected"),
+    [
+        ({"focused": True, "used_at": 940_001}, True),
+        ({"focused": True, "used_at": 1_000_002}, True),
+        ({"focused": True, "used_at": 940_000}, False),
+        ({"focused": True, "used_at": 5_000_000}, False),
+        ({"focused": False, "used_at": 1_000_000}, False),
+        ({"focused": True, "used_at": None}, False),
+        ({"focused": True}, False),
+        ([], False),
+        (None, False),
+    ],
+)
+def test_the_window_is_in_use(tmp_path: Path, use: object, expected: bool) -> None:
+    """Focus and a use in the last minute are both necessary.
+
+    Args:
+        tmp_path: The folder of the test.
+        use: The content of the file, or ``None`` for no file.
+        expected: Whether the person uses the window.
+    """
+    if use is not None:
+        (tmp_path / WINDOW_USE_FILE).write_text(json.dumps(use), encoding="utf-8")
+    assert window_in_use(tmp_path, 1000.0) is expected
