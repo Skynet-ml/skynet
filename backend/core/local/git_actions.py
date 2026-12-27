@@ -1565,11 +1565,16 @@ def switch_branch(
     if agent_works():
         raise GitActionError("agent_working")
     _refuse_new_programs(repo.root, commit, target)
+    # Git takes only the name here, and another program can move the branch.
+    if _git(repo.root, "rev-parse", "-q", "--verify", f"refs/heads/{name}").text != target:
+        raise GitActionError("state_changed")
     done = _git_without_hooks(repo, "switch", *_SWITCH, "--", name)
     after = _open(folder)
     if after.branch != name or after.commit is None:
         in_use = "already checked out" in done.err or "already used by worktree" in done.err
         raise _failure(done, "branch_in_use" if in_use else "git_failed")
+    if after.commit != target:
+        raise GitActionError("state_changed")
     _late_hook(repo, "post-checkout", commit, after.commit, "1")
     return ActionResult(name, after.commit)
 

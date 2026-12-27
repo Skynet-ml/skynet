@@ -1483,6 +1483,17 @@ def _linked(repo: _Folder) -> None:
             ),
             lambda repo: repo.write("tool.sh", "true; cat\n"),
         ),
+        (
+            lambda repo: (
+                repo.write("tools/__main__.py", "1\n"),
+                repo.run("config", "filter.x.clean", "python3 tools"),
+            ),
+            lambda repo: repo.write("tools/__main__.py", "2\n"),
+        ),
+        (
+            lambda repo: (repo.write("tools/a.js", "1\n"), repo.run("config", "filter.x.clean", "sh -c 'node tools'")),
+            lambda repo: repo.write("tools/deep/new.sample", "2\n"),
+        ),
         (_managed, lambda repo: repo.write(".pre-commit-config.yaml", "repos: [x]\n")),
         (_managed, lambda repo: repo.write("lefthook.yml", "pre-commit: x\n")),
         (_managed, lambda repo: repo.write(".config/lefthook-local.toml", "x = 1\n")),
@@ -1619,6 +1630,15 @@ def _tool(repo: _Folder, setting: str, value: str, files: dict[str, str], links:
         ("filter.x.smudge", "sh a_link", {"a_real.sh": "cat\n"}, {"a_link": "a_real.sh"}, "a_real.sh"),
         ("credential.helper", "!sh a_tool.sh", {"a_tool.sh": "cat\n"}, {}, "a_tool.sh"),
         ("lfs.customtransfer.x.path", "tools/a.sh", {"tools/a.sh": "cat\n"}, {}, "tools/a.sh"),
+        ("filter.x.smudge", "python3 tools", {"tools/__main__.py": "1\n"}, {}, "tools/__main__.py"),
+        ("filter.x.smudge", "sh -c 'node tools' || cat", {}, {}, "tools/index.js"),
+        (
+            "filter.x.smudge",
+            "node a_link",
+            {"a_real/index.js": "process.stdin.pipe(process.stdout)\n"},
+            {"a_link": "a_real"},
+            "a_real/index.js",
+        ),
         ("include.path", "../a_config", {"a_config": "[x]\n\ty = 1\n"}, {}, "a_config"),
     ],
 )
@@ -1671,6 +1691,72 @@ def test_a_step_that_keeps_the_programs_works(repo: _Folder) -> None:
     repo.run("switch", "-q", "main")
     with git_actions.guarded(contextlib.nullcontext, _approved(repo)):
         assert git_actions.switch_branch(repo.path, repo.seen(), "other", _idle).branch == "other"
+
+
+@pytest.mark.parametrize("way", ["switch", "pull"])
+def test_common_settings_of_other_tools_stop_no_step(repo: _Folder, way: str) -> None:
+    """An empty value clears the helpers before it. The words of Git LFS and of a helper name no folder of the project.
+
+    Args:
+        repo: The clone.
+        way: How the new files come.
+    """
+    for value in ("", " ", "manager"):
+        repo.run("config", "--global", "--add", "credential.helper", value)
+    repo.run("config", "--global", "credential.https://dev.azure.com.useHttpPath", "true")
+    repo.run("config", "--global", "filter.lfs.clean", "git-lfs clean -- %f")
+    repo.run("config", "--global", "filter.lfs.smudge", "git-lfs smudge -- %f")
+    repo.run("config", "--global", "filter.lfs.process", "git-lfs filter-process")
+    repo.run("switch", "-qc", "other", "main")
+    for path in ("manager/a.txt", "clean/a.txt", "smudge", "b.txt"):
+        repo.write(path, "other\n")
+    repo.run("add", "-A")
+    repo.run("commit", "-qm", "other")
+    if way == "pull":
+        repo.run("push", "-q", "origin", "other:main")
+    repo.run("switch", "-q", "main")
+
+    with git_actions.guarded(contextlib.nullcontext, _approved(repo)):
+        if way == "switch":
+            assert git_actions.switch_branch(repo.path, repo.seen(), "other", _idle).changed
+        else:
+            assert git_actions.pull(repo.path, repo.seen(), _idle).changed
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_branch_that_moves_after_the_check_is_not_taken_as_checked(
+    repo: _Folder, monkeypatch: pytest.MonkeyPatch, late: bool
+) -> None:
+    """Another program can move the branch, and nobody compared its new files.
+
+    Args:
+        repo: The clone.
+        monkeypatch: Pytest monkeypatch.
+        late: Whether it moves only when the switch starts.
+    """
+    repo.run("branch", "moved", "main")
+    repo.write("a.txt", "new\n")
+    repo.run("commit", "-qam", "new")
+    new = repo.run("rev-parse", "HEAD")
+    repo.run("switch", "-qc", "here", "main")
+    repo.hook("post-checkout", f"touch '{repo.marker}'")
+    name = "_git_without_hooks" if late else "_refuse_new_programs"
+    real = getattr(git_actions, name)
+
+    def move(*arguments: Any) -> Any:
+        """Move the branch next to the real work."""
+        if late:
+            repo.run("update-ref", "refs/heads/moved", new)
+            return real(*arguments)
+        real(*arguments)
+        repo.run("update-ref", "refs/heads/moved", new)
+        return None
+
+    monkeypatch.setattr(git_actions, name, move)
+    _refused("state_changed", lambda: git_actions.switch_branch(repo.path, repo.seen(), "moved", _idle))
+    assert not repo.marker.exists()
+    if not late:
+        assert repo.status().branch == "here"
 
 
 def test_a_changed_link_can_lead_to_another_program(repo: _Folder) -> None:

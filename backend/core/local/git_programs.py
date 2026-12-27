@@ -46,6 +46,8 @@ _PROGRAM_SETTINGS = re.compile(
 )
 # These start nothing, but the file that they name can hold each other setting.
 _INCLUDE_SETTINGS = re.compile(r"include\.path|includeif\..*\.path", re.DOTALL)
+# Git LFS writes these. Their words name no part of the project.
+_LFS_COMMAND = re.compile(r"git-lfs (?:clean|smudge|smudge --skip) -- %f|git-lfs filter-process(?: --skip)?")
 _WORD_ENDS = re.compile(r"[\s;|&()<>=,'\"`$]+")
 # Where common hook managers keep the commands. Their hook is only a small runner.
 _MANAGER_FILES = (
@@ -179,11 +181,12 @@ class _Reader:
         if self._files < 0:
             raise UnreadableError
 
-    def folder(self, folder: Path) -> Iterator[tuple[str, str]]:
+    def folder(self, folder: Path, *, samples: bool) -> Iterator[tuple[str, str]]:
         """Describe each file below a folder, also behind links.
 
         Args:
             folder: The folder. It may be missing or no folder, and then Git finds no hook there.
+            samples: Whether files with ``.sample`` count. In a hooks folder, Git starts none of them.
 
         Yields:
             The path below the folder and its description, in a fixed order.
@@ -212,7 +215,7 @@ class _Reader:
                 check_links(entry)
                 if entry.is_dir():
                     waiting.append((entry, f"{prefix}{entry.name}/"))
-                elif not entry.name.endswith(".sample"):
+                elif samples or not entry.name.endswith(".sample"):
                     yield f"{prefix}{entry.name}", self.file(entry)
 
 
@@ -249,21 +252,44 @@ def _words(command: str) -> list[str]:
     return list(dict.fromkeys(filter(None, [*words, *_WORD_ENDS.split(command)])))
 
 
-def _named_files(root: Path, command: str) -> Iterator[Path]:
-    """Find the files of the repository that a command line names.
+def _arguments(key: str, value: str) -> tuple[list[str], list[str]]:
+    """Find the words of a setting that can name a part of the repository.
+
+    Args:
+        key: The name of the setting.
+        value: Its value.
+
+    Returns:
+        The words that can name a file, and the ones that can name a folder.
+    """
+    if not value.strip() or _LFS_COMMAND.fullmatch(value):
+        return [], []
+    words = _words(value)
+    # Without this sign or a full path, the first word is the name of a helper of Git, such as ``store``.
+    if key.startswith("credential.") and not value.startswith("!") and not Path(value.split()[0]).is_absolute():
+        return words[1:], words[1:]
+    # Nobody can start a folder, but a program such as ``python3`` takes one.
+    return words, [word for number, word in enumerate(words) if number or "/" in word]
+
+
+def _named_places(root: Path, key: str, value: str) -> Iterator[Path]:
+    """Find the files and folders of the repository that a setting names.
 
     Args:
         root: The top folder of the repository.
-        command: The value of a setting.
+        key: The name of the setting.
+        value: Its value.
 
     Yields:
-        The files. A program outside the repository is not one of them.
+        The files and folders. A program outside the repository is not one of them, nor is the top folder.
     """
-    for word in _words(command):
+    words, folders = _arguments(key, value)
+    for word in words:
         try:
             place = root / os.path.expanduser(word)  # noqa: PTH111
             check_links(place)
-            if place.is_file() and Path(os.path.realpath(place)).is_relative_to(root):
+            real = Path(os.path.realpath(place))
+            if real != root and real.is_relative_to(root) and (place.is_file() or (word in folders and place.is_dir())):
                 yield place
         except (OSError, ValueError):
             continue
@@ -321,7 +347,7 @@ def read(
         has_hooks = any(key.startswith("hook.") for _, key, _ in settings)
         if hooks is not None:
             part = user if hooks_of_user else own
-            for name, text in reader.folder(hooks):
+            for name, text in reader.folder(hooks, samples=False):
                 part.lines += (name, text)
                 if "/" not in name and os.access(hooks / name, os.X_OK):
                     part.names.append(name)
@@ -337,7 +363,7 @@ def read(
                 own.names.append(name)
         for scope, key, value in settings:
             # An empty value names no program.
-            if not _PROGRAM_SETTINGS.fullmatch(key) or not value or (key, value) in own_values:
+            if not _PROGRAM_SETTINGS.fullmatch(key) or not value.strip() or (key, value) in own_values:
                 continue
             part = user if scope in _USER_SCOPES else own
             part.lines += (key, value)
@@ -345,9 +371,9 @@ def read(
             if key == _HOOKS_PATH:
                 continue
             part.names.append(key)
-            own_files = [reader.file(path) for path in _named_files(root, value)]
-            if own_files:
-                own.lines += (key, *own_files)
+            for place in _named_places(root, key, value):
+                found = reader.folder(place, samples=True) if place.is_dir() else [("", reader.file(place))]
+                own.lines += (key, str(place), *(line for entry in found for line in entry))
                 own.names.append(key)
     except (OSError, ValueError) as error:
         raise UnreadableError from error
@@ -387,16 +413,13 @@ def replaces_program(
         is_include = _INCLUDE_SETTINGS.fullmatch(key) is not None
         if key == _HOOKS_PATH or key.startswith("hook.") or not (is_include or _PROGRAM_SETTINGS.fullmatch(key)):
             continue
-        files = [Path(os.path.realpath(path)) for path in _named_files(root, value)]
-        words = _words(value)
-        # Without this sign or a full path, the first word is the name of a helper of Git, such as ``store``.
-        if key.startswith("credential.") and not value.startswith("!") and not Path(value.split()[0]).is_absolute():
-            words = words[1:]
-        is_named = is_named or is_include or bool(files)
-        for word in (*words, *map(str, files)):
-            names.add(_fold(re.split(r"[\\/]", word)[-1]))
+        places = [os.path.realpath(place) for place in _named_places(root, key, value)]
+        words, folder_words = _arguments(key, value)
+        is_named = is_named or is_include or bool(places)
+        names |= {_fold(re.split(r"[\\/]", word)[-1]) for word in (*words, *places)}
+        for word in (*folder_words, *places):
             place = os.path.normpath(root / word)
-            if "/" in word and place.startswith(f"{root}{os.sep}"):
+            if place.startswith(f"{root}{os.sep}"):
                 folders.add(f"{_fold(Path(place).relative_to(root).as_posix())}/")
     for path, is_link in changed:
         folded = _fold(path)
