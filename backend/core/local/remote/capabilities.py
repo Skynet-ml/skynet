@@ -59,7 +59,7 @@ _PATH = re.compile(
     re.DOTALL,
 )
 # A person can paste a whole key into the name of a key, also one of a form that nobody knows.
-_LONG_RUN = re.compile(r"(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}")
+_LONG_RUN = re.compile(r"(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,}")
 
 # Why the computer refuses a choice, with the plain text. No text has a value from the phone or the computer.
 REFUSALS = {
