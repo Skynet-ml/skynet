@@ -12,7 +12,7 @@
         "properties": {
           "cursor": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       },
@@ -38,7 +38,7 @@
               "properties": {
                 "chat_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "title": {
                   "type": "string",
@@ -60,6 +60,10 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "folder_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+                },
                 "folder_name": {
                   "type": "string",
                   "minLength": 0,
@@ -67,7 +71,7 @@
                 },
                 "model": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
                 },
                 "model_label": {
                   "type": "string",
@@ -81,11 +85,11 @@
           },
           "last_event_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "next_cursor": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       }
@@ -100,7 +104,7 @@
         "properties": {
           "after": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       },
@@ -131,7 +135,7 @@
                   "properties": {
                     "chat_id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                     },
                     "title": {
                       "type": "string",
@@ -153,6 +157,10 @@
                       "minimum": 0,
                       "maximum": 9007199254740991
                     },
+                    "folder_id": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+                    },
                     "folder_name": {
                       "type": "string",
                       "minLength": 0,
@@ -160,7 +168,7 @@
                     },
                     "model": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
                     },
                     "model_label": {
                       "type": "string",
@@ -174,11 +182,11 @@
               },
               "last_event_id": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
               },
               "next_cursor": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
               }
             }
           }
@@ -220,7 +228,7 @@
             "properties": {
               "chat_id": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
               },
               "title": {
                 "type": "string",
@@ -242,6 +250,10 @@
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
+              "folder_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+              },
               "folder_name": {
                 "type": "string",
                 "minLength": 0,
@@ -249,7 +261,7 @@
               },
               "model": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
               },
               "model_label": {
                 "type": "string",
@@ -260,7 +272,7 @@
           },
           "log_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "messages": {
             "type": "array",
@@ -274,7 +286,7 @@
               "properties": {
                 "message_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "data": {
                   "type": "string",
@@ -312,11 +324,11 @@
               "properties": {
                 "turn_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "call_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "kind": {
                   "type": "string",
@@ -355,7 +367,7 @@
                 },
                 "folder_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_-]{0,64}$"
+                  "pattern": "^[A-Za-z0-9_-]{0,64}(?!\\n)$"
                 },
                 "folder_name": {
                   "type": "string",
@@ -394,7 +406,7 @@
                   "properties": {
                     "id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                     },
                     "name": {
                       "type": "string",
@@ -421,11 +433,11 @@
               "properties": {
                 "turn_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "call_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "questions": {
                   "type": "array",
@@ -516,7 +528,7 @@
                   "properties": {
                     "id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                     },
                     "name": {
                       "type": "string",
@@ -542,7 +554,7 @@
               "properties": {
                 "queued_message_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "text": {
                   "type": "string",
@@ -571,7 +583,7 @@
           },
           "last_event_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "turn": {
             "type": "object",
@@ -584,7 +596,7 @@
             "properties": {
               "turn_id": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
               },
               "started_at": {
                 "type": "integer",
@@ -609,11 +621,11 @@
             "properties": {
               "turn_id": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
               },
               "plan_id": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
               },
               "text": {
                 "type": "string",
@@ -624,7 +636,7 @@
           },
           "effort": {
             "type": "string",
-            "pattern": "^[a-z]{1,16}$"
+            "pattern": "^[a-z]{1,16}(?!\\n)$"
           }
         }
       }
@@ -639,11 +651,11 @@
         "properties": {
           "log_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "after": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       },
@@ -680,7 +692,7 @@
                 "properties": {
                   "chat_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "title": {
                     "type": "string",
@@ -702,6 +714,10 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "folder_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+                  },
                   "folder_name": {
                     "type": "string",
                     "minLength": 0,
@@ -709,7 +725,7 @@
                   },
                   "model": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
                   },
                   "model_label": {
                     "type": "string",
@@ -720,7 +736,7 @@
               },
               "log_id": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
               },
               "messages": {
                 "type": "array",
@@ -734,7 +750,7 @@
                   "properties": {
                     "message_id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                     },
                     "data": {
                       "type": "string",
@@ -772,11 +788,11 @@
                   "properties": {
                     "turn_id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                     },
                     "call_id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                     },
                     "kind": {
                       "type": "string",
@@ -815,7 +831,7 @@
                     },
                     "folder_id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_-]{0,64}$"
+                      "pattern": "^[A-Za-z0-9_-]{0,64}(?!\\n)$"
                     },
                     "folder_name": {
                       "type": "string",
@@ -854,7 +870,7 @@
                       "properties": {
                         "id": {
                           "type": "string",
-                          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                         },
                         "name": {
                           "type": "string",
@@ -881,11 +897,11 @@
                   "properties": {
                     "turn_id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                     },
                     "call_id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                     },
                     "questions": {
                       "type": "array",
@@ -976,7 +992,7 @@
                       "properties": {
                         "id": {
                           "type": "string",
-                          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                         },
                         "name": {
                           "type": "string",
@@ -1002,7 +1018,7 @@
                   "properties": {
                     "queued_message_id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                      "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                     },
                     "text": {
                       "type": "string",
@@ -1031,7 +1047,7 @@
               },
               "last_event_id": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
               },
               "turn": {
                 "type": "object",
@@ -1044,7 +1060,7 @@
                 "properties": {
                   "turn_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "started_at": {
                     "type": "integer",
@@ -1069,11 +1085,11 @@
                 "properties": {
                   "turn_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "plan_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "text": {
                     "type": "string",
@@ -1084,7 +1100,7 @@
               },
               "effort": {
                 "type": "string",
-                "pattern": "^[a-z]{1,16}$"
+                "pattern": "^[a-z]{1,16}(?!\\n)$"
               }
             }
           }
@@ -1102,7 +1118,7 @@
         "properties": {
           "client_turn_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "text": {
             "type": "string",
@@ -1113,18 +1129,18 @@
             "type": "array",
             "items": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "minItems": 0,
             "maxItems": 10
           },
           "language": {
             "type": "string",
-            "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$"
+            "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*(?!\\n)$"
           },
           "time_zone": {
             "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$"
+            "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*(?!\\n)$"
           }
         }
       },
@@ -1135,11 +1151,11 @@
         "properties": {
           "turn_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "queued_message_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       }
@@ -1161,7 +1177,7 @@
             "type": "array",
             "items": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "minItems": 0,
             "maxItems": 10
@@ -1185,7 +1201,7 @@
         "properties": {
           "queued_message_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       },
@@ -1228,7 +1244,7 @@
         "properties": {
           "request_hash": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$"
+            "pattern": "^[A-Za-z0-9_-]{43}(?!\\n)$"
           }
         }
       },
@@ -1355,7 +1371,7 @@
               "properties": {
                 "folder_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                 },
                 "name": {
                   "type": "string",
@@ -1453,7 +1469,7 @@
             "properties": {
               "computer_id": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
               },
               "name": {
                 "type": "string",
@@ -1498,7 +1514,7 @@
               "properties": {
                 "cli_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "name": {
                   "type": "string",
@@ -1541,7 +1557,7 @@
               "properties": {
                 "model": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
                 },
                 "label": {
                   "type": "string",
@@ -1560,7 +1576,7 @@
                   "type": "array",
                   "items": {
                     "type": "string",
-                    "pattern": "^[a-z]{1,16}$"
+                    "pattern": "^[a-z]{1,16}(?!\\n)$"
                   },
                   "minItems": 0,
                   "maxItems": 16
@@ -1587,11 +1603,15 @@
                 },
                 "cli_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "default_effort": {
                   "type": "string",
-                  "pattern": "^[a-z]{1,16}$"
+                  "pattern": "^[a-z]{1,16}(?!\\n)$"
+                },
+                "key_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                 }
               }
             },
@@ -1614,11 +1634,11 @@
               "properties": {
                 "account_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                 },
                 "cli_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "name": {
                   "type": "string",
@@ -1639,6 +1659,11 @@
                     "used_up",
                     "unknown"
                   ]
+                },
+                "paused_until": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
                 }
               }
             },
@@ -1660,7 +1685,7 @@
               "properties": {
                 "key_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                 },
                 "label": {
                   "type": "string",
@@ -1703,7 +1728,7 @@
               "properties": {
                 "repository_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                 },
                 "name": {
                   "type": "string",
@@ -1756,7 +1781,7 @@
                   "properties": {
                     "folder_id": {
                       "type": "string",
-                      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                      "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                     },
                     "name": {
                       "type": "string",
@@ -1819,6 +1844,19 @@
                 "type": "boolean"
               }
             }
+          },
+          "default_model": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
+          },
+          "default_permission_mode": {
+            "type": "string",
+            "enum": [
+              "supervised",
+              "auto_accept_edits",
+              "auto",
+              "full_access"
+            ]
           }
         }
       }
@@ -1840,7 +1878,7 @@
         "properties": {
           "client_turn_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "text": {
             "type": "string",
@@ -1849,7 +1887,7 @@
           },
           "model": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
           },
           "fast": {
             "type": "boolean"
@@ -1868,32 +1906,32 @@
           },
           "language": {
             "type": "string",
-            "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$"
+            "pattern": "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*(?!\\n)$"
           },
           "time_zone": {
             "type": "string",
-            "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*$"
+            "pattern": "^[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*(?!\\n)$"
           },
           "media_ids": {
             "type": "array",
             "items": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "minItems": 0,
             "maxItems": 10
           },
           "effort": {
             "type": "string",
-            "pattern": "^[a-z]{1,16}$"
+            "pattern": "^[a-z]{1,16}(?!\\n)$"
           },
           "account_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "repository": {
             "type": "object",
@@ -1905,11 +1943,11 @@
             "properties": {
               "repository_id": {
                 "type": "string",
-                "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
               },
               "branch": {
                 "type": "string",
-                "pattern": "^(?![-/])(?!.*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}$"
+                "pattern": "^(?![-/])(?![^\\x00]*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}(?!\\n)$"
               }
             }
           }
@@ -1937,11 +1975,160 @@
         "properties": {
           "chat_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "turn_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+          }
+        }
+      }
+    },
+    "controls.read": {
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [],
+        "properties": {}
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "permission_mode",
+          "plan_mode",
+          "fast",
+          "models"
+        ],
+        "properties": {
+          "permission_mode": {
+            "type": "string",
+            "enum": [
+              "supervised",
+              "auto_accept_edits",
+              "auto",
+              "full_access"
+            ]
+          },
+          "plan_mode": {
+            "type": "boolean"
+          },
+          "fast": {
+            "type": "boolean"
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "model",
+                "label",
+                "paid_by",
+                "efforts",
+                "fast",
+                "permission_modes",
+                "plan_mode"
+              ],
+              "properties": {
+                "model": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 0,
+                  "maxLength": 256
+                },
+                "paid_by": {
+                  "type": "string",
+                  "enum": [
+                    "cli_plan",
+                    "skynet_credit",
+                    "own_key"
+                  ]
+                },
+                "efforts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z]{1,16}(?!\\n)$"
+                  },
+                  "minItems": 0,
+                  "maxItems": 16
+                },
+                "fast": {
+                  "type": "boolean"
+                },
+                "permission_modes": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "enum": [
+                      "supervised",
+                      "auto_accept_edits",
+                      "auto",
+                      "full_access"
+                    ]
+                  },
+                  "minItems": 0,
+                  "maxItems": 4
+                },
+                "plan_mode": {
+                  "type": "boolean"
+                },
+                "cli_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+                },
+                "default_effort": {
+                  "type": "string",
+                  "pattern": "^[a-z]{1,16}(?!\\n)$"
+                },
+                "key_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+                }
+              }
+            },
+            "minItems": 0,
+            "maxItems": 2000
+          },
+          "model": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
+          },
+          "effort": {
+            "type": "string",
+            "pattern": "^[a-z]{1,16}(?!\\n)$"
+          },
+          "account_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+          },
+          "plan": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "turn_id",
+              "plan_id",
+              "text"
+            ],
+            "properties": {
+              "turn_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+              },
+              "plan_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+              },
+              "text": {
+                "type": "string",
+                "minLength": 0,
+                "maxLength": 100000
+              }
+            }
           }
         }
       }
@@ -1956,15 +2143,15 @@
         "properties": {
           "model": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
           },
           "effort": {
             "type": "string",
-            "pattern": "^[a-z]{1,16}$"
+            "pattern": "^[a-z]{1,16}(?!\\n)$"
           },
           "account_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           }
         }
       },
@@ -1985,7 +2172,7 @@
         "properties": {
           "effort": {
             "type": "string",
-            "pattern": "^[a-z]{1,16}$"
+            "pattern": "^[a-z]{1,16}(?!\\n)$"
           }
         }
       },
@@ -2073,7 +2260,7 @@
         "properties": {
           "plan_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "decision": {
             "type": "string",
@@ -2105,7 +2292,7 @@
         "properties": {
           "turn_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       }
@@ -2120,7 +2307,7 @@
         "properties": {
           "request_hash": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$"
+            "pattern": "^[A-Za-z0-9_-]{43}(?!\\n)$"
           }
         }
       },
@@ -2212,7 +2399,7 @@
         "properties": {
           "path": {
             "type": "string",
-            "pattern": "^(?!~)(?!([^/]*/)*\\.{1,2}(/|$))[^/\\\\:\\x00-\\x1f\\x7f]+(/[^/\\\\:\\x00-\\x1f\\x7f]+)*$",
+            "pattern": "^(?!~)(?!(?:[^/]*/)*(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3]) *(?:[./]|$))[^/\\\\:\\x00-\\x1f\\x7f]*[^/\\\\:\\x00-\\x1f\\x7f .](?:/[^/\\\\:\\x00-\\x1f\\x7f]*[^/\\\\:\\x00-\\x1f\\x7f .])*(?!\\n)$",
             "maxLength": 1024
           }
         }
@@ -2266,7 +2453,7 @@
               "properties": {
                 "task_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "kind": {
                   "type": "string",
@@ -2316,7 +2503,7 @@
         "properties": {
           "task_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       },
@@ -2351,12 +2538,12 @@
         "properties": {
           "name": {
             "type": "string",
-            "pattern": "^(?! )(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3]) *(?:\\.|$))[^/\\\\:*?\\\"<>|\\x00-\\x1f\\x7f-\\xa0\\xad\\u034f\\u061c\\u115f\\u1160\\u1680\\u17b4\\u17b5\\u180b-\\u180f\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u2800\\u3000\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb\\U000e0000-\\U000e01ef]+(?<![ .])$",
+            "pattern": "^(?! )(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3]) *(?:\\.|$))[^/\\\\:*?\\x22<>|\\x00-\\x1f\\x7f-\\xa0\\xad\\u034f\\u061c\\u115f\\u1160\\u1680\\u17b4\\u17b5\\u180b-\\u180f\\u2000-\\u200f\\u2028-\\u202f\\u205f-\\u206f\\u2800\\u3000\\u3164\\ufe00-\\ufe0f\\ufeff\\uffa0\\ufff9-\\ufffb󠀀-󠇯]+(?<![ .])(?!\\n)$",
             "maxLength": 255
           },
           "media_type": {
             "type": "string",
-            "pattern": "^[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}$"
+            "pattern": "^[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}(?!\\n)$"
           },
           "size": {
             "type": "integer",
@@ -2365,7 +2552,7 @@
           },
           "sha256": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$"
+            "pattern": "^[A-Za-z0-9_-]{43}(?!\\n)$"
           }
         }
       },
@@ -2378,7 +2565,7 @@
         "properties": {
           "transfer_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       }
@@ -2395,7 +2582,7 @@
         "properties": {
           "transfer_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "index": {
             "type": "integer",
@@ -2404,7 +2591,7 @@
           },
           "data": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]*$",
+            "pattern": "^[A-Za-z0-9_-]*(?!\\n)$",
             "maxLength": 174763
           }
         }
@@ -2426,7 +2613,7 @@
         "properties": {
           "transfer_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       },
@@ -2439,7 +2626,7 @@
         "properties": {
           "media_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       }
@@ -2454,7 +2641,7 @@
         "properties": {
           "transfer_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       },
@@ -2494,7 +2681,7 @@
               "properties": {
                 "terminal_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "folder_name": {
                   "type": "string",
@@ -2516,7 +2703,7 @@
                 },
                 "ended": {
                   "type": "string",
-                  "pattern": "^[a-z_]{1,64}$"
+                  "pattern": "^[a-z_]{1,64}(?!\\n)$"
                 },
                 "exit_code": {
                   "type": "integer",
@@ -2552,11 +2739,11 @@
           },
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "terminal_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "position": {
             "type": "integer",
@@ -2589,7 +2776,7 @@
         "properties": {
           "terminal_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "position": {
             "type": "integer",
@@ -2605,6 +2792,68 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "modes": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 1024
+          }
+        }
+      }
+    },
+    "terminal.follow": {
+      "body": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "terminal_id",
+          "position"
+        ],
+        "properties": {
+          "terminal_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        }
+      },
+      "result": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "terminal_id",
+          "position",
+          "data",
+          "skipped"
+        ],
+        "properties": {
+          "terminal_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+          },
+          "position": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "data": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 12451840
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "modes": {
+            "type": "string",
+            "minLength": 0,
+            "maxLength": 1024
           }
         }
       }
@@ -2620,7 +2869,7 @@
         "properties": {
           "terminal_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "data": {
             "type": "string",
@@ -2648,7 +2897,7 @@
         "properties": {
           "terminal_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           },
           "columns": {
             "type": "integer",
@@ -2679,7 +2928,7 @@
         "properties": {
           "terminal_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+            "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
           }
         }
       },
@@ -2700,16 +2949,16 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "path": {
             "type": "string",
-            "pattern": "^(?!~)(?!([^/]*/)*\\.{1,2}(/|$))[^/\\\\:\\x00-\\x1f\\x7f]+(/[^/\\\\:\\x00-\\x1f\\x7f]+)*$",
+            "pattern": "^(?!~)(?!(?:[^/]*/)*(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3]) *(?:[./]|$))[^/\\\\:\\x00-\\x1f\\x7f]*[^/\\\\:\\x00-\\x1f\\x7f .](?:/[^/\\\\:\\x00-\\x1f\\x7f]*[^/\\\\:\\x00-\\x1f\\x7f .])*(?!\\n)$",
             "maxLength": 1024
           },
           "after": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]*$",
+            "pattern": "^[A-Za-z0-9_-]*(?!\\n)$",
             "minLength": 1,
             "maxLength": 1024
           }
@@ -2760,7 +3009,7 @@
           },
           "next": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]*$",
+            "pattern": "^[A-Za-z0-9_-]*(?!\\n)$",
             "minLength": 1,
             "maxLength": 1024
           }
@@ -2778,7 +3027,7 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "query": {
             "type": "string",
@@ -2822,11 +3071,11 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "path": {
             "type": "string",
-            "pattern": "^(?!~)(?!([^/]*/)*\\.{1,2}(/|$))[^/\\\\:\\x00-\\x1f\\x7f]+(/[^/\\\\:\\x00-\\x1f\\x7f]+)*$",
+            "pattern": "^(?!~)(?!(?:[^/]*/)*(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3]) *(?:[./]|$))[^/\\\\:\\x00-\\x1f\\x7f]*[^/\\\\:\\x00-\\x1f\\x7f .](?:/[^/\\\\:\\x00-\\x1f\\x7f]*[^/\\\\:\\x00-\\x1f\\x7f .])*(?!\\n)$",
             "maxLength": 1024
           },
           "offset": {
@@ -2836,7 +3085,7 @@
           },
           "version": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           }
         }
       },
@@ -2866,11 +3115,11 @@
           },
           "version": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "data": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]*$",
+            "pattern": "^[A-Za-z0-9_-]*(?!\\n)$",
             "maxLength": 174763
           },
           "cut": {
@@ -2883,7 +3132,7 @@
           },
           "media_type": {
             "type": "string",
-            "pattern": "^[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}$"
+            "pattern": "^[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}(?!\\n)$"
           }
         }
       }
@@ -2898,7 +3147,7 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           }
         }
       },
@@ -2918,7 +3167,7 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "folder_name": {
             "type": "string",
@@ -2930,7 +3179,7 @@
           },
           "remote_key": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "on_github": {
             "type": "boolean"
@@ -2977,7 +3226,7 @@
                 },
                 "hash": {
                   "type": "string",
-                  "pattern": "^[0-9a-f]{64}$"
+                  "pattern": "^[0-9a-f]{64}(?!\\n)$"
                 },
                 "size": {
                   "type": "integer",
@@ -2986,7 +3235,7 @@
                 },
                 "blocked": {
                   "type": "string",
-                  "pattern": "^[a-z_]{1,64}$"
+                  "pattern": "^[a-z_]{1,64}(?!\\n)$"
                 }
               }
             },
@@ -3008,7 +3257,7 @@
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "ahead": {
             "type": "integer",
@@ -3022,12 +3271,11 @@
           },
           "remote_address": {
             "type": "string",
-            "minLength": 0,
-            "maxLength": 4096
+            "pattern": "^(?![^\\x00]*:/{2,}[^/]*@)[^\\x00-\\x1f\\x7f]{1,2048}(?!\\n)$"
           },
           "problem": {
             "type": "string",
-            "pattern": "^[a-z_]{1,64}$"
+            "pattern": "^[a-z_]{1,64}(?!\\n)$"
           }
         }
       }
@@ -3044,16 +3292,16 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "path": {
             "type": "string",
-            "pattern": "^(?!~)(?!([^/]*/)*\\.{1,2}(/|$))[^/\\\\:\\x00-\\x1f\\x7f]+(/[^/\\\\:\\x00-\\x1f\\x7f]+)*$",
+            "pattern": "^(?!~)(?!(?:[^/]*/)*(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3]) *(?:[./]|$))[^/\\\\:\\x00-\\x1f\\x7f]*[^/\\\\:\\x00-\\x1f\\x7f .](?:/[^/\\\\:\\x00-\\x1f\\x7f]*[^/\\\\:\\x00-\\x1f\\x7f .])*(?!\\n)$",
             "maxLength": 1024
           },
           "hash": {
             "type": "string",
-            "pattern": "^[0-9a-f]{64}$"
+            "pattern": "^[0-9a-f]{64}(?!\\n)$"
           }
         }
       },
@@ -3086,7 +3334,7 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           }
         }
       },
@@ -3116,7 +3364,7 @@
                 },
                 "commit": {
                   "type": "string",
-                  "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+                  "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
                 }
               }
             },
@@ -3163,23 +3411,23 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "branch": {
             "type": "string",
-            "pattern": "^(?![-/])(?!.*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}$"
+            "pattern": "^(?![-/])(?![^\\x00]*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}(?!\\n)$"
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "remote_key": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "name": {
             "type": "string",
-            "pattern": "^(?![-/])(?!.*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}$"
+            "pattern": "^(?![-/])(?![^\\x00]*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}(?!\\n)$"
           }
         }
       },
@@ -3199,7 +3447,7 @@
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "changed": {
             "type": "boolean"
@@ -3221,23 +3469,23 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "branch": {
             "type": "string",
-            "pattern": "^(?![-/])(?!.*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}$"
+            "pattern": "^(?![-/])(?![^\\x00]*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}(?!\\n)$"
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "remote_key": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "name": {
             "type": "string",
-            "pattern": "^(?![-/])(?!.*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}$"
+            "pattern": "^(?![-/])(?![^\\x00]*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}(?!\\n)$"
           }
         }
       },
@@ -3257,7 +3505,7 @@
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "changed": {
             "type": "boolean"
@@ -3280,19 +3528,19 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "branch": {
             "type": "string",
-            "pattern": "^(?![-/])(?!.*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}$"
+            "pattern": "^(?![-/])(?![^\\x00]*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}(?!\\n)$"
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "remote_key": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "files": {
             "type": "array",
@@ -3306,12 +3554,12 @@
               "properties": {
                 "path": {
                   "type": "string",
-                  "pattern": "^(?!~)(?!([^/]*/)*\\.{1,2}(/|$))[^/\\\\:\\x00-\\x1f\\x7f]+(/[^/\\\\:\\x00-\\x1f\\x7f]+)*$",
+                  "pattern": "^(?!~)(?!(?:[^/]*/)*(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\\$|[Cc][Oo][Nn][Oo][Uu][Tt]\\$|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\\u00b9\\u00b2\\u00b3]) *(?:[./]|$))[^/\\\\:\\x00-\\x1f\\x7f]*[^/\\\\:\\x00-\\x1f\\x7f .](?:/[^/\\\\:\\x00-\\x1f\\x7f]*[^/\\\\:\\x00-\\x1f\\x7f .])*(?!\\n)$",
                   "maxLength": 1024
                 },
                 "hash": {
                   "type": "string",
-                  "pattern": "^[0-9a-f]{64}$"
+                  "pattern": "^[0-9a-f]{64}(?!\\n)$"
                 }
               }
             },
@@ -3341,7 +3589,7 @@
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "changed": {
             "type": "boolean"
@@ -3362,19 +3610,19 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "branch": {
             "type": "string",
-            "pattern": "^(?![-/])(?!.*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}$"
+            "pattern": "^(?![-/])(?![^\\x00]*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}(?!\\n)$"
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "remote_key": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           }
         }
       },
@@ -3394,7 +3642,7 @@
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "changed": {
             "type": "boolean"
@@ -3415,19 +3663,19 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "branch": {
             "type": "string",
-            "pattern": "^(?![-/])(?!.*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}$"
+            "pattern": "^(?![-/])(?![^\\x00]*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}(?!\\n)$"
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "remote_key": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           }
         }
       },
@@ -3447,7 +3695,7 @@
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "changed": {
             "type": "boolean"
@@ -3471,19 +3719,19 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "branch": {
             "type": "string",
-            "pattern": "^(?![-/])(?!.*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}$"
+            "pattern": "^(?![-/])(?![^\\x00]*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}(?!\\n)$"
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "remote_key": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "title": {
             "type": "string",
@@ -3500,7 +3748,7 @@
           },
           "base": {
             "type": "string",
-            "pattern": "^(?![-/])(?!.*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}$"
+            "pattern": "^(?![-/])(?![^\\x00]*(\\.\\.|//|@\\{))[^\\x00-\\x20\\x7f~^:?*\\[\\\\]{1,255}(?!\\n)$"
           }
         }
       },
@@ -3539,7 +3787,7 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           }
         }
       },
@@ -3594,7 +3842,7 @@
               },
               "commit": {
                 "type": "string",
-                "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+                "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
               },
               "review": {
                 "type": "string",
@@ -3667,7 +3915,7 @@
               "properties": {
                 "host": {
                   "type": "string",
-                  "pattern": "^[0-9.]{7,15}$"
+                  "pattern": "^[0-9.]{7,15}(?!\\n)$"
                 },
                 "port": {
                   "type": "integer",
@@ -3681,7 +3929,7 @@
           },
           "certificate_pin": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{43}$"
+            "pattern": "^[A-Za-z0-9_-]{43}(?!\\n)$"
           }
         }
       }
@@ -3708,7 +3956,7 @@
         "properties": {
           "folder_id": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "folder_name": {
             "type": "string",
@@ -3720,7 +3968,7 @@
           },
           "remote_key": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,64}$"
+            "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
           },
           "on_github": {
             "type": "boolean"
@@ -3767,7 +4015,7 @@
                 },
                 "hash": {
                   "type": "string",
-                  "pattern": "^[0-9a-f]{64}$"
+                  "pattern": "^[0-9a-f]{64}(?!\\n)$"
                 },
                 "size": {
                   "type": "integer",
@@ -3776,7 +4024,7 @@
                 },
                 "blocked": {
                   "type": "string",
-                  "pattern": "^[a-z_]{1,64}$"
+                  "pattern": "^[a-z_]{1,64}(?!\\n)$"
                 }
               }
             },
@@ -3798,7 +4046,7 @@
           },
           "commit": {
             "type": "string",
-            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})(?!\\n)$"
           },
           "ahead": {
             "type": "integer",
@@ -3812,12 +4060,11 @@
           },
           "remote_address": {
             "type": "string",
-            "minLength": 0,
-            "maxLength": 4096
+            "pattern": "^(?![^\\x00]*:/{2,}[^/]*@)[^\\x00-\\x1f\\x7f]{1,2048}(?!\\n)$"
           },
           "problem": {
             "type": "string",
-            "pattern": "^[a-z_]{1,64}$"
+            "pattern": "^[a-z_]{1,64}(?!\\n)$"
           }
         }
       }
@@ -3868,7 +4115,7 @@
               "properties": {
                 "folder_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                 },
                 "name": {
                   "type": "string",
@@ -3946,11 +4193,11 @@
       "properties": {
         "chat_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "event_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "data": {
           "type": "string",
@@ -3970,11 +4217,11 @@
       "properties": {
         "chat_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "event_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "approval": {
           "type": "object",
@@ -3997,11 +4244,11 @@
           "properties": {
             "turn_id": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "call_id": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "kind": {
               "type": "string",
@@ -4040,7 +4287,7 @@
             },
             "folder_id": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_-]{0,64}$"
+              "pattern": "^[A-Za-z0-9_-]{0,64}(?!\\n)$"
             },
             "folder_name": {
               "type": "string",
@@ -4079,7 +4326,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "name": {
                   "type": "string",
@@ -4103,11 +4350,11 @@
       "properties": {
         "chat_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "event_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "question": {
           "type": "object",
@@ -4120,11 +4367,11 @@
           "properties": {
             "turn_id": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "call_id": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "questions": {
               "type": "array",
@@ -4215,7 +4462,7 @@
               "properties": {
                 "id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "name": {
                   "type": "string",
@@ -4241,15 +4488,15 @@
       "properties": {
         "chat_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "turn_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "call_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "device": {
           "type": "string",
@@ -4271,7 +4518,7 @@
       "properties": {
         "event_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "chat": {
           "type": "object",
@@ -4285,7 +4532,7 @@
           "properties": {
             "chat_id": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "title": {
               "type": "string",
@@ -4307,6 +4554,10 @@
               "minimum": 0,
               "maximum": 9007199254740991
             },
+            "folder_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+            },
             "folder_name": {
               "type": "string",
               "minLength": 0,
@@ -4314,7 +4565,7 @@
             },
             "model": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
             },
             "model_label": {
               "type": "string",
@@ -4335,11 +4586,11 @@
       "properties": {
         "event_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "chat_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         }
       }
     },
@@ -4372,7 +4623,7 @@
                 "properties": {
                   "chat_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "title": {
                     "type": "string",
@@ -4394,6 +4645,10 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "folder_id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+                  },
                   "folder_name": {
                     "type": "string",
                     "minLength": 0,
@@ -4401,7 +4656,7 @@
                   },
                   "model": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
                   },
                   "model_label": {
                     "type": "string",
@@ -4415,11 +4670,11 @@
             },
             "last_event_id": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "next_cursor": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             }
           }
         }
@@ -4460,7 +4715,7 @@
               "properties": {
                 "chat_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "title": {
                   "type": "string",
@@ -4482,6 +4737,10 @@
                   "minimum": 0,
                   "maximum": 9007199254740991
                 },
+                "folder_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
+                },
                 "folder_name": {
                   "type": "string",
                   "minLength": 0,
@@ -4489,7 +4748,7 @@
                 },
                 "model": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}(?!\\n)$"
                 },
                 "model_label": {
                   "type": "string",
@@ -4500,7 +4759,7 @@
             },
             "log_id": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "messages": {
               "type": "array",
@@ -4514,7 +4773,7 @@
                 "properties": {
                   "message_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "data": {
                     "type": "string",
@@ -4552,11 +4811,11 @@
                 "properties": {
                   "turn_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "call_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "kind": {
                     "type": "string",
@@ -4595,7 +4854,7 @@
                   },
                   "folder_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_-]{0,64}$"
+                    "pattern": "^[A-Za-z0-9_-]{0,64}(?!\\n)$"
                   },
                   "folder_name": {
                     "type": "string",
@@ -4634,7 +4893,7 @@
                     "properties": {
                       "id": {
                         "type": "string",
-                        "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                        "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                       },
                       "name": {
                         "type": "string",
@@ -4661,11 +4920,11 @@
                 "properties": {
                   "turn_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "call_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "questions": {
                     "type": "array",
@@ -4756,7 +5015,7 @@
                     "properties": {
                       "id": {
                         "type": "string",
-                        "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                        "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                       },
                       "name": {
                         "type": "string",
@@ -4782,7 +5041,7 @@
                 "properties": {
                   "queued_message_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                    "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                   },
                   "text": {
                     "type": "string",
@@ -4811,7 +5070,7 @@
             },
             "last_event_id": {
               "type": "string",
-              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+              "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
             },
             "turn": {
               "type": "object",
@@ -4824,7 +5083,7 @@
               "properties": {
                 "turn_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "started_at": {
                   "type": "integer",
@@ -4849,11 +5108,11 @@
               "properties": {
                 "turn_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "plan_id": {
                   "type": "string",
-                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+                  "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
                 },
                 "text": {
                   "type": "string",
@@ -4864,7 +5123,7 @@
             },
             "effort": {
               "type": "string",
-              "pattern": "^[a-z]{1,16}$"
+              "pattern": "^[a-z]{1,16}(?!\\n)$"
             }
           }
         }
@@ -4903,7 +5162,7 @@
                 "properties": {
                   "folder_id": {
                     "type": "string",
-                    "pattern": "^[A-Za-z0-9_-]{1,64}$"
+                    "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                   },
                   "name": {
                     "type": "string",
@@ -4981,7 +5240,7 @@
       "properties": {
         "terminal_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "position": {
           "type": "integer",
@@ -4997,6 +5256,11 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9007199254740991
+        },
+        "modes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1024
         }
       }
     },
@@ -5010,11 +5274,11 @@
       "properties": {
         "terminal_id": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
         },
         "reason": {
           "type": "string",
-          "pattern": "^[a-z_]{1,64}$"
+          "pattern": "^[a-z_]{1,64}(?!\\n)$"
         }
       }
     }
@@ -5032,17 +5296,27 @@
         "type": "string",
         "enum": [
           "needs_you",
+          "answered",
           "done",
           "failed"
         ]
       },
       "chat_id": {
         "type": "string",
-        "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+        "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
       },
       "event_id": {
         "type": "string",
-        "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}$"
+        "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+      },
+      "skip_phone_ids": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_:-][A-Za-z0-9_.:-]{0,199}(?!\\n)$"
+        },
+        "minItems": 0,
+        "maxItems": 20
       }
     }
   }
