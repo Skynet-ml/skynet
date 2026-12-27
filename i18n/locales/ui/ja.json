@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "コンピュータ",
   "mobile.computers.try_again": "再試行",
   "mobile.computers.type_code": "コードを入力",
-  "mobile.computers.unlock_reason": "コンピュータを開いて操作します。"
+  "mobile.computers.unlock_reason": "コンピュータを開いて操作します。",
+  "mobile.computer_connection.title": "接続",
+  "mobile.computer_connection.route": "経路",
+  "mobile.computer_connection.route.direct": "直接",
+  "mobile.computer_connection.route.private_network": "プライベートネットワーク",
+  "mobile.computer_connection.route.server": "{term.appName}経由",
+  "mobile.computer_connection.direct": "直接接続",
+  "mobile.computer_connection.direct.text": "このスマートフォンからコンピュータに届くときは、メッセージを直接送ります。常に{term.appName}を経由するには、オフにしてください。",
+  "mobile.computer_connection.local_network": "コンピュータに直接接続するには、次の確認で{term.appName}にローカルネットワークの使用を許可してください。",
+  "mobile.computer_connection.continue": "続ける",
+  "mobile.computer_connection.error.no_answer": "前回の直接接続には応答がありませんでした。",
+  "mobile.computer_connection.error.wrong_key": "コンピュータのアドレスで別のデバイスが応答しました。そのデバイスには何も送信していません。",
+  "mobile.computer_connection.error.local_access": "{term.appName}はローカルネットワークを使用できないため、自宅で直接接続できません。［設定］で許可してください。",
+  "mobile.computer_connection.error.server_needed": "削除されたスマートフォンを確認するため、コンピュータは24時間に1回{term.appName}に接続する必要があります。コンピュータをインターネットに接続してください。"
 }

@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "Computer",
   "mobile.computers.try_again": "Erneut versuchen",
   "mobile.computers.type_code": "Code eingeben",
-  "mobile.computers.unlock_reason": "Deinen Computer öffnen und steuern."
+  "mobile.computers.unlock_reason": "Deinen Computer öffnen und steuern.",
+  "mobile.computer_connection.title": "Verbindung",
+  "mobile.computer_connection.route": "Weg",
+  "mobile.computer_connection.route.direct": "Direkt",
+  "mobile.computer_connection.route.private_network": "Privates Netzwerk",
+  "mobile.computer_connection.route.server": "Über {term.appName}",
+  "mobile.computer_connection.direct": "Direkte Verbindung",
+  "mobile.computer_connection.direct.text": "Wenn dieses Telefon deinen Computer erreicht, gehen Nachrichten direkt an ihn. Schalte dies aus, um immer über {term.appName} zu gehen.",
+  "mobile.computer_connection.local_network": "Erlaube {term.appName} in der nächsten Frage den Zugriff auf dein lokales Netzwerk, um dich direkt mit deinem Computer zu verbinden.",
+  "mobile.computer_connection.continue": "Weiter",
+  "mobile.computer_connection.error.no_answer": "Der letzte direkte Versuch bekam keine Antwort.",
+  "mobile.computer_connection.error.wrong_key": "Ein anderes Gerät hat unter der Adresse deines Computers geantwortet. Es wurde nichts an dieses Gerät gesendet.",
+  "mobile.computer_connection.error.local_access": "{term.appName} kann dein lokales Netzwerk nicht verwenden, deshalb gibt es zu Hause keine direkte Verbindung. Erlaube den Zugriff in den Einstellungen.",
+  "mobile.computer_connection.error.server_needed": "Dein Computer muss sich alle 24 Stunden einmal mit {term.appName} verbinden, um zu prüfen, welche Telefone entfernt wurden. Verbinde deinen Computer mit dem Internet."
 }

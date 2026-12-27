@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "Ordenadores",
   "mobile.computers.try_again": "Reintentar",
   "mobile.computers.type_code": "Escribir el código",
-  "mobile.computers.unlock_reason": "Abrir y controlar tu ordenador."
+  "mobile.computers.unlock_reason": "Abrir y controlar tu ordenador.",
+  "mobile.computer_connection.title": "Conexión",
+  "mobile.computer_connection.route": "Ruta",
+  "mobile.computer_connection.route.direct": "Directa",
+  "mobile.computer_connection.route.private_network": "Red privada",
+  "mobile.computer_connection.route.server": "A través de {term.appName}",
+  "mobile.computer_connection.direct": "Conexión directa",
+  "mobile.computer_connection.direct.text": "Cuando este teléfono puede llegar a tu ordenador, los mensajes van directamente a él. Desactívalo para pasar siempre por {term.appName}.",
+  "mobile.computer_connection.local_network": "Para conectarte directamente a tu ordenador, permite que {term.appName} use tu red local en la siguiente pregunta.",
+  "mobile.computer_connection.continue": "Continuar",
+  "mobile.computer_connection.error.no_answer": "El último intento directo no obtuvo respuesta.",
+  "mobile.computer_connection.error.wrong_key": "Otro dispositivo respondió en la dirección de tu ordenador. No se le envió nada.",
+  "mobile.computer_connection.error.local_access": "{term.appName} no puede usar tu red local, así que no hay conexión directa en casa. Permítelo en Ajustes.",
+  "mobile.computer_connection.error.server_needed": "Tu ordenador debe conectarse a {term.appName} una vez cada 24 horas para comprobar qué teléfonos se eliminaron. Conecta tu ordenador a internet."
 }

@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "أجهزة الكمبيوتر",
   "mobile.computers.try_again": "إعادة المحاولة",
   "mobile.computers.type_code": "كتابة الرمز",
-  "mobile.computers.unlock_reason": "فتح الكمبيوتر والتحكم فيه."
+  "mobile.computers.unlock_reason": "فتح الكمبيوتر والتحكم فيه.",
+  "mobile.computer_connection.title": "الاتصال",
+  "mobile.computer_connection.route": "المسار",
+  "mobile.computer_connection.route.direct": "مباشر",
+  "mobile.computer_connection.route.private_network": "شبكة خاصة",
+  "mobile.computer_connection.route.server": "عبر {term.appName}",
+  "mobile.computer_connection.direct": "اتصال مباشر",
+  "mobile.computer_connection.direct.text": "عندما يستطيع هذا الهاتف الوصول إلى الكمبيوتر، تنتقل الرسائل إليه مباشرة. أوقف هذا الخيار لتمر الرسائل دائمًا عبر {term.appName}.",
+  "mobile.computer_connection.local_network": "للاتصال بالكمبيوتر مباشرة، اسمح لـ {term.appName} باستخدام شبكتك المحلية في السؤال التالي.",
+  "mobile.computer_connection.continue": "متابعة",
+  "mobile.computer_connection.error.no_answer": "لم تتلقَّ آخر محاولة اتصال مباشر أي رد.",
+  "mobile.computer_connection.error.wrong_key": "رد جهاز آخر على عنوان الكمبيوتر. لم يُرسَل إليه أي شيء.",
+  "mobile.computer_connection.error.local_access": "لا يمكن لـ {term.appName} استخدام شبكتك المحلية، لذلك لا يوجد اتصال مباشر في المنزل. اسمح بذلك في الإعدادات.",
+  "mobile.computer_connection.error.server_needed": "يجب أن يتصل الكمبيوتر بـ {term.appName} مرة كل 24 ساعة للتحقق من الهواتف التي أُزيلت. صِل الكمبيوتر بالإنترنت."
 }

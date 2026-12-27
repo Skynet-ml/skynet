@@ -5999,5 +5999,18 @@
   "mobile.computer_chat.mode.auto.effect": "ספקים נתמכים מאשרים פעולות שגרתיות; האחרים עדיין שואלים.",
   "mobile.computer_chat.mode.full_access": "גישה מלאה",
   "mobile.computer_chat.mode.full_access.effect": "מריץ פקודות ועריכות בלי לשאול.",
-  "mobile.computer_chat.approval.subagent": "בקשה מסוכן משנה"
+  "mobile.computer_chat.approval.subagent": "בקשה מסוכן משנה",
+  "mobile.computer_connection.title": "חיבור",
+  "mobile.computer_connection.route": "מסלול",
+  "mobile.computer_connection.route.direct": "ישיר",
+  "mobile.computer_connection.route.private_network": "רשת פרטית",
+  "mobile.computer_connection.route.server": "דרך {term.appName}",
+  "mobile.computer_connection.direct": "חיבור ישיר",
+  "mobile.computer_connection.direct.text": "כשהטלפון הזה יכול להגיע למחשב שלך, ההודעות עוברות אליו ישירות. אפשר לכבות את זה כדי לעבור תמיד דרך {term.appName}.",
+  "mobile.computer_connection.local_network": "כדי להתחבר ישירות למחשב, יש לאשר ל-{term.appName} להשתמש ברשת המקומית בשאלה הבאה.",
+  "mobile.computer_connection.continue": "המשך",
+  "mobile.computer_connection.error.no_answer": "הניסיון האחרון לחיבור ישיר לא קיבל תשובה.",
+  "mobile.computer_connection.error.wrong_key": "מכשיר אחר ענה בכתובת של המחשב שלך. לא נשלח אליו דבר.",
+  "mobile.computer_connection.error.local_access": "ל-{term.appName} אין גישה לרשת המקומית, ולכן אין חיבור ישיר בבית. אפשר לאשר גישה בהגדרות.",
+  "mobile.computer_connection.error.server_needed": "המחשב שלך צריך להתחבר ל-{term.appName} פעם ב-24 שעות, כדי לבדוק אילו טלפונים הוסרו. יש לחבר את המחשב לאינטרנט."
 }

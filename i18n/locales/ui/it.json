@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "Computer",
   "mobile.computers.try_again": "Riprova",
   "mobile.computers.type_code": "Digita il codice",
-  "mobile.computers.unlock_reason": "Aprire e controllare il tuo computer."
+  "mobile.computers.unlock_reason": "Aprire e controllare il tuo computer.",
+  "mobile.computer_connection.title": "Connessione",
+  "mobile.computer_connection.route": "Percorso",
+  "mobile.computer_connection.route.direct": "Diretto",
+  "mobile.computer_connection.route.private_network": "Rete privata",
+  "mobile.computer_connection.route.server": "Tramite {term.appName}",
+  "mobile.computer_connection.direct": "Connessione diretta",
+  "mobile.computer_connection.direct.text": "Quando questo telefono raggiunge il computer, i messaggi vanno direttamente lì. Disattiva questa opzione per passare sempre tramite {term.appName}.",
+  "mobile.computer_connection.local_network": "Per collegarti direttamente al computer, consenti a {term.appName} di usare la rete locale nella prossima domanda.",
+  "mobile.computer_connection.continue": "Continua",
+  "mobile.computer_connection.error.no_answer": "L’ultimo tentativo diretto non ha ricevuto risposta.",
+  "mobile.computer_connection.error.wrong_key": "Un altro dispositivo ha risposto all’indirizzo del computer. Non gli è stato inviato nulla.",
+  "mobile.computer_connection.error.local_access": "{term.appName} non può usare la rete locale, quindi a casa non c’è una connessione diretta. Consentila in Impostazioni.",
+  "mobile.computer_connection.error.server_needed": "Il computer deve collegarsi a {term.appName} una volta ogni 24 ore per controllare quali telefoni sono stati rimossi. Collega il computer a internet."
 }

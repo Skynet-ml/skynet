@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "Bilgisayarlar",
   "mobile.computers.try_again": "Tekrar dene",
   "mobile.computers.type_code": "Kodu yaz",
-  "mobile.computers.unlock_reason": "Bilgisayarınızı açmak ve kontrol etmek."
+  "mobile.computers.unlock_reason": "Bilgisayarınızı açmak ve kontrol etmek.",
+  "mobile.computer_connection.title": "Bağlantı",
+  "mobile.computer_connection.route": "Yol",
+  "mobile.computer_connection.route.direct": "Doğrudan",
+  "mobile.computer_connection.route.private_network": "Özel ağ",
+  "mobile.computer_connection.route.server": "{term.appName} üzerinden",
+  "mobile.computer_connection.direct": "Doğrudan bağlantı",
+  "mobile.computer_connection.direct.text": "Bu telefon bilgisayarınıza ulaşabildiğinde mesajlar doğrudan ona gider. Her zaman {term.appName} üzerinden gitmesi için bunu kapatın.",
+  "mobile.computer_connection.local_network": "Bilgisayarınıza doğrudan bağlanmak için sonraki soruda {term.appName} uygulamasının yerel ağınızı kullanmasına izin verin.",
+  "mobile.computer_connection.continue": "Devam",
+  "mobile.computer_connection.error.no_answer": "Son doğrudan bağlantı denemesi yanıt almadı.",
+  "mobile.computer_connection.error.wrong_key": "Bilgisayarınızın adresinde başka bir cihaz yanıt verdi. Ona hiçbir şey gönderilmedi.",
+  "mobile.computer_connection.error.local_access": "{term.appName} yerel ağınızı kullanamıyor, bu yüzden evde doğrudan bağlantı yok. Ayarlar’da izin verin.",
+  "mobile.computer_connection.error.server_needed": "Bilgisayarınız, hangi telefonların kaldırıldığını denetlemek için 24 saatte bir {term.appName} ile bağlantı kurmalıdır. Bilgisayarınızı internete bağlayın."
 }

@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "कंप्यूटर",
   "mobile.computers.try_again": "फिर से कोशिश करें",
   "mobile.computers.type_code": "कोड टाइप करें",
-  "mobile.computers.unlock_reason": "अपना कंप्यूटर खोलें और नियंत्रित करें।"
+  "mobile.computers.unlock_reason": "अपना कंप्यूटर खोलें और नियंत्रित करें।",
+  "mobile.computer_connection.title": "कनेक्शन",
+  "mobile.computer_connection.route": "रास्ता",
+  "mobile.computer_connection.route.direct": "सीधा",
+  "mobile.computer_connection.route.private_network": "निजी नेटवर्क",
+  "mobile.computer_connection.route.server": "{term.appName} के ज़रिए",
+  "mobile.computer_connection.direct": "सीधा कनेक्शन",
+  "mobile.computer_connection.direct.text": "जब यह फ़ोन आपके कंप्यूटर तक पहुँच सकता है, तो संदेश सीधे उस पर जाते हैं। हमेशा {term.appName} के ज़रिए भेजने के लिए इसे बंद करें।",
+  "mobile.computer_connection.local_network": "अपने कंप्यूटर से सीधे कनेक्ट करने के लिए, अगले सवाल में {term.appName} को अपने लोकल नेटवर्क के इस्तेमाल की अनुमति दें।",
+  "mobile.computer_connection.continue": "जारी रखें",
+  "mobile.computer_connection.error.no_answer": "पिछली सीधी कोशिश का कोई जवाब नहीं मिला।",
+  "mobile.computer_connection.error.wrong_key": "आपके कंप्यूटर के पते पर किसी दूसरे डिवाइस ने जवाब दिया। उसे कुछ नहीं भेजा गया।",
+  "mobile.computer_connection.error.local_access": "{term.appName} आपके लोकल नेटवर्क का इस्तेमाल नहीं कर सकता, इसलिए घर पर सीधा कनेक्शन नहीं है। सेटिंग्स में इसकी अनुमति दें।",
+  "mobile.computer_connection.error.server_needed": "हटाए गए फ़ोन जाँचने के लिए आपके कंप्यूटर को हर 24 घंटे में एक बार {term.appName} से कनेक्ट होना होगा। अपने कंप्यूटर को इंटरनेट से कनेक्ट करें।"
 }

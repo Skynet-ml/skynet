@@ -5999,5 +5999,18 @@
   "mobile.computer_chat.mode.auto.effect": "Supported providers approve routine actions; others still ask.",
   "mobile.computer_chat.mode.full_access": "Full access",
   "mobile.computer_chat.mode.full_access.effect": "Allow commands and edits without prompts.",
-  "mobile.computer_chat.approval.subagent": "Request from a subagent"
+  "mobile.computer_chat.approval.subagent": "Request from a subagent",
+  "mobile.computer_connection.title": "Connection",
+  "mobile.computer_connection.route": "Route",
+  "mobile.computer_connection.route.direct": "Direct",
+  "mobile.computer_connection.route.private_network": "Private network",
+  "mobile.computer_connection.route.server": "Through {term.appName}",
+  "mobile.computer_connection.direct": "Direct connection",
+  "mobile.computer_connection.direct.text": "When this phone can reach your computer, messages go straight to it. Turn this off to always go through {term.appName}.",
+  "mobile.computer_connection.local_network": "To connect straight to your computer, allow {term.appName} to use your local network in the next question.",
+  "mobile.computer_connection.continue": "Continue",
+  "mobile.computer_connection.error.no_answer": "The last direct try got no answer.",
+  "mobile.computer_connection.error.wrong_key": "Another device answered at the address of your computer. Nothing was sent to it.",
+  "mobile.computer_connection.error.local_access": "{term.appName} cannot use your local network, so there is no direct connection at home. Allow it in Settings.",
+  "mobile.computer_connection.error.server_needed": "Your computer must connect to {term.appName} one time every 24 hours, to check which phones were removed. Connect your computer to the internet."
 }

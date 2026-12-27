@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "Компьютеры",
   "mobile.computers.try_again": "Повторить",
   "mobile.computers.type_code": "Ввести код",
-  "mobile.computers.unlock_reason": "Открыть компьютер и управлять им."
+  "mobile.computers.unlock_reason": "Открыть компьютер и управлять им.",
+  "mobile.computer_connection.title": "Подключение",
+  "mobile.computer_connection.route": "Маршрут",
+  "mobile.computer_connection.route.direct": "Напрямую",
+  "mobile.computer_connection.route.private_network": "Частная сеть",
+  "mobile.computer_connection.route.server": "Через {term.appName}",
+  "mobile.computer_connection.direct": "Прямое подключение",
+  "mobile.computer_connection.direct.text": "Когда этот телефон может связаться с компьютером, сообщения идут прямо на него. Выключите, чтобы всегда подключаться через {term.appName}.",
+  "mobile.computer_connection.local_network": "Чтобы подключаться к компьютеру напрямую, в следующем запросе разрешите {term.appName} использовать локальную сеть.",
+  "mobile.computer_connection.continue": "Продолжить",
+  "mobile.computer_connection.error.no_answer": "Последняя попытка прямого подключения осталась без ответа.",
+  "mobile.computer_connection.error.wrong_key": "По адресу вашего компьютера ответило другое устройство. Ему ничего не отправлено.",
+  "mobile.computer_connection.error.local_access": "{term.appName} не может использовать локальную сеть, поэтому дома нет прямого подключения. Разрешите доступ в Настройках.",
+  "mobile.computer_connection.error.server_needed": "Компьютер должен подключаться к {term.appName} раз в 24 часа, чтобы проверить, какие телефоны удалены. Подключите компьютер к интернету."
 }

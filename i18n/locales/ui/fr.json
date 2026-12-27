@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "Ordinateurs",
   "mobile.computers.try_again": "Réessayer",
   "mobile.computers.type_code": "Saisir le code",
-  "mobile.computers.unlock_reason": "Ouvrir et contrôler votre ordinateur."
+  "mobile.computers.unlock_reason": "Ouvrir et contrôler votre ordinateur.",
+  "mobile.computer_connection.title": "Connexion",
+  "mobile.computer_connection.route": "Trajet",
+  "mobile.computer_connection.route.direct": "Direct",
+  "mobile.computer_connection.route.private_network": "Réseau privé",
+  "mobile.computer_connection.route.server": "Via {term.appName}",
+  "mobile.computer_connection.direct": "Connexion directe",
+  "mobile.computer_connection.direct.text": "Quand ce téléphone peut joindre votre ordinateur, les messages y vont directement. Désactivez cette option pour toujours passer par {term.appName}.",
+  "mobile.computer_connection.local_network": "Pour vous connecter directement à votre ordinateur, autorisez {term.appName} à utiliser votre réseau local à la question suivante.",
+  "mobile.computer_connection.continue": "Continuer",
+  "mobile.computer_connection.error.no_answer": "La dernière tentative directe n’a reçu aucune réponse.",
+  "mobile.computer_connection.error.wrong_key": "Un autre appareil a répondu à l’adresse de votre ordinateur. Rien ne lui a été envoyé.",
+  "mobile.computer_connection.error.local_access": "{term.appName} ne peut pas utiliser votre réseau local : il n’y a donc pas de connexion directe à la maison. Autorisez l’accès dans Réglages.",
+  "mobile.computer_connection.error.server_needed": "Votre ordinateur doit se connecter à {term.appName} une fois toutes les 24 heures pour vérifier quels téléphones ont été supprimés. Connectez votre ordinateur à internet."
 }

@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "Комп’ютери",
   "mobile.computers.try_again": "Спробувати ще раз",
   "mobile.computers.type_code": "Ввести код",
-  "mobile.computers.unlock_reason": "Відкрити комп’ютер і керувати ним."
+  "mobile.computers.unlock_reason": "Відкрити комп’ютер і керувати ним.",
+  "mobile.computer_connection.title": "Підключення",
+  "mobile.computer_connection.route": "Маршрут",
+  "mobile.computer_connection.route.direct": "Напряму",
+  "mobile.computer_connection.route.private_network": "Приватна мережа",
+  "mobile.computer_connection.route.server": "Через {term.appName}",
+  "mobile.computer_connection.direct": "Пряме підключення",
+  "mobile.computer_connection.direct.text": "Коли цей телефон може зв’язатися з комп’ютером, повідомлення йдуть просто до нього. Вимкніть, щоб завжди підключатися через {term.appName}.",
+  "mobile.computer_connection.local_network": "Щоб підключатися до комп’ютера напряму, у наступному запиті дозвольте {term.appName} використовувати локальну мережу.",
+  "mobile.computer_connection.continue": "Продовжити",
+  "mobile.computer_connection.error.no_answer": "Остання спроба прямого підключення не отримала відповіді.",
+  "mobile.computer_connection.error.wrong_key": "За адресою вашого комп’ютера відповів інший пристрій. Йому нічого не надіслано.",
+  "mobile.computer_connection.error.local_access": "{term.appName} не може використовувати локальну мережу, тому вдома немає прямого підключення. Дозвольте доступ у Параметрах.",
+  "mobile.computer_connection.error.server_needed": "Комп’ютер має підключатися до {term.appName} раз на 24 години, щоб перевірити, які телефони вилучено. Підключіть комп’ютер до інтернету."
 }

@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "رایانه‌ها",
   "mobile.computers.try_again": "تلاش دوباره",
   "mobile.computers.type_code": "وارد کردن کد",
-  "mobile.computers.unlock_reason": "باز کردن و کنترل رایانهٔ شما."
+  "mobile.computers.unlock_reason": "باز کردن و کنترل رایانهٔ شما.",
+  "mobile.computer_connection.title": "اتصال",
+  "mobile.computer_connection.route": "مسیر",
+  "mobile.computer_connection.route.direct": "مستقیم",
+  "mobile.computer_connection.route.private_network": "شبکهٔ خصوصی",
+  "mobile.computer_connection.route.server": "از طریق {term.appName}",
+  "mobile.computer_connection.direct": "اتصال مستقیم",
+  "mobile.computer_connection.direct.text": "وقتی این تلفن به رایانهٔ شما دسترسی دارد، پیام‌ها مستقیم به آن می‌روند. این گزینه را خاموش کنید تا همیشه از طریق {term.appName} بروند.",
+  "mobile.computer_connection.local_network": "برای اتصال مستقیم به رایانه، در پرسش بعدی به {term.appName} اجازه دهید از شبکهٔ محلی شما استفاده کند.",
+  "mobile.computer_connection.continue": "ادامه",
+  "mobile.computer_connection.error.no_answer": "آخرین تلاش برای اتصال مستقیم پاسخی نگرفت.",
+  "mobile.computer_connection.error.wrong_key": "دستگاه دیگری در نشانی رایانهٔ شما پاسخ داد. چیزی به آن فرستاده نشد.",
+  "mobile.computer_connection.error.local_access": "{term.appName} نمی‌تواند از شبکهٔ محلی شما استفاده کند، پس در خانه اتصال مستقیم وجود ندارد. در تنظیمات به آن اجازه دهید.",
+  "mobile.computer_connection.error.server_needed": "رایانهٔ شما باید هر ۲۴ ساعت یک بار به {term.appName} وصل شود تا ببیند کدام تلفن‌ها حذف شده‌اند. رایانه را به اینترنت وصل کنید."
 }

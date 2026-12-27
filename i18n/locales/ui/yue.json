@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "電腦",
   "mobile.computers.try_again": "再試一次",
   "mobile.computers.type_code": "輸入配對碼",
-  "mobile.computers.unlock_reason": "打開同控制你嘅電腦。"
+  "mobile.computers.unlock_reason": "打開同控制你嘅電腦。",
+  "mobile.computer_connection.title": "連線",
+  "mobile.computer_connection.route": "路線",
+  "mobile.computer_connection.route.direct": "直接",
+  "mobile.computer_connection.route.private_network": "私人網絡",
+  "mobile.computer_connection.route.server": "經 {term.appName}",
+  "mobile.computer_connection.direct": "直接連線",
+  "mobile.computer_connection.direct.text": "當呢部電話連到你部電腦，訊息會直接傳過去。閂咗佢就會一直經 {term.appName} 傳送。",
+  "mobile.computer_connection.local_network": "想直接連去你部電腦，請喺下一個提示允許 {term.appName} 使用本地網絡。",
+  "mobile.computer_connection.continue": "繼續",
+  "mobile.computer_connection.error.no_answer": "上次直接連線冇回應。",
+  "mobile.computer_connection.error.wrong_key": "有另一部裝置喺你部電腦嘅地址回應。我哋冇傳送任何嘢畀佢。",
+  "mobile.computer_connection.error.local_access": "{term.appName} 用唔到你嘅本地網絡，所以喺屋企冇得直接連線。請喺「設定」允許。",
+  "mobile.computer_connection.error.server_needed": "你部電腦每 24 小時要連接 {term.appName} 一次，檢查邊啲電話已經移除。請將電腦連上互聯網。"
 }

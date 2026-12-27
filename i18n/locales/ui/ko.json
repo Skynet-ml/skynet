@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "컴퓨터",
   "mobile.computers.try_again": "다시 시도",
   "mobile.computers.type_code": "코드 입력",
-  "mobile.computers.unlock_reason": "컴퓨터를 열고 제어합니다."
+  "mobile.computers.unlock_reason": "컴퓨터를 열고 제어합니다.",
+  "mobile.computer_connection.title": "연결",
+  "mobile.computer_connection.route": "경로",
+  "mobile.computer_connection.route.direct": "직접",
+  "mobile.computer_connection.route.private_network": "사설 네트워크",
+  "mobile.computer_connection.route.server": "{term.appName} 경유",
+  "mobile.computer_connection.direct": "직접 연결",
+  "mobile.computer_connection.direct.text": "이 휴대폰이 컴퓨터에 연결될 수 있으면 메시지가 컴퓨터로 바로 전달됩니다. 항상 {term.appName}을(를) 거치게 하려면 끄세요.",
+  "mobile.computer_connection.local_network": "컴퓨터에 직접 연결하려면 다음 질문에서 {term.appName}이(가) 로컬 네트워크를 사용하도록 허용하세요.",
+  "mobile.computer_connection.continue": "계속",
+  "mobile.computer_connection.error.no_answer": "마지막 직접 연결 시도에 응답이 없었습니다.",
+  "mobile.computer_connection.error.wrong_key": "컴퓨터 주소에서 다른 기기가 응답했습니다. 그 기기에는 아무것도 보내지 않았습니다.",
+  "mobile.computer_connection.error.local_access": "{term.appName}이(가) 로컬 네트워크를 사용할 수 없어 집에서 직접 연결할 수 없습니다. 설정에서 허용하세요.",
+  "mobile.computer_connection.error.server_needed": "제거된 휴대폰을 확인하려면 컴퓨터가 24시간마다 한 번 {term.appName}에 연결되어야 합니다. 컴퓨터를 인터넷에 연결하세요."
 }

@@ -5999,5 +5999,18 @@
   "mobile.computers.title": "电脑",
   "mobile.computers.try_again": "重试",
   "mobile.computers.type_code": "输入配对码",
-  "mobile.computers.unlock_reason": "打开并控制你的电脑。"
+  "mobile.computers.unlock_reason": "打开并控制你的电脑。",
+  "mobile.computer_connection.title": "连接",
+  "mobile.computer_connection.route": "线路",
+  "mobile.computer_connection.route.direct": "直连",
+  "mobile.computer_connection.route.private_network": "专用网络",
+  "mobile.computer_connection.route.server": "通过 {term.appName}",
+  "mobile.computer_connection.direct": "直接连接",
+  "mobile.computer_connection.direct.text": "当这部手机能连接到你的电脑时，消息会直接发送过去。关闭后，消息始终通过 {term.appName} 传送。",
+  "mobile.computer_connection.local_network": "要直接连接你的电脑，请在接下来的提示中允许 {term.appName} 使用本地网络。",
+  "mobile.computer_connection.continue": "继续",
+  "mobile.computer_connection.error.no_answer": "上次直接连接没有收到响应。",
+  "mobile.computer_connection.error.wrong_key": "另一台设备在你电脑的地址上作出了响应。没有向它发送任何内容。",
+  "mobile.computer_connection.error.local_access": "{term.appName} 无法使用你的本地网络，因此在家时无法直接连接。请在“设置”中允许。",
+  "mobile.computer_connection.error.server_needed": "你的电脑每 24 小时必须连接一次 {term.appName}，以检查哪些手机已被移除。请将电脑连接到互联网。"
 }
