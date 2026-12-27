@@ -106,10 +106,12 @@ actor FakeServer: NotificationTransport {
     }
 
     private func row(_ item: Item) -> [String: Any] {
-        [
+        // The id is also the time, in microseconds. So all items are in one second.
+        let time = String(format: "%06d", Int(item.id) ?? 0)
+        return [
             "id": item.id, "event_type": item.event, "optimization_id": NSNull(), "title": "A run",
             "facts": [String: Any](), "link": item.link ?? NSNull(), "focused": true, "urgent": false,
-            "created_at": "2026-01-02T03:04:05.123456Z",
+            "created_at": "2026-01-02T03:04:05.\(time)Z",
             "read_at": item.read ? "2026-01-02T03:04:05Z" : NSNull(),
         ]
     }

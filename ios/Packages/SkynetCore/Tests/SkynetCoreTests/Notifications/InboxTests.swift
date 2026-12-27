@@ -32,7 +32,7 @@ private func items(_ count: Int) -> [FakeServer.Item] {
         #expect(item.target == .run("r"))
         #expect(item.facts.score == 1 && item.facts.delta == -0.5 && item.facts.noScore)
         #expect(item.facts.detail == nil)
-        #expect(item.createdAt == Date(timeIntervalSince1970: 1_767_323_045))
+        #expect(abs(item.createdAt.timeIntervalSince1970 - 1_767_323_045.123456) < 0.000001)
         #expect(item.isUnread)
     }
 
@@ -188,6 +188,35 @@ private func items(_ count: Int) -> [FakeServer.Item] {
         #expect(await server.items.map(\.id) == ["11", "10", "09", "08"])
         #expect(await ids() == ["11", "10", "09"])
         #expect(await inbox.snapshot.unread == 4)
+    }
+
+    @Test func clearRemovesOlderItemsWhenEachShownItemIsGone() async throws {
+        await server.set(items: items(9))
+        await inbox.refresh()
+        for id in ["09", "08", "07"] { await server.drop(id) }
+        try await inbox.clear()
+        #expect(await server.items.isEmpty)
+        #expect(await ids() == [])
+        #expect(await inbox.snapshot.unread == 0)
+    }
+
+    @Test func clearKeepsANewItemWhenEachShownItemIsGone() async throws {
+        await server.set(items: items(9))
+        await inbox.refresh()
+        for id in ["09", "08", "07"] { await server.drop(id) }
+        await server.add(.init(id: "10"))
+        try await inbox.clear()
+        #expect(await server.items.map(\.id) == ["10"])
+        #expect(await ids() == ["10"])
+    }
+
+    /// Product news has the date of its file, so a new item can arrive below the shown ones.
+    @Test func clearKeepsALateItemWithAnOldDate() async throws {
+        await server.set(items: ["06", "04", "02"].map { .init(id: $0) })
+        await inbox.refresh()
+        await server.set(items: ["06", "05", "04", "02", "01"].map { .init(id: $0) })
+        try await inbox.clear()
+        #expect(await server.items.map(\.id) == ["05", "01"])
     }
 
     @Test func aRefusedClearKeepsTheItemsAndThrows() async {

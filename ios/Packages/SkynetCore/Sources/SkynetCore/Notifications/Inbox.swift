@@ -95,11 +95,11 @@ public actor Inbox {
         }
     }
 
-    /// Removes the items that the person sees and all older ones. An item that arrives
-    /// later stays.
+    /// Removes the items that the person sees and, when the list has more pages, all older ones.
+    /// Each other item arrived later and stays.
     public func clear() async throws {
-        let shown = Set(items.map(\.id))
-        guard !shown.isEmpty, !clearing else { return }
+        guard let oldest = items.last, !clearing else { return }
+        let shown = Clear(ids: Set(items.map(\.id)), olderThan: cursor == nil ? nil : oldest)
         clearing = true
         publish()
         try await calls.add { try await self.removeAll(shown) }.value
@@ -181,7 +181,7 @@ public actor Inbox {
         publish()
     }
 
-    private func removeAll(_ shown: Set<String>) async throws {
+    private func removeAll(_ shown: Clear) async throws {
         guard !closed else { return }
         do {
             try await sendRemoval(shown)
@@ -199,27 +199,50 @@ public actor Inbox {
     }
 
     /// The clear route takes every item that exists when it arrives. So it is used only when
-    /// the server has no item above the ones that the person saw.
-    private func sendRemoval(_ shown: Set<String>) async throws {
-        var newer = false
+    /// the server has no item that must stay.
+    private func sendRemoval(_ clear: Clear) async throws {
+        var keepsOne = false
         var covered: [String] = []
         var next: String?
         repeat {
             let page = try await client.page(cursor: next)
             for item in page.items {
-                if covered.isEmpty, !shown.contains(item.id) {
-                    newer = true
-                } else {
+                if clear.covers(item) {
                     covered.append(item.id)
+                } else {
+                    keepsOne = true
                 }
             }
-            if !newer, !covered.isEmpty { return try await client.clear() }
             next = page.nextCursor
+            // Only older items come after this one, and the clear route takes them too.
+            if !keepsOne, let last = page.items.last, clear.isOlder(last) { break }
         } while next != nil
+        if !keepsOne {
+            if !covered.isEmpty { try await client.clear() }
+            return
+        }
         for id in covered {
             do {
                 try await client.remove(id)
             } catch NotificationTransportError.status(404) {}
         }
+    }
+}
+
+/// What one clear covers. The place in the list is not enough: product news arrives with the
+/// date of its file, so a new item can be below items that the person saw.
+private struct Clear: Sendable {
+    let ids: Set<String>
+    /// The last loaded item. Nil when the list had no more pages.
+    let olderThan: NotificationItem?
+
+    func covers(_ item: NotificationItem) -> Bool {
+        ids.contains(item.id) || isOlder(item)
+    }
+
+    /// Uses the order of the server: the time, then the id.
+    func isOlder(_ item: NotificationItem) -> Bool {
+        guard let olderThan else { return false }
+        return (item.createdAt, item.id) < (olderThan.createdAt, olderThan.id)
     }
 }

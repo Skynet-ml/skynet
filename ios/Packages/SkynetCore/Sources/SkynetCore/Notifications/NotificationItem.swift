@@ -59,16 +59,17 @@ extension NotificationItem: Decodable {
         readAt = try values.decodeIfPresent(String.self, forKey: .readAt).map { try Self.date($0, values, .readAt) }
     }
 
-    /// The server sends zero to six fraction digits. `ISO8601DateFormatter` needs one fixed
-    /// form, so the fraction goes: a row shows no part of a second, and no order depends on it.
+    /// The server sends zero to six fraction digits, and `ISO8601DateFormatter` needs one fixed
+    /// form. So the fraction is read apart. `Inbox.clear` needs it to compare two items.
     private static func date(
         _ text: String, _ values: KeyedDecodingContainer<CodingKeys>, _ key: CodingKeys
     ) throws -> Date {
-        let whole = text.replacingOccurrences(of: #"\.\d+"#, with: "", options: .regularExpression)
+        let fraction = text.range(of: #"\.\d+"#, options: .regularExpression)
+        let whole = fraction.map { text.replacingCharacters(in: $0, with: "") } ?? text
         guard let date = ISO8601DateFormatter().date(from: whole) else {
             throw DecodingError.dataCorruptedError(forKey: key, in: values, debugDescription: "Not a date")
         }
-        return date
+        return date.addingTimeInterval(fraction.flatMap { Double("0" + text[$0]) } ?? 0)
     }
 }
 
