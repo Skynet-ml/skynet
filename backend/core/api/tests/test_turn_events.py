@@ -543,6 +543,19 @@ async def test_a_dead_follower_counts_only_until_its_time_ends(store: Any, monke
     assert await follower_count("1") == 0
 
 
+def _other_instance(stop: Callable[[str, str], bool]) -> Callable[[str, str], bool]:
+    """Let the request for a stop reach an app instance that does not run the turn, so it stores the stop.
+
+    Args:
+        stop: Stops a turn of this process. The instance that runs the turn calls it when it finds the stop.
+
+    Returns:
+        A function whose first call, from the request, finds no turn.
+    """
+    calls = iter([lambda *_args: False])
+    return lambda owner, key: next(calls, stop)(owner, key)
+
+
 @pytest.mark.usefixtures("store")
 @pytest.mark.parametrize("here", [True, False])
 @pytest.mark.parametrize("watched", [True, False])
@@ -557,8 +570,7 @@ async def test_stop_ends_a_detached_turn(
     since = time.monotonic()
     with monkeypatch.context() as patch:
         if not here:
-            # The other instance streams no turn, so it stores the stop.
-            patch.setattr(agent_mod, "stop_turn", lambda *_args: False)
+            patch.setattr(agent_mod, "stop_turn", _other_instance(agent_mod.stop_turn))
         stopped = await chat.request("POST", _STOP, json={"steer_key": _KEY})
     assert stopped.status_code == 204
     await _ended()
