@@ -14,6 +14,9 @@ public struct ChatPage: Sendable, Equatable {
     public var hasMore: Bool
     /// The messages from the one with this id on can still change, because a turn or a subagent works.
     public var openFrom: Int?
+    /// The pick on a key of the newest answer, when this person sent that turn. The model of a message can name the
+    /// key of another person.
+    var ownKeyModel: String?
 
     public init(
         id: String, title: String = "", version: String? = nil, turnID: String? = nil, messages: [ChatMessage] = [],
@@ -37,6 +40,7 @@ public struct ChatPage: Sendable, Equatable {
             id: id, title: object["title"]?.string ?? "", version: object["updated_at"]?.string,
             turnID: object["turn_id"]?.string, messages: Self.messages(rows),
             hasMore: object["has_more"]?.bool ?? false, openFrom: object["open_from"]?.int)
+        ownKeyModel = object["own_key_model"]?.string
     }
 
     /// The server keeps the start of the sandbox on the user's message, because no reply is stored while it

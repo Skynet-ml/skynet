@@ -30,7 +30,7 @@ private struct ChatRoot: View {
         _list = State(
             initialValue: ChatListStore(ChatListModel(client: ChatHistoryClient(host: host, sender: connection))))
         _pages = State(initialValue: ChatPages(
-            host: host, connection: connection,
+            host: host, connection: connection, keys: session.keys,
             onTurnAccepted: { [weak session] in session?.chatTurnStarted() }))
     }
 
@@ -89,8 +89,11 @@ private struct ChatPageView: View {
             page.composer.chat.networkChanged(isOnline: !isOffline)
         }
         .onChange(of: page.input.state.notice) { _, notice in
-            guard notice == .emptyBalance else { return }
-            Task { await session.balance.load() }
+            if notice == .emptyBalance { Task { await session.balance.load() } }
+            if notice?.isAboutKey == true { Task { await page.keys?.flow.load() } }
+        }
+        .task(id: page.input.state.model?.keyProvider) {
+            if page.input.state.model?.keyProvider != nil { await page.keys?.flow.load() }
         }
     }
 }

@@ -185,10 +185,10 @@ import FoundationNetworking
         #expect(result.chat.neutral == fixture.transcript)
     }
 
-    @Test func aLogThatIsGoneEndsTheFollow() async throws {
+    @Test(arguments: [nil, "x"]) func aLogThatIsGoneEndsTheFollow(code: String?) async throws {
         let fixture = ChatFixture.named("text")
         let server = FakeChatServer(fixture.log, cuts: [4])
-        await server.refuse([nil, .status(410)])
+        await server.refuse([nil, .status(410, code: code)])
         let result = try await play(fixture, client(server).follow(turnID: "t-1"))
         #expect(result.updates.last == .gone)
         #expect(result.updates.count == 6)
@@ -229,10 +229,10 @@ import FoundationNetworking
         #expect(requests.last?.value(forHTTPHeaderField: "Last-Event-ID") == "5f0c5f0c5f0c5f0c:6")
     }
 
-    @Test func aShortServerErrorDoesNotEndTheFollow() async throws {
+    @Test(arguments: [nil, "x"]) func aShortServerErrorDoesNotEndTheFollow(code: String?) async throws {
         let fixture = ChatFixture.named("text")
         let server = FakeChatServer(fixture.log, cuts: [4])
-        await server.refuse([nil, .status(503), .status(502)])
+        await server.refuse([nil, .status(503, code: code), .status(502, code: code)])
         let result = try await play(fixture, client(server).follow(turnID: "t-1"))
         #expect(result.chat.neutral == fixture.transcript)
         #expect(result.updates.contains(.reconnecting(attempt: 3)))
@@ -326,6 +326,28 @@ import FoundationNetworking
         await #expect(throws: ChatFailure.refused(status: 402, code: nil)) {
             for try await _ in self.client(server).send(ChatTurnRequest(message: "Hi", conversationID: nil)) {}
         }
+    }
+
+    /// The server names an error only when it refused the send, so no turn runs. A gateway gives a bare status.
+    @Test(arguments: [409, 502, 503]) func aRefusalWithACodeIsNotRepeated(status: Int) async throws {
+        let server = FakeChatServer([])
+        await server.refuse([.status(status, code: "billing.byok_x")])
+        await #expect(throws: ChatFailure.refused(status: status, code: "billing.byok_x")) {
+            for try await _ in self.client(server).send(ChatTurnRequest(message: "Hi", conversationID: nil)) {}
+        }
+        #expect(await server.requests.count == 1)
+    }
+
+    /// The first try can have started the turn. The server checks the sign-in before it looks for that turn, so the
+    /// code of a later try says nothing about it.
+    @Test func aCodeAfterALostTryIsNoRefusal() async throws {
+        let fixture = ChatFixture.named("text")
+        let server = FakeChatServer(fixture.log)
+        await server.refuse([.status(504), .status(503, code: "accounts.monthly_capacity_reached"), nil])
+        let turn = ChatTurnRequest(message: fixture.userMessage, conversationID: nil)
+        let result = try await play(fixture, client(server).send(turn))
+        #expect(result.chat.neutral == fixture.transcript)
+        #expect(await server.requests.count == 3)
     }
 
     @Test func stopSteerAndApproveSendWhatTheServerReads() async throws {

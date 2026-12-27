@@ -25,6 +25,7 @@ struct AccountTab: View {
                     if signOutFailed { StepFailure(textKey: "errors.generic") }
                     SkynetListRow(Localized.text("mobile.signin.email"), detail: session.account.email, icon: .user)
                     BalanceRow(balance: session.balance) { Task { await session.retryBalance() } }
+                    ProviderKeysRow(session: session)
                     Divider()
                     PushSettingsView(model: session.pushSettings, hasOwnRetry: session.settingsHaveOwnRetry)
                     Divider()

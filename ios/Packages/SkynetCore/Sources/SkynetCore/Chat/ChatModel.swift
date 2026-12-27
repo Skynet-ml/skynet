@@ -213,6 +213,14 @@ public final class ChatModel {
 
     // MARK: Sending
 
+    /// See `ChatPage.ownKeyModel`.
+    private(set) var ownKeyModel: String?
+
+    /// The model of the newest turn; nil until the turn has an answer with one.
+    var newestTurnModel: String? {
+        chat.messages.reversed().prefix { !$0.startsTurn }.first { $0.model != nil }?.model
+    }
+
     /// The newest stored message on the screen.
     var newestMessageID: Int? { chat.messages.compactMap(\.id).max() }
 
@@ -472,6 +480,7 @@ public final class ChatModel {
         let justEnded = turnJustEnded
         turnJustEnded = false
         version = page.version
+        ownKeyModel = page.ownKeyModel
         if let stopped = stoppedTurn {
             if page.turnID == stopped.id, !stopped.isChecked {
                 // The server still ends it. When it runs at the next look too, the chat shows it again.

@@ -34,12 +34,17 @@ final class ChatPageStore: Hashable {
     let chat: ChatStore
     let input: ChatComposerStore
     let setup: ChatSetupStore
+    let keys: ProviderKeysModel?
     var photoNames = ChatPhotoNames()
     private let openedID: String?
 
-    init(id: String?, _ model: ChatModel, client: ChatClient, history: ChatHistoryClient) {
+    init(
+        id: String?, _ model: ChatModel, client: ChatClient, history: ChatHistoryClient, keys: ProviderKeysModel?
+    ) {
         let composer = ChatComposer(
-            chat: model, client: client, locale: { Bundle.main.preferredLocalizations.first ?? "en" })
+            chat: model, client: client, locale: { Bundle.main.preferredLocalizations.first ?? "en" },
+            keys: { keys?.state.keys })
+        self.keys = keys
         openedID = id
         chat = ChatStore(model)
         input = ChatComposerStore(composer)
@@ -51,10 +56,10 @@ final class ChatPageStore: Hashable {
     var id: String? { chat.page.conversationID ?? openedID }
     var composer: ChatComposer { input.composer }
 
-    /// What the composer lets the person do. It depends on the draft and on the chat, so a view that reads it here
-    /// follows both.
+    /// What the composer lets the person do. It depends on the draft, on the chat and on the saved keys, so a view
+    /// that reads it here follows all three.
     func read<Value>(_ value: (ChatComposer) -> Value) -> Value {
-        _ = (input.state, chat.page)
+        _ = (input.state, chat.page, keys?.state.keys)
         return value(composer)
     }
 
@@ -67,13 +72,17 @@ final class ChatPageStore: Hashable {
 final class ChatPages {
     private let history: ChatHistoryClient
     private let client: ChatClient
+    private let keys: ProviderKeysModel?
     private let onTurnAccepted: () -> Void
     private var pages: [ChatPageStore] = []
+    /// The person's picks, by the chat's id. A chat that opens again must not change who pays without a word.
+    private var picks: [String: ChatModelPick] = [:]
 
     init(
-        host: URL, connection: any ChatRequestSender & EventStreamConnection,
+        host: URL, connection: any ChatRequestSender & EventStreamConnection, keys: ProviderKeysModel? = nil,
         onTurnAccepted: @escaping () -> Void = {}
     ) {
+        self.keys = keys
         self.onTurnAccepted = onTurnAccepted
         history = ChatHistoryClient(host: host, sender: connection)
         client = ChatClient(host: host, streams: connection, sender: connection)
@@ -89,9 +98,13 @@ final class ChatPages {
     }
 
     private func page(_ id: String?, _ make: () -> ChatModel) -> ChatPageStore {
+        for page in pages {
+            if let id = page.id { picks[id] = page.composer.pick }
+        }
         pages.removeAll { !$0.composer.holdsWork }
         if let page = pages.first(where: { $0.id == id }) { return page }
-        let page = ChatPageStore(id: id, make(), client: client, history: history)
+        let page = ChatPageStore(id: id, make(), client: client, history: history, keys: keys)
+        if let pick = id.flatMap({ picks[$0] }) { page.composer.restore(pick) }
         page.composer.onTurnAccepted = onTurnAccepted
         pages.append(page)
         return page

@@ -13,8 +13,8 @@ public protocol ChatRequestSender: Sendable {
 public enum ChatFailure: Error, Sendable, Equatable {
     /// No HTTP answer: the phone is offline, or the server is out of reach.
     case unreachable
-    /// The server refused. `code` is its stable code; a refused stream has none, as the connection gives
-    /// only the status. The server's text is not for a person: it can name prices.
+    /// The server refused. `code` is its stable code; the answer of a gateway has none.
+    /// The server's text is not for a person: it can name prices.
     case refused(status: Int, code: String?)
     /// The answer has another form than expected.
     case unreadable

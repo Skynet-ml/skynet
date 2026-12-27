@@ -61,7 +61,7 @@ from ..mcp_mount import AGENT_TAG, _fastmcp_openapi_components, mount_mcp_on_app
 from ..passwords import hash_password
 from ..phone_auth import PHONE_FIXED_PARAMS, PHONE_ROUTES, PHONE_SCOPES, is_phone
 from ..remote_mcp_routes import session_token
-from ..routers import account_data, desktop_link
+from ..routers import account_data, billing, desktop_link
 from ..routers.account_data import create_account_data_router
 from ..routers.desktop_link import create_desktop_link_router
 from ..routers.generalist_agent import create_generalist_agent_router
@@ -91,7 +91,7 @@ _RUN_READS = ("repository/tree", "repository/file?path=src/main.py", "chat")
 _ALWAYS_REFUSED = re.compile(
     r"^/(desktop/v1/byok-keys|desktop/v1/connectors|desktop/link/authorize|admin|auth/security"
     r"|settings/api-token|settings/desktop-links|billing/(checkout|embedded-checkout|portal|payment-methods|webhook)"
-    r"|account/byok-routing|secrets|oauth|v1/mcp)(/|$)"
+    r"|billing/byok/(openrouter|keys/reorder|keys/\{key_id\}/routing)|account/byok-routing|secrets|oauth|v1/mcp)(/|$)"
 )
 
 _UserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -368,8 +368,14 @@ def test_the_list_holds_only_live_routes_and_no_closed_one(full_app: FastAPI) ->
     assert live >= PHONE_ROUTES
     assert [call for call in PHONE_ROUTES if _ALWAYS_REFUSED.match(call[1])] == []
     assert {call for call in PHONE_ROUTES if "{provider}" in call[1]} == set(PHONE_FIXED_PARAMS)
-    # A later issue opens a small part of the provider key routes; none is open now.
-    assert [call for call in PHONE_ROUTES if "byok" in call[1]] == []
+    # Only these key routes are open (SKY-1735). Their answers are in test_phone_provider_keys.py.
+    assert {call for call in PHONE_ROUTES if "byok" in call[1]} == {
+        ("GET", "/billing/byok/keys"),
+        ("GET", "/billing/byok/models"),
+        ("POST", "/billing/byok/keys"),
+        ("POST", "/billing/byok/keys/{key_id}/verify"),
+        ("DELETE", "/billing/byok/keys/{key_id}"),
+    }
 
 
 def test_phone_control_opens_only_the_list_and_the_removals(full_app: FastAPI) -> None:
@@ -531,6 +537,8 @@ def test_no_allowed_answer_holds_a_raw_provider_key(walk: Any, monkeypatch: pyte
     client, pair = walk
     engine = client.app.state.job_store.engine
     monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    # The key model route asks the provider for its models.
+    monkeypatch.setattr(billing, "probe_byok_provider_models", lambda prefix, secret: None)
     key = SyncedKey(
         id="",
         provider="openai",

@@ -15,10 +15,21 @@ public protocol EventStreamConnection: Sendable {
 }
 
 public enum EventStreamError: Error, Equatable {
-    /// The status is not 200. A redirect also arrives here, because no redirect is followed.
-    case status(Int)
+    /// The status is not 200. A redirect also arrives here, because no redirect is followed. `code` is the stable
+    /// code of the server, when its answer has one. The server's text is not for a person, so it stays out.
+    case status(Int, code: String? = nil)
     /// The response is not `text/event-stream`. A short JSON answer has its body here.
     case contentType(String?, body: Data = Data())
+}
+
+extension EventStreamError {
+    /// The same error with what the short JSON `body` of the answer says.
+    public func with(body: Data) -> Self {
+        switch self {
+        case .status(let status, _): .status(status, code: ServerProblem(body: body).code)
+        case .contentType(let type, _): .contentType(type, body: body)
+        }
+    }
 }
 
 /// Throws when `response` is not an open event stream.

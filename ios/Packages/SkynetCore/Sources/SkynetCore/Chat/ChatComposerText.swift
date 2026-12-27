@@ -13,6 +13,11 @@ public struct ChatPhrase: Sendable, Equatable {
         self.key = key
         self.argument = argument.map(String.init)
     }
+
+    init(_ key: String, name: String) {
+        self.key = key
+        argument = name
+    }
 }
 
 extension ChatComposer.Action {
@@ -36,6 +41,9 @@ extension ChatComposer.Reason {
         case .failedFile: ChatPhrase("\(prefix)reason.failed_file")
         case .filesDuringTurn: ChatPhrase("\(prefix)reason.files_during_turn")
         case let .tooLong(limit): ChatPhrase("\(prefix)reason.too_long", limit)
+        case let .keyDeleted(name): ChatPhrase("\(prefix)reason.key_deleted", name: name)
+        case let .keyIsOff(name): ChatPhrase("\(prefix)reason.key_off", name: name)
+        case let .keyNotWorking(name): ChatPhrase("\(prefix)reason.key_not_working", name: name)
         }
     }
 }
@@ -46,7 +54,13 @@ extension ChatComposer.Notice {
         case .notConfirmed: ChatPhrase("\(prefix)notice.not_confirmed")
         case .emptyBalance: ChatPhrase(MoneyNotice.balanceTooLow.rawValue)
         case .newerMessages: ChatPhrase("\(prefix)notice.newer")
+        case .refused(.refused(_, "user.storage.quota_exceeded")): ChatPhrase("\(prefix)file.storage_full")
         case let .refused(failure): ChatPhrase(failure.textKey)
+        case let .keyRefused(name): ChatPhrase("\(prefix)notice.key_refused", name: name)
+        case let .modelNotOnKey(name): ChatPhrase("\(prefix)notice.model_not_on_key", name: name)
+        case let .keepsModel(name?): ChatPhrase("\(prefix)notice.keeps_key", name: name)
+        case .keepsModel(nil): ChatPhrase("\(prefix)notice.keeps_credit")
+        case let .keyTurnFailed(name): ChatPhrase("\(prefix)notice.key_turn_failed", name: name)
         case .stopFailed: ChatPhrase("\(prefix)notice.stop_failed")
         case .takeBackFailed: ChatPhrase("\(prefix)notice.take_back_failed")
         case .takeBackNotSure: ChatPhrase("\(prefix)notice.take_back_unsure")
@@ -56,6 +70,26 @@ extension ChatComposer.Notice {
         case let .tooManyFiles(limit): ChatPhrase("\(prefix)notice.too_many_files", limit)
         case .filesNotSeen: ChatPhrase("\(prefix)notice.files_not_seen")
         case let .noteTooLong(limit): ChatPhrase("\(prefix)notice.note_too_long", limit)
+        }
+    }
+}
+
+extension ChatComposer.Notice {
+    /// Names the key only when the refusal is about it. Nil for each other refusal, such as a busy chat.
+    init?(refusal failure: ChatFailure, key: String?) {
+        guard let key, case let .refused(_, code?) = failure else { return nil }
+        switch code {
+        case "models.unknown_model", "billing.byok_model_not_served": self = .modelNotOnKey(key)
+        case _ where code.hasPrefix("billing.byok_"): self = .keyRefused(key)
+        default: return nil
+        }
+    }
+
+    /// The app must read the keys again: another device can have changed one.
+    public var isAboutKey: Bool {
+        switch self {
+        case .keyRefused, .modelNotOnKey, .keyTurnFailed: true
+        default: false
         }
     }
 }

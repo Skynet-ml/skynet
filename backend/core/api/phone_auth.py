@@ -12,6 +12,7 @@ A leaf module: :mod:`core.api.desktop_auth` and :mod:`core.api.auth` import it.
 
 from __future__ import annotations
 
+from anyio import from_thread
 from fastapi import Request
 
 from .errors import DomainError
@@ -61,6 +62,12 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/models/for-agent"),
         ("GET", "/optimizers"),
         ("GET", "/blackbox/engines"),
+        # Provider keys, masked. The replace, order, routing and OpenRouter sign-in routes stay closed (SKY-1735).
+        ("GET", "/billing/byok/keys"),
+        ("GET", "/billing/byok/models"),
+        ("POST", "/billing/byok/keys"),
+        ("POST", "/billing/byok/keys/{key_id}/verify"),
+        ("DELETE", "/billing/byok/keys/{key_id}"),
         # Run setup (SKY-1718). ``phone_setup`` limits what a phone reads from a draft and writes to it.
         ("GET", "/wizard/setup-draft"),
         ("PUT", "/wizard/setup-draft"),
@@ -124,6 +131,12 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
+# The body fields that a phone may send to a listed route, where the route takes
+# more than a phone may set: a custom endpoint, extra parameters, the off state.
+_PHONE_BODY_FIELDS: dict[tuple[str, str], frozenset[str]] = {
+    ("POST", "/billing/byok/keys"): frozenset({"provider", "secret", "label"}),
+}
+
 # A line of the list opens only for these exact values of its path parameters.
 PHONE_FIXED_PARAMS: dict[tuple[str, str], dict[str, str]] = {
     ("POST", "/connectors/{provider}/oauth/start"): {"provider": "github"},
@@ -163,14 +176,36 @@ def phone_route_allowed(request: Request) -> bool:
     return all(params.get(name) == value for name, value in PHONE_FIXED_PARAMS.get(call, {}).items())
 
 
+def _has_closed_field(request: Request) -> bool:
+    """Return whether the body of a listed route sets a field that is closed to a phone.
+
+    Args:
+        request: Incoming request on a listed route.
+
+    Returns:
+        True when the body is an object with a field off the route's field list.
+    """
+    call = (request.scope["method"], request.scope["route"].path)
+    allowed = _PHONE_BODY_FIELDS.get(call)
+    if allowed is None:
+        return False
+    try:
+        # The sign-in checks run in a worker thread. FastAPI read the body before them, so this is its kept copy.
+        body = from_thread.run(request.json)
+    except ValueError:
+        # Not JSON, so it sets no field. The route answers 422 itself.
+        return False
+    return isinstance(body, dict) and not allowed.issuperset(body)
+
+
 def require_phone_route(request: Request) -> None:
-    """Refuse a phone on a route that is not in the list.
+    """Refuse a phone on a route that is not in the list, or with a closed body field.
 
     Args:
         request: Incoming request.
 
     Raises:
-        DomainError: 403 ``auth.phone_route_not_allowed`` off the list.
+        DomainError: 403 ``auth.phone_route_not_allowed`` off the list, or for a closed field.
     """
-    if not phone_route_allowed(request):
+    if not phone_route_allowed(request) or _has_closed_field(request):
         raise DomainError("auth.phone_route_not_allowed", status=403)

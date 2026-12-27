@@ -100,8 +100,9 @@ private actor RunsFakeStreams: EventStreamConnection {
         #expect(await streams.tokens == ["Bearer access-1"])
     }
 
-    @Test func aRefusedStreamOpensAgainWithANewToken() async throws {
-        let streams = RunsFakeStreams(.failure(refused), .success([]))
+    @Test(arguments: [nil, "desktop.token_expired", "x"])
+    func aRefusedStreamOpensAgainWithANewToken(code: String?) async throws {
+        let streams = RunsFakeStreams(.failure(EventStreamError.status(401, code: code)), .success([]))
         let (_, connection) = try await signIn(streams)
         for try await _ in try await connection.events(updates) {}
         #expect(await streams.tokens == ["Bearer access-1", "Bearer access-2"])
@@ -132,6 +133,16 @@ private actor RunsFakeStreams: EventStreamConnection {
         #expect(try await session.start() == .signedOut(.revoked))
     }
 
+    /// The code says that the link is gone, so no refresh asks for it.
+    @Test func theCodeOfARevokedLinkEndsTheSessionAtOnce() async throws {
+        let streams = RunsFakeStreams(.failure(EventStreamError.status(401, code: "desktop.link_revoked")))
+        let (session, connection) = try await signIn(streams)
+        await #expect(throws: RunFailure.refused(status: 401, code: nil)) { try await connection.events(updates) }
+        #expect(await streams.requests.count == 1)
+        #expect(await server.count("/desktop/link/token") == 0)
+        #expect(try await session.start() == .signedOut(.revoked))
+    }
+
     @Test func theConnectionOfAnEarlierAccountSendsNothing() async throws {
         let streams = RunsFakeStreams(.success([]))
         let (session, old) = try await signIn(streams)
@@ -148,6 +159,7 @@ private actor RunsFakeStreams: EventStreamConnection {
     private static let failures: [(any Error & Sendable, RunFailure)] = [
         (URLError(.notConnectedToInternet), .unreachable),
         (SessionError.server(status: 503, code: "x"), .refused(status: 503, code: "x")),
+        (EventStreamError.status(409, code: "x"), .refused(status: 409, code: "x")),
         (EventStreamError.contentType("text/html"), .unreadable),
         (ServerSentEventParser.EventTooLarge(), .unreadable),
         (StoreLocked(), .unreadable),

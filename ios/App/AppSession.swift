@@ -13,6 +13,8 @@ final class AppSession {
 
     let client: SignedInClient
     let balance: BalanceModel
+    /// The Account page and the chats share it, so a chat knows at once that a key is gone.
+    let keys: ProviderKeysModel
     let push: PushCenter
     let inbox: InboxModel
     let pushSettings: PushSettingsModel
@@ -26,6 +28,7 @@ final class AppSession {
     init(account: SessionAccount, environment: AppEnvironment, push: PushCenter) {
         client = SignedInClient(account: account, session: environment.session, transport: environment.transport)
         balance = BalanceModel(client: client)
+        keys = ProviderKeysModel(client: client)
         self.push = push
         inbox = InboxModel(inbox: Inbox(account: account, transport: push.transport, system: push.system))
         pushSettings = PushSettingsModel(
