@@ -295,7 +295,9 @@ def clean_up(engine: Engine) -> None:
 def _trim(engine: Engine) -> None:
     """Delete the oldest commands above :data:`ROWS_MAX`, so that no phone can fill the disk.
 
-    A command that is still valid or still runs stays, or its id would work a second time.
+    A command that is still valid or still runs stays, or its id would work a second time. A clock that jumps does not
+    change that: the relay lets some 600 commands a minute through, so the newest :data:`ROWS_MAX` rows hold each
+    command of the last hours.
 
     Args:
         engine: The local database.
