@@ -127,32 +127,18 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
     }
 
     private func read(_ number: Int, _ contents: Contents.Continuation) async throws {
-        // The computer still sends events of an earlier follow until the snapshot. The client then
-        // knows an event id, but only a snapshot can start this load.
-        let isLoaded = Flag()
-        let updates = await relay.follow(encoder.topic) { [encoder] in
-            encoder.follow(after: isLoaded.isSet ? $0 : nil)
-        }
+        // The client gives no event before the snapshot.
+        let updates = await relay.follow(encoder.topic) { [encoder] in encoder.follow(after: $0) }
         for try await update in updates {
             try Task.checkCancellation()
             switch update {
             case .snapshot(let body):
                 do { try reducer.load(body) } catch { throw RelayFailure.badEvent }
-                isLoaded.set()
             case .event(let id, let body):
-                guard isLoaded.isSet else { continue }
                 do { try reducer.apply(id: id, body) } catch { throw Gap() }
                 gaps = 0
             }
             contents.yield(ComputerChatContent(load: number, transcript: reducer.transcript, status: reducer.status))
         }
     }
-}
-
-private final class Flag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-
-    var isSet: Bool { lock.withLock { value } }
-    func set() { lock.withLock { value = true } }
 }
