@@ -34,18 +34,20 @@ struct RunRepeatPart: View {
             if let problem = state.problem {
                 SkynetBanner(Localized.setup(problem.text), kind: .warning) { model.dismissProblem() }
             }
-            if state.isBusy {
-                SetupLoading()
-            } else {
-                if RunRepeatModel.canRestart(status) {
-                    SkynetButton(Localized.setup(RunRepeatModel.Prompt.restart.action), kind: .secondary) {
-                        model.askRestart()
+            Group {
+                if state.isBusy {
+                    SetupLoading()
+                } else {
+                    if RunRepeatModel.canRestart(status) {
+                        SkynetButton(Localized.setup(RunRepeatModel.Prompt.restart.action), kind: .secondary) {
+                            model.askRestart()
+                        }
                     }
+                    SkynetButton(Localized.setup("repeat.copy"), kind: .secondary) { Task { await model.copy() } }
                 }
-                SkynetButton(Localized.setup("repeat.copy"), kind: .secondary) { Task { await model.copy() } }
             }
+            .disabled(!isEnabled)
         }
-        .disabled(!isEnabled)
         .onChange(of: state.outcome) { _, outcome in
             switch outcome {
             case .restarted: onRunChanged()
