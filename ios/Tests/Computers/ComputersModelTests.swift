@@ -94,4 +94,142 @@ struct ComputersModelTests {
         #expect(world.key.questions == 2)
         #expect(world.connections.count == 1)
     }
+
+    // MARK: Late answers
+
+    private func computer(_ name: String) -> Computer {
+        Computer(id: name, name: name, platform: .mac, isPhoneControlOn: true, isOnline: true, lastSeen: nil)
+    }
+
+    /// Starts two loads. Both wait for their gate.
+    private func startTwoLoads(_ model: ComputersModel) async -> (old: Gate, new: Gate, all: [Task<Void, Never>]) {
+        let old = Gate(), new = Gate()
+        world.directory.listGates = [old, new]
+        let first = Task { await model.load() }
+        await old.isReached()
+        let second = Task { await model.load() }
+        await new.isReached()
+        return (old, new, [first, second])
+    }
+
+    @Test func anOldListDoesNotReplaceANewList() async {
+        let model = ComputersModel(services: world.services)
+        let loads = await startTwoLoads(model)
+        loads.new.open([computer("new")])
+        await loads.all[1].value
+        loads.old.open([computer("old")])
+        await loads.all[0].value
+        #expect(model.rows?.map(\.name) == ["new"])
+    }
+
+    @Test func anOldErrorDoesNotReplaceANewList() async {
+        let model = ComputersModel(services: world.services)
+        let loads = await startTwoLoads(model)
+        loads.new.open([computer("new")])
+        await loads.all[1].value
+        loads.old.fail(RelayFailure.unreachable)
+        await loads.all[0].value
+        #expect(model.loadFailure == nil)
+    }
+
+    @Test func aCancelledLoadDoesNotHideAnOlderAnswer() async {
+        let model = ComputersModel(services: world.services)
+        let loads = await startTwoLoads(model)
+        loads.new.fail(CancellationError())
+        await loads.all[1].value
+        loads.old.open([computer("old")])
+        await loads.all[0].value
+        #expect(model.rows?.map(\.name) == ["old"])
+    }
+
+    @Test func aListAfterSignOutIsNotShown() async throws {
+        let model = ComputersModel(services: world.services)
+        let loads = await startTwoLoads(model)
+        try model.signOut()
+        loads.old.open([computer("old")])
+        loads.new.fail(RelayFailure.unreachable)
+        for load in loads.all { await load.value }
+        #expect(model.rows == nil)
+        #expect(model.loadFailure == nil)
+    }
+
+    @Test(arguments: [nil, RelayFailure.unreachable])
+    func aRemoveThatEndsAfterSignOutChangesNothing(_ failure: RelayFailure?) async throws {
+        world.store.saved = [World.studio]
+        let gate = Gate()
+        world.directory.removeGate = gate
+        let model = ComputersModel(services: world.services)
+        let remove = Task { await model.remove("c1") }
+        await gate.isReached()
+        try model.signOut()
+        // The next account pairs the same computer.
+        world.store.saved = [World.studio]
+        if let failure { gate.fail(failure) } else { gate.open() }
+        await remove.value
+        #expect(world.store.saved == [World.studio])
+        #expect(model.rows == nil)
+        #expect(model.removeFailure == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func aFaceIDAnswerAfterTheComputerIsGoneConnectsNothing(_ signsOut: Bool) async throws {
+        world.store.saved = [World.studio]
+        let gate = Gate()
+        world.key.gates = ["c1": gate]
+        let model = ComputersModel(services: world.services)
+        let chats = try #require(model.select("c1"))
+        let open = Task { await chats.open() }
+        await gate.isReached()
+        if signsOut { try model.signOut() } else { await model.remove("c1") }
+        gate.open()
+        await open.value
+        #expect(chats.access == .locked)
+        #expect(world.connections.isEmpty)
+        #expect(!world.key.isOpen)
+        world.key.gates = [:]
+        await chats.open()
+        await chats.retry()
+        #expect(world.connections.isEmpty)
+    }
+
+    @Test func signOutHidesTheChatsOfTheOpenComputer() async throws {
+        world.store.saved = [World.studio]
+        let model = ComputersModel(services: world.services)
+        let chats = try #require(model.select("c1"))
+        await chats.open()
+        world.connections[0].list.continuation.yield([ComputerChat(id: "1", title: "Fix", mark: .done)])
+        await eventually("list") { chats.chats?.count == 1 }
+        try model.signOut()
+        #expect(chats.chats == nil)
+        #expect(chats.access == .locked)
+    }
+
+    @Test func anAllowAfterSignOutStoresNothing() async throws {
+        let model = ComputersModel(services: world.services)
+        let add = model.makeAddModel()
+        add.typeCode()
+        let submit = Task { await add.submit("A") }
+        await eventually("digits") { if case .compare = add.step { true } else { false } }
+        try model.signOut()
+        world.pairing.allow(World.studio)
+        await submit.value
+        #expect(world.store.saved.isEmpty)
+        #expect(world.pairing.cancels == 1)
+    }
+
+    @Test func theOldConnectionCannotDeleteANewPairing() async throws {
+        world.store.saved = [World.studio]
+        let model = ComputersModel(services: world.services)
+        await model.select("c1")?.open()
+        let add = model.makeAddModel()
+        add.typeCode()
+        let submit = Task { await add.submit("A") }
+        await eventually("digits") { if case .compare = add.step { true } else { false } }
+        world.pairing.allow(World.studio)
+        await submit.value
+        world.connections[0].state.continuation.yield(.stopped(.removed))
+        await eventually("closed") { world.connections[0].stops == 1 }
+        #expect(world.store.saved == [World.studio])
+        #expect(model.select("c1")?.access == .locked)
+    }
 }

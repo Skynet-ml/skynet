@@ -140,7 +140,7 @@ struct RelayClientTests {
         let follower = await follow(client)
         await connect(client)
         await eventually("snapshot") { follower.texts == ["[0]"] }
-        await eventually("never more than 24 hours") { clock.delays == [.seconds(24 * 60 * 60)] }
+        await eventually("never more than 24 hours") { clock.delays.last == .seconds(24 * 60 * 60) }
         clock.advance(by: .seconds(24 * 60 * 60))
         await eventually("keys deleted") { relay.endedSessions == [1] }
         relay.write("a")
@@ -215,6 +215,86 @@ struct RelayClientTests {
             clock.advance(by: .seconds(seconds))
             await reaches(.connected, client)
         }
+    }
+
+    @Test func aLongGoodConnectionForgetsTheOldFailures() async {
+        relay.openErrors = Array(repeating: RelayFailure.limit, count: 4)
+        let client = makeClient()
+        await client.start()
+        for seconds in [1, 2, 4, 8] {
+            await eventually("delay \(seconds)") { clock.delays.first == .seconds(seconds) }
+            clock.advance(by: .seconds(seconds))
+        }
+        await reaches(.connected, client)
+        await eventually("timers") { clock.delays.contains { $0 > .seconds(60 * 60) } }
+        for _ in 0..<50 { await Task.yield() }
+        clock.advance(by: .seconds(60 * 60))
+        for _ in 0..<50 { await Task.yield() }
+        relay.dropStream()
+        await reaches(.waiting(.unreachable), client)
+        await eventually("short again") { clock.delays.first == .seconds(1) }
+    }
+
+    @Test func aShortGoodConnectionKeepsTheDelay() async {
+        relay.openErrors = [RelayFailure.limit, RelayFailure.limit]
+        let client = makeClient()
+        await client.start()
+        for seconds in [1, 2] {
+            await eventually("delay \(seconds)") { clock.delays.first == .seconds(seconds) }
+            clock.advance(by: .seconds(seconds))
+        }
+        await reaches(.connected, client)
+        clock.advance(by: .seconds(60))
+        relay.dropStream(RelayFailure.limit)
+        await eventually("longer") { clock.delays.first == .seconds(4) }
+    }
+
+    // MARK: Late answers
+
+    @Test func aFailedPostOfAnOldSessionDoesNotTouchTheNewSession() async throws {
+        let client = makeClient()
+        await connect(client)
+        let gate = AsyncStream<Void>.makeStream()
+        relay.hold = { for await _ in gate.stream { return } }
+        let command = RelayCommand(type: "stop", body: Data())
+        let first = Task { try await client.send(command) }
+        await eventually("held") { relay.held == 1 }
+        relay.hold = {}
+        relay.restartComputer()
+        await #expect(throws: RelayFailure.answerLost) { try await first.value }
+        await retry(client)
+        await eventually("new session") { relay.sessionCount == 2 }
+        await reaches(.connected, client)
+
+        // The repeat waits for its answer when the old post fails.
+        relay.losesAnswers = true
+        let second = Task { try await client.send(command) }
+        await eventually("repeat is not blocked") { relay.runs == [command.id] }
+        relay.check = { _ in .offline }
+        gate.continuation.finish()
+        for _ in 0..<50 { await Task.yield() }
+        await reaches(.connected, client)
+        relay.answer(command)
+        #expect(try await second.value == Data("done stop".utf8))
+    }
+
+    @Test func aNewFollowerGetsNoEventBeforeItsSnapshot() async {
+        relay.write("a")
+        let client = makeClient()
+        let first = await follow(client)
+        await connect(client)
+        await eventually("first") { first.texts == ["[a]"] }
+        let gate = AsyncStream<Void>.makeStream()
+        relay.hold = { for await _ in gate.stream { return } }
+        let second = await follow(client)
+        await eventually("held") { relay.held == 1 }
+        relay.write("b")
+        for _ in 0..<50 { await Task.yield() }
+        gate.continuation.finish()
+        await eventually("snapshot") { !second.texts.isEmpty }
+        relay.write("c")
+        await eventually("event") { second.texts.last == "c" }
+        #expect(second.texts == ["[a,b]", "c"])
     }
 
     // MARK: Commands

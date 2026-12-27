@@ -32,7 +32,12 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     /// Decides on a batch before the computer gets it.
     var check: ([RelayCommand]) -> RelayFailure? = { _ in nil }
     /// Holds a batch before the server gets it.
-    var hold: @Sendable () async -> Void = {}
+    var hold: @Sendable () async -> Void = {} {
+        didSet { isHolding = true; held = 0 }
+    }
+    private var isHolding = false
+    /// The posts since the last change of `hold`.
+    private(set) var held = 0
     var refuse: (RelayCommand) -> RelayFailure? = { _ in nil }
 
     var sessionCount: Int { lock.withLock { nextSession } }
@@ -55,6 +60,10 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     }
 
     func post(_ batch: [Data]) async throws {
+        let hold = lock.withLock {
+            if isHolding { held += 1 }
+            return self.hold
+        }
         await hold()
         try lock.withLock {
             if batch.count == 1, let text = String(data: batch[0], encoding: .utf8), text.hasPrefix("hello ") {
@@ -108,6 +117,11 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
         let frame = RelayFrame(id: String(frames.count), body: body)
         frames.append(frame)
         stream?.yield(frame)
+    }
+
+    /// The computer sends the answer to a command that ran before.
+    func answer(_ command: RelayCommand) {
+        lock.withLock { emit(.answer(commandID: command.id, body: results[command.id] ?? Data())) }
     }
 
     /// The computer writes one event.

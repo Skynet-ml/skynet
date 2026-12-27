@@ -50,6 +50,18 @@ struct AddComputerModelTests {
         #expect(model.step == .typeCode(cameraRefused: true))
     }
 
+    @Test func aCameraAnswerAfterCancelOpensNoScanner() async {
+        let gate = Gate()
+        world.camera.gate = gate
+        let model = makeModel()
+        let scan = Task { await model.scan() }
+        await gate.isReached()
+        model.cancel()
+        gate.open()
+        await scan.value
+        #expect(model.step == .explain)
+    }
+
     @Test func theScannerCanReportACodeAgain() async {
         let model = makeModel()
         await model.scan()

@@ -24,7 +24,7 @@ protocol ComputerPairing: AnyObject, Sendable {
     func start(code: String) async throws -> PairingOffer
     /// Returns after "Allow" on the computer. It ends with an error when its task is cancelled.
     func waitForAllow() async throws -> PairedComputer
-    /// Ends the request and deletes the new device keys.
+    /// Ends the request and deletes the new device keys, also when `start` still runs.
     func cancel()
 }
 
@@ -43,6 +43,7 @@ enum UnlockFailure: Error, Equatable {
 /// Opens the command key of a computer with Face ID or the passcode. It throws `UnlockFailure`.
 @MainActor
 protocol ComputerKeyUnlocking {
+    /// A new question replaces the one before it.
     func unlock(_ computerID: String) async throws
     func lock()
 }

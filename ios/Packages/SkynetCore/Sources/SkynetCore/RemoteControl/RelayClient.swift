@@ -34,6 +34,8 @@ public actor RelayClient {
         var recentIDs = RecentIDs()
         /// True when the follow command went out in this session.
         var isFollowed = false
+        /// False until the first snapshot. Events of an earlier follower can come before it.
+        var hasSnapshot = false
     }
 
     private struct Pending {
@@ -44,6 +46,8 @@ public actor RelayClient {
 
     static let maxLifetime = Duration.seconds(24 * 60 * 60)
     static let startTimeout = Duration.seconds(15)
+    /// A connection that lives longer than the longest delay is good.
+    static let stableTime = Duration.seconds(300)
     /// Encryption and headers make a command larger. The server limit for a batch is 256 KB.
     static let maxBatchBytes = 160 * 1024
 
@@ -61,6 +65,7 @@ public actor RelayClient {
     /// True when the computer accepted the session.
     private var isReady = false
     private var sessionTimer: Task<Void, Never>?
+    private var stableTimer: Task<Void, Never>?
     private var cursor: String?
     private var recentFrames = RecentIDs()
     /// The reason when the client itself closes the stream.
@@ -106,6 +111,8 @@ public actor RelayClient {
         runner = nil
         reader?.cancel()
         delay?.cancel()
+        skipsDelay = false
+        stableTimer?.cancel()
         endSession()
         for topic in topics.values { topic.updates.finish() }
         topics = [:]
@@ -148,6 +155,7 @@ public actor RelayClient {
                 failure = RelayFailure(error)
             }
             if Task.isCancelled { return }
+            stableTimer?.cancel()
             failure = dropReason ?? failure
             lastFailure = failure
             if !isReady { endSession() }
@@ -176,8 +184,9 @@ public actor RelayClient {
             delay = sleeper
             if skipsDelay { sleeper.cancel() }
             _ = try? await sleeper.value
+            if Task.isCancelled { return }
             skipsDelay = false
-            if !Task.isCancelled { set(.connecting) }
+            set(.connecting)
         }
     }
 
@@ -226,13 +235,14 @@ public actor RelayClient {
             finish(id, with: .failure(failure))
         case .snapshot(let name, let lastEventID, let body):
             guard var topic = topics[name] else { return }
+            topic.hasSnapshot = true
             topic.lastEventID = lastEventID
             topic.recentIDs = RecentIDs()
             if let lastEventID { topic.recentIDs.insert(lastEventID) }
             topics[name] = topic
             topic.updates.yield(.snapshot(body))
         case .event(let name, let id, let body):
-            guard var topic = topics[name], !topic.recentIDs.contains(id) else { return }
+            guard var topic = topics[name], topic.hasSnapshot, !topic.recentIDs.contains(id) else { return }
             topic.lastEventID = id
             topic.recentIDs.insert(id)
             topics[name] = topic
@@ -247,6 +257,12 @@ public actor RelayClient {
         skipsDelay = false
         // These come back right after a good start. The delay must still grow.
         if lastFailure != .badEvent, lastFailure != .limit { backoff.reset() }
+        stableTimer?.cancel()
+        stableTimer = Task { [clock] in
+            guard (try? await clock.sleep(for: Self.stableTime)) != nil, !Task.isCancelled else { return }
+            backoff.reset()
+            skipsDelay = false
+        }
         set(.connected)
         for name in topics.keys { sendFollow(name) }
     }
@@ -273,6 +289,8 @@ public actor RelayClient {
         sessionTimer?.cancel()
         for name in topics.keys { topics[name]?.isFollowed = false }
         outbox = []
+        // A post of this session can still run. The next session must not wait for it.
+        isPosting = false
         for id in pending.keys { finish(id, with: .failure(.answerLost)) }
     }
 
@@ -344,9 +362,9 @@ public actor RelayClient {
             }
             pending[command.id] = Pending(waiters: [waiter], timeout: timer)
             outbox.append(command)
-            if !isPosting {
+            if !isPosting, let session {
                 isPosting = true
-                Task { await postAll() }
+                Task { await postAll(session) }
             }
         }
     }
@@ -360,9 +378,9 @@ public actor RelayClient {
     }
 
     /// Sends one batch at a time, because the computer refuses a counter that goes back.
-    private func postAll() async {
-        defer { isPosting = false }
-        while isReady, let session, !outbox.isEmpty {
+    private func postAll(_ session: any RemoteSession) async {
+        defer { if self.session === session { isPosting = false } }
+        while self.session === session, !outbox.isEmpty {
             var batch: [(id: String, body: Data)] = []
             var bytes = 0
             while let next = outbox.first, batch.isEmpty || bytes + next.body.count <= Self.maxBatchBytes {
@@ -376,18 +394,20 @@ public actor RelayClient {
                     finish(next.id, with: .failure(RelayFailure(error)))
                 }
             }
-            if !batch.isEmpty { await post(batch) }
+            if !batch.isEmpty { await post(batch, in: session) }
         }
     }
 
-    private func post(_ batch: [(id: String, body: Data)]) async {
+    private func post(_ batch: [(id: String, body: Data)], in session: any RemoteSession) async {
         do {
             try await route.post(batch.map(\.body))
         } catch {
+            // The end of the session already ended these commands. The same ids can wait again now.
+            guard self.session === session else { return }
             let failure = error as? RelayFailure
             if failure == .noConsent, batch.count > 1 {
                 // A stop must not fail because a text in the same batch needs consent.
-                for item in batch { await post([item]) }
+                for item in batch where self.session === session { await post([item], in: session) }
                 return
             }
             for item in batch { finish(item.id, with: .failure(failure ?? .answerLost)) }
