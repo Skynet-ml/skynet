@@ -78,7 +78,7 @@ def _manifest(version: str = "1.2.0", **extra: Any) -> bytes:
     """
     body = {
         "version": version,
-        "key": f"darwin/arm64/Skynet-{version}-arm64.zip",
+        "key": f"darwin/arm64/Skynet-{version}-mac-arm64.zip",
         "notes": "Faster startup.",
         "pub_date": "2026-12-18T10:00:00Z",
         "sha512": "abc",
@@ -133,7 +133,7 @@ def test_older_app_gets_the_newer_build() -> None:
     response = _get(FakeS3({"darwin/arm64/latest.json": _manifest("1.2.0")}), "1.1.9")
     assert response.status_code == 200
     assert response.json() == {
-        "url": f"https://s3.example/{BUCKET}/darwin/arm64/Skynet-1.2.0-arm64.zip?expires=900",
+        "url": f"https://s3.example/{BUCKET}/darwin/arm64/Skynet-1.2.0-mac-arm64.zip?expires=900",
         "name": "1.2.0",
         "notes": "Faster startup.",
         "pub_date": "2026-12-18T10:00:00Z",

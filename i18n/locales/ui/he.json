@@ -1,5 +1,5 @@
 {
-  "downloads.search_keywords": "הורדה אפליקציה התקנה מחשב macOS Mac",
+  "downloads.search_keywords": "הורדה אפליקציה התקנה מחשב macOS Mac Windows",
   "downloads.title": "הורדות",
   "downloads.back": "חזרה ל-{term.appName}",
   "downloads.hero": "{term.appName}, בכל מקום שבו עובדים.",
@@ -12,6 +12,8 @@
   "downloads.web_description": "מייעלים ישר מהדפדפן. בלי התקנה.",
   "downloads.browser": "פתיחת אפליקציית הווב",
   "downloads.mac_app": "אפליקציית Mac",
+  "downloads.windows_app": "אפליקציית Windows",
+  "downloads.windows_description": "הריצו את כל המערכת מקומית, עם קריאות למודלים דרך המנוי לכלי שורת הפקודה. הרצות דורשות Docker Desktop או Rancher Desktop.",
   "downloads.connect_agent": "חיבור הסוכן שלך",
   "downloads.docs": "תיעוד",
   "agent.greeting.welcome": "טוב לראות אותך.",
