@@ -174,8 +174,8 @@ an old app cannot name the older side.
 | Question "Allow", and each step on the phone | 5 minutes |
 | Session handshake | 60 seconds |
 | Session | 24 hours from the start of the handshake |
-| Message body | 256 KB (262,144 bytes) |
-| Message text | 352 KB; a pairing or handshake message 8 KB |
+| Message body | 190 KB (194,560 bytes), so that a sealed message stays below 256 KB |
+| Message text | 256 KB (262,144 bytes); a pairing or handshake message 8 KB |
 | Account | 1 to 256 bytes |
 | Message type | 1 to 64 characters from `a-z`, `_` and `.` |
 

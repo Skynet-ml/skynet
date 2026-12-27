@@ -734,7 +734,7 @@
       "side": "computer",
       "step": "to_computer",
       "error": "too_large",
-      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":262145},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":194561},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
     },
     {
       "name": "to_computer: unknown header field",
@@ -860,7 +860,7 @@
       "side": "phone",
       "step": "to_phone",
       "error": "too_large",
-      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":262145},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":194561},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
     },
     {
       "name": "to_phone: unknown header field",

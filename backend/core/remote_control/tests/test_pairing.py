@@ -314,7 +314,8 @@ def test_no_allow_stores_nothing(clock: SimpleNamespace) -> None:
     pair = computer()
     refused("wrong_state", pair.allow)
     asked = pair.receive_request(VECTORS["pairing"]["request"])
-    assert set(vars(asked)) == {"phone_name", "digits", "reveal"}
+    assert set(vars(asked)) == {"phone_id", "phone_name", "digits", "reveal"}
+    assert asked.phone_id == VECTORS["pairing"]["phone_id"]
     phone = vectors.PhonePairing(vectors.SECRET)
     phone.request(pair.offer())
     phone.digits(asked.reveal)
