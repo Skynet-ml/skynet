@@ -208,6 +208,20 @@ extension MarkdownDocument.Section: ChatMarkdownSection {}
         #expect(patch.raw == "-1\n+2\n")
     }
 
+    /// One line of a megabyte, as in a minified file: the diff has it in pages, and each line has a limit.
+    @Test func aChangeOfAMinifiedFileIsNoHugeView() throws {
+        let long = String(repeating: "let a=1;", count: 125_000)
+        for (diff, isRaw) in [("@@ -1,1 +1,1 @@\\n-\(long)\\n+\(long)\\n", false), (long, true)] {
+            let patch = ChatPatch(try change(#"{"path":"a.min.js","change":"modify","diff":"\#(diff)"}"#))
+            let file = try #require(UnifiedDiff(patch.unified).files.first)
+            for case .line(let line) in file.rows { #expect(line.shownText.count < 4_100) }
+            #expect(file.rows.count == (isRaw ? 0 : 3))
+            #expect((patch.raw == long) == isRaw)
+            let code = CodeText(language: "diff", text: patch.raw ?? "")
+            #expect(code.chunks.allSatisfy { $0.utf8.count <= CodeText.longestChunkBytes + CodeText.lineBytes })
+        }
+    }
+
     @Test func aCodeBlockKnowsEachLanguageOfAResult() {
         for ending in ChatToolRow.languageEndings { #expect(CodeLanguage.named(ending) != nil, "\(ending)") }
     }
@@ -224,9 +238,14 @@ extension MarkdownDocument.Section: ChatMarkdownSection {}
         return states
     }
 
-    /// Run it with `-c release` for numbers. The checks are about the work and not about the time.
-    @Test func aStreamedAnswerOf100KBChangesOnlyItsLastRows() async {
+    /// Run it with `-c release` for numbers: then the answer has 100 KB. The checks are about the work and not
+    /// about the time.
+    @Test func aStreamedAnswerChangesOnlyItsLastRows() async {
+        #if DEBUG
+        let text = answer(bytes: 20_000)
+        #else
         let text = answer(bytes: 100_000)
+        #endif
         var updates: [ChatUpdate] = []
         var rest = text[...]
         while !rest.isEmpty {
@@ -248,10 +267,23 @@ extension MarkdownDocument.Section: ChatMarkdownSection {}
             (changed, most) = (changed + count, max(most, count))
             before = feed.turn
         }
-        #expect(feed.turn.count > 1_000)
+        #expect(feed.turn.count > 500)
         #expect(most <= 16)
-        print("100 KB in \(updates.count) pieces: update \(time / states.count), longest \(longest), "
+        print("\(text.utf8.count) bytes in \(updates.count) pieces: update \(time / states.count), longest \(longest), "
             + "compare \(compare / states.count), \(feed.turn.count) rows, \(changed) row changes, most \(most)")
+    }
+
+    /// What the sheet does when it opens the read of a minified file.
+    @Test func oneLineOfAMegabyteOpensAtOnce() {
+        let text = String(repeating: "let a=1;", count: 125_000)
+        var code = CodeText(language: "", text: "")
+        let read = ContinuousClock().measure { code = CodeText(language: "js", text: text) }
+        let cache = CodeTokenCache()
+        var shown: [[CodeToken]] = []
+        let count = code.chunkCount(parts: 1)
+        let color = ContinuousClock().measure { shown = cache.tokens(for: code.chunks.prefix(count), language: "js") }
+        #expect(shown.count <= 4)
+        print("1 MB in one line: read \(read), colors of the first part \(color), \(code.chunks.count) chunks")
     }
 
     @Test func aChatOf500MessagesIsReadOneTime() async throws {

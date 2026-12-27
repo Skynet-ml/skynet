@@ -306,6 +306,10 @@ public struct CodeHighlighter: Sendable {
 
 /// Keeps the tokens of the chunks that did not change, so only the end of a growing code gets new colors.
 final class CodeTokenCache {
+    /// The characters of a line on the screen. A view of a longer one is wider than the system can draw, so
+    /// the line goes on in the next line of the view. A copy has the line as it is.
+    static let longestLine = 500
+
     private struct Entry {
         let chunk: String
         let tokens: [CodeToken]
@@ -337,9 +341,11 @@ final class CodeTokenCache {
     private static func display(_ tokens: [CodeToken]) -> [CodeToken] {
         var result = tokens
         if let last = result.popLast() {
-            let text = last.text.hasSuffix("\n") ? String(last.text.dropLast()) : last.text
+            // CR LF is one character, and it is not equal to "\n".
+            let text = last.text.utf8.last == UInt8(ascii: "\n") ? String(last.text.dropLast()) : last.text
             if !text.isEmpty { result.append(CodeToken(kind: last.kind, text: text)) }
         }
+        result = breakingLongLines(result)
         let text = result.map(\.text).joined()
         guard TextDirection.leftToRight(text) != text else { return result }
         var isLineStart = true
@@ -352,5 +358,38 @@ final class CodeTokenCache {
             }
             return CodeToken(kind: token.kind, text: parts.joined(separator: "\n"))
         }
+    }
+
+    private static func breakingLongLines(_ tokens: [CodeToken]) -> [CodeToken] {
+        var (length, longest, hasReturn) = (0, 0, false)
+        for token in tokens {
+            for byte in token.text.utf8 {
+                length = byte == UInt8(ascii: "\n") ? 0 : length + 1
+                longest = max(longest, length)
+                if byte == UInt8(ascii: "\r") { hasReturn = true }
+            }
+        }
+        guard longest > longestLine || hasReturn else { return tokens }
+        var column = 0
+        return tokens.map { CodeToken(kind: $0.kind, text: breakingLongLines($0.text, column: &column)) }
+    }
+
+    /// - Parameter column: The characters of the line before `text`.
+    static func breakingLongLines(_ text: String, column: inout Int) -> String {
+        var result = ""
+        for character in text {
+            if character == "\n" || character == "\r\n" {
+                result.append("\n")
+                column = 0
+                continue
+            }
+            if column == longestLine {
+                result.append("\n")
+                column = 0
+            }
+            result.append(character)
+            column += 1
+        }
+        return result
     }
 }
