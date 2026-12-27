@@ -969,11 +969,11 @@ def test_refusal_of_a_stale_git_command_has_the_new_status() -> None:
     """The phone can show the new state with no second command."""
     computer_session, phone_session = phone.sessions()
     status = phone.sample(protocol.GIT_STATUS)
-    failed = Result(Code.FAILED, {"status": status}, "state_changed", "The branch changed.")
+    failed = Result(Code.FAILED, {"status": status}, "changed", "The branch changed.")
     text = phone.channel(computer_session).result("id", "git.commit", failed)[0]
     received = phone.PhoneChannel(phone_session).receive(text)
     assert received is not None
-    assert (received[1]["reason"], received[2]) == ("state_changed", {"status": status})
+    assert (received[1]["reason"], received[2]) == ("changed", {"status": status})
 
 
 def test_python_reads_the_commands_of_swift() -> None:

@@ -345,8 +345,8 @@ def test_each_command_of_the_protocol_passes_with_all_limits_open(ready: Engine)
         assert _reason(ready, name, **fields.get(name, {})) is None, name
 
 
-def test_the_status_command_has_no_group_and_needs_a_paired_phone(ready: Engine) -> None:
-    """No switch holds for it. Phone control and the phone itself do."""
+def test_the_group_of_the_status_command_opens_nothing_more(ready: Engine) -> None:
+    """``earlier_result`` answers this command before the limits. A caller that asks the limits gets the basic ones."""
     assert COMMANDS[STATUS].group == ""
     assert _reason(ready, STATUS) is None
     assert _reason(ready, STATUS, phone_id="other") == "phone"
@@ -1509,7 +1509,7 @@ def test_the_migration_goes_up_and_down(postgres: Engine) -> None:
 
 @needs_postgres
 def test_postgres_bounds_the_log(postgres: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The same bound holds with the real database, where two rows can have one time."""
+    """The same bound holds with the real database."""
     _migrate(postgres, "upgrade")
     _agree(postgres, policy.set_switch(postgres, USER, "enabled", True))
     _pair(postgres)
