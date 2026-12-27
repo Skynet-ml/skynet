@@ -17,7 +17,7 @@ import json
 import logging
 import os
 import tempfile
-from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Generator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -370,7 +370,7 @@ class SessionControls:
                 allowed.difference_update([key for key in allowed if tuple(json.loads(key)[1:4]) in actions])
 
     @contextmanager
-    def _answer(self, chat_id: str) -> Iterator[None]:
+    def _answer(self, chat_id: str) -> Generator[None]:
         """Let one answer to a plan of a chat run at a time.
 
         Args:
