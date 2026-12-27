@@ -511,6 +511,8 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
     // /mcp/authorize consent page, so outside agents connect as on the web.
     APP_PUBLIC_URL: feOrigin,
     APP_LOCAL_STATE_DIR: localStateDir,
+    // A paired phone shows it, and says which side must update.
+    APP_DESKTOP_VERSION: app.getVersion(),
     ...sandboxEnv,
   });
 
