@@ -367,6 +367,8 @@ struct ChatComposerTests {
             #expect(composer.state.notice == .notFound)
             #expect(composer.state.text == "Hello")
             #expect(composer.canSendAgain)
+            // The words beside "send again" say it.
+            #expect(composer.shownNotice == nil)
         }
         #expect(server.sends.count == 1)
         await composer.sendAgain()
@@ -395,6 +397,7 @@ struct ChatComposerTests {
         server.isOnline = false
         await composer.tap()
         #expect(composer.state.notice == .notConfirmed)
+        #expect(composer.shownNotice == .notConfirmed)
         #expect(!composer.canSendAgain)
         server.isOnline = true
         // The list works, but the chat in it does not load.

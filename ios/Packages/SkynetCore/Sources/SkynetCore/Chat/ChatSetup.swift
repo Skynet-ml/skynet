@@ -99,6 +99,12 @@ public struct ChatRepository: Sendable, Equatable, Identifiable {
         isPrivate = object["private"]?.bool ?? false
         defaultBranch = object["default_branch"]?.string
     }
+
+    /// The `owner/name` that the person typed. The list does not hold each repository that they can use.
+    public static func typed(_ search: String) -> String? {
+        let name = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.wholeMatch(of: /[A-Za-z0-9-]+\/[A-Za-z0-9._-]+/) == nil ? nil : name
+    }
 }
 
 public struct ChatBranches: Sendable, Equatable {

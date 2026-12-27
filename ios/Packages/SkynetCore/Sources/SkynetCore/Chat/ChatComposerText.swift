@@ -74,6 +74,14 @@ extension ChatComposer {
         guard canSendAgain else { return nil }
         return action == .check ? "\(prefix)again.new_chat" : "\(prefix)again.steer"
     }
+
+    /// The notice to show. The words beside "send again" say the same as these two and more.
+    public var shownNotice: Notice? {
+        switch state.notice {
+        case .notConfirmed, .notFound: canSendAgain ? nil : state.notice
+        default: state.notice
+        }
+    }
 }
 
 extension ChatDraftFile {

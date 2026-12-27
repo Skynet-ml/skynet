@@ -112,4 +112,11 @@ struct ChatSetupModelTests {
         // The variables of an environment never stay in the app.
         #expect(!"\(model.state)".contains("A=1"))
     }
+
+    @Test func aTypedRepositoryNeedsAnOwnerAndAName() {
+        #expect(ChatRepository.typed(" acme/my.app_1 ") == "acme/my.app_1")
+        for text in ["", "acme", "acme/", "/app", "a/b/c", "acme/my app", "https://github.com/acme/app"] {
+            #expect(ChatRepository.typed(text) == nil)
+        }
+    }
 }
