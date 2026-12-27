@@ -26,7 +26,9 @@ protocol ComputerDraftFiles: AnyObject {
     var mediaIDs: [String] { get }
     /// Every file is on the computer.
     var isReady: Bool { get }
-    func removeAll()
+    /// Takes the files with these ids out of the draft, because they went with a text. A file that the
+    /// person added later stays.
+    func remove(mediaIDs: [String])
 }
 
 extension ComputerUnlock {
