@@ -7,7 +7,7 @@ import SwiftUI
 /// `openFile` shows a file in the files panel; it is `nil` while that panel is off.
 struct ComputerGitPanel: View {
     let git: ComputerGit
-    let openFile: ((String) -> Void)?
+    let openFile: (@MainActor (String) -> Void)?
 
     @State private var sheet: Sheet?
 
@@ -60,7 +60,7 @@ struct ComputerGitPanel: View {
         }
     }
 
-    private var openFileFromSheet: ((String) -> Void)? {
+    private var openFileFromSheet: (@MainActor (String) -> Void)? {
         guard let openFile else { return nil }
         return { path in
             sheet = nil

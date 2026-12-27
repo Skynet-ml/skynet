@@ -5,7 +5,7 @@ import SwiftUI
 struct ComputerGitDiffView: View {
     let git: ComputerGit
     let path: String
-    let openFile: ((String) -> Void)?
+    let openFile: (@MainActor (String) -> Void)?
 
     private var isDeleted: Bool { git.status?.files.first { $0.path == path }?.change == .deleted }
 

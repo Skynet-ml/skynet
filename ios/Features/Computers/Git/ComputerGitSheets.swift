@@ -3,7 +3,7 @@ import SwiftUI
 
 struct ComputerGitCommitSheet: View {
     @Bindable var git: ComputerGit
-    let openFile: ((String) -> Void)?
+    let openFile: (@MainActor (String) -> Void)?
 
     @State private var openPath: String?
 
