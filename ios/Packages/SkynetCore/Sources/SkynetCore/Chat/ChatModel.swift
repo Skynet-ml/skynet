@@ -50,6 +50,8 @@ public final class ChatModel {
         public internal(set) var isWorking = false
         public internal(set) var connection = Connection.idle
         public internal(set) var isOffline = false
+        /// Why the newest load failed; the content is then older.
+        public internal(set) var failure: ChatFailure?
         public internal(set) var hasOlder = false
         public internal(set) var isLoadingOlder = false
         public internal(set) var olderFailure: ChatFailure?
@@ -94,6 +96,7 @@ public final class ChatModel {
     private var beforeTurn = ChatTranscript()
     private var turnStart = Date.distantPast
     private var unknown: [ChatUnknownEvent] = []
+    private let memo = ChatWorkMemo()
     private var turnJustEnded = false
     /// A turn that runs, but whose events the server does not have.
     private var unseenTurn: String?
@@ -189,6 +192,7 @@ public final class ChatModel {
                 let page = try await newestPage()
                 guard epoch == self.epoch else { return }
                 state.isOffline = false
+                state.failure = nil
                 adopt(page)
             } catch {
                 guard epoch == self.epoch else { return }
@@ -198,6 +202,7 @@ public final class ChatModel {
                     return
                 }
                 if failure == .unreachable { state.isOffline = true }
+                state.failure = failure
                 if state.phase != .ready { state.phase = .failed(failure) }
                 wantsLoad = false
             }
@@ -432,7 +437,9 @@ public final class ChatModel {
                     guard epoch == self.epoch else { return }
                     state.isOffline = false
                     // A chat with an open failure, or with a lost turn, also loads again.
-                    if page.version == version, page.turnID == unseenTurn, state.phase == .ready, chat.state != .lost {
+                    if page.version == version, page.turnID == unseenTurn, state.phase == .ready,
+                        state.failure == nil, chat.state != .lost
+                    {
                         continue
                     }
                 } catch {
@@ -467,6 +474,7 @@ public final class ChatModel {
         let start = turnIndex
         let messages = Array(chat.messages[start...])
         var builder = ChatRowBuilder()
+        builder.memo = memo
         builder.approvals = Set(chat.approvals.map(\.id))
         builder.unknown = unknown.map { .init(name: $0.name, message: $0.message - start, afterTools: $0.afterTools) }
         builder.runningSince = chat.state == .streaming || (chat.state == .idle && unseenTurn != nil) ? turnStart : nil

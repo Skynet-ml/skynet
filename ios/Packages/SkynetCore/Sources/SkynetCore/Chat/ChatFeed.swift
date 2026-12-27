@@ -1,0 +1,125 @@
+import Foundation
+
+/// One row on the screen. The work of an answer is one row, and each of its steps is one more while it is open,
+/// so that a turn with hundreds of steps stays a list and never becomes one very high row.
+public enum ChatFeedItem: Sendable, Equatable, Identifiable {
+    case row(ChatRow, isOpen: Bool)
+    /// `depth` is 1 for a call that another call made.
+    case step(id: String, ChatWork.Item, depth: Int)
+
+    public var id: String {
+        switch self {
+        case let .row(row, _): row.id
+        case let .step(id, _, _): id
+        }
+    }
+}
+
+/// The rows of a chat with the open and the folded work. It does nothing again for rows that did not change:
+/// the rows before the newest turn cost nothing while the turn streams.
+public struct ChatFeed: Sendable {
+    public private(set) var earlier: [ChatFeedItem] = []
+    public private(set) var turn: [ChatFeedItem] = []
+    /// The row that was the first one before older messages came. The list puts it back at its place.
+    public private(set) var olderAnchor: String?
+
+    private var earlierRows: [ChatRow] = []
+    private var turnRows: [ChatRow] = []
+    private var anchorRow: String?
+    private var open: Set<String> = []
+
+    public init() {}
+
+    public mutating func update(_ state: ChatModel.State) {
+        if anchorRow != state.olderAnchor {
+            anchorRow = state.olderAnchor
+            // Not every row of the chat has a row on the screen, so the anchor comes from the screen.
+            olderAnchor = anchorRow == nil ? nil : (earlier.first ?? turn.first)?.id
+        }
+        if earlierRows != state.earlierRows {
+            earlierRows = state.earlierRows
+            earlier = items(earlierRows)
+        }
+        if turnRows != state.turnRows {
+            turnRows = state.turnRows
+            turn = items(turnRows)
+        }
+    }
+
+    /// Open or fold the work of an answer.
+    public mutating func toggle(_ id: String) {
+        if open.remove(id) == nil { open.insert(id) }
+        earlier = items(earlierRows)
+        turn = items(turnRows)
+    }
+
+    public func item(_ id: String) -> ChatFeedItem? {
+        turn.first { $0.id == id } ?? earlier.first { $0.id == id }
+    }
+
+    private func items(_ rows: [ChatRow]) -> [ChatFeedItem] {
+        var items: [ChatFeedItem] = []
+        for row in rows where row.isShown {
+            let isOpen = open.contains(row.id)
+            items.append(.row(row, isOpen: isOpen))
+            guard isOpen, case let .work(work) = row.content else { continue }
+            for step in work.items { add(step, in: row.id, depth: 0, to: &items) }
+        }
+        return items
+    }
+
+    private func add(_ step: ChatWork.Item, in parent: String, depth: Int, to items: inout [ChatFeedItem]) {
+        let id = "\(parent)/\(step.id)"
+        items.append(.step(id: id, step, depth: min(depth, 1)))
+        guard case let .tool(tool) = step else { return }
+        for child in tool.children { add(.tool(child), in: id, depth: depth + 1, to: &items) }
+    }
+}
+
+extension ChatRow {
+    /// An empty row would still take the height of a row.
+    var isShown: Bool {
+        switch content {
+        case let .startSteps(steps): ChatStart(steps) != nil
+        case let .notice(notice): !notice.message.isEmpty || notice.textKey != nil
+        default: true
+        }
+    }
+}
+
+/// Tells whether the feed shows its end, from the numbers of the scroll view.
+///
+/// New text makes the content higher than the screen for a moment. The person did not move then, so the
+/// feed still counts as at its end. Only a move up leaves the end.
+public struct ChatEndTracker: Sendable, Equatable {
+    public struct Place: Sendable, Equatable {
+        /// How far the content is scrolled.
+        public var offset: Double
+        /// What lies below the screen.
+        public var distance: Double
+
+        public init(offset: Double, distance: Double) {
+            (self.offset, self.distance) = (offset, distance)
+        }
+    }
+
+    /// The last line can be a little below the edge.
+    static let slack: Double = 60
+
+    public private(set) var isAtEnd = true
+    private var offset = 0.0
+
+    public init() {}
+
+    /// The end was put on the screen by the app.
+    public mutating func showEnd() { isAtEnd = true }
+
+    public mutating func move(_ place: Place) {
+        if place.distance <= Self.slack {
+            isAtEnd = true
+        } else if place.offset < offset - 1 {
+            isAtEnd = false
+        }
+        offset = place.offset
+    }
+}

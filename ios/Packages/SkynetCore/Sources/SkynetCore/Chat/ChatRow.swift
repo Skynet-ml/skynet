@@ -185,6 +185,28 @@ struct ChatUnknownEvent: Equatable {
     var afterTools: Int
 }
 
+/// The work of the reply that streams now. While its text grows, the work stays the same, and a turn can
+/// have hundreds of calls. The comparison is short: arrays that share their storage are equal at once.
+final class ChatWorkMemo {
+    private var tools: [ChatToolCall] = []
+    private var parts: [[ChatMessage.Part]] = []
+    private var unknown: [ChatUnknownEvent] = []
+    private var approvals: Set<String> = []
+    private var items: [ChatWork.Item]?
+
+    func items(
+        _ message: ChatMessage, _ unknown: [ChatUnknownEvent], _ approvals: Set<String>, _ make: () -> [ChatWork.Item]
+    ) -> [ChatWork.Item] {
+        let parts = [message.thinking, message.narration]
+        if let items, tools == message.tools, self.parts == parts, self.unknown == unknown, self.approvals == approvals {
+            return items
+        }
+        let new = make()
+        (tools, self.parts, self.unknown, self.approvals, items) = (message.tools, parts, unknown, approvals, new)
+        return new
+    }
+}
+
 /// Makes the rows of whole turns.
 struct ChatRowBuilder {
     /// The calls that wait for the person.
@@ -194,6 +216,8 @@ struct ChatRowBuilder {
     var runningSince: Date?
     /// How the newest turn ended, when the client saw it.
     var ending: ChatEnding?
+    /// Keeps the work of the newest reply from one event to the next one.
+    var memo: ChatWorkMemo?
 
     /// `messages` begin with a turn. `isNewest` says that they end with the chat's newest one.
     func rows(_ messages: [ChatMessage], keys: [String], isNewest: Bool) -> [ChatRow] {
@@ -230,7 +254,9 @@ struct ChatRowBuilder {
         _ message: ChatMessage, isRunning: Bool, at index: Int, _ add: (String, ChatRow.Content) -> Void
     ) {
         if !message.startSteps.isEmpty { add("steps", .startSteps(message.startSteps)) }
-        let items = items(message, unknown: unknown.filter { $0.message == index })
+        let unknown = unknown.filter { $0.message == index }
+        let make = { items(message, unknown: unknown) }
+        let items = isRunning ? memo?.items(message, unknown, approvals, make) ?? make() : make()
         if !items.isEmpty {
             let seconds = message.stats?.durationMs.map { Double($0) / 1000 }
             add("work", .work(ChatWork(items: items, isRunning: isRunning, seconds: seconds)))
@@ -252,23 +278,23 @@ struct ChatRowBuilder {
             let own = children.removeValue(forKey: call.id) ?? []
             return ChatToolRow(call: call, awaitsApproval: approvals.contains(call.id), children: own.map(row))
         }
-        func addParts(from: Int, to: Int) {
-            for (index, part) in message.thinking.enumerated()
-            where (from...to).contains(part.afterTools) && !part.text.isEmpty {
-                items.append(.thinking(index: index, part))
-            }
-            for (index, part) in message.narration.enumerated() where (from...to).contains(part.afterTools) {
-                items.append(.narration(index: index, part))
-            }
-            for event in unknown where (from...to).contains(event.afterTools) {
-                items.append(.unknown(name: event.name))
-            }
+        // By their place, so that a long turn needs one pass.
+        var parts: [Int: [ChatWork.Item]] = [:]
+        func add(_ item: ChatWork.Item, after count: Int) {
+            parts[min(max(count, 0), message.tools.count), default: []].append(item)
         }
+        for (index, part) in message.thinking.enumerated() where !part.text.isEmpty {
+            add(.thinking(index: index, part), after: part.afterTools)
+        }
+        for (index, part) in message.narration.enumerated() {
+            add(.narration(index: index, part), after: part.afterTools)
+        }
+        for event in unknown { add(.unknown(name: event.name), after: event.afterTools) }
         for (index, call) in message.tools.enumerated() {
-            addParts(from: index, to: index)
+            items += parts[index] ?? []
             if call.parentID.map({ ids.contains($0) && $0 != call.id }) != true { items.append(.tool(row(call))) }
         }
-        addParts(from: message.tools.count, to: .max)
+        items += parts[message.tools.count] ?? []
         return items
     }
 }
