@@ -282,9 +282,9 @@ public final class ChatListModel {
     /// Reads the start of the list, and at most one older page for a mark. So the cost of a quiet read does
     /// not grow with the chats that the person loaded.
     ///
-    /// The person sees an older chat as it was, until it comes to the start: each message, pin or new name
-    /// does that. Only a mark can end without it, so one older chat with a mark is checked each time. A chat
-    /// that another device deleted stays until a refresh.
+    /// The person sees an older chat as it was, until it comes to the start: a new message or a pin does
+    /// that. A mark can end without it, so one older chat with a mark is checked each time. A new name from
+    /// another device, and a chat that another device deleted, show at the next refresh.
     private func readHead(_ search: String) async throws -> ChatPager {
         if isRefresh || search != pagerQuery || pager.chats.isEmpty {
             return try await read(search, from: ChatPager()) { !$0.chats.isEmpty }
