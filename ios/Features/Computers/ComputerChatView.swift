@@ -1,5 +1,6 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SkynetCore
+import SkynetUI
 import SwiftUI
 
 /// One chat on a computer. `transcript` shows the blocks and gets an action that reports the
@@ -47,7 +48,7 @@ struct ComputerChatView<Transcript: Sendable, Blocks: View>: View {
         }
         .alert("mobile.computer_chat.report", isPresented: $hasNoMail) {
         } message: {
-            Text(computerText("mobile.computer_chat.report.no_mail", ComputerChatReport.address))
+            Text(Localized.text("mobile.computer_chat.report.no_mail", ComputerChatReport.address))
         }
     }
 
@@ -75,7 +76,7 @@ struct ComputerChatView<Transcript: Sendable, Blocks: View>: View {
 
     private func report(_ answerID: String) {
         let mail = ComputerChatReport.mail(
-            subject: computerText("mobile.computer_chat.report.subject"), computerID: model.computer.id,
+            subject: Localized.text("mobile.computer_chat.report.subject"), computerID: model.computer.id,
             chatID: model.chatID, answerID: answerID)
         guard let mail else { return }
         openURL(mail) { isOpen in hasNoMail = !isOpen }
