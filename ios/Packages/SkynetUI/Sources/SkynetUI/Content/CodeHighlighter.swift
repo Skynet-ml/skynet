@@ -340,6 +340,11 @@ final class CodeTokenCache {
 
     private static func display(_ tokens: [CodeToken]) -> [CodeToken] {
         var result = tokens
+        // A comment can stop between the CR and the LF of one line end.
+        for index in result.indices.dropLast()
+        where result[index].text.utf8.last == UInt8(ascii: "\r") && result[index + 1].text.utf8.first == UInt8(ascii: "\n") {
+            result[index] = CodeToken(kind: result[index].kind, text: String(result[index].text.dropLast()))
+        }
         if let last = result.popLast() {
             // CR LF is one character, and it is not equal to "\n".
             let text = last.text.utf8.last == UInt8(ascii: "\n") ? String(last.text.dropLast()) : last.text

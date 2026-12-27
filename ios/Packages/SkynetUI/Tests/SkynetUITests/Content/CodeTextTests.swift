@@ -83,4 +83,11 @@ import Testing
         #expect(shown.map(\.text).joined() == "\(line)\n\(line)\ny")
         #expect(CodeTokenCache().tokens(for: ["a\r\nb\r\n"], language: "")[0].map(\.text).joined() == "a\nb")
     }
+
+    /// A comment and an open string stop before the line feed, so the CR and the LF are in two tokens.
+    @Test(arguments: ["a // c\r\n", "a \"open\r\n", "// c\r\nb\r\n"])
+    func aSplitLineEndLeavesNoReturn(text: String) {
+        let shown = CodeTokenCache().tokens(for: [text], language: "js")[0].map(\.text).joined()
+        #expect(shown == text.replacing("\r\n", with: "\n").dropLast())
+    }
 }
