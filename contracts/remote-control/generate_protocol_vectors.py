@@ -94,6 +94,7 @@ EXAMPLES = {
     protocol.COMMIT["pattern"]: "1" * 40,
     protocol.PROJECT_PATH["pattern"]: "src/שלום app.py",
     protocol.FILE_NAME["pattern"]: "צילום מסך 1.png",
+    protocol.REMOTE_ADDRESS["pattern"]: "https://github.com/skynet/example.git",
     protocol.BRANCH["pattern"]: "feat/new-page",
     protocol.MODEL["pattern"]: "provider/model-1",
     protocol.WORD["pattern"]: "conflict",
@@ -395,6 +396,13 @@ def general_invalid() -> list[dict[str, str]]:
         "a:b",
         "a\nb",
         "a\u0000b",
+        "a/.. ",
+        "a/b.",
+        "a /b",
+        "CON",
+        "src/com1",
+        "a/NUL.txt",
+        "aux/b",
         "a" * 1025,
     ):
         shown = path if len(path) < 20 else "that is too long"

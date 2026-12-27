@@ -23,7 +23,7 @@ private struct SwiftVectors: Codable {
     let to_computer, to_phone: Message
 }
 
-@Suite struct SwiftVectorsTests {
+@Suite(.serialized) struct SwiftVectorsTests {
     private let file = RemoteVectors.folder.appendingPathComponent("pairing-swift.json")
     private let name = "\u{5d4}\u{5d0}\u{5d9}\u{5d9}\u{5e4}\u{5d5}\u{5df} \"1\" \u{1f4f1}"
 
@@ -67,7 +67,7 @@ private struct SwiftVectors: Codable {
                 wire: try await computer.seal(type: "chats.event", body: toPhone)))
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
-        try (encoder.encode(made) + Data("\n".utf8)).write(to: file)
+        try (encoder.encode(made) + Data("\n".utf8)).write(to: file, options: .atomic)
     }
 
     @Test func theCommittedFileStillWorks() async throws {

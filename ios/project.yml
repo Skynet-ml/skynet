@@ -13,6 +13,8 @@ configs:
   Measure: release
 settings:
   base:
+    # XcodeGen reads the signing team from the environment. Without it the value is empty.
+    DEVELOPMENT_TEAM: ${APPLE_TEAM_ID}
     SWIFT_VERSION: "6.0"
     MARKETING_VERSION: "1.0.0"
     CURRENT_PROJECT_VERSION: "1"
@@ -142,7 +144,11 @@ schemes:
       config: Debug-Production
     test:
       config: Debug-Production
-      targets: [SkynetTests, SkynetSmokeTests]
+      targets:
+        - SkynetTests
+        - SkynetSmokeTests
+        # On Linux these tests use swift-crypto. Here they check CryptoKit with the same vectors.
+        - package: SkynetCore/SkynetCoreTests
     profile:
       config: Release-Production
     analyze:
@@ -159,7 +165,11 @@ schemes:
       config: Debug-Staging
     test:
       config: Debug-Staging
-      targets: [SkynetTests, SkynetSmokeTests]
+      targets:
+        - SkynetTests
+        - SkynetSmokeTests
+        # On Linux these tests use swift-crypto. Here they check CryptoKit with the same vectors.
+        - package: SkynetCore/SkynetCoreTests
     profile:
       config: Release-Staging
     analyze:
