@@ -366,6 +366,7 @@ struct ChatModelTests {
         model.start()
         await chatEventually("live") { model.place == "4" }
         model.networkChanged(isOnline: false)
+        #expect(!model.state.hasNetwork)
         server.log = fixture.log
         model.networkChanged(isOnline: true)
         await chatEventually("done") { !model.state.isWorking }

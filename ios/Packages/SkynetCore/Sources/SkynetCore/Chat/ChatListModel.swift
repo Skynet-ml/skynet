@@ -25,6 +25,8 @@ public final class ChatListModel {
         public internal(set) var hasAllChats = false
         public internal(set) var isLoading = false
         public internal(set) var isOffline = false
+        /// The phone has a network. `isOffline` also counts a server that does not answer.
+        public internal(set) var hasNetwork = true
         /// Why the newest load failed; the rows are then older.
         public internal(set) var failure: ChatFailure?
         /// The chat whose delete waits for the person's confirmation.
@@ -75,6 +77,7 @@ public final class ChatListModel {
     }
 
     public func networkChanged(isOnline: Bool) {
+        if state.hasNetwork != isOnline { state.hasNetwork = isOnline }
         guard state.isOffline == isOnline else { return }
         state.isOffline = !isOnline
         if isOnline, isStarted {
