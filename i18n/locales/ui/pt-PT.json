@@ -1,4 +1,7 @@
 {
+  "mobile.common.loading": "A carregar",
+  "mobile.banner.info": "Nota",
+  "mobile.licenses.intro": "{term.appName} utiliza estes tipos de letra e ícones de código aberto.",
   "app.shell.search.kw.about": "sobre versão URL da API feedback redefinir preferências about version feedback reset",
   "app.shell.search.kw.account": "conta nome de utilizador função idioma interface opções avançadas account username role language",
   "app.shell.search.kw.admin": "administração armazenamento quota orçamentos utilizadores admin storage quota users",
