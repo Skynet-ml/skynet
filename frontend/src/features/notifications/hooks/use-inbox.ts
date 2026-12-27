@@ -25,7 +25,7 @@ import { RESOURCE_MODE_EVENT } from "@/shared/lib/resource-mode";
 import { msg } from "@/shared/lib/messages";
 
 import { appendPage, mergeHead } from "../lib/catalog";
-import { inClear, sendClear, type InboxClear } from "../lib/inbox-clear";
+import { inClear, sendClear, stillUnread, type InboxClear } from "../lib/inbox-clear";
 
 const INBOX_POLL_MS = 30_000;
 
@@ -381,9 +381,9 @@ export function useInbox({
     standing.some((clear) => clear.tab === tab && clear.older && last.created_at <= clear.oldest);
   const shownItems = standing.length ? items.filter((item) => !cleared(item)) : items;
   const shownCounts = {
-    focused: standing.reduce((n, clear) => Math.max(0, n - clear.unread.focused), counts.focused),
+    focused: standing.reduce((n, clear) => Math.max(0, n - stillUnread(clear).focused), counts.focused),
     everything: standing.reduce(
-      (n, clear) => Math.max(0, n - clear.unread.everything),
+      (n, clear) => Math.max(0, n - stillUnread(clear).everything),
       counts.everything,
     ),
   };
@@ -400,6 +400,7 @@ export function useInbox({
       oldest: oldest.created_at,
       older: cursor !== null && !allCleared,
       unread: { focused, everything: tab === "everything" ? everything : focused },
+      reads: new Set(),
     };
     clears = [...clears.filter(({ id }) => isDeleteHeld(id)), clear];
     const panel = event.currentTarget.closest<HTMLElement>("[role=dialog]");
@@ -417,7 +418,7 @@ export function useInbox({
         }
         if (!isDeleteHeld(clear.id)) return;
         // From here the server's counts are without the cleared items.
-        const { unread } = clear;
+        const unread = stillUnread(clear);
         clear.unread = { ...NO_UNREAD };
         setCounts((prev) => ({
           focused: Math.max(0, prev.focused - unread.focused),
@@ -441,18 +442,12 @@ export function useInbox({
     markRead,
     markAllRead: () => {
       // The server marks the cleared items read too, so its next counts are without them.
-      const marked = standing.map(({ unread }) => {
-        const { focused } = unread;
-        const everything = tab === "everything" ? unread.everything : focused;
-        unread.focused -= focused;
-        unread.everything -= everything;
-        return { unread, focused, everything };
-      });
+      const press = { tab };
+      for (const { reads } of standing) reads.add(press);
       markAllRead(() => {
-        for (const { unread, focused, everything } of marked) {
-          unread.focused += focused;
-          unread.everything += everything;
-        }
+        for (const { reads } of standing) reads.delete(press);
+        // The next counts can be equal to the last ones, and then nothing draws the badge again.
+        setCounts((prev) => ({ ...prev }));
       });
     },
     remove,
