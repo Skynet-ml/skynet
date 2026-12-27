@@ -100,8 +100,11 @@ import { ChatShareDialog } from "./ChatShareDialog";
 import { cliEffort, liveEffort } from "@/shared/lib/effort-slider";
 import {
   cachedCatalog,
+  getChatKeyCatalog,
   getModelCatalog,
+  isSavedKeyPick,
   onByokModelCatalogChange,
+  savedKeyRows,
 } from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import {
@@ -913,7 +916,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           else if (navigator.onLine) toast.error(msg("sidebar.chats.open_failed"));
           return;
         }
-        agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
+        agent.openConversation(id, hideKickoffs(detail.messages), {
+          savedAt: detail.updatedAt,
+          keyPick: detail.keyPick,
+        });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
         rememberEnvironment(id, detail.environmentId ?? null);
       } else {
@@ -1041,7 +1047,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           openConversation(
             opened.id,
             keepHiddenTurns(hideKickoffs(load.detail.messages), opened.messages),
-            { cliAccounts: live.picks, savedAt: load.detail.updatedAt },
+            {
+              cliAccounts: live.picks,
+              savedAt: load.detail.updatedAt,
+              keyPick: load.detail.keyPick,
+            },
           );
         }
       } else if (
@@ -1443,7 +1453,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     async (id: string) => {
       const taken = await reloadLiveChat(id, async () => {
         const detail = await getConversation(id);
-        return detail && { messages: hideKickoffs(detail.messages), updatedAt: detail.updatedAt };
+        return (
+          detail && {
+            messages: hideKickoffs(detail.messages),
+            updatedAt: detail.updatedAt,
+            keyPick: detail.keyPick,
+          }
+        );
       });
       if (!taken) noteMissedReply(id);
       return taken;
@@ -1525,14 +1541,41 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
       cancelled = true;
     };
   }, []);
-  const catalogModels = React.useMemo(() => slashListedModels(catalogAll ?? []), [catalogAll]);
+  // The models of the account's saved keys. The Mac app lists its keys through localMenu.
+  const [keyModels, setKeyModels] = React.useState<CatalogModel[]>([]);
+  React.useEffect(() => {
+    if (isLocalMode()) return;
+    let latest = 0;
+    let closed = false;
+    const load = () => {
+      const asked = ++latest;
+      getChatKeyCatalog()
+        .then((catalog) => {
+          // An older answer can still list a deleted key.
+          if (!closed && asked === latest) setKeyModels(savedKeyRows(catalog));
+        })
+        .catch(() => {});
+    };
+    load();
+    const unsubscribe = onByokModelCatalogChange(load);
+    return () => {
+      closed = true;
+      unsubscribe();
+    };
+  }, []);
+  const listedAll = React.useMemo(
+    () => (keyModels.length ? [...(catalogAll ?? []), ...keyModels] : catalogAll),
+    [catalogAll, keyModels],
+  );
+  const catalogModels = React.useMemo(() => slashListedModels(listedAll ?? []), [listedAll]);
   // The model menu's pick rule: a retired "auto" pick, or one the list does
   // not show, counts as no pick.
   const savedModel = agent.model === RETIRED_AUTO_MODEL ? null : agent.model;
-  const pickSource = localMenu.allModels ?? localMenu.models ?? catalogAll;
-  const slashPick = menuPickState(savedModel, pickSource, localMenu.side).unlisted
-    ? null
-    : savedModel;
+  const pickSource = localMenu.allModels ?? localMenu.models ?? listedAll;
+  // As in the model menu: a hosted pick of a saved key stays also when no key lists it now.
+  const keepsKeyPick = !localMenu.side && isSavedKeyPick(savedModel);
+  const slashPick =
+    !keepsKeyPick && menuPickState(savedModel, pickSource, localMenu.side).unlisted ? null : savedModel;
   // "@" lists the model menu's own rows. The setup chat's agent has no subagents.
   const mentionModels = React.useMemo(
     () =>
@@ -2341,7 +2384,8 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
   const slashMenuModels = React.useMemo(() => {
     if (localModels) return localModels;
     const featured = catalogModels.filter((m) => m.featured);
-    const rows = featured.length ? featured : catalogModels.slice(0, 50);
+    const shown = featured.length ? featured : catalogModels.filter((m) => !m.byok_provider).slice(0, 50);
+    const rows = [...shown, ...catalogModels.filter((m) => m.byok_provider)];
     const extra =
       slashPick && !rows.some((m) => m.value === slashPick)
         ? catalogModels.find((m) => m.value === slashPick)
@@ -2599,6 +2643,7 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
         onUltrafastChange={agent.setUltrafastMode}
         models={localMenu.models}
         allModels={localMenu.allModels}
+        keyModels={localMenu.side ? undefined : keyModels}
         side={localMenu.side}
         onAddProvider={localMenu.side === "local" ? addProvider : undefined}
       cliModels={

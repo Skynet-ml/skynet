@@ -15,6 +15,7 @@ from typing import get_args
 from ..billing.byok_bridge import byok_prefix_routable, provider_slug_for_model, resolve_byok_model_config
 from ..billing.byok_upstreams import resolve_upstream
 from ..billing.byok_vault import ProviderKeyVault, ProviderKeyView
+from ..billing.mcp_broker import EndpointResolutionError, _pinned_address
 from ..billing.operation_pricing import UnpricedOperationError
 from ..config import settings
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
@@ -22,6 +23,8 @@ from ..local.cli_catalog import RetiredEffort
 from ..local.managed_models import hosted_model_config
 from ..models import ModelConfig
 from ..models.common import is_subscription_model_id
+from ..provider_registry import BYOK_TO_LITELLM_PROVIDER
+from ..service_gateway.language_models import OWN_KEY_CALL
 from .errors import DomainError
 from .model_catalog import (
     REASONING_EFFORTS,
@@ -52,6 +55,25 @@ _RETIRED_AUTO_ID = "auto:intelligent"
 _OPENROUTER_MODEL_ID = re.compile(r"openrouter/[^/\s]+/[^/\s]+")
 # Splits a keyed menu id into its key provider and its LiteLLM id.
 _KEYED_PICK_SEPARATOR = "::"
+# The stored reply keeps the pick in a column of this size (``AgentMessageModel.model``).
+_KEYED_PICK_MAX_CHARS = 128
+# The saved connection settings that a hosted chat sends to the provider. The hosted API process makes the
+# call with LiteLLM, which also reads settings that change the destination, the payer or the callbacks.
+_HOSTED_CONNECTION_PARAMS = frozenset(
+    {
+        "extra_body",
+        "extra_headers",
+        "frequency_penalty",
+        "max_completion_tokens",
+        "max_tokens",
+        "presence_penalty",
+        "reasoning_effort",
+        "seed",
+        "stop",
+        "temperature",
+        "top_p",
+    }
+)
 
 
 def default_model_id() -> str | None:
@@ -198,13 +220,96 @@ def route_menu_model(model: str | None) -> str | None:
     return default_model_id()
 
 
+def is_hosted_key_pick(model: str | None) -> bool:
+    """Tell whether a hosted chat's model runs on a saved key of the person who sends the message.
+
+    Args:
+        model: The composer's raw model pick.
+
+    Returns:
+        ``True`` for a ``<provider>::<model>`` pick outside local mode.
+    """
+    return not settings.local_mode and _KEYED_PICK_SEPARATOR in str(model or "")
+
+
+def _route_hosted_key(model: str | None, *, job_store: object | None, username: str) -> ModelConfig:
+    """Route a hosted chat's keyed pick onto the caller's own verified key (SKY-1708).
+
+    It never gives a managed config: a pick that the key cannot run is an error, so no credit pays for it.
+
+    Args:
+        model: The ``<provider>::<model>`` pick.
+        job_store: Job store whose engine backs the encrypted key vault.
+        username: The person who sends the message, who must own the key.
+
+    Returns:
+        A BYOK config with the key and endpoint injected.
+
+    Raises:
+        DomainError: 422 ``models.unknown_model`` for a pick with no valid model id; 400
+            ``billing.byok_missing_connection`` when the caller has no verified key of that provider; 400
+            ``billing.byok_model_not_served`` when the model is not one of that provider; 400
+            ``billing.byok_invalid_endpoint`` for a private, local or metadata address; 502
+            ``billing.byok_key_unverifiable`` when the endpoint's name does not resolve; 409
+            ``billing.byok_key_undecryptable``; 503 ``billing.byok_not_configured``.
+    """
+    pick = str(model or "").strip()
+    slug, _, name = pick.partition(_KEYED_PICK_SEPARATOR)
+    engine = getattr(job_store, "engine", None)
+    if len(pick) > _KEYED_PICK_MAX_CHARS or engine is None or not username:
+        raise DomainError("models.unknown_model", status=422)
+    vault = ProviderKeyVault(engine=engine)
+    # A provider slug may hold any text, so the pick is matched against the saved slugs.
+    view = next(
+        (
+            key
+            for key in vault.run_keys(username, verified_only=True)
+            if pick.startswith(f"{key.provider}{_KEYED_PICK_SEPARATOR}")
+        ),
+        None,
+    )
+    if view is None:
+        raise DomainError("billing.byok_missing_connection", status=400, provider=slug)
+    name = pick.removeprefix(f"{view.provider}{_KEYED_PICK_SEPARATOR}")
+    custom = serves_custom_endpoint(view)
+    prefix = "openai" if custom else BYOK_TO_LITELLM_PROVIDER.get(view.provider, view.provider)
+    # LiteLLM chooses the destination and, for some providers, the server's own credentials by this prefix.
+    if provider_slug_for_model(name) != prefix:
+        raise DomainError("billing.byok_model_not_served", status=400, model=name, provider=view.provider)
+    if any(not part or part != part.strip() for part in name.split("/")) or (
+        view.provider == _LOCAL_BYOK_PROVIDER and not _OPENROUTER_MODEL_ID.fullmatch(name)
+    ):
+        raise DomainError("models.unknown_model", status=422)
+    config = ModelConfig(name=name, token_source=TOKEN_SOURCE_BYOK, byok_provider=view.provider)
+    try:
+        resolved = resolve_byok_model_config(config, username=username, vault=vault)
+        if resolved.base_url != (view.api_base or None):
+            raise ValueError(view.provider)
+    except ValueError as exc:
+        # The key was deleted, changed or failed a new check after the read above.
+        raise DomainError("billing.byok_missing_connection", status=400, provider=view.provider) from exc
+    if custom:
+        try:
+            _pinned_address(str(resolved.base_url), False, label="custom provider endpoint")
+        except EndpointResolutionError as exc:
+            raise DomainError("billing.byok_key_unverifiable", status=502, provider=view.provider) from exc
+        except ValueError as exc:
+            raise DomainError("billing.byok_invalid_endpoint", status=400, provider=view.provider) from exc
+    extra = {name: value for name, value in resolved.extra.items() if name in _HOSTED_CONNECTION_PARAMS}
+    extra |= {"api_key": resolved.extra["api_key"], OWN_KEY_CALL: True}
+    # A saved canonical URL is the provider's own endpoint, which LiteLLM knows.
+    return resolved.model_copy(update={"extra": extra, "base_url": resolved.base_url if custom else None})
+
+
 def route_local_byok_model(
     model: str | None,
     *,
     job_store: object | None,
     username: str,
 ) -> ModelConfig | None:
-    """Route a Mac composer through its saved key or its signed-in Skynet account.
+    """Route a Mac composer through its saved key or its signed-in Skynet account, and a hosted chat's keyed pick.
+
+    A hosted keyed pick runs only on the caller's own key: see :func:`_route_hosted_key`.
 
     An explicit pick that is not an OpenRouter id runs on the saved
     custom-endpoint key that serves it. A keyed ``openrouter::<id>`` pick runs
@@ -219,8 +324,8 @@ def route_local_byok_model(
         username: The caller, who owns the key.
 
     Returns:
-        A BYOK config, or a scoped hosted config. None outside local mode,
-        with no store, or without a saved key or account link.
+        A BYOK config, or a scoped hosted config. None for any other hosted
+        pick, with no store, or without a saved key or account link.
 
     Raises:
         DomainError: 422 ``models.unknown_model`` when an explicit id is not
@@ -233,7 +338,7 @@ def route_local_byok_model(
             when the vault key is unconfigured.
     """
     if not settings.local_mode:
-        return None
+        return _route_hosted_key(model, job_store=job_store, username=username) if is_hosted_key_pick(model) else None
     name = str(model or "").strip()
     _refuse_subscription_model(name)
     engine = getattr(job_store, "engine", None)

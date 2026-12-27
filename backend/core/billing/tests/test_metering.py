@@ -8,11 +8,11 @@ same contract ``usage_by_model_from_history`` reads in production.
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import Engine, create_engine
 from sqlalchemy.orm import Session
 
 from core.billing.metering import estimate_run_cents, meter_llm_run
@@ -161,6 +161,16 @@ def test_estimate_run_cents_excludes_byok_model_charge() -> None:
     byok = estimate_run_cents([_FakeLm(history)], "byok")
     assert byok == 0
     assert managed > 0
+
+
+def test_meter_llm_run_charges_nothing_for_an_own_key(engine: object) -> None:
+    """A chat call on the user's own key takes nothing from the wallet, also when the provider reports a cost."""
+    _fund(engine, "alice@x.io")
+    lm = _FakeLm([{"usage": {"prompt_tokens": 100_000, "completion_tokens": 40_000, "cost": 3.5}}])
+    assert meter_llm_run(engine, "alice@x.io", [lm], description="Agent chat", token_source="byok") == 0
+    assert _ledger_rows(engine) == []
+    with Session(cast(Engine, engine)) as session:
+        assert session.get_one(BillingCustomerModel, "alice@x.io").balance_cents == 100_000
 
 
 def test_estimate_run_cents_handles_empty_and_untracked_lms() -> None:

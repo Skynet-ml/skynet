@@ -4,7 +4,9 @@ Builds ``dspy.LM`` instances from ``ModelConfig`` while filtering out
 ``None`` optional fields so LiteLLM does not reject the call.
 """
 
+import asyncio
 import contextlib
+import copy
 import logging
 import threading
 from collections.abc import Generator, Mapping
@@ -15,11 +17,19 @@ import dspy
 import dspy.clients.lm as dspy_lm
 import httpx
 import litellm
-from openai import Omit
+from anyio import from_thread
+from openai import AsyncOpenAI, Omit, OpenAI
 from pydantic import BaseModel
 
 from ..api.model_catalog import default_effort_for
-from ..billing.byok_upstreams import NO_KEY
+from ..billing.byok_upstreams import NO_KEY, validate_custom_base
+from ..billing.credential_safety import (
+    credential_fragments,
+    redact_secret_bytes,
+    redact_secret_text,
+    redact_secret_value,
+)
+from ..billing.mcp_broker import _pinned_address, _PinnedTransport
 from ..billing.model_gateway import ROUTE_KEY, raise_gateway_stop
 from ..billing.pricing import ModelUsage
 from ..billing.runtime import UsagePendingError
@@ -50,6 +60,13 @@ parser rejects with a ValidationError."""
 _OPENAI_REASONING_MAX_TOKENS = 16000
 """Mandatory ``max_tokens`` floor for OpenAI reasoning models — dspy validates
 ``max_tokens >= 16000`` (and ``temperature == 1.0``) at ``dspy.LM`` init."""
+
+# ``ModelConfig.extra`` field that marks a call which the API process makes on a user's saved key (SKY-1708).
+OWN_KEY_CALL = "_skynet_own_key_call"
+# LiteLLM can use its own HTTP client in place of the pinned one, for example for its ``responses/`` models.
+# Such a call then gets this host, which no DNS server knows, so it fails and never reaches the user's endpoint
+# without the address check.
+_PINNED_ONLY_BASE = "https://own-endpoint.invalid/v1"
 
 _TRANSIENT_GATEWAY_CODES = frozenset({"provider_interrupted", "provider_transport_interruption"})
 
@@ -281,6 +298,8 @@ class LmUsageTotals:
     calls_without_cost: int = 0
     calls_without_cache_read: int = 0
     calls_without_reasoning: int = 0
+    # Whether the last call on a user's own key failed (see OwnKeyLM). The copies of an LM share it.
+    own_key_failed: bool = False
 
     def note_missing(self, usage: object) -> None:
         """Count the values that one call's provider did not report.
@@ -696,6 +715,194 @@ class MeteredLM(dspy.LM):
                 totals.note_missing(None)
 
 
+def _response_without_key(response: httpx.Response, fragments: tuple[str, ...]) -> httpx.Response:
+    """Copy a provider's error response without the request headers and without the key.
+
+    Args:
+        response: The response that an exception holds.
+        fragments: The exact texts to remove.
+
+    Returns:
+        The copy, with the status, the headers that a retry reads, and the body when it was read.
+    """
+    # The body is decoded already, so its old length and encoding do not fit.
+    headers = {
+        name: redact_secret_text(value, fragments)
+        for name, value in response.headers.items()
+        if name.lower() not in {"content-length", "content-encoding", "transfer-encoding"}
+    }
+    try:
+        content = redact_secret_bytes(response.content, fragments)
+    except httpx.StreamError:
+        content = b""
+    # The original request holds the key in its headers.
+    return httpx.Response(
+        response.status_code,
+        headers=headers,
+        content=content,
+        request=httpx.Request("POST", "https://provider.invalid"),
+    )
+
+
+def _without_key(error: BaseException, fragments: tuple[str, ...]) -> None:
+    """Remove a key from an exception and from every exception linked to it, in place.
+
+    The exceptions keep their types, because the agent reads them to choose a retry or an error code.
+
+    Args:
+        error: The exception of a model call.
+        fragments: The exact texts to remove.
+    """
+    pending: list[BaseException | None] = [error]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if current is None or id(current) in seen:
+            continue
+        seen.add(id(current))
+        current.args = tuple(
+            redact_secret_bytes(arg, fragments) if isinstance(arg, bytes) else redact_secret_value(arg, fragments)
+            for arg in current.args
+        )
+        for name, value in list(vars(current).items()):
+            if isinstance(value, bytes):
+                setattr(current, name, redact_secret_bytes(value, fragments))
+            elif isinstance(value, str | list | dict):
+                setattr(current, name, redact_secret_value(value, fragments))
+            elif isinstance(value, httpx.Response):
+                setattr(current, name, _response_without_key(value, fragments))
+            elif isinstance(value, httpx.Request):
+                # Its headers hold the key.
+                setattr(current, name, httpx.Request(value.method, value.url))
+        if isinstance(current, BaseExceptionGroup):
+            pending.extend(current.exceptions)
+        pending += [current.__cause__, current.__context__]
+
+
+class OwnKeyLM(MeteredLM):
+    """A model that the hosted API process calls on a user's saved key (SKY-1708).
+
+    A run sends such a call through the model gateway. A chat turn has no
+    gateway, so this class gives the call the same two protections: a custom
+    endpoint gets one checked address and no redirect, and no error holds the key.
+    """
+
+    @property
+    def _host_reports_stream_usage(self) -> bool:
+        """Report whether a streamed call may ask its host for token usage.
+
+        Returns:
+            ``False`` for a custom endpoint, which can refuse the field.
+        """
+        return not self.kwargs.get("base_url")
+
+    def _caller(self) -> MeteredLM:
+        """Return the client that makes the call.
+
+        LiteLLM moves some OpenAI model names to the Responses API, which a custom endpoint does not have and
+        which leaves the pinned client. Its generic OpenAI-compatible provider always stays on chat completions.
+
+        Returns:
+            This client, or for a custom endpoint a copy with that provider. This client keeps the usage.
+        """
+        if not self.kwargs.get("base_url"):
+            return self
+        caller = copy.copy(self)
+        caller.model = f"custom_openai/{self.model.removeprefix('openai/')}"
+        return caller
+
+    @contextlib.contextmanager
+    def _safe_errors(self) -> Generator[None]:
+        """Remove the key from the error of a call, and note whether the call failed.
+
+        Yields:
+            Nothing.
+        """
+        try:
+            yield
+        except Exception as error:
+            self.usage_totals.own_key_failed = True
+            _without_key(error, credential_fragments(str(self.kwargs.get("api_key") or "")))
+            raise
+        self.usage_totals.own_key_failed = False
+
+    def _pinned_client(self, on_loop: bool) -> dict[str, Any]:
+        """Check the custom endpoint's address now, and build a client that connects only to it.
+
+        DNS can change after the key was saved, so each call checks again.
+
+        Args:
+            on_loop: Whether LiteLLM makes this call on an event loop, so it needs the async client.
+
+        Returns:
+            The call's arguments; empty for a provider's own endpoint.
+
+        Raises:
+            ValueError: When the endpoint is not safe or its name does not resolve.
+        """
+        base = self.kwargs.get("base_url")
+        if not base:
+            return {}
+        validate_custom_base(base)
+        transport = _PinnedTransport(base, _pinned_address(base, False, label="custom provider endpoint"))
+        key = self.kwargs.get("api_key")
+        client: OpenAI | AsyncOpenAI
+        if on_loop:
+            on_address = httpx.AsyncClient(transport=transport, follow_redirects=False, trust_env=False)
+            client = AsyncOpenAI(api_key=key, base_url=base, http_client=on_address)
+        else:
+            client = OpenAI(
+                api_key=key,
+                base_url=base,
+                http_client=httpx.Client(transport=transport, follow_redirects=False, trust_env=False),
+            )
+        # LiteLLM's generic provider refuses an effort, but the saved endpoint can declare that it takes one.
+        return {"client": client, "base_url": _PINNED_ONLY_BASE, "allowed_openai_params": ["reasoning_effort"]}
+
+    def forward(self, *args: object, **kwargs: object) -> object:
+        """Run the call on the checked address.
+
+        Args:
+            *args: Positional arguments forwarded to :meth:`MeteredLM.forward`.
+            **kwargs: Keyword arguments forwarded to :meth:`MeteredLM.forward`.
+
+        Returns:
+            The upstream result.
+        """
+        # DSPy streams a synchronous call on the event loop of the thread that started this one.
+        streams = dspy.settings.send_stream is not None
+        with self._safe_errors():
+            pinned = self._pinned_client(on_loop=streams)
+            try:
+                return MeteredLM.forward(self._caller(), *args, **{**kwargs, **pinned})
+            finally:
+                if pinned:
+                    # A stopped turn closes its loop first, and the client then ends with it.
+                    with contextlib.suppress(Exception):
+                        if streams:
+                            from_thread.run(pinned["client"].close)
+                        else:
+                            pinned["client"].close()
+
+    async def aforward(self, *args: Any, **kwargs: Any) -> object:
+        """Run the async call on the checked address.
+
+        Args:
+            *args: Positional arguments forwarded to :meth:`MeteredLM.aforward`.
+            **kwargs: Keyword arguments forwarded to :meth:`MeteredLM.aforward`.
+
+        Returns:
+            The upstream result.
+        """
+        with self._safe_errors():
+            pinned = await asyncio.to_thread(self._pinned_client, on_loop=True)
+            try:
+                return await MeteredLM.aforward(self._caller(), *args, **{**kwargs, **pinned})
+            finally:
+                if pinned:
+                    await pinned["client"].close()
+
+
 def build_language_model(config: ModelConfig, *, disable_cache: bool = False) -> dspy.LM:
     """Construct a DSPy language model from a ModelConfig.
 
@@ -764,6 +971,7 @@ def build_language_model(config: ModelConfig, *, disable_cache: bool = False) ->
         if effort:
             lm_kwargs["reasoning_effort"] = effort
     budget_route = lm_kwargs.pop(ROUTE_KEY, None)
+    own_key_call = bool(lm_kwargs.pop(OWN_KEY_CALL, False)) and not budget_route
     _apply_managed_gateway(lm_kwargs)
     _translate_gateway_reasoning(lm_kwargs)
     if disable_cache:
@@ -793,7 +1001,7 @@ def build_language_model(config: ModelConfig, *, disable_cache: bool = False) ->
             reasoning = dspy_lm._is_openai_reasoning_model(lm_kwargs["model"])
             lm_kwargs["max_tokens"] = _OPENAI_REASONING_MAX_TOKENS if reasoning else _DEFAULT_REASONING_MAX_TOKENS
     try:
-        language_model = MeteredLM(**lm_kwargs)
+        language_model = (OwnKeyLM if own_key_call else MeteredLM)(**lm_kwargs)
     except ValueError as exc:
         raise ServiceError(f"Failed to build language model '{config.name}': {exc}") from exc
 

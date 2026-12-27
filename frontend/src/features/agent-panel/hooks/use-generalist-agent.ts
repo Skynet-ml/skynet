@@ -28,6 +28,7 @@ import { webPicked } from "@/shared/lib/api";
 import { parseSourceKey, sourceKey, type ApiSource } from "@/shared/lib/api-route";
 import { supportedChatMode } from "@/shared/lib/chat-mode";
 import { liveEffort, sentFastMode } from "@/shared/lib/effort-slider";
+import { isSavedKeyPick } from "@/shared/lib/model-catalog";
 import {
   appendReasoning,
   closeThinking,
@@ -142,6 +143,7 @@ export type EditOptions = Pick<AgentMessage, "media"> & { override?: WizardState
 export interface SavedMessages {
   messages: AgentMessage[];
   updatedAt: string;
+  keyPick?: string | null;
 }
 
 export interface GeneralistAgentState {
@@ -339,6 +341,8 @@ const SUBMIT_TOOLS: ReadonlySet<string> = new Set(["submit_unified_run_optimize_
 // cap wait in a FIFO queue and start automatically as slots free up.
 const MAX_PARALLEL_STREAMS = 4;
 
+type ModelPick = { model: string | null; effort: string | null };
+
 // The abort reason of a turn that the user stopped or replaced. Every other abort only leaves the turn.
 const USER_STOP = new DOMException("The user stopped the turn.", "AbortError");
 // A stopped turn's connection closes after this time even when the server did not answer the stop.
@@ -351,6 +355,7 @@ interface OpenOptions {
   moveQueue?: boolean;
   cliAccounts?: Record<string, string>;
   savedAt?: string;
+  keyPick?: string | null;
 }
 
 /** Per-session render state — everything the panel needs to draw one chat. */
@@ -359,6 +364,8 @@ interface SessionView {
   conversationId: string | null;
   /** See ``GeneralistAgentState.savedAt``. */
   savedAt: string | null;
+  /** The saved-key model that this person's last turn here ran on, or null. */
+  keyPick: string | null;
   status: AgentStatus;
   statusLabel: string;
   messages: AgentMessage[];
@@ -385,6 +392,8 @@ interface SessionView {
 
 /** A turn captured at send time, replayed verbatim when a slot frees up. */
 interface PendingRun {
+  /** The model and effort at the send. A wait for a free stream must not change who pays. */
+  pick: ModelPick;
   message: string;
   chatHistory: ChatTurn[];
   /** The message index of each `chatHistory` turn, for the compaction's anchor. */
@@ -420,6 +429,8 @@ interface SessionRuntime {
   controller: AbortController | null;
   /** The server started the running turn: its conversation meta arrived. */
   started: boolean;
+  /** The composer's pick when the user left this chat on the web. Its queued work still runs on it. */
+  leftPick?: ModelPick;
   replyBuf: string;
   // Sticky overlay of wizard fields derived synchronously this session
   // (e.g. ``staged_dataset_id`` from an in-panel upload). The panel-only
@@ -634,6 +645,7 @@ function blankSession(key: string): SessionView {
     key,
     conversationId: null,
     savedAt: null,
+    keyPick: null,
     status: "idle",
     statusLabel: "",
     messages: [],
@@ -801,10 +813,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Mirrored in a ref so the streaming closures (retry, regenerate) always
   // send the current choice without re-memoizing the run machinery.
   const modelRef = React.useRef<string | null>(model);
-  const setModel = React.useCallback((next: string | null) => {
+  const applyModel = React.useCallback((next: string | null) => {
     modelRef.current = next;
     setModelState(next);
   }, []);
+  // The pick to give back after a chat that put its own key's model in the composer.
+  const pickBeforeRef = React.useRef<{ model: string | null; effort: string | null } | null>(null);
   const [reasoningEffort, setReasoningEffortState] = React.useState<string | null>(() =>
     liveEffort(composerSeed(isLocalMode()).effort),
   );
@@ -967,10 +981,48 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     return rt;
   }, []);
 
-  const setActive = React.useCallback((key: string) => {
-    activeKeyRef.current = key;
-    setActiveKey(key);
+  const setModel = React.useCallback(
+    (next: string | null) => {
+      pickBeforeRef.current = null;
+      applyModel(next);
+      if (!isLocalMode()) patchSession(activeKeyRef.current, { keyPick: isSavedKeyPick(next) ? next : null });
+    },
+    [applyModel, patchSession],
+  );
+
+  /** The pick a chat's turn runs on. A chat in the background must not take the payer of the open one. */
+  const pickOf = React.useCallback((key: string) => {
+    const left = key === activeKeyRef.current ? undefined : runtimesRef.current.get(key)?.leftPick;
+    return left ?? { model: modelRef.current, effort: effortRef.current };
   }, []);
+
+  const setActive = React.useCallback(
+    (key: string) => {
+      // The Mac app keeps one pick for all chats. On the web, a chat brings its own key's model,
+      // and that model leaves with it. A pick the user made by hand stays in the composer, as
+      // each model choice does, until the user or a chat with its own key changes it.
+      if (!isLocalMode() && key !== activeKeyRef.current) {
+        // A chat that was just dropped has no queued work and must not get a runtime again.
+        if (sessionsRef.current.has(activeKeyRef.current)) {
+          getRuntime(activeKeyRef.current).leftPick = { model: modelRef.current, effort: effortRef.current };
+        }
+        const keyPick = sessionsRef.current.get(key)?.keyPick ?? null;
+        const before = pickBeforeRef.current;
+        if (keyPick && keyPick !== modelRef.current) {
+          pickBeforeRef.current ??= { model: modelRef.current, effort: effortRef.current };
+          applyModel(keyPick);
+          setReasoningEffort(null);
+        } else if (!keyPick && before) {
+          pickBeforeRef.current = null;
+          applyModel(before.model);
+          setReasoningEffort(before.effort);
+        }
+      }
+      activeKeyRef.current = key;
+      setActiveKey(key);
+    },
+    [applyModel, getRuntime, setReasoningEffort],
+  );
 
   const appendReply = React.useCallback(
     (key: string, chunk: string, replace = 0) => {
@@ -1220,11 +1272,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // final stats, must not touch the turn that runs next.
       let settled = false;
       const ended = () => controller.signal.aborted || settled;
+      const turnPick = run.pick;
 
       patchSession(key, {
         status: "streaming",
         statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
-        turnModel: modelRef.current ?? "",
+        turnModel: turnPick.model ?? "",
         error: null,
         errorCode: null,
         pendingApprovals: [],
@@ -1258,7 +1311,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const saved = savedId ? parseSourceKey(savedId) : null;
       const source: ApiSource = saved ? saved.source : webPicked() ? "hosted" : "local";
       rt.source = source;
-      const onTurnEnd = callbacksRef.current.onTurnStart?.(source, modelRef.current);
+      const onTurnEnd = callbacksRef.current.onTurnStart?.(source, turnPick.model);
       // A new chat's first turn waits for a model title until it comes.
       let titleWait: { id: string; cutTitle: string } | null = null;
       const steerKey = newSteerKey();
@@ -1311,7 +1364,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // by the unmount-time abort) cannot leak state writes or window events
       // into the live view.
       const hosted = source === "hosted";
-      const turnModel = modelRef.current;
+      const turnModel = turnPick.model;
       // The label names what the turn still waits for: an approval, then a question, else it goes on.
       const waitLabel = (busy = msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.3")) => {
         const session = sessionsRef.current.get(key);
@@ -1321,9 +1374,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (session?.inputs.some((entry) => entry.state === "open")) return msg("agent.input.waiting");
         return busy;
       };
-      rememberComposerPick(isLocalMode(), modelRef.current, effortRef.current);
+      rememberComposerPick(isLocalMode(), turnPick.model, turnPick.effort);
       // The model list can take a while, and the turn keeps what the user chose when they sent it.
-      const [pickedEffort, pickedFast, pickedUltrafast] = [effortRef.current, fastRef.current, ultrafastRef.current];
+      const [pickedEffort, pickedFast, pickedUltrafast] = [turnPick.effort, fastRef.current, ultrafastRef.current];
       const cliAccounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
       const pickedMode = run.interactionMode;
       let turnLists: TurnLists | null = null;
@@ -2056,7 +2109,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         ...rt.persistentExtras,
         ...(wizardStateOverride ?? {}),
       };
+      const pick = pickOf(key);
       const run: PendingRun = {
+        pick,
         message: userMessage,
         chatHistory: sent.turns,
         historyIndices: sent.indices,
@@ -2085,13 +2140,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const usageStays =
         !regenerate &&
         !editUserTurn &&
-        (lastModel === modelRef.current || lastModel === hostCliTurnModel(modelRef.current));
+        (lastModel === pick.model || lastModel === hostCliTurnModel(pick.model));
       commit((draft) => {
         const cur = draft.get(key);
         if (!cur) return;
         draft.set(key, {
           ...cur,
           messages: [...history, userTurn, { role: "assistant", content: "", toolCalls: [] }],
+          keyPick: isSavedKeyPick(pick.model) ? pick.model : null,
           error: null,
           errorCode: null,
           pendingApprovals: [],
@@ -2113,7 +2169,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         });
       }
     },
-    [abortSession, commit, getRuntime, modeOf, patchSession, startStream],
+    [abortSession, commit, getRuntime, modeOf, patchSession, pickOf, startStream],
   );
 
   /**
@@ -2423,9 +2479,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       patchSession(key, { compacting: { reason: "manual", startedAt }, error: null, errorCode: null });
       const fail = (text: string) => toast.error(text);
       let chatGone = false;
+      const compactPick = pickOf(key);
       const [picked, pickedEffort, pickedFast, pickedUltrafast] = [
-        modelRef.current,
-        effortRef.current,
+        compactPick.model,
+        compactPick.effort,
         fastRef.current,
         ultrafastRef.current,
       ];
@@ -2512,7 +2569,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           if (held && now && !chatGone) sendTurn(key, held.message, queuedTurn({ hidden: true, wizardState: held.override }), false, held.mode);
         });
     },
-    [getRuntime, patchMessages, patchSession, sendTurn],
+    [getRuntime, patchMessages, patchSession, pickOf, sendTurn],
   );
 
   // A stop during a summary call leaves its cost unknown here; the server
@@ -2673,6 +2730,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           ...blankSession(key),
           conversationId: id,
           savedAt: options?.savedAt ?? null,
+          keyPick:
+            options?.keyPick ??
+            ((options?.moveQueue && draft.get(activeKeyRef.current)?.keyPick) || null),
           messages: loaded,
           cliAccounts: options?.cliAccounts ?? {},
           interactionMode: (options?.moveQueue && draft.get(activeKeyRef.current)?.interactionMode) || "default",
@@ -2714,6 +2774,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         patchMessages(now.key, () => messages);
         patchSession(now.key, {
           savedAt: loaded.updatedAt,
+          keyPick: loaded.keyPick ?? null,
           // The saved chat already holds the refused message, so Retry would send another turn again.
           ...(refused && messages === loaded.messages
             ? { status: "idle", statusLabel: "", error: null, errorCode: null }
