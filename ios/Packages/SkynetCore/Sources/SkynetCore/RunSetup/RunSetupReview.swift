@@ -17,6 +17,8 @@ public struct RunSetupReview: Sendable, Equatable {
     public let missing: [RunSetupField]
     /// The parts of this setup that only the web app can finish.
     public let desktopParts: [RunSetupDesktopPart]
+    /// The setup holds a value that the phone does not get, so a save from here would erase it.
+    let isReadOnlyHere: Bool
     let savedSecretIDs: [String]
     /// The server cannot read the repository.
     public let repositoryProblem: RunSetupProblem?

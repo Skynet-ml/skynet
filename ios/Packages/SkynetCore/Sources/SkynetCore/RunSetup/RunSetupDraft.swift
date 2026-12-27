@@ -69,7 +69,13 @@ struct RunSetupSession {
         (draft["left_at"] as? Int).map { Date(timeIntervalSince1970: Double($0) / 1000) }
     }
 
+    /// The setup in the form of a save. It throws for a setup with a typed secret: the phone gets no value of it,
+    /// so a save would erase the value.
     func draft(changedAt: Date? = nil) throws(RunSetupFailure) -> [String: Any] {
+        let repo = (state["task"] as? [String: Any])?["repo"] as? [String: Any]
+        guard (repo?["secrets"] as? [Any] ?? []).isEmpty else {
+            throw .refused(status: 422, code: RunSetupContract.unsupported)
+        }
         var (draft, session) = (draft, session)
         session["state"] = state
         guard var values = draft["values"] as? [String: Any],

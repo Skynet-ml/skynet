@@ -23,7 +23,7 @@ public final class RunRepeatModel {
         case restartNeedsCopy
         case cannotRestart
         case cannotCopy
-        /// The run has no chat of the person. The copy needs a chat: call `copy(into:)`.
+        /// The run has no chat of the person. A copy needs one, and only a paid message makes a chat for a phone.
         case needsChat
         /// No answer arrived, so the restart may have worked. Only the reloaded run tells.
         case unconfirmed
@@ -81,10 +81,10 @@ public final class RunRepeatModel {
         }
     }
 
-    /// Copies into the run's own setup chat, or into `conversationID`.
-    public func copy(into conversationID: String? = nil) async {
+    /// Copies into the run's own setup chat.
+    public func copy() async {
         guard !state.isBusy else { return }
-        self.conversationID = conversationID
+        conversationID = nil
         await copy(replace: false)
     }
 

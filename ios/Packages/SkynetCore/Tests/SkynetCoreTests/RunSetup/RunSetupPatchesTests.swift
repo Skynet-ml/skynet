@@ -404,6 +404,33 @@ struct RunSetupPatchesTests {
         #expect(phone.state.status == .failed(.setupChanged))
     }
 
+    /// The phone gets a typed secret without its value, so its save would erase the value for the web app.
+    @Test func aSetupWithATypedSecretIsNotSavedFromThePhone() async {
+        let phone = await afterFirstTurn()
+        var state = server.state!
+        var task = state["task"] as! [String: Any]
+        var repo = task["repo"] as! [String: Any]
+        repo["secrets"] = [["name": "TOKEN", "value": "typed", "allowedHosts": "a.example.com"]]
+        task["repo"] = repo
+        state["task"] = task
+        server.store(state)
+        chat.begin()
+        await show(phone)
+        chat.write("call-2", ["optimizer_choice": "best_of_n"])
+        chat.end()
+        await show(phone)
+        let secrets = (server["task", "repo"] as? [String: Any])?["secrets"] as? [[String: String]]
+        #expect(secrets?.first?["value"] == "typed")
+        #expect(server.saves.count == 1)
+        #expect(phone.state.status == .failed(.onComputer))
+        // The web app puts the change in and starts from there.
+        server.web { $0.apply(.init(id: "", turnBegan: nil, fields: ["optimizer_choice": .string("best_of_n")])) }
+        phone.retry()
+        await settle(phone)
+        #expect(phone.state.isDone)
+        #expect(server.saves.count == 1)
+    }
+
     // MARK: What the agent reads
 
     @Test func theNextMessageHasTheChangesOfTheLastTurn() async throws {

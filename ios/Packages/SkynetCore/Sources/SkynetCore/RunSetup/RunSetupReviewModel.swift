@@ -79,7 +79,7 @@ public final class RunSetupReviewModel {
 
         public var canChange: Bool {
             phase == .ready && lease == .held && !isOffline && !isStale && busy == nil && pendingStart == nil
-                && startedRunID == nil
+                && startedRunID == nil && review?.isReadOnlyHere != true
         }
 
         /// Also true for a repeat of a start that got no answer.

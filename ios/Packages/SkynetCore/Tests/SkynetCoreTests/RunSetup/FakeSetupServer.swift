@@ -24,6 +24,8 @@ final class FakeSetupServer: RunSetupConnection {
 
     var revision = 3
     var hasSetup = true
+    /// The names of the secrets that a person typed on the web.
+    var typedSecrets: [String] = []
     var engine = "auto"
     var model = "openai/gpt-mini"
     var payment: [String: Any] = ["token_source": "managed"]
@@ -150,8 +152,10 @@ final class FakeSetupServer: RunSetupConnection {
     }
 
     private func slot(changed: Bool) -> [String: Any] {
+        // A phone gets each value blank.
+        let secrets = typedSecrets.map { #"{"name":"\#($0)","value":"","allowedHosts":""}"# }.joined(separator: ",")
         let session =
-            #"{"account":"dana","state":{"step":"task","level":"expert","inputs":{"split":{"train":0.7},"shuffle":true,"rowCount":1},"optimizer":{"choice":"\#(engine)","reflectionModel":{"name":"\#(model)","token_source":"managed","max_tokens":9},"followsDefaults":{"taskModel":true,"reflectionModel":true},"budgetUncapped":false,"maxCostCents":null}}}"#
+            #"{"account":"dana","state":{"step":"task","level":"expert","task":{"repo":{"secrets":[\#(secrets)]}},"inputs":{"split":{"train":0.7},"shuffle":true,"rowCount":1},"optimizer":{"choice":"\#(engine)","reflectionModel":{"name":"\#(model)","token_source":"managed","max_tokens":9},"followsDefaults":{"taskModel":true,"reflectionModel":true},"budgetUncapped":false,"maxCostCents":null}}}"#
         return [
             "revision": revision, "changed": changed,
             "draft": [

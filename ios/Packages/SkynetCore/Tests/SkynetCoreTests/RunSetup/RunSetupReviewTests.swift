@@ -41,6 +41,38 @@ struct RunSetupReviewTests {
 
     private var keys: [String?] { server.submits.map(\.idempotencyKey) }
 
+    // MARK: Parts that stay on the computer
+
+    @Test func aSetupWithATypedSecretDoesNotChangeHere() async throws {
+        server.unsupported = ["typed_secrets"]
+        server.typedSecrets = ["TOKEN"]
+        let model = await opened()
+        #expect(model.state.onComputer == [.onComputer(.newSecret(name: nil))])
+        #expect(!model.state.canChange)
+        #expect(!model.state.canStart)
+        model.setLimit(cents: 100)
+        #expect(model.state.limitCents == 300)
+        await model.setModel(.init(name: "openai/gpt-large", label: "Large", payment: .credit))
+        #expect(server.sent("PUT /wizard/setup-draft").isEmpty)
+    }
+
+    /// The person typed the secret on the web after this review.
+    @Test func aSecretThatTheReviewDoesNotShowIsNotErased() async {
+        let model = await opened()
+        server.typedSecrets = ["TOKEN"]
+        await model.setModel(.init(name: "openai/gpt-large", label: "Large", payment: .credit))
+        #expect(server.sent("PUT /wizard/setup-draft").isEmpty)
+        #expect(model.state.notice == .problem(.onComputer))
+    }
+
+    /// The repository needs a secret that nobody saved. The draft holds no value that a save could erase.
+    @Test func aSetupWithOtherPartsOfTheComputerCanStillChange() async {
+        server.unsupported = ["repository_secrets"]
+        let model = await opened()
+        #expect(model.state.canChange)
+        #expect(!model.state.canStart)
+    }
+
     // MARK: Review
 
     @Test func aReadySetupCanStart() async {

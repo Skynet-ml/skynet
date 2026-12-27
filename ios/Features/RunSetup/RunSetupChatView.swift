@@ -57,8 +57,10 @@ struct RunSetupChatView: View {
     @ViewBuilder private var saving: some View {
         if let text = state.patches.text {
             if case .failed(let problem) = state.patches.status {
+                // The one part that stops each save from the phone.
+                let part = problem == .onComputer ? [RunSetupDesktopPart.newSecret(name: nil).text] : []
                 SkynetBanner(
-                    "\(Localized.setup(text))\n\(Localized.setup(problem.text))", kind: .warning,
+                    ([text] + part + [problem.text]).map { Localized.setup($0) }.joined(separator: "\n"), kind: .warning,
                     actionTitle: Localized.text("mobile.common.retry")
                 ) { flow.saveAgain() }
             } else {

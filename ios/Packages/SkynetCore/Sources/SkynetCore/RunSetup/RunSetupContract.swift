@@ -48,6 +48,7 @@ enum RunSetupContract {
             models: models,
             missing: unique(missing),
             desktopParts: unique(parts),
+            isReadOnlyHere: json["unsupported"].strings.contains("typed_secrets"),
             savedSecretIDs: secrets.compactMap { $0["saved_secret_id"].text },
             // The host's error stops the run only when nothing else explains why the setup is not ready.
             repositoryProblem: ready || hasIssue

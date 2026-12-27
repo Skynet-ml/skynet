@@ -63,7 +63,21 @@ final class FakeDraftServer: RunSetupConnection {
     }
 
     private func slot(changed: Bool) -> [String: Any] {
-        ["revision": revision, "changed": changed, "draft": draft ?? NSNull()]
+        ["revision": revision, "changed": changed, "draft": draft.map(Self.forPhone) ?? NSNull()]
+    }
+
+    /// `phone_draft_values`: a phone gets each typed secret without its value.
+    private static func forPhone(_ draft: [String: Any]) -> [String: Any] {
+        var (draft, state) = (draft, state(draft))
+        guard var task = state["task"] as? [String: Any], var repo = task["repo"] as? [String: Any],
+            let secrets = repo["secrets"] as? [[String: Any]]
+        else { return draft }
+        repo["secrets"] = secrets.map { $0.merging(["value": ""]) { $1 } }
+        task["repo"] = repo
+        state["task"] = task
+        let text = try! JSONSerialization.data(withJSONObject: ["account": "dana", "state": state])
+        draft["values"] = [key: String(decoding: text, as: UTF8.self)]
+        return draft
     }
 
     nonisolated private static func state(_ draft: [String: Any]) -> [String: Any] {

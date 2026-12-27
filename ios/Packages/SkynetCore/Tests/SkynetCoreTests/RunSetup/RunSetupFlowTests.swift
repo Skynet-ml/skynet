@@ -121,6 +121,30 @@ struct RunSetupFlowTests {
         #expect(try await flow.agentFields(Self.chat())?["optimizer_choice"] == .string("auto"))
     }
 
+    /// The person can disconnect GitHub on another device after the start.
+    @Test func anOpenStartNeedsNoGitHub() async {
+        server.isGitHubConnected = false
+        let pending = RunSetupPendingStart(
+            key: "key-1", conversationID: "chat-1", writer: "phone-1", revision: 3, limitCents: 300,
+            payments: [.init(role: "reflection_model", name: "openai/gpt-mini", payment: .credit)], secretIDs: [])
+        let flow = flow(conversationID: "chat-1", pendingStart: pending)
+        await flow.enterForeground()
+        #expect(flow.state.step == .start)
+        #expect(!server.log.contains("GET /connectors"))
+        await flow.review?.start()
+        #expect(flow.state.startedRunID == "run-1")
+    }
+
+    @Test func aSetupWithNoOpenStartStillNeedsGitHub() async {
+        server.isGitHubConnected = false
+        let flow = flow(conversationID: "chat-1")
+        await flow.enterForeground()
+        #expect(flow.state.step == .connect)
+        server.isGitHubConnected = true
+        await flow.enterForeground()
+        #expect(flow.state.step == .review)
+    }
+
     @Test func aSetupThatIsNotReadyOpensAtItsChat() async {
         let flow = flow(conversationID: "chat-1", opensChat: true)
         await flow.begin()

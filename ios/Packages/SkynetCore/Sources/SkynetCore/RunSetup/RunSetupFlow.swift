@@ -95,6 +95,11 @@ public final class RunSetupFlow {
     }
 
     public func begin() async {
+        if state.place == .review, let id = state.conversationID {
+            prepareReview(id)
+            // Only the same start can go out again, and the server finds its run without GitHub.
+            if review?.state.pendingStart != nil { return connected() }
+        }
         await gitHub.check()
     }
 
@@ -197,7 +202,7 @@ public final class RunSetupFlow {
         if state.step == .review || state.step == .start { review?.open() }
         if state.step == .goal { patches?.open() }
         // The person can connect GitHub in the browser while the app is in the background.
-        if state.step == .connect { await gitHub.check() }
+        if state.step == .connect { await begin() }
     }
 
     public func enterBackground() {
@@ -221,6 +226,11 @@ public final class RunSetupFlow {
     }
 
     private func showReview(_ id: String) {
+        prepareReview(id)
+        review?.open()
+    }
+
+    private func prepareReview(_ id: String) {
         if review?.conversationID != id {
             let review = makeReview(id)
             review.onNeedsGitHub = { [weak self] in self?.lostGitHub() }
@@ -231,7 +241,6 @@ public final class RunSetupFlow {
             self.review = review
             if review.state.pendingStart != nil { state.place = .start }
         }
-        review?.open()
     }
 
     /// The setup of a chat that the server does not have yet.

@@ -74,15 +74,17 @@ struct RunRepeatTests {
 
     @Test func aCopyOverASetupAsksFirst() async throws {
         server.intercept = { request in
-            let replace = try? SetupJSON(data: request.body!)["replace"].bool
+            guard let body = request.body else { return .ok(["id": "chat-2"]) }
+            let replace = try? SetupJSON(data: body)["replace"].bool
             return replace == true ? .ok(["status": "queued"]) : .ok(["status": "error", "code": "setup_in_progress"])
         }
-        await model.copy(into: "chat-2")
+        await model.copy()
         #expect(model.state.prompt == .replaceSetup)
         #expect(model.state.outcome == nil)
         await model.confirm(.replaceSetup)
         #expect(model.state.outcome == .copied(conversationID: "chat-2"))
-        #expect(server.requests.count == 2)
+        // The chat is known after the first look.
+        #expect(server.requests.count == 3)
     }
 
     @Test func aRunWithNoChatNeedsOne() async {
@@ -98,8 +100,11 @@ struct RunRepeatTests {
         ("later", .other(.other(status: nil))),
     ])
     func aRefusedCopyHasAReason(code: String, problem: RunRepeatModel.Problem) async {
-        answer(["POST /agent/optimization/start": .ok(["status": "error", "code": code])])
-        await model.copy(into: "chat-2")
+        answer([
+            "GET /optimizations/run%2F1/chat": .ok(["id": "chat-2"]),
+            "POST /agent/optimization/start": .ok(["status": "error", "code": code]),
+        ])
+        await model.copy()
         #expect(model.state.problem == problem)
         #expect(model.state.outcome == nil)
     }
