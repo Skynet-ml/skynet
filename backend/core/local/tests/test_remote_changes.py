@@ -1,0 +1,627 @@
+"""Tests for the changes and the background work that a paired phone sees (SKY-1731).
+
+The calls are in real chat rows over in-memory SQLite, and the stops run
+through the real stop route.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Literal
+
+import pytest
+from fastapi.routing import APIRoute
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from ...api.auth import AuthenticatedUser
+from ...api.errors import DomainError
+from ...api.routers import agent_history, generalist_agent
+from ...config import settings
+from ...service_gateway.agents import subagents
+from ...service_gateway.agents.generalist import ApprovalRegistry, _ask_native_approval, approval_key
+from ...service_gateway.agents.local_command_runner import CommandSession, SessionTable
+from ...storage.models import AgentConversationModel, AgentMessageModel, Base
+from ...storage.remote import RemoteDBJobStore
+from ..chat_providers.claude import file_changes as claude_changes
+from ..chat_providers.codex import file_change_patch
+from ..remote.handlers.changes import MAX_DIFF_BYTES, MAX_FILES, ChangeRefusedError, list_changes, read_diff
+from ..remote.handlers.tasks import (
+    MAX_ENDED,
+    MAX_TEXT_CHARS,
+    TaskRefusedError,
+    chat_calls_reader,
+    list_tasks,
+    name_subagent,
+    stop_task,
+)
+
+_USER = AuthenticatedUser(username="alice@example.com", role="user", groups=())
+_EDIT = "--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n same\n-old\n+new\n+more\n"
+
+
+class _SQLiteJobStore(RemoteDBJobStore):
+    """RemoteDBJobStore on in-memory SQLite (skips the pgvector bootstrap)."""
+
+    def __init__(self) -> None:
+        """Build an in-memory SQLite engine and create the ORM tables."""
+        self._engine = create_engine(
+            "sqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
+        )
+        Base.metadata.create_all(self._engine)
+        self._session_factory = sessionmaker(bind=self._engine)
+
+
+def _change(path: str, change: str = "modify", diff: str = _EDIT, old_path: str = "") -> dict[str, Any]:
+    """Build one stored change of a call.
+
+    Args:
+        path: The path that the CLI reported.
+        change: The kind that the CLI reported.
+        diff: The diff.
+        old_path: The source of a move or a copy.
+
+    Returns:
+        The change.
+    """
+    return {"path": path, "change": change, "diff": diff, **({"oldPath": old_path} if old_path else {})}
+
+
+def _call(call_id: str, tool: str = "Edit", status: str = "done", **payload: Any) -> dict[str, Any]:
+    """Build one stored tool call.
+
+    Args:
+        call_id: The call's id.
+        tool: The tool.
+        status: The call's status.
+        **payload: The fields of its payload.
+
+    Returns:
+        The call.
+    """
+    times = {"startedAt": 1_000, "endedAt": None if status == "running" else 2_000}
+    return {"id": call_id, "tool": tool, "reason": "", "status": status, **times, "payload": payload}
+
+
+def _edits(*changes: dict[str, Any]) -> list[dict[str, Any]]:
+    """Put each change on its own call.
+
+    Args:
+        *changes: The changes, in order.
+
+    Returns:
+        The calls.
+    """
+    return [_call(f"edit-{index}", changes=[change]) for index, change in enumerate(changes)]
+
+
+@pytest.fixture
+def folder(tmp_path: Path) -> Path:
+    """Make the folder of the chat, with a file beside it.
+
+    Args:
+        tmp_path: The test's folder.
+
+    Returns:
+        The chat's folder.
+    """
+    (tmp_path / "outside.txt").write_text("outside")
+    chat = tmp_path / "project"
+    (chat / "src").mkdir(parents=True)
+    (chat / "src" / "app.py").write_text("same\nnew\nmore\n")
+    return chat
+
+
+def test_the_list_has_each_file_with_its_lines(folder: Path) -> None:
+    """Show a path in the folder, never the full path, and add the lines of all edits of a file."""
+    calls = _edits(
+        _change(str(folder / "src" / "app.py")),
+        _change("src/app.py"),
+        _change("notes.md", "add", "--- /dev/null\n+++ b/notes.md\n@@ -0,0 +1 @@\n+hello\n"),
+    )
+    listed = list_changes(calls, folder)
+
+    assert listed["files"] == [
+        {"path": "src/app.py", "old_path": None, "change": "edited", "added": 4, "removed": 2, "note": None},
+        {"path": "notes.md", "old_path": None, "change": "added", "added": 1, "removed": 0, "note": None},
+    ]
+    assert (listed["file_count"], listed["hidden"]) == (2, 0)
+    diff = read_diff(calls, folder, "src/app.py")
+    assert diff["diff"] == "\n".join(["@@ -1,2 +1,3 @@\n same\n-old\n+new\n+more"] * 2)
+    assert diff["cut"] is False
+    assert str(folder) not in str([listed, diff])
+
+
+def test_only_edits_that_happened_are_changes(folder: Path) -> None:
+    """Leave out a refused edit and one that still waits for its approval."""
+    calls = [
+        _call("refused", status="error", changes=[_change("a.py")]),
+        _call("waits", status="running", changes=[_change("b.py")]),
+        _call("command", tool="exec_command", result="Process exited with code 0"),
+    ]
+
+    assert list_changes(calls, folder) == {"files": [], "file_count": 0, "hidden": 0}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "../outside.txt",
+        "src/../../outside.txt",
+        "{outside}",
+        "/etc/passwd",
+        ".",
+        "",
+        "link.txt",
+        "linked/passwd",
+        "inner-link.py",
+        ".env",
+        "src/.ENV.local",
+        ".git/config",
+        "deploy/server.PEM",
+        ".ssh/id_ed25519",
+        "ID_RSA",
+        ".npmrc",
+        "nul\0name",
+    ],
+)
+def test_a_private_file_and_a_file_outside_are_refused(folder: Path, path: str) -> None:
+    """Refuse the diff, and only count the file in the list."""
+    (folder / "link.txt").symlink_to(folder.parent / "outside.txt")
+    (folder / "linked").symlink_to("/etc")
+    (folder / "inner-link.py").symlink_to(folder / "src" / "app.py")
+    path = path.format(outside=folder.parent / "outside.txt")
+    calls = _edits(_change(path), _change("src/app.py"))
+
+    listed = list_changes(calls, folder)
+    assert [file["path"] for file in listed["files"]] == ["src/app.py"]
+    assert listed["hidden"] == 1
+    with pytest.raises(ChangeRefusedError, match="not_allowed"):
+        read_diff(calls, folder, path)
+
+
+def test_a_file_that_becomes_a_link_is_refused(folder: Path) -> None:
+    """Check the path again at each read, so an old list gives no access."""
+    calls = _edits(_change("src/app.py"))
+    assert list_changes(calls, folder)["file_count"] == 1
+    (folder / "src" / "app.py").unlink()
+    (folder / "src" / "app.py").symlink_to("/etc/passwd")
+
+    with pytest.raises(ChangeRefusedError, match="not_allowed"):
+        read_diff(calls, folder, "src/app.py")
+
+
+@pytest.mark.parametrize("change", ["move", "copy"])
+def test_a_new_name_does_not_show_a_private_file(folder: Path, change: str) -> None:
+    """Keep the text of an ``.env`` file private after a move or a copy, also with later edits."""
+    calls = _edits(
+        _change("notes.txt", change, old_path=".env"),
+        _change("notes.txt"),
+        _change("b.txt", "move", old_path="notes.txt"),
+    )
+
+    listed = list_changes(calls, folder)
+    assert listed["files"] == []
+    assert listed["hidden"] == 2
+    for path in ("notes.txt", "b.txt"):
+        with pytest.raises(ChangeRefusedError, match="not_allowed"):
+            read_diff(calls, folder, path)
+
+
+def test_a_file_that_the_chat_did_not_change_is_not_found(folder: Path) -> None:
+    """Give no other file of the folder."""
+    (folder / "README.md").write_text("text")
+
+    with pytest.raises(ChangeRefusedError, match="not_found"):
+        read_diff(_edits(_change("src/app.py")), folder, "README.md")
+
+
+def test_a_folder_behind_a_link_works(folder: Path) -> None:
+    """Accept the paths of a CLI that runs in the real folder, when the chat names a link to it."""
+    alias = folder.parent / "alias"
+    alias.symlink_to(folder)
+    calls = _edits(_change(str(folder / "a.py")), _change(str(alias / "b.py")))
+
+    assert [file["path"] for file in list_changes(calls, alias)["files"]] == ["a.py", "b.py"]
+
+
+def test_the_kind_of_a_change_covers_all_edits(folder: Path) -> None:
+    """Follow a file over a rename, a deletion and a new start."""
+    rename = file_change_patch("old.py", {"type": "update", "move_path": "new.py"}, "@@ -1 +1 @@\n-a\n+b\n")
+    calls = _edits(
+        _change("old.py"),
+        _change("new.py", "modify", rename, old_path="old.py"),
+        _change("gone.py", "delete", file_change_patch("gone.py", {"type": "delete"}, "one\ntwo\n")),
+        _change("again.py", "delete", ""),
+        _change("again.py", "add"),
+        _change("draft.py", "add"),
+        _change("final.py", "move", "", old_path="draft.py"),
+        _change("there.py", "move", "", old_path="back.py"),
+        _change("back.py", "move", "", old_path="there.py"),
+    )
+
+    shown = {file["path"]: file for file in list_changes(calls, folder)["files"]}
+    kinds = {path: (file["change"], file["old_path"]) for path, file in shown.items()}
+    assert kinds == {
+        "new.py": ("renamed", "old.py"),
+        "gone.py": ("deleted", None),
+        "again.py": ("edited", None),
+        "final.py": ("added", None),
+        "back.py": ("edited", None),
+    }
+    assert (shown["new.py"]["added"], shown["new.py"]["removed"]) == (3, 2)
+    assert (shown["gone.py"]["added"], shown["gone.py"]["removed"]) == (0, 2)
+
+
+def test_a_line_that_looks_like_a_header_stays_in_the_diff(folder: Path) -> None:
+    """Read a hunk by its counts, and drop only the real file headers."""
+    text = file_change_patch(str(folder / "q.sql"), {"type": "add"}, "-- a/comment\n++ b\n@@ -1 +1 @@\nlast")
+    diff = read_diff(_edits(_change("q.sql", "add", text)), folder, "q.sql")
+
+    assert diff["added"] == 4
+    assert diff["diff"].split("\n") == [
+        "@@ -0,0 +1,4 @@",
+        "+-- a/comment",
+        "+++ b",
+        "+@@ -1 +1 @@",
+        "+last",
+        "\\ No newline at end of file",
+    ]
+
+
+def test_a_new_file_of_claude_code_shows_its_hebrew_text(folder: Path) -> None:
+    """Keep Hebrew text as it is."""
+    result = {"type": "create", "filePath": str(folder / "שלום.md"), "content": "שלום\nעולם\n"}
+    [change] = claude_changes("Write", result)
+    diff = read_diff(_edits(_change(change.path, change.change, change.diff)), folder, "שלום.md")
+
+    assert (diff["change"], diff["added"], diff["diff"]) == ("added", 2, "@@ -0,0 +1,2 @@\n+שלום\n+עולם")
+
+
+@pytest.mark.parametrize(
+    ("diff", "note"),
+    [
+        ("diff --git a/x.png b/x.png\nBinary files a/x.png and b/x.png differ\n", "binary"),
+        ("diff --git a/x.png b/x.png\nGIT binary patch\nliteral 3\nabc\n", "binary"),
+        ("@@ -0,0 +1 @@\n+\0PNG\n", "binary"),
+        ("", "no_diff"),
+    ],
+)
+def test_a_file_with_no_lines_says_why(folder: Path, diff: str, note: str) -> None:
+    """Send no bytes of a binary file, and tell when the CLI reported no diff."""
+    calls = _edits(_change("x.png", "modify", diff))
+
+    assert list_changes(calls, folder)["files"][0]["note"] == note
+    assert read_diff(calls, folder, "x.png")["diff"] == ""
+
+
+def test_the_list_stops_at_300_files_and_says_so(folder: Path) -> None:
+    """Send the first files and the number of all files. The other ones have a diff too."""
+    calls = _edits(*(_change(f"f{index}.py") for index in range(MAX_FILES + 5)))
+    listed = list_changes(calls, folder)
+
+    assert MAX_FILES == 300
+    assert [file["path"] for file in listed["files"]] == [f"f{index}.py" for index in range(300)]
+    assert listed["file_count"] == 305
+    assert read_diff(calls, folder, "f304.py")["added"] == 2
+
+
+@pytest.mark.parametrize("line", ["+שלום " + "x" * 90, "+" + "ש" * MAX_DIFF_BYTES])
+def test_a_diff_stops_at_256_kb_and_says_so(folder: Path, line: str) -> None:
+    """Send the first part, in whole lines when a line fits."""
+    count = 4_000
+    calls = _edits(_change("big.txt", "add", f"@@ -0,0 +1,{count} @@\n" + f"{line}\n" * count))
+    diff = read_diff(calls, folder, "big.txt")
+
+    assert MAX_DIFF_BYTES == 256 * 1024
+    assert MAX_DIFF_BYTES // 2 < len(diff["diff"].encode()) <= MAX_DIFF_BYTES
+    assert (diff["cut"], diff["added"]) == (True, count)
+    assert "\ufffd" not in diff["diff"]
+    shown = diff["diff"].split("\n")[1:]
+    assert all(line.startswith(part) for part in shown)
+    assert len(shown) == 1 or set(shown) == {line}
+
+
+@pytest.fixture
+def computer(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> SimpleNamespace:
+    """Build a computer with two chats, over the real chat and stop routes.
+
+    Args:
+        monkeypatch: Sets local mode and gives each chat its own command table.
+        tmp_path: The local state folder.
+
+    Returns:
+        ``read`` (the reader of the calls), ``stop`` (the stop route's function), ``save`` (stores a reply),
+        ``tables`` (the commands by chat) and ``killed`` (the ids of the ended commands).
+    """
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path))
+    store = _SQLiteJobStore()
+    tables = {"chat-1": SessionTable(), "chat-2": SessionTable()}
+    killed: list[str | None] = []
+
+    def _end(session: CommandSession) -> None:
+        """End a command as its process group's end does.
+
+        Args:
+            session: The command.
+        """
+        killed.append(session.call_id)
+        session.finish(143)
+
+    for table in tables.values():
+        monkeypatch.setattr(table, "_end", _end)
+    for module in (agent_history, generalist_agent):
+        monkeypatch.setattr(module, "command_tables", lambda chat: [tables[chat]])
+
+    with Session(store.engine) as session:
+        session.add_all(AgentConversationModel(id=chat, username=_USER.username, title=chat) for chat in tables)
+        session.add(AgentConversationModel(id="other", username="bob@example.com", title="other"))
+        session.commit()
+
+    def save(chat: str, *calls: dict[str, Any]) -> None:
+        """Store a reply with its calls.
+
+        Args:
+            chat: The chat.
+            *calls: The calls.
+        """
+        with Session(store.engine) as session:
+            reply = AgentMessageModel(
+                conversation_id=chat, role="assistant", content="", tool_calls=list(calls), created_at=datetime.now(UTC)
+            )
+            session.add(reply)
+            session.commit()
+
+    routes = generalist_agent.create_generalist_agent_router(job_store=store).routes
+    stop = next(route.endpoint for route in routes if isinstance(route, APIRoute) and route.name == "stop_subagent")
+    return SimpleNamespace(
+        read=chat_calls_reader(store, _USER), stop=stop, save=save, tables=tables, killed=killed, store=store
+    )
+
+
+def _command(computer: SimpleNamespace, chat: str, call_id: str, output: str = "") -> dict[str, Any]:
+    """Start a command that its call left running.
+
+    Args:
+        computer: The computer.
+        chat: The chat.
+        call_id: The call.
+        output: What the command wrote after its call returned.
+
+    Returns:
+        The call, as the chat stores it.
+    """
+    session = computer.tables[chat].open()
+    session.call_id = call_id
+    session.left_running = True
+    session.append(output)
+    result = f"Wall time: 1.000 seconds\nProcess running with session ID {session.id}\nOutput:\nstarting"
+    return _call(call_id, "exec_command", arguments={"cmd": f"npm run {call_id}\necho"}, result=result)
+
+
+async def _stop(computer: SimpleNamespace, chat: str, task_id: str) -> dict[str, Any]:
+    """Stop a task as the phone does.
+
+    Args:
+        computer: The computer.
+        chat: The chat that the command names.
+        task_id: The task.
+
+    Returns:
+        The answer.
+    """
+    return await stop_task(computer.read(chat), chat, task_id, user=_USER, stop=computer.stop)
+
+
+def test_the_list_has_each_task_with_its_state(computer: SimpleNamespace) -> None:
+    """Show subagents and commands: running ones first, then the newest, with the last line of each."""
+    transcript = [{"kind": "text", "text": "Reading.\nFound it\n", "at": 1, "end": 1, "tools": 0}]
+    computer.save(
+        "chat-1",
+        _call("sub", "subagent", kind="subagent", arguments={"title": "Find the bug"}, result="Report\nAll good"),
+        _command(computer, "chat-1", "dev", "\x1b[32mready\x1b[0m\n10%\r100%\n"),
+        _call("lost", "Bash", arguments={"command": "sleep 9", "run_in_background": True}, result="launched"),
+        _call("edit", changes=[_change("a.py")]),
+        _call("asks", "Bash", "running", arguments={"command": "make", "run_in_background": True}),
+    )
+    events = [
+        {"event": "tool_start", "data": {"id": "live", "tool": "Task", "kind": "subagent", "stoppable": True}},
+        {"event": "message_patch", "data": {"chunk": transcript[0]["text"], "parent_id": "live"}},
+    ]
+    listed = list_tasks(computer.read("chat-1", events))
+
+    tasks = {task["id"]: task for task in listed["tasks"]}
+    assert list(tasks) == ["live", "dev", "lost", "sub"]
+    assert [task["state"] for task in listed["tasks"]] == ["running", "running", "lost", "done"]
+    assert listed["cut"] is False
+    assert (tasks["live"]["kind"], tasks["live"]["last_line"], tasks["live"]["can_stop"]) == (
+        "subagent",
+        "Found it",
+        True,
+    )
+    assert (tasks["dev"]["name"], tasks["dev"]["last_line"]) == ("npm run dev", "100%")
+    assert (tasks["dev"]["kind"], tasks["dev"]["started_at"], tasks["dev"]["ended_at"]) == ("command", 1_000, None)
+    assert (tasks["sub"]["name"], tasks["sub"]["last_line"]) == ("Find the bug", "All good")
+    assert tasks["sub"]["can_stop"] is False
+
+
+def test_the_calls_of_a_running_turn_are_there_before_the_reply(computer: SimpleNamespace, folder: Path) -> None:
+    """Read a diff and a command's end during a turn, and count a stored call once."""
+    computer.save("chat-1", *_edits(_change("a.py")))
+    events = [
+        {"event": "tool_start", "data": {"id": "edit-0", "tool": "Edit"}},
+        {"event": "tool_end", "data": {"id": "edit-0", "status": "ok", "changes": [_change("a.py")]}},
+        {"event": "tool_start", "data": {"id": "e2", "tool": "Edit"}},
+        {"event": "tool_end", "data": {"id": "e2", "status": "ok", "changes": [_change("b.py")]}},
+        {"event": "tool_start", "data": {"id": "bg", "tool": "Bash", "arguments": {"command": "make"}}},
+        {"event": "tool_end", "data": {"id": "bg", "status": "ok", "result": "", "background": True}},
+        {"event": "background_end", "data": {"id": "bg", "outcome": "failed", "backgroundOutput": "no rule"}},
+    ]
+    calls = computer.read("chat-1", events)
+
+    assert [(file["path"], file["added"]) for file in list_changes(calls, folder)["files"]] == [
+        ("a.py", 2),
+        ("b.py", 2),
+    ]
+    [task] = list_tasks(calls)["tasks"]
+    assert (task["name"], task["state"], task["last_line"]) == ("make", "failed", "no rule")
+
+
+def test_old_tasks_are_left_out_and_the_list_says_so(computer: SimpleNamespace) -> None:
+    """Keep every running task and the newest ended ones, and cut a long line."""
+    ended = [_call(f"s{index}", "subagent", result="x" * 999) for index in range(MAX_ENDED + 1)]
+    computer.save("chat-1", _command(computer, "chat-1", "dev"), *ended)
+    listed = list_tasks(computer.read("chat-1", ()))
+
+    assert [task["id"] for task in listed["tasks"][:2]] == ["dev", f"s{MAX_ENDED}"]
+    assert (len(listed["tasks"]), listed["cut"]) == (MAX_ENDED + 1, True)
+    assert len(listed["tasks"][1]["last_line"]) == MAX_TEXT_CHARS
+
+
+async def test_stop_ends_only_the_named_task(computer: SimpleNamespace) -> None:
+    """Stop one command, and leave the other commands of this chat and of another chat."""
+    calls = [_command(computer, "chat-1", "one"), _command(computer, "chat-1", "two")]
+    computer.save("chat-1", *calls)
+    computer.save("chat-2", _command(computer, "chat-2", "three"))
+
+    assert await _stop(computer, "chat-1", "one") == {"state": "stopped"}
+    assert computer.killed == ["one"]
+    states = {task["id"]: task["state"] for task in list_tasks(computer.read("chat-1", ()))["tasks"]}
+    assert states == {"two": "running", "one": "stopped"}
+    # A second Stop does nothing again.
+    assert await _stop(computer, "chat-1", "one") == {"state": "stopped"}
+    assert computer.killed == ["one"]
+
+
+async def test_stop_refuses_a_task_of_another_chat(computer: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse a running subagent of a chat that the command does not name; the route alone would stop it."""
+    asked: list[str] = []
+
+    class _Stops:
+        """The running subagents of the whole computer."""
+
+        def stop(self, call_id: str, owner: str) -> tuple[Literal["stopped"], Literal["cancelled"]]:
+            """Record a stop.
+
+            Args:
+                call_id: The subagent's call.
+                owner: The user.
+
+            Returns:
+                The confirmed end.
+            """
+            asked.append(call_id)
+            return "stopped", "cancelled"
+
+    monkeypatch.setattr(generalist_agent, "get_subagent_stops", _Stops)
+    computer.save("chat-2", _call("sub", "Task", kind="subagent", background=True, stoppable=True, late=True))
+    monkeypatch.setattr(agent_history, "open_late_calls", lambda chat: {"sub"})
+
+    with pytest.raises(TaskRefusedError, match="not_found"):
+        await _stop(computer, "chat-1", "sub")
+    assert asked == []
+    assert await _stop(computer, "chat-2", "sub") == {"state": "stopped"}
+    assert asked == ["sub"]
+
+
+async def test_stop_says_when_it_did_not_work(computer: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Never say stopped for a task that its CLI cannot stop, or that did not end in time."""
+    fixed = _call("fixed", "subagent", "running", kind="subagent", stoppable=False)
+    monkeypatch.setattr(computer.tables["chat-1"], "stop_and_wait", lambda _session, _reason: False)
+    calls = [fixed, _command(computer, "chat-1", "slow")]
+
+    for task_id, code in (("fixed", "cannot_stop"), ("slow", "not_confirmed")):
+        with pytest.raises(TaskRefusedError, match=code):
+            await stop_task(calls, "chat-1", task_id, user=_USER, stop=computer.stop)
+
+
+def test_a_chat_of_another_user_is_refused(computer: SimpleNamespace) -> None:
+    """Read the calls with the access check of the present chat route."""
+    with pytest.raises(DomainError):
+        computer.read("other", ())
+
+
+async def test_a_subagent_approval_reaches_the_phone_and_its_answer_reaches_the_right_call() -> None:
+    """Name the subagent on its card only, and let each answer end only the call that it names."""
+    registry = ApprovalRegistry()
+    events: list[dict[str, Any]] = []
+    shown = asyncio.Event()
+
+    def show(event: dict[str, Any]) -> None:
+        """Keep an event, and tell when all three cards are there.
+
+        Args:
+            event: The event.
+        """
+        events.append(event)
+        if len(events) == 3:
+            shown.set()
+
+    emit = subagents.tag_parent(show)
+
+    async def ask(card_id: str, parent: str | None) -> tuple[bool, str]:
+        """Ask for one command as a subagent's turn does.
+
+        Args:
+            card_id: The id of the card.
+            parent: The subagent's call, or ``None`` for the main agent.
+
+        Returns:
+            The answer that the call got.
+        """
+        subagents._PARENT_CALL.set(parent)
+        card = {"id": card_id, "tool": "command", "kind": "command", "arguments": {"command": "make"}}
+        return await _ask_native_approval(registry, emit, _USER.username, card)
+
+    waits = {
+        card: asyncio.create_task(ask(card, parent)) for card, parent in (("c1", "s1"), ("c2", "s2"), ("c3", None))
+    }
+    await asyncio.wait_for(shown.wait(), 5)
+    calls = [
+        _call("s1", "subagent", "running", kind="subagent", arguments={"title": "Tests"}),
+        _call("s2", "subagent", "running", kind="subagent", arguments={"task": "Docs\nmore"}),
+    ]
+    cards = {event["data"]["id"]: name_subagent(calls, event)["data"] for event in events}
+
+    assert cards["c1"]["subagent"] == {"id": "s1", "name": "Tests"}
+    assert cards["c2"]["subagent"] == {"id": "s2", "name": "Docs"}
+    assert "subagent" not in cards["c3"]
+    assert registry.resolve(approval_key(cards["c2"]["id"], _USER.username), True)
+    assert await waits["c2"] == (True, "once")
+    assert not waits["c1"].done()
+    assert not waits["c3"].done()
+    assert registry.resolve(approval_key(cards["c1"]["id"], _USER.username), False)
+    assert await waits["c1"] == (False, "once")
+    assert not waits["c3"].done()
+    waits["c3"].cancel()
+
+
+def test_a_card_of_a_script_names_its_subagent() -> None:
+    """Go up from a script to the subagent that runs it, and change no other event."""
+    calls = [
+        _call("s1", "subagent", "running", kind="subagent", arguments={"title": "Tests"}),
+        _call("script", "run_code", "running", kind="code", parentId="s1"),
+        _call("loop", "run_code", "running", kind="code", parentId="loop"),
+    ]
+
+    def named(name: str, parent: str) -> Any:
+        """Return the subagent that an event gets.
+
+        Args:
+            name: The event's name.
+            parent: The row that the event names.
+
+        Returns:
+            The subagent, or ``None``.
+        """
+        return name_subagent(calls, {"event": name, "data": {"id": "c", "parent_id": parent}})["data"].get("subagent")
+
+    assert named("user_input_request", "script") == {"id": "s1", "name": "Tests"}
+    assert named("tool_start", "s1") is None
+    assert named("pending_approval", "loop") is None
+    assert named("pending_approval", "unknown") is None
