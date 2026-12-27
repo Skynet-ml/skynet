@@ -311,6 +311,41 @@ def test_each_command_of_the_protocol_passes_with_all_limits_open(ready: Engine)
         assert _reason(ready, name, **fields.get(name, {})) is None, name
 
 
+@pytest.mark.parametrize("command", [name for name, spec in COMMANDS.items() if spec.group == "attachments"])
+def test_a_file_can_come_before_its_chat(ready: Engine, command: str) -> None:
+    """A file for a new chat has no chat yet. A chat that is given is checked."""
+    assert _reason(ready, command) is None
+    assert _reason(ready, command, "in") is None
+    assert _reason(ready, command, "missing") == "chat"
+    policy.set_chat(ready, USER, "in", False)
+    assert _reason(ready, command, "in") == "chat"
+    assert _reason(ready, command, phone_id="other") == "phone"
+    policy.set_switch(ready, USER, "enabled", False)
+    assert _reason(ready, command) == "off"
+
+
+def test_the_chat_list_can_be_followed_with_no_chat(ready: Engine) -> None:
+    """The list needs only phone control and a paired phone. The handler asks for each chat in it."""
+    assert COMMANDS["chats.follow_list"].ids == COMMANDS["chats.follow_list"].optional_ids == ()
+    assert _reason(ready, "chats.follow_list") is None
+    assert _reason(ready, "chats.follow_list", phone_id="other") == "phone"
+    policy.set_switch(ready, USER, "enabled", False)
+    assert _reason(ready, "chats.follow_list") == "off"
+
+
+@pytest.mark.parametrize("command", ["git.status", "git.diff"])
+def test_a_git_diff_has_the_limits_of_a_git_status(ready: Engine, command: str) -> None:
+    """Both need the switch for Git and an approved folder. They start no work, so no mode counts."""
+    folder = _folder_id(ready)
+    assert _reason(ready, command, folder_id=folder) == "group"
+    _agree(ready, policy.set_switch(ready, USER, "files", True))
+    assert _reason(ready, command, folder_id=folder) == "group"
+    _agree(ready, policy.set_switch(ready, USER, "git", True))
+    assert _reason(ready, command, folder_id=folder, mode=None) is None
+    assert _reason(ready, command, folder_id="unknown") == "folder"
+    assert _reason(ready, command, "missing", folder_id=folder) == "chat"
+
+
 def test_a_chat_in_an_approved_folder_works_until_phone_control_is_off(ready: Engine) -> None:
     """Turn off, and the removal of the phone, hold for the next command."""
     assert _reason(ready, "chats.open", "in") is None
