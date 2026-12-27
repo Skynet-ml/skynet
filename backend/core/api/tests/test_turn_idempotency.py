@@ -33,7 +33,19 @@ from ..routers import turn_events
 from ..routers._chat_window import stored_window
 from ..routers.agent_history import TURN_RUNS_KEY
 from .test_generalist_persistence import _fund, _RunningChat, running_chat
-from .test_turn_events import _KEY, _POST, _STOP, _ended, _follow, _start, _Stream, _until, chat, store
+from .test_turn_events import (
+    _KEY,
+    _POST,
+    _STOP,
+    _ended,
+    _follow,
+    _other_instance,
+    _start,
+    _Stream,
+    _until,
+    chat,
+    store,
+)
 
 __all__ = ["chat", "running_chat", "store"]
 
@@ -571,7 +583,7 @@ async def test_the_owner_stops_a_turn_with_only_its_id(
     since = time.monotonic()
     with monkeypatch.context() as patch:
         if not here:
-            patch.setattr(agent_mod, "stop_turn", lambda *_args: False)
+            patch.setattr(agent_mod, "stop_turn", _other_instance(agent_mod.stop_turn))
         assert (await chat.request("POST", _STOP, json={"steer_key": key})).status_code == 204
     await _ended()
     assert time.monotonic() - since < 2
