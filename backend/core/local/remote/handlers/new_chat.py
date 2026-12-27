@@ -1,0 +1,246 @@
+"""Start a new chat for a paired phone from the choices of the capability report (SKY-1719).
+
+:func:`start_chat` is the whole start. The ids of the chat and its first turn come from the ``client_turn_id`` of the
+phone, so a repeat finds the stored chat also after a restart of the backend, and starts nothing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+import uuid
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+from weakref import WeakValueDictionary
+
+from sqlalchemy import Engine
+from sqlalchemy.orm import Session
+
+from ....api.errors import DomainError
+from ....config import settings
+from ....connectors.github_repo import RepoFetchError
+from ....remote_control.protocol import Code, Result
+from ....storage.models import AgentConversationModel
+from ... import byok_sync, cli_accounts, command_sandbox, workspace
+from ...clones import WorkspaceError
+from .. import capabilities
+from ..capabilities import Choice, ChoiceError, Choices
+
+logger = logging.getLogger(__name__)
+
+_IDS = uuid.UUID("5d3f0f0e-6c3c-4d0a-9a53-0b7a9c1f1719")
+_SYNC_SECONDS = 20.0
+# The time zone field of a chat message holds no more.
+_TIME_ZONE_CHARS = 64
+# What the chat itself can refuse, as the phone knows it.
+_START_REFUSALS = {
+    "billing.insufficient_funds": ("no_credit", "Your Skynet credit is used up."),
+    "local.folder_not_picked": ("folder_not_allowed", capabilities.REFUSALS["folder_not_allowed"]),
+    "models.unknown_model": ("model_not_found", capabilities.REFUSALS["model_not_found"]),
+    "billing.byok_missing_connection": ("key_not_working", capabilities.REFUSALS["key_not_working"]),
+    "billing.byok_key_undecryptable": ("key_not_working", capabilities.REFUSALS["key_not_working"]),
+}
+# Two copies of one start at the same time wait for each other.
+_starts: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+@dataclass(frozen=True)
+class NewChat:
+    """A checked start. The chat and its first turn must get these ids."""
+
+    chat_id: str
+    turn_id: str
+    text: str = field(repr=False)
+    choice: Choice
+    media_ids: tuple[str, ...]
+    language: str
+    time_zone: str
+
+    def request_fields(self) -> dict[str, Any]:
+        """Return the fields of the ``GeneralistAgentRequest`` that starts the chat, as the desktop window sends it.
+
+        Returns:
+            The fields. There is no ``conversation_id``, because the message makes the chat.
+        """
+        choice, sandbox = self.choice, command_sandbox.remembered()
+        place = (
+            {"repo_provider": "github", "repository": choice.repository, "repo_branch": choice.branch}
+            if choice.repository
+            else {"repo_provider": "local", "repo_path": choice.folder}
+        )
+        return {
+            "user_message": self.text,
+            "model": choice.model.value,
+            "reasoning_effort": choice.effort,
+            "fast_mode": choice.fast,
+            "interaction_mode": "plan" if choice.plan else "default",
+            "trust_mode": choice.mode.value,
+            "cli_account": choice.account.id if choice.account else None,
+            "workspace": place,
+            "media_ids": list(self.media_ids),
+            "locale": self.language,
+            "timezone": self.time_zone if len(self.time_zone) <= _TIME_ZONE_CHARS else None,
+            # The request has "off" as its default, which would undo the choice of the person at the desk.
+            **({} if sandbox is None else {"command_sandbox": sandbox}),
+        }
+
+
+def is_stored(engine: Engine, username: str, chat_id: str) -> bool:
+    """Tell whether an earlier copy of a start made its chat.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+        chat_id: The id from :func:`ids_for`.
+
+    Returns:
+        Whether the user has the chat.
+    """
+    with Session(engine) as session:
+        row = session.get(AgentConversationModel, chat_id)
+        return row is not None and row.username == username
+
+
+def sync_keys(engine: Engine, username: str) -> None:
+    """Get the saved keys of the linked account, also when another sync runs now.
+
+    Args:
+        engine: The local database.
+        username: The local user.
+    """
+    byok_sync.sync_keys(engine, username)
+    # During another sync the call returns at once, and that sync then runs one more time.
+    end = time.monotonic() + _SYNC_SECONDS
+    while byok_sync._running and time.monotonic() < end:
+        time.sleep(0.05)
+
+
+def ask_sign_in(provider_id: str, account: cli_accounts.CliAccount | None) -> bool | None:
+    """Ask Claude Code or Codex whether an account is signed in, because the person can sign in after the last list.
+
+    The status command opens no sign-in. The other CLIs have no such command, so for them the last answer counts.
+
+    Args:
+        provider_id: The CLI.
+        account: The account.
+
+    Returns:
+        The answer, or ``None`` when nobody knows.
+    """
+    if account is not None:
+        try:
+            answer = cli_accounts.signed_in(provider_id, account.id)
+        except cli_accounts.AccountError:
+            answer = None
+        if answer is not None:
+            return answer
+    return capabilities.known_sign_in(provider_id, account)
+
+
+def clone(choice: Choice) -> None:
+    """Clone the repository of a new chat when it has no clone yet.
+
+    Args:
+        choice: The choice, with a repository.
+    """
+    assert choice.repository is not None
+    workspace.ensure_clone(settings.local_state_dir, choice.repository, choice.branch)
+
+
+@dataclass(frozen=True)
+class Steps:
+    """What :func:`start_chat` needs. Only ``start`` runs on the event loop."""
+
+    # Reads the choices and the limits again, each time.
+    read: Callable[[], Choices]
+    is_stored: Callable[[str], bool]
+    sync_keys: Callable[[], None]
+    # Runs the message of :meth:`NewChat.request_fields` as the chat route does, and returns after it is stored.
+    start: Callable[[NewChat], Awaitable[None]]
+    signed_in: Callable[[str, cli_accounts.CliAccount | None], bool | None] = ask_sign_in
+    clone: Callable[[Choice], None] = clone
+
+
+def ids_for(username: str, phone_id: str, client_turn_id: str) -> tuple[str, str]:
+    """Make the ids of a chat and its first turn from the id that the phone gave the start.
+
+    Args:
+        username: The local user.
+        phone_id: The phone. Another phone cannot name the chat with the same id.
+        client_turn_id: The id from the phone.
+
+    Returns:
+        The id of the chat and the id of the turn.
+    """
+    name = f"{username}\n{phone_id}\n{client_turn_id}"
+    return str(uuid.uuid5(_IDS, f"chat\n{name}")), str(uuid.uuid5(_IDS, f"turn\n{name}"))
+
+
+async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], steps: Steps) -> Result:
+    """Run a ``new_chat.start`` that the limits allow.
+
+    Args:
+        username: The local user.
+        phone_id: The phone.
+        body: The body of the command.
+        steps: What the start calls.
+
+    Returns:
+        The ids of the chat and its turn, or why there is no chat. An error of a limit passes through.
+    """
+    chat_id, turn_id = ids_for(username, phone_id, body["client_turn_id"])
+    started = Result(Code.OK, {"chat_id": chat_id, "turn_id": turn_id})
+    lock = _starts.setdefault(chat_id, asyncio.Lock())
+    async with lock:
+        if await asyncio.to_thread(steps.is_stored, chat_id):
+            return started
+        try:
+            choice = await asyncio.to_thread(_choose, body, steps)
+            if choice.repository is not None:
+                await asyncio.to_thread(steps.clone, choice)
+            await steps.start(
+                NewChat(
+                    chat_id=chat_id,
+                    turn_id=turn_id,
+                    text=body["text"],
+                    choice=choice,
+                    media_ids=tuple(body.get("media_ids", ())),
+                    language=body["language"],
+                    time_zone=body["time_zone"],
+                )
+            )
+        except ChoiceError as error:
+            return Result(Code.FAILED, reason=error.reason, message=str(error))
+        except (WorkspaceError, RepoFetchError) as error:
+            # The text of the error can name a folder.
+            logger.warning("The clone for a new chat of a phone failed (%s)", type(error).__name__)
+            return Result(Code.FAILED, reason="clone_failed", message="Your computer cannot clone this repository.")
+        except DomainError as error:
+            logger.warning("A new chat of a phone did not start (%s)", error.code)
+            reason, message = _START_REFUSALS.get(error.code, ("start_failed", "The chat did not start."))
+            return Result(Code.FAILED, reason=reason, message=message)
+    return started
+
+
+def _choose(body: Mapping[str, Any], steps: Steps) -> Choice:
+    """Check the choices, after a sync of the keys when a saved key can pay.
+
+    Args:
+        body: The body of the command.
+        steps: What the start calls.
+
+    Returns:
+        The real values.
+
+    Raises:
+        ChoiceError: A choice is refused.
+    """
+    choices = steps.read()
+    model = choices.models.get(body["model"])
+    # A model that is not there can be one of a key that is new on the phone.
+    if model is None or model.key_provider is not None:
+        steps.sync_keys()
+        choices = steps.read()
+    return capabilities.resolve(choices, body, signed_in=steps.signed_in)

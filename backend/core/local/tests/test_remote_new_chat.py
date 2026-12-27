@@ -1,0 +1,893 @@
+"""Tests for what this computer tells a phone about new chats, and for the start of one (SKY-1719).
+
+Every key, address and path here is made up. A guard fails each test that starts a program or opens a connection.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import socket
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from sqlalchemy import Engine, create_engine
+from sqlalchemy.orm import Session
+
+from ...api.errors import DomainError
+from ...api.model_catalog import CatalogModel
+from ...api.routers.generalist_agent import GeneralistAgentRequest
+from ...config import settings
+from ...connectors.github_repo import RepoFetchError
+from ...remote_control.protocol import CAPABILITIES, COMMANDS, Code, _check, _dump, to_parts
+from ...storage.models import (
+    AgentConversationModel,
+    Base,
+    BillingProviderKeyModel,
+    RemoteControlFolderModel,
+    RemoteControlLimitsModel,
+)
+from .. import byok_sync, cli_accounts, cli_quota, command_sandbox
+from ..chat_providers import acp_registry, antigravity_sign_in, registry
+from ..chat_providers.base import ChatMode, ProviderModel, SignedOutModels
+from ..cli_accounts import CliAccount
+from ..picked_folders import PICKED_FOLDERS_FILE
+from ..remote import capabilities, policy
+from ..remote.capabilities import ChoiceError, Choices
+from ..remote.handlers import new_chat
+from ..remote.handlers.new_chat import NewChat, Steps
+
+USER = "local@skynet.local"
+PHONE = "phone-1"
+COMPUTER = "abcdefghijklmnopqrstuvwxyz234567"
+TEST_SECRET = b"a-test-secret-for-the-ids"
+# One marker for each source. None of them may reach the phone.
+EMAIL = "marker.person@marker-mail.example"
+# It is no key: only its form is the one of a key, so that the report must hide it.
+FAKE_KEY = "sk-" + "MARKERKEY" * 3
+MARKERS = ("MARKER", "marker.person", "marker-mail")
+BUILT_IN = ("claude-code", "codex-cli", "antigravity", "kiro", "copilot", "opencode", "pi", "muse", "fx")
+MENU = [
+    CatalogModel(value="openrouter::openrouter/a/keyed", label="Keyed", provider="openrouter", byok_provider="openrouter", available=True),
+    CatalogModel(value="lab::openai/local-1", label="local-1", provider="lab", byok_provider="lab", available=True),
+    CatalogModel(value="anthropic/direct", label="Direct", provider="anthropic", byok_provider="anthropic", available=True),
+    CatalogModel(
+        value="openrouter/a/managed", label="a/managed", display_name="Managed", provider="openrouter", available=True,
+        reasoning_efforts=["low", "high"], default_reasoning_effort="high",
+    ),
+]  # fmt: skip
+LIMITS_BODY: dict[str, Any] = {
+    "all_chats": True,
+    "folders": [],
+    "highest_mode": "auto",
+    "groups": [{"group": "new_chat", "state": "allowed"}],
+    "session_approval": False,
+}
+
+
+@pytest.fixture(autouse=True)
+def _nothing_starts(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail each test that starts a program or opens a connection.
+
+    Args:
+        monkeypatch: Pytest monkeypatch.
+    """
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        """Stop the test."""
+        raise AssertionError("A program or a connection started.")
+
+    monkeypatch.setattr(subprocess, "Popen", refuse)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", refuse)
+    monkeypatch.setattr(asyncio, "create_subprocess_shell", refuse)
+    monkeypatch.setattr(socket, "create_connection", refuse)
+
+
+@pytest.fixture
+def state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Give the app an empty state folder, all built-in CLIs and nothing listed yet.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The state folder.
+    """
+    folder = tmp_path.resolve() / "state"
+    folder.mkdir()
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setattr(settings, "local_mode", True)
+    monkeypatch.setattr(settings, "local_state_dir", str(folder))
+    monkeypatch.setattr(registry, "search_path", lambda: str(tmp_path / "bin"))
+    monkeypatch.setattr(
+        registry, "PROVIDERS", {key: value for key, value in registry.PROVIDERS.items() if key in BUILT_IN}
+    )
+    for name in ("_codex_rows", "_last_models", "_installed"):
+        monkeypatch.setattr(registry, name, {})
+    monkeypatch.setattr(registry, "_signed_out", set())
+    monkeypatch.setattr(antigravity_sign_in, "SIGN_IN", antigravity_sign_in.SignIn())
+    monkeypatch.setattr(cli_quota, "_cache", {})
+    monkeypatch.setattr(cli_quota, "_last_good", {})
+    return folder
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> Engine:
+    """Make a database with the tables of this feature.
+
+    Args:
+        tmp_path: Pytest's temporary directory.
+
+    Returns:
+        The engine.
+    """
+    made = create_engine(f"sqlite:///{tmp_path / 'test.db'}")
+    names = ("agent_conversations", "remote_control_limits", "remote_control_folders", "remote_control_chats")
+    more = ("remote_control_phones", BillingProviderKeyModel.__tablename__)
+    Base.metadata.create_all(made, tables=[Base.metadata.tables[name] for name in names + more])
+    return made
+
+
+class Computer:
+    """One computer with an approved project, two Codex accounts, two keys and models."""
+
+    def __init__(self, engine: Engine, state: Path) -> None:
+        """Fill the state.
+
+        Args:
+            engine: The database.
+            state: The state folder.
+        """
+        self.engine, self.state = engine, state
+        self.menu = list(MENU)
+        self.project = state.parent / "MARKER-parent" / "project"
+        self.project.mkdir(parents=True)
+        (state / PICKED_FOLDERS_FILE).write_text(json.dumps([str(self.project)]))
+        with Session(engine) as session, session.begin():
+            session.add(RemoteControlLimitsModel(username=USER, enabled=True, max_mode="auto"))
+            session.add(RemoteControlFolderModel(username=USER, id="folder-1", path=str(self.project)))
+        self.add_key("openrouter", "verified", "My key")
+        self.add_key("lab", "verified", f"key {FAKE_KEY}")
+        self.accounts(
+            CliAccount("first", "codex-cli", "", default=True, email=EMAIL),
+            CliAccount("a" * 32, "codex-cli", "Work", paused=True),
+        )
+        model = ProviderModel("m1", "Model 1", efforts=("low", "high"))
+        registry._installed.update(dict.fromkeys(BUILT_IN, True))
+        registry._last_models.update({name: [model] for name in BUILT_IN if name not in ("codex-cli", "antigravity")})
+        registry._codex_rows["first"] = registry._menu_rows(registry.PROVIDERS["codex-cli"], None, [model], {})  # fmt: skip
+
+    def add_key(self, provider: str, status: str, label: str) -> None:
+        """Save a key.
+
+        Args:
+            provider: Its provider.
+            status: Its state.
+            label: Its name.
+        """
+        with Session(self.engine) as session, session.begin():
+            session.add(
+                BillingProviderKeyModel(
+                    username=USER, provider=provider, label=label, last4="cdef", secret_ciphertext=FAKE_KEY.encode(), status=status,
+                    api_base="https://MARKER.example/v1" if provider == "lab" else None,
+                )
+            )  # fmt: skip
+
+    def accounts(self, *rows: CliAccount) -> None:
+        """Save the Codex accounts.
+
+        Args:
+            *rows: The accounts.
+        """
+        cli_accounts._write({"codex-cli": list(rows), "claude-code": []})
+
+    def limit(self, **values: Any) -> None:
+        """Change the limits of the phone.
+
+        Args:
+            **values: The columns.
+        """
+        with Session(self.engine) as session, session.begin():
+            for name, value in values.items():
+                setattr(session.get_one(RemoteControlLimitsModel, USER), name, value)
+
+    def approve_clones(self) -> None:
+        """Approve the repositories that Skynet clones."""
+        (self.state / "clones").mkdir(exist_ok=True)
+        with Session(self.engine) as session, session.begin():
+            session.add(
+                RemoteControlFolderModel(username=USER, id="clones", path=str(self.state / "clones"), kind="clones")
+            )
+
+    def clone(self, name: str, head: str = "ref: refs/heads/main\n") -> None:
+        """Make a clone.
+
+        Args:
+            name: ``owner/name``.
+            head: What its HEAD holds.
+        """
+        git = self.state / "clones" / name / ".git"
+        git.mkdir(parents=True)
+        (git / "HEAD").write_text(head)
+
+    def chat(self, repository: str, branch: str | None, chat_id: str = "chat-1") -> None:
+        """Store a chat about a repository.
+
+        Args:
+            repository: The repository.
+            branch: The branch.
+            chat_id: The id.
+        """
+        with Session(self.engine) as session, session.begin():
+            session.add(
+                AgentConversationModel(
+                    id=chat_id, username=USER, title="Chat", repo_provider="github", repository=repository,
+                    repo_branch=branch, created_at=datetime.now(UTC), updated_at=datetime.now(UTC),
+                )
+            )  # fmt: skip
+
+    def read(self, computer_id: str = COMPUTER, secret: bytes = TEST_SECRET) -> Choices:
+        """Read the choices.
+
+        Args:
+            computer_id: The id of the computer.
+            secret: The secret for the ids.
+
+        Returns:
+            The choices now.
+        """
+        limits = policy.read_limits(self.engine, USER)
+        return capabilities.read_choices(self.engine, limits, self.menu, computer_id=computer_id, secret=secret)
+
+    def report(self) -> dict[str, Any]:
+        """Make a report that the contract takes.
+
+        Returns:
+            The report.
+        """
+        made = capabilities.report(self.read(), name="Desk", app_version="1.0", limits=LIMITS_BODY)
+        _check(made, CAPABILITIES)
+        return made
+
+    def body(self, **values: Any) -> dict[str, Any]:
+        """Make the body of a start, with a managed model in the approved folder.
+
+        Args:
+            **values: Other values. ``None`` leaves a field out.
+
+        Returns:
+            A body that the contract takes.
+        """
+        body = {
+            "client_turn_id": "turn-1", "text": "Hello", "model": "openrouter/a/managed", "fast": False,
+            "plan_mode": False, "permission_mode": "auto", "language": "he", "time_zone": "Asia/Jerusalem",
+            "folder_id": "folder-1", **values,
+        }  # fmt: skip
+        body = {name: value for name, value in body.items() if value is not None}
+        _check(body, COMMANDS["new_chat.start"].body)
+        return body
+
+    def refusal(self, *, signed_in: Any = capabilities.known_sign_in, **values: Any) -> str:
+        """Try choices that the computer refuses.
+
+        Args:
+            signed_in: Tells about sign-ins.
+            **values: The values of the body.
+
+        Returns:
+            The code.
+        """
+        with pytest.raises(ChoiceError) as caught:
+            capabilities.resolve(self.read(), self.body(**values), signed_in=signed_in)
+        assert str(caught.value) == capabilities.REFUSALS[caught.value.reason]
+        return caught.value.reason
+
+
+@pytest.fixture
+def computer(engine: Engine, state: Path) -> Computer:
+    """Make the computer of a test.
+
+    Args:
+        engine: The database.
+        state: The state folder.
+
+    Returns:
+        The computer.
+    """
+    return Computer(engine, state)
+
+
+def _by(rows: list[dict[str, Any]], key: str) -> dict[str, dict[str, Any]]:
+    """Index rows.
+
+    Args:
+        rows: The rows.
+        key: The field.
+
+    Returns:
+        The rows by the field.
+    """
+    return {row[key]: row for row in rows}
+
+
+# --- The report ---
+
+
+def test_each_provider_has_its_state(computer: Computer) -> None:
+    """Each built-in CLI is there, and a state that nobody asked for is unknown."""
+    registry._installed["kiro"] = False
+    registry._signed_out.add(("copilot", "first"))
+    clis = _by(computer.report()["clis"], "cli_id")
+    assert tuple(clis) == tuple(registry.PROVIDERS)
+    assert set(clis) == set(BUILT_IN)
+    assert [name for name, cli in clis.items() if not cli["installed"]] == ["kiro"]
+    assert all(cli["enabled"] for cli in clis.values())
+    signed = {name: cli["signed_in"] for name, cli in clis.items()}
+    assert signed == {**dict.fromkeys(BUILT_IN, "unknown"), "copilot": "no", "codex-cli": "yes"}
+
+
+def test_the_report_of_a_new_process_starts_nothing(state: Path, engine: Engine) -> None:
+    """With empty caches the CLIs have no models, and only Antigravity has its default row."""
+    limits = policy.read_limits(engine, USER)
+    choices = capabilities.read_choices(engine, limits, [], computer_id=COMPUTER, secret=TEST_SECRET)
+    made = capabilities.report(choices, name="Desk", app_version="1.0", limits=LIMITS_BODY)
+    _check(made, CAPABILITIES)
+    assert made["models"] == []
+    assert not any(cli["installed"] for cli in made["clis"])
+    assert made["computer"]["sandbox"] == "unknown"
+    (state.parent / "bin" / "agy").write_text("")
+    (state.parent / "bin" / "agy").chmod(0o755)
+    assert [row["value"] for cli in registry.known_clis() for row in cli.rows] == ["antigravity/default"]
+
+
+def test_antigravity_state(computer: Computer) -> None:
+    """Only an answer of the CLI itself says yes or no."""
+
+    def state() -> str:
+        """Return the state in the report."""
+        return _by(computer.report()["clis"], "cli_id")["antigravity"]["signed_in"]
+
+    assert state() == "unknown"
+    antigravity_sign_in.SIGN_IN.lost(True)
+    assert state() == "no"
+    antigravity_sign_in.SIGN_IN.opened()
+    assert state() == "yes"
+
+
+async def test_a_listing_of_the_desk_fills_the_report(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The report has the rows of the last list that answered. A failed list does not remove them."""
+    provider = registry.PROVIDERS["muse"]
+    answers = [[ProviderModel("new", "New")], [], SignedOutModels()]
+
+    async def listed() -> list[ProviderModel]:
+        """Give the next answer."""
+        return answers.pop(0)
+
+    monkeypatch.setattr(type(provider), "available", lambda _self: True)
+    monkeypatch.setattr(provider, "list_models", listed)
+    seen = []
+    for _ in range(3):
+        await registry.host_cli_listing(provider_id="muse")
+        made = computer.report()
+        models = [model["model"] for model in made["models"] if model.get("cli_id") == "muse"]
+        seen.append((models, _by(made["clis"], "cli_id")["muse"]["signed_in"]))
+    assert seen == [(["muse/new"], "unknown"), (["muse/new"], "unknown"), ([], "no")]
+
+
+def test_a_sign_in_at_the_desk_drops_the_old_answer(computer: Computer) -> None:
+    """An account that signs in again is not "signed out" any more."""
+    registry._signed_out.add(("codex-cli", "a" * 32))
+    cli_accounts.login_changed("codex-cli", "a" * 32)
+    assert registry.known_sign_in("codex-cli", "a" * 32) is None
+
+
+def test_who_pays(computer: Computer) -> None:
+    """Each model names its payer. A model of a key that no chat can run is not there."""
+    paid = {model["model"]: model["paid_by"] for model in computer.report()["models"]}
+    assert paid["codex-cli/m1"] == paid["claude-code/m1"] == "cli_plan"
+    assert paid["openrouter/a/managed"] == "skynet_credit"
+    assert paid["openrouter::openrouter/a/keyed"] == paid["lab::openai/local-1"] == "own_key"
+    assert "anthropic/direct" not in paid
+
+
+def test_the_features_of_a_model(computer: Computer) -> None:
+    """The features come from the menu rows."""
+    models = _by(computer.report()["models"], "model")
+    assert models["codex-cli/m1"] == {
+        "model": "codex-cli/m1", "label": "Model 1", "paid_by": "cli_plan", "efforts": ["low", "high"], "fast": True,
+        "permission_modes": [mode.value for mode in ChatMode], "plan_mode": True, "cli_id": "codex-cli",
+    }  # fmt: skip
+    managed = models["openrouter/a/managed"]
+    assert (managed["label"], managed["default_effort"], managed["plan_mode"]) == ("Managed", "high", False)
+
+
+def test_accounts_and_keys(computer: Computer) -> None:
+    """An account has a name without its address, and a key has its last characters only."""
+    computer.add_key("other", "invalid", "Old")
+    made = computer.report()
+    accounts = [(row["cli_id"], row["name"], row["default"], row["paused"]) for row in made["accounts"]]
+    assert accounts == [
+        ("claude-code", "Claude Code 1", True, False),
+        ("codex-cli", "Codex 1", True, False),
+        ("codex-cli", "Work", False, True),
+    ]
+    keys = {row["provider"]: (row["label"], row["last4"], row["state"]) for row in made["saved_keys"]}
+    assert keys == {
+        "openrouter": ("My key", "cdef", "ok"),
+        "lab": ("lab", "cdef", "ok"),
+        "other": ("Old", "cdef", "refused"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("used", "age", "reset", "left"),
+    [(10, 0, None, "ok"), (85, 0, None, "low"), (100, 9999, None, "used_up"), (10, 9999, None, "unknown"),
+     (100, 0, "2001-01-01T00:00:00+00:00", "unknown")],
+)  # fmt: skip
+def test_quota(computer: Computer, used: float, age: float, reset: str | None, left: str) -> None:
+    """An old answer counts only for a limit that is used up, and no answer counts after its reset."""
+    window = {"window": "5h", "used_percent": used, "resets_at": reset}
+    cli_quota._last_good["codex"] = (time.monotonic() - age, cli_quota._quota("ok", [window]))
+    rows = [row for row in computer.report()["accounts"] if row["cli_id"] == "codex-cli"]
+    assert [row["quota"] for row in rows] == [left, "unknown"]
+
+
+def test_the_sandbox_state(computer: Computer) -> None:
+    """The report has the setting of the last message from the desk."""
+    command_sandbox.remember(True)
+    assert computer.report()["computer"]["sandbox"] == "on"
+    command_sandbox.remember(False)
+    assert computer.report()["computer"]["sandbox"] == "off"
+
+
+def test_nothing_private_is_in_the_report(computer: Computer) -> None:
+    """A marker in each source does not reach the phone, also not in a label."""
+    folder = f"/Users/MARKER person/models/{'x' * 5}.gguf"
+    computer.accounts(
+        CliAccount("first", "codex-cli", EMAIL, default=True, email=EMAIL),
+        CliAccount("b" * 32, "codex-cli", f"me {FAKE_KEY}"),
+    )
+    computer.add_key(f"p{FAKE_KEY}", "verified", f"{EMAIL}")
+    computer.add_key("third", "verified", f"/home/MARKER/{'y' * 4}")
+    computer.menu += [
+        # The catalog takes the first "/" of a path away.
+        CatalogModel(value=f"lab::openai/{folder[1:]}", label=folder[1:], provider="lab", byok_provider="lab", available=True),
+        CatalogModel(value=f"lab::openai/{EMAIL}/m", label=f"{EMAIL}/m", provider="lab", byok_provider="lab", available=True),
+        CatalogModel(value=f"lab::openai/{FAKE_KEY}", label=FAKE_KEY, provider="lab", byok_provider="lab", available=True),
+    ]  # fmt: skip
+    registry._last_models["pi"] = [
+        ProviderModel(folder, folder), ProviderModel(r"C:\Users\MARKER\m.gguf", r"C:\Users\MARKER\m.gguf"),
+        ProviderModel("big[1m]", "Big"),
+    ]  # fmt: skip
+    with Session(computer.engine) as session, session.begin():
+        mailbox = computer.state.parent / EMAIL
+        mailbox.mkdir()
+        session.add(RemoteControlFolderModel(username=USER, id="folder-2", path=str(mailbox)))
+    picked = [str(computer.project), str(mailbox)]
+    (computer.state / PICKED_FOLDERS_FILE).write_text(json.dumps(picked))
+    made = capabilities.report(computer.read(), name=f"{EMAIL}", app_version="1.0", limits=LIMITS_BODY)
+    text = _dump(made, CAPABILITIES).decode()
+    for marker in (*MARKERS, "/Users/", "/home/", str(computer.state.parent), "a" * 32, "b" * 32, PHONE, USER):
+        assert marker not in text
+    assert [row["name"] for row in made["limits"]["folders"]] == ["project", "Folder"]
+    labels = [model["label"] for model in made["models"]]
+    assert labels.count("xxxxx.gguf") == 2
+    assert "m.gguf" in labels
+    # Each of these models still runs with its real value.
+    real = {model.value for model in computer.read().models.values()}
+    assert {f"pi/{folder}", "pi/big[1m]", f"lab::openai/{folder[1:]}"} <= real
+
+
+def test_the_error_texts_are_fixed(computer: Computer) -> None:
+    """No text of a refusal can hold a value, and each code has the form of the contract."""
+    for reason, text in capabilities.REFUSALS.items():
+        assert re.fullmatch(r"[a-z_]{1,64}", reason)
+        assert "{" not in text
+        assert "%" not in text
+    assert capabilities.REFUSALS["cli_signed_out"] == "Sign in on your computer."
+
+
+def test_a_very_large_computer_fits(computer: Computer) -> None:
+    """The lists stop at the limits of the contract, and the answer fits into one message."""
+    wide = "ש" * 400
+    registry._last_models["pi"] = [ProviderModel(f"m{index}", f"{wide}{index}") for index in range(2500)]
+    computer.approve_clones()
+    for index in range(1050):
+        computer.clone(f"owner/repository-{index}", f"ref: refs/heads/{'b' * 250}\n")
+    for index in range(250):
+        computer.add_key(f"p{index}", "verified", wide)
+    made = computer.report()
+    assert (len(made["models"]), len(made["repositories"]), len(made["saved_keys"])) == (2000, 1000, 200)
+    assert to_parts(_dump(made, CAPABILITIES))
+
+
+# --- The ids ---
+
+
+def test_ids_stay_and_belong_to_one_computer_and_account(computer: Computer) -> None:
+    """Two reports have the same ids. Another computer, secret or user has other ones."""
+    computer.approve_clones()
+    computer.clone("owner/repo")
+
+    def ids(choices: Choices) -> set[str]:
+        """Collect the made ids."""
+        return {*choices.accounts, *choices.keys, *choices.repositories}
+
+    first = computer.read()
+    assert len(ids(first)) == 6
+    assert ids(first) == ids(computer.read())
+    assert not ids(first) & ids(computer.read(computer_id="other"))
+    assert not ids(first) & ids(computer.read(secret=b"other"))
+    moved = replace(policy.read_limits(computer.engine, USER), username="other")
+    other = capabilities.read_choices(computer.engine, moved, [], computer_id=COMPUTER, secret=TEST_SECRET)
+    assert not ids(first) & ids(other)
+    foreign = next(iter(computer.read(computer_id="other").accounts))
+    assert computer.refusal(model="codex-cli/m1", account_id=foreign) == "account_not_found"
+
+
+# --- The choices of a start ---
+
+
+def _account_id(computer: Computer, name: str) -> str:
+    """Find the id of an account.
+
+    Args:
+        computer: The computer.
+        name: The name in the report.
+
+    Returns:
+        The id.
+    """
+    return next(row["account_id"] for row in computer.report()["accounts"] if row["name"] == name)
+
+
+def test_real_values(computer: Computer) -> None:
+    """The ids become the folder, the model and the account."""
+    body = computer.body(
+        model="codex-cli/m1", account_id=_account_id(computer, "Codex 1"), effort="high", plan_mode=True, fast=True
+    )
+    choice = capabilities.resolve(computer.read(), body)
+    assert choice.account is not None
+    assert choice.account.id == "first"
+    assert (choice.folder, choice.model.value, choice.model.paid_by) == (
+        str(computer.project),
+        "codex-cli/m1",
+        "cli_plan",
+    )
+    assert (choice.effort, choice.plan, choice.fast, choice.mode) == ("high", True, True, ChatMode.AUTO)
+    # Without an account the default one pays.
+    assert capabilities.resolve(computer.read(), computer.body(model="codex-cli/m1")).account == choice.account
+    assert capabilities.resolve(computer.read(), computer.body()).account is None
+
+
+def test_refused_folders(computer: Computer, tmp_path: Path) -> None:
+    """Only a folder in the limits that the app knows can be the place of a chat."""
+    assert computer.refusal(folder_id="unknown") == "folder_not_allowed"
+    choices = computer.read()
+    raw = {**computer.body(), "folder_id": str(computer.project)}
+    with pytest.raises(ChoiceError, match="not approved"):
+        capabilities.resolve(choices, raw)
+    # The entry for the clones is no folder for a chat.
+    computer.approve_clones()
+    assert computer.refusal(folder_id="clones") == "folder_not_allowed"
+    assert "clones" not in _by(computer.report()["limits"]["folders"], "folder_id")
+    # The person took the folder out of the app.
+    (computer.state / PICKED_FOLDERS_FILE).write_text("[]")
+    assert computer.refusal() == "folder_not_allowed"
+
+
+def test_a_folder_that_a_link_replaced_is_refused(computer: Computer, tmp_path: Path) -> None:
+    """The check looks at the disk again."""
+    computer.project.rmdir()
+    computer.project.symlink_to(tmp_path)
+    assert computer.refusal() == "folder_not_allowed"
+
+
+def test_refused_modes(computer: Computer) -> None:
+    """A mode above the limit is refused, and full access has its own switch."""
+    assert computer.refusal(permission_mode="full_access") == "full_access_off"
+    computer.limit(max_mode="supervised")
+    assert computer.refusal(permission_mode="auto_accept_edits") == "mode_above_limit"
+    computer.limit(full_access=True)
+    assert capabilities.resolve(computer.read(), computer.body(permission_mode="full_access")).mode == "full_access"
+
+
+def test_refused_accounts(computer: Computer) -> None:
+    """A paused account, an account of another CLI and an account for a model without one are refused."""
+    work = _account_id(computer, "Work")
+    assert computer.refusal(model="codex-cli/m1", account_id=work) == "account_paused"
+    assert computer.refusal(model="claude-code/m1", account_id=work) == "account_not_found"
+    assert computer.refusal(account_id=work) == "account_not_found"
+    assert computer.refusal(model="codex-cli/m1", account_id="a" * 32) == "account_not_found"
+    (computer.state / "cli-accounts" / "accounts.json").write_text("broken")
+    assert computer.refusal(model="codex-cli/m1") == "account_not_found"
+
+
+def test_refused_clis(computer: Computer) -> None:
+    """A missing CLI and a sign-in that is gone are refused. An unknown sign-in can try, but not with Antigravity."""
+    assert capabilities.resolve(computer.read(), computer.body(model="muse/m1")).account is None
+    registry._signed_out.add(("muse", "first"))
+    assert computer.refusal(model="muse/m1") == "cli_signed_out"
+    assert computer.refusal(model="codex-cli/m1", signed_in=lambda *_: False) == "cli_signed_out"
+    assert computer.refusal(model="antigravity/default") == "cli_signed_out"
+    antigravity_sign_in.SIGN_IN.opened()
+    assert capabilities.resolve(computer.read(), computer.body(model="antigravity/default"))
+    choices = computer.read()
+    off = replace(choices, clis=tuple(replace(cli, enabled=False) for cli in choices.clis))
+    with pytest.raises(ChoiceError) as caught:
+        capabilities.resolve(off, computer.body(model="codex-cli/m1"))
+    assert caught.value.reason == "cli_not_available"
+
+
+def test_refused_models_and_options(computer: Computer) -> None:
+    """A model and an option must be in the report, and the key of a model must work."""
+    assert computer.refusal(model="openrouter/b/unknown") == "model_not_found"
+    assert computer.refusal(model="anthropic/direct") == "model_not_found"
+    assert computer.refusal(effort="max") == "effort_not_supported"
+    assert computer.refusal(fast=True) == "fast_not_supported"
+    assert computer.refusal(plan_mode=True) == "plan_not_supported"
+    registry._last_models["muse"] = [ProviderModel("m1", "M", modes=(ChatMode.SUPERVISED,))]
+    assert computer.refusal(model="muse/m1") == "mode_not_supported"
+    with Session(computer.engine) as session, session.begin():
+        session.query(BillingProviderKeyModel).filter_by(provider="lab").update({"status": "invalid"})
+    assert computer.refusal(model="lab::openai/local-1") == "key_not_working"
+
+
+# --- Repositories ---
+
+
+def test_repositories_need_their_own_entry(computer: Computer) -> None:
+    """Without the entry for the clones there is no repository, and an old id does not work."""
+    computer.clone("owner/repo")
+    assert computer.report()["repositories"] == []
+    old = {"repository_id": "c" * 33, "branch": "main"}
+    assert computer.refusal(folder_id=None, repository=old) == "repository_not_allowed"
+
+
+def test_repositories_and_branches(computer: Computer) -> None:
+    """A clone has the branch that it is on. Another repository has the branches of the user's chats."""
+    computer.approve_clones()
+    computer.clone("owner/repo", "ref: refs/heads/feat/one\n")
+    computer.clone("owner/detached", "0" * 40)
+    computer.chat("Owner/Repo", "main")
+    computer.chat("owner/later", "dev", "chat-2")
+    computer.chat("owner/no-branch", None, "chat-3")
+    rows = _by(computer.report()["repositories"], "name")
+    assert {name: row["branches"] for name, row in rows.items()} == {"owner/later": ["dev"], "Owner/Repo": ["feat/one"]}
+    wanted = {"repository_id": rows["owner/later"]["repository_id"], "branch": "dev"}
+    choice = capabilities.resolve(computer.read(), computer.body(folder_id=None, repository=wanted))
+    assert (choice.repository, choice.branch) == ("owner/later", "dev")
+    assert choice.folder == str(computer.state / "clones" / "owner" / "later")
+    limits = policy.read_limits(computer.engine, USER)
+    for repository_id, folder in ((wanted["repository_id"], choice.folder), ("c" * 33, None)):
+        found = capabilities.repository_folder(
+            computer.engine, limits, repository_id, computer_id=COMPUTER, secret=TEST_SECRET
+        )
+        assert found == folder
+    assert computer.refusal(folder_id=None, repository={**wanted, "branch": "main"}) == "branch_not_found"
+
+
+def test_a_repository_of_a_hidden_chat_is_not_told(computer: Computer) -> None:
+    """A chat that the person took out of the phone gives no repository."""
+    computer.approve_clones()
+    computer.chat("owner/secret", "main")
+    computer.limit(all_chats=False)
+    assert computer.report()["repositories"] == []
+
+
+# --- The start ---
+
+
+class Desk:
+    """The chat side of a start: it stores a chat and counts what ran."""
+
+    def __init__(self, computer: Computer) -> None:
+        """Keep the computer.
+
+        Args:
+            computer: The computer.
+        """
+        self.computer = computer
+        self.started: list[NewChat] = []
+        self.synced = 0
+        self.on_sync: Callable[[], None] = lambda: None
+        self.error: Exception | None = None
+        self.cloned: list[str | None] = []
+
+    async def start(self, chat: NewChat) -> None:
+        """Store the chat as the chat route does.
+
+        Args:
+            chat: The start.
+        """
+        await asyncio.sleep(0.02)
+        if self.error:
+            raise self.error
+        self.started.append(chat)
+        self.computer.chat("owner/any", "main", chat.chat_id)
+
+    def sync(self) -> None:
+        """Count a key sync."""
+        self.synced += 1
+        self.on_sync()
+
+    async def run(self, body: dict[str, Any], phone: str = PHONE) -> Any:
+        """Run a start.
+
+        Args:
+            body: The body.
+            phone: The phone.
+
+        Returns:
+            The result, which the contract takes.
+        """
+        steps = Steps(
+            read=self.computer.read,
+            is_stored=lambda chat_id: new_chat.is_stored(self.computer.engine, USER, chat_id),
+            sync_keys=self.sync,
+            start=self.start,
+            signed_in=capabilities.known_sign_in,
+            clone=lambda choice: self.cloned.append(choice.repository),
+        )
+        result = await new_chat.start_chat(USER, phone, body, steps)
+        if result.code == Code.OK:
+            _check(dict(result.body), COMMANDS["new_chat.start"].result)
+        return result
+
+
+@pytest.fixture
+def desk(computer: Computer) -> Desk:
+    """Make the chat side.
+
+    Args:
+        computer: The computer.
+
+    Returns:
+        The chat side.
+    """
+    return Desk(computer)
+
+
+async def test_one_turn_id_starts_one_chat(desk: Desk) -> None:
+    """Two copies at the same time and one after a restart give the same chat. Another phone gets its own."""
+    body = desk.computer.body()
+    first, second = await asyncio.gather(desk.run(body), desk.run(body))
+    new_chat._starts.clear()
+    third = await desk.run(body)
+    assert first.body == second.body == third.body
+    assert len(desk.started) == 1
+    assert (desk.started[0].chat_id, desk.started[0].turn_id) == (first.body["chat_id"], first.body["turn_id"])
+    assert (await desk.run(body, "phone-2")).body["chat_id"] != first.body["chat_id"]
+
+
+async def test_the_keys_sync_before_a_turn_on_a_key(desk: Desk) -> None:
+    """A CLI chat and a credit chat need no sync. A key that is new on the phone works after it."""
+    for turn, model in enumerate(("codex-cli/m1", "openrouter/a/managed")):
+        await desk.run(desk.computer.body(model=model, client_turn_id=f"a{turn}"))
+    assert desk.synced == 0
+    await desk.run(desk.computer.body(model="lab::openai/local-1", client_turn_id="b"))
+    assert desk.synced == 1
+
+    def arrive() -> None:
+        """Bring the new key and its model."""
+        desk.computer.add_key("fresh", "verified", "Fresh")
+        desk.computer.menu.append(
+            CatalogModel(value="fresh::openai/x", label="x", provider="fresh", byok_provider="fresh", available=True)
+        )
+
+    desk.on_sync = arrive
+    assert (await desk.run(desk.computer.body(model="fresh::openai/x", client_turn_id="c"))).code == Code.OK
+    assert [chat.choice.model.paid_by for chat in desk.started] == ["cli_plan", "skynet_credit", "own_key", "own_key"]
+
+
+async def test_the_sync_waits_for_another_one(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A sync that runs already ends before the turn starts."""
+    monkeypatch.setattr(byok_sync, "sync_keys", lambda *_: False)
+    monkeypatch.setattr(byok_sync, "_running", True)
+    wait = asyncio.create_task(asyncio.to_thread(new_chat.sync_keys, computer.engine, USER))
+    await asyncio.sleep(0.15)
+    assert not wait.done()
+    monkeypatch.setattr(byok_sync, "_running", False)
+    await asyncio.wait_for(wait, 5)
+
+
+async def test_a_refused_start_does_no_work(desk: Desk) -> None:
+    """The phone gets the code and the text, and the same turn id can start a chat later."""
+    refused = await desk.run(desk.computer.body(permission_mode="full_access"))
+    assert (refused.code, refused.reason) == (Code.FAILED, "full_access_off")
+    assert refused.message == capabilities.REFUSALS["full_access_off"]
+    assert not desk.started
+    assert (await desk.run(desk.computer.body())).code == Code.OK
+
+
+@pytest.mark.parametrize(
+    ("error", "reason"),
+    [
+        (DomainError("billing.insufficient_funds", status=402), "no_credit"),
+        (DomainError("agent.media.changed", status=409), "start_failed"),
+        (RepoFetchError("/Users/MARKER/clones"), "clone_failed"),
+    ],
+)
+async def test_a_failed_start_has_no_private_text(desk: Desk, error: Exception, reason: str) -> None:
+    """The text of an error stays on the computer."""
+    desk.error = error
+    result = await desk.run(desk.computer.body())
+    assert (result.code, result.reason) == (Code.FAILED, reason)
+    assert "MARKER" not in result.message
+    assert result.message
+
+
+async def test_a_repository_is_cloned_first(desk: Desk) -> None:
+    """The clone is there before the chat starts, and the chat names the repository."""
+    desk.computer.approve_clones()
+    desk.computer.chat("owner/later", "dev")
+    row = desk.computer.report()["repositories"][0]
+    wanted = {"repository_id": row["repository_id"], "branch": "dev"}
+    assert (await desk.run(desk.computer.body(folder_id=None, repository=wanted))).code == Code.OK
+    assert desk.cloned == ["owner/later"]
+    request = GeneralistAgentRequest(**desk.started[0].request_fields())
+    assert request.workspace is not None
+    assert (request.workspace.repository, request.workspace.repo_branch) == ("owner/later", "dev")
+
+
+async def test_the_request_of_the_chat_route(desk: Desk) -> None:
+    """The route gets the same fields as from the desktop window, with the sandbox setting of the desk."""
+    command_sandbox.remember(True)
+    body = desk.computer.body(model="codex-cli/m1", effort="low", media_ids=["file-1"], plan_mode=True)
+    await desk.run(body)
+    request = GeneralistAgentRequest(**desk.started[0].request_fields())
+    assert request.conversation_id is None
+    assert request.persist
+    assert request.command_sandbox
+    assert request.workspace is not None
+    assert request.workspace.repo_path == str(desk.computer.project)
+    assert (request.model, request.cli_account, request.trust_mode) == ("codex-cli/m1", "first", "auto")
+    assert (request.reasoning_effort, request.interaction_mode, request.media_ids) == ("low", "plan", ["file-1"])
+    assert (request.locale, request.timezone) == ("he", "Asia/Jerusalem")
+
+
+def test_the_live_sign_in_wins_over_an_old_answer(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A person who signed in after the last list can start. Without an answer the old one counts."""
+    account = cli_accounts.accounts("codex-cli")[0]
+    registry._signed_out.add(("codex-cli", "first"))
+    answers = iter((True, None))
+    monkeypatch.setattr(cli_accounts, "signed_in", lambda *_: next(answers))
+    assert new_chat.ask_sign_in("codex-cli", account) is True
+    assert new_chat.ask_sign_in("codex-cli", account) is False
+    assert new_chat.ask_sign_in("muse", None) is None
+
+
+def test_registry_agents_that_the_user_added_are_there(computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An agent of the ACP registry is there only when the user added or installed it."""
+
+    class Agent(acp_registry.RegistryProviderFactory):
+        """A registry agent with no catalog."""
+
+        capabilities = frozenset()
+
+        def __init__(self, name: str, installed: bool) -> None:
+            """Build the agent.
+
+            Args:
+                name: Its registry id.
+                installed: Whether Skynet installed it.
+            """
+            self.provider_id, self.label, self.binary, self._there = f"acp:{name}", name, name, installed
+
+        def installed_any_version(self) -> bool:
+            """Return the fixed state."""
+            return self._there
+
+    agents = {agent.provider_id: agent for agent in (Agent("here", True), Agent("gone", False))}
+    monkeypatch.setattr(registry, "PROVIDERS", {**registry.PROVIDERS, **agents})
+    clis = _by(computer.report()["clis"], "cli_id")
+    assert clis["acp:here"]["installed"]
+    assert "acp:gone" not in clis
