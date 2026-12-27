@@ -450,8 +450,23 @@ def initial_wizard_state() -> dict[str, Any]:
             "files": {},
             "metricTimeoutSeconds": _DEFAULT_METRIC_TIMEOUT_SECONDS,
         },
-        "meta": {"name": "", "description": "", "isPrivate": False, "tokenSource": "managed"},
+        "meta": {"name": "", "description": "", "isPrivate": True, "tokenSource": "managed"},
     }
+
+
+def _is_blank(state: dict[str, Any]) -> bool:
+    """Tell whether a setup holds no user work.
+
+    Older servers wrote the empty setup as not private, so that field does not count.
+
+    Args:
+        state: The draft's wizard state.
+
+    Returns:
+        Whether it is the empty setup.
+    """
+    empty = initial_wizard_state()
+    return {**state, "meta": {**(state.get("meta") or {}), "isPrivate": empty["meta"]["isPrivate"]}} == empty
 
 
 def cloned_wizard_state(payload: dict[str, Any], job_name: str | None = None) -> dict[str, Any]:
@@ -767,7 +782,7 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
                 current = draft_wizard_state(previous)
                 if cloned is not None:
                     # Start asks no approval, so a clone must not erase the user's work unasked (SKY-1164).
-                    if not req.replace and current is not None and current != initial_wizard_state():
+                    if not req.replace and current is not None and not _is_blank(current):
                         return _error("setup_in_progress")
                     state = cloned
                 elif current is None:

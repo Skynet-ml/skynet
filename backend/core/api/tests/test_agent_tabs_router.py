@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -287,6 +288,29 @@ def test_start_clone_over_a_setup_in_progress_needs_replace(client: TestClient, 
     replaced = draft_wizard_state(stores.drafts[_CHAT])
     assert replaced is not None
     assert replaced["meta"]["name"] == "Shown name"
+
+
+def test_the_empty_setup_starts_private_as_in_the_web_app() -> None:
+    """The base of the shared contract cases is the web's start state plus a goal, a source, models and a metric."""
+    contract = Path(__file__).parents[4] / "contracts" / "run-setup" / "cases.json"
+    web = json.loads(contract.read_text(encoding="utf-8"))["base"]
+    state = initial_wizard_state()
+    assert state["meta"] == web["meta"]
+    assert state["meta"]["isPrivate"] is True
+    assert state["inputs"] == web["inputs"]
+
+
+@pytest.mark.parametrize("private", [True, False])
+def test_start_clone_over_an_older_blank_setup_needs_no_replace(
+    client: TestClient, stores: _Stores, private: bool
+) -> None:
+    """Older servers wrote the blank setup as not private. It holds no user work either."""
+    stores.runs["run-1"] = {"payload": _STORED_RUN, "payload_overview": {"name": "Shown name"}}
+    state = initial_wizard_state()
+    state["meta"]["isPrivate"] = private
+    stores.drafts[_CHAT] = setup_draft_payload("alice", state, None)
+    response = client.post("/agent/optimization/start", json={"conversation_id": _CHAT, "clone_from": "run-1"})
+    assert response.json()["status"] == "queued"
 
 
 def test_start_clone_over_the_blank_setup_needs_no_replace(client: TestClient, stores: _Stores) -> None:

@@ -16,6 +16,7 @@ import pytest
 from fastapi import Depends
 from fastmcp import Client, FastMCP
 from pydantic import SecretStr
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from core.api import phone_turn
@@ -767,6 +768,11 @@ async def test_a_phone_turn_saves_the_setup_with_no_page_open(phone: _Phone) -> 
     }
     run = phone.call("POST", f"{_DRAFT}/submit", json=submit, headers={"Idempotency-Key": "k"})
     assert (run.status_code, run.json()["name"]) == (201, "Phone run"), run.text
+    # Nobody chose to publish the run, so it is private, as one that starts in the web app.
+    with Session(phone.setup.engine) as session:
+        job = session.scalars(select(JobModel)).one()
+        assert job.payload is not None
+        assert job.payload["is_private"] is True
 
 
 @pytest.mark.usefixtures("no_embed")
