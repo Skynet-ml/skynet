@@ -178,6 +178,17 @@ struct ComputerNewChatStartTests {
         #expect(world.memory.saved.isEmpty)
     }
 
+    @Test func aSendAfterARefusalHasANewID() async {
+        await world.ready()
+        for number in 0...1 {
+            let send = Task { await model.send() }
+            await link.starts.finish(number, .failure(RelayFailure.refused(code: "folder_not_allowed")))
+            await link.reports.finish(number + 1, .success(.full))
+            await send.value
+        }
+        #expect(Set(link.starts.inputs.map(\.clientTurnID)).count == 2)
+    }
+
     @Test func consentIsOffOnTheServer() async {
         await world.ready()
         await send(.failure(RelayFailure.noConsent))

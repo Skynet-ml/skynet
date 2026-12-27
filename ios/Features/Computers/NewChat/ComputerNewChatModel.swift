@@ -456,6 +456,8 @@ final class ComputerNewChatModel {
             hasConsent = false
         case .refused(let code):
             sending = .no
+            // The computer keeps this result for the id. No chat can start from it any more.
+            turnIDs[start.computerID] = nil
             problem = ComputerNewChatProblem(code: code)
             // The report shows what is gone.
             await load()
