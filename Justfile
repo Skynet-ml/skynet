@@ -143,7 +143,7 @@ check:
         { bash -c "$2"; code=$?; echo "$SECONDS" >"$logs/$1.seconds"; exit "$code"; } >"$logs/$1.log" 2>&1 </dev/null &
         pids+=("$!")
     }
-    check i18n 'python3 scripts/generate_i18n.py --check'
+    check i18n 'python3 scripts/generate_i18n.py --check && python3 scripts/generate_design_tokens.py --check'
     check ruff 'cd backend && {{_dev}}ruff check .'
     check ty 'cd backend && {{_dev}}ty check'
     check typecheck 'cd frontend && npm run typecheck'
@@ -187,8 +187,10 @@ fix:
 # Verify the generated i18n artefacts are in sync with i18n/locales/he.json.
 # Delegates to the script's built-in --check mode (renders artefacts in
 # memory and exits non-zero on drift, without touching the working tree).
+# Also compares design/tokens.json with the web's globals.css.
 check-i18n:
     python3 scripts/generate_i18n.py --check
+    python3 scripts/generate_design_tokens.py --check
 
 info:
     @echo "Project: Skynet"
