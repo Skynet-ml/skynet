@@ -181,6 +181,7 @@
     "admin.forbidden": "執行此操作需要管理員權限。",
     "admin.invalid_username": "用戶名稱唔可以留空。",
     "agent.approval.unknown_call_id": "搵唔到指定 call_id 嘅待批核項目。",
+    "agent.own_key.failed": "你嘅 {provider} 金鑰用唔到。個模型冇用到額度。請喺設定度檢查金鑰，或者揀另一個模型。詳情：{reason}",
     "agent.cli.rollback_unavailable": "呢個供應商唔支援還原對話記錄。請改為開一個新對話。",
     "agent.cli.command_needs_code_mode": "呢個對話係用程式碼模式開始嘅，所以指令冇執行。開啟「程式碼模式」同埋離開「自動」模式，或者先傳送一個普通訊息。",
     "agent.cli.no_plan_mode": "呢個模型冇計劃模式，所以訊息未有傳送。編輯訊息就可以唔用計劃模式傳送，或者揀另一個模型。",

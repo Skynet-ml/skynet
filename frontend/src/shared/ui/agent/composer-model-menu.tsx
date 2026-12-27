@@ -33,7 +33,13 @@ import { toast } from "react-toastify";
 import { startOpenRouterOAuth } from "@/shared/lib/api";
 import { userErrorMessage } from "@/shared/lib/user-error";
 import { Spinner } from "@/shared/ui/spinner";
-import { cachedCatalog, getModelCatalog, getModelFastMode, type ModelFastMode } from "@/shared/lib/model-catalog";
+import {
+  cachedCatalog,
+  getModelCatalog,
+  getModelFastMode,
+  isSavedKeyPick,
+  type ModelFastMode,
+} from "@/shared/lib/model-catalog";
 import { liveEffort } from "@/shared/lib/effort-slider";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import { msg } from "@/shared/lib/messages";
@@ -85,6 +91,11 @@ interface ComposerModelMenuProps {
   models?: CatalogModel[];
   /** Full side-scoped catalog for search and resolving saved selections. */
   allModels?: CatalogModel[];
+  /**
+   * The models of the account's saved keys, which a hosted chat lists next to
+   * the catalog. Each row's id names its key. Empty or absent with no key.
+   */
+  keyModels?: readonly CatalogModel[];
   /**
    * The Mac app side the given list belongs to. A saved pick from the other
    * side is hidden, not cleared, so it comes back when the user switches.
@@ -206,6 +217,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   defaultFlag = "is_default",
   models,
   allModels,
+  keyModels,
   side,
   openRef,
   onAddProvider,
@@ -244,17 +256,26 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
     };
   }, []);
 
-  const available = React.useMemo(
+  const catalogRows = React.useMemo(
     () => (allModels ?? models)?.filter((m) => m.available !== false) ??
       (catalog?.models ?? []).filter((m) => m.available),
     [allModels, models, catalog],
+  );
+  const available = React.useMemo(
+    () => (keyModels?.length ? [...catalogRows, ...keyModels] : catalogRows),
+    [catalogRows, keyModels],
   );
   const sourceModels = allModels ?? models ?? catalog?.models;
   // A saved pick the live catalog no longer lists (a withdrawn model) would
   // name a dead id on the chip. Only judged against a loaded, non-empty
   // catalog so a gateway outage never wipes a valid pick. A pick from the
   // other side is no pick here, but it stays saved for that side.
-  const { unlisted, stale } = menuPickState(savedValue, sourceModels, side);
+  // A hosted pick of a saved key stays also when no key lists it now: without it
+  // the next message would run on credit. The server then names the missing key.
+  const { unlisted, stale } =
+    !side && isSavedKeyPick(savedValue)
+      ? { unlisted: false, stale: false }
+      : menuPickState(savedValue, sourceModels, side);
   const value = savedValue && !unlisted ? savedValue : null;
   React.useEffect(() => {
     if (stale) {
@@ -268,9 +289,9 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   // than an empty menu.
   const featured = React.useMemo(() => {
     if (models) return models.filter((m) => m.available !== false);
-    const rows = available.filter((m) => m.featured);
-    return rows.length ? rows : available.slice(0, FALLBACK_LIST_CAP);
-  }, [models, available]);
+    const rows = catalogRows.filter((m) => m.featured);
+    return rows.length ? rows : catalogRows.slice(0, FALLBACK_LIST_CAP);
+  }, [models, catalogRows]);
   // A previously chosen model outside the shortlist keeps its checkmarked
   // row next time the menu opens.
   const currentExtra =
@@ -282,7 +303,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
   // efforts apply.
   // Until the CLI models are known, the first row is not what a turn with no pick runs.
   const cliKnown = !cliModels || cliModels.state === "ready";
-  const catalogDefault = cliKnown ? menuDefaultModel(models, available, defaultFlag) : null;
+  const catalogDefault = cliKnown ? menuDefaultModel(models, catalogRows, defaultFlag) : null;
   const effective = value ?? catalogDefault?.value ?? null;
   const current = available.find((m) => m.value === effective);
   const displayName = effective
@@ -469,24 +490,38 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
     }
     setSection(next);
   };
+  // Two payers in one list, so each row names its own.
+  const twoPayers = !side && !!keyModels?.length;
+  const payerOf = (m: CatalogModel): string | undefined => {
+    if (!twoPayers || freeConnect) return undefined;
+    return modelSource(m) === "byok"
+      ? msg("agent.model_menu.pays_key", { provider: ownKeyName(m) })
+      : msg("agent.model_menu.pays_credit");
+  };
   const sectionOptions: Record<ModelSection, { label: string; icon: React.ReactNode; tip: string }> = {
     suggested: {
       label: msg("agent.model_menu.tab_suggested"),
       icon: <SealCheck aria-hidden className="size-4 shrink-0" />,
       tip: msg("agent.model_menu.tab_suggested_tip"),
     },
-    all: {
-      label: msg("agent.model_menu.tab_all"),
-      icon: <SquaresFour aria-hidden className="size-4 shrink-0" />,
-      tip: msg("agent.model_menu.tab_all_tip"),
-    },
+    all: twoPayers
+      ? {
+          label: msg(MENU_GROUP_LABELS.credits),
+          icon: <Coins aria-hidden className="size-4 shrink-0" />,
+          tip: msg("agent.model_menu.source_managed_tip"),
+        }
+      : {
+          label: msg("agent.model_menu.tab_all"),
+          icon: <SquaresFour aria-hidden className="size-4 shrink-0" />,
+          tip: msg("agent.model_menu.tab_all_tip"),
+        },
     cli: {
       label: msg("agent.model_menu.source_cli"),
       icon: <TerminalWindow aria-hidden className="size-4 shrink-0" />,
       tip: msg("agent.model_menu.source_cli_tip"),
     },
     byok: {
-      label: msg(MENU_GROUP_LABELS.byok),
+      label: msg(twoPayers ? "agent.model_menu.tab_own_keys" : MENU_GROUP_LABELS.byok),
       icon: <Key aria-hidden className="size-4 shrink-0" />,
       tip: msg("agent.model_menu.source_byok_tip"),
     },
@@ -641,6 +676,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
             <MenuItem
               selected
               label={modelDisplayName(visibleExtra.value, available)}
+              payer={payerOf(visibleExtra)}
               icon={<ProviderLogo slug={modelLogoSlug(visibleExtra.value)} size={24} />}
               keepOpen
               onSelect={() => choose(visibleExtra.value)}
@@ -671,6 +707,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
                 key={m.value}
                 selected={effective === m.value}
                 label={modelDisplayName(m.value, available)}
+                payer={payerOf(m)}
                 icon={
                   // Own-key sections group by key, so each row also shows its model's lab.
                   header && !ownKey ? undefined : (
@@ -942,6 +979,7 @@ const stopRowEvent = (e: React.SyntheticEvent) => e.stopPropagation();
 function MenuItem({
   selected,
   label,
+  payer,
   icon,
   details,
   onSelect,
@@ -951,6 +989,8 @@ function MenuItem({
 }: {
   selected: boolean;
   label: string;
+  /** Who pays for the model, as a second line; absent where one payer is clear. */
+  payer?: string;
   icon?: React.ReactNode;
   /** A managed row's catalog entry: the row shows its stats tip and Artificial Analysis link. */
   details?: CatalogModel;
@@ -979,6 +1019,11 @@ function MenuItem({
         >
           {label}
         </span>
+        {payer && (
+          <span className="truncate text-start text-xs text-muted-foreground" dir="auto">
+            {payer}
+          </span>
+        )}
       </span>
       {details && (
         <span
