@@ -87,6 +87,8 @@ _READ_SECONDS = 2.0
 _REDIS_SECONDS = 2.0
 _GONE = "The events of this turn are gone. Load the chat."
 _EVENT_ID = r"^[0-9a-f]{16}:[0-9]{1,12}$"
+# A store that is down can come back with a log that misses events, so its delete is tried again this often.
+_DROP_SECONDS = 0.5
 
 
 class Entry(NamedTuple):
@@ -512,6 +514,10 @@ async def follower_count(turn_id: str) -> int:
         return 0
 
 
+# The event loop keeps only weak references to its tasks.
+_DROPPING: set[asyncio.Task[None]] = set()
+
+
 class TurnLog:
     """The writer of one turn's log. The turn never waits for the store."""
 
@@ -575,10 +581,22 @@ class TurnLog:
             self._failed = True
             self._pending.clear()
             logger.warning("The event log of a chat turn ended early: %s", type(error).__name__)
-            with contextlib.suppress(Exception):
-                await self._store.drop(self._turn_id)
+            # Not part of the turn, which does not wait for a store that is down.
+            dropping = asyncio.create_task(self._drop())
+            _DROPPING.add(dropping)
+            dropping.add_done_callback(_DROPPING.discard)
         finally:
             self._created.set()
+
+    async def _drop(self) -> None:
+        """Delete the log that misses events. Try again while the store is down, until the log's lease is over."""
+        until = time.monotonic() + LEASE_SECONDS
+        while time.monotonic() < until and not server_stops():
+            try:
+                await self._store.drop(self._turn_id)
+                return
+            except Exception:
+                await asyncio.sleep(_DROP_SECONDS)
 
     def _take(self) -> list[Entry]:
         """Take the next entries to store, and forget the sizes of the ones that leave the log for them.

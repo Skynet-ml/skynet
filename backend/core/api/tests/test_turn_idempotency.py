@@ -556,13 +556,12 @@ async def test_the_stored_history_of_another_users_chat_is_refused(chat: _Runnin
 
 
 @pytest.mark.usefixtures("store")
-@pytest.mark.parametrize("known", [False, True])
 @pytest.mark.parametrize("here", [False, True])
 async def test_the_owner_stops_a_turn_with_only_its_id(
-    chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, here: bool, known: bool
+    chat: _RunningChat, monkeypatch: pytest.MonkeyPatch, here: bool
 ) -> None:
-    """A second tab or a reload knows no steer key. The turn can run in another process, or have no key."""
-    client = _start(chat, steer_key=_KEY if known else None)
+    """A second tab or a reload knows no steer key. The turn can run in another process."""
+    client = _start(chat)
     await client.until("partial")
     assert _KEY not in client.text
     key = f"turn:{client.turn_id}"

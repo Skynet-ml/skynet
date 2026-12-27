@@ -657,10 +657,9 @@ async def test_a_lost_redis_ends_only_the_log(
     rejoined = _follow(chat, client.turn_id, f"{client.events[0][0]}:1")
     await rejoined.end()
     assert rejoined.status == 410
-    # Redis is back, but its log has a gap.
+    # Redis is back, and it still has the log with the gap until the writer deletes it.
     store.fails = None
-    if not before:
-        await store.drop(client.turn_id)
+    await _until(lambda: not turn_events._DROPPING)
     rejoined = _follow(chat, client.turn_id)
     await rejoined.end()
     assert rejoined.status == 410

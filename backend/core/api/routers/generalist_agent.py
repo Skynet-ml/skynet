@@ -762,8 +762,8 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "Whether the turn goes on when the client leaves. Its events then have an ``id``, and ``turn_end`` is the "
             "last one. ``conversation_meta`` names the ``turn_id`` with which a client can follow the turn again. "
-            "It needs a ``steer_key``; Stop and steer also take ``turn:<turn_id>`` as the key of such a turn. A turn "
-            "that is not saved, and the desktop app, ignore it."
+            "It always needs a ``steer_key``. Stop and steer also take ``turn:<turn_id>`` as the key of such a turn. A "
+            "turn that is not saved, and the desktop app, end with their client all the same."
         ),
     )
     client_turn_id: str | None = Field(
