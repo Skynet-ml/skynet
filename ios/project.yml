@@ -1,0 +1,194 @@
+name: Skynet
+options:
+  developmentLanguage: en
+  deploymentTarget:
+    iOS: "18.0"
+# Debug-* and Measure are development builds: they define DEVELOPMENT.
+# SKIP_INSTALL keeps their app out of an archive, so the store cannot get one.
+configs:
+  Debug-Production: debug
+  Release-Production: release
+  Debug-Staging: debug
+  Release-Staging: release
+  Measure: release
+settings:
+  base:
+    # XcodeGen reads the signing team from the environment. Without it the value is empty.
+    DEVELOPMENT_TEAM: ${APPLE_TEAM_ID}
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Empty: no crash reports. scripts/release.mjs sets it.
+    APP_SENTRY_DSN: ""
+  configs:
+    Debug-Production: &development
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG DEVELOPMENT
+      SKIP_INSTALL: true
+    Debug-Staging: *development
+    Measure:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEVELOPMENT
+      SKIP_INSTALL: true
+settingGroups:
+  production:
+    PRODUCT_BUNDLE_IDENTIFIER: com.skynetml.ios
+    APP_DISPLAY_NAME: Skynet
+    APP_URL_SCHEME: skynet-ios
+    APP_API_HOST: api.skynetml.com
+    APP_ENVIRONMENT: production
+  staging:
+    PRODUCT_BUNDLE_IDENTIFIER: com.skynetml.ios.staging
+    APP_DISPLAY_NAME: Skynet Staging
+    APP_URL_SCHEME: skynet-ios-staging
+    APP_API_HOST: api-staging.skynetml.com
+    APP_ENVIRONMENT: staging
+packages:
+  SkynetCore:
+    path: Packages/SkynetCore
+  SkynetUI:
+    path: Packages/SkynetUI
+  SkynetAPI:
+    path: Packages/SkynetAPI
+  Sentry:
+    url: https://github.com/getsentry/sentry-cocoa
+    exactVersion: 9.38.0
+targets:
+  Skynet:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+        excludes: ["**/*.md"]
+      - path: Features
+        optional: true
+        excludes: ["**/*.md"]
+    dependencies:
+      - package: SkynetCore
+      - package: SkynetUI
+      - package: SkynetAPI
+      - package: Sentry
+    info:
+      path: App/Generated/Info.plist
+      properties:
+        CFBundleDisplayName: $(APP_DISPLAY_NAME)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: $(PRODUCT_BUNDLE_IDENTIFIER)
+            CFBundleURLSchemes: [$(APP_URL_SCHEME)]
+        SkynetAPIHost: $(APP_API_HOST)
+        SkynetURLScheme: $(APP_URL_SCHEME)
+        SkynetEnvironment: $(APP_ENVIRONMENT)
+        SkynetSentryDSN: $(APP_SENTRY_DSN)
+        # The app uses only HTTPS now. The owner must confirm this answer before the first upload,
+        # and again before the first build with remote control: that adds end-to-end encryption.
+        ITSAppUsesNonExemptEncryption: false
+        # The command key of remote control asks for Face ID.
+        NSFaceIDUsageDescription: Skynet uses Face ID to approve commands on your computer.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # An iPhone limits CADisplayLink to 60 Hz without this key.
+        CADisableMinimumFrameDurationOnPhone: true
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+      configs:
+        Debug-Production:
+          groups: [production]
+        Release-Production:
+          groups: [production]
+        Debug-Staging:
+          groups: [staging]
+        Release-Staging:
+          groups: [staging]
+        Measure:
+          groups: [staging]
+  SkynetTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: Tests
+        optional: true
+        # Tests/Smoke is in the target SkynetSmokeTests.
+        excludes: ["Smoke/**", "**/*.md"]
+    dependencies:
+      - target: Skynet
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.skynetml.ios.tests
+        GENERATE_INFOPLIST_FILE: true
+        TARGETED_DEVICE_FAMILY: "1"
+  SkynetSmokeTests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: Tests/Smoke
+    dependencies:
+      - target: Skynet
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.skynetml.ios.smoke-tests
+        GENERATE_INFOPLIST_FILE: true
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  Skynet:
+    build:
+      targets:
+        Skynet: all
+        SkynetTests: [test]
+        SkynetSmokeTests: [test]
+    run:
+      config: Debug-Production
+    test:
+      config: Debug-Production
+      targets:
+        - SkynetTests
+        - SkynetSmokeTests
+        # On Linux these tests use swift-crypto. Here they check CryptoKit with the same vectors.
+        - package: SkynetCore/SkynetCoreTests
+    profile:
+      config: Release-Production
+    analyze:
+      config: Debug-Production
+    archive:
+      config: Release-Production
+  Skynet-Staging:
+    build:
+      targets:
+        Skynet: all
+        SkynetTests: [test]
+        SkynetSmokeTests: [test]
+    run:
+      config: Debug-Staging
+    test:
+      config: Debug-Staging
+      targets:
+        - SkynetTests
+        - SkynetSmokeTests
+        # On Linux these tests use swift-crypto. Here they check CryptoKit with the same vectors.
+        - package: SkynetCore/SkynetCoreTests
+    profile:
+      config: Release-Staging
+    analyze:
+      config: Debug-Staging
+    archive:
+      config: Release-Staging
+  # Runs the optimized build with the measurement screen, without a debugger.
+  Skynet-Measure:
+    build:
+      targets:
+        Skynet: [run, profile]
+    run:
+      config: Measure
+      debugEnabled: false
+    test:
+      config: Debug-Staging
+    profile:
+      config: Measure
+    analyze:
+      config: Debug-Staging
+    archive:
+      config: Release-Staging
