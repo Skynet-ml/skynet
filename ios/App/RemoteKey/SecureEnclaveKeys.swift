@@ -45,7 +45,9 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
     nonisolated let dataRepresentation: Data
     nonisolated let publicKey: Data
     private var opened: (context: LAContext, until: ContinuousClock.Instant)?
-    private var watchers: [Task<Void, Never>] = []
+    private var timer: Task<Void, Never>?
+    private var observers: [any NSObjectProtocol] = []
+    private var endCount = 0
 
     init() throws {
         try self.init(key: .init(accessControl: accessControl(flags: [.privateKeyUsage, .userPresence])))
@@ -63,34 +65,55 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
     /// Asks for Face ID or the passcode when the person opens a computer.
     func open(reason: String) async throws {
         end()
+        let endsBefore = endCount
         // Counts from before the question, so the time on the screen is not extra.
         let until = ContinuousClock.now + Self.maxOpenTime
-        let context = try await Self.authenticate(reason: reason)
-        end()
+        // From before the question too: a notice that comes during it must not get lost.
+        // The lock notice can come after iOS suspends the app, so the move to the background also ends the use.
+        // The Face ID question does not move the app to the background.
+        observers = [
+            UIApplication.didEnterBackgroundNotification,
+            UIApplication.protectedDataWillBecomeUnavailableNotification,
+        ].map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                Task { await self?.end() }
+            }
+        }
+        let context: LAContext
+        do {
+            context = try await Self.authenticate(reason: reason)
+        } catch {
+            if endCount == endsBefore { end() }
+            throw error
+        }
+        // An `end` or another `open` during the question wins over its answer.
+        guard endCount == endsBefore else {
+            context.invalidate()
+            throw SecureEnclaveKeyError.locked
+        }
         opened = (context, until)
-        watchers = [
-            Task { [weak self] in
-                try? await Task.sleep(until: until, clock: .continuous)
-                if !Task.isCancelled { await self?.end() }
-            },
-            // The lock notice can come after iOS suspends the app, so the move to the background also ends the use.
-            // The Face ID question does not move the app to the background.
-            watch(UIApplication.didEnterBackgroundNotification),
-            watch(UIApplication.protectedDataWillBecomeUnavailableNotification),
-        ]
+        timer = Task { [weak self] in
+            try? await Task.sleep(until: until, clock: .continuous)
+            if !Task.isCancelled { await self?.end() }
+        }
     }
 
     /// Stops the use of the key until the next `open`.
     func end() {
+        endCount += 1
         opened?.context.invalidate()
         opened = nil
-        for watcher in watchers { watcher.cancel() }
-        watchers = []
+        timer?.cancel()
+        timer = nil
+        for observer in observers { NotificationCenter.default.removeObserver(observer) }
+        observers = []
     }
 
     /// Signs while the key is open.
     func signature(for data: Data) async throws -> Data {
-        guard let opened, ContinuousClock.now < opened.until else {
+        // With nothing open, `end` would also stop a question that is on the screen.
+        guard let opened else { throw SecureEnclaveKeyError.locked }
+        guard ContinuousClock.now < opened.until else {
             end()
             throw SecureEnclaveKeyError.locked
         }
@@ -102,12 +125,6 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
         let context = try await Self.authenticate(reason: reason)
         defer { context.invalidate() }
         return try sign(data, context: context)
-    }
-
-    private func watch(_ name: Notification.Name) -> Task<Void, Never> {
-        Task { [weak self] in
-            for await _ in NotificationCenter.default.notifications(named: name).map({ _ in }) { await self?.end() }
-        }
     }
 
     private func sign(_ data: Data, context: LAContext) throws -> Data {

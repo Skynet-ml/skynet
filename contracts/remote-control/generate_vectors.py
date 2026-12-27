@@ -37,6 +37,10 @@ PHONE_NAMES = [
     ("\U0001f4f1" * 70, "\U0001f4f1" * 64),
     ("a" * 63 + " b", "a" * 63),
     ("\u3164Dana\u2800 \u2764\ufe0f\U000e0100", "Dana \u2764"),
+    ("a\u2065\ufff0\U000e0080\U000e0fffb", "ab"),
+    ("\u2065 \U000e0080", ""),
+    ("\u0301" * 3, ""),
+    ("\u0301" * 64 + "a", ""),
 ]
 BODY_TO_COMPUTER = '{"text":"שלום from the phone"}'.encode()
 BODY_TO_PHONE = b'{"text":"hello from the computer"}'
@@ -1014,6 +1018,10 @@ def qr_text_cases(text: str) -> list[dict[str, Any]]:
     cases = [
         ("valid", text, None),
         ("newer version", f"skynet-pair:2:{computer_id}:{secret}", "update_phone"),
+        ("newer version with more fields", f"skynet-pair:2:{computer_id}:{secret}:more", "update_phone"),
+        ("newer version with fewer fields", "skynet-pair:2:other", "update_phone"),
+        ("name only", "skynet-pair", "bad_code"),
+        ("too many fields", f"{text}:more", "bad_code"),
         ("version zero", f"skynet-pair:0:{computer_id}:{secret}", "bad_code"),
         ("version with a zero in front", f"skynet-pair:01:{computer_id}:{secret}", "bad_code"),
         ("version with a sign", f"skynet-pair:+1:{computer_id}:{secret}", "bad_code"),

@@ -45,3 +45,14 @@ async def test_the_full_document_is_built_one_time_and_not_on_the_event_loop(app
     assert on_loop == [False]
     assert full.json() == again.json() == app.openapi()
     assert [public.status_code, head.status_code] == [200, 200]
+
+
+def test_the_document_has_no_route_of_phone_control(app_client) -> None:
+    """The routes for the limits of phone control exist, but no document lists them (SKY-1739).
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    client = app_client[0]
+    assert client.get("/local/remote-control").status_code in {401, 404}
+    assert "remote-control" not in client.get("/openapi.json").text

@@ -314,7 +314,8 @@ def test_no_allow_stores_nothing(clock: SimpleNamespace) -> None:
     pair = computer()
     refused("wrong_state", pair.allow)
     asked = pair.receive_request(VECTORS["pairing"]["request"])
-    assert set(vars(asked)) == {"phone_name", "digits", "reveal"}
+    assert set(vars(asked)) == {"phone_id", "phone_name", "digits", "reveal"}
+    assert asked.phone_id == VECTORS["pairing"]["phone_id"]
     phone = vectors.PhonePairing(vectors.SECRET)
     phone.request(pair.offer())
     phone.digits(asked.reveal)
@@ -416,6 +417,7 @@ def test_names_that_swift_cleans_are_accepted(case: dict[str, str]) -> None:
     Args:
         case: A typed name and its clean form.
     """
-    assert pairing._read_phone_name(case["clean"]) == case["clean"]
+    if case["clean"]:
+        assert pairing._read_phone_name(case["clean"]) == case["clean"]
     if case["typed"] != case["clean"]:
         refused("malformed", pairing._read_phone_name, case["typed"])

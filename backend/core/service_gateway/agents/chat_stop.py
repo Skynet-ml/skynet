@@ -139,6 +139,27 @@ def stop_turn(owner: str, steer_key: str) -> bool:
     return bool(turns)
 
 
+def stop_ending(end: TurnEnd) -> bool:
+    """Stop the one turn that has this end, also a turn with no steer key.
+
+    Args:
+        end: The end of the turn.
+
+    Returns:
+        Whether the turn runs here.
+    """
+    with _TURNS_LOCK:
+        turns = [turn for turn in _TURNS if turn.end is end]
+    for turn in turns:
+        turn.stop()
+    return bool(turns)
+
+
+def turn_runs() -> bool:
+    """Tell whether this process streams any turn now."""
+    return bool(_TURNS)
+
+
 def lose_turns() -> None:
     """Record on every turn that the app closes, when the stop signal arrives. It stops no turn."""
     # No lock: the signal handler can interrupt the thread that holds it. The copy is safe against other threads.
