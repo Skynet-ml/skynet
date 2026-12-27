@@ -115,7 +115,14 @@ final class ComputerAttachmentUploads {
         start()
     }
 
-    /// Empties the draft: the message is sent, or the chat closes.
+    /// Takes out the files that went with a message.
+    func remove(mediaIDs: [String]) {
+        for item in items {
+            if case .ready(let mediaID) = item.phase, mediaIDs.contains(mediaID) { remove(item.id) }
+        }
+    }
+
+    /// Empties the draft when the chat closes.
     func removeAll() {
         for item in items { remove(item.id) }
     }

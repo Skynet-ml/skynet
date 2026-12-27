@@ -202,6 +202,18 @@ private func wait(
         #expect(!FileManager.default.fileExists(atPath: first.url.path))
     }
 
+    @Test func onlyTheFilesThatWentLeaveTheDraft() async throws {
+        let uploads = uploads()
+        uploads.add([try makeFile("first.txt", Data("abc".utf8))])
+        try await wait { uploads.isReady }
+        let sent = uploads.mediaIDs
+        uploads.add([try makeFile("second.txt", Data("def".utf8))])
+        uploads.remove(mediaIDs: sent)
+        #expect(uploads.items.map(\.name) == ["second.txt"])
+        try await wait { uploads.isReady }
+        #expect(uploads.mediaIDs.count == 1 && uploads.mediaIDs != sent)
+    }
+
     @Test func cancelDuringTheBeginLeavesNoOpenTransfer() async throws {
         let uploads = uploads()
         await computer.hold(at: .begin)
