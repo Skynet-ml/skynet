@@ -1316,7 +1316,7 @@ class Result:
     body: Mapping[str, Any] = field(default_factory=dict, repr=False)
     reason: str = ""
     message: str = ""
-    # A log can keep only the code and ids, so the body of a repeat can miss fields.
+    # A log keeps the code, the reason and the ids. It can drop the rest, so the body of a repeat can miss fields.
     repeated: bool = False
 
 
@@ -1354,7 +1354,7 @@ class CommandLog(Protocol):
         ...
 
     def finish(self, phone_id: str, command_id: str, result: Result) -> None:
-        """Store the result after the work.
+        """Store the result after the work: at least the code, the reason and the ids, which :data:`STATUS` needs.
 
         Args:
             phone_id: The phone.

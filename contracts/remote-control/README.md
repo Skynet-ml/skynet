@@ -278,7 +278,7 @@ no chat, so nobody can run it. `earlier_result` never returns `None` for it.
 | The id is | In time | Too late |
 | --- | --- | --- |
 | new | Do the work, then store the result | `expired`. No work, and no entry in the log. |
-| known, and the content is the same | The first result, with `repeated` true. The store can keep only the code and ids, so the body can miss fields. | The same |
+| known, and the content is the same | The first result, with `repeated` true. The store keeps the code, the reason and the ids. It can drop the rest, so the body can miss fields. | The same |
 | known, and the content is not the same | `command_changed` | The same |
 | known, and the work still runs | `in_progress` | The same |
 | known, and the app stopped before the result | `result_unknown`. The work does not run again. | The same |
