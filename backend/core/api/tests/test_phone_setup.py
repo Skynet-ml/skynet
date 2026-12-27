@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import secrets
+import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -45,7 +47,17 @@ from core.storage.usage import StorageUsage
 from .test_desktop_link import _code, _domain_error_json
 from .test_phone_auth import ALICE, FORMS, REFUSED, _headers, _mac, _phone
 from .test_protected_submissions import harness
-from .test_setup_draft_submit import _CONTRACT, _KEY, _SERVICES, _offered_sandboxes, _save_key, _Setup, _state, setup
+from .test_setup_draft_submit import (
+    _CONTRACT,
+    _CONTRACTS,
+    _KEY,
+    _SERVICES,
+    _offered_sandboxes,
+    _save_key,
+    _Setup,
+    _state,
+    setup,
+)
 
 __all__ = ["_offered_sandboxes", "harness", "setup"]
 
@@ -824,7 +836,10 @@ def test_a_new_source_drops_the_files_of_the_old_one() -> None:
     """The patch follows the web form: another repository or branch drops the draft files and the pinned commit."""
     state = _state(workspace={"files": {"a.py": "1"}, "filesBase": "b" * 40})
     state["task"]["repo"] |= {"commit": "c" * 40, "createdBySkynet": True}
-    moved, fields = apply_wizard_patch(state, {"repository": "example/other", "repo_branch": "dev", "seed": 3})
+    moved, fields, skipped = apply_wizard_patch(
+        state, {"repository": "example/other", "repo_branch": "dev", "seed": 3, "screen_notes": []}
+    )
+    assert skipped == ["seed"]
     repo = moved["task"]["repo"]
     assert (repo["repository"], repo["branch"], repo["commit"], repo["createdBySkynet"]) == (
         "example/other",
@@ -835,11 +850,12 @@ def test_a_new_source_drops_the_files_of_the_old_one() -> None:
     assert moved["workspace"]["files"] == {}
     assert "filesBase" not in moved["workspace"]
     assert fields == ["repository", "repo_branch"]
-    same, _ = apply_wizard_patch(state, {"repository": "example/site"})
+    same, _, _ = apply_wizard_patch(state, {"repository": "example/site"})
     assert same == state
     folder = _state()
     folder["task"]["repo"]["localPath"] = "/work"
-    assert apply_wizard_patch(folder, {"repository": "example/other", "repo_branch": "x"}) == (folder, [])
+    both = {"repository": "example/other", "repo_branch": "x"}
+    assert apply_wizard_patch(folder, both) == (folder, [], ["repository", "repo_branch"])
 
 
 def test_a_key_replay_comes_before_the_revision_the_lease_and_the_balance(phone: _Phone) -> None:
@@ -866,3 +882,91 @@ def test_a_key_replay_comes_before_the_revision_the_lease_and_the_balance(phone:
     again = phone.call("POST", f"{_DRAFT}/submit", json=submit, headers={"Idempotency-Key": "k"})
     assert (again.status_code, again.json()["optimization_id"]) == (201, first.json()["optimization_id"])
     assert phone.setup.row_of("phone-chat", ALICE).deleted is False
+
+
+_AGENT = json.loads((_CONTRACTS / "agent-patch.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("case", _AGENT["cases"], ids=lambda case: case["name"])
+def test_an_agent_patch_gives_the_setup_of_the_open_page(case: dict[str, Any]) -> None:
+    """The server's mapping gives the result that the TypeScript test gets from the web handler."""
+    state = _state(**case.get("state", {}))
+    before = copy.deepcopy(state)
+    after, fields, skipped = apply_wizard_patch(state, case["patch"])
+    assert {part: value for part, value in after.items() if value != before[part]} == case["result"]
+    assert (sorted(fields), skipped) == (sorted(case["patch"]), [])
+    assert state == before
+
+
+def test_the_server_saves_or_names_each_key_of_the_open_page() -> None:
+    """A key that the web handler applies is in a case, or the server says that it did not save it."""
+    covered = {key for case in _AGENT["cases"] for key in case["patch"]}
+    assert covered == set(_AGENT["keys"]) - set(_AGENT["notSavedByServer"])
+    unsaved = dict.fromkeys(_AGENT["notSavedByServer"], "x")
+    assert apply_wizard_patch(_state(), unsaved)[1:] == ([], _AGENT["notSavedByServer"])
+    wrong = {"task_objective": 3, "optimizer_choice": "other", "max_cost_cents": -1, "workspace_files": {"a": 1}}
+    assert apply_wizard_patch(_state(), wrong) == (_state(), [], list(wrong))
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_the_phone_learns_what_the_turn_did_not_save(phone: _Phone) -> None:
+    """The result names each such field, also when the patch has no other one, and the agent's tool refuses a dataset."""
+    results = await _turn(phone, {"task_background": "b", "input_fields": ["q"]}, {"expected_field": "a"})
+    assert [result["setup_draft"] for result in results] == [
+        {"revision": 1, "fields": ["task_background"], "skipped": ["input_fields"]},
+        {"revision": 1, "fields": [], "skipped": ["expected_field"]},
+    ]
+    refused = phone.call("POST", "/wizard/update", json={"staged_dataset_id": "st-1"})
+    assert (refused.status_code, _code(refused)) == REFUSED
+    web = phone.client.post("/wizard/update", json={"staged_dataset_id": "st-1"}, headers=phone.other)
+    assert web.json() == {"wizard_state": {"staged_dataset_id": "st-1"}}
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_file_that_the_agent_deletes_leaves_the_draft(phone: _Phone) -> None:
+    """The agent's delete is saved, and the phone itself still cannot add one."""
+    base = "a" * 40
+    results = await _turn(
+        phone,
+        {"workspace_files": {"notes.md": "n", "src/a.py": "A = 1"}, "workspace_base": base},
+        {"workspace_deleted": ["notes.md"], "workspace_base": base},
+        {"workspace_files": {"notes.md": "again"}, "workspace_base": base},
+    )
+    assert [result["setup_draft"]["revision"] for result in results] == [1, 2, 3]
+    assert results[1]["setup_draft"]["fields"] == ["workspace_deleted", "workspace_base"]
+    workspace = _stored(phone)["workspace"]
+    assert (workspace["files"], workspace["deleted"]) == ({"notes.md": "again", "src/a.py": "A = 1"}, [])
+    seen = _phone_state(phone)
+    seen["workspace"]["deleted"] = ["src/b.py"]
+    assert phone.save(seen).status_code == 403
+
+
+@pytest.mark.usefixtures("no_embed")
+@pytest.mark.parametrize("holder", [None, "phone-1"])
+async def test_a_turn_that_is_cancelled_in_a_save_leaves_no_agent_lease(
+    phone: _Phone, monkeypatch: pytest.MonkeyPatch, holder: str | None
+) -> None:
+    """The end of the turn waits for the running save and frees only the lease that the save took."""
+    if holder:
+        phone.call("POST", f"{_DRAFT}/lock", json={**_CHAT, "writer": holder})
+    running, go_on, ended = threading.Event(), threading.Event(), threading.Event()
+    real = agent_mod.save_turn_patch
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        """Save only after the turn was cancelled."""
+        running.set()
+        go_on.wait(timeout=10)
+        try:
+            return real(*args, **kwargs)
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(agent_mod, "save_turn_patch", slow)
+    task = asyncio.create_task(_turn(phone, _PATCH))
+    assert await asyncio.to_thread(running.wait, 10)
+    task.cancel()
+    asyncio.get_running_loop().call_later(0.2, go_on.set)
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert await asyncio.to_thread(ended.wait, 10)
+    assert phone.setup.row_of("phone-chat", ALICE).lock_client_id == holder

@@ -351,27 +351,32 @@ def keep_hidden_parts(values: Mapping[str, str], stored: Mapping[str, str]) -> d
 
 
 def check_phone_patch(patch: Mapping[str, Any]) -> None:
-    """Refuse a wizard patch from a phone turn that holds a credential or an endpoint.
+    """Refuse a wizard patch from a phone turn that holds a credential, an endpoint or a staged dataset.
 
-    The other parts that a phone may not add have no field in a patch.
+    The server cannot save a staged dataset, because the open page reads its
+    rows and columns; the refusal tells the agent. The other parts that a phone may not add have no field in a patch.
 
     Args:
         patch: The ``wizard_state`` patch of ``POST /wizard/update``.
 
     Raises:
-        DomainError: 403 ``auth.phone_route_not_allowed`` for such a model config.
+        DomainError: 403 ``auth.phone_route_not_allowed`` for such a patch.
     """
+    if "staged_dataset_id" in patch:
+        raise DomainError("auth.phone_route_not_allowed", status=403)
     for name in ("model_config", "reflection_model_config"):
         if _safe_model(patch.get(name)) != patch.get(name):
             raise DomainError("auth.phone_route_not_allowed", status=403)
 
 
-def check_phone_draft(values: Mapping[str, str], stored: Mapping[str, str]) -> None:
+def check_phone_draft(values: Mapping[str, str], stored: Mapping[str, str], *, agent_deletes: bool = False) -> None:
     """Refuse a save from a phone that adds a credential or a part that a phone may not use.
 
     Args:
         values: The values that the phone sends.
         stored: The values of the draft now; empty when there is none.
+        agent_deletes: Whether the save is the server's own, with the list of
+            files that the agent deleted in this turn.
 
     Raises:
         DomainError: 403 ``auth.phone_route_not_allowed`` for a session that
@@ -382,10 +387,13 @@ def check_phone_draft(values: Mapping[str, str], stored: Mapping[str, str]) -> N
     known = session is not None and set(values) <= {WIZARD_SESSION_KEY, WIZARD_SCREEN_KEY}
     if session is not None and known and _safe_session(session) == session:
         before = _guarded_parts(stored)
+        parts = _guarded_parts(values)
+        if agent_deletes:
+            parts.pop("deleted", None)
         # The person types a secret's value in the web app, and it goes to the hosts that the entry names. So a
         # phone can remove an entry but not change one.
         known_secrets = _stored_secrets(stored)
-        if all(part == before.get(name) for name, part in _guarded_parts(values).items()) and all(
+        if all(part == before.get(name) for name, part in parts.items()) and all(
             entry in known_secrets for entry in _stored_secrets(values)
         ):
             return

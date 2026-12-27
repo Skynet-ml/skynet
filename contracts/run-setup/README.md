@@ -7,19 +7,25 @@ The browser and the server both turn a wizard setup into the body of
   wizard state. Each case merges its `state` parts over the same parts of
   `base`. The other keys are what the browser adds: the payments, the saved
   secrets, the repository's own files, the sandbox providers and the limit.
+- `agent-patch.json`: patches of the setup agent and the setup that each one
+  gives. `keys` lists each key that the open page applies. `notSavedByServer`
+  lists the keys that need the page.
 - `draft-fields.json`: each field that a draft can hold.
 
 Readers:
 
-- TypeScript: `frontend/src/features/submit/lib/repo-run.contract.test.ts`
-- Python: `backend/core/api/tests/test_setup_draft_submit.py`
+- TypeScript: `frontend/src/features/submit/lib/repo-run.contract.test.ts` and
+  `frontend/src/features/submit/hooks/agent-patch.contract.test.ts`
+- Python: `backend/core/api/tests/test_setup_draft_submit.py` and
+  `backend/core/api/tests/test_phone_setup.py`
 
 ## The draft of a phone chat
 
 The agent's tools return a `wizard_state` patch. In a web or Mac chat, the open
 page applies the patch and saves the draft. In a phone chat, the server applies
 it to the stored draft (`backend/core/api/phone_turn.py`). The tool result then
-has `setup_draft` with the new `revision` and the saved `fields`. The result has
+has `setup_draft` with the new `revision` and the saved `fields`. `skipped` names
+each setup field that the server did not save. The result has
 no `setup_draft` when an open page holds the edit lease, because that page keeps
 its own setup.
 

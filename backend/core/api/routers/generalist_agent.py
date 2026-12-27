@@ -3221,6 +3221,8 @@ async def _wrap_with_persistence(
     lease_lock = threading.Lock()
     lease_started = False
     lease_closed = False
+    # A phone turn's save can take the lease in its thread, after a cancel read ``lease_started``.
+    patch_saved = False
     # The last delete of the draft before this turn's first tool, so a save never brings back a submitted setup.
     setup_deleted: int | None = None
 
@@ -3282,9 +3284,11 @@ async def _wrap_with_persistence(
         Returns:
             As :func:`_save_patch_sync`.
         """
+        nonlocal patch_saved
         patch = result.get("wizard_state") if isinstance(result, dict) else None
         if phone_owner is None or job_store is None or not conversation_id or not isinstance(patch, dict):
             return None
+        patch_saved = True
         try:
             return await asyncio.to_thread(_save_patch_sync, phone_owner, patch)
         except DomainError as error:
@@ -3365,9 +3369,9 @@ async def _wrap_with_persistence(
         nonlocal tracking
         if beat_task is not None:
             beat_task.cancel()
-        # A cancel can land while the first hold still runs in its thread, so
-        # the release keys on the start: it waits for that hold, then frees it.
-        release = lease_started and not lease_closed
+        # A cancel can land while the first hold or a phone's save still runs in its thread, so
+        # the release keys on the start: it waits for that thread, then frees the agent's lease only.
+        release = (lease_started or patch_saved) and not lease_closed
         end_activity = tracking
         tracking = False
         if not (release or end_activity):

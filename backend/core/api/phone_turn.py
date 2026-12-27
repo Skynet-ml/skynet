@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -32,7 +32,7 @@ from .phone_setup import (
     merged_model,
     phone_draft_values,
 )
-from .routers.agent_tabs import draft_wizard_state, initial_wizard_state, lock_setup_draft_row
+from .routers.agent_tabs import _OPTIMIZER_CHOICES, draft_wizard_state, initial_wizard_state, lock_setup_draft_row
 from .routers.setup_draft import (
     AGENT_CLIENT_ID,
     AGENT_SETUP_LEASE_SECONDS,
@@ -43,108 +43,196 @@ from .routers.setup_draft import (
     save_chat_setup_draft,
 )
 
-# Patch field -> (part of the wizard state, its field, the type of its value).
-_PLAIN_FIELDS: dict[str, tuple[str, str, type]] = {
-    "job_name": ("meta", "name", str),
-    "job_description": ("meta", "description", str),
-    "is_private": ("meta", "isPrivate", bool),
-    "task_objective": ("task", "objective", str),
-    "task_background": ("task", "background", str),
-    "data_mode": ("inputs", "mode", str),
-    "split_fractions": ("inputs", "split", dict),
-    "shuffle": ("inputs", "shuffle", bool),
-    "optimizer_choice": ("optimizer", "choice", str),
-    "run_code": ("workspace", "runCode", str),
-    "metric_code": ("workspace", "metricCode", str),
-    "workspace_base": ("workspace", "filesBase", str),
+
+def _is_text(value: Any) -> bool:
+    """Tell whether a patch value is text."""
+    return isinstance(value, str)
+
+
+def _is_flag(value: Any) -> bool:
+    """Tell whether a patch value is true or false."""
+    return isinstance(value, bool)
+
+
+def _is_limit(value: Any) -> bool:
+    """Tell whether a patch value is a spending limit in cents, or ``None`` for no limit."""
+    return value is None or (isinstance(value, int) and not isinstance(value, bool) and value > 0)
+
+
+def _is_split(value: Any) -> bool:
+    """Tell whether a patch value holds the three shares of a split."""
+    shares = [value.get(name) for name in ("train", "val", "test")] if isinstance(value, dict) else [None]
+    return all(isinstance(share, int | float) and not isinstance(share, bool) for share in shares)
+
+
+# Patch field -> (part of the wizard state, its field, the check of its value). The checks are those of
+# ``extractWizardPatch`` in frontend/src/features/agent-panel/hooks/use-wizard-state.tsx.
+_PLAIN_FIELDS: dict[str, tuple[str, str, Callable[[Any], bool]]] = {
+    "job_name": ("meta", "name", _is_text),
+    "job_description": ("meta", "description", _is_text),
+    "is_private": ("meta", "isPrivate", _is_flag),
+    "task_objective": ("task", "objective", _is_text),
+    "task_background": ("task", "background", _is_text),
+    "data_mode": ("inputs", "mode", lambda value: value in ("single", "pairs")),
+    "split_fractions": ("inputs", "split", _is_split),
+    "shuffle": ("inputs", "shuffle", _is_flag),
+    "optimizer_choice": ("optimizer", "choice", lambda value: value in _OPTIMIZER_CHOICES),
+    "max_cost_cents": ("optimizer", "maxCostCents", _is_limit),
+    "run_code": ("workspace", "runCode", _is_text),
+    "metric_code": ("workspace", "metricCode", _is_text),
+    "workspace_base": ("workspace", "filesBase", lambda value: _is_text(value) and value != ""),
 }
 _MODEL_FIELDS = {"model_config": "taskModel", "reflection_model_config": "reflectionModel"}
+# The two files that every workspace has, with their own field (``writeWorkspaceFile`` in wizard-v2.ts).
+_FIXED_FILES = {"run.py": "runCode", "metric.py": "metricCode"}
+# What a tool tells the agent's next step. No page writes it to the setup.
+_NOT_SETUP = frozenset(
+    {"dataset_ready", "columns_configured", "model_configured", "dataset_columns", "screen_notes", "optimizer_name"}
+)
 
 
-def _patch_repository(state: dict[str, Any], patch: Mapping[str, Any]) -> list[str]:
-    """Apply a repository and branch, as the web form's ``withRepository``, ``withBranch`` and ``withTaskPatch`` do.
+def _patch_source(state: dict[str, Any], *, repository: str | None = None, branch: str | None = None) -> bool:
+    """Apply a repository or a branch, as the web form's ``withRepository``, ``withBranch`` and ``withTaskPatch`` do.
 
     Args:
         state: The state, changed in place. Its parts are own copies.
-        patch: The agent's patch.
+        repository: The repository, or ``None`` for no change.
+        branch: The branch, or ``None`` for no change.
 
     Returns:
-        The fields that the patch wrote; none for a local folder.
+        False for a local folder, which the agent cannot swap for a repository.
     """
     repo = dict(state["task"].get("repo") or {})
-    before = [repo.get(name) or "" for name in ("repository", "branch", "commit")]
-    fields = []
-    # The person picked a folder; the agent cannot swap it for a repository.
     if repo.get("localPath") is not None:
-        return fields
-    repository, branch = patch.get("repository"), patch.get("repo_branch")
-    if isinstance(repository, str) and repository:
-        fields.append("repository")
-        if repository != repo.get("repository"):
-            repo |= {"repository": repository, "branch": "", "commit": ""}
-            if repo.get("createdBySkynet"):
-                repo["createdBySkynet"] = False
-    if isinstance(branch, str):
-        fields.append("repo_branch")
-        if branch != (repo.get("branch") or "") or repo.get("commit"):
-            repo |= {"branch": branch, "commit": ""}
+        return False
+
+    def source() -> list[str]:
+        """Name the tree that the run starts from."""
+        return [str(repo.get(name) or "").strip() for name in ("repository", "branch", "commit")]
+
+    before = source()
+    if repository is not None and repository != repo.get("repository"):
+        repo |= {"repository": repository, "branch": "", "commit": ""}
+        if repo.get("createdBySkynet"):
+            repo["createdBySkynet"] = False
+    if branch is not None and (branch != (repo.get("branch") or "") or repo.get("commit")):
+        repo |= {"branch": branch, "commit": ""}
     state["task"]["repo"] = repo
-    if before != [repo.get(name) or "" for name in ("repository", "branch", "commit")]:
+    workspace = state["workspace"]
+    if before != source() and (workspace.get("files") or workspace.get("deleted")):
         # Each draft file is a whole copy from the old tree, so on another tree it would undo changes.
-        workspace = state["workspace"]
         workspace["files"] = {}
         workspace.pop("filesBase", None)
         workspace.pop("deleted", None)
-    return fields
+    return True
 
 
-def apply_wizard_patch(state: Mapping[str, Any], patch: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+def _write_file(workspace: dict[str, Any], path: str, text: str) -> None:
+    """Write one draft file, as the web form's ``writeWorkspaceFile`` does.
+
+    Args:
+        workspace: The workspace part, changed in place.
+        path: The file's path.
+        text: The whole text.
+    """
+    if path in _FIXED_FILES:
+        workspace[_FIXED_FILES[path]] = text
+        return
+    workspace["files"] = {**(workspace.get("files") or {}), path: text}
+    # A written file is no longer deleted.
+    if path in (workspace.get("deleted") or []):
+        workspace["deleted"] = [other for other in workspace["deleted"] if other != path]
+
+
+def _delete_files(workspace: dict[str, Any], paths: list[str]) -> None:
+    """Take the agent's whole list of deleted files, as the web page does.
+
+    Args:
+        workspace: The workspace part, changed in place.
+        paths: Every path that the agent's shell deleted.
+    """
+    workspace["deleted"] = list(paths)
+    files = workspace.get("files") or {}
+    left = {path: text for path, text in files.items() if path not in paths or path in _FIXED_FILES}
+    if len(left) != len(files):
+        workspace["files"] = left
+        if not left and not paths:
+            workspace.pop("filesBase", None)
+
+
+def _apply_key(state: dict[str, Any], patch: Mapping[str, Any], key: str) -> bool:
+    """Apply one key of a patch.
+
+    Args:
+        state: The state, changed in place. Its parts are own copies.
+        patch: The whole patch.
+        key: The key.
+
+    Returns:
+        False when the server cannot save this key or its value.
+    """
+    value, optimizer, workspace = patch[key], state["optimizer"], state["workspace"]
+    if key == "repository":
+        return _is_text(value) and value != "" and _patch_source(state, repository=value)
+    if key == "repo_branch":
+        return _is_text(value) and _patch_source(state, branch=value)
+    if key in _MODEL_FIELDS:
+        if not isinstance(value, dict) or not _is_text(value.get("name")) or not value["name"]:
+            return False
+        slot = _MODEL_FIELDS[key]
+        optimizer[slot] = merged_model(optimizer.get(slot), value)
+        follows = {"taskModel": False, "reflectionModel": False, **(optimizer.get("followsDefaults") or {})}
+        optimizer["followsDefaults"] = {**follows, slot: False}
+        return True
+    if key == "ascent_toml" and _is_text(value):
+        _write_file(workspace, CONSTRAINTS_FILE, value)
+        return True
+    if key == "workspace_files" and isinstance(value, dict):
+        texts = {path: text for path, text in value.items() if _is_text(text)}
+        for path, text in texts.items():
+            _write_file(workspace, path, text)
+        return len(texts) == len(value)
+    if key == "workspace_deleted" and isinstance(value, list) and all(map(_is_text, value)):
+        _delete_files(workspace, value)
+        return True
+    # A staged sample's metric belongs to the retired program runs.
+    if key not in _PLAIN_FIELDS or (key == "metric_code" and "staged_dataset_id" in patch):
+        return False
+    part, field, fits = _PLAIN_FIELDS[key]
+    if not fits(value):
+        return False
+    state[part][field] = value
+    return True
+
+
+def apply_wizard_patch(
+    state: Mapping[str, Any], patch: Mapping[str, Any]
+) -> tuple[dict[str, Any], list[str], list[str]]:
     """Apply an agent's patch to a wizard state, as the pulse handler of ``use-unified-wizard.tsx`` does.
 
-    A field that needs the page (a staged dataset's rows and its columns) is
-    left out. A model that keeps its name also keeps its other settings.
+    ``contracts/run-setup/agent-patch.json`` tests both. One difference is on
+    purpose: a model that keeps its name also keeps its payment and its other
+    settings, where the page starts a new config on credit.
+
+    The page needs the rows of a dataset to set its columns, and the server
+    does not load them here. Such a key is named, not lost.
 
     Args:
         state: The draft's wizard state.
         patch: The ``wizard_state`` patch of a tool result.
 
     Returns:
-        The new state, and the patch fields that it now holds.
+        The new state, the patch keys that it now holds, and the setup keys that were not saved.
     """
-    new = {
-        **state,
-        **{part: dict(state.get(part) or {}) for part in ("task", "inputs", "optimizer", "workspace", "meta")},
-    }
-    # The source goes first: another repository drops the files that the same patch replaces.
-    fields = _patch_repository(new, patch)
-    for name, (part, field, kind) in _PLAIN_FIELDS.items():
-        # A staged sample's metric belongs to the retired program runs.
-        if name == "metric_code" and "staged_dataset_id" in patch:
-            continue
-        if isinstance(patch.get(name), kind):
-            new[part][field] = patch[name]
-            fields.append(name)
-    for name, slot in _MODEL_FIELDS.items():
-        config = patch.get(name)
-        if isinstance(config, dict) and config.get("name"):
-            new["optimizer"][slot] = merged_model(new["optimizer"].get(slot), config)
-            new["optimizer"]["followsDefaults"] = {**(new["optimizer"].get("followsDefaults") or {}), slot: False}
-            fields.append(name)
-    if "max_cost_cents" in patch:
-        new["optimizer"]["maxCostCents"] = patch["max_cost_cents"]
-        fields.append("max_cost_cents")
-    written = patch.get("workspace_files")
-    texts = {
-        path: text for path, text in (written if isinstance(written, dict) else {}).items() if isinstance(text, str)
-    }
-    if isinstance(patch.get("ascent_toml"), str):
-        texts[CONSTRAINTS_FILE] = patch["ascent_toml"]
-        fields.append("ascent_toml")
-    if isinstance(written, dict):
-        fields.append("workspace_files")
-    if texts:
-        new["workspace"]["files"] = {**(new["workspace"].get("files") or {}), **texts}
-    return new, fields
+    parts = ("task", "inputs", "optimizer", "workspace", "meta")
+    new = {**state, **{part: dict(state.get(part) or {}) for part in parts}}
+    fields: list[str] = []
+    skipped: list[str] = []
+    # A branch belongs to the repository of the same patch, so it goes last (``branchLast``).
+    for key in sorted(patch, key=lambda name: name == "repo_branch"):
+        if key not in _NOT_SETUP:
+            (fields if _apply_key(new, patch, key) else skipped).append(key)
+    return new, fields, skipped
 
 
 def deleted_setup_revision(job_store: Any, username: str, conversation_id: str) -> int:
@@ -177,9 +265,10 @@ def save_turn_patch(
         lease: Whether the turn may take a free edit lease.
 
     Returns:
-        ``{"revision", "fields"}`` of the save, or ``None`` when an open page or
-        a submit has the setup, the setup became a run in this turn, or the
-        patch has no field to save. Then whether the turn holds the agent's lease.
+        ``{"revision", "fields"}`` of the draft, with ``skipped`` for the setup
+        keys that the server did not save; or ``None`` when an open page or a
+        submit has the setup, the setup became a run in this turn, or the patch
+        has no setup key. Then whether the turn holds the agent's lease.
 
     Raises:
         DomainError: 404 when the person does not own the chat; 403 for a
@@ -197,12 +286,14 @@ def save_turn_patch(
             return None, False
         previous = load_chat_setup_draft(session, username, conversation_id)
         stored = (previous or {}).get("values") or {}
-        state, fields = apply_wizard_patch(draft_wizard_state(previous) or initial_wizard_state(), patch)
+        state, fields, skipped = apply_wizard_patch(draft_wizard_state(previous) or initial_wizard_state(), patch)
+        unsaved = {"skipped": skipped} if skipped else {}
         if not fields:
-            return None, False
+            return ({"revision": row.revision, "fields": [], **unsaved} if skipped else None), False
         kept = json.dumps({"account": username.strip().lower(), "state": state}, separators=(",", ":"))
         values = phone_draft_values({WIZARD_SCREEN_KEY: "task", **stored, WIZARD_SESSION_KEY: kept})
-        check_phone_draft(values, stored)
+        # The agent's shell lists its deletes itself; a phone's own save cannot add one.
+        check_phone_draft(values, stored, agent_deletes="workspace_deleted" in fields)
         draft = {
             "left_at": int(time.time() * 1000),
             "values": keep_hidden_parts(values, stored),
@@ -215,4 +306,4 @@ def save_turn_patch(
             row.lock_client_id = AGENT_CLIENT_ID
             row.lock_expires_at = now + timedelta(seconds=AGENT_SETUP_LEASE_SECONDS)
         session.commit()
-    return {"revision": revision, "fields": fields}, held
+    return {"revision": revision, "fields": fields, **unsaved}, held
