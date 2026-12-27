@@ -50,7 +50,8 @@
             "turn_stats",
             "turn_billed",
             "error",
-            "turn_end"
+            "turn_end",
+            "turn_replay"
           ]
         },
         {
@@ -672,6 +673,22 @@
         "properties": {
           "data": {
             "$ref": "#/$defs/turn_end"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "event": {
+            "const": "turn_replay"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "data": {
+            "$ref": "#/$defs/turn_replay"
           }
         }
       }
@@ -1834,6 +1851,23 @@
       },
       "additionalProperties": false
     },
+    "turn_replay": {
+      "description": "The first frame for a client that joins a turn from its start. It has no id. The events up to the number `last` are old: a client shows them and does not act on them again.",
+      "type": "object",
+      "properties": {
+        "last": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "last"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
     "Stats": {
       "description": "The use and the cost of a turn. Null means not known.",
       "type": "object",
@@ -2197,6 +2231,33 @@
       },
       "required": [
         "id"
+      ],
+      "patternProperties": {
+        "^x_": {}
+      },
+      "additionalProperties": false
+    },
+    "RepeatedSend": {
+      "description": "No frame: the JSON answer to a send whose `client_turn_id` the chat has already, when nobody can follow its turn. The client loads the stored chat.",
+      "type": "object",
+      "properties": {
+        "conversation_id": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "finished",
+            "running"
+          ]
+        }
+      },
+      "required": [
+        "conversation_id",
+        "turn_id",
+        "state"
       ],
       "patternProperties": {
         "^x_": {}

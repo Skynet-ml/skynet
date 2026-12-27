@@ -37,7 +37,7 @@ import FoundationNetworking
             case .gone:
                 // The app loads the stored chat here.
                 chat.loseConnection()
-            case .reconnecting:
+            case .reconnecting, .alreadySent:
                 break
             }
         }
@@ -62,7 +62,7 @@ import FoundationNetworking
         let fixture = ChatFixture.named("rejoin")
         let server = FakeChatServer(fixture.log, cuts: [0, 3, 2])
         let turn = ChatTurnRequest(
-            message: fixture.userMessage, conversationID: nil, clientTurnID: "c1", steerKey: "k1")
+            message: fixture.userMessage, conversationID: nil, clientTurnID: "c1c1c1c1-c1c1c1c1", steerKey: "k1")
         let result = try await play(fixture, client(server).send(turn))
         #expect(result.chat.neutral == fixture.transcript)
         #expect(result.chat.turnID == "t-rejoin")
@@ -79,7 +79,7 @@ import FoundationNetworking
         #expect(
             body
                 == .object([
-                    "user_message": .string("Count to four"), "client_turn_id": .string("c1"),
+                    "user_message": .string("Count to four"), "client_turn_id": .string("c1c1c1c1-c1c1c1c1"),
                     "steer_key": .string("k1"), "trust_mode": .string("supervised"), "detach": .bool(true),
                     "history": .string("stored"),
                 ]))
@@ -252,13 +252,53 @@ import FoundationNetworking
         #expect(await server.requests.count == 1)
     }
 
-    /// The first send arrived, but its answer did not. The second one finds a turn that ended.
-    @Test func aRepeatedSendOfAnEndedTurnLoadsTheStoredChat() async throws {
+    /// The first send arrived, but its answer did not. The next one learns which turn it started.
+    @Test(arguments: ["finished", "running"]) func aRepeatedSendNamesItsFirstTurn(state: String) async throws {
         let server = FakeChatServer([])
         await server.refuse([.status(503), .contentType("application/json")])
+        await server.answer(
+            "/optimizations/generalist-agent", 200,
+            #"{"conversation_id":"c-1","turn_id":"101","state":"\#(state)"}"#)
         let turn = ChatTurnRequest(message: "Hi", conversationID: "c-1")
         let result = try await play(ChatFixture.named("text"), client(server).send(turn))
-        #expect(result.updates == [.reconnecting(attempt: 1), .gone])
+        let first = ChatSentTurn(conversationID: "c-1", turnID: "101", isFinished: state == "finished")
+        #expect(result.updates == [.reconnecting(attempt: 1), .alreadySent(first)])
+        // Each one is the same request, so the server starts one turn.
+        let requests = await server.requests
+        #expect(requests.count == 3)
+        #expect(requests.allSatisfy { $0 == requests[0] })
+    }
+
+    /// The person opens a chat whose turn runs. What came before shows, but asks for nothing again.
+    @Test func aJoinTellsWhichEventsAreOld() async throws {
+        let fixture = ChatFixture.named("joined")
+        for cuts in [[], [1], [4]] {
+            let server = FakeChatServer(fixture.log, cuts: cuts)
+            let result = try await play(fixture, client(server).follow(turnID: "101"))
+            #expect(result.chat.neutral == fixture.transcript)
+            let frames = result.updates.compactMap { if case let .frame(frame) = $0 { frame } else { nil } }
+            #expect(frames.map(\.id) == Array(1...8), "\(cuts)")
+            #expect(frames.filter(\.isReplay).map(\.id) == Array(1...5), "\(cuts)")
+        }
+    }
+
+    /// The answer to a repeated send can be the first turn's stream. Nobody saw its events here, so they are new.
+    @Test func theStreamOfARepeatedSendIsNotOld() async throws {
+        let fixture = ChatFixture.named("joined")
+        // The connection breaks before the first event with an id, so only the same send can find the turn.
+        let server = FakeChatServer(fixture.log, cuts: [0, 1])
+        let turn = ChatTurnRequest(message: fixture.userMessage, conversationID: nil)
+        let result = try await play(fixture, client(server).send(turn))
+        #expect(result.chat.neutral == fixture.transcript)
+        #expect(await server.requests.map(\.httpMethod) == ["POST", "POST", "POST"])
+        #expect(result.updates.allSatisfy { if case let .frame(frame) = $0 { !frame.isReplay } else { true } })
+    }
+
+    @Test func theIDsOfATurnHaveTheFormOfTheServer() {
+        let turn = ChatTurnRequest(message: "Hi", conversationID: nil)
+        #expect(turn.clientTurnID.wholeMatch(of: /[A-Za-z0-9_-]{16,64}/) != nil)
+        #expect(turn.steerKey.count <= 64)
+        #expect(ChatClient.steerKey(ofTurn: "101") == "turn:101")
     }
 
     @Test func aRefusedSendThrowsItsStatus() async throws {
