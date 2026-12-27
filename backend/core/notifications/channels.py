@@ -27,7 +27,7 @@ from ..i18n import t_locale
 from ..storage.models import PushSubscriptionModel, SlackConnectionModel
 from . import slack
 from .apns import send_push
-from .catalog import CHROME, EMAIL, IOS, MACOS, SLACK
+from .catalog import CHAT_EVENTS, CHAT_PATH, CHROME, EMAIL, IOS, MACOS, SLACK
 from .comms import mailable, resolve_email, send_mail
 from .email_render import EMAIL_LOCALE, FRONTEND_URL, render_notification_email
 from .email_render import EVENT_TYPES as EMAIL_EVENT_TYPES
@@ -366,11 +366,14 @@ class IosChannel(NotificationChannel):
             ``"failed"`` when too many pushes wait.
         """
         score = delivery.facts.get("score")
+        link = delivery.link or "/"
+        # The pushes of one chat group under its id.
+        chat_id = link.removeprefix(CHAT_PATH) if delivery.event_type in CHAT_EVENTS else None
         return send_push(
             delivery.username,
             delivery.event_type,
-            delivery.link or "/",
-            delivery.optimization_id or delivery.link or delivery.event_type,
+            link,
+            chat_id or delivery.optimization_id or delivery.link or delivery.event_type,
             name=delivery.title,
             score=score if isinstance(score, int | float) and not isinstance(score, bool) else None,
         )

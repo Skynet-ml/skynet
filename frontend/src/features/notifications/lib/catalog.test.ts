@@ -140,6 +140,7 @@ test("a chat event has every hosted channel and no macOS cell", () => {
       CHANNELS,
     );
     assert.equal(cellEditable(event, "macos", false, localState()), false);
+    assert.equal(cellEditable(event, "ios", false, localState(), true), true);
   }
 });
 

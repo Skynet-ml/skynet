@@ -30,13 +30,14 @@ from sqlalchemy.pool import QueuePool
 from ...async_tasks import closing_tasks
 from ...config import app_env
 from ...constants import WAKE_MARK
+from ...notifications import apns, slack
 from ...notifications import channels as channels_mod
 from ...notifications import dispatch as dispatch_mod
-from ...notifications import slack
 from ...notifications.catalog import CHAT_EVENTS
 from ...notifications.channels import Delivery, DeliveryState, NotificationChannel
 from ...notifications.dispatch import notify_chat
 from ...notifications.preferences import configure_notification_preferences
+from ...notifications.tests.test_apns import _FakeApns, _phone, servers, signing_key
 from ...service_gateway.agents.chat_stop import end_detached_turns
 from ...storage.models import (
     AgentConversationModel,
@@ -68,7 +69,7 @@ from .test_turn_events import (
     store,
 )
 
-__all__ = ["chat", "running_chat", "store"]
+__all__ = ["chat", "running_chat", "servers", "signing_key", "store"]
 
 TEST_DB_URL = app_env("APP_TEST_DB_URL")
 _ALICE = "alice@example.com"
@@ -699,7 +700,8 @@ async def test_no_channel_gets_any_part_of_the_chat(
                 bot_token_encrypted=slack.encrypt_token("token"),
             )
         )
-        cells = dict.fromkeys(("email", "chrome", "slack"), True)
+        # The iPhone has tests of its own below.
+        cells = {"email": True, "chrome": True, "slack": True, "ios": False}
         session.add(
             NotificationPreferenceModel(username=_ALICE, channel_grid=dict.fromkeys(CHAT_EVENTS, cells), hold_minutes=0)
         )
@@ -731,13 +733,117 @@ async def test_no_channel_gets_any_part_of_the_chat(
         rows = session.scalars(select(NotificationModel)).all()
         assert all((row.title, row.facts, row.username) == ("", {}, _ALICE) for row in rows)
         out += [repr((row.link, row.dedupe_key, row.deliveries)) for row in rows]
-        assert all(set(row.deliveries) == set(cells) for row in rows)
+        assert all(set(row.deliveries) == {"email", "chrome", "slack"} for row in rows)
         assert all(state["state"] == "sent" for row in rows for state in row.deliveries.values())
     # The log lines of the notifications, not those of the fake agent's turn.
     out += [record.getMessage() for record in caplog.records]
     assert "SECRET" not in "".join(out)
     assert "the answer" not in "".join(out)
     assert _errors(caplog) == []
+
+
+@pytest.fixture
+def phone(
+    chat: _RunningChat,
+    pushed: _Channel,
+    servers: dict[str, _FakeApns],
+    signing_key: object,
+    monkeypatch: pytest.MonkeyPatch,
+) -> Generator[_FakeApns]:
+    """Give Alice an iPhone in German, behind the real sender and a fake Apple.
+
+    Args:
+        chat: The served chat.
+        pushed: The notifications of the chat.
+        servers: The fake Apple hosts.
+        signing_key: The APNs key.
+        monkeypatch: Adds the channel.
+
+    Yields:
+        The fake Apple.
+    """
+    monkeypatch.setattr(channels_mod, "_REGISTRY", {"chrome": pushed, "ios": channels_mod.IosChannel()})
+    _phone(chat.engine, user=_ALICE, locale="de-DE")
+    yield servers["production"]
+    apns._queue.join()
+
+
+@pytest.mark.usefixtures("store")
+async def test_the_iphone_gets_one_fixed_push_for_each_thing_that_a_chat_tells(
+    chat: _RunningChat, phone: _FakeApns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the phone's language, with the chat's path and thread, and nothing of the prompt that becomes the title."""
+    secret = "ghp_SECRETtoken"
+    answer = asyncio.Event()
+    card = {"event": "pending_approval", "data": {**_CARD, "arguments": {"command": secret}}}
+    done = {"event": "done", "data": {"assistant_message": secret, "model": "m"}}
+    _runs(monkeypatch, card, card, answer, _ANSWERED, *_ASK_USER, done)
+    client = _start(chat, text=f"{secret} is my key", conversation_id=None)
+    await client.until("pending_approval")
+    chat_id = json.loads(client.text.split("data: ", 1)[1].split("\n", 1)[0])["conversation_id"]
+    await client.leave()
+    await _until(lambda: len(phone.requests) == 1)
+    await asyncio.sleep(2 * _ALONE)
+    answer.set()
+    await _settled()
+    await _until(lambda: len(phone.requests) == 2)
+    texts = [("Genehmigung nötig", "Ein Chat braucht Ihre Genehmigung"), ("Frage", "Ein Chat hat eine Frage an Sie")]
+    assert [json.loads(request.body) for request in phone.requests] == [
+        {
+            "aps": {"alert": {"title": title, "body": body}, "badge": 1, "thread-id": chat_id},
+            "path": f"/chat?chat={chat_id}",
+        }
+        for title, body in texts
+    ]
+    assert "SECRET" not in "".join(f"{request.headers}{request.body}" for request in phone.requests)
+
+
+@pytest.mark.usefixtures("store")
+@pytest.mark.parametrize("why", ["followed", "off"])
+async def test_the_iphone_gets_nothing_from_a_followed_turn_or_with_the_switch_off(
+    chat: _RunningChat, phone: _FakeApns, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    """A saved opt-out stops only the phone."""
+    if why == "off":
+        with Session(chat.engine) as session:
+            grid = {"approval_needed": {"ios": False}}
+            session.add(NotificationPreferenceModel(username=_ALICE, channel_grid=grid))
+            session.commit()
+    answer = asyncio.Event()
+    _runs(monkeypatch, _ASKS, answer, _ANSWERED, _DONE)
+    client = _start(chat)
+    await client.until("pending_approval")
+    if why == "off":
+        await client.leave()
+        await _until(lambda: _items(chat) == [("approval_needed", False)])
+    await asyncio.sleep(2 * _ALONE)
+    answer.set()
+    await (_settled() if why == "off" else client.end())
+    await _settled()
+    apns._queue.join()
+    assert phone.requests == []
+    assert len(_items(chat)) == int(why == "off")
+
+
+@pytest.mark.usefixtures("store")
+async def test_a_dead_apple_service_does_not_delay_the_turn(
+    chat: _RunningChat, phone: _FakeApns, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The turn ends, and its item is read, while the request to Apple still hangs."""
+    monkeypatch.setattr(apns, "REQUEST_TIMEOUT_SECONDS", 4)
+    phone.script = ["hang"]
+    answer = asyncio.Event()
+    _runs(monkeypatch, _ASKS, answer, _ANSWERED, _DONE)
+    client = _start(chat)
+    await client.until("pending_approval")
+    await client.leave()
+    await _until(lambda: len(phone.requests) == 1)
+    since = time.monotonic()
+    answer.set()
+    await _settled()
+    assert time.monotonic() - since < 2
+    assert _items(chat) == [("approval_needed", True)]
+    assert apns._queue.unfinished_tasks == 1
 
 
 def test_a_deleted_chat_sends_nothing(chat: _RunningChat, pushed: _Channel) -> None:

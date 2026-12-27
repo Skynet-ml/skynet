@@ -21,7 +21,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..storage.models import NotificationModel
-from .catalog import INBOX, URGENT_EVENTS
+from .catalog import CHAT_PATH, INBOX, URGENT_EVENTS
 from .channels import Delivery, get_channel
 from .preferences import NotificationSettings, delivery_channels, notification_engine, notification_settings
 
@@ -52,7 +52,7 @@ def chat_link(conversation_id: str) -> str:
     Returns:
         The path ``/chat?chat=<id>``.
     """
-    return f"/chat?chat={conversation_id}"
+    return f"{CHAT_PATH}{conversation_id}"
 
 
 def chat_dedupe_key(event_type: str, conversation_id: str, key: str) -> str:
