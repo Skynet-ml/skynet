@@ -1093,6 +1093,25 @@ def test_a_string_that_never_ends_does_not_stop_the_output(phones: _Phones, tmp_
     assert out.data.endswith("plain text\r\n")
 
 
+@pytest.mark.parametrize("start", ["\x1bP1?", "\x1bP $1", "\x1bP1:2", "\x1bP1$r"])
+def test_a_view_that_ignores_a_string_does_not_get_it_as_text(phones: _Phones, tmp_path: Path, start: str) -> None:
+    """After a wrong start, a letter that is not ASCII does not end the string.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        start: The start of the string.
+    """
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    shell.feed(f"{start}\u00e9".encode() + b"hidden\r\n" * 10_000)
+    assert phones.read("phone-1", info.id, since).data == ""
+    shell.feed(b"\x1b\\after")
+    assert phones.read("phone-1", info.id, since).data == "after"
+
+
 @pytest.mark.parametrize("opened", ["\x1b]0;", "\x1bP1$r", "\x1b[1"])
 @pytest.mark.parametrize(("half", "rest"), [("\x1b[6", "n"), ("\x9b6", "n"), ("\x90$q", "m\x9c"), ("\x1b\x9b6", "n")])
 def test_a_question_that_starts_in_an_open_sequence_stays_out(

@@ -98,6 +98,8 @@ _C1_STARTS: dict[str, Inside] = {
 }
 # A device control has numbers and then one ASCII letter, and its string comes after that letter.
 _DEVICE_END = re.compile("[^\x00-\x17\x19\x1c-\x3f\x7f]")
+# A view ignores such a start, and then it also ignores all letters until the end of the string.
+_BAD_DEVICE = re.compile(":|[0-9;].*[<=>?]|[ -/].*[0-9;<=>?]", re.DOTALL)
 _ENDS = {
     "control": _CONTROL_END,
     "title": _STRING_END,
@@ -938,7 +940,7 @@ class _Modes:
                 at += 1
             else:
                 match = _ENDS[self._inside].search(text, at)
-                if self._inside == "control" and len(self._text) < _PARAMETERS_MAX:
+                if self._inside in ("control", "device") and len(self._text) < _PARAMETERS_MAX:
                     self._text += text[at : match.start() if match else len(text)]
                 if match is None:
                     return len(text)
@@ -998,7 +1000,7 @@ class _Modes:
         """
         if char == "\x07" and self._inside in ("string", "note"):
             return
-        if self._inside == "device" and "@" <= char <= "~":
+        if self._inside == "device" and ("@" <= char <= "~" or (char > "\x9f" and _BAD_DEVICE.search(self._text))):
             self._start("string")
             return
         if self._inside == "control":
