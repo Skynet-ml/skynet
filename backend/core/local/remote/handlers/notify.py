@@ -174,9 +174,14 @@ class PushSignals:
         # Each await can change the queue, so look again before each send.
         while item := next((item for item in self._queue if item.due <= self._now()), None):
             try:
-                if self._now() >= item.end or not self._allowed(item.signal.chat_id):
+                # A removal shows nothing, so it also goes out for a chat that the person took out.
+                is_removal = item.signal.type is SignalType.ANSWERED
+                if self._now() >= item.end or not (is_removal or self._allowed(item.signal.chat_id)):
                     self._queue.remove(item)
                     self._note(item.signal.event_id)
+                    # The server can have a signal whose answer did not arrive.
+                    if item.signal.type is SignalType.NEEDS_YOU and item.tried:
+                        self._add(Signal(SignalType.ANSWERED, item.signal.chat_id, item.signal.event_id))
                 else:
                     item.tried = True
                     async with asyncio.timeout(SEND_SECONDS):

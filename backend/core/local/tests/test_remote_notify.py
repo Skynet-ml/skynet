@@ -180,7 +180,7 @@ async def test_an_answer_removes_the_push(computer: Computer) -> None:
 
 
 async def test_a_chat_that_is_taken_out_sends_nothing(computer: Computer) -> None:
-    """The person can take a chat out before the event, during the wait, and before the answer."""
+    """The person can take a chat out before the event, and during the wait. An answer still removes a shown push."""
     computer.signals.waiting("late", "1", "e0")
     await computer.after()
     computer.taken_out = {"a", "late"}
@@ -191,7 +191,16 @@ async def test_a_chat_that_is_taken_out_sends_nothing(computer: Computer) -> Non
     computer.signals.ended("a", "e3", DONE)
     computer.signals.answered("late", "1")
     computer.taken_out.add("b")
-    assert await computer.after(60) == [("needs_you", "late", "e0")]
+    assert await computer.after(60) == [("needs_you", "late", "e0"), ("answered", "late", "e0")]
+
+
+async def test_a_signal_with_a_lost_answer_goes_away_with_the_chat(computer: Computer) -> None:
+    """The server can have the signal, so the phone can show it when the person takes the chat out."""
+    computer.errors = [OSError()]
+    computer.signals.waiting("a", "1", "e1")
+    await computer.after()
+    computer.taken_out = {"a"}
+    assert await computer.after(30) == [("answered", "a", "e1")]
 
 
 async def test_an_answer_during_the_send_removes_the_push(computer: Computer) -> None:
