@@ -261,6 +261,11 @@ function AccountLimitRow({
   const [movedTo, setMovedTo] = React.useState<string | null>(null);
   // One try for each notice: when no account can take the chat, the buttons stay.
   const tried = React.useRef(false);
+  // The user can pick an account in the model menu while an account is asked.
+  const liveRef = React.useRef(live);
+  React.useEffect(() => {
+    liveRef.current = live;
+  }, [live]);
   React.useEffect(() => {
     if (!live || !open || !ids || tried.current) return;
     tried.current = true;
@@ -269,7 +274,7 @@ function AccountLimitRow({
     void (async () => {
       for (const id of order) {
         const can = await canContinue(provider, id);
-        if (stay.current || !continueRef.current) break;
+        if (stay.current || !liveRef.current || !continueRef.current) break;
         if (!can) continue;
         setMovedTo(id);
         continueRef.current(limit, id);
