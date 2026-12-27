@@ -34,11 +34,16 @@ final class ChatPageStore: Hashable {
     let chat: ChatStore
     let input: ChatComposerStore
     let setup: ChatSetupStore
+    let keys: ProviderKeysModel?
     private let openedID: String?
 
-    init(id: String?, _ model: ChatModel, client: ChatClient, history: ChatHistoryClient) {
+    init(
+        id: String?, _ model: ChatModel, client: ChatClient, history: ChatHistoryClient, keys: ProviderKeysModel?
+    ) {
         let composer = ChatComposer(
-            chat: model, client: client, locale: { Bundle.main.preferredLocalizations.first ?? "en" })
+            chat: model, client: client, locale: { Bundle.main.preferredLocalizations.first ?? "en" },
+            keys: { keys?.state.keys })
+        self.keys = keys
         openedID = id
         chat = ChatStore(model)
         input = ChatComposerStore(composer)
@@ -50,10 +55,10 @@ final class ChatPageStore: Hashable {
     var id: String? { chat.page.conversationID ?? openedID }
     var composer: ChatComposer { input.composer }
 
-    /// What the composer lets the person do. It depends on the draft and on the chat, so a view that reads it here
-    /// follows both.
+    /// What the composer lets the person do. It depends on the draft, on the chat and on the saved keys, so a view
+    /// that reads it here follows all three.
     func read<Value>(_ value: (ChatComposer) -> Value) -> Value {
-        _ = (input.state, chat.page)
+        _ = (input.state, chat.page, keys?.state.keys)
         return value(composer)
     }
 
@@ -70,9 +75,15 @@ final class ChatPages {
 
     private let history: ChatHistoryClient
     private let client: ChatClient
+    private let keys: ProviderKeysModel?
     private var pages: [ChatPageStore] = []
+    /// The picks on a key, by the chat's id. A chat that opens again must not go to Skynet credit without a word.
+    private var keyPicks: [String: ChatModelChoice] = [:]
 
-    init(host: URL, connection: any ChatRequestSender & EventStreamConnection) {
+    init(
+        host: URL, connection: any ChatRequestSender & EventStreamConnection, keys: ProviderKeysModel? = nil
+    ) {
+        self.keys = keys
         history = ChatHistoryClient(host: host, sender: connection)
         client = ChatClient(
             host: host, streams: connection, sender: connection, repeatsSends: Self.serverKnowsRepeatedSends)
@@ -88,9 +99,15 @@ final class ChatPages {
     }
 
     private func page(_ id: String?, _ make: () -> ChatModel) -> ChatPageStore {
+        for page in pages {
+            guard let id = page.id else { continue }
+            let model = page.input.state.model
+            keyPicks[id] = model?.keyProvider == nil ? nil : model
+        }
         pages.removeAll { !$0.composer.holdsWork }
         if let page = pages.first(where: { $0.id == id }) { return page }
-        let page = ChatPageStore(id: id, make(), client: client, history: history)
+        let page = ChatPageStore(id: id, make(), client: client, history: history, keys: keys)
+        if let pick = id.flatMap({ keyPicks[$0] }) { page.composer.setModel(pick) }
         pages.append(page)
         return page
     }

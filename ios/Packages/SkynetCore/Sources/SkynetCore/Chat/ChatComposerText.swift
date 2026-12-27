@@ -13,6 +13,11 @@ public struct ChatPhrase: Sendable, Equatable {
         self.key = key
         self.argument = argument.map(String.init)
     }
+
+    init(_ key: String, name: String) {
+        self.key = key
+        argument = name
+    }
 }
 
 extension ChatComposer.Action {
@@ -39,6 +44,9 @@ extension ChatComposer.Reason {
         case .compacting: ChatPhrase("\(prefix)reason.compacting")
         case .turnOfAnotherDevice: ChatPhrase("\(prefix)reason.other_device")
         case let .tooLong(limit): ChatPhrase("\(prefix)reason.too_long", limit)
+        case let .keyDeleted(name): ChatPhrase("\(prefix)reason.key_deleted", name: name)
+        case let .keyIsOff(name): ChatPhrase("\(prefix)reason.key_off", name: name)
+        case let .keyNotWorking(name): ChatPhrase("\(prefix)reason.key_not_working", name: name)
         }
     }
 }
@@ -52,6 +60,9 @@ extension ChatComposer.Notice {
         case .emptyBalance: ChatPhrase(MoneyNotice.balanceTooLow.rawValue)
         case .newerMessages: ChatPhrase("\(prefix)notice.newer")
         case let .refused(failure): ChatPhrase(failure.textKey)
+        case let .keyRefused(name): ChatPhrase("\(prefix)notice.key_refused", name: name)
+        case let .modelNotOnKey(name): ChatPhrase("\(prefix)notice.model_not_on_key", name: name)
+        case let .keyTurnFailed(name): ChatPhrase("\(prefix)notice.key_turn_failed", name: name)
         case .sentBefore: ChatPhrase("\(prefix)notice.sent_before")
         case .stopFailed: ChatPhrase("\(prefix)notice.stop_failed")
         case .takeBackFailed: ChatPhrase("\(prefix)notice.take_back_failed")
@@ -64,6 +75,16 @@ extension ChatComposer.Notice {
         case .nothingToCompact: ChatPhrase("\(prefix)notice.nothing_to_compact")
         case .compactFailed: ChatPhrase("\(prefix)notice.compact_failed")
         case let .noteTooLong(limit): ChatPhrase("\(prefix)notice.note_too_long", limit)
+        }
+    }
+}
+
+extension ChatComposer.Notice {
+    /// The app must read the keys again: another device can have changed one.
+    public var isAboutKey: Bool {
+        switch self {
+        case .keyRefused, .modelNotOnKey, .keyTurnFailed: true
+        default: false
         }
     }
 }

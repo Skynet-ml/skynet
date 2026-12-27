@@ -28,7 +28,7 @@ struct ChatRoot: View {
         self.session = session
         _list = State(
             initialValue: ChatListStore(ChatListModel(client: ChatHistoryClient(host: host, sender: connection))))
-        _pages = State(initialValue: ChatPages(host: host, connection: connection))
+        _pages = State(initialValue: ChatPages(host: host, connection: connection, keys: session.keys))
     }
 
     static func connection(
@@ -84,8 +84,11 @@ struct ChatPageView: View {
         }
         .chatWhileOnScreen(start: { page.composer.start() }, stop: { page.composer.stop() })
         .onChange(of: page.input.state.notice) { _, notice in
-            guard notice == .emptyBalance else { return }
-            Task { await balance.load() }
+            if notice == .emptyBalance { Task { await balance.load() } }
+            if notice?.isAboutKey == true { Task { await page.keys?.flow.load() } }
+        }
+        .task(id: page.input.state.model?.keyProvider) {
+            if page.input.state.model?.keyProvider != nil { await page.keys?.flow.load() }
         }
     }
 

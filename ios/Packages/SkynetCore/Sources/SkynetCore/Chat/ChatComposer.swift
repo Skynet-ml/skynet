@@ -35,6 +35,10 @@ public final class ChatComposer {
         /// Only `sendAgain` sends it into the turn a second time.
         case notConfirmed
         case tooLong(limit: Int)
+        /// The key of the picked model cannot pay, and only the person moves the chat to Skynet credit.
+        case keyDeleted(String)
+        case keyIsOff(String)
+        case keyNotWorking(String)
     }
 
     /// One fact for the person. It never holds a price, a link or the server's text.
@@ -50,6 +54,12 @@ public final class ChatComposer {
         /// The chat has newer messages, which are on the screen now. Read them and send again.
         case newerMessages
         case refused(ChatFailure)
+        /// The server could not use the key of the picked model. The draft and the pick are still here.
+        case keyRefused(String)
+        /// The server does not run the picked model on its key in this chat.
+        case modelNotOnKey(String)
+        /// A turn on a key ended with an error.
+        case keyTurnFailed(String)
         /// The message of a new chat arrived already, but the server did not name the chat. It is in the list.
         case sentBefore
         case stopFailed(ChatFailure)
@@ -112,6 +122,10 @@ public final class ChatComposer {
     private let client: ChatClient
     private let locale: @MainActor () -> String
     private let timeZone: @MainActor () -> String
+    private let keys: @MainActor () -> [ProviderKey]?
+    private var hasPickedModel = false
+    /// The names of the keys that pay for turns of this phone, by the turn's id.
+    private var turnPayers: [String: String] = [:]
     private var isStarted = false
 
     /// The newest message that is not accepted. A send with the same content is the same message.
@@ -156,21 +170,24 @@ public final class ChatComposer {
 
     /// What the person picked at the time of the tap.
     private struct Options {
-        var model: String?
+        var model: ChatModelChoice?
         var effort: String?
         var trustMode: ChatTrustMode
         var place: ChatPlace
     }
 
     /// `locale` is the app's language. Without it, the server answers in Hebrew.
+    /// `keys` gives the person's provider keys as the app knows them now, or nil before their first load.
     public init(
         chat: ChatModel, client: ChatClient, locale: @escaping @MainActor () -> String,
-        timeZone: @escaping @MainActor () -> String = { TimeZone.current.identifier }
+        timeZone: @escaping @MainActor () -> String = { TimeZone.current.identifier },
+        keys: @escaping @MainActor () -> [ProviderKey]? = { nil }
     ) {
         self.chat = chat
         self.client = client
         self.locale = locale
         self.timeZone = timeZone
+        self.keys = keys
         chat.onEvent = { [weak self] in self?.note($0) }
         chat.onState = { [weak self] in self?.chatChanged() }
     }
@@ -194,6 +211,7 @@ public final class ChatComposer {
     public func dismissNotice() { state.notice = nil }
 
     public func setModel(_ model: ChatModelChoice?) {
+        hasPickedModel = true
         state.model = model
         if let effort = state.effort, model?.efforts.contains(effort) != true { state.effort = nil }
     }
@@ -263,13 +281,25 @@ public final class ChatComposer {
         }
         if state.files.contains(where: { $0.status == .uploading }) { return .none(.uploading) }
         let hasAnswer = state.question?.hasAnswer ?? false
-        guard hasText || hasAnswer || !state.files.isEmpty else { return .none(.empty) }
-        return mustLook ? .check : .send
+        let isEmpty = !hasText && !hasAnswer && state.files.isEmpty
+        // A look sends nothing, so it needs no key.
+        if mustLook, !isEmpty { return .check }
+        if let keyReason { return .none(keyReason) }
+        return isEmpty ? .none(.empty) : .send
+    }
+
+    /// Why the key of the picked model cannot pay for a turn. The pick stays: another one can cost Skynet credit.
+    private var keyReason: Reason? {
+        guard let model = state.model, let provider = model.keyProvider, let name = model.keyName, let keys = keys()
+        else { return nil }
+        guard keys.contains(where: { $0.provider == provider }) else { return .keyDeleted(name) }
+        guard let key = keys.used(for: provider) else { return .keyIsOff(name) }
+        return key.state == .works ? nil : .keyNotWorking(name)
     }
 
     /// Whether `sendAgain` can send: the message can have arrived, and nothing shows that it did.
     public var canSendAgain: Bool {
-        action == .none(.notConfirmed) || (action == .check && unsent?.isMissing == true)
+        action == .none(.notConfirmed) || (action == .check && unsent?.isMissing == true && keyReason == nil)
     }
 
     /// Send the draft although the earlier message can have arrived. The agent can then get it two times, and in a
@@ -320,7 +350,7 @@ public final class ChatComposer {
     }
     private var canStartTurn: Bool {
         !state.isSending && !state.isStopping && !state.isCompacting && chat.state.phase == .ready
-            && !chat.state.isWorking && chat.state.turnID == nil
+            && !chat.state.isWorking && chat.state.turnID == nil && keyReason == nil
     }
 
     // MARK: Send
@@ -335,7 +365,7 @@ public final class ChatComposer {
         // Everything of the tap is read here, before the first wait. The person can go on with the next message.
         let draft = clearsDraft ? state.text : nil
         let options = Options(
-            model: state.model?.id, effort: state.effort, trustMode: state.trustMode, place: state.place)
+            model: state.model, effort: state.effort, trustMode: state.trustMode, place: state.place)
         var before: Date?
         if chat.state.conversationID == nil, !client.repeatsSends {
             before = await lookForLostMessage(isAgain: isAgain)
@@ -387,11 +417,12 @@ public final class ChatComposer {
             let turnID = try await chat.send(
                 row, replacesLast: sent.replacesLast, client.send(request(sent, row.media, options)))
             accept(sent, turnID: turnID)
+            if let turnID { turnPayers[turnID] = options.model?.keyName }
             if turnID == nil {
                 if isNew { state.notice = .sentBefore } else { await chat.refresh() }
             }
         } catch {
-            await refuse(ChatFailure(error))
+            await refuse(ChatFailure(error), key: options.model?.keyName)
         }
     }
 
@@ -444,7 +475,7 @@ public final class ChatComposer {
         for file in media { if let id = file.id, let card = file.card { mediaCards[id] = card } }
         return ChatTurnRequest(
             message: sent.message.text, conversationID: chat.state.conversationID, clientTurnID: sent.turnID,
-            steerKey: sent.steerKey, model: options.model, reasoningEffort: options.effort,
+            steerKey: sent.steerKey, model: options.model?.id, reasoningEffort: options.effort,
             trustMode: options.trustMode.rawValue, allowedTools: allowedTools, locale: locale(), timeZone: timeZone(),
             mediaIDs: sent.mediaIDs, mediaCards: mediaCards, modelParts: sent.message.parts,
             seenMessageID: chat.newestMessageID, place: options.place, replacesLast: sent.replacesLast)
@@ -482,7 +513,8 @@ public final class ChatComposer {
         if state.text == sent.draft { state.text = "" }
     }
 
-    private func refuse(_ failure: ChatFailure) async {
+    /// `key` is the name of the key that the message named, if any.
+    private func refuse(_ failure: ChatFailure, key: String?) async {
         switch failure {
         case .unreachable, .unreadable:
             unsent?.canHaveArrived = true
@@ -493,7 +525,13 @@ public final class ChatComposer {
             // The stream gives only the status, and 409 also means a full storage. Only the chat can tell.
             let newest = chat.newestMessageID
             await chat.refresh()
-            state.notice = chat.newestMessageID == newest ? .refused(failure) : .newerMessages
+            state.notice =
+                chat.newestMessageID == newest ? key.map(Notice.keyRefused) ?? .refused(failure) : .newerMessages
+        // The refusal of a stream has no code, so only the status tells these two apart.
+        case .refused(400, _) where key != nil:
+            state.notice = key.map(Notice.keyRefused)
+        case .refused(422, _) where key != nil:
+            state.notice = key.map(Notice.modelNotOnKey)
         case .refused:
             state.notice = .refused(failure)
         }
@@ -770,6 +808,11 @@ public final class ChatComposer {
             let known = ids.compactMap { steerTexts[$0] }
             let index = unsureSteers.firstIndex { Self.has($0.text, in: text, beside: known) }
             if let index { confirmSteer(index) }
+        case let .failure(code, _, _):
+            // The balance pays for the sandbox, also in a turn on a key.
+            if code != "billing.insufficient_funds", let id = chat.state.turnID, let key = turnPayers[id] {
+                state.notice = .keyTurnFailed(key)
+            }
         case let .mediaNotice(ids) where !ids.isEmpty:
             state.notice = .filesNotSeen
         default:
@@ -777,7 +820,14 @@ public final class ChatComposer {
         }
     }
 
+    /// A chat that ran on a key opens with that key, so that its next message does not cost Skynet credit.
+    private func takeStoredKey() {
+        guard !hasPickedModel, state.model == nil, let model = chat.newestModel else { return }
+        state.model = ChatModelChoice(storedOnKey: model)
+    }
+
     private func chatChanged() {
+        takeStoredKey()
         syncApprovals()
         // The card keeps its picks while the live copy of the chat becomes the stored one.
         if chat.state.question?.id != state.question?.id {

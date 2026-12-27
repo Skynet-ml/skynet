@@ -53,7 +53,7 @@ struct ChatSetupChips: View {
                     }
                     chip(.environment, environment)
                 }
-                chip(.model, state.model?.name ?? text("model.auto"))
+                chip(.model, model)
                 if state.model?.efforts.isEmpty == false {
                     chip(.effort, state.effort.map(effortText) ?? text("effort.default"))
                 }
@@ -70,6 +70,12 @@ struct ChatSetupChips: View {
             // The chip names the environment, so its list must be here before a tap.
             if state.place.environmentID != nil { await page.setup.model.loadEnvironments() }
         }
+    }
+
+    private var model: String {
+        guard let model = state.model else { return text("model.auto") }
+        guard let key = model.keyName else { return model.name }
+        return "\(model.name) · \(Localized.text("mobile.composer.model.your_key", key))"
     }
 
     private var environment: String {
@@ -152,12 +158,16 @@ private struct ChatSettingList: View {
         .task { await setup.model.loadEnvironments() }
     }
 
-    // SKY-1735: the person's own provider keys go below this list.
     @ViewBuilder private var models: some View {
-        row(text("model.auto"), isPicked: state.model == nil) { composer.setModel(nil) }
+        if let keys = page.keys { ChatKeyModelList(page: page, keys: keys, onDone: onDone) }
+        ChatListHeader(title: text("model.credit"))
+        row(text("model.auto"), detail: text("model.credit"), isPicked: state.model == nil) { composer.setModel(nil) }
         ChatLoadView(load: setup.state.models) { await setup.model.loadModels() } content: { models in
             ForEach(models.filter(\.isFeatured) + models.filter { !$0.isFeatured }) { model in
-                row(model.name, detail: model.provider, isPicked: state.model?.id == model.id) {
+                row(
+                    model.name, detail: "\(model.provider)\n\(text("model.credit"))",
+                    isPicked: state.model?.id == model.id
+                ) {
                     composer.setModel(model)
                 }
             }
@@ -246,7 +256,7 @@ private struct ChatRepositoryList: View {
 }
 
 /// What a list shows while it loads and when it did not load.
-private struct ChatLoadView<Value: Sendable & Equatable, Content: View>: View {
+struct ChatLoadView<Value: Sendable & Equatable, Content: View>: View {
     let load: ChatSetupModel.Load<Value>
     let onRetry: () async -> Void
     @ViewBuilder let content: (Value) -> Content

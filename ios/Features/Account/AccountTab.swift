@@ -24,6 +24,7 @@ struct AccountTab: View {
                     if signOutFailed { StepFailure(textKey: "errors.generic") }
                     SkynetListRow(Localized.text("mobile.signin.email"), detail: session.account.email, icon: .user)
                     BalanceRow(balance: session.balance)
+                    ProviderKeysRow(session: session)
                     Divider()
                     SkynetListRow(Localized.text("mobile.account.language"), value: language, icon: .globe) {
                         if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
