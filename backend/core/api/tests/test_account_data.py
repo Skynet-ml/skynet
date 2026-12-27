@@ -45,6 +45,7 @@ from sqlalchemy.pool import StaticPool
 from ...billing.budgets import CHAT_IMAGE_KEY_PREFIX, BudgetService
 from ...billing.service import LOCAL_CUSTOMER_PREFIX, StripeBillingService, anonymized_username, local_customer_id
 from ...config import app_env, settings
+from ...local.remote import dialog_proof, policy
 from ...sandbox import image_registry as image_registry_module
 from ...sandbox.image_registry import ImageRegistryError, image_owner
 from ...service_gateway.agents import chat_stop, chat_workspace
@@ -85,6 +86,11 @@ from ...storage.models import (
     NotificationPreferenceModel,
     ProgressEventModel,
     PushSubscriptionModel,
+    RemoteControlChatModel,
+    RemoteControlCommandModel,
+    RemoteControlFolderModel,
+    RemoteControlLimitsModel,
+    RemoteControlPhoneModel,
     RunCallModel,
     RunCandidateModel,
     ScheduleRunModel,
@@ -330,6 +336,112 @@ def test_delete_removes_only_the_account_theme_and_mods(harness: SimpleNamespace
     with Session(harness.engine) as session:
         assert session.scalars(select(AppThemePreferenceModel.username)).all() == [_OTHER]
         assert session.scalars(select(UserModModel.username)).all() == [_OTHER]
+
+
+def _seed_phone_control(engine: Engine, username: str) -> None:
+    """Turn phone control on for an account, with one row in each of its tables.
+
+    Args:
+        engine: The test database.
+        username: The account.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session, session.begin():
+        session.add(AgentConversationModel(id=f"phone-chat-{username}"[:36], username=username, title="t"))
+        session.flush()
+        session.add_all(
+            [
+                RemoteControlLimitsModel(username=username, enabled=True, full_access=True),
+                RemoteControlFolderModel(username=username, path=f"/code/{username}"),
+                RemoteControlChatModel(conversation_id=f"phone-chat-{username}"[:36], username=username, allowed=False),
+                RemoteControlPhoneModel(
+                    username=username,
+                    phone_id="phone-1",
+                    name=f"Phone of {username}",
+                    device_public_key=b"device-key-bytes",
+                    command_public_key=b"command-key-bytes",
+                    paired_at=now,
+                ),
+                RemoteControlCommandModel(
+                    username=username,
+                    phone_id="phone-1",
+                    command_id="command-1",
+                    content_hash="content-hash",
+                    phone_name=f"Phone of {username}",
+                    command="files.read",
+                    run_id="run",
+                    received_at=now,
+                    expires_at=now,
+                    finished_at=now,
+                    result="ok",
+                    detail={"path": "src/a.py"},
+                ),
+            ]
+        )
+
+
+def test_export_carries_phone_control_without_keys(harness: SimpleNamespace) -> None:
+    """The export holds the account's own limits, phones and log, but no key (SKY-1739).
+
+    Args:
+        harness: The test client and its engine.
+    """
+    empty = {"limits": None, "folders": [], "chats": [], "phones": [], "commands": []}
+    assert harness.client.get("/account/export").json()["phone_control"] == empty
+    for username in (_EMAIL, _OTHER):
+        _seed_phone_control(harness.engine, username)
+    body = harness.client.get("/account/export")
+    control = body.json()["phone_control"]
+    assert (control["limits"]["enabled"], control["limits"]["max_mode"]) == (True, "supervised")
+    assert control["folders"] == [{"path": f"/code/{_EMAIL}", "kind": "folder"}]
+    assert control["chats"] == [{"conversation_id": f"phone-chat-{_EMAIL}"[:36], "allowed": False}]
+    [phone] = control["phones"]
+    assert phone.keys() == {"phone_id", "name", "paired_at"}
+    [command] = control["commands"]
+    assert (command["command"], command["result"], command["detail"]) == ("files.read", "ok", {"path": "src/a.py"})
+    for hidden in ("public_key", "key-bytes", "content-hash", f"Phone of {_OTHER}"):
+        assert hidden not in body.text
+    for export_format in EXPORT_FORMATS:
+        assert harness.client.get("/account/export", params={"format": export_format}).status_code == 200
+
+
+def test_delete_turns_phone_control_off_and_removes_the_phones(
+    harness: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The local user keeps its name after a deletion, so no phone, limit or open dialog may stay (SKY-1739).
+
+    Args:
+        harness: The test client and its engine.
+        tmp_path: Pytest's temporary directory.
+        monkeypatch: Pytest fixture used to name the secrets file.
+    """
+    file = tmp_path / "stack-secrets.json"
+    file.write_text(json.dumps({dialog_proof.SECRET_KEY: "ab" * 32}), encoding="utf-8")
+    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
+    for username in (_EMAIL, _OTHER):
+        _seed_phone_control(harness.engine, username)
+    waiting = [
+        dialog_proof.ask(username, dialog_proof.Change("turn_on", (("switch", "enabled"),)))
+        for username in (_EMAIL, _OTHER)
+    ]
+
+    assert harness.client.post("/account/delete").status_code == 200
+
+    limits = policy.read_limits(harness.engine, _EMAIL)
+    assert (limits.enabled, limits.full_access, limits.phones, limits.folders) == (False, False, (), ())
+    with Session(harness.engine) as session:
+        for model in (
+            RemoteControlLimitsModel,
+            RemoteControlFolderModel,
+            RemoteControlChatModel,
+            RemoteControlPhoneModel,
+            RemoteControlCommandModel,
+        ):
+            assert session.scalars(select(model.username)).all() == [_OTHER], model.__tablename__
+    with pytest.raises(dialog_proof.ChangeEndedError):
+        dialog_proof.read(_EMAIL, waiting[0].id)
+    assert dialog_proof.read(_OTHER, waiting[1].id) == waiting[1]
+    dialog_proof.drop_all(_OTHER)
 
 
 def test_export_marks_a_removed_provider_key(harness: SimpleNamespace) -> None:

@@ -50,9 +50,22 @@ const { DownloadsPage } = await import("./downloads-page");
 
 after(() => dom.window.close());
 
-const DMG = "https://github.com/Skynet-ml/skynet/releases/latest/download/Skynet-";
+const DOWNLOAD = "https://github.com/Skynet-ml/skynet/releases/download/desktop-v0.2.0/";
+const RELEASE = "https://github.com/Skynet-ml/skynet/releases/tag/desktop-v0.2.0";
+const FILES = ["mac-arm64.dmg", "mac-x64.dmg", "win-x64.exe", "win-x64.exe.blockmap"];
+globalThis.fetch = () =>
+  Promise.resolve(
+    Response.json({
+      tag_name: "desktop-v0.2.0",
+      html_url: RELEASE,
+      assets: FILES.map((file) => ({
+        name: `Skynet-0.2.0-${file}`,
+        browser_download_url: `${DOWNLOAD}Skynet-0.2.0-${file}`,
+      })),
+    }),
+  );
 
-void test("the Mac Download button opens a menu with the Apple silicon and Intel builds", async () => {
+void test("the downloads come from the newest GitHub release", async () => {
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
@@ -68,6 +81,11 @@ void test("the Mac Download button opens a menu with the Apple silicon and Intel
         </LocaleProvider>,
       );
     });
+    assert.equal(container.querySelector(`a[href="${RELEASE}"]`)?.textContent, "v0.2.0");
+    assert.equal(
+      container.querySelector("#platform-windows a")?.getAttribute("href"),
+      `${DOWNLOAD}Skynet-0.2.0-win-x64.exe`,
+    );
     const trigger = container.querySelector("#platform-macos button[aria-haspopup='menu']");
     assert.ok(trigger);
     assert.equal(trigger.textContent, "Download");
@@ -81,8 +99,8 @@ void test("the Mac Download button opens a menu with the Apple silicon and Intel
     assert.deepEqual(
       items.map((a) => [a.textContent, a.getAttribute("href"), !!a.querySelector("svg")]),
       [
-        ["Apple silicon", `${DMG}arm64.dmg`, true],
-        ["Intel", `${DMG}x64.dmg`, true],
+        ["Apple silicon", `${DOWNLOAD}Skynet-0.2.0-mac-arm64.dmg`, true],
+        ["Intel", `${DOWNLOAD}Skynet-0.2.0-mac-x64.dmg`, true],
       ],
     );
   } finally {

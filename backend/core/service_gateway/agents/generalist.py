@@ -688,18 +688,26 @@ class ApprovalRegistry:
             self._blocking_pending[call_id] = (event, None)
         return event
 
-    def resolve(self, call_id: str, approved: bool) -> bool:
+    def resolve(self, call_id: str, approved: bool, check: Callable[[], None] | None = None) -> bool:
         """Complete a pending approval future.
 
         Args:
             call_id: Identifier matching a previous :meth:`register` call.
             approved: The user's decision (True to allow, False to decline).
+            check: Runs under the lock when the call still waits, and raises to refuse the decision. The call
+                then still waits. With a check, a call that has a decision already is not resolved again.
 
         Returns:
             True when a matching pending future was resolved; False if the
             id was unknown or already settled.
         """
         with self._lock:
+            if check is not None:
+                waiting = self._pending.get(call_id)
+                relayed = self._blocking_pending.get(call_id)
+                if (waiting is None or waiting.done()) and (relayed is None or relayed[0].is_set()):
+                    return False
+                check()
             fut = self._pending.pop(call_id, None)
             blocking = self._blocking_pending.get(call_id)
             if blocking is not None:
