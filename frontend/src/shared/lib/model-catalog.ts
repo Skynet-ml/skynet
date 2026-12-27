@@ -200,6 +200,37 @@ export function getByokModelCatalog(): Promise<ModelCatalogResponse> {
   return _byokReady;
 }
 
+/**
+ * Whether a hosted chat's pick runs on a saved key of the person who sends the
+ * message: a `<provider>::<model>` id. The server never runs one on credit.
+ */
+export function isSavedKeyPick(pick: string | null | undefined): pick is string {
+  return !!pick && pick.includes("::");
+}
+
+/**
+ * The rows of the saved keys for a hosted chat. A key can list a model that
+ * credit also runs, so each row's id names its key, as the desktop app's do. A
+ * custom endpoint's row has such an id already.
+ */
+export function savedKeyRows(catalog: ModelCatalogResponse): CatalogModel[] {
+  return catalog.models
+    .filter((m) => m.available && !!m.byok_provider)
+    .map((m) => ({
+      ...m,
+      value: m.value.startsWith(`${m.byok_provider}::`) ? m.value : `${m.byok_provider}::${m.value}`,
+      featured: false,
+      is_default: false,
+    }));
+}
+
+/** Load the saved keys' catalog for a hosted chat, with the models of custom endpoints. */
+export async function getChatKeyCatalog(): Promise<ModelCatalogResponse> {
+  const data: unknown = await getByokModels(undefined, true);
+  if (!isModelCatalogResponse(data)) throw new Error("Invalid BYOK catalog response");
+  return data;
+}
+
 const _byokListeners = new Set<() => void>();
 
 /** Call `listener` after each provider connection change; returns the unsubscribe. */

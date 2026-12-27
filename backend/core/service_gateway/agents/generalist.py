@@ -6282,9 +6282,9 @@ def _thinking_summaries(
     """Wire a turn's thinking labels to the summary model and the turn's stream.
 
     The model is built on the first label the turn needs and joins
-    ``usage_sink``, so its calls are metered with the turn. In local mode it
-    runs on the turn's engine (see :func:`_build_local_summary_lm`); a turn
-    with no usable engine gets no model labels.
+    ``usage_sink``, so its calls are metered with the turn. In local mode, and
+    on a user's own key, it runs on the turn's engine (see
+    :func:`_build_local_summary_lm`); a turn with no usable engine gets no model labels.
 
     Args:
         language: English name of the language labels are written in.
@@ -6297,6 +6297,7 @@ def _thinking_summaries(
         The turn's :class:`ThinkingSummaries`.
     """
     built: list[Any] = []
+    own_key = model_config is not None and model_config.token_source == TOKEN_SOURCE_BYOK
 
     async def summarize(reasoning: str) -> str | None:
         """Label one stretch of reasoning with the summary model.
@@ -6308,7 +6309,7 @@ def _thinking_summaries(
             The label, or ``None``.
         """
         if not built:
-            lm = _build_local_summary_lm(model_config) if settings.local_mode else _build_summary_lm()
+            lm = _build_local_summary_lm(model_config) if settings.local_mode or own_key else _build_summary_lm()
             built.append(lm)
             if usage_sink is not None and lm is not None:
                 usage_sink.append(lm)

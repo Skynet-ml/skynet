@@ -206,6 +206,7 @@
     "admin.quota_save_failed": "保存配额覆盖设置失败。",
     "admin.user_not_found": "未找到 '{email}' 的账户。",
     "agent.approval.unknown_call_id": "没有与该 call_id 对应的待审批项。",
+    "agent.own_key.failed": "你的 {provider} 密钥调用失败。模型没有使用额度。请在设置中检查密钥，或选择其他模型。详情：{reason}",
     "agent.cli.rollback_unavailable": "此提供方不支持回退对话历史。请改为新建对话。",
     "agent.cli.command_needs_code_mode": "此聊天以代码模式开始，因此命令未运行。请打开“代码模式”并退出“自动”模式，或先发送一条普通消息。",
     "agent.cli.no_plan_mode": "此模型没有计划模式，因此消息未发送。编辑消息即可在不使用计划模式的情况下发送，或选择其他模型。",
