@@ -762,8 +762,8 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "Whether the turn goes on when the client leaves. Its events then have an ``id``, and ``turn_end`` is the "
             "last one. ``conversation_meta`` names the ``turn_id`` with which a client can follow the turn again. "
-            "Stop and steer also take ``turn:<turn_id>`` as the key of such a turn. A turn that is not saved, and the "
-            "desktop app, ignore it."
+            "It needs a ``steer_key``; Stop and steer also take ``turn:<turn_id>`` as the key of such a turn. A turn "
+            "that is not saved, and the desktop app, ignore it."
         ),
     )
     client_turn_id: str | None = Field(
@@ -827,6 +827,20 @@ class GeneralistAgentRequest(BaseModel):
             "chat_history" in self.model_fields_set or self.compaction_summary is not None or not self.persist
         ):
             raise ValueError("history does not go with chat_history, compaction_summary or persist=false.")
+        return self
+
+    @model_validator(mode="after")
+    def _stop_reaches_a_detached_turn(self) -> GeneralistAgentRequest:
+        """Refuse a turn that goes on without its client and that Stop cannot find.
+
+        Returns:
+            The request.
+
+        Raises:
+            ValueError: ``detach`` is set without a ``steer_key``.
+        """
+        if self.detach and self.steer_key is None:
+            raise ValueError("detach needs a steer_key.")
         return self
 
 
@@ -5887,14 +5901,6 @@ def create_generalist_agent_router(
         # A message without the setting, as of an old window, must not store the default as the user's "off".
         if settings.local_mode and "command_sandbox" in req.model_fields_set:
             await asyncio.to_thread(command_sandbox.remember, req.command_sandbox)
-        detached = uses_turn_log(req.detach)
-        if detached:
-            if req.steer_key is None:
-                # Stop needs a key, also when the client sent none.
-                req = req.model_copy(update={"steer_key": uuid4().hex})
-            authorization = _wake_authorization(
-                current_user.username, authorization, current_user.link_id, _DETACHED_TOKEN_SECONDS
-            )
         # A turn of a new chat takes its lock in _start_turn, as soon as the chat has an id.
         held: list[asyncio.Lock] = []
         try:
@@ -5936,7 +5942,7 @@ def create_generalist_agent_router(
             raise
         for lock in held:
             response.then(lock.release)
-        if detached and response.turn_id is not None:
+        if uses_turn_log(req.detach) and response.turn_id is not None:
             return _detach(response, response.turn_id)
         return response
 
@@ -6494,6 +6500,11 @@ def create_generalist_agent_router(
             )
             async with store_lock:
                 conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if uses_turn_log(req.detach) and user_message_id is not None:
+                # The turn can outlive the caller's token. A turn that is not stored ends with its client.
+                authorization = _wake_authorization(
+                    current_user.username, authorization, current_user.link_id, _DETACHED_TOKEN_SECONDS
+                )
             if (
                 settings.local_mode
                 and conversation_id
@@ -7039,6 +7050,7 @@ def create_generalist_agent_router(
             background_ends=turn_ends,
             saved_times=saved_times,
             turn_end=turn_end,
+            # Clients that do not send ``detach`` compare on the stream as it was, and their turn has no events to follow.
             turn_id=turn_id if uses_turn_log(req.detach) else None,
         )
         if title_task is not None and conversation_id:

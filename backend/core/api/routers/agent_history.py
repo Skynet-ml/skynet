@@ -125,7 +125,10 @@ ACTIVITY_BEAT_SECONDS = 30
 ACTIVITY_STALE_SECONDS = 90
 # On the user row of a turn from its start to its end. The turn has the id of that row.
 TURN_RUNS_KEY = "turn_runs"
-TURN_ID_TEXT = "The id of the turn that runs now, to follow its events; null when none runs."
+TURN_ID_TEXT = (
+    "The id of the turn that runs now; null when none runs. A client can follow the events of a turn that was sent "
+    "with ``detach``. The events route answers 410 for another turn."
+)
 ENVIRONMENT_ID_TEXT = "The environment of the chat's sandboxes, or null for the owner's default."
 EXTRA_REPOSITORIES_TEXT = "The GitHub repositories that the user added to the chat's own one."
 
