@@ -35,6 +35,7 @@ from types import FrameType
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -77,6 +78,7 @@ from ..notifications import configure_notification_preferences, start_notificati
 from ..registry import ServiceRegistry
 from ..service_gateway.agents.attachment_sandbox import close_all_chat_boxes
 from ..service_gateway.agents.background_calls import clear_crash_records
+from ..service_gateway.agents.chat_box_hold import phone_balance_text
 from ..service_gateway.agents.chat_stop import lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
@@ -100,7 +102,7 @@ from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
-from .auth import refuse_phone_off_list
+from .auth import caller_is_phone, refuse_phone_off_list
 from .directory_client import build_directory_client
 from .errors import DomainError
 from .mcp_mount import mount_mcp_on_app
@@ -1433,11 +1435,15 @@ def create_app(
         Returns:
             A :class:`JSONResponse` with the shared error envelope.
         """
+        detail = phone_balance_text(exc.detail)
+        # Only a text that sends the user to a payment needs to know the caller.
+        if detail != exc.detail and not await run_in_threadpool(caller_is_phone, request):
+            detail = exc.detail
         return _problem_response(
             request,
             status=exc.status_code,
             error_type=status_to_error_type.get(exc.status_code, "error"),
-            detail=exc.detail,
+            detail=detail,
             code=getattr(exc, "code", None),
             params=getattr(exc, "params", None),
             headers=getattr(exc, "headers", None),
