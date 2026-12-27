@@ -31,7 +31,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, delete, event, update
+from sqlalchemy import create_engine, delete, event, select, update
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
@@ -85,7 +85,7 @@ from ..routers.generalist_agent import (
     _plain_chat_state,
     _ReplyPart,
 )
-from ..routers.late_subagents import AUTHOR_KEY, author_mark
+from ..routers.late_subagents import _BEAT_KEY, AUTHOR_KEY, author_mark
 
 _ALICE = AuthenticatedUser(username="alice", role="user", groups=())
 
@@ -2428,7 +2428,15 @@ def test_a_page_does_not_read_all_rows() -> None:
     fetched: list[object] = []
 
     def count(_cursor: object, row: object) -> object:
-        """Note one row that SQLite gives to Python."""
+        """Note one row that SQLite gives to Python.
+
+        Args:
+            _cursor: The cursor.
+            row: The row.
+
+        Returns:
+            The row.
+        """
         fetched.append(row)
         return row
 
@@ -2467,7 +2475,14 @@ def _check_lost_reply_pages(client: TestClient, store: _MemStore, chat: str) -> 
     """
 
     def helpers(name: str) -> dict[str, Any]:
-        """Return the metadata of a turn with one open subagent."""
+        """Return the metadata of a turn with one open subagent.
+
+        Args:
+            name: The subagent's name.
+
+        Returns:
+            The metadata.
+        """
         return {"helpers": [{"id": name, "tool": "subagent", "status": "running", "payload": {}}]}
 
     late = {"author": None}
@@ -2504,7 +2519,14 @@ def _check_lost_reply_pages(client: TestClient, store: _MemStore, chat: str) -> 
         session.commit()
 
     def lost(messages: list[dict[str, Any]]) -> list[str]:
-        """Return the calls of the lost replies."""
+        """Return the calls of the lost replies.
+
+        Args:
+            messages: The messages of a page.
+
+        Returns:
+            The names of the calls.
+        """
         return [call["id"] for m in messages if m["id"] is None for call in m["tool_calls"]]
 
     for activity, shown in ((None, ["one", "two", "three", "last"]), ("working", ["one", "two", "three"])):
@@ -2761,7 +2783,14 @@ def open_chat(request: pytest.FixtureRequest) -> Iterator[Callable[[bool], _Open
     made: list[str] = []
 
     def make(editor: bool) -> _OpenChat:
-        """Make one chat."""
+        """Make one chat.
+
+        Args:
+            editor: As for :class:`_OpenChat`.
+
+        Returns:
+            The chat.
+        """
         chat = _OpenChat(engine, editor=editor)
         made.append(chat.chat)
         return chat
@@ -2842,6 +2871,49 @@ def test_a_turn_whose_process_died_does_not_keep_a_page_open(open_chat: Callable
     assert "open_from" not in chat.read(limit=2)
 
 
+def test_a_lost_script_that_waits_for_a_subagent_keeps_the_page_open(open_chat: Callable[[bool], _OpenChat]) -> None:
+    """Its calls come back at their old time when the subagent ends, so the client reads down to their turn again."""
+    chat = open_chat(False)
+    asked = chat.send("ask")
+    now = datetime.now(UTC)
+    with chat.store._session_factory() as session:
+        session.add(
+            AgentCodeCallModel(
+                conversation_id=chat.chat,
+                run_id="code-1",
+                seq=1,
+                title="Write files",
+                tool="write_workspace_file",
+                arguments={"path": "a.txt"},
+                status="ok",
+                created_at=now,
+            )
+        )
+        reply = session.scalars(
+            select(AgentMessageModel).where(
+                AgentMessageModel.conversation_id == chat.chat, AgentMessageModel.role == "assistant"
+            )
+        ).one()
+        reply.router_metadata = {_BEAT_KEY: now.isoformat()}
+        session.commit()
+        helped = reply.id
+    # The turn's process died. A later turn ran and ended.
+    _end_turn_mark(chat.store, asked)
+    chat.end(chat.send("next"), "next reply")
+
+    page = chat.read(limit=2)
+    assert (_texts_of(page["messages"]), page["open_from"]) == (["next", "next reply"], asked)
+    assert "open_from" not in chat.read()
+
+    with chat.store._session_factory() as session:
+        session.get_one(AgentMessageModel, helped).router_metadata = None
+        session.commit()
+    messages, still_open = chat.read_again(asked)
+    assert still_open is None
+    assert _texts_of(messages)[-4:] == ["ask", "", "next", "next reply"]
+    assert messages == chat.read()["messages"][-len(messages) :]
+
+
 @pytest.mark.parametrize("ends", ["before", "after"])
 def test_a_turn_that_ends_during_a_read_leaves_no_old_page_without_a_sign(
     open_chat: Callable[[bool], _OpenChat], monkeypatch: pytest.MonkeyPatch, ends: str
@@ -2859,7 +2931,14 @@ def test_a_turn_that_ends_during_a_read_leaves_no_old_page_without_a_sign(
     find = agent_history._open_from
 
     def race(*args: Any) -> int | None:
-        """End the turn just before or just after the read of the running turns."""
+        """End the turn just before or just after the read of the running turns.
+
+        Args:
+            *args: The arguments of the read.
+
+        Returns:
+            What the read found.
+        """
         if ends == "before":
             chat.end(asked, "reply", steers)
         found = find(*args)

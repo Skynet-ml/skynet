@@ -77,6 +77,7 @@ from ...service_gateway.embedding_pipeline.embeddings import get_embedder
 from ...storage.artifacts import release_conversation_artifacts
 from ...storage.code_state import restore_lost_calls
 from ...storage.models import (
+    AgentCodeCallModel,
     AgentConversationModel,
     AgentMessageModel,
     AgentScratchFileModel,
@@ -251,8 +252,8 @@ class ConversationDetail(BaseModel):
     open_from: int | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="The id of the oldest message whose turn still runs. The messages from it on can change. "
-        "Only a read with ``limit`` has it, and only while a turn runs.",
+        description="The id of the oldest message whose turn still works. The messages from it on can change. "
+        "Only a read with ``limit`` has it, and only while a turn or its subagents work.",
     )
     turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
 
@@ -756,7 +757,7 @@ def create_agent_history_router(*, job_store) -> APIRouter:
         A reply that Skynet lost has no ``id``. It follows its turn's last message
         and does not count in ``limit``. ``tool_names`` covers only the page.
 
-        A page with ``open_from`` is not final: when that turn ends, parts of its reply
+        A page with ``open_from`` is not final: when that work ends, parts of a reply
         can take places between messages that the client has. When a later read has no
         ``open_from`` or a larger one, read again from the newest page down to the first
         message whose ``id`` is the old ``open_from`` or smaller.
@@ -1334,24 +1335,35 @@ def _named_tools(msgs: Sequence[AgentMessageModel], *, owner: str | None) -> lis
 
 
 def _open_from(session: Session, row: AgentConversationModel) -> int | None:
-    """Find the oldest message of a chat whose turn still runs.
+    """Find the oldest message of a chat from which on a message can still come between the stored ones.
 
     Args:
         session: Active SQLAlchemy session.
         row: The chat.
 
     Returns:
-        The message's id, or None when no turn runs.
+        The message's id, or None when every new message comes last.
     """
-    # A turn whose process died leaves its mark, and only the chat's old heartbeat tells.
-    if not turn_may_run(row):
-        return None
-    runs = AgentMessageModel.router_metadata[TURN_RUNS_KEY].as_boolean()
-    return session.scalar(
-        select(func.min(AgentMessageModel.id)).where(
-            AgentMessageModel.conversation_id == row.id, AgentMessageModel.role == "user", runs.is_(True)
-        )
+    user_rows = select(func.min(AgentMessageModel.id)).where(
+        AgentMessageModel.conversation_id == row.id, AgentMessageModel.role == "user"
     )
+    found: list[int | None] = []
+    # A turn whose process died leaves its mark, and only the chat's old heartbeat tells.
+    if turn_may_run(row):
+        runs = AgentMessageModel.router_metadata[TURN_RUNS_KEY].as_boolean()
+        found.append(session.scalar(user_rows.where(runs.is_(True))))
+    # ``restore_lost_calls`` puts the calls of a dead turn at the time of one of the open calls, and it waits for
+    # the late subagents. The oldest call is the border that never moves back, and the ids of the users' messages
+    # grow with their time.
+    first_call = session.scalar(
+        select(func.min(AgentCodeCallModel.created_at)).where(AgentCodeCallModel.conversation_id == row.id)
+    )
+    if first_call is not None and late_work_runs(session, row.id):
+        before = user_rows.with_only_columns(func.max(AgentMessageModel.id)).where(
+            AgentMessageModel.created_at <= first_call
+        )
+        found.append(session.scalar(before))
+    return min((message for message in found if message is not None), default=None)
 
 
 def _message_page(
