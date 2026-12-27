@@ -1,0 +1,1300 @@
+{
+  "warning": "TEST KEYS ONLY. Everybody can read these private keys.",
+  "keys": {
+    "computer": "040682d459ec6a8c1f3494ed30383e78c3dc1f24064affe7373673017fe7ac1410e23e7b0ae9d7d75c36f63460aece2b7cddaba1d296ba4800af96e7e481b07046",
+    "device": "049bddeaf38a1af9a556919c98a1e56095bdf92d0b6b055b4e6b0cbc1d94c3e9228388c26cbb1860652a1a9c6317c50d674a66f97de3d205df32a7df01535f2a40",
+    "command": "0497546d5b00d9be802291de1b000913f6dc398d1cabb695a9237f61ffa1af2325d66c22cedeee88facfe4572d49213728f809324bf791dad688a11193f1231afe",
+    "other": "040e56332fa55f68071ee668f771956867621e3f8a87e78cbb0e610e2e4eb31bfe216d21df20da4f2ada3c0761dc1b59daf05d5495485f3699a8314d8c70dc4ab4",
+    "computer_one_time": "04559281e49f80aa3c39bdddd7996c1f7a8313f99273b129bf5a643e1b91e96bc49f815534d44bf52012255c17828371a42188dc60f595ef7120fea3c21222b287",
+    "phone_one_time": "04cec5d944188595c334355cbcecb34ac9cc7e8a7aacdeb211a49a13bf329e2de1f2ef021e290970a056a86f05322b40e6556770ed42713bc07c5bbd7c07fabe79"
+  },
+  "pairing": {
+    "account": "test-account-1",
+    "phone_name": "Test phone אחת",
+    "qr_text": "skynet-pair:1:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG",
+    "typing_code": "G623-5PG4-GXGF-JJNV-CYHP-B5YC-YG",
+    "computer_nonce": "da2a5707d4b863d441e5bbea4fe9e6b66a20dd9a66c8200f23ceef1bd01e116a",
+    "phone_nonce": "b870be66b2d044a8b6aacd19e64c3c30c3b26f800b526ebe02b3a74807a86e0d",
+    "computer_id": "dq7adpj3xe47edrarwd2dt7rnuoumfxr",
+    "phone_id": "5r6awz7bcnuuo2sejvvp6zfjn5bu75hc",
+    "commitment": "6840f86e3de6734d1f5fb010077a05890d41863ddcb010344d63544f0655e17f",
+    "offer_bytes": "736b796e65742d72656d6f74652f706169722f6f6666657200000008636f6d70757465720000000570686f6e65000000010000000800000000000000010000000e746573742d6163636f756e742d31000000206471376164706a33786534376564726172776432647437726e756f756d66787200000041040682d459ec6a8c1f3494ed30383e78c3dc1f24064affe7373673017fe7ac1410e23e7b0ae9d7d75c36f63460aece2b7cddaba1d296ba4800af96e7e481b07046000000206840f86e3de6734d1f5fb010077a05890d41863ddcb010344d63544f0655e17f",
+    "request_bytes": "736b796e65742d72656d6f74652f706169722f7265717565737400000008636f6d70757465720000000570686f6e6500000001000000080000000000000001000000010000000800000000000000010000000800000000000000010000000e746573742d6163636f756e742d31000000206471376164706a33786534376564726172776432647437726e756f756d66787200000041040682d459ec6a8c1f3494ed30383e78c3dc1f24064affe7373673017fe7ac1410e23e7b0ae9d7d75c36f63460aece2b7cddaba1d296ba4800af96e7e481b07046000000206840f86e3de6734d1f5fb010077a05890d41863ddcb010344d63544f0655e17f00000011546573742070686f6e6520d790d797d7aa00000041049bddeaf38a1af9a556919c98a1e56095bdf92d0b6b055b4e6b0cbc1d94c3e9228388c26cbb1860652a1a9c6317c50d674a66f97de3d205df32a7df01535f2a40000000410497546d5b00d9be802291de1b000913f6dc398d1cabb695a9237f61ffa1af2325d66c22cedeee88facfe4572d49213728f809324bf791dad688a11193f1231afe00000020b870be66b2d044a8b6aacd19e64c3c30c3b26f800b526ebe02b3a74807a86e0d",
+    "transcript": "736b796e65742d72656d6f74652f706169722f7472616e73637269707400000008636f6d70757465720000000570686f6e6500000001000000080000000000000001000000010000000800000000000000010000000800000000000000010000000e746573742d6163636f756e742d31000000206471376164706a33786534376564726172776432647437726e756f756d66787200000041040682d459ec6a8c1f3494ed30383e78c3dc1f24064affe7373673017fe7ac1410e23e7b0ae9d7d75c36f63460aece2b7cddaba1d296ba4800af96e7e481b07046000000206840f86e3de6734d1f5fb010077a05890d41863ddcb010344d63544f0655e17f00000011546573742070686f6e6520d790d797d7aa00000041049bddeaf38a1af9a556919c98a1e56095bdf92d0b6b055b4e6b0cbc1d94c3e9228388c26cbb1860652a1a9c6317c50d674a66f97de3d205df32a7df01535f2a40000000410497546d5b00d9be802291de1b000913f6dc398d1cabb695a9237f61ffa1af2325d66c22cedeee88facfe4572d49213728f809324bf791dad688a11193f1231afe00000020b870be66b2d044a8b6aacd19e64c3c30c3b26f800b526ebe02b3a74807a86e0d00000020da2a5707d4b863d441e5bbea4fe9e6b66a20dd9a66c8200f23ceef1bd01e116a",
+    "transcript_hash": "d92013490ab3355dc337c976806baff7ac7dd016466b44798558070c106753c1",
+    "reveal_bytes": "736b796e65742d72656d6f74652f706169722f72657665616c000001e4736b796e65742d72656d6f74652f706169722f7472616e73637269707400000008636f6d70757465720000000570686f6e6500000001000000080000000000000001000000010000000800000000000000010000000800000000000000010000000e746573742d6163636f756e742d31000000206471376164706a33786534376564726172776432647437726e756f756d66787200000041040682d459ec6a8c1f3494ed30383e78c3dc1f24064affe7373673017fe7ac1410e23e7b0ae9d7d75c36f63460aece2b7cddaba1d296ba4800af96e7e481b07046000000206840f86e3de6734d1f5fb010077a05890d41863ddcb010344d63544f0655e17f00000011546573742070686f6e6520d790d797d7aa00000041049bddeaf38a1af9a556919c98a1e56095bdf92d0b6b055b4e6b0cbc1d94c3e9228388c26cbb1860652a1a9c6317c50d674a66f97de3d205df32a7df01535f2a40000000410497546d5b00d9be802291de1b000913f6dc398d1cabb695a9237f61ffa1af2325d66c22cedeee88facfe4572d49213728f809324bf791dad688a11193f1231afe00000020b870be66b2d044a8b6aacd19e64c3c30c3b26f800b526ebe02b3a74807a86e0d00000020da2a5707d4b863d441e5bbea4fe9e6b66a20dd9a66c8200f23ceef1bd01e116a",
+    "result_bytes": "736b796e65742d72656d6f74652f706169722f726573756c74000001e4736b796e65742d72656d6f74652f706169722f7472616e73637269707400000008636f6d70757465720000000570686f6e6500000001000000080000000000000001000000010000000800000000000000010000000800000000000000010000000e746573742d6163636f756e742d31000000206471376164706a33786534376564726172776432647437726e756f756d66787200000041040682d459ec6a8c1f3494ed30383e78c3dc1f24064affe7373673017fe7ac1410e23e7b0ae9d7d75c36f63460aece2b7cddaba1d296ba4800af96e7e481b07046000000206840f86e3de6734d1f5fb010077a05890d41863ddcb010344d63544f0655e17f00000011546573742070686f6e6520d790d797d7aa00000041049bddeaf38a1af9a556919c98a1e56095bdf92d0b6b055b4e6b0cbc1d94c3e9228388c26cbb1860652a1a9c6317c50d674a66f97de3d205df32a7df01535f2a40000000410497546d5b00d9be802291de1b000913f6dc398d1cabb695a9237f61ffa1af2325d66c22cedeee88facfe4572d49213728f809324bf791dad688a11193f1231afe00000020b870be66b2d044a8b6aacd19e64c3c30c3b26f800b526ebe02b3a74807a86e0d00000020da2a5707d4b863d441e5bbea4fe9e6b66a20dd9a66c8200f23ceef1bd01e116a00000007616c6c6f776564",
+    "digits": "665947",
+    "offer": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}",
+    "request": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"pUV_u8j1S6WZdAwQctdkfNdbP_n1sfAzqe2CLP3HnOI\"}",
+    "reveal": "{\"kind\":\"pair.reveal\",\"computer_nonce\":\"2ipXB9S4Y9RB5bvqT-nmtmog3ZpmyCAPI87vG9AeEWo\",\"mac\":\"rsCevGiNQJhTyohaKGYXPaQUnG9TKu9Py0edcS59wy0\"}",
+    "result": "{\"kind\":\"pair.result\",\"decision\":\"allowed\",\"mac\":\"TBWEmgCPfnSBywh9qLXuBIH3iQ-u6g0jOwAakLth648\"}"
+  },
+  "session": {
+    "session_id": "d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a6",
+    "transcript": "736b796e65742d72656d6f74652f73657373696f6e2f7472616e73637269707400000008636f6d70757465720000000570686f6e650000000100000008000000000000000100000001000000080000000000000001000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000041040682d459ec6a8c1f3494ed30383e78c3dc1f24064affe7373673017fe7ac1410e23e7b0ae9d7d75c36f63460aece2b7cddaba1d296ba4800af96e7e481b0704600000041049bddeaf38a1af9a556919c98a1e56095bdf92d0b6b055b4e6b0cbc1d94c3e9228388c26cbb1860652a1a9c6317c50d674a66f97de3d205df32a7df01535f2a40000000410497546d5b00d9be802291de1b000913f6dc398d1cabb695a9237f61ffa1af2325d66c22cedeee88facfe4572d49213728f809324bf791dad688a11193f1231afe00000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a60000004104559281e49f80aa3c39bdddd7996c1f7a8313f99273b129bf5a643e1b91e96bc49f815534d44bf52012255c17828371a42188dc60f595ef7120fea3c21222b2870000004104cec5d944188595c334355cbcecb34ac9cc7e8a7aacdeb211a49a13bf329e2de1f2ef021e290970a056a86f05322b40e6556770ed42713bc07c5bbd7c07fabe79",
+    "transcript_hash": "cfa5596a953e81990b3b1cb9538afec2f31d4d5384ad2c998f4b8515d8f96341",
+    "phone_signature_bytes": "736b796e65742d72656d6f74652f73657373696f6e2f7369676e61747572650000000570686f6e6500000226736b796e65742d72656d6f74652f73657373696f6e2f7472616e73637269707400000008636f6d70757465720000000570686f6e650000000100000008000000000000000100000001000000080000000000000001000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000041040682d459ec6a8c1f3494ed30383e78c3dc1f24064affe7373673017fe7ac1410e23e7b0ae9d7d75c36f63460aece2b7cddaba1d296ba4800af96e7e481b0704600000041049bddeaf38a1af9a556919c98a1e56095bdf92d0b6b055b4e6b0cbc1d94c3e9228388c26cbb1860652a1a9c6317c50d674a66f97de3d205df32a7df01535f2a40000000410497546d5b00d9be802291de1b000913f6dc398d1cabb695a9237f61ffa1af2325d66c22cedeee88facfe4572d49213728f809324bf791dad688a11193f1231afe00000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a60000004104559281e49f80aa3c39bdddd7996c1f7a8313f99273b129bf5a643e1b91e96bc49f815534d44bf52012255c17828371a42188dc60f595ef7120fea3c21222b2870000004104cec5d944188595c334355cbcecb34ac9cc7e8a7aacdeb211a49a13bf329e2de1f2ef021e290970a056a86f05322b40e6556770ed42713bc07c5bbd7c07fabe79",
+    "computer_signature_bytes": "736b796e65742d72656d6f74652f73657373696f6e2f7369676e617475726500000008636f6d707574657200000226736b796e65742d72656d6f74652f73657373696f6e2f7472616e73637269707400000008636f6d70757465720000000570686f6e650000000100000008000000000000000100000001000000080000000000000001000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000041040682d459ec6a8c1f3494ed30383e78c3dc1f24064affe7373673017fe7ac1410e23e7b0ae9d7d75c36f63460aece2b7cddaba1d296ba4800af96e7e481b0704600000041049bddeaf38a1af9a556919c98a1e56095bdf92d0b6b055b4e6b0cbc1d94c3e9228388c26cbb1860652a1a9c6317c50d674a66f97de3d205df32a7df01535f2a40000000410497546d5b00d9be802291de1b000913f6dc398d1cabb695a9237f61ffa1af2325d66c22cedeee88facfe4572d49213728f809324bf791dad688a11193f1231afe00000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a60000004104559281e49f80aa3c39bdddd7996c1f7a8313f99273b129bf5a643e1b91e96bc49f815534d44bf52012255c17828371a42188dc60f595ef7120fea3c21222b2870000004104cec5d944188595c334355cbcecb34ac9cc7e8a7aacdeb211a49a13bf329e2de1f2ef021e290970a056a86f05322b40e6556770ed42713bc07c5bbd7c07fabe79",
+    "hello": "{\"kind\":\"session.hello\",\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BFWSgeSfgKo8Ob3d15lsH3qDE_mSc7Epv1pkPhuR6WvEn4FVNNRL9SASJVwXgoNxpCGI3GD1le9xIP6jwhIisoc\"}",
+    "answer": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BM7F2UQYhZXDNDVcvOyzSsnMfop6rN6yEaSaE78yni3h8u8CHikJcKBWqG8FMitA5lVncO1CcTvAfFu9fAf6vnk\",\"signature\":\"agMvxbn0b6fu_zaJmoVV6Caa9USwSYkqmKpraXKgz8yCOVKlPxzQUZpIBcEhfnrbdbLtat46fS4My7HZODmgOg\"}",
+    "finish": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}",
+    "to_computer": {
+      "type": "chats.send",
+      "counter": 1,
+      "nonce": "000000000000000000000001",
+      "body": "7b2274657874223a22d7a9d79cd795d79d2066726f6d207468652070686f6e65227d",
+      "header_bytes": "736b796e65742d72656d6f74652f73657373696f6e2f6d6573736167650000000570686f6e6500000008000000000000000100000001000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a60000000800000000000000010000000a63686174732e73656e64000000080000000000000022",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    "to_phone": {
+      "type": "chats.event",
+      "counter": 1,
+      "nonce": "000000000000000000000001",
+      "body": "7b2274657874223a2268656c6c6f2066726f6d2074686520636f6d7075746572227d",
+      "header_bytes": "736b796e65742d72656d6f74652f73657373696f6e2f6d65737361676500000008636f6d707574657200000008000000000000000100000001000000080000000000000001000000206471376164706a33786534376564726172776432647437726e756f756d6678720000002035723661777a3762636e75756f3273656a767670367a666a6e3562753735686300000020d16e79e8d267f64f590db5df04969b050bef6ae0ac4325e5044b3cfb3fd649a60000000800000000000000010000000b63686174732e6576656e74000000080000000000000022",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    }
+  },
+  "invalid": [
+    {
+      "name": "offer: swapped computer key",
+      "side": "phone",
+      "step": "offer",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BA5WMy-lX2gHHuZo93GVaGdiHj-Kh-eMuw5hDi5Osxv-IW0h3yDaTyraPAdh3BtZ2vBdVJVIXzaZqDFNjHDcSrQ\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: swapped computer key and id",
+      "side": "phone",
+      "step": "offer",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"46wnqtr4ruynjg7vb3oruslobsslkmb7\",\"computer_key\":\"BA5WMy-lX2gHHuZo93GVaGdiHj-Kh-eMuw5hDi5Osxv-IW0h3yDaTyraPAdh3BtZ2vBdVJVIXzaZqDFNjHDcSrQ\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: changed account",
+      "side": "phone",
+      "step": "offer",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-2\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: changed commitment",
+      "side": "phone",
+      "step": "offer",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"82sNhl5dOtSAAAPuoVliyCsMt7oq74yd1-yhmt8Dkqg\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: changed version list",
+      "side": "phone",
+      "step": "offer",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1,2],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: MAC key of the phone",
+      "side": "phone",
+      "step": "offer",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"MBpHtxuRmRkKGIEGkULXlLusvKn8wD79C8f8UG5x4EI\"}"
+    },
+    {
+      "name": "offer: id is not from the key",
+      "side": "phone",
+      "step": "offer",
+      "error": "wrong_computer",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"46wnqtr4ruynjg7vb3oruslobsslkmb7\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"IFni4aPfHb0Z5l6ONhq6j17-ftWwyhR1DLU5UpSb-bQ\"}"
+    },
+    {
+      "name": "offer: other computer than the QR code",
+      "side": "phone",
+      "step": "offer",
+      "error": "wrong_computer",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"46wnqtr4ruynjg7vb3oruslobsslkmb7\",\"computer_key\":\"BA5WMy-lX2gHHuZo93GVaGdiHj-Kh-eMuw5hDi5Osxv-IW0h3yDaTyraPAdh3BtZ2vBdVJVIXzaZqDFNjHDcSrQ\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"QkHi0qIqlYz2T9aIQpo4e73DF7QpOK8_CyZl32xp1lg\"}"
+    },
+    {
+      "name": "offer: other account",
+      "side": "phone",
+      "step": "offer",
+      "error": "wrong_account",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-2\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"F0gkfDxC4FVCJtiacwVZ_zJ3yRYcxZNNTCvyUTiUmyc\"}"
+    },
+    {
+      "name": "offer: phone is older",
+      "side": "phone",
+      "step": "offer",
+      "error": "update_phone",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[2,3],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"DHjeA1Mb72-0Kj7x3gVMw68m9xs39nZ1PV0r_UaUib0\"}"
+    },
+    {
+      "name": "offer: key is not on the curve",
+      "side": "phone",
+      "step": "offer",
+      "error": "bad_key",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEc\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: compressed key form",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"AgaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: key form 05",
+      "side": "phone",
+      "step": "offer",
+      "error": "bad_key",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BQaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: empty version list",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: version list goes down",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[2,1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: version twice",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1,1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: version zero",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[0,1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: version too high",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1,65536],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: version is true",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[true],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: 17 versions",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: empty account",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: account of 257 bytes",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: unknown field",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\",\"note\":\"x\"}"
+    },
+    {
+      "name": "offer: other kind",
+      "side": "phone",
+      "step": "offer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "offer: more than 8 KB",
+      "side": "phone",
+      "step": "offer",
+      "error": "too_large",
+      "wire": "{\"kind\":\"pair.offer\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"computer_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                "
+    },
+    {
+      "name": "request: changed phone name",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Other phone\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"pUV_u8j1S6WZdAwQctdkfNdbP_n1sfAzqe2CLP3HnOI\"}"
+    },
+    {
+      "name": "request: swapped device key",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BA5WMy-lX2gHHuZo93GVaGdiHj-Kh-eMuw5hDi5Osxv-IW0h3yDaTyraPAdh3BtZ2vBdVJVIXzaZqDFNjHDcSrQ\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"pUV_u8j1S6WZdAwQctdkfNdbP_n1sfAzqe2CLP3HnOI\"}"
+    },
+    {
+      "name": "request: swapped command key",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BA5WMy-lX2gHHuZo93GVaGdiHj-Kh-eMuw5hDi5Osxv-IW0h3yDaTyraPAdh3BtZ2vBdVJVIXzaZqDFNjHDcSrQ\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"pUV_u8j1S6WZdAwQctdkfNdbP_n1sfAzqe2CLP3HnOI\"}"
+    },
+    {
+      "name": "request: device key and command key change places",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"command_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"pUV_u8j1S6WZdAwQctdkfNdbP_n1sfAzqe2CLP3HnOI\"}"
+    },
+    {
+      "name": "request: changed nonce",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"82sNhl5dOtSAAAPuoVliyCsMt7oq74yd1-yhmt8Dkqg\",\"mac\":\"pUV_u8j1S6WZdAwQctdkfNdbP_n1sfAzqe2CLP3HnOI\"}"
+    },
+    {
+      "name": "request: changed version list",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1,2],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"pUV_u8j1S6WZdAwQctdkfNdbP_n1sfAzqe2CLP3HnOI\"}"
+    },
+    {
+      "name": "request: MAC of the offer sent back",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"ZHmLKuaFXOidzLlxRz2uDAFfXPAwyHsslsFjMxp_SBk\"}"
+    },
+    {
+      "name": "request: MAC key of the computer",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"xkSNzuPSfDxLbYZkK60clYAa26pO3z1bxjWiMoy7VP8\"}"
+    },
+    {
+      "name": "request: MAC over another computer key",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"Y6iQQG_w8bkYw_quAgsWiKa8TmoZaBxxY5WQyjWjYg0\"}"
+    },
+    {
+      "name": "request: other account",
+      "side": "computer",
+      "step": "request",
+      "error": "wrong_account",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-2\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"qdC5kU6HBy5YbDdFWt2_HfiN1yBnhCbQtiXxy-gDfOo\"}"
+    },
+    {
+      "name": "request: other computer id",
+      "side": "computer",
+      "step": "request",
+      "error": "wrong_computer",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"46wnqtr4ruynjg7vb3oruslobsslkmb7\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"8w5QuTZNgbr7M3fikY0ttbv0Gpovw6I-ATWiZ_UjVRA\"}"
+    },
+    {
+      "name": "request: other commitment",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_commitment",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"82sNhl5dOtSAAAPuoVliyCsMt7oq74yd1-yhmt8Dkqg\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"SPlx5gCidqW13m5lGI_CFlK25EKLGZAMWyN0p2Hrl6g\"}"
+    },
+    {
+      "name": "request: one key for both uses",
+      "side": "computer",
+      "step": "request",
+      "error": "reused_key",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"WqGOvAeGue3VVO8JgMFJzqj4wKoZ1mfJtinqxfCMJHE\"}"
+    },
+    {
+      "name": "request: device key is the computer key",
+      "side": "computer",
+      "step": "request",
+      "error": "reused_key",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEY\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"N4EN0VwdkLxz16cxPxYJ2KayAUeU9VdF3C640MsoCSc\"}"
+    },
+    {
+      "name": "request: key is not on the curve",
+      "side": "computer",
+      "step": "request",
+      "error": "bad_key",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Test phone \\u05d0\\u05d7\\u05ea\",\"device_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEc\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"pUV_u8j1S6WZdAwQctdkfNdbP_n1sfAzqe2CLP3HnOI\"}"
+    },
+    {
+      "name": "request: empty name",
+      "side": "computer",
+      "step": "request",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"9fIznjwap3i7PJiCVc_p2pDmbY-XYAoyUNcXWuR9R7Q\"}"
+    },
+    {
+      "name": "request: name of 65 characters",
+      "side": "computer",
+      "step": "request",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"MHjZRLfTOsS9Yb8ChEoRYCFF2DZGyn0GovXIa7tia70\"}"
+    },
+    {
+      "name": "request: name with a line break",
+      "side": "computer",
+      "step": "request",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Phone\\nAllow\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"NOlXK84Z4bWfUbKFLsPs8FfJlvBJ8TvblGxmwp7dyME\"}"
+    },
+    {
+      "name": "request: name with a direction character",
+      "side": "computer",
+      "step": "request",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Phone \\u202eenohP\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"J21veTwAnOBl23PqU-FOsfoSBjL4N-yGofZGaimI2dw\"}"
+    },
+    {
+      "name": "request: name with a zero width character",
+      "side": "computer",
+      "step": "request",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Pho\\u200bne\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"JbFgU7ywIbc38_IC5S5FLL3EvV_yvbEg1AtPnuSw2ko\"}"
+    },
+    {
+      "name": "request: name with a wide space",
+      "side": "computer",
+      "step": "request",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"My\\u3000phone\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"E3uwpOYDTPbpK6v6sKWc4iuTleFngxMGqwetplFrCxk\"}"
+    },
+    {
+      "name": "request: name starts with a space",
+      "side": "computer",
+      "step": "request",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\" Phone\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"xLGtLYbA9-rOPRE7HNASultQTYi-z5Q_6UIrjGDXjKM\"}"
+    },
+    {
+      "name": "request: name is not NFC",
+      "side": "computer",
+      "step": "request",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.request\",\"versions\":[1],\"account\":\"test-account-1\",\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"commitment\":\"aED4bj3mc00fX7AQB3oFiQ1Bhj3csBA0TWNUTwZV4X8\",\"phone_name\":\"Cafe\\u0301\",\"device_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\",\"command_key\":\"BJdUbVsA2b6AIpHeGwAJE_bcOY0cq7aVqSN_Yf-hryMl1mwizt7uiPrP5FctSSE3KPgJMkv3kdrWiKERk_EjGv4\",\"phone_nonce\":\"uHC-ZrLQRKi2qs0Z5kw8MMOyb4ALUm6-ArOnSAeobg0\",\"mac\":\"b1JciyVr8cAHdQPEKQ5pGlLfVGWuh-slPKmeuYx3oqo\"}"
+    },
+    {
+      "name": "reveal: changed nonce",
+      "side": "phone",
+      "step": "reveal",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.reveal\",\"computer_nonce\":\"82sNhl5dOtSAAAPuoVliyCsMt7oq74yd1-yhmt8Dkqg\",\"mac\":\"rsCevGiNQJhTyohaKGYXPaQUnG9TKu9Py0edcS59wy0\"}"
+    },
+    {
+      "name": "reveal: other nonce than the commitment",
+      "side": "phone",
+      "step": "reveal",
+      "error": "bad_commitment",
+      "wire": "{\"kind\":\"pair.reveal\",\"computer_nonce\":\"82sNhl5dOtSAAAPuoVliyCsMt7oq74yd1-yhmt8Dkqg\",\"mac\":\"kqZPHwlBhBIXnNQRVvZWc3XP5VwNQ0v1HR0oBHbVqvA\"}"
+    },
+    {
+      "name": "reveal: MAC key of the phone",
+      "side": "phone",
+      "step": "reveal",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.reveal\",\"computer_nonce\":\"2ipXB9S4Y9RB5bvqT-nmtmog3ZpmyCAPI87vG9AeEWo\",\"mac\":\"yYgbgPFFoQaSf_mu9WWvuzDlOq3CHtwRAkV1JNGe6a0\"}"
+    },
+    {
+      "name": "reveal: short nonce",
+      "side": "phone",
+      "step": "reveal",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.reveal\",\"computer_nonce\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"mac\":\"rsCevGiNQJhTyohaKGYXPaQUnG9TKu9Py0edcS59wy0\"}"
+    },
+    {
+      "name": "result: person refused",
+      "side": "phone",
+      "step": "result",
+      "error": "refused",
+      "wire": "{\"kind\":\"pair.result\",\"decision\":\"refused\",\"mac\":\"xSM8V3UuyIRpwW4dltB8zAwxFdPoZgaSGpnUYquUHFw\"}"
+    },
+    {
+      "name": "result: refused changed to allowed",
+      "side": "phone",
+      "step": "result",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.result\",\"decision\":\"allowed\",\"mac\":\"xSM8V3UuyIRpwW4dltB8zAwxFdPoZgaSGpnUYquUHFw\"}"
+    },
+    {
+      "name": "result: MAC of the reveal",
+      "side": "phone",
+      "step": "result",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.result\",\"decision\":\"allowed\",\"mac\":\"rsCevGiNQJhTyohaKGYXPaQUnG9TKu9Py0edcS59wy0\"}"
+    },
+    {
+      "name": "result: result of another pairing",
+      "side": "phone",
+      "step": "result",
+      "error": "bad_mac",
+      "wire": "{\"kind\":\"pair.result\",\"decision\":\"allowed\",\"mac\":\"5eb6WKiKSK3pQHSRdVyZ8ISuCi7F_sq1lg3Jm_rbCMU\"}"
+    },
+    {
+      "name": "result: unknown decision",
+      "side": "phone",
+      "step": "result",
+      "error": "malformed",
+      "wire": "{\"kind\":\"pair.result\",\"decision\":\"yes\",\"mac\":\"TBWEmgCPfnSBywh9qLXuBIH3iQ-u6g0jOwAakLth648\"}"
+    },
+    {
+      "name": "hello: key coordinate above the field",
+      "side": "phone",
+      "step": "hello",
+      "error": "bad_key",
+      "wire": "{\"kind\":\"session.hello\",\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BP____8AAAABAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAERZJDuapYGAb-kTvOmYF63hHKUDxk2aPFM0FcCDJI-8w\"}"
+    },
+    {
+      "name": "hello: other computer",
+      "side": "phone",
+      "step": "hello",
+      "error": "wrong_computer",
+      "wire": "{\"kind\":\"session.hello\",\"versions\":[1],\"computer_id\":\"46wnqtr4ruynjg7vb3oruslobsslkmb7\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BFWSgeSfgKo8Ob3d15lsH3qDE_mSc7Epv1pkPhuR6WvEn4FVNNRL9SASJVwXgoNxpCGI3GD1le9xIP6jwhIisoc\"}"
+    },
+    {
+      "name": "hello: other phone",
+      "side": "phone",
+      "step": "hello",
+      "error": "wrong_phone",
+      "wire": "{\"kind\":\"session.hello\",\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"46wnqtr4ruynjg7vb3oruslobsslkmb7\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BFWSgeSfgKo8Ob3d15lsH3qDE_mSc7Epv1pkPhuR6WvEn4FVNNRL9SASJVwXgoNxpCGI3GD1le9xIP6jwhIisoc\"}"
+    },
+    {
+      "name": "hello: phone is older",
+      "side": "phone",
+      "step": "hello",
+      "error": "update_phone",
+      "wire": "{\"kind\":\"session.hello\",\"versions\":[2],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BFWSgeSfgKo8Ob3d15lsH3qDE_mSc7Epv1pkPhuR6WvEn4FVNNRL9SASJVwXgoNxpCGI3GD1le9xIP6jwhIisoc\"}"
+    },
+    {
+      "name": "hello: one-time key is the device key",
+      "side": "phone",
+      "step": "hello",
+      "error": "reused_key",
+      "wire": "{\"kind\":\"session.hello\",\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BJvd6vOKGvmlVpGcmKHlYJW9-S0LawVbTmsMvB2Uw-kig4jCbLsYYGUqGpxjF8UNZ0pm-X3j0gXfMqffAVNfKkA\"}"
+    },
+    {
+      "name": "hello: one-time key is not on the curve",
+      "side": "phone",
+      "step": "hello",
+      "error": "bad_key",
+      "wire": "{\"kind\":\"session.hello\",\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BAaC1FnsaowfNJTtMDg-eMPcHyQGSv_nNzZzAX_nrBQQ4j57CunX11w29jRgrs4rfN2rodKWukgAr5bn5IGwcEc\"}"
+    },
+    {
+      "name": "hello: short session id",
+      "side": "phone",
+      "step": "hello",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.hello\",\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"AAAAAAAAAAAAAAAAAAAAAA\",\"one_time_key\":\"BFWSgeSfgKo8Ob3d15lsH3qDE_mSc7Epv1pkPhuR6WvEn4FVNNRL9SASJVwXgoNxpCGI3GD1le9xIP6jwhIisoc\"}"
+    },
+    {
+      "name": "answer: phone version list changed",
+      "side": "computer",
+      "step": "answer",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1,2],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BM7F2UQYhZXDNDVcvOyzSsnMfop6rN6yEaSaE78yni3h8u8CHikJcKBWqG8FMitA5lVncO1CcTvAfFu9fAf6vnk\",\"signature\":\"agMvxbn0b6fu_zaJmoVV6Caa9USwSYkqmKpraXKgz8yCOVKlPxzQUZpIBcEhfnrbdbLtat46fS4My7HZODmgOg\"}"
+    },
+    {
+      "name": "answer: phone saw another version list",
+      "side": "computer",
+      "step": "answer",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BM7F2UQYhZXDNDVcvOyzSsnMfop6rN6yEaSaE78yni3h8u8CHikJcKBWqG8FMitA5lVncO1CcTvAfFu9fAf6vnk\",\"signature\":\"YGyLjzVo-2tCshJnzHZv3MkCK7lubUtacRHfJW4Z79DNOlr-5pHSPK7aPTCuLixjjRMvAKuXkjNjb_t7MaXuIQ\"}"
+    },
+    {
+      "name": "answer: no common version",
+      "side": "computer",
+      "step": "answer",
+      "error": "update_computer",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[2],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BM7F2UQYhZXDNDVcvOyzSsnMfop6rN6yEaSaE78yni3h8u8CHikJcKBWqG8FMitA5lVncO1CcTvAfFu9fAf6vnk\",\"signature\":\"iwoD1AzEhUjKh_uYwo6kbxpiK70WYWqGmt03lBngTldiSZpUrzHApwkvN3_wM5HBrYhyv3qRdqXMZ5C8BgS01Q\"}"
+    },
+    {
+      "name": "answer: answer of another session",
+      "side": "computer",
+      "step": "answer",
+      "error": "wrong_session",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"18VY9LeOr_GcyUT_c8fYdyFIapA51GsPrAZSoNlJpb8\",\"one_time_key\":\"BJoj-B8HkSD1dzsFZCKD-0LgHn2MCcbxVFsbtnQSJbXZdJS5lxogVdAS5XfMz9aCGezzaw-cqZp0jrGn5qswFDs\",\"signature\":\"4CAM6zaf_oeE7_OMbTaTLBviS7sjhxXKTDqfJopwo1RRCtW7x8D6ykzSenZAELwpumgu9C4tJDOTK7UzgOLKLQ\"}"
+    },
+    {
+      "name": "answer: answer of another session with this id",
+      "side": "computer",
+      "step": "answer",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BJoj-B8HkSD1dzsFZCKD-0LgHn2MCcbxVFsbtnQSJbXZdJS5lxogVdAS5XfMz9aCGezzaw-cqZp0jrGn5qswFDs\",\"signature\":\"4CAM6zaf_oeE7_OMbTaTLBviS7sjhxXKTDqfJopwo1RRCtW7x8D6ykzSenZAELwpumgu9C4tJDOTK7UzgOLKLQ\"}"
+    },
+    {
+      "name": "answer: one-time key of another session",
+      "side": "computer",
+      "step": "answer",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BJoj-B8HkSD1dzsFZCKD-0LgHn2MCcbxVFsbtnQSJbXZdJS5lxogVdAS5XfMz9aCGezzaw-cqZp0jrGn5qswFDs\",\"signature\":\"agMvxbn0b6fu_zaJmoVV6Caa9USwSYkqmKpraXKgz8yCOVKlPxzQUZpIBcEhfnrbdbLtat46fS4My7HZODmgOg\"}"
+    },
+    {
+      "name": "answer: phone saw another one-time key",
+      "side": "computer",
+      "step": "answer",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BM7F2UQYhZXDNDVcvOyzSsnMfop6rN6yEaSaE78yni3h8u8CHikJcKBWqG8FMitA5lVncO1CcTvAfFu9fAf6vnk\",\"signature\":\"YtC4OsDOUVHvPf72y075a4ZX4JOs0boqPidoEYPyN3rGlCcjIM279lfuJf6rkFhJb5mxSs6um6HgzZ0julEnpg\"}"
+    },
+    {
+      "name": "answer: wrong phone",
+      "side": "computer",
+      "step": "answer",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BM7F2UQYhZXDNDVcvOyzSsnMfop6rN6yEaSaE78yni3h8u8CHikJcKBWqG8FMitA5lVncO1CcTvAfFu9fAf6vnk\",\"signature\":\"LfWcKN-e6TdfXOtIPp0hxBfQ3FTc2ufU2sXkLUN7EQVNRxM3enob5gGCxqD1gZqoZxqGBcLOLC0K3XEbqvDJbQ\"}"
+    },
+    {
+      "name": "answer: signed by the command key",
+      "side": "computer",
+      "step": "answer",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BM7F2UQYhZXDNDVcvOyzSsnMfop6rN6yEaSaE78yni3h8u8CHikJcKBWqG8FMitA5lVncO1CcTvAfFu9fAf6vnk\",\"signature\":\"zzrKDFSXxKyyqme6zLN5ozFoSrRD30talqhyYXrhCNi3lLPb2u48fIj-W9cGz6bSoss65iE2AfhX-7j0eVlAAQ\"}"
+    },
+    {
+      "name": "answer: signature with the role of the computer",
+      "side": "computer",
+      "step": "answer",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BM7F2UQYhZXDNDVcvOyzSsnMfop6rN6yEaSaE78yni3h8u8CHikJcKBWqG8FMitA5lVncO1CcTvAfFu9fAf6vnk\",\"signature\":\"mssr1DfbgJxIcpjuAWorwB0XbdYerdjEeo7S66rO-_bsIn0Qj4hKe8YZJYpBtyw9EQHMyetkPAEISLJ7-Ex43A\"}"
+    },
+    {
+      "name": "answer: one-time key of the computer sent back",
+      "side": "computer",
+      "step": "answer",
+      "error": "reused_key",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BFWSgeSfgKo8Ob3d15lsH3qDE_mSc7Epv1pkPhuR6WvEn4FVNNRL9SASJVwXgoNxpCGI3GD1le9xIP6jwhIisoc\",\"signature\":\"skRbabxnAAkRW3irphu8qJAWDrq1JxfUZilCFgmV8vmZEvZ95cdhSM4UMJ0Yu-KVjYlXKWNbFi3uLAnsRXjcvA\"}"
+    },
+    {
+      "name": "answer: signature of zeros",
+      "side": "computer",
+      "step": "answer",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BM7F2UQYhZXDNDVcvOyzSsnMfop6rN6yEaSaE78yni3h8u8CHikJcKBWqG8FMitA5lVncO1CcTvAfFu9fAf6vnk\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "answer: short signature",
+      "side": "computer",
+      "step": "answer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.answer\",\"versions\":[1],\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"one_time_key\":\"BM7F2UQYhZXDNDVcvOyzSsnMfop6rN6yEaSaE78yni3h8u8CHikJcKBWqG8FMitA5lVncO1CcTvAfFu9fAf6vnk\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "finish: signature of the phone sent back",
+      "side": "phone",
+      "step": "finish",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"agMvxbn0b6fu_zaJmoVV6Caa9USwSYkqmKpraXKgz8yCOVKlPxzQUZpIBcEhfnrbdbLtat46fS4My7HZODmgOg\"}"
+    },
+    {
+      "name": "finish: signature with the role of the phone",
+      "side": "phone",
+      "step": "finish",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"wxQUbpsnBskDeQkyDfznEq0Y7CUO1VLklgeKi2d7BOjiEhjx2uNb3vPB3Qz_Z2l70TusaEo77aVkvuotX8O25g\"}"
+    },
+    {
+      "name": "finish: wrong computer",
+      "side": "phone",
+      "step": "finish",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"yfn-ihzePyLI6yf01yCmnob2rQsReQ6TlEQnKRp71LXQ32NBbG3f9ouCT5BSzpxdis99BoTzbOWxPpL3w7xe1A\"}"
+    },
+    {
+      "name": "finish: finish of an old session",
+      "side": "phone",
+      "step": "finish",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"7fvyrkPa-QZo7RhBr7qYVcZTujRnu3x71xTqcKDkvN97QMgmI8TfjNddpokwoZgy7XTOS5dXvXO61pKqUCjFaw\"}"
+    },
+    {
+      "name": "finish: signature of zeros",
+      "side": "phone",
+      "step": "finish",
+      "error": "bad_signature",
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}"
+    },
+    {
+      "name": "finish: other session id",
+      "side": "phone",
+      "step": "finish",
+      "error": "wrong_session",
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"18VY9LeOr_GcyUT_c8fYdyFIapA51GsPrAZSoNlJpb8\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "to_computer: changed version list",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "bad_message",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1,2],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: other computer",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "wrong_computer",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"46wnqtr4ruynjg7vb3oruslobsslkmb7\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: other phone",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "wrong_phone",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"46wnqtr4ruynjg7vb3oruslobsslkmb7\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: other session",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "wrong_session",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"18VY9LeOr_GcyUT_c8fYdyFIapA51GsPrAZSoNlJpb8\",\"counter\":1,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: changed counter",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "bad_message",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":2,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: counter zero",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":0,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: counter is true",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":true,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: counter is too high",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":9007199254740992,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: changed type",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "bad_message",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.sent\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: type with a capital",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"Chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: type with a line break",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\\n\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: type of 65 characters",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: changed size",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":35},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: size above the limit",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "too_large",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":262145},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: unknown header field",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":34,\"chat_id\":\"x\"},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: changed byte",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "bad_message",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"Mvx8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_computer: own message sent back",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "bad_message",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_computer: no authentication tag",
+      "side": "computer",
+      "step": "to_computer",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":0},\"ciphertext\":\"\"}"
+    },
+    {
+      "name": "to_phone: changed version list",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "bad_message",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1,2],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: other computer",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "wrong_computer",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"46wnqtr4ruynjg7vb3oruslobsslkmb7\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: other phone",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "wrong_phone",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"46wnqtr4ruynjg7vb3oruslobsslkmb7\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: other session",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "wrong_session",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"18VY9LeOr_GcyUT_c8fYdyFIapA51GsPrAZSoNlJpb8\",\"counter\":1,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: changed counter",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "bad_message",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":2,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: counter zero",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":0,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: counter is true",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":true,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: counter is too high",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":9007199254740992,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: changed type",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "bad_message",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.sent\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: type with a capital",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"Chats.send\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: type with a line break",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\\n\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: type of 65 characters",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"size\":34},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: changed size",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":35},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: size above the limit",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "too_large",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":262145},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: unknown header field",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":34,\"chat_id\":\"x\"},\"ciphertext\":\"serQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: changed byte",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "bad_message",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":34},\"ciphertext\":\"sOrQTgzR6UKblPTGC-axFHc0Ib6_ByGkjVKqd7qpctiPebKX_pISVrGyITMWDGuoZaY\"}"
+    },
+    {
+      "name": "to_phone: own message sent back",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "bad_message",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.send\",\"size\":34},\"ciphertext\":\"M_x8E34UMU_vDJyQMlKeDsweVlP3UaNnspYfT7s8DiH0DIbXUKsLOZtz9NoKKtg9Ci0\"}"
+    },
+    {
+      "name": "to_phone: no authentication tag",
+      "side": "phone",
+      "step": "to_phone",
+      "error": "malformed",
+      "wire": "{\"kind\":\"session.message\",\"header\":{\"versions\":[1],\"computer_id\":\"dq7adpj3xe47edrarwd2dt7rnuoumfxr\",\"phone_id\":\"5r6awz7bcnuuo2sejvvp6zfjn5bu75hc\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"counter\":1,\"type\":\"chats.event\",\"size\":0},\"ciphertext\":\"\"}"
+    }
+  ],
+  "strict_json": [
+    {
+      "name": "valid",
+      "accepted": true,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "space around tokens",
+      "accepted": true,
+      "wire": " \t\r\n{\"kind\":\"session.finish\",\"session_id\": \"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\" ,\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}\n"
+    },
+    {
+      "name": "escaped letter",
+      "accepted": true,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"\\u0030W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "escaped key",
+      "accepted": true,
+      "wire": "{\"\\u006bind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "key twice",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\"}"
+    },
+    {
+      "name": "key twice, once escaped",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\",\"\\u0073ession_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\"}"
+    },
+    {
+      "name": "missing field",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\"}"
+    },
+    {
+      "name": "comma at the end",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\",}"
+    },
+    {
+      "name": "text after the object",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}{}"
+    },
+    {
+      "name": "byte order mark",
+      "accepted": false,
+      "wire": "﻿{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "no-break space",
+      "accepted": false,
+      "wire": " {\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "form feed",
+      "accepted": false,
+      "wire": "\f{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "comment",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}//x"
+    },
+    {
+      "name": "array",
+      "accepted": false,
+      "wire": "[{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}]"
+    },
+    {
+      "name": "empty text",
+      "accepted": false,
+      "wire": ""
+    },
+    {
+      "name": "deep nesting",
+      "accepted": false,
+      "wire": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["
+    },
+    {
+      "name": "deep nesting in a field",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "null",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":null,\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "number",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":1,\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "number with a point",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":1.0,\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "number with an exponent",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":1e3,\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "negative zero",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":-0,\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "NaN",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":NaN,\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "single quotes",
+      "accepted": false,
+      "wire": "{'kind':'session.finish','session_id':'0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY','signature':'fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg'}"
+    },
+    {
+      "name": "base64 with padding",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY=\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "base64 with an unused bit",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaZ\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "base64 with a line break",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\\n\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "base64 of the other alphabet",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"+/556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "base64 with a wide letter",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"ＡW556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "one character of base64",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"A\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "raw line break in a string",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\n\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "lone surrogate",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"\\ud8000W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "lone surrogate in a key",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"0W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\",\"\\ud800\":1}"
+    },
+    {
+      "name": "unknown escape",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"\\x41W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "short escape",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\\u41\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    },
+    {
+      "name": "wide digits in an escape",
+      "accepted": false,
+      "wire": "{\"kind\":\"session.finish\",\"session_id\":\"\\u００４１W556NJn9k9ZDbXfBJabBQvvauCsQyXlBEs8-z_WSaY\",\"signature\":\"fb-lNBGGuZ3kQAJTDYyDDn6ErgMnYK76fj0b3RfXm871euiGuUrwtn3MV0OqO1FGRlkaUjtvd3U4ObB1CX9SZg\"}"
+    }
+  ],
+  "confirmations": [
+    {
+      "code": "typed",
+      "confirmed": true,
+      "error": null
+    },
+    {
+      "code": "typed",
+      "confirmed": null,
+      "error": "digits_not_confirmed"
+    },
+    {
+      "code": "typed",
+      "confirmed": false,
+      "error": "digits_not_confirmed"
+    },
+    {
+      "code": "scanned",
+      "confirmed": true,
+      "error": null
+    },
+    {
+      "code": "scanned",
+      "confirmed": null,
+      "error": null
+    },
+    {
+      "code": "scanned",
+      "confirmed": false,
+      "error": "digits_not_confirmed"
+    }
+  ],
+  "phone_names": [
+    {
+      "typed": "iPhone",
+      "clean": "iPhone"
+    },
+    {
+      "typed": "  My phone \n",
+      "clean": "My phone"
+    },
+    {
+      "typed": "Café",
+      "clean": "Café"
+    },
+    {
+      "typed": "‮enohP​",
+      "clean": "enohP"
+    },
+    {
+      "typed": "e​́",
+      "clean": "é"
+    },
+    {
+      "typed": "הטלפון של דנה",
+      "clean": "הטלפון של דנה"
+    },
+    {
+      "typed": "📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱",
+      "clean": "📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱📱"
+    },
+    {
+      "typed": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa b",
+      "clean": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "typed": "ㅤDana⠀ ❤️󠄀",
+      "clean": "Dana ❤"
+    }
+  ],
+  "typed_codes": [
+    {
+      "name": "as shown",
+      "text": "G623-5PG4-GXGF-JJNV-CYHP-B5YC-YG",
+      "same_as": "G623-5PG4-GXGF-JJNV-CYHP-B5YC-YG"
+    },
+    {
+      "name": "no dashes",
+      "text": "G6235PG4GXGFJJNVCYHPB5YCYG",
+      "same_as": "G623-5PG4-GXGF-JJNV-CYHP-B5YC-YG"
+    },
+    {
+      "name": "small letters and spaces",
+      "text": " g623 5pg4 gxgf jjnv cyhp b5yc yg ",
+      "same_as": "G623-5PG4-GXGF-JJNV-CYHP-B5YC-YG"
+    },
+    {
+      "name": "one character missing",
+      "text": "G6235PG4GXGFJJNVCYHPB5YCY",
+      "same_as": null
+    },
+    {
+      "name": "one character more",
+      "text": "G6235PG4GXGFJJNVCYHPB5YCYG0",
+      "same_as": null
+    },
+    {
+      "name": "letter U",
+      "text": "U6235PG4GXGFJJNVCYHPB5YCYG",
+      "same_as": null
+    },
+    {
+      "name": "unused bits are not zero",
+      "text": "G6235PG4GXGFJJNVCYHPB5YCYZ",
+      "same_as": null
+    },
+    {
+      "name": "dotless i",
+      "text": "ı6235PG4GXGFJJNVCYHPB5YCYG",
+      "same_as": null
+    },
+    {
+      "name": "wide digit",
+      "text": "１6235PG4GXGFJJNVCYHPB5YCYG",
+      "same_as": null
+    },
+    {
+      "name": "empty",
+      "text": "",
+      "same_as": null
+    },
+    {
+      "name": "I is 1",
+      "text": "I6235PG4GXGFJJNVCYHPB5YCYG",
+      "same_as": "16235PG4GXGFJJNVCYHPB5YCYG"
+    },
+    {
+      "name": "small l is 1",
+      "text": "l6235PG4GXGFJJNVCYHPB5YCYG",
+      "same_as": "16235PG4GXGFJJNVCYHPB5YCYG"
+    },
+    {
+      "name": "O is 0",
+      "text": "O6235PG4GXGFJJNVCYHPB5YCYG",
+      "same_as": "06235PG4GXGFJJNVCYHPB5YCYG"
+    }
+  ],
+  "qr_texts": [
+    {
+      "name": "valid",
+      "text": "skynet-pair:1:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": null
+    },
+    {
+      "name": "newer version",
+      "text": "skynet-pair:2:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": "update_phone"
+    },
+    {
+      "name": "newer version with more fields",
+      "text": "skynet-pair:2:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG:more",
+      "error": "update_phone"
+    },
+    {
+      "name": "newer version with fewer fields",
+      "text": "skynet-pair:2:other",
+      "error": "update_phone"
+    },
+    {
+      "name": "name only",
+      "text": "skynet-pair",
+      "error": "bad_code"
+    },
+    {
+      "name": "too many fields",
+      "text": "skynet-pair:1:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG:more",
+      "error": "bad_code"
+    },
+    {
+      "name": "version zero",
+      "text": "skynet-pair:0:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": "bad_code"
+    },
+    {
+      "name": "version with a zero in front",
+      "text": "skynet-pair:01:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": "bad_code"
+    },
+    {
+      "name": "version with a sign",
+      "text": "skynet-pair:+1:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": "bad_code"
+    },
+    {
+      "name": "wide version",
+      "text": "skynet-pair:１:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": "bad_code"
+    },
+    {
+      "name": "other name",
+      "text": "https:1:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": "bad_code"
+    },
+    {
+      "name": "id with capitals",
+      "text": "skynet-pair:1:DQ7ADPJ3XE47EDRARWD2DT7RNUOUMFXR:G6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": "bad_code"
+    },
+    {
+      "name": "short id",
+      "text": "skynet-pair:1:q7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": "bad_code"
+    },
+    {
+      "name": "short secret",
+      "text": "skynet-pair:1:dq7adpj3xe47edrarwd2dt7rnuoumfxr:6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": "bad_code"
+    },
+    {
+      "name": "one more field",
+      "text": "skynet-pair:1:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG:x",
+      "error": "bad_code"
+    },
+    {
+      "name": "empty field",
+      "text": "skynet-pair:1::G6235PG4GXGFJJNVCYHPB5YCYG",
+      "error": "bad_code"
+    },
+    {
+      "name": "line break",
+      "text": "skynet-pair:1:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG\n",
+      "error": "bad_code"
+    }
+  ]
+}

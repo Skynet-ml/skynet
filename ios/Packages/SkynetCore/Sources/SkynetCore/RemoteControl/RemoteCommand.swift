@@ -1,0 +1,192 @@
+import Foundation
+
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
+
+/// Everything that a phone can ask. The Python table in `protocol.py` is the
+/// source, and a test compares the two. The bodies are in `protocol.schema.json`.
+public enum RemoteCommandType: String, Sendable, CaseIterable {
+    case chatsList = "chats.list"
+    case chatsOpen = "chats.open"
+    case chatsFollow = "chats.follow"
+    case chatsSend = "chats.send"
+    case chatsSteer = "chats.steer"
+    case chatsTakeBack = "chats.take_back"
+    case chatsStop = "chats.stop"
+    case chatsApprove = "chats.approve"
+    case chatsDeny = "chats.deny"
+    case chatsAnswer = "chats.answer"
+    case chatsCompact = "chats.compact"
+    case limitsRead = "limits.read"
+    case newChatCapabilities = "new_chat.capabilities"
+    case newChatStart = "new_chat.start"
+    case controlsModel = "controls.model"
+    case controlsEffort = "controls.effort"
+    case controlsFast = "controls.fast"
+    case controlsPermissionMode = "controls.permission_mode"
+    case controlsPlanMode = "controls.plan_mode"
+    case controlsAnswerPlan = "controls.answer_plan"
+    case controlsApproveSession = "controls.approve_session"
+    case changesList = "changes.list"
+    case changesDiff = "changes.diff"
+    case tasksList = "tasks.list"
+    case tasksStop = "tasks.stop"
+    case attachmentsBegin = "attachments.begin"
+    case attachmentsPart = "attachments.part"
+    case attachmentsEnd = "attachments.end"
+    case terminalList = "terminal.list"
+    case terminalOpen = "terminal.open"
+    case terminalInput = "terminal.input"
+    case terminalResize = "terminal.resize"
+    case terminalEnd = "terminal.end"
+    case filesList = "files.list"
+    case filesSearch = "files.search"
+    case filesRead = "files.read"
+    case gitStatus = "git.status"
+    case gitBranches = "git.branches"
+    case gitMakeBranch = "git.make_branch"
+    case gitSwitch = "git.switch"
+    case gitCommit = "git.commit"
+    case gitPull = "git.pull"
+    case gitPush = "git.push"
+    case gitOpenPullRequest = "git.open_pull_request"
+    case gitReadPullRequest = "git.read_pull_request"
+    case routeAddresses = "route.addresses"
+
+    /// The group whose limit on the computer holds for the command.
+    public var group: String {
+        self == .limitsRead ? "chats" : String(rawValue.prefix { $0 != "." })
+    }
+
+    /// The device key signs these with no question. All others need Face ID or the passcode.
+    public var usesDeviceKey: Bool {
+        switch self {
+        case .chatsList, .chatsOpen, .chatsFollow, .limitsRead, .newChatCapabilities, .routeAddresses, .chatsStop,
+            .chatsDeny, .terminalInput, .terminalResize:
+            true
+        default: false
+        }
+    }
+
+    enum ID: String, CaseIterable {
+        case chat, turn, call
+    }
+
+    /// The ids that the computer needs.
+    var ids: Set<ID> {
+        switch self {
+        case .chatsSteer, .chatsStop, .controlsAnswerPlan: [.chat, .turn]
+        case .chatsApprove, .chatsDeny, .chatsAnswer, .controlsApproveSession: [.chat, .turn, .call]
+        case .chatsList, .limitsRead: []
+        default: ["chats", "controls", "changes", "tasks", "attachments"].contains(group) ? [.chat] : []
+        }
+    }
+
+    /// The ids that the computer also accepts.
+    var optionalIDs: Set<ID> {
+        switch self {
+        case .changesList, .changesDiff: [.turn]
+        case .terminalOpen: [.chat]
+        default: ["files", "git"].contains(group) ? [.chat] : []
+        }
+    }
+}
+
+/// One command of the person. To repeat it after a lost connection, send the
+/// same value again: the id and the body stay the same, so it runs only once.
+public struct RemoteCommand: Sendable {
+    public let id: String
+    public let type: RemoteCommandType
+    let idBytes: Data
+    let chatID: String
+    let turnID: String
+    let callID: String
+    let body: Data
+
+    /// - Parameter body: The fields of the command in `protocol.schema.json`.
+    /// - Throws: `wrongState` for an approval. Make it from the request on the screen, with `approve`.
+    public init(
+        _ type: RemoteCommandType, chatID: String = "", turnID: String = "", callID: String = "",
+        body: some Encodable = [String: String]()
+    ) throws {
+        guard type != .chatsApprove, type != .controlsApproveSession else { throw RemoteControlError.wrongState }
+        try self.init(
+            type, chatID: chatID, turnID: turnID, callID: callID, body: JSONEncoder().encode(body),
+            idBytes: Self.newID())
+    }
+
+    /// Approves exactly the request that the person reads.
+    ///
+    /// - Throws: `tooLargeToShow` when the phone does not have the full text. Then
+    ///   the screen says "Approve this on your computer".
+    public static func approve(
+        _ approval: RemoteApproval, chatID: String, forSession: Bool = false
+    ) throws -> RemoteCommand {
+        guard approval.canBeShown else { throw RemoteControlError.tooLargeToShow }
+        return try RemoteCommand(
+            forSession ? .controlsApproveSession : .chatsApprove, chatID: chatID, turnID: approval.turnID,
+            callID: approval.callID, body: JSONEncoder().encode(["request_hash": approval.hash]), idBytes: newID())
+    }
+
+    /// Only tests choose the id and the exact body.
+    init(
+        _ type: RemoteCommandType, chatID: String, turnID: String, callID: String, body: Data, idBytes: Data
+    ) throws {
+        let values: [(RemoteCommandType.ID, String)] = [(.chat, chatID), (.turn, turnID), (.call, callID)]
+        let given = Set(values.filter { !$0.1.isEmpty }.map(\.0))
+        guard given.isSuperset(of: type.ids), given.isSubset(of: type.ids.union(type.optionalIDs)) else {
+            throw RemoteControlError.malformed
+        }
+        self.type = type
+        self.idBytes = idBytes
+        id = idBytes.base64URL
+        self.chatID = chatID
+        self.turnID = turnID
+        self.callID = callID
+        self.body = body
+    }
+
+    private static func newID() -> Data {
+        SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+    }
+
+    /// The bytes that the phone signs.
+    func signedBytes(
+        version: Int, computerID: String, phoneID: String, sessionID: Data, counter: Int, expiresAt: Int
+    ) -> Data {
+        var bytes = CanonicalBytes("skynet-remote/message/command")
+        bytes.add(version)
+        bytes.add(computerID)
+        bytes.add(phoneID)
+        bytes.add(sessionID)
+        bytes.add(counter)
+        bytes.add(expiresAt)
+        bytes.add(idBytes)
+        bytes.add(type.rawValue)
+        bytes.add(chatID)
+        bytes.add(turnID)
+        bytes.add(callID)
+        bytes.add(Data(SHA256.hash(data: body)))
+        return bytes.data
+    }
+
+    /// The head line and the body, as they go into the session.
+    func plaintext(counter: Int, expiresAt: Int, signature: Data) -> Data {
+        let head = encodeWire(
+            "remote.command",
+            [
+                ("type", .string(type.rawValue)),
+                ("command_id", .string(id)),
+                ("counter", .integer(counter)),
+                ("expires_at", .integer(expiresAt)),
+                ("chat_id", .string(chatID)),
+                ("turn_id", .string(turnID)),
+                ("call_id", .string(callID)),
+                ("signature", .string(signature.base64URL)),
+            ])
+        return Data(head.utf8) + [UInt8(ascii: "\n")] + body
+    }
+}
