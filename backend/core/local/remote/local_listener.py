@@ -172,9 +172,6 @@ class DirectHost(Protocol):
         ...
 
 
-# --- The proof of the phone ---
-
-
 def answer_bytes(challenge: bytes, computer_id: str, phone_id: str, tls_key_hash: bytes) -> bytes:
     """Build the bytes that the phone signs with its device key.
 
@@ -240,9 +237,6 @@ def _find(phones: Iterable[PairedPhone], phone_id: str) -> PairedPhone | None:
         The phone, or ``None``.
     """
     return next((phone for phone in phones if phone.phone_id == phone_id), None)
-
-
-# --- TLS ---
 
 
 def new_tls_key() -> bytes:
@@ -317,9 +311,6 @@ def _certificate(key: ec.EllipticCurvePrivateKey) -> bytes:
     )
 
 
-# --- The WebSocket request ---
-
-
 def accept_upgrade(head: bytes, host: str) -> bytes:
     """Check the only HTTP request that the listener knows, and make the answer to it.
 
@@ -377,9 +368,6 @@ def _is_websocket_key(text: str) -> bool:
         return False
 
 
-# --- Limits ---
-
-
 class TryLimiter:
     """Count the tries of each address in the last minute, in a table that cannot grow without end."""
 
@@ -423,9 +411,6 @@ class TryLimiter:
         """
         if self._tries.get(address):
             self._tries[address].pop()
-
-
-# --- One connection ---
 
 
 class DirectConnection:
@@ -577,9 +562,6 @@ def _post(loop: asyncio.AbstractEventLoop, callback: Callable[..., object], *arg
     # The loop is closed after ``stop``. All connections are over then.
     with suppress(RuntimeError):
         loop.call_soon_threadsafe(callback, *arguments)
-
-
-# --- The listener ---
 
 
 class LocalListener:
