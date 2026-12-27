@@ -463,6 +463,22 @@ struct ChatModelTests {
         model.stop()
     }
 
+    /// The load of `start` did not begin yet when the next one is asked for.
+    @Test func aDroppedLoadDoesNotTakeThePlaceOfTheNextOne() async {
+        server.rows = FakeChatBackend.turns(1)
+        let model = model()
+        model.start()
+        await model.refresh()
+        #expect(texts(model) == ["Question 0", "Answer 0"])
+        model.stop()
+        server.rows = FakeChatBackend.turns(2)
+        server.version += 1
+        model.start()
+        await model.refresh()
+        #expect(texts(model).count == 4)
+        model.stop()
+    }
+
     @Test func aLateLoadAfterStopChangesNothing() async {
         server.rows = FakeChatBackend.turns(1)
         let gate = ChatGate()

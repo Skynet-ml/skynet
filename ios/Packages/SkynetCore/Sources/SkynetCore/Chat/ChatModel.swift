@@ -196,7 +196,8 @@ public final class ChatModel {
     }
 
     private func loadNewest(_ epoch: Int) async {
-        while wantsLoad {
+        // A dropped load can begin after a newer one was asked for. It must not take the wish of that one.
+        while epoch == self.epoch, wantsLoad {
             wantsLoad = false
             do {
                 let page = try await newestPage()
@@ -217,6 +218,7 @@ public final class ChatModel {
                 wantsLoad = false
             }
         }
+        guard epoch == self.epoch else { return }
         loadTask = nil
         poll()
     }
