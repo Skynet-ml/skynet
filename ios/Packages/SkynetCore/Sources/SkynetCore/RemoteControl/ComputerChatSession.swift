@@ -132,7 +132,7 @@ public actor ComputerChatSession<Reducer: ComputerChatReducing> {
         for try await update in updates {
             try Task.checkCancellation()
             switch update {
-            case .snapshot(let body):
+            case .snapshot(let body, _):
                 do { try reducer.load(body) } catch { throw RelayFailure.badEvent }
             case .event(let id, let body):
                 do { try reducer.apply(id: id, body) } catch { throw Gap() }

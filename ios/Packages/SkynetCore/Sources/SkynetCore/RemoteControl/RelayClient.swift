@@ -11,8 +11,8 @@ public enum RelayState: Equatable, Sendable {
 
 /// What a follower of a topic gets.
 public enum RelayUpdate: Equatable, Sendable {
-    /// Replaces all content.
-    case snapshot(Data)
+    /// Replaces all content. Events after `lastEventID` follow.
+    case snapshot(Data, lastEventID: String? = nil)
     case event(id: String, body: Data)
 }
 
@@ -240,7 +240,7 @@ public actor RelayClient {
             topic.recentIDs = RecentIDs()
             if let lastEventID { topic.recentIDs.insert(lastEventID) }
             topics[name] = topic
-            topic.updates.yield(.snapshot(body))
+            topic.updates.yield(.snapshot(body, lastEventID: lastEventID))
         case .event(let name, let id, let body):
             guard var topic = topics[name], topic.hasSnapshot, !topic.recentIDs.contains(id) else { return }
             topic.lastEventID = id
@@ -299,13 +299,24 @@ public actor RelayClient {
     /// Follows a topic: first a snapshot, then each event one time. A second follower of the
     /// same topic replaces the first one. The stream throws when the computer refuses.
     public func follow(_ name: String, command: @escaping FollowCommand) -> Updates {
+        follow(name, after: nil, command: command)
+    }
+
+    /// Continues a topic that another client followed until `lastEventID`. With no id, a
+    /// snapshot comes first.
+    func follow(_ name: String, after lastEventID: String?, command: @escaping FollowCommand) -> Updates {
         let (stream, continuation) = Updates.makeStream()
         if case .stopped(let failure) = state {
             continuation.finish(throwing: failure)
             return stream
         }
         topics[name]?.updates.finish()
-        let topic = Topic(command: command, updates: continuation)
+        var topic = Topic(command: command, updates: continuation)
+        if let lastEventID {
+            topic.lastEventID = lastEventID
+            topic.recentIDs.insert(lastEventID)
+            topic.hasSnapshot = true
+        }
         topics[name] = topic
         continuation.onTermination = { [weak self, token = topic.token] _ in
             Task { await self?.removeTopic(name, token: token) }

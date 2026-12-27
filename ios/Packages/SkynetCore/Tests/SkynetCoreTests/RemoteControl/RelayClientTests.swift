@@ -460,7 +460,7 @@ private final class Follower: @unchecked Sendable {
                 for try await update in updates {
                     lock.withLock {
                         switch update {
-                        case .snapshot(let body): _texts.append("[\(String(decoding: body, as: UTF8.self))]")
+                        case .snapshot(let body, _): _texts.append("[\(String(decoding: body, as: UTF8.self))]")
                         case .event(_, let body): _texts.append(String(decoding: body, as: UTF8.self))
                         }
                     }
