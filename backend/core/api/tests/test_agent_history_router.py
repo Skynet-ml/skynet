@@ -2620,7 +2620,7 @@ def test_a_read_with_no_limit_has_the_same_fields_as_before_pages() -> None:
     assert page == {**body, "messages": body["messages"][10:], "has_more": True}
 
 
-@pytest.mark.parametrize("params", [{"limit": 5}, {"limit": 5, "before_id": 1}])
+@pytest.mark.parametrize("params", [{"limit": 5}, {"limit": 5, "before_id": 1}, {"before_id": 1}])
 def test_a_page_of_another_users_chat_is_refused_as_the_whole_chat_is(params: dict[str, int]) -> None:
     """The answer does not tell if the message exists."""
     client, store = _client(_ALICE)

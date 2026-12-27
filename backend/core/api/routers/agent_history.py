@@ -784,14 +784,14 @@ def create_agent_history_router(*, job_store) -> APIRouter:
                 422 for ``before_id`` with no ``limit``, 404 when the chat has
                 no message ``before_id``.
         """
-        if before_id is not None and limit is None:
-            raise DomainError("agent.conversation.before_id_requires_limit", status=422)
         with Session(job_store.engine) as session:
             row = session.get(AgentConversationModel, conversation_id)
             if row is None:
                 raise DomainError("agent.conversation.not_found", status=404)
             if not may_continue(session, row, user.username):
                 raise DomainError("agent.conversation.forbidden", status=403)
+            if before_id is not None and limit is None:
+                raise DomainError("agent.conversation.before_id_requires_limit", status=422)
             if not turn_may_run(row) and restore_lost_calls(
                 session, conversation_id, partial(late_work_runs, session, conversation_id)
             ):
