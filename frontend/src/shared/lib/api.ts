@@ -1242,6 +1242,133 @@ export function unlinkLocalHostedLink() {
   return request<{ hosted_revoked: boolean }>("/local/hosted-link/unlink", { method: "POST" });
 }
 
+/** A group of phone commands that has its own switch. */
+export type RemoteGroup = "terminal" | "files" | "git" | "route";
+export type RemoteSwitch = "enabled" | "all_chats" | "full_access" | "session_approval" | RemoteGroup;
+/** The modes that the limit can have. `full_access` has its own switch. */
+export type RemoteMode = "supervised" | "auto_accept_edits" | "auto";
+
+/** The limits of phone control on this computer, and which phones use it now. */
+export interface RemoteControlState extends Record<RemoteSwitch, boolean> {
+  max_mode: RemoteMode;
+  folders: Array<{ id: string; path: string; kind: "folder" | "clones" }>;
+  /** The chats with an own choice. Every other chat follows `all_chats`. */
+  chats: Record<string, boolean>;
+  phones: Array<{ phone_id: string; name: string; paired_at: string }>;
+  // A backend that cannot answer a phone yet sends none of these.
+  supported_groups?: string[];
+  connection?: "off" | "connecting" | "online" | "offline";
+  connected?: Array<{ phone_id: string; name: string; conversation_id: string | null }>;
+}
+
+/** The answer to a change. `change` waits for the person in a dialog of the desktop app; null is done. */
+export interface RemoteControlAnswer {
+  change: { id: string } | null;
+}
+
+export interface RemotePairing {
+  id: string;
+  qr_text: string;
+  typing_code: string;
+}
+
+export interface RemotePairingState {
+  state: "waiting" | "asking" | "paired" | "refused" | "expired" | "failed";
+  change_id: string | null;
+}
+
+export interface RemoteCommandEntry {
+  command_id: string;
+  command: string;
+  phone_name: string;
+  received_at: string;
+  state: "running" | "done" | "unknown";
+  result: string | null;
+}
+
+const REMOTE = "/local/remote-control";
+
+/** Read the limits of phone control. Null from a backend with no phone control. */
+export async function getRemoteControl(): Promise<RemoteControlState | null> {
+  try {
+    return await request<RemoteControlState>(REMOTE);
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 404) return null;
+    throw err;
+  }
+}
+
+/** Turn a switch off, or ask to turn it on. */
+export function setRemoteSwitch(name: RemoteSwitch, on: boolean) {
+  return request<RemoteControlAnswer>(`${REMOTE}/switches/${name}`, {
+    method: "PUT",
+    body: JSON.stringify({ on }),
+  });
+}
+
+/** Lower the highest permission mode, or ask to raise it. */
+export function setRemoteMode(mode: RemoteMode) {
+  return request<RemoteControlAnswer>(`${REMOTE}/max-mode`, {
+    method: "PUT",
+    body: JSON.stringify({ mode }),
+  });
+}
+
+/** Take a chat off the phone, or ask to put it on the phone. */
+export function setRemoteChat(conversationId: string, on: boolean) {
+  return request<RemoteControlAnswer>(`${REMOTE}/chats/${encodeURIComponent(conversationId)}`, {
+    method: "PUT",
+    body: JSON.stringify({ on }),
+  });
+}
+
+/** Ask to allow a folder. Null means the repositories that Skynet clones. */
+export function addRemoteFolder(path: string | null) {
+  return request<RemoteControlAnswer>(`${REMOTE}/folders`, {
+    method: "POST",
+    body: JSON.stringify({ path }),
+  });
+}
+
+export function removeRemoteFolder(id: string) {
+  return request<RemoteControlAnswer>(`${REMOTE}/folders/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function removeRemotePhone(id: string) {
+  return request<RemoteControlAnswer>(`${REMOTE}/phones/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+/** Close the live session of a phone. The phone stays paired. */
+export function disconnectRemotePhone(id: string) {
+  return request<unknown>(`${REMOTE}/phones/${encodeURIComponent(id)}/disconnect`, {
+    method: "POST",
+  });
+}
+
+/** Make a new pairing code. It ends the code before it. */
+export function startRemotePairing() {
+  return request<RemotePairing>(`${REMOTE}/pairing`, { method: "POST" });
+}
+
+export function getRemotePairing(id: string) {
+  return request<RemotePairingState>(`${REMOTE}/pairing/${encodeURIComponent(id)}`);
+}
+
+export function endRemotePairing(id: string) {
+  return request<unknown>(`${REMOTE}/pairing/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** Read the newest commands of the phones. */
+export function getRemoteCommands() {
+  return request<{ commands: RemoteCommandEntry[] }>(`${REMOTE}/log?limit=100`).then(
+    (r) => r.commands,
+  );
+}
+
 /** One side of the skills sync. */
 type SkillsSyncSide = "mac" | "web";
 

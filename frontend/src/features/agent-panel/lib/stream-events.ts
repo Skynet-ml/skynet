@@ -426,6 +426,7 @@ export function dispatchGeneralistEvent(
         ...(data.scope === "conversation" ? { scope: "conversation" as const } : {}),
         ...(typeof data.note === "string" && data.note ? { note: data.note } : {}),
         ...(data.auto_review_denied === true ? { auto_review_denied: true } : {}),
+        ...(text(data.answered_by) ? { answered_by: text(data.answered_by) } : {}),
       });
       break;
     case "approval_expired": {
@@ -458,7 +459,10 @@ export function dispatchGeneralistEvent(
     }
     case "user_input_resolved": {
       const requestId = text(data.request_id);
-      if (requestId) handlers.onUserInputResolved?.(requestId, data.expired === true);
+      const answeredBy = text(data.answered_by);
+      if (requestId && answeredBy)
+        handlers.onUserInputResolved?.(requestId, data.expired === true, answeredBy);
+      else if (requestId) handlers.onUserInputResolved?.(requestId, data.expired === true);
       break;
     }
     case "user_input_undelivered": {
@@ -532,6 +536,7 @@ export function dispatchGeneralistEvent(
         text: String(data.text ?? ""),
         modelParts: parseStoredModelParts(String(data.text ?? ""), data.model_parts),
         ...(typeof data.message_id === "number" ? { message_id: data.message_id } : {}),
+        ...(text(data.from_device) ? { from_device: text(data.from_device) } : {}),
       });
       break;
     case "conversation_meta":
@@ -539,6 +544,7 @@ export function dispatchGeneralistEvent(
         conversation_id: String(data.conversation_id ?? ""),
         title: String(data.title ?? ""),
         ...(typeof data.user_message_id === "number" ? { user_message_id: data.user_message_id } : {}),
+        ...(text(data.from_device) ? { from_device: text(data.from_device) } : {}),
         ...(data.after_wake === true ? { after_wake: true } : {}),
         ...savedTimes(data),
       });

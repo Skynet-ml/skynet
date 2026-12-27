@@ -14,7 +14,7 @@ import {
 } from "./use-seen-on-leave.ts";
 
 const stubs: Record<string, string> = {
-  "react-toastify": "export const toast = { info() {}, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
+  "react-toastify": "export const toast = { info(m) { (globalThis.toastInfos ??= []).push(m); }, error(m) { (globalThis.toastErrors ??= []).push(m); } };",
   "@/features/local-runtime":
     "export const localAgentEffort = () => null;" +
     "export class ModelNotSentError extends Error {}" +
@@ -1295,6 +1295,53 @@ test("several approvals wait at once, and each answer settles only its own call 
   }
 });
 
+test("an approval and a question that a phone answered leave a line that names it, and no card", async () => {
+  const { agent, calls, act, unmount } = await mount();
+  const g = globalThis as { approvalCalls?: unknown[][]; approvalOk?: boolean };
+  g.approvalCalls = [];
+  const lines = () => (agent().messages.at(-1)?.notices ?? []).map((notice) => notice.kind);
+  const ask = (id: string) => ({ id, tool: "Bash", arguments: {}, kind: "command", title: id });
+  try {
+    await act(() => agent().send("fix it"));
+    const h = calls[0]!.handlers;
+    await act(() => h.onPendingApproval!(ask("a1")));
+    await act(() => h.onApprovalResolved!({ id: "a1", tool: "Bash", approved: true, answered_by: "My iPhone" }));
+    assert.deepEqual(agent().pendingApprovals, []);
+    assert.deepEqual(lines(), ["answered_by"]);
+
+    await act(() => h.onUserInputRequest!({ requestId: "q1", questions: [{ id: "x", question: "Which?", options: [] }] }));
+    await act(() => h.onUserInputResolved!("q1", false, "My iPhone"));
+    assert.deepEqual(agent().pendingInputs, []);
+    assert.deepEqual(lines(), ["answered_by", "answered_by"]);
+
+    // An answer of the desk names no device. A phone can have any name.
+    await act(() => h.onPendingApproval!(ask("a2")));
+    await act(() => h.onApprovalResolved!({ id: "a2", tool: "Bash", approved: true }));
+    assert.equal(lines().length, 2);
+    await act(() => h.onPendingApproval!(ask("a4")));
+    await act(() => h.onApprovalResolved!({ id: "a4", tool: "Bash", approved: true, answered_by: "computer" }));
+    assert.equal(lines().length, 3);
+
+    // The desk answers too late: the phone's answer comes first, and the card must not come back.
+    await act(() => h.onPendingApproval!(ask("a3")));
+    g.approvalOk = false;
+    await act(async () => {
+      const late = agent().confirmApproval("a3", false);
+      h.onApprovalResolved!({ id: "a3", tool: "Bash", approved: true, answered_by: "My iPhone" });
+      await late;
+    });
+    assert.deepEqual(agent().pendingApprovals, []);
+
+    await act(() => h.onSteerApplied!({ ids: ["s1"], text: "also this", from_device: "My iPhone" }));
+    assert.equal(agent().messages.find((m) => m.content === "also this")?.fromDevice, "My iPhone");
+    assert.equal(agent().messages[0]?.fromDevice, undefined);
+  } finally {
+    delete g.approvalCalls;
+    delete g.approvalOk;
+    await unmount();
+  }
+});
+
 test("Cancel turn declines the approval and stops the turn; a subagent stop stops only that running subagent", async () => {
   const { agent, calls, act, unmount } = await mount();
   const g = globalThis as { approvalCalls?: unknown[][]; subagentStops?: string[]; subagentStopOutcome?: string };
@@ -1710,6 +1757,73 @@ test("an answer after the time limit becomes the next message, once", async () =
   } finally {
     delete g.inputOutcome;
     await unmount();
+  }
+});
+
+test("an answer to an approval that a phone answered closes the card, and never says that it failed", async () => {
+  for (const eventFirst of [false, true]) {
+    const { agent, calls, act, unmount } = await mount();
+    const g = globalThis as { approvalOk?: unknown; toastInfos?: string[]; toastErrors?: string[] };
+    g.approvalOk = "answered";
+    g.toastInfos = [];
+    g.toastErrors = [];
+    const resolved = { id: "a1", tool: "Bash", approved: true, answered_by: "My iPhone" };
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onPendingApproval!({ id: "a1", tool: "Bash", arguments: {}, kind: "command", title: "ls" }));
+      await act(async () => {
+        const answer = agent().confirmApproval("a1", false);
+        if (eventFirst) h.onApprovalResolved!(resolved);
+        await answer;
+      });
+      assert.deepEqual(agent().pendingApprovals, [], "the card stays closed before the event too");
+      // The line of the event says it already.
+      assert.deepEqual(g.toastInfos, eventFirst ? [] : ["agent.phone.answered_elsewhere"]);
+      if (!eventFirst) await act(() => h.onApprovalResolved!(resolved));
+      assert.deepEqual(agent().messages.at(-1)?.notices?.map((notice) => notice.kind), ["answered_by"]);
+      assert.deepEqual(agent().pendingApprovals, []);
+      assert.deepEqual(g.toastErrors, []);
+    } finally {
+      delete g.approvalOk;
+      delete g.toastInfos;
+      delete g.toastErrors;
+      await unmount();
+    }
+  }
+});
+
+test("an answer to a question that a phone answered is dropped, with no new message and no failure", async () => {
+  for (const eventFirst of [false, true]) {
+    const { agent, calls, act, unmount } = await mount();
+    const g = globalThis as { inputOutcome?: string; toastInfos?: string[]; toastErrors?: string[] };
+    g.inputOutcome = "answered";
+    g.toastInfos = [];
+    g.toastErrors = [];
+    try {
+      await act(() => agent().send("fix it"));
+      const h = calls[0]!.handlers;
+      await act(() => h.onUserInputRequest!(lateQuestion));
+      await act(async () => {
+        const answer = agent().answerInput("q1", { x: ["Hide it"] });
+        if (eventFirst) h.onUserInputResolved!("q1", false, "My iPhone");
+        assert.equal(await answer, true);
+      });
+      assert.deepEqual([...agent().pendingInputs, ...agent().lateInputs], []);
+      // The line of the event says it already.
+      assert.deepEqual(g.toastInfos, eventFirst ? [] : ["agent.phone.answered_elsewhere"]);
+      assert.deepEqual(g.toastErrors, []);
+      await act(() => {
+        h.onDone!(done);
+        calls[0]!.close();
+      });
+      assert.equal(calls.length, 1, "nothing goes as a new message");
+    } finally {
+      delete g.inputOutcome;
+      delete g.toastInfos;
+      delete g.toastErrors;
+      await unmount();
+    }
   }
 });
 

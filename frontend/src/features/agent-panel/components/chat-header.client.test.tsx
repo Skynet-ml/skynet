@@ -136,3 +136,33 @@ void test("a clipped header title shows the full title as its tip", async () => 
     restore();
   }
 });
+
+void test("the header in a web browser asks nothing about phone control, and the desktop app shows it", async () => {
+  const page = dom.window as unknown as Record<string, unknown>;
+  const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
+  const saved = globalThis.fetch;
+  const asked: string[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    asked.push(new URL(String(input)).pathname);
+    return new Response(JSON.stringify({ enabled: true, all_chats: true, chats: {} }), {
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  try {
+    const web = await mount(true);
+    assert.ok(!asked.includes("/local/remote-control"), asked.join());
+    await web.unmount();
+
+    page.__APP_ENV__ = { apiUrl: "http://127.0.0.1:8000", localMode: true };
+    page.skynetDesktop = { phoneControl: {} };
+    const desktop = await mount(true);
+    await React.act(() => new Promise<void>((r) => setTimeout(r, 0)));
+    assert.ok(desktop.container.querySelector('[aria-label="Not on the phone"]'));
+    await desktop.unmount();
+  } finally {
+    globalThis.fetch = saved;
+    delete page.__APP_ENV__;
+    delete page.skynetDesktop;
+    forgetResource("local:remote-control");
+  }
+});

@@ -53,6 +53,7 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "settings/components/ModsTab.tsx": ["mods"],
   "settings/components/NotificationsTab.tsx": ["notifications"],
   "settings/components/OptimizationDefaults.tsx": ["wizard"],
+  "settings/components/PhoneControlSection.tsx": ["security"],
   "settings/components/PrivacyTab.tsx": ["privacy"],
   "settings/components/SecurityTab.tsx": ["security"],
   "settings/components/SettingsModal.tsx": ["account", "privacy", "api", "admin"],
@@ -89,6 +90,8 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
   "settings/components/LinkedMacsSection.tsx": [[]],
   "settings/components/NotificationsTab.tsx": [EVENTS.map((name) => `notifications.event.${name}`)],
   "settings/components/OptimizationDefaults.tsx": [[]],
+  // The backend says which of these switches show, so the search does not list them.
+  "settings/components/PhoneControlSection.tsx": [[]],
   "settings/components/PrivacyTab.tsx": [[]],
   "settings/components/SecurityTab.tsx": [[]],
   "settings/components/SettingsModal.tsx": [
@@ -139,6 +142,8 @@ void test("every row title in Settings is a search key of its tab", () => {
           return [
             ...(meta.rowKeys ?? []),
             ...(meta.macRowKeys ?? []),
+            ...(meta.phoneRowKeys ?? []),
+            ...(meta.phoneWordKeys ?? []),
             ...(meta.webRowKeys ?? []),
             ...(meta.linkedRowKeys ?? []),
             ...(meta.wordKeys ?? []),
@@ -200,6 +205,37 @@ void test("the global search lists each tab and row, only where it shows", async
           assert.equal(tabs.includes("billing"), linked, where);
         }
     assert.ok(!settingsSearchEntries(false, true).some((entry) => entry.tab === "admin"));
+
+    // Phone control draws its rows only in the desktop app of macOS and Windows, and most of them only while it is on.
+    const phone = SETTINGS_TABS.security;
+    for (const localMode of [false, true])
+      for (const bridge of [false, true]) {
+        Object.assign(globalThis, {
+          window: {
+            __APP_MESSAGES__: buildActiveCatalog("en"),
+            __APP_ENV__: { localMode },
+            // Linux has the desktop app and no phone control.
+            skynetDesktop: bridge ? { phoneControl: {} } : {},
+          },
+        });
+        const entries = settingsSearchEntries(false, true).filter((entry) => entry.tab === "security");
+        const drawn = localMode && bridge;
+        // In the desktop app the tab holds only phone control, so it shows only with it.
+        assert.equal(visibleSettingsTabs(false, true).includes("security"), !localMode || bridge);
+        assert.equal(entries.some((entry) => entry.label === msg("settings.security.totp.label")), !localMode);
+        const own = entries.find((entry) => entry.id === "security");
+        // The words of account security find the tab only where it holds account security.
+        for (const word of ["passkey", "2FA", "TOTP", "recovery"])
+          assert.equal(!!own && fuzzyScoreEntry(word, own.label, own.keywords) > 0, !localMode, word);
+        for (const word of ["phone", "remote"])
+          assert.equal(!!own && fuzzyScoreEntry(word, own.label, own.keywords) > 0, drawn, word);
+        for (const key of phone.phoneRowKeys!)
+          assert.equal(entries.some((entry) => entry.label === msg(key)), drawn, key);
+        for (const key of phone.phoneWordKeys!) {
+          assert.ok(!entries.some((entry) => entry.label === msg(key)), key);
+          assert.equal(!!own && fuzzyScoreEntry(msg(key), own.label, own.keywords) > 0, drawn, key);
+        }
+      }
   } finally {
     Reflect.deleteProperty(globalThis, "window");
   }
