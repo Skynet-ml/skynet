@@ -48,10 +48,11 @@ from ..config import settings
 from ..connectors import repo_hosts
 from ..connectors.credentials import connector_secret
 from ..connectors.saved_secrets import SavedSecretStore, SavedSecretView
+from ..connectors.transport import SecondaryLimitError
 from ..connectors.vault import ConnectorVault
 from ..constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ..models import BlackboxRunRequest, OptimizationSubmissionResponse
-from ..models.blackbox import secret_host_matches
+from ..models.blackbox import REPO_COMMIT_PATTERN, REPO_NAME_PATTERN, REPO_PATH_PATTERN, secret_host_matches
 from ..models.common import ModelConfig
 from ..sandbox.bridge import default_provider, offered_providers
 from ..service_gateway.optimization.blackbox.repo_constraints import (
@@ -59,6 +60,7 @@ from ..service_gateway.optimization.blackbox.repo_constraints import (
     ConstraintsError,
     parse_constraints,
 )
+from ..service_gateway.optimization.blackbox.service import engine_catalog
 from ..service_gateway.optimization.unified.metric_model import (
     MetricLLMScan,
     metric_declaration_unsafe,
@@ -702,9 +704,33 @@ class RunSetup:
     metric_source: Literal["draft", "repository"] | None = None
     repository_error: DomainError | None = None
 
+    @property
+    def repository_blocks(self) -> bool:
+        """Tell whether the host's error stops the run, as the browser's ``repoCheckRefused`` does.
+
+        An error that is no clear answer stops only a run whose metric it hides.
+        The run's own setup check reads the repository again.
+        """
+        if self.repository_error is None:
+            return False
+        return _is_refusal(self.repository_error) or "metric_code" in self.missing
+
+
+def _is_refusal(error: DomainError) -> bool:
+    """Tell whether the host says that the repository is missing or that Skynet may not read it.
+
+    Args:
+        error: The host's error.
+
+    Returns:
+        False for a rate limit, an outage or a problem of the connection.
+    """
+    # The host's secondary rate limit has the code of a refusal.
+    return error.code in ("connectors.not_found", "connectors.rejected") and not isinstance(error, SecondaryLimitError)
+
 
 def _repository_reader(engine: Engine, username: str, repo: Mapping[str, Any]) -> Callable[[str], str | None]:
-    """Build a reader of one file at the ref that the run starts from.
+    """Check the repository as the browser does, and build a reader of one file at the ref that the run starts from.
 
     Args:
         engine: The engine that holds the connector vault.
@@ -714,15 +740,29 @@ def _repository_reader(engine: Engine, username: str, repo: Mapping[str, Any]) -
     Returns:
         A function that gives a file's text, "" for a missing file and ``None``
         for a file that is not readable text. It raises the host's ``DomainError``.
+
+    Raises:
+        DomainError: When the host refuses the repository, or the caller's connection does not work.
     """
     provider = repo.get("provider", "github")
+    host, repository = repo_hosts.host(provider), _trim(repo.get("repository"))
+    secret = None
     try:
-        token: str | None = connector_secret(ConnectorVault(engine), username, provider).access_token
+        secret = connector_secret(ConnectorVault(engine), username, provider)
     except DomainError as error:
         # An expired link must ask for a reconnect: an anonymous read would hide a private repository.
         if error.code != "connectors.not_connected":
             raise
-        token = None
+    token = secret.access_token if secret is not None else None
+    try:
+        # The host lists the branches only of a repository that exists and that Skynet can read.
+        if provider == "github":
+            host.list_branches(token, repository)
+        elif secret is not None:
+            host.list_branches(secret, repository)
+    except DomainError as error:
+        if _is_refusal(error):
+            raise
     ref = _trim(repo.get("commit")) or _trim(repo.get("branch"))
 
     def read(path: str) -> str | None:
@@ -734,8 +774,7 @@ def _repository_reader(engine: Engine, username: str, repo: Mapping[str, Any]) -
         Returns:
             The text, "" or ``None`` as the builder describes.
         """
-        host = repo_hosts.host(provider)
-        found = host.read_repo_file(token, _trim(repo.get("repository")), ref, path, GITHUB_FILE_MAX_BYTES)
+        found = host.read_repo_file(token, repository, ref, path, GITHUB_FILE_MAX_BYTES)
         return "" if found["missing"] else found["text"]
 
     return read
@@ -799,7 +838,7 @@ def load_run_setup(
         read_file: Builds the file reader of a repository draft.
 
     Returns:
-        The setup. ``repository_error`` holds the host's refusal when a file could not be read.
+        The setup. ``repository_error`` holds the host's error when a file could not be read.
     """
     state, unsupported = clean_state(raw)
     setup = RunSetup(state=state, unsupported=unsupported)
@@ -812,52 +851,91 @@ def load_run_setup(
         if name in owner and not _trim(owner[name]):
             owner[name] = ""
     setup.metric_source = "draft" if has_metric else None
-    reader: Callable[[str], str | None] | None = None
+    invalid = _repository_issues(repo)
+    read: Callable[[str], str | None] | None = None
     # An unsupported draft never runs, so it costs no request to the repository host.
-    readable = not unsupported and bool(_trim(repo.get("repository")))
-    repo_contract: str | None = contract if own_contract else None
-    try:
-        if readable and not own_contract:
-            reader = read_file(repo)
-            repo_contract = reader(CONSTRAINTS_FILE)
-        command, valid = _metric_command(repo_contract)
-        if readable and valid and not command and not has_metric:
-            reader = reader or read_file(repo)
-            if text := with_scorer_imports(reader(_METRIC_FILE) or ""):
-                workspace["metricCode"] = text
-                setup.metric_source = "repository" if _trim(text) else None
-    except DomainError as error:
-        setup.repository_error = error
-        command, valid = _metric_command(repo_contract)
+    if not unsupported and not invalid:
+        try:
+            read = read_file(repo)
+        except DomainError as error:
+            setup.repository_error = error
+
+    def text_of(path: str) -> str:
+        """Read one file. An unreadable one counts as empty, as in the browser, and its error is kept."""
+        try:
+            return (read(path) if read is not None else None) or ""
+        except DomainError as error:
+            setup.repository_error = error
+            return ""
+
+    repo_contract = "" if own_contract else text_of(CONSTRAINTS_FILE)
+    command, valid = _metric_command(contract if own_contract else repo_contract)
+    if not command and not has_metric:
+        workspace["metricCode"] = with_scorer_imports(text_of(_METRIC_FILE))
+        setup.metric_source = "repository" if _trim(workspace["metricCode"]) else None
     if command:
         setup.metric_command = command
         setup.metric_source = "draft" if own_contract else "repository"
-    setup.missing = missing_launch_fields(state, None if own_contract else repo_contract)
+    setup.missing = missing_launch_fields(state, repo_contract)
+    setup.missing += [name for name in invalid if name not in setup.missing]
     if not any(map(_trim, repo.get("editablePaths", []))):
         setup.missing.append("editable_paths")
     setup.missing += [name for name in _inputs_missing(state) if name not in setup.missing]
-    if not valid and (own_contract or (readable and setup.repository_error is None)):
+    if not unsupported and not _engine_available(state["optimizer"]["choice"]):
+        setup.missing.append("engine")
+    if not valid:
         setup.missing.append("ascent_toml")
-    if not own_contract and repo_contract and service_secret_hosts(repo_contract):
+    if service_secret_hosts(repo_contract):
         # The browser sends saved secrets only for a contract in the draft, so the setup check refuses this run.
         setup.unsupported.append("repository_secrets")
     return setup
 
 
-def _metric_command(contract: str | None) -> tuple[list[str] | None, bool]:
+def _repository_issues(repo: Mapping[str, Any]) -> list[str]:
+    """List the repository fields that the run request refuses, as the browser's ``repoIssue`` does.
+
+    Args:
+        repo: The clean repository draft.
+
+    Returns:
+        ``repository`` and ``commit`` when their text is not valid.
+    """
+    pattern = REPO_PATH_PATTERN if repo.get("provider") == "gitlab" else REPO_NAME_PATTERN
+    commit = _trim(repo.get("commit"))
+    issues = [] if re.fullmatch(pattern, _trim(repo.get("repository"))) else ["repository"]
+    return issues if not commit or re.fullmatch(REPO_COMMIT_PATTERN, commit) else [*issues, "commit"]
+
+
+def _engine_available(choice: str) -> bool:
+    """Tell whether this deployment runs an engine, by the catalog that the web slider reads.
+
+    Args:
+        choice: ``auto`` or an engine id.
+
+    Returns:
+        True when the engine is available.
+    """
+    catalog = engine_catalog()
+    if choice == "auto":
+        return catalog.auto_available
+    return any(engine.id == choice and engine.available for engine in catalog.engines)
+
+
+def _metric_command(contract: str) -> tuple[list[str] | None, bool]:
     """Parse a contract and read its metric command.
 
     Args:
-        contract: The ``ascent.toml`` text, or ``None`` when there is none to read.
+        contract: The ``ascent.toml`` text, or "" when there is none to read.
 
     Returns:
-        The ``[metric] entry`` command, if any, and whether the text is a valid contract.
+        The ``[metric] entry`` command, if any, and False for a text that does not
+        parse. An empty text names no command and stops nothing here, as in the browser.
     """
     if not _trim(contract):
-        return None, False
+        return None, True
     try:
         # A lone surrogate cannot encode as UTF-8; the parser refuses it instead of a 500.
-        entry = parse_constraints(str(contract).encode("utf-8", "surrogatepass")).metric.entry
+        entry = parse_constraints(contract.encode("utf-8", "surrogatepass")).metric.entry
     except ConstraintsError:
         return None, False
     return (list(entry) or None) if isinstance(entry, tuple) else None, True
@@ -965,7 +1043,9 @@ class SetupReviewResponse(BaseModel):
     max_cost_cents: int | None = Field(description="The limit that the setup holds, as a suggestion.")
     missing: list[str] = Field(description="The fields to complete before a submit.")
     unsupported: list[str] = Field(description="The parts that this route cannot submit. The web can submit them.")
-    repository_error: str | None = Field(description="Why the repository's own files could not be read.")
+    repository_error: str | None = Field(
+        description="The host's error for the repository. It stops the run only when ready is false."
+    )
     ready: bool = Field(description="True when nothing in the setup stops a submit.")
 
 
@@ -1205,7 +1285,7 @@ def _review(
         missing=setup.missing,
         unsupported=setup.unsupported,
         repository_error=setup.repository_error.code if setup.repository_error else None,
-        ready=not (setup.missing or setup.unsupported or setup.repository_error),
+        ready=not (setup.missing or setup.unsupported or setup.repository_blocks),
     )
 
 
@@ -1280,7 +1360,7 @@ def _submit_request(
     setup = load_run_setup(state, lambda repo: _repository_reader(job_store.engine, username, repo))
     if setup.unsupported:
         raise DomainError("wizard.setup_draft.unsupported", status=422, parts=", ".join(setup.unsupported))
-    if setup.repository_error is not None:
+    if setup.repository_error is not None and setup.repository_blocks:
         raise setup.repository_error
     if setup.missing:
         raise DomainError("wizard.setup_draft.incomplete", status=422, fields=", ".join(setup.missing))

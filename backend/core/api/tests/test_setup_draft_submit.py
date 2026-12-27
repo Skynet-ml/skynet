@@ -46,6 +46,7 @@ from core.api.setup_draft_request import (
 )
 from core.config import app_env
 from core.connectors.saved_secrets import SavedSecretStore, SavedSecretView
+from core.connectors.transport import SecondaryLimitError
 from core.i18n_en import ENGLISH_MESSAGES
 from core.models import BlackboxRunRequest
 from core.storage.models import (
@@ -106,13 +107,16 @@ def _secret(entry: dict[str, Any]) -> SavedSecretView:
 
 @pytest.fixture(autouse=True)
 def _offered_sandboxes(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Offer the contract's sandbox providers, which a test host has no credentials for.
+    """Offer the contract's sandbox providers and each engine, which a test host has no credentials for.
 
     Args:
-        monkeypatch: Replaces the deployment's list.
+        monkeypatch: Replaces the deployment's lists.
     """
     offered = _CASES["sandboxProviders"]["providers"]
     monkeypatch.setattr(setup_draft_request, "offered_providers", lambda _settings: offered)
+    engines = [SimpleNamespace(id=name, available=True) for name in ("gepa", "best_of_n", "autoresearch")]
+    catalog = SimpleNamespace(auto_available=True, engines=engines)
+    monkeypatch.setattr(setup_draft_request, "engine_catalog", lambda: catalog)
 
 
 @pytest.mark.parametrize("name", list(_CASE))
@@ -191,8 +195,17 @@ def test_local_mode_is_not_supported(monkeypatch: pytest.MonkeyPatch) -> None:
     [
         ({"task": {"objective": "\ufeff "}}, {"ascent.toml": _CONTRACT}, ["task_objective"]),
         ({"workspace": {"metricCode": ""}}, {"ascent.toml": _CONTRACT}, ["metric_code"]),
-        ({}, {}, ["ascent_toml"]),
-        ({}, {"ascent.toml": None}, ["ascent_toml"]),
+        # The slider has no contract check. The setup check of the run decides on a missing or unreadable file.
+        ({}, {}, []),
+        ({}, {"ascent.toml": " \n"}, []),
+        ({}, {"ascent.toml": None}, []),
+        ({"workspace": {"metricCode": ""}}, {}, ["metric_code"]),
+        ({"workspace": {"metricCode": ""}}, {"metric.py": "M = 1"}, []),
+        ({"workspace": {"metricCode": ""}}, {"ascent.toml": None, "metric.py": "M = 1"}, []),
+        ({"workspace": {"metricCode": ""}}, {"ascent.toml": "[metric\n", "metric.py": "M = 1"}, ["ascent_toml"]),
+        ({"task": {"repo": {**_REPO, "repository": "site"}}}, {}, ["repository"]),
+        ({"task": {"repo": {**_REPO, "repository": "group/sub/site"}}}, {}, ["repository"]),
+        ({"task": {"repo": {**_REPO, "commit": "main"}}}, {}, ["commit"]),
         ({"workspace": {"files": {"ascent.toml": "[metric\n"}}}, {}, ["ascent_toml"]),
         ({"task": {"repo": {**_REPO, "editablePaths": [" "]}}}, {"ascent.toml": _CONTRACT}, ["editable_paths"]),
         ({"inputs": {"mode": None}}, {"ascent.toml": _CONTRACT}, ["data_mode"]),
@@ -220,6 +233,24 @@ def test_the_missing_fields_are_those_that_hold_the_web_slider(
     """A setup that the web wizard holds back lists its open fields."""
     setup = load_run_setup(_state(**parts), lambda _repo: lambda path: files.get(path, ""))
     assert (setup.missing, setup.unsupported) == (missing, [])
+
+
+def test_the_repositorys_metric_fills_an_empty_one_without_a_contract() -> None:
+    """A repository with only a metric.py gives the metric that the open wizard loads."""
+    files = {"metric.py": "def score(repo_path):\n    return llm('a')\n"}
+    setup = load_run_setup(_state(workspace={"metricCode": " "}), lambda _repo: lambda path: files.get(path, ""))
+    assert (setup.missing, setup.unsupported, setup.metric_source) == ([], [], "repository")
+    assert setup.state["workspace"]["metricCode"] == "from openascent import llm\n\n" + files["metric.py"]
+
+
+@pytest.mark.parametrize("choice", ["auto", "gepa"])
+def test_an_engine_that_is_not_available_holds_the_run(monkeypatch: pytest.MonkeyPatch, choice: str) -> None:
+    """The web slider holds while the catalog says that the engine cannot run here."""
+    engines = [SimpleNamespace(id="gepa", available=False)]
+    catalog = SimpleNamespace(auto_available=False, engines=engines)
+    monkeypatch.setattr(setup_draft_request, "engine_catalog", lambda: catalog)
+    setup = load_run_setup(_state(optimizer={"choice": choice}), lambda _repo: lambda _path: "")
+    assert setup.missing == ["engine"]
 
 
 def test_a_secret_of_the_repositorys_own_contract_is_not_supported() -> None:
@@ -606,7 +637,7 @@ def test_an_old_revision_is_refused_and_starts_nothing(setup: _Setup) -> None:
         ({"optimizer": {"reflectionModel": None}}, "reflection_model_config"),
         ({"optimizer": {"choice": "shinka_evolve"}}, "engine"),
         ({"task": {"futureField": True}}, "task.futureField"),
-        ({"task": {"repo": {**_REPO, "commit": "main"}}}, "String should match pattern"),
+        ({"task": {"repo": {**_REPO, "commit": "main"}}}, "commit"),
         ({"optimizer": {"budget": {"max_iterations": 3}}}, "iteration limit"),
     ],
 )
@@ -886,48 +917,130 @@ def test_the_review_shows_what_the_browser_adds(setup: _Setup) -> None:
     assert setup.readers == ["alice"]
 
 
-def test_a_repository_that_cannot_be_read_stops_the_submit(setup: _Setup, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("code", ["connectors.not_found", "connectors.rejected"])
+def test_a_repository_that_the_host_refuses_stops_the_submit(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
     """The review still loads with the host's code, and the submit gives the host's refusal."""
 
     def refuse(*_args: Any) -> None:
-        """Answer as an expired connection does."""
-        raise DomainError("connectors.expired", status=409, provider="GitHub")
+        """Answer that Skynet may not read the repository."""
+        raise DomainError(code, status=409, provider="GitHub")
 
     monkeypatch.setattr(setup_draft_request, "_repository_reader", refuse)
     revision = setup.draft()
     review = setup.review().json()
-    assert (review["repository_error"], review["ready"], review["missing"]) == ("connectors.expired", False, [])
+    assert (review["repository_error"], review["ready"], review["missing"]) == (code, False, [])
     response = setup.submit(revision)
     assert (response.status_code, setup.nothing_started()) == (409, True)
 
 
-def test_the_repository_reader_uses_only_the_callers_connection(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An unlinked account reads anonymously, and any other connection problem is reported."""
-    reads: list[tuple[Any, ...]] = []
+@pytest.mark.parametrize("where", ["link", "file"])
+def test_a_host_that_does_not_answer_holds_only_a_run_with_no_metric(
+    setup: _Setup, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    """As in the web, a run with its own metric goes to the setup check, and an empty metric stops with the cause."""
+    error = DomainError("connectors.expired", status=409, provider="GitHub")
+
+    def fail(*_args: Any) -> str:
+        """Answer as an expired connection does."""
+        raise error
+
+    monkeypatch.setattr(setup_draft_request, "_repository_reader", fail if where == "link" else lambda *_args: fail)
+    empty = setup.draft(workspace={"metricCode": ""})
+    review = setup.review().json()
+    assert (review["repository_error"], review["ready"], review["missing"]) == (
+        "connectors.expired",
+        False,
+        ["metric_code"],
+    )
+    refused = setup.submit(empty)
+    assert (refused.status_code, refused.json()["detail"]) == (409, error.detail)
+    assert setup.nothing_started()
+
+    revision = setup.draft()
+    review = setup.review().json()
+    assert (review["repository_error"], review["ready"]) == ("connectors.expired", True)
+    assert setup.submit(revision).status_code == 201
+
+
+def _host(monkeypatch: pytest.MonkeyPatch, *, secret: Any, branches: Exception | None = None) -> list[tuple[Any, ...]]:
+    """Replace the repository host and the caller's connection.
+
+    Args:
+        monkeypatch: Replaces them.
+        secret: The connection, or the error of its read.
+        branches: The host's error for the repository check.
+
+    Returns:
+        The calls that reach the host.
+    """
+    calls: list[tuple[Any, ...]] = []
+
+    def connection(*_args: Any) -> Any:
+        """Answer as the vault does."""
+        if isinstance(secret, Exception):
+            raise secret
+        return secret
+
+    def list_branches(*args: Any) -> dict[str, Any]:
+        """Record the repository check."""
+        calls.append(("branches", *args))
+        if branches is not None:
+            raise branches
+        return {}
 
     def read_repo_file(*args: Any) -> dict[str, Any]:
         """Record the read and answer by path."""
-        reads.append(args)
+        calls.append(("file", *args[:4]))
         return {"missing": args[3] == "gone", "text": None if args[3] == "binary" else "text"}
 
-    error = DomainError("connectors.not_connected", status=409, provider="GitHub")
-
-    def no_secret(*_args: Any) -> None:
-        """Answer as the vault does for this account."""
-        raise error
-
-    monkeypatch.setattr(
-        setup_draft_request.repo_hosts, "host", lambda _name: SimpleNamespace(read_repo_file=read_repo_file)
-    )
+    host = SimpleNamespace(list_branches=list_branches, read_repo_file=read_repo_file)
+    monkeypatch.setattr(setup_draft_request.repo_hosts, "host", lambda _name: host)
     monkeypatch.setattr(setup_draft_request, "ConnectorVault", lambda _engine: None)
-    monkeypatch.setattr(setup_draft_request, "connector_secret", no_secret)
+    monkeypatch.setattr(setup_draft_request, "connector_secret", connection)
+    return calls
+
+
+_NOT_LINKED = DomainError("connectors.not_connected", status=409, provider="GitHub")
+
+
+def test_the_repository_reader_uses_only_the_callers_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unlinked account reads anonymously, and any other connection problem is reported."""
+    engine = create_engine("sqlite://")
     repo = {"repository": "example/site", "branch": "dev"}
-    read = setup_draft_request._repository_reader(create_engine("sqlite://"), "alice", repo)
+    calls = _host(monkeypatch, secret=_NOT_LINKED)
+    read = setup_draft_request._repository_reader(engine, "alice", repo)
     assert [read(path) for path in ("a", "gone", "binary")] == ["text", "", None]
-    assert reads[0][:4] == (None, "example/site", "dev", "a")
-    error = DomainError("connectors.expired", status=409, provider="GitHub")
-    with pytest.raises(DomainError, match=str(error.detail)):
-        setup_draft_request._repository_reader(create_engine("sqlite://"), "alice", repo)
+    assert calls[:2] == [("branches", None, "example/site"), ("file", None, "example/site", "dev", "a")]
+    _host(monkeypatch, secret=DomainError("connectors.expired", status=409, provider="GitHub"))
+    with pytest.raises(DomainError) as caught:
+        setup_draft_request._repository_reader(engine, "alice", repo)
+    assert caught.value.code == "connectors.expired"
+
+
+def test_the_repository_check_refuses_only_on_a_clear_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing repository is refused; a rate limit is not, and GitLab needs its connection for the check."""
+    engine = create_engine("sqlite://")
+    repo = {"repository": "example/site"}
+    linked = SimpleNamespace(access_token="fixture")
+    _host(monkeypatch, secret=linked, branches=DomainError("connectors.not_found", status=404, provider="GitHub"))
+    with pytest.raises(DomainError) as caught:
+        setup_draft_request._repository_reader(engine, "alice", repo)
+    assert caught.value.code == "connectors.not_found"
+    for unclear in (
+        DomainError("connectors.rate_limited", status=429, provider="GitHub"),
+        SecondaryLimitError("connectors.rejected", status=409, provider="GitHub"),
+    ):
+        _host(monkeypatch, secret=linked, branches=unclear)
+        assert setup_draft_request._repository_reader(engine, "alice", repo)("a") == "text"
+    gitlab = {**repo, "provider": "gitlab"}
+    calls = _host(monkeypatch, secret=linked)
+    setup_draft_request._repository_reader(engine, "alice", gitlab)
+    assert calls == [("branches", linked, "example/site")]
+    calls = _host(monkeypatch, secret=_NOT_LINKED)
+    setup_draft_request._repository_reader(engine, "alice", gitlab)
+    assert calls == []
 
 
 def test_the_draft_load_and_run_count_stay_consistent(setup: _Setup) -> None:
