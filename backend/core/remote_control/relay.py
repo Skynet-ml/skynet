@@ -15,9 +15,9 @@ reader gets 410 ``remote.cursor_expired`` and starts a new session.
 must send a ``POST`` at least each 45 seconds, also with no message, because
 an open TCP connection does not show that a computer still runs.
 
-**Revoke.** The database is the truth. Each open stream reads it every 3 seconds
-and holds no connection between two reads. A stream ends 5 seconds after the
-start of its last good read, so a silent database or Redis cannot keep it open.
+**Revoke.** The database is the truth. :class:`StreamChecks` reads it every 3
+seconds for all open streams of the process, and holds no connection between two
+reads. It states how fast a stream ends. Redis has no part in it.
 
 No function here logs a message or the text of a Redis error, because such an
 error can repeat the arguments of a command.
@@ -35,17 +35,16 @@ import secrets
 import time
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
-from typing import Any, NoReturn, Protocol
+from typing import Any, NamedTuple, NoReturn, Protocol
 
 from fastapi.concurrency import run_in_threadpool
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
-from sqlalchemy import delete, select, update
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.orm import Session
 from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
@@ -71,7 +70,7 @@ from .pairing import (
     read_versions,
     to_base64,
 )
-from .registry import RESULT_OK, _computer_linked, _live_link, _open_phones, pairing_ended
+from .registry import RESULT_OK, _computer_linked, _live_link, pairing_ended
 from .session import _HEADER_READERS, MAX_MESSAGE_WIRE_BYTES, SESSION_ID_BYTES
 
 logger = logging.getLogger(__name__)
@@ -80,6 +79,7 @@ logger = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 15.0
 CHECK_SECONDS = 3.0
 CHECK_LIMIT_SECONDS = 5.0
+_CHECK_TIMEOUT = "5000ms"
 OFFLINE_SECONDS = 45
 MESSAGE_SECONDS = 600
 LAST_SEEN_STEP = timedelta(seconds=60)
@@ -223,7 +223,8 @@ class WireMessage:
     kind: str
     # The command of a phone. Empty for a pairing or handshake message, and for each message of a computer.
     command: str = ""
-    # One message has one session and counter, so a repeat of a lost POST has the same id.
+    # A repeat of a lost POST has the same id: the session and counter, or the hash of another message. Each pairing
+    # and handshake message has a random value, so only a repeat has the same text.
     dedup_id: str = ""
     # The devices that the message names. Empty when it names none.
     computer_id: str = ""
@@ -266,7 +267,8 @@ def read_message(text: str, *, from_phone: bool) -> WireMessage:
     header = value.get("header", value)
     computer_id, phone_id = header.get("computer_id", ""), header.get("phone_id", "")
     if kind != _SESSION_MESSAGE:
-        return WireMessage(text, kind, computer_id=computer_id, phone_id=phone_id)
+        text_hash = hashlib.sha256(text.encode()).hexdigest()
+        return WireMessage(text, kind, "", text_hash, computer_id, phone_id)
     name = header["type"]
     if name not in (COMMANDS if from_phone else _COMPUTER_MESSAGES):
         raise DomainError("remote.unknown_command", status=400)
@@ -329,6 +331,16 @@ class Item:
     meta: dict[str, Any]
     body: str = field(default="", repr=False)
     dedup_id: str = ""
+
+
+class Limit(NamedTuple):
+    """One count in a fixed window, and what a batch adds to it."""
+
+    code: str
+    key: str
+    cost: int
+    most: int
+    window: int
 
 
 class StreamEndedError(Exception):
@@ -440,18 +452,27 @@ class RelayStore(Protocol):
         """Return whether a reader is attached now."""
         ...
 
-    async def take(self, key: str, cost: int, limit: int, window: int) -> tuple[bool, int, bool]:
-        """Count against a limit in one step. A refusal counts nothing.
+    async def take(self, limits: Sequence[Limit]) -> tuple[str, int] | None:
+        """Count against all limits in one step, or against none.
 
         Args:
-            key: The counter.
-            cost: How much to count.
-            limit: The highest count in the window.
-            window: Length of the fixed window in seconds.
+            limits: The limits of one batch.
 
         Returns:
-            If it is allowed, the seconds until the window ends, and for a
-            refusal if it is the first one in the window.
+            ``None`` when all allow it. Else the code of the first limit that
+            refuses, and the seconds until its window ends.
+        """
+        ...
+
+    async def mark(self, keys: Sequence[str], ttl: int) -> list[bool]:
+        """Set a mark on each key for ``ttl`` seconds.
+
+        Args:
+            keys: The marks.
+            ttl: Their life.
+
+        Returns:
+            For each key, True when it had no mark.
         """
         ...
 
@@ -561,14 +582,16 @@ _LUA_DETACH = """
 if redis.call('HGET', KEYS[1], 'reader') == ARGV[1] then redis.call('HSET', KEYS[1], 'open', 0) end
 """
 _LUA_TAKE = """
-local cost, limit, window = tonumber(ARGV[1]), tonumber(ARGV[2]), ARGV[3]
-if tonumber(redis.call('GET', KEYS[1]) or 0) + cost > limit then
-  local first = redis.call('SET', KEYS[2], 1, 'NX', 'EX', window)
-  return {0, redis.call('TTL', KEYS[1]), first and 1 or 0}
+for i, key in ipairs(KEYS) do
+  if tonumber(redis.call('GET', key) or 0) + ARGV[3 * i - 2] > tonumber(ARGV[3 * i - 1]) then
+    return {i, redis.call('TTL', key)}
+  end
 end
-redis.call('INCRBY', KEYS[1], cost)
-if redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], window) end
-return {1, 0, 0}
+for i, key in ipairs(KEYS) do
+  redis.call('INCRBY', key, ARGV[3 * i - 2])
+  if redis.call('TTL', key) < 0 then redis.call('EXPIRE', key, ARGV[3 * i]) end
+end
+return {0, 0}
 """
 
 
@@ -660,11 +683,22 @@ class RedisStore:
         """See :meth:`RelayStore.has_reader`."""
         return await self._run(self._redis.hget(self._keys(box)[0], "open")) == "1"
 
-    async def take(self, key: str, cost: int, limit: int, window: int) -> tuple[bool, int, bool]:
+    async def take(self, limits: Sequence[Limit]) -> tuple[str, int] | None:
         """See :meth:`RelayStore.take`."""
-        name = f"{_KEY_PREFIX}{{{key}}}:count"
-        allowed, ttl, first = await self._run(self._take(keys=[name, f"{name}:refused"], args=[cost, limit, window]))
-        return bool(allowed), ttl if ttl > 0 else window, bool(first)
+        keys = [f"{_KEY_PREFIX}{limit.key}:count" for limit in limits]
+        args = [value for limit in limits for value in (limit.cost, limit.most, limit.window)]
+        refused, ttl = await self._run(self._take(keys=keys, args=args))
+        if not refused:
+            return None
+        limit = limits[refused - 1]
+        return limit.code, ttl if ttl > 0 else limit.window
+
+    async def mark(self, keys: Sequence[str], ttl: int) -> list[bool]:
+        """See :meth:`RelayStore.mark`."""
+        pipe = self._redis.pipeline()
+        for key in keys:
+            pipe.set(f"{_KEY_PREFIX}{key}:mark", 1, nx=True, ex=ttl)
+        return [bool(new) for new in await self._run(pipe.execute())]
 
     async def remember(self, key: str, value: str, ttl: int) -> None:
         """See :meth:`RelayStore.remember`."""
@@ -820,20 +854,29 @@ class MemoryStore:
         """See :meth:`RelayStore.has_reader`."""
         return (found := self._find(box)) is not None and found.open
 
-    async def take(self, key: str, cost: int, limit: int, window: int) -> tuple[bool, int, bool]:
+    async def take(self, limits: Sequence[Limit]) -> tuple[str, int] | None:
         """See :meth:`RelayStore.take`."""
         now = self._clock()
-        count, ends = self._values.get(f"{key}:count", ("0", 0.0))
-        if ends <= now:
-            count, ends = "0", now + window
-        left = max(int(ends - now), 1)
-        if int(count) + cost > limit:
-            first = await self.recall(f"{key}:refused") is None
-            if first:
-                await self.remember(f"{key}:refused", "1", window)
-            return False, left, first
-        self._values[f"{key}:count"] = (str(int(count) + cost), ends)
-        return True, left, False
+        counts: dict[str, tuple[str, float]] = {}
+        for limit in limits:
+            key = f"{limit.key}:count"
+            count, ends = self._values.get(key, ("0", 0.0))
+            if ends <= now:
+                count, ends = "0", now + limit.window
+            if int(count) + limit.cost > limit.most:
+                return limit.code, max(int(ends - now), 1)
+            counts[key] = (str(int(count) + limit.cost), ends)
+        self._values |= counts
+        return None
+
+    async def mark(self, keys: Sequence[str], ttl: int) -> list[bool]:
+        """See :meth:`RelayStore.mark`."""
+        answer = []
+        for key in keys:
+            answer.append(await self.recall(f"{key}:mark") is None)
+            if answer[-1]:
+                await self.remember(f"{key}:mark", "1", ttl)
+        return answer
 
     async def remember(self, key: str, value: str, ttl: int) -> None:
         """See :meth:`RelayStore.remember`."""
@@ -890,45 +933,153 @@ class ComputerAccess:
     removed: tuple[Phone, ...]
 
 
-def computer_access(session: Session, username: str, computer: str, link_id: str) -> ComputerAccess:
-    """Check that a computer may use the relay now, and read its phones.
+@dataclass(frozen=True)
+class StreamKey:
+    """What an open stream belongs to. ``computer`` is empty for a phone that pairs."""
+
+    is_phone: bool
+    username: str
+    link_id: str
+    computer: str = ""
+
+
+Access = ComputerAccess | Phone | None
+
+
+def check_streams(session: Session, keys: Collection[StreamKey]) -> dict[StreamKey, Access | DomainError]:
+    """Read who may use the relay now, for any number of streams with at most three queries.
+
+    A ``POST`` uses it for its one caller, so there is one rule for both.
 
     Args:
-        session: Open session; committed here when it stores the time.
+        session: Open session.
+        keys: The streams.
+
+    Returns:
+        For a computer its phones, for a paired phone its names, for a phone
+        that only pairs ``None``, and for each refused one the error:
+
+        * computer: 404 ``remote.computer_not_found``, 401
+          ``desktop.link_revoked`` or 409 ``remote.phone_control_off``;
+        * phone: 404 ``remote.computer_not_found``, also for the computer of
+          another account; 401 ``desktop.link_revoked``; 409
+          ``remote.phone_control_off``; 409 ``remote.offline`` for a computer
+          that signed out; 403 ``remote.not_paired``.
+    """
+    now = datetime.now(UTC)
+    wanted = {key.computer for key in keys if key.computer}
+    computers = {
+        (row.username, row.id): row
+        for row in (
+            session.execute(
+                select(
+                    RemoteComputerModel.username,
+                    RemoteComputerModel.id,
+                    RemoteComputerModel.link_id,
+                    RemoteComputerModel.enabled,
+                    _computer_linked(now).label("linked"),
+                ).where(RemoteComputerModel.id.in_(wanted))
+            )
+            if wanted
+            else ()
+        )
+    }
+    phones: dict[tuple[str, str], list[tuple[Phone, bool]]] = {}
+    if wanted:
+        for row in session.execute(
+            select(
+                RemotePhoneModel.username,
+                RemotePhoneModel.computer_id,
+                RemotePhoneModel.link_id,
+                RemotePhoneModel.id,
+                RemotePhoneModel.phone_id,
+                pairing_ended(now).label("ended"),
+            )
+            .where(RemotePhoneModel.computer_id.in_(wanted), RemotePhoneModel.removal_confirmed_at.is_(None))
+            .order_by(RemotePhoneModel.created_at, RemotePhoneModel.id)
+        ):
+            phone = Phone(row.link_id, row.id, row.phone_id)
+            phones.setdefault((row.username, row.computer_id), []).append((phone, bool(row.ended)))
+    links = {key.link_id for key in keys if key.is_phone}
+    signed_in: set[tuple[str, str]] = set()
+    if links:
+        signed_in = {
+            (row.username, row.id)
+            for row in session.execute(
+                select(DesktopLinkModel.username, DesktopLinkModel.id).where(
+                    DesktopLinkModel.id.in_(links), *_live_link(now, phone=True)
+                )
+            )
+        }
+
+    def read(key: StreamKey) -> Access:
+        """Apply the rules to one stream."""
+        own = phones.get((key.username, key.computer), [])
+        computer = computers.get((key.username, key.computer))
+        if key.computer and (computer is None or (not key.is_phone and computer.link_id != key.link_id)):
+            raise DomainError("remote.computer_not_found", status=404)
+        if key.is_phone and (key.username, key.link_id) not in signed_in:
+            raise DomainError("desktop.link_revoked", status=401)
+        if computer is None:
+            return None
+        if not key.is_phone and not computer.linked:
+            raise DomainError("desktop.link_revoked", status=401)
+        if not computer.enabled:
+            raise DomainError("remote.phone_control_off", status=409)
+        if not computer.linked:
+            raise DomainError("remote.offline", status=409)
+        if not key.is_phone:
+            return ComputerAccess(
+                paired={phone.link_id: phone for phone, ended in own if not ended},
+                removed=tuple(phone for phone, ended in own if ended),
+            )
+        for phone, ended in own:
+            if phone.link_id == key.link_id and not ended:
+                return phone
+        raise DomainError("remote.not_paired", status=403)
+
+    answers: dict[StreamKey, Access | DomainError] = {}
+    for key in keys:
+        try:
+            answers[key] = read(key)
+        except DomainError as refusal:
+            answers[key] = refusal
+    return answers
+
+
+def stream_access(session: Session, key: StreamKey) -> Any:
+    """Check one caller.
+
+    Args:
+        session: Open session.
+        key: The caller.
+
+    Returns:
+        What :func:`check_streams` found.
+
+    Raises:
+        DomainError: The refusal of :func:`check_streams`.
+    """
+    answer = check_streams(session, [key])[key]
+    if isinstance(answer, DomainError):
+        raise answer
+    return answer
+
+
+def computer_access(session: Session, username: str, computer: str, link_id: str) -> ComputerAccess:
+    """Check a call of a computer, and store that the server saw it.
+
+    Args:
+        session: Open session; committed here.
         username: The account of the caller.
         computer: The computer id from the path.
         link_id: The desktop link of the caller.
 
     Returns:
         Its phones.
-
-    Raises:
-        DomainError: 404 ``remote.computer_not_found``, 401
-            ``desktop.link_revoked`` or 409 ``remote.phone_control_off``.
     """
+    access = stream_access(session, StreamKey(False, username, link_id, computer))
     now = datetime.now(UTC)
-    found = session.execute(
-        select(RemoteComputerModel.enabled, _computer_linked(now)).where(
-            RemoteComputerModel.username == username,
-            RemoteComputerModel.id == computer,
-            RemoteComputerModel.link_id == link_id,
-        )
-    ).one_or_none()
-    if found is None:
-        raise DomainError("remote.computer_not_found", status=404)
-    enabled, linked = found
-    if not linked:
-        raise DomainError("desktop.link_revoked", status=401)
-    if not enabled:
-        raise DomainError("remote.phone_control_off", status=409)
-    phones = [
-        (Phone(row.link_id, row.id, row.phone_id), ended)
-        for row, ended in _open_phones(session, username, now, RemotePhoneModel.computer_id == computer)
-    ]
-    access = ComputerAccess(
-        paired={phone.link_id: phone for phone, ended in phones if not ended},
-        removed=tuple(phone for phone, ended in phones if ended),
-    )
     session.execute(
         update(RemoteComputerModel)
         .where(
@@ -944,7 +1095,7 @@ def computer_access(session: Session, username: str, computer: str, link_id: str
 
 
 def phone_access(session: Session, username: str, computer: str, link_id: str) -> Phone | None:
-    """Check that a phone may send to a computer now.
+    """Check a ``POST`` of a phone.
 
     Args:
         session: Open session.
@@ -953,91 +1104,33 @@ def phone_access(session: Session, username: str, computer: str, link_id: str) -
         link_id: The link of the phone session.
 
     Returns:
-        The paired phone, or ``None`` for a phone that is not paired.
-
-    Raises:
-        DomainError: 404 ``remote.computer_not_found``, also for the computer of
-            another account; 401 ``desktop.link_revoked``; 409
-            ``remote.phone_control_off``, or ``remote.offline`` for a computer
-            that signed out.
+        The paired phone, or ``None`` for a phone that is not paired: it can only pair.
     """
-    now = datetime.now(UTC)
-    found = session.execute(
-        select(RemoteComputerModel.enabled, _computer_linked(now)).where(
-            RemoteComputerModel.username == username, RemoteComputerModel.id == computer
-        )
-    ).one_or_none()
-    if found is None:
-        raise DomainError("remote.computer_not_found", status=404)
-    if not pairing_links(session, username, link_id):
-        raise DomainError("desktop.link_revoked", status=401)
-    enabled, linked = found
-    if not enabled:
-        raise DomainError("remote.phone_control_off", status=409)
-    if not linked:
-        raise DomainError("remote.offline", status=409)
-    row = session.execute(
-        select(RemotePhoneModel.id, RemotePhoneModel.phone_id).where(
-            RemotePhoneModel.username == username,
-            RemotePhoneModel.computer_id == computer,
-            RemotePhoneModel.link_id == link_id,
-            ~pairing_ended(now),
-        )
-    ).one_or_none()
-    return None if row is None else Phone(link_id, row.id, row.phone_id)
+    try:
+        return stream_access(session, StreamKey(True, username, link_id, computer))
+    except DomainError as refusal:
+        if refusal.code == "remote.not_paired":
+            return None
+        raise
 
 
-def paired_access(session: Session, username: str, computer: str, link_id: str) -> Phone:
-    """Check that a phone is paired with a computer now.
-
-    Args:
-        session: Open session.
-        username: The account of the phone.
-        computer: The computer id.
-        link_id: The link of the phone session.
-
-    Returns:
-        The paired phone.
-
-    Raises:
-        DomainError: 403 ``remote.not_paired``, or an error of :func:`phone_access`.
-    """
-    phone = phone_access(session, username, computer, link_id)
-    if phone is None:
-        raise DomainError("remote.not_paired", status=403)
-    return phone
-
-
-def pairing_links(session: Session, username: str, link_id: str | None = None) -> set[str]:
+def pairing_links(session: Session, username: str) -> set[str]:
     """List the phone links of an account that can sign in now.
 
     Args:
         session: Open session.
         username: The account.
-        link_id: Only this link, when given.
 
     Returns:
         The link ids.
     """
-    query = select(DesktopLinkModel.id).where(
-        DesktopLinkModel.username == username, *_live_link(datetime.now(UTC), phone=True)
+    return set(
+        session.scalars(
+            select(DesktopLinkModel.id).where(
+                DesktopLinkModel.username == username, *_live_link(datetime.now(UTC), phone=True)
+            )
+        )
     )
-    return set(session.scalars(query if link_id is None else query.where(DesktopLinkModel.id == link_id)))
-
-
-def _require_phone_link(session: Session, username: str, link_id: str) -> None:
-    """Check that a phone that pairs is still signed in.
-
-    Args:
-        session: Open session.
-        username: The account of the phone.
-        link_id: The link of the phone session.
-
-    Raises:
-        DomainError: 401 ``desktop.link_revoked``.
-    """
-    if not pairing_links(session, username, link_id):
-        raise DomainError("desktop.link_revoked", status=401)
 
 
 def _open_computers(session: Session, username: str) -> list[str]:
@@ -1056,8 +1149,9 @@ def _open_computers(session: Session, username: str) -> list[str]:
 # --- An open stream ---
 
 
-# The checks of open streams. A silent database can block these threads, but never the threads of other requests.
-_CHECKS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="relay-check")
+# A silent database can block these threads, but never the threads of other requests. One check runs at a time, so the
+# other threads only replace ones that still wait for a dead connection.
+_CHECKS = ThreadPoolExecutor(max_workers=16, thread_name_prefix="relay-check")
 _STREAMS: set[RelayStream] = set()
 
 
@@ -1071,12 +1165,95 @@ def close_streams() -> None:
         stream.stop()
 
 
+class StreamChecks:
+    """The database checks of all open streams of one app.
+
+    One batched check runs for all streams, and the next one starts 3 seconds
+    after its start. So the load does not grow with the number of streams, and
+    no stream waits behind another one. Each check has a real 5 seconds from its
+    own start, also for a new try after an error.
+
+    The bound, from the commit of a revoke to the end of the stream: 3 seconds
+    plus the time of one check. This is less than 5 seconds while the database
+    answers a check in less than 2 seconds. When the database is silent, every
+    stream ends 5 seconds after the start of the check, which is at most 8
+    seconds after the last good check started.
+    """
+
+    def __init__(self, job_store: Any) -> None:
+        """Start with no stream.
+
+        Args:
+            job_store: Job-store instance whose ORM engine has the pairings.
+        """
+        self._job_store = job_store
+        self._streams: set[RelayStream] = set()
+        self._task: asyncio.Task[None] | None = None
+
+    def add(self, stream: RelayStream) -> None:
+        """Check a stream from now on. Its caller made the first check."""
+        self._streams.add(stream)
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._loop())
+
+    def discard(self, stream: RelayStream) -> None:
+        """Forget a stream that ended."""
+        self._streams.discard(stream)
+
+    async def ask(self, keys: Collection[StreamKey]) -> dict[StreamKey, Access | DomainError] | None:
+        """Read the state of some streams, with a new try after an error.
+
+        Args:
+            keys: The streams.
+
+        Returns:
+            The answers, or ``None`` when no good answer came for 5 seconds.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + CHECK_LIMIT_SECONDS
+        while (left := deadline - loop.time()) > 0:
+            try:
+                return await asyncio.wait_for(loop.run_in_executor(_CHECKS, self._read, keys), left)
+            except TimeoutError:
+                break
+            except Exception as error:
+                # Any fault counts as no answer: a stream must never stay open with no check.
+                logger.warning("Phone control stream check failed (%s)", type(error).__name__)
+                await asyncio.sleep(0.25)
+        return None
+
+    def _read(self, keys: Collection[StreamKey]) -> dict[StreamKey, Access | DomainError]:
+        """Run one batched check in a thread."""
+        with Session(self._job_store.engine) as session:
+            if session.get_bind().dialect.name == "postgresql":
+                # Frees the thread and the connection when a lock blocks the check.
+                session.execute(text("SELECT set_config('statement_timeout', :limit, true)"), {"limit": _CHECK_TIMEOUT})
+            return check_streams(session, keys)
+
+    async def _loop(self) -> None:
+        """Check all streams until none is left."""
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        try:
+            while self._streams:
+                await asyncio.sleep(max(0.0, started + CHECK_SECONDS - loop.time()))
+                started = loop.time()
+                streams = tuple(self._streams)
+                answers = await self.ask({stream.key for stream in streams})
+                for stream in streams:
+                    stream.checked(_unavailable() if answers is None else answers[stream.key])
+        finally:
+            # Fail closed if this task ends for a reason that nobody expects.
+            for stream in tuple(self._streams):
+                stream.checked(_unavailable())
+
+
 class RelayStream(Response):
     """One long SSE answer to a computer or a phone.
 
-    Four tasks run side by side, so no slow part can stop another one: the
-    messages, the checks of the database, the new removals, and the end of the
-    connection. The first that ends closes the stream.
+    Its parts run side by side, so no slow part can stop another one: the
+    messages, the answers of :class:`StreamChecks`, the new removals, and the
+    end of the connection. The first that ends closes the stream.
     """
 
     media_type = "text/event-stream"
@@ -1090,9 +1267,9 @@ class RelayStream(Response):
         reader: str,
         resumed: bool,
         reading_extends: int | None,
-        check: Callable[[], Any],
-        checked_at: float,
-        access: Any,
+        checks: StreamChecks,
+        key: StreamKey,
+        access: Access,
     ) -> None:
         """Prepare the stream. The caller already attached the reader and made the first check.
 
@@ -1103,24 +1280,41 @@ class RelayStream(Response):
             reader: The id that attached.
             resumed: Whether the device continues an earlier stream.
             reading_extends: The life of the mailbox after each read, or ``None``.
-            check: Reads the state from the database; raises :class:`DomainError` to end the stream.
-            checked_at: Loop time at the start of the first check.
-            access: The answer of the first check.
+            checks: The database checks of the app.
+            key: What the stream belongs to.
+            access: The answer of the first check, which the caller made.
         """
         self.status_code = 200
         self.background = None
         # An unknown length keeps the answer open. A proxy must not collect it.
         self.init_headers({"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
         self._store, self._box, self._cursor, self._reader = store, box, cursor, reader
-        self._resumed, self._ttl, self._check = resumed, reading_extends, check
-        self._checked_at, self._access = checked_at, access
+        self._resumed, self._ttl, self._checks = resumed, reading_extends, checks
+        self.key, self._access = key, access
+        # The pairings that ended. A pairing never comes back, so no second check is necessary.
+        self._ended: set[str] = set()
         self._loop = asyncio.get_running_loop()
         self._stopped, self._changed = asyncio.Event(), asyncio.Event()
+        self._refusal: asyncio.Future[str] = self._loop.create_future()
         self._sent_at = 0.0
 
     def stop(self) -> None:
         """End the stream from any thread."""
         self._loop.call_soon_threadsafe(self._stopped.set)
+
+    def checked(self, answer: Access | DomainError) -> None:
+        """Take the answer of a check. A refusal ends the stream.
+
+        Args:
+            answer: The new state, or the refusal.
+        """
+        if isinstance(answer, DomainError):
+            if not self._refusal.done():
+                self._refusal.set_result(answer.code)
+            return
+        before, self._access = self._removed, answer
+        if self._removed != before:
+            self._changed.set()
 
     @property
     def _removed(self) -> tuple[Phone, ...]:
@@ -1142,6 +1336,7 @@ class RelayStream(Response):
         tasks: list[asyncio.Task[Any]] = []
         code = None
         _STREAMS.add(self)
+        self._checks.add(self)
         try:
             await send({"type": "http.response.start", "status": self.status_code, "headers": self.raw_headers})
             # The list of removed phones comes first, so the computer knows it before each command.
@@ -1151,13 +1346,14 @@ class RelayStream(Response):
             await self._emit(send, "ready", ready, str(self._cursor))
             tasks = [
                 asyncio.create_task(part)
-                for part in (self._messages(send), self._watch(), self._removals(send), self._left(receive))
+                for part in (self._messages(send), self._refused(), self._removals(send), self._left(receive))
             ]
             tasks.append(asyncio.create_task(self._stopped.wait()))
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             code = self._result(done)
         finally:
             _STREAMS.discard(self)
+            self._checks.discard(self)
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -1225,8 +1421,10 @@ class RelayStream(Response):
                 await asyncio.sleep(0.5)
             for entry in entries:
                 after = entry.id
-                # A command that waited while the person removed the phone.
-                if entry.meta.get("pairing_id") in {phone.pairing_id for phone in self._removed}:
+                if not await self._may_pass(entry.meta.get("pairing_id")):
+                    if self._refusal.done():
+                        # The stream ends, and the device continues before this message.
+                        return await self._refusal
                     continue
                 data = dict(entry.meta)
                 event = data.pop("event", "message")
@@ -1237,31 +1435,37 @@ class RelayStream(Response):
                 await send({"type": "http.response.body", "body": b": ping\n\n", "more_body": True})
                 self._sent_at = self._loop.time()
 
-    async def _watch(self) -> str:
-        """Read the state from the database every 3 seconds.
+    async def _refused(self) -> str:
+        """Wait until a check refuses the stream.
 
         Returns:
-            The code of the end: the pairing or a link ended, or the database is silent.
+            The code: the pairing or a link ended, or the database is silent.
         """
-        while True:
-            await asyncio.sleep(max(0.0, self._checked_at + CHECK_SECONDS - self._loop.time()))
-            started = self._loop.time()
-            try:
-                access = await asyncio.wait_for(
-                    self._loop.run_in_executor(_CHECKS, self._check),
-                    self._checked_at + CHECK_LIMIT_SECONDS - started,
-                )
-            except TimeoutError:
-                return "remote.unavailable"
-            except DomainError as end:
-                return end.code
-            except SQLAlchemyError as error:
-                logger.warning("Phone control stream check failed (%s)", type(error).__name__)
-                await asyncio.sleep(0.25)
-                continue
-            before, self._access, self._checked_at = self._removed, access, started
-            if self._removed != before:
-                self._changed.set()
+        return await self._refusal
+
+    async def _may_pass(self, pairing_id: str | None) -> bool:
+        """Tell if a waiting message of a phone may still reach the computer.
+
+        Args:
+            pairing_id: The pairing at the time of the ``POST``. A phone that pairs has none.
+
+        Returns:
+            False for a pairing that ended, also when the computer confirmed the removal already.
+        """
+        if pairing_id is None or not isinstance(self._access, ComputerAccess):
+            return True
+        if pairing_id in self._ended:
+            return False
+        if pairing_id not in {phone.pairing_id for phone in self._access.paired.values()}:
+            # It ended, or it began after the last check.
+            answers = await self._checks.ask([self.key])
+            self.checked(_unavailable() if answers is None else answers[self.key])
+            if self._refusal.done():
+                return False
+            if pairing_id not in {phone.pairing_id for phone in self._access.paired.values()}:
+                self._ended.add(pairing_id)
+                return False
+        return True
 
     async def _removals(self, send: Send) -> str:
         """Send the list of removed phones to the computer after each change.
@@ -1303,6 +1507,7 @@ class Relay:
         """
         self._job_store = job_store
         self._store = store
+        self._checks = StreamChecks(job_store)
 
     def _require_store(self) -> RelayStore:
         """Return the message store.
@@ -1331,8 +1536,7 @@ class Relay:
         ttl: int,
         reading_extends: int | None,
         greet: Callable[[Any], Awaitable[None]],
-        query: Callable[..., Any],
-        *args: Any,
+        key: StreamKey,
     ) -> RelayStream:
         """Check the caller and attach a new stream.
 
@@ -1342,15 +1546,13 @@ class Relay:
             ttl: The first life of the mailbox in seconds.
             reading_extends: The life of the mailbox after each read, or ``None``.
             greet: Runs for a new session, with what the check found.
-            query: The check of the caller.
-            *args: Its arguments after the session.
+            key: The caller.
 
         Returns:
             The stream.
         """
         store = self._require_store()
-        started = asyncio.get_running_loop().time()
-        access = await run_in_threadpool(self._read, query, *args)
+        access = await run_in_threadpool(self._read, stream_access, key)
         cursor = Cursor.read(last_event_id) if last_event_id else None
         reader = secrets.token_hex(8)
         place = await store.attach(box, reader, cursor, ttl)
@@ -1369,8 +1571,8 @@ class Relay:
             reader=reader,
             resumed=cursor is not None,
             reading_extends=reading_extends,
-            check=lambda: self._read(query, *args),
-            checked_at=started,
+            checks=self._checks,
+            key=key,
             access=access,
         )
 
@@ -1414,9 +1616,8 @@ class Relay:
                 if await store.has_reader(pairing_box(link)):
                     await self._tell_computer(box, _unpaired(link))
 
-        return await self._open(
-            box, last_event_id, OFFLINE_SECONDS, None, greet, computer_access, username, computer, link_id
-        )
+        key = StreamKey(False, username, link_id, computer)
+        return await self._open(box, last_event_id, OFFLINE_SECONDS, None, greet, key)
 
     async def phone_stream(self, username: str, link_id: str, computer: str, last_event_id: str | None) -> RelayStream:
         """Open the stream of a paired phone for one computer.
@@ -1437,7 +1638,7 @@ class Relay:
 
         box = phone_box(username, computer, link_id)
         life = MESSAGE_SECONDS
-        return await self._open(box, last_event_id, life, life, greet, paired_access, username, computer, link_id)
+        return await self._open(box, last_event_id, life, life, greet, StreamKey(True, username, link_id, computer))
 
     async def pairing_stream(self, username: str, link_id: str, last_event_id: str | None) -> RelayStream:
         """Open the stream of a phone that wants to pair. It gets the offers of each own computer.
@@ -1458,13 +1659,19 @@ class Relay:
 
         life = PAIRING_SECONDS
         return await self._open(
-            pairing_box(link_id), last_event_id, life, life, greet, _require_phone_link, username, link_id
+            pairing_box(link_id), last_event_id, life, life, greet, StreamKey(True, username, link_id)
         )
 
     async def send_commands(
         self, username: str, link_id: str, computer: str, texts: Sequence[str], require_consent: Callable[[], None]
     ) -> int:
         """Pass a batch of a phone to its computer: all messages, or none.
+
+        Each command writes one audit row with its type and result. A refusal
+        of a rate limit is the exception: it writes one row for each command
+        type and window. A phone can send any number of batches over its limit,
+        and with one row each, such a flood would fill the table. The limit
+        itself bounds the number of all other rows.
 
         Args:
             username: The account of the phone.
@@ -1486,28 +1693,21 @@ class Relay:
             raise DomainError("remote.not_paired", status=403)
         if any(_names_another(message, computer, phone) for message in messages):
             raise DomainError("remote.wrong_device", status=400)
-        if tries := sum(message.is_pairing for message in messages):
-            await self._count_tries(store, username, computer, tries)
         commands = [message.command for message in messages if message.command]
 
-        def audit(result: str) -> list[str]:
+        def audit(result: str, names: Sequence[str] = commands) -> list[str]:
             """Write one row for each command."""
-            return self._read(_add_audit, username, phone and phone.pairing_id, computer, commands, result)
+            return self._read(_add_audit, username, phone and phone.pairing_id, computer, names, result)
 
-        parts = sum(command in PART_COMMANDS for command in commands)
-        rates = (
-            ("remote.part_rate", parts, PARTS_PER_MINUTE),
-            ("remote.command_rate", len(messages) - tries - parts, settings.remote_control_commands_per_minute),
-        )
-        for code, cost, limit in rates:
-            if not cost:
-                continue
-            allowed, wait, first = await store.take(_box(code, username, computer, link_id), cost, limit, 60)
-            if not allowed:
-                # One refusal in a window is enough for the log. A flood must not fill the table.
-                if first:
-                    await run_in_threadpool(audit, code)
-                raise DomainError(code, status=429, params={"retry_after": wait})
+        limits = await self._limits(store, username, link_id, computer, messages)
+        if (refused := await store.take(limits)) is not None:
+            code, wait = refused
+            types = sorted(set(commands))
+            marks = [_box("refused", code, username, computer, link_id, command) for command in types]
+            is_new = await store.mark(marks, wait) if marks else []
+            if any(is_new):
+                await run_in_threadpool(audit, code, [name for name, new in zip(types, is_new, strict=True) if new])
+            raise DomainError(code, status=429, params={"retry_after": wait})
         if not AI_CONSENT_COMMANDS.isdisjoint(commands):
             try:
                 await run_in_threadpool(require_consent)
@@ -1535,26 +1735,43 @@ class Relay:
             await run_in_threadpool(self._read, _drop_audit, repeats)
         return sum(is_new)
 
-    async def _count_tries(self, store: RelayStore, username: str, computer: str, tries: int) -> None:
-        """Count pairing tries against the offer that the computer shows now.
+    async def _limits(
+        self, store: RelayStore, username: str, link_id: str, computer: str, messages: Sequence[WireMessage]
+    ) -> list[Limit]:
+        """Build all limits of one batch, so that one step can count them.
 
         Args:
             store: The message store.
-            username: The account.
-            computer: The computer.
-            tries: The number of tries in the batch.
+            username: The account of the phone.
+            link_id: The link of the phone session.
+            computer: The computer id.
+            messages: The batch.
+
+        Returns:
+            The limits that the batch counts against.
 
         Raises:
-            DomainError: 409 ``remote.not_pairing`` or 429 ``remote.pairing_tries``.
+            DomainError: 409 ``remote.not_pairing`` for a pairing request when
+                the computer shows no offer now.
         """
-        offer = await store.recall(_box("offer", username, computer))
-        if offer is None:
-            raise DomainError("remote.not_pairing", status=409)
-        allowed, wait, _ = await store.take(
-            _box("tries", username, computer, offer), tries, settings.remote_control_pairing_tries, PAIRING_SECONDS
-        )
-        if not allowed:
-            raise DomainError("remote.pairing_tries", status=429, params={"retry_after": wait})
+        tries = sum(message.is_pairing for message in messages)
+        parts = sum(message.command in PART_COMMANDS for message in messages)
+        others = len(messages) - tries - parts
+        limits = []
+        if tries:
+            # The tries belong to the offer, so a new secret starts a new count.
+            offer = await store.recall(_box("offer", username, computer))
+            if offer is None:
+                raise DomainError("remote.not_pairing", status=409)
+            key, most = _box("tries", username, computer, offer), settings.remote_control_pairing_tries
+            limits.append(Limit("remote.pairing_tries", key, tries, most, PAIRING_SECONDS))
+        for code, cost, most in (
+            ("remote.part_rate", parts, PARTS_PER_MINUTE),
+            ("remote.command_rate", others, settings.remote_control_commands_per_minute),
+        ):
+            if cost:
+                limits.append(Limit(code, _box(code, username, computer, link_id), cost, most, 60))
+        return limits
 
     async def send_events(
         self, username: str, link_id: str, computer: str, batch: Sequence[tuple[str, str]]

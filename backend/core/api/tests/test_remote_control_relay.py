@@ -39,7 +39,7 @@ from sqlalchemy.orm import Session
 from ...config import settings
 from ...error_reporting import configure_error_reporting
 from ...remote_control import pairing, registry, relay
-from ...remote_control.relay import Cursor, Item, MemoryStore, RedisStore, RelayStore, StreamEndedError
+from ...remote_control.relay import Cursor, Item, Limit, MemoryStore, RedisStore, RelayStore, StreamEndedError
 from ...storage.models import Base, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
 from .. import phone_auth
 from ..auth import refuse_phone_off_list
@@ -563,13 +563,24 @@ async def test_messages_end_after_their_life_in_redis(
 
 
 async def test_a_limit_is_one_count_and_a_refusal_costs_nothing(store: RelayStore) -> None:
-    """Many calls at one time pass exactly the limit, and only the first refusal is marked."""
-    answers = await asyncio.gather(*(store.take("key", 1, 5, 60) for _ in range(20)))
-    assert Counter(allowed for allowed, _, _ in answers) == {True: 5, False: 15}
-    assert sum(first for _, _, first in answers) == 1
-    assert all(0 < wait <= 60 for _, wait, _ in answers)
-    assert not (await store.take("other", 6, 5, 60))[0]
-    assert (await store.take("other", 5, 5, 60))[0]
+    """Many calls at one time pass exactly the limit. A call with two limits takes both or none."""
+    answers = await asyncio.gather(*(store.take([Limit("one", "key", 1, 5, 60)]) for _ in range(20)))
+    assert Counter(refusal is None for refusal in answers) == {True: 5, False: 15}
+    assert all(name == "one" and 0 < wait <= 60 for name, wait in filter(None, answers))
+    free = Limit("free", "other", 4, 8, 60)
+    for _ in range(3):
+        refusal = await store.take([free, Limit("one", "key", 1, 5, 60)])
+        assert refusal is not None
+        assert refusal[0] == "one"
+    assert await store.take([free, free._replace(key="third")]) is None
+    assert await store.take([free]) is None
+    assert (await store.take([free]) or ("",))[0] == "free"
+
+
+async def test_a_mark_is_new_one_time_in_a_window(store: RelayStore) -> None:
+    """The audit of a flood needs to know which command types have a row."""
+    assert await store.mark(["a", "b"], 60) == [True, True]
+    assert await store.mark(["b", "c"], 60) == [False, True]
 
 
 # --- The message format ---
@@ -943,6 +954,92 @@ async def test_a_waiting_command_of_a_removed_phone_does_not_reach_the_computer(
 
 
 @needs_redis
+async def test_a_waiting_command_stays_dropped_after_the_confirmation(home: Home) -> None:
+    """The computer confirms the removal and connects again from the same id. The old command still does not pass."""
+    first = await home.computer()
+    await first.next("ready")
+    await home.command(home.stop_command("one"))
+    await home.got(first, 1)
+    await first.close()
+    store = RedisStore(home.redis_url)
+    box = relay.computer_box(ALICE, home.key.id)
+    await store.attach(box, "dead", Cursor.read(first.last_id or ""), 45)
+    assert await home.command(home.stop_command("two")) == (200, 1)
+    home.remove()
+    url = f"{home.second}{home.path}/phones/{home.pairing}/removed"
+    assert (await home.client.post(url, headers=home.mac.headers)).status_code == 204
+    computer = await home.computer(after=first.last_id)
+    assert (await computer.next("ready"))["removed_phones"] == []
+    await computer.quiet()
+
+
+@needs_redis
+async def test_a_phone_that_paired_a_moment_ago_reaches_the_computer(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stream does not know the new pairing from its last check, and it still passes the first messages."""
+    monkeypatch.setattr(relay, "CHECK_SECONDS", 30)
+    computer = await home.computer()
+    await computer.next("ready")
+    second = _phone_link(home.engine)
+    second_id = home.pair(second)
+    stream = await home.reader(phone=second)
+    await stream.next("ready")
+    assert (await computer.next("phone_connected"))["pairing_id"] == second_id
+    channel = home.new_channel(second_id)
+    assert await home.command(channel.seal("chats.stop", "hello"), phone=second) == (200, 1)
+    assert await home.got(computer, 1, channel) == ["hello"]
+
+
+@needs_redis
+async def test_a_batch_that_failed_in_the_middle_repeats_no_pairing_message(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Redis fails after a part of a batch, or its answer is lost. The device sends the batch again."""
+    new_phone = _phone_link(home.engine)
+    computer = await home.computer()
+    await computer.next("ready")
+    phone = await open_sse(home.client, f"{home.second}/remote-control/pairing", new_phone.headers)
+    await phone.next("ready")
+    await computer.next("phone_connected")
+    reader = await home.reader()
+    await reader.next("ready")
+    await computer.next("phone_connected")
+    offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
+    real, calls = RedisStore.put, 0
+
+    async def failing(store: RedisStore, *args: Any, **options: Any) -> list[bool]:
+        """Fail one time: before the second group of the computer, or after the message of the phone went in."""
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise DomainError("remote.unavailable", status=503)
+        answer = await real(store, *args, **options)
+        if calls == 5:
+            raise DomainError("remote.unavailable", status=503)
+        return answer
+
+    monkeypatch.setattr(RedisStore, "put", failing)
+    batch = {
+        "messages": [
+            {"phone_link_id": new_phone.id, "message": offer},
+            {"phone_link_id": home.phone.id, "message": home.answers.seal("remote.events", "text")},
+        ]
+    }
+    url = f"{home.first}{home.path}/events"
+    assert (await home.client.post(url, headers=home.mac.headers, json=batch)).status_code == 503
+    again = await home.client.post(url, headers=home.mac.headers, json=batch)
+    assert again.json() == {"results": ["repeated", "sent"]}
+    assert (await phone.next("message"))["message"] == offer
+    await phone.quiet()
+    request = pair_request(home.key.id)
+    assert await home.command(request, phone=new_phone) == (503, "remote.unavailable")
+    assert await home.command(request, phone=new_phone) == (200, 0)
+    assert (await computer.next("message"))["message"] == request
+    await computer.quiet()
+
+
+@needs_redis
 async def test_an_empty_redis_in_a_turn_starts_new_sessions_and_runs_nothing_twice(
     home: Home, redis_server: RedisServer
 ) -> None:
@@ -1038,6 +1135,11 @@ async def test_each_limit_has_its_own_code_and_both_copies_count_together(
     assert answers == [(200, 1)] * 8 + [(429, "remote.part_rate")]
     # A flood writes one row for the refusals of a minute.
     assert Counter(result for _, result in home.audit()) == {"ok": 13, "remote.command_rate": 1, "remote.part_rate": 1}
+    # Another command type gets its own row, and a repeat of it does not.
+    for name in ("chats.deny", "chats.deny", "chats.stop"):
+        assert await home.command(home.channel.seal(name, "")) == (429, "remote.command_rate")
+    refused = [row for row in home.audit() if row[1] == "remote.command_rate"]
+    assert sorted(refused) == [("chats.deny", "remote.command_rate"), ("chats.stop", "remote.command_rate")]
     limit = settings.remote_control_max_batch_bytes
     too_large = (413, "remote.batch_too_large")
     assert await home.command(home.channel.seal("chats.stop", "x" * limit)) == too_large
@@ -1045,6 +1147,32 @@ async def test_each_limit_has_its_own_code_and_both_copies_count_together(
     assert await home.command("x" * (4 * limit)) == too_large
     assert await home.command(*["x"] * 101) == too_large
     assert await home.answer("x" * (limit + 1)) == "remote.batch_too_large"
+
+
+@needs_redis
+async def test_a_batch_over_one_limit_takes_nothing_from_the_others(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused batch leaves the parts and the pairing tries as they were."""
+    monkeypatch.setattr(settings, "remote_control_commands_per_minute", 1)
+    monkeypatch.setattr(relay, "PARTS_PER_MINUTE", 8)
+    computer = await home.computer()
+    await computer.next("ready")
+    offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
+    # The phone has no pairing stream, but the server knows the offer now.
+    assert await home.answer(offer) == ["remote.offline"]
+    assert await home.command(home.stop_command()) == (200, 1)
+
+    def parts(count: int) -> list[str]:
+        """Seal new parts of a file."""
+        return [home.channel.seal("attachments.part", "") for _ in range(count)]
+
+    for _ in range(6):
+        batch = [pair_request(home.key.id), home.stop_command(), *parts(4)]
+        assert await home.command(*batch) == (429, "remote.command_rate")
+    assert await home.command(*parts(8)) == (200, 8)
+    assert await home.command(*(pair_request(home.key.id) for _ in range(5))) == (200, 5)
+    assert await home.command(pair_request(home.key.id)) == (429, "remote.pairing_tries")
 
 
 @needs_redis
@@ -1065,7 +1193,6 @@ async def test_pairing_uses_the_same_transport_and_counts_its_tries(home: Home) 
     new_phone = _phone_link(home.engine)
     pairings = [pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE) for _ in range(2)]
     offer, second_offer = (opened.offer() for opened in pairings)
-    request = pair_request(home.key.id)
 
     async def pairing_stream(copy: str) -> Sse:
         """Open the pairing stream of the new phone."""
@@ -1082,14 +1209,16 @@ async def test_pairing_uses_the_same_transport_and_counts_its_tries(home: Home) 
     await phone.next("ready")
     assert await computer.next("phone_connected") == connected
 
-    assert await home.command(request, phone=new_phone) == (409, "remote.not_pairing")
+    assert await home.command(pair_request(home.key.id), phone=new_phone) == (409, "remote.not_pairing")
     assert await home.answer(offer, phone=new_phone) == ["sent"]
     assert await phone.next("message") == {"computer_id": home.key.id, "message": offer}
     for _ in range(5):
+        request = pair_request(home.key.id)
         assert await home.command(request, phone=new_phone) == (200, 1)
         assert await computer.next("message") == {**connected, "message": request}
     # The same offer again does not give new tries.
-    assert await home.answer(offer, phone=new_phone) == ["sent"]
+    assert await home.answer(offer, phone=new_phone) == ["repeated"]
+    request = pair_request(home.key.id)
     assert await home.command(request, phone=new_phone) == (429, "remote.pairing_tries")
     assert await home.answer(second_offer, phone=new_phone) == ["sent"]
     assert await home.command(request, phone=new_phone) == (200, 1)
@@ -1141,6 +1270,100 @@ async def test_a_removal_closes_the_streams_with_a_silent_redis(
         assert time.monotonic() - started < 5
     finally:
         redis_server.stop()
+
+
+class _Call:
+    """One stream with no socket: what the server sends, and a device that stays connected."""
+
+    def __init__(self, stream: relay.RelayStream) -> None:
+        """Serve the stream in a task."""
+        self.sent: list[str] = []
+        self.task = asyncio.create_task(stream({"type": "http"}, self._receive, self._send))
+
+    async def _receive(self) -> dict[str, Any]:
+        """Never disconnect."""
+        await asyncio.Event().wait()
+        raise AssertionError
+
+    async def _send(self, message: Any) -> None:
+        """Keep the text."""
+        self.sent.append(message.get("body", b"").decode())
+
+
+@needs_redis
+async def test_many_streams_stay_open_with_a_slow_database_and_close_with_a_silent_one(
+    engine: Engine, redis_server: RedisServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """300 streams and a check of 200 ms: none closes, a revoke takes less than 5 seconds, and silence closes all."""
+    count, silent = 300, threading.Event()
+    links = [_phone_link(engine) for _ in range(count)]
+    now = registry.datetime.now(registry.UTC)
+    computer = "c" * 32
+    with Session(engine) as session, session.begin():
+        row = {"username": ALICE, "public_key": "k", "name": "Mac", "platform": "mac", "enabled": True}
+        times = {"created_at": now, "last_seen_at": now}
+        session.add(RemoteComputerModel(id=computer, link_id=Link(engine).id, **row, **times))
+        for link in links:
+            keys = {"device_public_key": "d", "command_public_key": "c", "phone_id": "p" * 32}
+            pairing_row = {"id": f"rp_{link.id[3:]}", "username": ALICE, "computer_id": computer, "link_id": link.id}
+            session.add(RemotePhoneModel(**pairing_row, **keys, name="Phone", created_at=now))
+    # A check has about three statements.
+    slow = 0.07
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _slow(*_: Any) -> None:
+        """Delay only the checks of open streams."""
+        if threading.current_thread().name.startswith("relay-check"):
+            time.sleep(slow)
+            while silent.is_set():
+                time.sleep(0.05)
+
+    passes = relay.Relay(_Store(engine), RedisStore(redis_server.url))
+    calls = [_Call(await passes.phone_stream(ALICE, link.id, computer, None)) for link in links]
+    try:
+        await asyncio.sleep(9)
+        assert [call.sent[-1] for call in calls if call.task.done()] == []
+        started = time.monotonic()
+        links[0].revoke()
+        await asyncio.wait_for(calls[0].task, 5)
+        assert "desktop.link_revoked" in "".join(calls[0].sent)
+        assert time.monotonic() - started < 5
+        assert not any(call.task.done() for call in calls[1:])
+        silent.set()
+        limit = relay.CHECK_SECONDS + relay.CHECK_LIMIT_SECONDS + 1
+        await asyncio.wait_for(asyncio.gather(*(call.task for call in calls[1:])), limit)
+        assert all("remote.unavailable" in "".join(call.sent) for call in calls[1:])
+    finally:
+        silent.clear()
+        for call in calls:
+            call.task.cancel()
+        await asyncio.gather(*(call.task for call in calls), return_exceptions=True)
+
+
+async def test_a_slow_answer_of_the_database_does_not_close_a_stream(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The database has a real 5 seconds for each check, so an answer after 3 seconds is good."""
+    monkeypatch.setattr(relay, "CHECK_SECONDS", 1.0)
+    monkeypatch.setattr(relay, "CHECK_LIMIT_SECONDS", 2.0)
+
+    @event.listens_for(engine, "before_cursor_execute")
+    def _slow(*_: Any) -> None:
+        """Need more than the limit minus the time between two checks, and less than the limit."""
+        if threading.current_thread().name.startswith("relay-check"):
+            time.sleep(0.45)
+
+    link = _phone_link(engine)
+    passes = relay.Relay(_Store(engine), MemoryStore())
+    call = _Call(await passes.pairing_stream(ALICE, link.id, None))
+    computer = Home(engine, httpx.AsyncClient(), "", "")
+    other = _Call(await passes.computer_stream(ALICE, computer.mac.id, computer.key.id, None))
+    await asyncio.sleep(5)
+    assert not call.task.done()
+    assert not other.task.done()
+    for open_call in (call, other):
+        open_call.task.cancel()
+    await asyncio.gather(call.task, other.task, return_exceptions=True)
 
 
 @needs_redis
