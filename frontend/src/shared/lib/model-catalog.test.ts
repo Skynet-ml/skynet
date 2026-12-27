@@ -32,10 +32,8 @@ const {
   invalidateByokModelCatalog,
   isSavedKeyPick,
   onByokModelCatalogChange,
-  openedChatPick,
   rankModels,
   savedKeyRows,
-  storedKeyPick,
 } = await import("./model-catalog.ts");
 
 function model(value: string, fields: Partial<CatalogModel> = {}): CatalogModel {
@@ -265,30 +263,4 @@ test("the chat asks for the custom endpoints' models, and a bad answer is an err
   assert.deepEqual(await getChatKeyCatalog(), listed);
   await assert.rejects(getChatKeyCatalog());
   delete replies.__byokReplies;
-});
-
-test("a stored chat gives back the key pick of its last reply that names a model", () => {
-  const key = { role: "assistant", model: "openai::openai/gpt-4o" };
-  const credit = { role: "assistant", model: "openrouter/acme/credit" };
-  assert.equal(storedKeyPick([credit, { role: "user" }, key]), key.model);
-  // A stopped reply names no model.
-  assert.equal(storedKeyPick([key, { role: "user" }, { role: "assistant" }]), key.model);
-  assert.equal(storedKeyPick([key, credit]), null);
-  assert.equal(storedKeyPick([]), null);
-});
-
-test("a chat opens with its stored key pick one time, and a pick made meanwhile stays", () => {
-  const stored = "openai::openai/gpt-4o";
-  const messages = [{ role: "user" }, { role: "assistant", model: stored }];
-  const loading = openedChatPick(null, "a", null, []);
-  assert.equal(loading.pick, null);
-  const loaded = openedChatPick(loading.opened, "a", null, messages);
-  assert.equal(loaded.pick, stored);
-  // The user moves the open chat to credit; new messages do not bring the key back.
-  assert.equal(openedChatPick(loaded.opened, "a", "openrouter/acme/credit", messages).pick, null);
-  // The messages arrive after the user picked a model.
-  assert.equal(openedChatPick(loading.opened, "a", "openrouter/acme/credit", messages).pick, null);
-  // The first chat's late state never decides for the next chat.
-  assert.equal(openedChatPick(loaded.opened, "b", null, messages).pick, stored);
-  assert.equal(openedChatPick(null, "a", stored, messages).pick, null);
 });

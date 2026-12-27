@@ -28,6 +28,7 @@ import { webPicked } from "@/shared/lib/api";
 import { parseSourceKey, sourceKey, type ApiSource } from "@/shared/lib/api-route";
 import { supportedChatMode } from "@/shared/lib/chat-mode";
 import { liveEffort, sentFastMode } from "@/shared/lib/effort-slider";
+import { isSavedKeyPick } from "@/shared/lib/model-catalog";
 import {
   appendReasoning,
   closeThinking,
@@ -142,6 +143,7 @@ export type EditOptions = Pick<AgentMessage, "media"> & { override?: WizardState
 export interface SavedMessages {
   messages: AgentMessage[];
   updatedAt: string;
+  keyPick?: string | null;
 }
 
 export interface GeneralistAgentState {
@@ -351,6 +353,7 @@ interface OpenOptions {
   moveQueue?: boolean;
   cliAccounts?: Record<string, string>;
   savedAt?: string;
+  keyPick?: string | null;
 }
 
 /** Per-session render state — everything the panel needs to draw one chat. */
@@ -359,6 +362,8 @@ interface SessionView {
   conversationId: string | null;
   /** See ``GeneralistAgentState.savedAt``. */
   savedAt: string | null;
+  /** The saved-key model that this person's last turn here ran on, or null. */
+  keyPick: string | null;
   status: AgentStatus;
   statusLabel: string;
   messages: AgentMessage[];
@@ -634,6 +639,7 @@ function blankSession(key: string): SessionView {
     key,
     conversationId: null,
     savedAt: null,
+    keyPick: null,
     status: "idle",
     statusLabel: "",
     messages: [],
@@ -801,10 +807,19 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   // Mirrored in a ref so the streaming closures (retry, regenerate) always
   // send the current choice without re-memoizing the run machinery.
   const modelRef = React.useRef<string | null>(model);
-  const setModel = React.useCallback((next: string | null) => {
+  const applyModel = React.useCallback((next: string | null) => {
     modelRef.current = next;
     setModelState(next);
   }, []);
+  // The pick to give back after a chat that put its own key's model in the composer.
+  const pickBeforeRef = React.useRef<{ model: string | null; effort: string | null } | null>(null);
+  const setModel = React.useCallback(
+    (next: string | null) => {
+      pickBeforeRef.current = null;
+      applyModel(next);
+    },
+    [applyModel],
+  );
   const [reasoningEffort, setReasoningEffortState] = React.useState<string | null>(() =>
     liveEffort(composerSeed(isLocalMode()).effort),
   );
@@ -967,10 +982,28 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     return rt;
   }, []);
 
-  const setActive = React.useCallback((key: string) => {
-    activeKeyRef.current = key;
-    setActiveKey(key);
-  }, []);
+  const setActive = React.useCallback(
+    (key: string) => {
+      // The Mac app keeps one pick for all chats. On the web, a chat brings its own key's
+      // model, and that model leaves with it: another chat must not bill the key.
+      if (!isLocalMode() && key !== activeKeyRef.current) {
+        const keyPick = sessionsRef.current.get(key)?.keyPick ?? null;
+        const before = pickBeforeRef.current;
+        if (keyPick && keyPick !== modelRef.current) {
+          pickBeforeRef.current ??= { model: modelRef.current, effort: effortRef.current };
+          applyModel(keyPick);
+          setReasoningEffort(null);
+        } else if (!keyPick && before) {
+          pickBeforeRef.current = null;
+          applyModel(before.model);
+          setReasoningEffort(before.effort);
+        }
+      }
+      activeKeyRef.current = key;
+      setActiveKey(key);
+    },
+    [applyModel, setReasoningEffort],
+  );
 
   const appendReply = React.useCallback(
     (key: string, chunk: string, replace = 0) => {
@@ -1225,6 +1258,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         status: "streaming",
         statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
         turnModel: modelRef.current ?? "",
+        keyPick: isSavedKeyPick(modelRef.current) ? modelRef.current : null,
         error: null,
         errorCode: null,
         pendingApprovals: [],
@@ -2673,6 +2707,9 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           ...blankSession(key),
           conversationId: id,
           savedAt: options?.savedAt ?? null,
+          keyPick:
+            options?.keyPick ??
+            ((options?.moveQueue && draft.get(activeKeyRef.current)?.keyPick) || null),
           messages: loaded,
           cliAccounts: options?.cliAccounts ?? {},
           interactionMode: (options?.moveQueue && draft.get(activeKeyRef.current)?.interactionMode) || "default",
@@ -2714,6 +2751,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         patchMessages(now.key, () => messages);
         patchSession(now.key, {
           savedAt: loaded.updatedAt,
+          keyPick: loaded.keyPick ?? null,
           // The saved chat already holds the refused message, so Retry would send another turn again.
           ...(refused && messages === loaded.messages
             ? { status: "idle", statusLabel: "", error: null, errorCode: null }

@@ -104,9 +104,7 @@ import {
   getModelCatalog,
   isSavedKeyPick,
   onByokModelCatalogChange,
-  openedChatPick,
   savedKeyRows,
-  type OpenedChat,
 } from "@/shared/lib/model-catalog";
 import { effortLabel, effortsFor, supportsEffortSlider } from "@/shared/lib/model-efforts";
 import {
@@ -918,7 +916,10 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           else if (navigator.onLine) toast.error(msg("sidebar.chats.open_failed"));
           return;
         }
-        agent.openConversation(id, hideKickoffs(detail.messages), { savedAt: detail.updatedAt });
+        agent.openConversation(id, hideKickoffs(detail.messages), {
+          savedAt: detail.updatedAt,
+          keyPick: detail.keyPick,
+        });
         setWorkspaceOverride({ id, workspace: detail.workspace ?? null });
         rememberEnvironment(id, detail.environmentId ?? null);
       } else {
@@ -1046,7 +1047,11 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
           openConversation(
             opened.id,
             keepHiddenTurns(hideKickoffs(load.detail.messages), opened.messages),
-            { cliAccounts: live.picks, savedAt: load.detail.updatedAt },
+            {
+              cliAccounts: live.picks,
+              savedAt: load.detail.updatedAt,
+              keyPick: load.detail.keyPick,
+            },
           );
         }
       } else if (
@@ -1448,7 +1453,13 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
     async (id: string) => {
       const taken = await reloadLiveChat(id, async () => {
         const detail = await getConversation(id);
-        return detail && { messages: hideKickoffs(detail.messages), updatedAt: detail.updatedAt };
+        return (
+          detail && {
+            messages: hideKickoffs(detail.messages),
+            updatedAt: detail.updatedAt,
+            keyPick: detail.keyPick,
+          }
+        );
       });
       if (!taken) noteMissedReply(id);
       return taken;
@@ -2608,28 +2619,6 @@ export function GeneralistPanel({ wizardState }: GeneralistPanelProps = {}) {
 
   const modelMenuRef = React.useRef<ModelMenuHandle>(null);
   const setAgentModel = agent.setModel;
-  const setAgentEffort = agent.setReasoningEffort;
-  const agentModel = agent.model;
-  // A hosted chat opens with the saved key's model that its last reply ran on, on every device.
-  const openedChatRef = React.useRef<OpenedChat | null>(null);
-  React.useEffect(() => {
-    if (isLocalMode()) return;
-    if (agentConversationId === null) {
-      openedChatRef.current = null;
-      return;
-    }
-    const { opened, pick } = openedChatPick(
-      openedChatRef.current,
-      agentConversationId,
-      agentModel,
-      agentMessages,
-    );
-    openedChatRef.current = opened;
-    if (!pick) return;
-    setAgentModel(pick);
-    // The saved level belongs to the choice before.
-    setAgentEffort(null);
-  }, [agentConversationId, agentMessages, agentModel, setAgentModel, setAgentEffort]);
   const pickModel = React.useCallback(
     (model: string | null) => {
       setAgentModel(model);

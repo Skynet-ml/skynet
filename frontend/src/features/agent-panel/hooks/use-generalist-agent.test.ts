@@ -41,7 +41,8 @@ const stubs: Record<string, string> = {
     "export const knownErrorCodeMessage = (c, p) => (c === 'agent.cli.updating' ? `${c}:${p?.cli}` :" +
     " c === 'agent.cli.account_signed_out' ? `${c}:${p?.name}` : undefined);",
   "@/shared/lib/runtime-locale": "export const getActiveLocale = () => 'en';",
-  "@/shared/lib/runtime-env": "export const isLocalMode = () => true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
+  "@/shared/lib/model-catalog": "export const isSavedKeyPick = (pick) => !!pick && pick.includes('::');",
+  "@/shared/lib/runtime-env": "export const isLocalMode = () => globalThis.hostedApp !== true; export const getRuntimeEnv = () => ({ apiUrl: '' });",
   "@/shared/lib/api":
     "export const webPicked = () => globalThis.onWeb === true; export const hostedRunsAvailable = () => false;" +
     "export const apiUrl = (p) => p; export const fetchWithAuthRetry = async () => Response.json(globalThis.storedChat);" +
@@ -4750,6 +4751,80 @@ test("a background chat's tool names go to that chat, not to the one on screen",
     assert.equal(agent().conversationId, "names-2");
     assert.deepEqual([...knownTools("names-1").keys()], ["tool_one"]);
     assert.deepEqual([...knownTools("names-2").keys()], ["tool_two"]);
+  } finally {
+    await unmount();
+  }
+});
+
+const KEY_PICK = "openai::openai/gpt-4o";
+
+/** Mount the hook as the web app, where a chat brings its own key's model. */
+async function mountHosted() {
+  Object.assign(globalThis, { hostedApp: true });
+  const chat = await mount();
+  return {
+    ...chat,
+    unmount: async () => {
+      await chat.unmount();
+      delete (globalThis as { hostedApp?: boolean }).hostedApp;
+    },
+  };
+}
+
+test("a chat's key pick leaves the composer with the chat", async () => {
+  const { agent, act, unmount } = await mountHosted();
+  try {
+    await act(() => {
+      agent().setModel("openrouter/acme/credit");
+      agent().setReasoningEffort("high");
+    });
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    assert.equal(agent().model, KEY_PICK);
+    assert.equal(agent().reasoningEffort, null);
+    await act(() => agent().openConversation("b", []));
+    assert.equal(agent().model, "openrouter/acme/credit");
+    assert.equal(agent().reasoningEffort, "high");
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    await act(() => agent().newSession());
+    assert.equal(agent().model, "openrouter/acme/credit");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a pick made by hand in a chat with a key pick goes on to the next chat", async () => {
+  const { agent, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    await act(() => agent().setModel("openrouter/acme/other"));
+    await act(() => agent().newSession());
+    assert.equal(agent().model, "openrouter/acme/other");
+  } finally {
+    await unmount();
+  }
+});
+
+test("a chat that sent a turn on a key gets the key pick back when it opens again", async () => {
+  const { agent, calls, act, unmount } = await mountHosted();
+  try {
+    await act(() => agent().openConversation("a", []));
+    await act(() => agent().setModel(KEY_PICK));
+    await act(() => void agent().send("one"));
+    assert.equal(calls.length, 1);
+    await act(() => agent().openConversation("b", []));
+    await act(() => agent().setModel("openrouter/acme/credit"));
+    await act(() => void agent().activateConversation("a"));
+    assert.equal(agent().model, KEY_PICK);
+  } finally {
+    await unmount();
+  }
+});
+
+test("the Mac app keeps one pick for all chats", async () => {
+  const { agent, act, unmount } = await mount();
+  try {
+    await act(() => agent().openConversation("a", [], { keyPick: KEY_PICK }));
+    assert.equal(agent().model, null);
   } finally {
     await unmount();
   }

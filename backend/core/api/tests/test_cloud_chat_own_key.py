@@ -356,6 +356,7 @@ def test_another_device_reads_the_pick_from_the_stored_chat(world: _World) -> No
         session.commit()
     chat = world.client.get("/agent/conversations/chat-1").json()
     assert [m["model"] for m in chat["messages"] if m["role"] == "assistant"] == [_PICK]
+    assert chat["own_key_model"] == _PICK
 
 
 @pytest.mark.parametrize(
@@ -720,6 +721,84 @@ def test_an_editor_uses_the_editors_own_key(world: _World) -> None:
     assert world.keys_sent() == {_OTHER_KEY}
     assert "bob's label" not in response.text
     assert "bob's label" not in world.stored()
+
+
+def _own_key_model(world: _World, user: str, chat: str = "chat-1") -> str | None:
+    """Return the key pick that a reader's composer starts with in a chat.
+
+    Args:
+        world: The test world.
+        user: The reader.
+        chat: The chat.
+
+    Returns:
+        The pick, or None.
+    """
+    world.user = user
+    response = world.client.get(f"/agent/conversations/{chat}")
+    assert response.status_code == 200
+    return response.json()["own_key_model"]
+
+
+def _add_editor(world: _World) -> None:
+    """Let bob write in alice's chat.
+
+    Args:
+        world: The test world.
+    """
+    with Session(world.engine) as session:
+        session.add(
+            ChatShareGrantModel(conversation_id="chat-1", grantee_username="bob", role="editor", created_by="alice")
+        )
+        session.commit()
+
+
+def test_a_key_pick_starts_only_its_senders_composer(world: _World) -> None:
+    """The owner's pick is not the editor's, and the editor's is not the owner's."""
+    world.save_key("bob", "openai", _OTHER_KEY)
+    assert world.send().status_code == 200
+    assert _own_key_model(world, "alice") == _PICK
+    _add_editor(world)
+    assert _own_key_model(world, "alice") == _PICK
+    assert _own_key_model(world, "bob") is None
+    world.user = "bob"
+    assert world.send().status_code == 200
+    assert _own_key_model(world, "bob") == _PICK
+    assert _own_key_model(world, "alice") is None
+
+
+def test_an_unsigned_key_pick_starts_the_owners_composer_in_a_private_chat_only(world: _World) -> None:
+    """A turn from before the signatures may be an editor's once the chat has one."""
+    assert world.send().status_code == 200
+    with Session(world.engine) as session:
+        for message in session.query(AgentMessageModel):
+            message.router_metadata = None
+        session.commit()
+    assert _own_key_model(world, "alice") == _PICK
+    _add_editor(world)
+    assert _own_key_model(world, "alice") is None
+    assert _own_key_model(world, "bob") is None
+
+
+def test_a_reply_on_credit_ends_the_key_pick(world: _World) -> None:
+    """The pick of an earlier turn does not come back after a later reply on credit."""
+    assert world.send().status_code == 200
+    with Session(world.engine) as session:
+        last = session.query(AgentMessageModel).filter_by(role="assistant").one()
+        last.model = "openai/gpt-4o"
+        session.commit()
+    assert _own_key_model(world, "alice") is None
+
+
+@pytest.mark.parametrize("shared", [False, True])
+def test_a_fork_keeps_the_pick_of_a_private_chat_only(world: _World, shared: bool) -> None:
+    """The copy of a chat that another person could write in may hold that person's pick."""
+    assert world.send().status_code == 200
+    if shared:
+        _add_editor(world)
+    fork = world.client.post("/agent/conversations/chat-1/fork", json={"user_turns": 5})
+    assert fork.status_code in (200, 201), fork.text
+    assert _own_key_model(world, "alice", fork.json()["id"]) == (None if shared else _PICK)
 
 
 def test_the_mac_app_does_not_take_the_hosted_route(monkeypatch: pytest.MonkeyPatch) -> None:

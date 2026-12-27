@@ -231,49 +231,6 @@ export async function getChatKeyCatalog(): Promise<ModelCatalogResponse> {
   return data;
 }
 
-/**
- * The saved-key pick of a stored chat: the model of its last reply that names
- * one, when that is a key's model; else null.
- */
-export function storedKeyPick(
-  messages: ReadonlyArray<{ role: string; model?: string | null }>,
-): string | null {
-  const last = [...messages].reverse().find((m) => m.role === "assistant" && m.model)?.model;
-  return isSavedKeyPick(last) ? last : null;
-}
-
-/** The chat on screen, the pick it opened with, and whether its stored pick was read. */
-export interface OpenedChat {
-  id: string;
-  model: string | null;
-  settled: boolean;
-}
-
-/**
- * Read a chat's stored key pick once each time the chat opens.
- *
- * Args:
- *   opened: The result of the call before, or null.
- *   id: The chat on screen.
- *   model: The pick on screen.
- *   messages: The chat's messages; empty while they load.
- *
- * Returns:
- *   The chat to pass to the next call, and the pick to put on screen, or null
- *   to keep the one there. A pick that the user made while the messages loaded stays.
- */
-export function openedChatPick(
-  opened: OpenedChat | null,
-  id: string,
-  model: string | null,
-  messages: ReadonlyArray<{ role: string; model?: string | null }>,
-): { opened: OpenedChat; pick: string | null } {
-  const chat = opened?.id === id ? opened : { id, model, settled: false };
-  if (chat.settled || !messages.length) return { opened: chat, pick: null };
-  const stored = model === chat.model ? storedKeyPick(messages) : null;
-  return { opened: { ...chat, settled: true }, pick: stored === model ? null : stored };
-}
-
 const _byokListeners = new Set<() => void>();
 
 /** Call `listener` after each provider connection change; returns the unsubscribe. */
