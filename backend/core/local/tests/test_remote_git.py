@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import shutil
@@ -21,8 +22,10 @@ from sqlalchemy.orm import Session
 from ...platform_compat import IS_WINDOWS
 from ...remote_control import protocol
 from ...storage.models import AgentConversationModel, RemoteControlCommandModel, RemoteControlFolderModel
-from .. import git_access, git_actions
+from .. import git_access, git_actions, git_programs
 from ..git_actions import Expected, GitActionError, to_answer
+from ..git_programs import Approved
+from ..remote import git_approvals
 from ..remote.handlers import git as git_handler
 from ..remote.policy import LimitError
 from . import test_remote_bridge as bridge_tests
@@ -573,17 +576,16 @@ def test_a_hook_that_stages_other_content_stops_the_commit(repo: _Folder) -> Non
 
 
 def test_hooks_can_refuse_or_change_the_message(repo: _Folder) -> None:
-    """The message hook runs, and the text of a refusal has no home path, token or color."""
+    """The message hook runs, and a refusal has a fixed text with nothing that the hook printed."""
     repo.write("a.txt", "two\n")
     repo.hook("commit-msg", 'echo "Change-Id: 1" >> "$1"')
     repo.commit("a.txt", message="text")
     assert repo.run("log", "-1", "--format=%B").strip() == "text\nChange-Id: 1"
 
     repo.write("a.txt", "three\n")
-    secret = "ghp_" + "a" * 30
-    repo.hook("pre-commit", f"printf '\\033[31mbad %s %s https://u:pw@host/x\\n' \"$HOME/x\" {secret} >&2; exit 1")
-    error = _refused("hook_refused", lambda: repo.commit("a.txt"))
-    assert error.detail == "bad ~/x *** https://host/x"
+    repo.hook("pre-commit", 'echo "secret of $HOME"; echo "secret of $HOME" >&2; exit 1')
+    error = _refused("hook_failed", lambda: repo.commit("a.txt"))
+    assert str(error) == git_actions.MESSAGES["hook_failed"]
 
 
 def test_a_hook_gets_no_key_of_the_backend(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -824,7 +826,7 @@ def test_an_unusual_state_refuses_each_write(repo: _Folder, prepare: Callable[[_
     _refused(code, lambda: repo.commit(expected=expected, files={"a.txt": "x"}))
     _refused(code, lambda: git_actions.make_branch(repo.path, expected, "new", _idle))
     _refused(code, lambda: git_actions.switch_branch(repo.path, expected, "main", _idle))
-    _refused(code, lambda: git_actions.pull(repo.path, expected))
+    _refused(code, lambda: git_actions.pull(repo.path, expected, _idle))
     _refused(code, lambda: git_actions.push(repo.path, expected))
     _refused(
         code,
@@ -832,14 +834,26 @@ def test_an_unusual_state_refuses_each_write(repo: _Folder, prepare: Callable[[_
     )
 
 
-def test_an_agent_in_the_folder_refuses_commit_and_switch(repo: _Folder) -> None:
-    """Both answers name the reason."""
+def test_an_agent_in_the_folder_refuses_each_change_of_the_files(repo: _Folder) -> None:
+    """Commit, switch, a new branch and a pull all name the reason."""
     repo.write("a.txt", "two\n")
 
     _refused("agent_working", lambda: repo.commit("a.txt", agent_works=lambda: True))
     _refused("agent_working", lambda: git_actions.switch_branch(repo.path, repo.seen(), "main", lambda: True))
     _refused("agent_working", lambda: git_actions.make_branch(repo.path, repo.seen(), "new", lambda: True))
+    _refused("agent_working", lambda: git_actions.pull(repo.path, repo.seen(), lambda: True))
     assert "new" not in repo.run("branch")
+
+
+def test_an_agent_that_starts_during_a_pull_keeps_its_files(repo: _Folder) -> None:
+    """The check comes again just before the files change."""
+    repo.run("switch", "-q", "main")
+    repo.remote_commit("two\n", "main")
+    answers = iter([False, True])
+
+    _refused("agent_working", lambda: git_actions.pull(repo.path, repo.seen(), lambda: next(answers)))
+
+    assert (repo.path / "a.txt").read_text() == "one\n"
 
 
 def test_another_git_command_refuses_the_commit_and_keeps_its_lock(repo: _Folder) -> None:
@@ -930,7 +944,7 @@ def test_a_switch_that_would_lose_work_is_refused(repo: _Folder) -> None:
     repo.run("switch", "-q", "main")
     repo.write("a.txt", "mine\n")
     error = _refused("local_changes", lambda: git_actions.switch_branch(repo.path, repo.seen(), "work", _idle))
-    assert "a.txt" in error.detail
+    assert str(error) == git_actions.MESSAGES["local_changes"]
     repo.run("restore", "a.txt")
     (repo.path / ".git/info/exclude").write_text("secret\n")
     repo.write("secret", "mine\n")
@@ -944,23 +958,23 @@ def test_a_switch_that_would_lose_work_is_refused(repo: _Folder) -> None:
 def test_pull_moves_forward_only(repo: _Folder) -> None:
     """New commits arrive, nothing new is no error, and two sides with new commits are refused."""
     repo.run("switch", "-q", "main")
-    assert not git_actions.pull(repo.path, repo.seen()).changed
+    assert not git_actions.pull(repo.path, repo.seen(), _idle).changed
     new = repo.remote_commit("two\n", "main")
     # These would make a squash, a merge commit or a stash.
     repo.run("config", "branch.main.mergeOptions", "--squash --no-ff")
     repo.run("config", "merge.autoStash", "true")
 
-    assert git_actions.pull(repo.path, repo.seen()) == git_actions.ActionResult("main", new)
+    assert git_actions.pull(repo.path, repo.seen(), _idle) == git_actions.ActionResult("main", new)
     assert repo.run("rev-parse", "refs/remotes/origin/main") == new
     assert "refs/skynet" not in repo.run("for-each-ref")
     assert not (repo.path / ".git/FETCH_HEAD").exists()
 
     newer = repo.remote_commit("three\n", "main")
     repo.write("a.txt", "mine\n")
-    _refused("local_changes", lambda: git_actions.pull(repo.path, repo.seen()))
+    _refused("local_changes", lambda: git_actions.pull(repo.path, repo.seen(), _idle))
     assert (repo.path / "a.txt").read_text() == "mine\n"
     repo.run("commit", "-qam", "mine")
-    _refused("diverged", lambda: git_actions.pull(repo.path, repo.seen()))
+    _refused("diverged", lambda: git_actions.pull(repo.path, repo.seen(), _idle))
     status = repo.status()
     assert (status.ahead, status.behind) == (1, 1)
     assert newer != status.commit
@@ -1107,20 +1121,24 @@ def test_the_phone_gets_one_reason_for_each_refusal() -> None:
         "changed",
         "conflicts",
         "default_branch",
+        "detached",
+        "host_unreachable",
         "not_fast_forward",
         "not_on_github",
         "not_signed_in",
         "private_file",
         "push_refused",
+        "rejected",
     }
     for code in git_actions.MESSAGES:
         protocol._check(GitActionError(code).reason, protocol.WORD)
-    assert GitActionError("fork_not_supported").reason == "fork_not_supported"
+    for code in ("hook_failed", "hook_timeout", "hooks_changed", "pull_request_exists", "fork_not_supported"):
+        assert GitActionError(code).reason == code
 
 
 def test_pull_without_the_remote_branch(repo: _Folder) -> None:
     """A branch that was not pushed has its own code."""
-    _refused("no_remote_branch", lambda: git_actions.pull(repo.path, repo.seen()))
+    _refused("no_remote_branch", lambda: git_actions.pull(repo.path, repo.seen(), _idle))
 
 
 def test_push_sends_only_the_branch(repo: _Folder) -> None:
@@ -1140,7 +1158,8 @@ def test_push_sends_only_the_branch(repo: _Folder) -> None:
     }.items():
         repo.run("config", key, value)
 
-    assert git_actions.push(repo.path, repo.seen()) == git_actions.ActionResult("work", commit)
+    result = git_actions.push(repo.path, repo.seen())
+    assert (result.branch, result.commit, result.changed) == ("work", commit, True)
 
     refs = repo.run("for-each-ref", "--format=%(refname) %(objectname)", cwd=repo.remote).splitlines()
     main = repo.run("rev-parse", "main")
@@ -1170,8 +1189,50 @@ def test_push_reports_a_refusal_of_the_remote(repo: _Folder) -> None:
 
     error = _refused("remote_refused", lambda: git_actions.push(repo.path, repo.seen()))
 
-    assert "no thanks" in error.detail
-    assert "skynet-" not in error.detail
+    assert str(error) == git_actions.MESSAGES["remote_refused"]
+
+
+def test_push_tells_a_failed_hook_from_a_refusal(repo: _Folder) -> None:
+    """The hook can print what the remote prints, and still the reason is the hook."""
+    repo.write("a.txt", "two\n")
+    repo.commit("a.txt")
+    repo.hook("pre-push", "echo '! [remote rejected] secret' >&2; exit 1")
+
+    error = _refused("hook_failed", lambda: git_actions.push(repo.path, repo.seen()))
+
+    assert str(error) == git_actions.MESSAGES["hook_failed"]
+    assert "refs/heads/work" not in repo.run("for-each-ref", cwd=repo.remote)
+
+
+def test_the_first_push_gives_the_branch_its_upstream(repo: _Folder) -> None:
+    """A second push and a branch that follows another one change nothing."""
+    repo.write("a.txt", "two\n")
+    repo.commit("a.txt")
+    seen = repo.seen()
+    assert git_actions.push(repo.path, seen).upstream
+    assert repo.run("rev-parse", "--abbrev-ref", "work@{upstream}") == "origin/work"
+    # The person's next command still names the same remote.
+    assert repo.seen() == seen
+    assert not git_actions.push(repo.path, seen).upstream
+
+    repo.run("switch", "-qc", "follows", "--track", "origin/main")
+    repo.write("a.txt", "three\n")
+    repo.commit("a.txt")
+    assert not git_actions.push(repo.path, repo.seen()).upstream
+    assert repo.run("rev-parse", "--abbrev-ref", "follows@{upstream}") == "origin/main"
+
+
+def test_the_first_push_to_a_second_remote_sets_no_upstream(repo: _Folder) -> None:
+    """It would change where a pull reads, and the person bound that remote."""
+    fork = repo.base / "fork.git"
+    repo.run("init", "-q", "--bare", str(fork), cwd=repo.base)
+    repo.run("remote", "add", "fork", str(fork))
+    repo.run("config", "remote.pushDefault", "fork")
+    repo.write("a.txt", "two\n")
+    repo.commit("a.txt")
+    seen = repo.seen()
+    assert not git_actions.push(repo.path, seen).upstream
+    assert repo.seen() == seen
 
 
 def test_push_goes_only_to_the_compared_address(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1216,7 +1277,7 @@ def test_a_program_as_a_remote_address_does_not_run(repo: _Folder, address: str)
     repo.run("remote", "set-url", "origin", address.replace("MARKER", str(repo.marker)))
 
     _refused("unsupported_remote", lambda: git_actions.push(repo.path, repo.seen()))
-    _refused("unsupported_remote", lambda: git_actions.pull(repo.path, repo.seen()))
+    _refused("unsupported_remote", lambda: git_actions.pull(repo.path, repo.seen(), _idle))
 
     assert not repo.marker.exists()
 
@@ -1301,13 +1362,206 @@ def test_git_is_stopped_at_the_time_limit(repo: _Folder, monkeypatch: pytest.Mon
     """A hook that does not end stops, and the lock is free again."""
     monkeypatch.setattr(git_actions, "_HOOK_SECONDS", 0.5)
     repo.write("a.txt", "two\n")
-    repo.hook("pre-commit", "sleep 30")
+    repo.hook("pre-commit", f"sleep 31 & echo $! > '{repo.marker}'; read answer; wait")
     started = time.monotonic()
 
-    _refused("timed_out", lambda: repo.commit("a.txt"))
+    _refused("hook_timeout", lambda: repo.commit("a.txt"))
 
     assert time.monotonic() - started < 15
     assert not (repo.path / ".git/index.lock").exists()
+    assert _is_gone(int(repo.marker.read_text()))
+
+
+def _is_gone(pid: int) -> bool:
+    """Wait until a program that a hook started has ended.
+
+    Args:
+        pid: The process.
+
+    Returns:
+        Whether it ended in time.
+    """
+    for _ in range(100):
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, 0)
+            state = Path(f"/proc/{pid}/stat")
+            # Nobody may collect it in a container, and then it stays as a zombie.
+            if not (state.exists() and state.read_text().rpartition(")")[2].split()[0] == "Z"):
+                time.sleep(0.05)
+                continue
+        return True
+    return False
+
+
+def test_a_push_hook_that_hangs_has_its_own_reason(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Git runs this hook, not this module, and a slow remote is another reason."""
+    repo.write("a.txt", "two\n")
+    repo.commit("a.txt")
+    monkeypatch.setattr(git_actions, "_HOOK_SECONDS", 0.5)
+    repo.hook("pre-push", f"sleep 31 & echo $! > '{repo.marker}'; wait")
+    _refused("hook_timeout", lambda: git_actions.push(repo.path, repo.seen()))
+    assert _is_gone(int(repo.marker.read_text()))
+    (repo.path / ".git/hooks/pre-push").unlink()
+    repo.script(repo.remote / "hooks/pre-receive", "sleep 3")
+    _refused("timed_out", lambda: git_actions.push(repo.path, repo.seen()))
+
+
+def _approved(repo: _Folder) -> Approved:
+    """Approve the programs of a folder as they are now."""
+    now = git_actions.read_programs(repo.path)
+    return Approved(frozenset(filter(None, [now.user])), now.own)
+
+
+def _husky(repo: _Folder) -> None:
+    """Install hooks in the way of a common tool: a folder of the project with a runner next to the hooks."""
+    repo.run("config", "core.hooksPath", ".husky/_")
+    repo.script(repo.path / ".husky/_/pre-commit", '. "$(dirname "$0")/h"')
+    repo.write(".husky/_/h", 'sh "$(dirname "$(dirname "$0")")/$(basename "$0")"')
+    repo.write(".husky/pre-commit", "true\n")
+
+
+def _linked(repo: _Folder) -> None:
+    """Use a hooks folder that is a link, with a hook that is a link."""
+    target = repo.base / "shared"
+    repo.script(target / "real", "true")
+    (target / "pre-commit").symlink_to(target / "real")
+    shutil.rmtree(repo.path / ".git/hooks")
+    (repo.path / ".git/hooks").symlink_to(target)
+
+
+@pytest.mark.parametrize(
+    ("before", "change"),
+    [
+        (lambda repo: None, lambda repo: repo.hook("pre-commit", "true")),
+        (lambda repo: repo.hook("pre-push", "true"), lambda repo: repo.hook("pre-push", "false")),
+        (lambda repo: repo.hook("pre-push", "true"), lambda repo: repo.hook("post-merge", "true")),
+        (lambda repo: repo.hook("pre-commit", ". $0.d/x"), lambda repo: repo.hook("pre-commit.d/x", "true")),
+        (
+            lambda repo: repo.hook("pre-push", "true"),
+            lambda repo: repo.run(
+                "config", "core.hooksPath", str(repo.script(repo.base / "more/pre-push", "true").parent)
+            ),
+        ),
+        (_husky, lambda repo: repo.write(".husky/pre-commit", "false\n")),
+        (_husky, lambda repo: repo.write(".husky/_/h", "false\n")),
+        (_husky, lambda repo: repo.write(".husky/pre-push", "true\n")),
+        (_linked, lambda repo: repo.script(repo.base / "shared/real", "false")),
+        (
+            _linked,
+            lambda repo: (
+                (repo.base / "shared/pre-commit").unlink(),
+                shutil.copy(repo.base / "shared/real", repo.base / "shared/other"),
+                (repo.base / "shared/pre-commit").symlink_to(repo.base / "shared/other"),
+            ),
+        ),
+        (lambda repo: None, lambda repo: repo.run("config", "filter.x.clean", "cat")),
+        (lambda repo: None, lambda repo: repo.run("config", "gpg.program", "cat")),
+        (lambda repo: None, lambda repo: repo.run("config", "credential.helper", "!cat")),
+        (lambda repo: None, lambda repo: repo.run("config", "credential.https://x.helper", "!cat")),
+        (lambda repo: None, lambda repo: repo.run("config", "hook.x.command", "cat")),
+        (
+            lambda repo: (repo.write("tool.sh", "cat\n"), repo.run("config", "filter.x.clean", "sh tool.sh")),
+            lambda repo: repo.write("tool.sh", "true; cat\n"),
+        ),
+        (lambda repo: None, lambda repo: repo.run("config", "--global", "filter.x.clean", "cat")),
+    ],
+)
+def test_a_changed_program_needs_a_new_yes(
+    repo: _Folder, before: Callable[[_Folder], object], change: Callable[[_Folder], object]
+) -> None:
+    """Each way to give Git a program counts, and no program starts before the yes.
+
+    Args:
+        repo: The clone.
+        before: Prepares the folder that the person approves.
+        change: Changes a program after that.
+    """
+    before(repo)
+    approved = _approved(repo)
+    repo.write("a.txt", "two\n")
+    expected, files = repo.seen(), repo.files("a.txt")
+    change(repo)
+    head = repo.run("rev-parse", "HEAD")
+    seen = repo.seen()
+    for write in (
+        lambda: repo.commit(expected=expected, files=files),
+        lambda: git_actions.push(repo.path, seen),
+        lambda: git_actions.pull(repo.path, seen, _idle),
+        lambda: git_actions.make_branch(repo.path, seen, "new", _idle),
+        lambda: git_actions.switch_branch(repo.path, seen, "main", _idle),
+    ):
+        with git_actions.guarded(contextlib.nullcontext, approved):
+            _refused("hooks_changed", write)
+    assert repo.run("rev-parse", "HEAD") == head
+    # A read starts no program, so it needs no yes.
+    with git_actions.guarded(contextlib.nullcontext, approved):
+        assert repo.status().branch == "work"
+    with git_actions.guarded(contextlib.nullcontext, _approved(repo)):
+        assert git_actions.make_branch(repo.path, seen, "new", _idle).branch == "new"
+
+
+def test_a_folder_without_programs_needs_no_yes(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sample hooks, a hook that cannot run, and the sign-in that Skynet writes in its clones do not count."""
+    helper = ("credential.https://github.com.helper", "!'/bin/gh' auth git-credential")
+    monkeypatch.setattr(git_access, "gh_installed", lambda: True)
+    monkeypatch.setattr(git_access, "gh_credentials", lambda: [(helper[0], ""), helper])
+    repo.run("config", "--add", helper[0], "")
+    repo.run("config", "--add", *helper)
+    (repo.path / ".git/hooks/post-merge").symlink_to(repo.base / "missing")
+    (repo.path / ".git/hooks/pre-commit.sample").write_text("#!/bin/sh\n")
+    (repo.path / ".git/hooks/README").write_text("text")
+    repo.run("config", "user.name", "Test")
+    programs = git_actions.read_programs(repo.path)
+    assert (programs.user, programs.own, programs.names) == (None, None, ())
+    repo.hook("pre-push", "true")
+    repo.run("config", "filter.x.clean", "cat")
+    assert git_actions.read_programs(repo.path).names == ("pre-push", "filter.x.clean")
+
+
+def test_a_hook_folder_that_cannot_be_read_counts_as_changed(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody knows what is in it, so nothing runs, also with a yes from before."""
+    repo.hook("pre-push", "true")
+    approved = _approved(repo)
+    monkeypatch.setattr(git_programs, "_MAX_FILES", 0)
+    with git_actions.guarded(contextlib.nullcontext, approved):
+        _refused("hooks_changed", lambda: git_actions.make_branch(repo.path, repo.seen(), "new", _idle))
+
+
+@pytest.mark.parametrize("way", ["switch", "pull"])
+def test_a_hook_from_another_commit_does_not_run(repo: _Folder, way: str) -> None:
+    """The hooks are in the project here, so a switch and a pull change them, and nobody approved the new ones.
+
+    Args:
+        repo: The clone.
+        way: How the new files come.
+    """
+    hook = "post-checkout" if way == "switch" else "post-merge"
+    repo.run("switch", "-q", "main")
+    repo.run("config", "core.hooksPath", "hooks")
+    repo.script(repo.path / "hooks" / hook, f"echo good >> '{repo.marker}'")
+    repo.run("add", "-A")
+    repo.run("commit", "-qm", "hooks")
+    repo.run("push", "-q", "origin", "main")
+    repo.run("branch", "same")
+    repo.run("switch", "-qc", "other")
+    repo.script(repo.path / "hooks" / hook, f"echo bad >> '{repo.marker}'")
+    repo.run("commit", "-qam", "other hook")
+    if way == "pull":
+        repo.run("push", "-q", "origin", "other:main")
+    repo.run("switch", "-q", "main")
+    repo.marker.unlink(missing_ok=True)
+    approved = _approved(repo)
+
+    with git_actions.guarded(contextlib.nullcontext, approved):
+        if way == "switch":
+            assert git_actions.switch_branch(repo.path, repo.seen(), "same", _idle).branch == "same"
+            assert repo.marker.read_text() == "good\n"
+            assert git_actions.switch_branch(repo.path, repo.seen(), "other", _idle).branch == "other"
+            assert repo.marker.read_text() == "good\n"
+        else:
+            assert git_actions.pull(repo.path, repo.seen(), _idle).changed
+            assert not repo.marker.exists()
+        _refused("hooks_changed", lambda: git_actions.make_branch(repo.path, repo.seen(), "new", _idle))
 
 
 def test_too_much_output_is_refused(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1399,17 +1653,22 @@ def _open_pull(repo: _Folder, **fields: Any) -> git_actions.PullRequest:
     return git_actions.open_pull_request(repo.path, repo.seen(), **{**arguments, **fields})
 
 
-def test_a_pull_request_opens_one_time(repo: _Folder, github: Path) -> None:
-    """A second request returns the open one."""
+def test_a_pull_request_that_exists_has_its_own_result(repo: _Folder, github: Path) -> None:
+    """A second request opens nothing, also when GitHub finds the first one later than the list."""
     first = _open_pull(repo)
-    second = _open_pull(repo)
-
     _fits("git.open_pull_request", to_answer(first))
     assert repo.status().on_github
-    assert first == second == git_actions.PullRequest(7, "https://github.com/acme/app/pull/7", draft=True)
+    assert first == git_actions.PullRequest(7, "https://github.com/acme/app/pull/7", draft=True)
+
+    _refused("pull_request_exists", lambda: _open_pull(repo))
+
     calls = (github / "calls").read_text()
     assert calls.count("pr\0create\0") == 1
     assert "--repo\0github.com/acme/app\0--head\0work\0--base\0main\0--title\0-t 'x'\0--body\0two\n" in calls
+    (github / "list").write_text("[]")
+    (github / "refuse").write_text('a pull request for branch "work" into branch "main" already exists: https://x')
+    error = _refused("pull_request_exists", lambda: _open_pull(repo))
+    assert "https" not in str(error)
 
 
 @pytest.mark.parametrize(
@@ -1502,15 +1761,14 @@ def test_a_pull_request_shows_its_state_and_checks(repo: _Folder, github: Path) 
         ("fatal: something else", "git_failed"),
     ],
 )
-def test_network_failures_have_codes(tmp_path: Path, text: str, code: str) -> None:
+def test_network_failures_have_codes(text: str, code: str) -> None:
     """A missing sign-in and a missing network are different answers.
 
     Args:
-        tmp_path: Pytest temporary folder.
         text: What Git prints.
         code: The code.
     """
-    assert git_actions._network_failure(git_actions._Done(128, b"", text), tmp_path).code == code
+    assert git_actions._network_failure(git_actions._Done(128, b"", text)).code == code
 
 
 def test_each_code_in_the_module_has_a_message() -> None:
@@ -1577,6 +1835,11 @@ class _Desk:
         """
         body = {**await self.seen(), "files": await self.chosen(*paths), "message": "from the phone"}
         return await self.ask("commit", body, **more)
+
+    async def allow_hooks(self) -> None:
+        """Say yes to the present hooks: turn Git for phones off and on."""
+        await self.world.change(git=False)
+        await self.world.change(git=True)
 
     def row(self, name: str) -> RemoteControlCommandModel:
         """Return the last row of the log for a command.
@@ -1667,7 +1930,8 @@ async def test_the_phone_makes_a_branch_commits_and_pushes(desk: _Desk) -> None:
     assert (await desk.ask("pull", await desk.seen()))["body"]["changed"] is False
     for name in ("commit", "push"):
         row = desk.row(name)
-        assert row.detail == {"folder": str(desk.repo.path), "branch": "phone", "commit": commit}
+        more = {"upstream": "set"} if name == "push" else {}
+        assert row.detail == {"folder": str(desk.repo.path), "branch": "phone", "commit": commit, **more}
         assert (row.phone_id, row.result) == (desk.phone.id, "ok")
     assert "from the phone" not in str([vars(row) for row in desk.world.rows(RemoteControlCommandModel)])
 
@@ -1736,6 +2000,7 @@ async def test_an_agent_in_the_folder_closes_commit_and_switch(desk: _Desk, monk
         assert (chat, (await desk.ask("status"))["body"]["agent_works"]) == (chat, works)
         if works:
             assert (await desk.commit("a.txt"))["reason"] == "agent_works"
+            assert (await desk.ask("pull", await desk.seen()))["reason"] == "agent_works"
             for name in ("switch", "make_branch"):
                 answer = await desk.ask(name, {**await desk.seen(), "name": "main" if name == "switch" else "new"})
                 assert answer["reason"] == "agent_works"
@@ -1776,6 +2041,91 @@ async def test_the_repository_of_a_chat_below_the_approved_folder(desk: _Desk, t
     shutil.rmtree(parent / "app" / ".git")
     desk.repo.run("init", "-q", str(tmp_path / "many" / ".."))
     assert (await desk.ask("status", many, chat=bridge_tests.OUTSIDE))["reason"] == "not_repository_root"
+
+
+async def test_new_hooks_need_a_new_yes_at_the_computer(desk: _Desk) -> None:
+    """The yes to the Git switch covers the hooks of that moment, and only the desk can give the next one."""
+    desk.repo.write("a.txt", "two\n")
+    desk.repo.hook("pre-commit", f"touch '{desk.repo.marker}'")
+    refused = await desk.commit("a.txt")
+    assert (refused["code"], refused["reason"], refused["body"]) == ("failed", "hooks_changed", {})
+    assert not desk.repo.marker.exists()
+    assert (await desk.ask("status"))["code"] == "ok"
+
+    # Phone control off and on again is no yes to the hooks, and a restart of the app is none either.
+    await desk.world.change(enabled=False)
+    await desk.world.change(enabled=True)
+    handler = desk.world.bridge.handlers["git"]
+    fresh = git_handler.Handler(handler.services)
+    await bridge_tests.on_thread(fresh.limits_changed, desk.world.bridge._limits)
+    await desk.phone.connect()
+    assert (await desk.commit("a.txt"))["reason"] == "hooks_changed"
+
+    await desk.allow_hooks()
+    assert (await desk.commit("a.txt"))["code"] == "ok"
+    assert desk.repo.marker.exists()
+
+
+async def test_a_folder_that_the_person_adds_brings_its_hooks(desk: _Desk, tmp_path: Path) -> None:
+    """The yes to a folder covers its own repository and the repositories of the chats in it, and nothing else."""
+    many = tmp_path / "many"
+    for name in ("app", "unknown"):
+        desk.repo.run("clone", "-q", str(desk.repo.remote), str(many / name))
+        desk.repo.script(many / name / ".git/hooks/pre-push", "true")
+    _set_chat_folder(desk, many / "app")
+    with Session(desk.world.engine) as session, session.begin():
+        path = str(await asyncio.to_thread(many.resolve))
+        session.add(RemoteControlFolderModel(id="many", username=bridge_tests.USER, path=path, kind="folder"))
+    await bridge_tests.on_thread(desk.world.bridge.limits_changed)
+
+    def make(name: str) -> dict[str, Any]:
+        """Build the body for a new branch.
+
+        Args:
+            name: The folder of the clone.
+        """
+        seen = git_actions.read_status(many / name)
+        return {
+            "folder_id": "many",
+            "branch": seen.branch,
+            "commit": seen.commit,
+            "remote_key": seen.remote_key,
+            "name": "new",
+        }
+
+    known = await desk.ask("make_branch", make("app"), chat=bridge_tests.OUTSIDE)
+    assert (known["code"], known["reason"]) == ("ok", "")
+    _set_chat_folder(desk, many / "unknown")
+    unknown = await desk.ask("make_branch", make("unknown"), chat=bridge_tests.OUTSIDE)
+    assert unknown["reason"] == "hooks_changed"
+    programs = await asyncio.to_thread(git_actions.read_programs, many / "unknown")
+    git_approvals.approve(desk.world.engine, bridge_tests.USER, str(many / "unknown"), programs.own or "")
+    assert (await desk.ask("make_branch", make("unknown"), chat=bridge_tests.OUTSIDE))["code"] == "ok"
+
+
+async def test_no_text_of_git_reaches_the_phone_or_the_log(desk: _Desk, caplog: pytest.LogCaptureFixture) -> None:
+    """A hook and a server print a secret, and an address has one.
+
+    Args:
+        desk: The phone with its folder.
+        caplog: The log.
+    """
+    caplog.set_level(0)
+    marker = bridge_tests.MARKER
+    desk.repo.script(desk.repo.remote / "hooks/pre-receive", f"echo {marker}; exit 1")
+    refused = await desk.ask("push", await desk.seen())
+    assert (refused["reason"], refused["message"]) == ("push_refused", git_actions.MESSAGES["remote_refused"])
+    desk.repo.run("remote", "set-url", "origin", f"/{marker}")
+    lost = await desk.ask("push", await desk.seen())
+    assert lost["code"] == "failed"
+    desk.repo.hook("pre-commit", f"echo {marker} >&2; exit 1")
+    await desk.allow_hooks()
+    desk.repo.write("a.txt", "two\n")
+    failed = await desk.commit("a.txt")
+    assert (failed["reason"], failed["message"]) == ("hook_failed", git_actions.MESSAGES["hook_failed"])
+    assert marker not in str([refused, lost, failed])
+    assert marker not in caplog.text
+    assert marker not in str([vars(row) for row in desk.world.rows(RemoteControlCommandModel)])
 
 
 def _set_chat_folder(desk: _Desk, folder: Path) -> Any:
@@ -1890,6 +2240,7 @@ async def test_a_limit_that_goes_off_stops_a_commit_that_runs(desk: _Desk) -> No
     """After the route returned, a hook that still runs cannot lead to a commit."""
     started, go = desk.repo.base / "started", desk.repo.base / "go"
     desk.repo.hook("pre-commit", f"touch '{started}'; while [ ! -e '{go}' ]; do sleep 0.05; done")
+    await desk.allow_hooks()
     desk.repo.write("a.txt", "two\n")
     before = desk.repo.run("rev-parse", "HEAD")
     asked = asyncio.create_task(desk.commit("a.txt"))

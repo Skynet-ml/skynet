@@ -956,6 +956,10 @@ def list_repositories(method: GitMethod, search: str) -> list[dict[str, Any]]:
     return repos
 
 
+class PullRequestExistsError(RepoFetchError):
+    """The branch has an open pull request already (SKY-1715)."""
+
+
 def _own_pull_requests(argv: list[str], repository: str) -> list[dict[str, Any]]:
     """Run ``gh pr list`` and keep the pull requests from the repository's own branches.
 
@@ -1014,6 +1018,7 @@ def open_pull_request(
     body: str,
     hardening: HardeningSummary | None = None,
     draft: bool | None = None,
+    reuse: bool = True,
 ) -> PublishedChange:
     """Open a draft pull request with the Mac's ``gh`` login, or a regular one where drafts are refused (SKY-1259).
 
@@ -1031,17 +1036,21 @@ def open_pull_request(
         body: Pull request description.
         hardening: The run's finished hardening job; ``None`` keeps the body as given.
         draft: ``True`` opens only a draft and ``False`` only a regular one; ``None`` tries a draft first.
+        reuse: Whether an open pull request is the result. Else it is an error.
 
     Returns:
         The opened or found pull request.
 
     Raises:
         RepoFetchError: When ``gh`` is missing, signed out, or GitHub refuses the request.
+        PullRequestExistsError: When one is open and ``reuse`` is false.
     """
     gh = _require_gh()
     target = ["--repo", f"github.com/{repository}", "--head", head, *(["--base", base_branch] if base_branch else [])]
     fields = "url,number,isDraft,isCrossRepository,headRepositoryOwner"
     open_ones = _own_pull_requests([gh, "pr", "list", *target, "--state", "open", "--json", fields], repository)
+    if open_ones and not reuse:
+        raise PullRequestExistsError("The branch has an open pull request.")
     if open_ones:
         found = open_ones[0]
         return PublishedChange(branch=head, url=found["url"], number=int(found["number"]), draft=bool(found["isDraft"]))

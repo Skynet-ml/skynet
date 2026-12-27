@@ -21,7 +21,13 @@ A folder can hold a hostile repository, so these rules hold for each action:
   through a remote with a random name that only this command knows. So settings
   such as ``remote.origin.mirror``, ``pushurl`` or ``receivepack`` have no effect.
 - **Nothing is lost.** There is no force push, reset, branch delete, or change of
-  a remote or a setting. Git also may not overwrite ignored files.
+  a remote. The one setting that changes is the upstream of a branch that has none,
+  at its first push. Git also may not overwrite ignored files.
+- **No unknown program.** With :func:`guarded`, each write first compares the hooks
+  and the programs of the settings with the ones that the person approved. A switch
+  and a pull bring other files, so their hook runs only after a new comparison.
+- **Fixed texts.** An error has the text of its code and at most the path of a file.
+  What Git, a hook or a server printed can hold a secret, so it goes nowhere.
 
 Only the diff takes a pathspec, and Git reads it as a plain name, not as a pattern. Commit, push,
 pull and switch run the hooks, filters and signing program of the user, as Git
@@ -34,6 +40,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import hmac
+import json
 import os
 import re
 import secrets
@@ -55,9 +62,10 @@ from ..connectors.github_repo import RepoFetchError, git_command, git_environmen
 from ..platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from ..remote_control.protocol import PROJECT_PATH
 from ..safe_paths import check_name, is_redirect, open_below
-from . import git_access
+from . import git_access, git_programs
 from .claude_code import search_path
 from .cli_probe import cli_env
+from .git_programs import Approved, Programs
 from .remote.private_files import is_private_file
 
 AgentCheck = Callable[[], bool]
@@ -96,7 +104,9 @@ MESSAGES = {
     "git_too_old": "Git on this computer is too old. Install Git 2.36 or later.",
     "github_cli_missing": "The GitHub CLI (gh) is not installed on this computer.",
     "hook_changed_files": "A Git hook changed the files to commit. Look at the files again.",
-    "hook_refused": "A Git hook refused this.",
+    "hook_failed": "A Git hook refused this or failed.",
+    "hook_timeout": "A Git hook ran out of time.",
+    "hooks_changed": "The Git hooks or programs of this folder are new or changed. Allow them on your computer.",
     "local_changes": "Files in the folder have changes that this would overwrite.",
     "merge_in_progress": "A merge, cherry-pick, revert or bisect is not finished. Finish it on your computer.",
     "no_connection": "The computer cannot reach the remote.",
@@ -110,6 +120,7 @@ MESSAGES = {
     "not_signed_in": "Sign in on your computer.",
     "nothing_to_commit": "The chosen files have no change to commit.",
     "private_file": "A chosen file is private, so a phone cannot see or commit it.",
+    "pull_request_exists": "This branch has an open pull request.",
     "pull_request_failed": "GitHub did not accept the pull request.",
     "rebase_in_progress": "A rebase is not finished. Finish it on your computer.",
     "remote_moved": "The remote branch has commits that this folder does not have. Pull first.",
@@ -134,12 +145,14 @@ REASONS = {
     "conflicts": "conflicts",
     "default_branch": "default_branch",
     "default_branch_unknown": "default_branch",
+    "detached_head": "detached",
     "diverged": "not_fast_forward",
     "local_changes": "conflicts",
+    "no_connection": "host_unreachable",
     "not_github": "not_on_github",
     "not_signed_in": "not_signed_in",
     "private_file": "private_file",
-    "remote_moved": "not_fast_forward",
+    "remote_moved": "rejected",
     "remote_refused": "push_refused",
 }
 
@@ -154,7 +167,7 @@ MAX_BODY_CHARS = 60_000
 _MAX_OUTPUT_BYTES = 32 * 1024**2
 _MAX_INFO_BYTES = 1024**2
 _MAX_LFS_BYTES = 1024**3
-_MAX_DETAIL_CHARS = 600
+_MAX_ADDRESS_CHARS = 600
 _MAX_DIFF_BYTES = 256 * 1024
 _MAX_SHOWN_CHARS = 4096
 _MAX_CHECKS = 100
@@ -250,6 +263,8 @@ _OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 _KEY = secrets.token_bytes(32)
 # Entered around the start of each command that can change something or run a program of the user.
 _GUARD: ContextVar[Guard] = ContextVar("git_guard", default=nullcontext)
+# What the person approved for this folder. Without it, the caller takes the programs as they are.
+_APPROVED: ContextVar[Approved | None] = ContextVar("git_approved", default=None)
 # (folder, remote key) -> when the remote last answered, and its default branch.
 _LIVE_DEFAULTS: dict[tuple[Path, str], tuple[float, str]] = {}
 
@@ -262,7 +277,7 @@ class GitActionError(RuntimeError):
 
         Args:
             code: A key of :data:`MESSAGES`.
-            detail: Clean text from Git, or the name of the file.
+            detail: The path of the file, and why it is refused.
         """
         super().__init__(f"{MESSAGES[code]} {detail}".strip())
         self.code = code
@@ -272,7 +287,7 @@ class GitActionError(RuntimeError):
 
 
 @contextlib.contextmanager
-def guarded(guard: Guard) -> Generator[None]:
+def guarded(guard: Guard, approved: Approved | None = None) -> Generator[None]:
     """Ask the caller again before each step of the writes in this block.
 
     A commit or a push has many steps and can take minutes. The guard is entered
@@ -280,15 +295,17 @@ def guarded(guard: Guard) -> Generator[None]:
 
     Args:
         guard: Gives a block. It raises to stop the write.
+        approved: The programs that may run. Each other one gives ``hooks_changed``.
 
     Yields:
         Nothing.
     """
-    token = _GUARD.set(guard)
+    token, approved_token = _GUARD.set(guard), _APPROVED.set(approved)
     try:
         yield
     finally:
         _GUARD.reset(token)
+        _APPROVED.reset(approved_token)
 
 
 @dataclass(frozen=True)
@@ -364,11 +381,15 @@ class BranchList:
 
 @dataclass(frozen=True)
 class ActionResult:
-    """The branch and commit after a write. ``changed`` is false when there was nothing to do."""
+    """The branch and commit after a write. ``changed`` is false when there was nothing to do.
+
+    ``upstream`` is true when a first push gave the branch its upstream.
+    """
 
     branch: str
     commit: str
     changed: bool = True
+    upstream: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -411,6 +432,7 @@ class _Done:
     code: int
     out: bytes
     err: str
+    hook_failed: bool = False
 
     @property
     def text(self) -> str:
@@ -484,28 +506,25 @@ def to_answer(value: Any) -> Any:
     return [to_answer(item) for item in value] if isinstance(value, tuple) else value
 
 
-def _clean(text: str, root: Path | None = None) -> str:
-    """Take passwords, tokens, private paths and control characters out of a program's text.
+def _clean(address: str) -> str:
+    """Take the password, tokens, the home folder and control characters out of a remote address.
 
     Args:
-        text: The text.
-        root: The repository folder.
+        address: The address.
 
     Returns:
-        The last lines, short enough to show.
+        The address, short enough to show.
     """
     # First the hidden characters: without them, the rest can become an address.
-    text = "".join(char for char in _ANSI.sub("", text) if char == "\n" or unicodedata.category(char)[0] != "C")
+    text = "".join(char for char in _ANSI.sub("", address) if unicodedata.category(char)[0] != "C")
     text = _TOKEN.sub("***", _USER_INFO.sub(r"\1", text))
     home = Path.home()
-    paths = [(str(path), "the folder") for path in ([root] if root else [])]
-    paths += [(str(path), "~") for path in (Path(os.path.realpath(home)), home) if path != Path(path.anchor)]
-    text = re.sub(r"[^\s'\"]*skynet-git-\w+", "the temporary folder", text)
-    for path, name in paths:
-        for form in {path, path.replace("\\", "/")}:
-            text = re.sub(rf"(?<![\w.-]){re.escape(form)}(?![\w.-])", name, text, flags=re.IGNORECASE)
-    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
-    return "\n".join(lines[-10:])[-_MAX_DETAIL_CHARS:]
+    for path in (Path(os.path.realpath(home)), home):
+        if path == Path(path.anchor):
+            continue
+        for form in {str(path), path.as_posix()}:
+            text = re.sub(rf"(?<![\w.-]){re.escape(form)}(?![\w.-])", "~", text, flags=re.IGNORECASE)
+    return text.strip()[-_MAX_ADDRESS_CHARS:]
 
 
 def _environment(settings: tuple[tuple[str, str], ...], extra: Mapping[str, str], *, writes: bool) -> dict[str, str]:
@@ -564,6 +583,7 @@ def _git(
     root: Path,
     *arguments: str,
     writes: bool = False,
+    plain: bool = False,
     settings: tuple[tuple[str, str], ...] = (),
     extra: Mapping[str, str] | None = None,
     data: bytes = b"",
@@ -576,6 +596,7 @@ def _git(
         root: The repository folder.
         *arguments: The arguments after ``git``.
         writes: Whether hooks, filters and the network are allowed.
+        plain: Leave the settings as the user has them. Only for a command that starts no program.
         settings: More Git settings.
         extra: More environment variables.
         data: The input.
@@ -586,18 +607,26 @@ def _git(
         The finished command, also when it failed.
 
     Raises:
-        GitActionError: When Git is missing, runs out of time, or prints too much.
+        GitActionError: When Git is missing, runs out of time, or prints too much, or a program is not approved.
     """
+    if writes:
+        _check_programs(root)
     try:
         # The other parts are settings for Skynet's own copies; they would change the line ends of the user's files.
         program = git_command()[0]
     except RepoFetchError as error:
         raise GitActionError("git_missing") from error
-    environment = _environment(
-        ((*_WRITE_SETTINGS, *settings) if writes else (*_NO_PROGRAMS, *settings)), extra or {}, writes=writes
-    )
+    usual = () if plain else _WRITE_SETTINGS if writes else _NO_PROGRAMS
     # Files, not pipes: a program that a hook leaves behind keeps a pipe open and would stop this read.
-    with tempfile.TemporaryFile() as source, tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+    with (
+        tempfile.TemporaryFile() as source,
+        tempfile.TemporaryFile() as out,
+        tempfile.TemporaryFile() as err,
+        _trace() if writes else nullcontext() as trace,
+    ):
+        # Git tells there which hook runs. Its error text can come from the hook or from the server.
+        traced = {"GIT_TRACE2_EVENT": str(trace)} if trace else {}
+        environment = _environment((*usual, *settings), {**traced, **(extra or {})}, writes=writes)
         source.write(data)
         source.seek(0)
         try:
@@ -624,7 +653,7 @@ def _git(
                 except subprocess.TimeoutExpired:
                     code = None
                 if time.monotonic() > end:
-                    raise GitActionError("timed_out")
+                    raise GitActionError("hook_timeout" if trace and _hooks(trace)[0] else "timed_out")
                 if cut_at is not None and os.fstat(out.fileno()).st_size > cut_at:
                     code = 0
                     break
@@ -637,52 +666,146 @@ def _git(
             raise GitActionError("too_large")
         out.seek(0)
         err.seek(max(0, os.fstat(err.fileno()).st_size - 64 * 1024))
-        return _Done(code, out.read(cut_at), err.read().decode("utf-8", "replace"))
+        failed = code != 0 and trace is not None and _hooks(trace)[1]
+        return _Done(code, out.read(cut_at), err.read().decode("utf-8", "replace"), failed)
 
 
-def _failure(done: _Done, root: Path, code: str = "git_failed") -> GitActionError:
+@contextlib.contextmanager
+def _trace() -> Generator[Path]:
+    """Make a file for the events of one Git command.
+
+    Yields:
+        The path of the empty file.
+    """
+    handle, name = tempfile.mkstemp(prefix="skynet-git-")
+    os.close(handle)
+    try:
+        yield Path(name)
+    finally:
+        # A program that a hook left behind can keep it open on Windows.
+        with contextlib.suppress(OSError):
+            Path(name).unlink()
+
+
+def _hooks(trace: Path) -> tuple[bool, bool]:
+    """Read what the hooks of a Git command did.
+
+    Args:
+        trace: The events of the command, one JSON object in each line.
+
+    Returns:
+        Whether a hook runs now, and whether one failed.
+    """
+    running, failed, first = set(), False, None
+    for line in trace.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            event = json.loads(line)
+            name, session, child = event["event"], event["sid"], event.get("child_id")
+        except (KeyError, TypeError, ValueError):
+            continue
+        # A Git command in a hook writes to the same file, with a longer session name.
+        first = first or session
+        if session != first:
+            continue
+        if name == "child_start" and event.get("child_class") == "hook":
+            running.add(child)
+        elif name == "child_exit" and child in running:
+            running.discard(child)
+            failed = failed or event.get("code") != 0
+    return bool(running), failed
+
+
+def read_programs(folder: str | os.PathLike[str]) -> Programs:
+    """Read which programs Git can start in a folder. It starts none of them.
+
+    Args:
+        folder: The top folder of a repository, or a folder without one.
+
+    Returns:
+        The programs, for the yes of the person.
+
+    Raises:
+        GitActionError: ``hooks_changed`` when nobody can tell which programs are there.
+    """
+    root = Path(os.path.realpath(folder))
+    listed = _git(root, "config", "--list", "-z", "--show-scope", plain=True)
+    parts = listed.out.decode("utf-8", "surrogateescape").split("\0")[:-1]
+    if listed.code != 0 or len(parts) % 2:
+        raise GitActionError("hooks_changed")
+    settings = [(scope, *entry.partition("\n")[::2]) for scope, entry in zip(parts[::2], parts[1::2], strict=True)]
+    dot_git = root / ".git"
+    usual: Path | None = None
+    if os.path.lexists(dot_git):
+        # The common folder, because a linked worktree uses the hooks of its main repository.
+        common = _git(root, "rev-parse", "--git-common-dir", plain=True)
+        if common.code != 0:
+            raise GitActionError("hooks_changed")
+        usual = root / common.text / "hooks"
+    try:
+        own_values = set(git_access.gh_credentials()) if git_access.gh_installed() else set()
+        return git_programs.read(root, settings, usual, own_values)
+    except (git_programs.UnreadableError, RepoFetchError) as error:
+        raise GitActionError("hooks_changed") from error
+
+
+def _check_programs(root: Path) -> None:
+    """Stop a command when a program that it can start is not the approved one.
+
+    Args:
+        root: The repository folder.
+
+    Raises:
+        GitActionError: ``hooks_changed``.
+    """
+    approved = _APPROVED.get()
+    if approved is not None and not approved.allows(read_programs(root)):
+        raise GitActionError("hooks_changed")
+
+
+def _failure(done: _Done, code: str = "git_failed") -> GitActionError:
     """Turn a failed command into an error with a stable code.
 
     Args:
         done: The failed command.
-        root: The repository folder.
         code: The code when the text matches no known cause.
 
     Returns:
         The error.
     """
-    if _BUSY.search(done.err):
+    if done.hook_failed:
+        code = "hook_failed"
+    elif _BUSY.search(done.err):
         code = "repository_busy"
     elif "would be overwritten" in done.err:
         code = "local_changes"
-    return GitActionError(code, _clean(done.err, root))
+    return GitActionError(code)
 
 
-def _network_failure(done: _Done, root: Path) -> GitActionError:
+def _network_failure(done: _Done) -> GitActionError:
     """Turn a failed push, fetch or ``ls-remote`` into an error with a stable code.
 
     Args:
         done: The failed command.
-        root: The repository folder.
 
     Returns:
         The error.
     """
+    if done.hook_failed:
+        return _failure(done)
     if re.search(r"transport '.*' not allowed|Unable to find remote helper", done.err):
         return GitActionError("unsupported_remote")
     if _AUTH.search(done.err):
         return GitActionError("not_signed_in")
     if _OFFLINE.search(done.err):
         return GitActionError("no_connection")
-    return _failure(done, root)
+    return _failure(done)
 
 
-def _must(done: _Done, root: Path) -> _Done:
+def _must(done: _Done) -> _Done:
     """Return a command that worked.
 
     Args:
         done: The finished command.
-        root: The repository folder.
 
     Returns:
         The same command.
@@ -691,7 +814,7 @@ def _must(done: _Done, root: Path) -> _Done:
         GitActionError: When it failed.
     """
     if done.code != 0:
-        raise _failure(done, root)
+        raise _failure(done)
     return done
 
 
@@ -813,7 +936,7 @@ def _open(folder: str | os.PathLike[str]) -> _Repo:
     """
     repo = _locate(folder)
     root = repo.root
-    for entry in _must(_git(root, "config", "--list", "-z"), root).out.decode("utf-8", "surrogateescape").split("\0"):
+    for entry in _must(_git(root, "config", "--list", "-z")).out.decode("utf-8", "surrogateescape").split("\0"):
         key, has_value, value = entry.partition("\n")
         if key:
             repo.config.setdefault(key, []).append(value if has_value else "true")
@@ -958,7 +1081,7 @@ def _refs(repo: _Repo, prefix: str) -> list[Branch]:
     shown = "--format=%(if)%(symref)%(then)%(else)%(objectname) %(refname)%(end)"
     done = _git(repo.root, "for-each-ref", "--sort=-committerdate", shown, prefix)
     found = []
-    for line in filter(None, _must(done, repo.root).out.split(b"\n")):
+    for line in filter(None, _must(done).out.split(b"\n")):
         with contextlib.suppress(UnicodeDecodeError):
             commit, _, name = line.decode("utf-8").partition(" ")
             found.append(Branch(name.removeprefix(prefix), commit))
@@ -1023,7 +1146,7 @@ def _changes(repo: _Repo) -> dict[str, _Change]:
     options = ("--porcelain=v2", "-z", "--untracked-files=all", "--no-renames", "--ignore-submodules=dirty")
     with tempfile.TemporaryDirectory(prefix="skynet-git-") as folder:
         extra = _status_folder(repo, Path(folder))
-        done = _must(_git(repo.root, "status", *options, settings=_status_settings(repo), extra=extra), repo.root)
+        done = _must(_git(repo.root, "status", *options, settings=_status_settings(repo), extra=extra))
         changes = _read_changes(done)
         if any(key.startswith("filter.lfs.") for key in repo.config):
             for path in _unchanged_lfs(repo, changes, extra):
@@ -1073,11 +1196,9 @@ def _unchanged_lfs(repo: _Repo, changes: Mapping[str, _Change], extra: Mapping[s
         if change.kind == "modified" and not change.staged and change.blocked is None
     }
     ids = list(dict.fromkeys(candidates.values()))
-    sizes = _must(
-        _git(repo.root, "cat-file", "--batch-check", extra=extra, data="\n".join(ids).encode()), repo.root
-    ).text
+    sizes = _must(_git(repo.root, "cat-file", "--batch-check", extra=extra, data="\n".join(ids).encode())).text
     small = [line.split(" ")[0] for line in sizes.splitlines() if re.fullmatch(r"\w+ blob \d{1,3}", line)]
-    blobs = _must(_git(repo.root, "cat-file", "--batch", extra=extra, data="\n".join(small).encode()), repo.root).out
+    blobs = _must(_git(repo.root, "cat-file", "--batch", extra=extra, data="\n".join(small).encode())).out
     pointers: dict[str, tuple[str, int]] = {}
     for blob in small:
         header, _, blobs = blobs.partition(b"\n")
@@ -1296,16 +1417,16 @@ def read_diff(folder: str | os.PathLike[str], path: str, bound: str) -> FileDiff
         (objects / "info").mkdir()
         (objects / "info" / "alternates").write_bytes(os.fsencode(extra["GIT_OBJECT_DIRECTORY"]) + b"\n")
         extra |= {"GIT_OBJECT_DIRECTORY": str(objects), "GIT_INDEX_FILE": str(Path(private) / "index")}
-        base = repo.commit or _must(_git(repo.root, "mktree", extra=extra), repo.root).text
+        base = repo.commit or _must(_git(repo.root, "mktree", extra=extra)).text
         if change.kind != "deleted":
             store = ("hash-object", "-w", "--stdin", f"--path={path}")
-            blob = _must(_git(repo.root, *store, data=data, settings=settings, extra=extra), repo.root).text
+            blob = _must(_git(repo.root, *store, data=data, settings=settings, extra=extra)).text
             entry = f"{mode} {blob}\t{path}\0".encode()
-            _must(_git(repo.root, "update-index", "-z", "--index-info", data=entry, extra=extra), repo.root)
+            _must(_git(repo.root, "update-index", "-z", "--index-info", data=entry, extra=extra))
         options = ("--cached", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--submodule=short")
         command = ("--literal-pathspecs", "diff", *options, "--src-prefix=a/", "--dst-prefix=b/", base, "--", path)
         done = _git(repo.root, *command, settings=settings, extra=extra, cut_at=_MAX_DIFF_BYTES + 1)
-    found = _must(done, repo.root).out
+    found = _must(done).out
     cut = len(found) > _MAX_DIFF_BYTES
     if cut:
         # A half line would look like a change of the file.
@@ -1367,13 +1488,13 @@ def make_branch(folder: str | os.PathLike[str], expected: Expected, name: str, a
         raise GitActionError("branch_exists")
     if agent_works():
         raise GitActionError("agent_working")
-    done = _git(repo.root, "switch", *_SWITCH, "--no-track", "-c", name, commit, writes=True, seconds=_HOOK_SECONDS)
+    done = _git_without_hooks(repo, "switch", *_SWITCH, "--no-track", "-c", name, commit)
     after = _open(folder)
-    # A failed post-checkout hook gives a failure although the switch is done.
     if (after.branch, after.commit) != (name, commit):
         # Git also refuses ``a/b`` next to a branch ``a``.
         taken = "already exists" in done.err or "cannot lock ref" in done.err
-        raise _failure(done, repo.root, "branch_exists" if taken else "git_failed")
+        raise _failure(done, "branch_exists" if taken else "git_failed")
+    _late_hook(repo, "post-checkout", commit, commit, "1")
     return ActionResult(name, commit)
 
 
@@ -1403,12 +1524,12 @@ def switch_branch(
         raise GitActionError("branch_not_found")
     if agent_works():
         raise GitActionError("agent_working")
-    done = _git(repo.root, "switch", *_SWITCH, "--", name, writes=True, seconds=_HOOK_SECONDS)
+    done = _git_without_hooks(repo, "switch", *_SWITCH, "--", name)
     after = _open(folder)
-    # A failed post-checkout hook gives a failure although the switch is done.
     if after.branch != name or after.commit is None:
         in_use = "already checked out" in done.err or "already used by worktree" in done.err
-        raise _failure(done, repo.root, "branch_in_use" if in_use else "git_failed")
+        raise _failure(done, "branch_in_use" if in_use else "git_failed")
+    _late_hook(repo, "post-checkout", commit, after.commit, "1")
     return ActionResult(name, after.commit)
 
 
@@ -1478,6 +1599,36 @@ def _index_lock(repo: _Repo) -> Generator[Callable[[bytes], Callable[[], None]]]
                 lock.unlink()
 
 
+def _git_without_hooks(repo: _Repo, *arguments: str) -> _Done:
+    """Run a command that brings other files, and start no hook.
+
+    The hooks can be files of the project. Git would start the new ones, which nobody approved.
+
+    Args:
+        repo: The repository.
+        *arguments: The arguments after ``git``.
+
+    Returns:
+        The finished command.
+    """
+    names = {key.removeprefix("hook.").rpartition(".")[0] for key in repo.config if key.startswith("hook.")}
+    off = (("core.hooksPath", os.devnull), *((f"hook.{name}.enabled", "false") for name in sorted(names) if name))
+    return _git(repo.root, *arguments, writes=True, settings=off, seconds=_HOOK_SECONDS)
+
+
+def _late_hook(repo: _Repo, name: str, *arguments: str) -> None:
+    """Run the hook that comes after a finished step, if it is approved. Its failure changes nothing.
+
+    Args:
+        repo: The repository.
+        name: The hook.
+        *arguments: The hook's arguments.
+    """
+    # The step is done, so the answer must have its result, also when the guard refuses the hook.
+    with contextlib.suppress(Exception):
+        _hook(repo, name, repo.git_dir / "index", *arguments)
+
+
 def _hook(repo: _Repo, name: str, index: Path, *arguments: str) -> None:
     """Run one Git hook of the user, if it is there.
 
@@ -1488,13 +1639,13 @@ def _hook(repo: _Repo, name: str, index: Path, *arguments: str) -> None:
         *arguments: The hook's arguments.
 
     Raises:
-        GitActionError: When the hook refuses the commit.
+        GitActionError: When the hook refuses the commit, or runs out of time.
     """
     extra = {"GIT_INDEX_FILE": str(index)}
     command = ("hook", "run", "--ignore-missing", name, "--", *arguments)
     done = _git(repo.root, *command, writes=True, extra=extra, seconds=_HOOK_SECONDS)
     if done.code != 0:
-        raise GitActionError("hook_refused", _clean(done.err, repo.root))
+        raise GitActionError("hook_failed")
 
 
 def _text(value: str, most: int, *, lines: bool) -> str:
@@ -1585,7 +1736,7 @@ def commit_files(
             shutil.copyfile(repo.git_dir / "index", next_index)
             extra, unsplit = {"GIT_INDEX_FILE": str(next_index)}, (("core.splitIndex", "false"),)
             stage = ("update-index", "-z", "--index-info")
-            _must(_git(repo.root, *stage, data=entries, extra=extra, settings=unsplit), repo.root)
+            _must(_git(repo.root, *stage, data=entries, extra=extra, settings=unsplit))
             # Without the new file times, the next status would compare the content of each file again.
             _git(repo.root, "update-index", "-q", "--refresh", writes=True, extra=extra, settings=unsplit)
             put_index = write_index(next_index.read_bytes())
@@ -1599,13 +1750,11 @@ def commit_files(
         reflog = f"commit: {message.splitlines()[0]}"
         moved = _git(repo.root, "update-ref", "-m", reflog, ref, new, commit, writes=True, seconds=_HOOK_SECONDS)
         if moved.code != 0 and _git(repo.root, "rev-parse", "-q", "--verify", ref).text != new:
-            raise _failure(moved, repo.root, "state_changed")
+            raise _failure(moved, "state_changed")
         # The commit is made. If Windows keeps the index open, the files only show as staged changes.
         with contextlib.suppress(OSError):
             put_index()
-    # The commit is made, so the answer must have its id, also when the guard refuses this last step.
-    with contextlib.suppress(Exception):
-        _hook(repo, "post-commit", repo.git_dir / "index")
+    _late_hook(repo, "post-commit")
     return ActionResult(branch, new)
 
 
@@ -1644,7 +1793,7 @@ def _chosen_entries(repo: _Repo, files: Mapping[str, str]) -> bytes:
         stored = _git(
             repo.root, "hash-object", "-w", "--stdin", f"--path={path}", writes=True, data=data, seconds=_HOOK_SECONDS
         )
-        added.append(f"{mode} {_must(stored, repo.root).text}\t{path}\0")
+        added.append(f"{mode} {_must(stored).text}\t{path}\0")
     return "".join([*deleted, *added]).encode("utf-8", "surrogateescape")
 
 
@@ -1679,10 +1828,10 @@ def _build_tree(repo: _Repo, commit: str, entries: bytes, index: Path) -> str:
         GitActionError: When the files do not fit, or the tree is the same as before.
     """
     extra = {"GIT_INDEX_FILE": str(index)}
-    _must(_git(repo.root, "read-tree", commit, extra=extra), repo.root)
-    _must(_git(repo.root, "update-index", "-z", "--index-info", extra=extra, data=entries), repo.root)
+    _must(_git(repo.root, "read-tree", commit, extra=extra))
+    _must(_git(repo.root, "update-index", "-z", "--index-info", extra=extra, data=entries))
     tree = _write_tree(repo, index)
-    if tree == _must(_git(repo.root, "rev-parse", f"{commit}^{{tree}}"), repo.root).text:
+    if tree == _must(_git(repo.root, "rev-parse", f"{commit}^{{tree}}")).text:
         raise GitActionError("nothing_to_commit")
     return tree
 
@@ -1699,7 +1848,7 @@ def _write_tree(repo: _Repo, index: Path) -> str:
     """
     # In a partial clone, Git would fetch each file that is not on the computer without ``--missing-ok``.
     done = _git(repo.root, "write-tree", "--missing-ok", extra={"GIT_INDEX_FILE": str(index)})
-    return _must(done, repo.root).text
+    return _must(done).text
 
 
 def _write_commit(repo: _Repo, parent: str, tree: str, message: str, index: Path) -> str:
@@ -1724,7 +1873,7 @@ def _write_commit(repo: _Repo, parent: str, tree: str, message: str, index: Path
     _hook(repo, "commit-msg", index, str(file))
     with file.open("rb") as source:
         final = source.read(MAX_MESSAGE_CHARS * 8)
-    final = _must(_git(repo.root, "stripspace", data=final), repo.root).out
+    final = _must(_git(repo.root, "stripspace", data=final)).out
     if not final.strip():
         raise GitActionError("bad_message")
     sign = _git(repo.root, "config", "--type=bool", "--get", "commit.gpgsign").text == "true"
@@ -1732,7 +1881,7 @@ def _write_commit(repo: _Repo, parent: str, tree: str, message: str, index: Path
     done = _git(repo.root, *command, writes=True, data=final)
     if done.code != 0:
         no_identity = re.search(r"tell me who you are|user\.useConfigOnly|empty ident|no email was given", done.err)
-        raise _failure(done, repo.root, "no_identity" if no_identity else "signing_failed" if sign else "git_failed")
+        raise _failure(done, "no_identity" if no_identity else "signing_failed" if sign else "git_failed")
     return done.text
 
 
@@ -1797,7 +1946,7 @@ def _ask_remote(
     question = ("ls-remote", "--symref", name, "HEAD", ref)
     done = _git(repo.root, *question, writes=True, settings=settings, seconds=seconds)
     if done.code != 0:
-        raise _network_failure(done, repo.root)
+        raise _network_failure(done)
     commit = None
     for line in done.text.splitlines():
         value, _, found = line.partition("\t")
@@ -1811,21 +1960,25 @@ def _ask_remote(
     return commit
 
 
-def pull(folder: str | os.PathLike[str], expected: Expected) -> ActionResult:
+def pull(folder: str | os.PathLike[str], expected: Expected, agent_works: AgentCheck) -> ActionResult:
     """Get the new commits of the remote branch, only when no merge is necessary.
 
     Args:
         folder: The top folder of the repository.
         expected: What the person saw.
+        agent_works: Tells whether an agent works in the folder now.
 
     Returns:
         The branch and its commit.
 
     Raises:
-        GitActionError: When both sides have new commits, a file would be overwritten, or the remote does not answer.
+        GitActionError: When both sides have new commits, an agent works, a file would be overwritten, or the remote
+            does not answer.
     """
     repo = _open(folder)
     branch, commit = _check(repo, expected)
+    if agent_works():
+        raise GitActionError("agent_working")
     root = repo.root
     upstream = _upstream(repo)
     _check_branch_name(root, upstream)
@@ -1842,20 +1995,47 @@ def pull(folder: str | os.PathLike[str], expected: Expected) -> ActionResult:
     if done.code != 0 or found.code != 0:
         if "couldn't find remote ref" in done.err:
             raise GitActionError("no_remote_branch")
-        raise _network_failure(done, root)
+        raise _network_failure(done)
     new = found.text
     if _git(root, "merge-base", "--is-ancestor", new, commit).code == 0:
         return ActionResult(branch, commit, changed=False)
     if _git(root, "merge-base", "--is-ancestor", commit, new).code != 0:
         raise GitActionError("diverged")
     _check(_open(folder), expected)
+    # The fetch can take minutes.
+    if agent_works():
+        raise GitActionError("agent_working")
     # These win over ``branch.<name>.mergeOptions`` and ``merge.autoStash``.
     options = ("--ff-only", "--no-squash", "--commit", "--no-autostash", "--no-overwrite-ignore", "--no-stat")
-    done = _git(root, "merge", *options, new, writes=True, seconds=_HOOK_SECONDS)
+    done = _git_without_hooks(repo, "merge", *options, new)
     after = _open(folder)
     if (after.branch, after.commit) != (branch, new):
-        raise _failure(done, root, "local_changes" if _OVERWRITE.search(done.err) else "git_failed")
+        raise _failure(done, "local_changes" if _OVERWRITE.search(done.err) else "git_failed")
+    _late_hook(repo, "post-merge", "0")
     return ActionResult(branch, new)
+
+
+def _set_upstream(repo: _Repo, branch: str) -> bool | None:
+    """Give a pushed branch its upstream, as a first push at the desk does.
+
+    Args:
+        repo: The repository.
+        branch: The pushed branch.
+
+    Returns:
+        True when it has a new upstream. ``None`` when it had one, or when a pull reads another remote.
+    """
+    if repo.push is None or repo.pull is None or repo.push.name != repo.pull.name:
+        return None
+    if f"branch.{branch}.merge" in repo.config:
+        return None
+    pairs = ((f"branch.{branch}.remote", repo.push.name), (f"branch.{branch}.merge", f"refs/heads/{branch}"))
+    # The push is done, so the answer must say so, also when the guard refuses this step.
+    with contextlib.suppress(Exception):
+        for key, value in pairs:
+            _must(_git(repo.root, "config", "--local", key, value, writes=True))
+        return True
+    return None
 
 
 def push(folder: str | os.PathLike[str], expected: Expected) -> ActionResult:
@@ -1878,19 +2058,20 @@ def push(folder: str | os.PathLike[str], expected: Expected) -> ActionResult:
     present = _ask_remote(repo, name, settings, branch)
     if present == commit and repo.push is not None:
         _git(repo.root, "update-ref", f"refs/remotes/{repo.push.name}/{branch}", commit, writes=True)
-        return ActionResult(branch, commit, changed=False)
+        return ActionResult(branch, commit, changed=False, upstream=_set_upstream(repo, branch))
     options = ("--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no", "--no-signed")
     command = ("push", *options, "--no-progress", name, f"{commit}:refs/heads/{branch}")
     done = _git(repo.root, *command, writes=True, settings=(*_PUSH_SETTINGS, *settings), seconds=_HOOK_SECONDS)
     if done.code != 0:
-        # The hook of the user gets the random name, and the person must not see it.
-        text = f"{done.text}\n{done.err}".replace(name, "the remote")
-        if "[remote rejected]" in text:
-            raise GitActionError("remote_refused", _clean(text, repo.root))
-        if "[rejected]" in text:
+        if done.hook_failed:
+            raise GitActionError("hook_failed")
+        # The refusals are in the output, and the failures of the network in the errors.
+        if "[remote rejected]" in done.text:
+            raise GitActionError("remote_refused")
+        if "[rejected]" in done.text:
             raise GitActionError("remote_moved")
-        raise _network_failure(_Done(done.code, b"", text), repo.root)
-    return ActionResult(branch, commit)
+        raise _network_failure(done)
+    return ActionResult(branch, commit, upstream=_set_upstream(repo, branch))
 
 
 def _urls(repo: _Repo) -> tuple[str, ...]:
@@ -1947,7 +2128,9 @@ def _github_failure(error: RepoFetchError) -> GitActionError:
         return GitActionError("drafts_not_supported")
     if _OFFLINE.search(text) or "error connecting to" in text:
         return GitActionError("no_connection")
-    return GitActionError("pull_request_failed", _clean(text))
+    if isinstance(error, git_access.PullRequestExistsError) or "already exists" in text:
+        return GitActionError("pull_request_exists")
+    return GitActionError("pull_request_failed")
 
 
 def open_pull_request(
@@ -1959,7 +2142,7 @@ def open_pull_request(
     base: str | None,
     draft: bool,
 ) -> PullRequest:
-    """Open a pull request for the present branch, or return the one that is open.
+    """Open a pull request for the present branch.
 
     Args:
         folder: The top folder of the repository.
@@ -1973,7 +2156,7 @@ def open_pull_request(
         The pull request.
 
     Raises:
-        GitActionError: When the commit is not on GitHub, or GitHub refuses the request.
+        GitActionError: When the commit is not on GitHub, the branch has an open pull request, or GitHub refuses it.
     """
     title = _text(title, MAX_TITLE_CHARS, lines=False)
     body = _text(body, MAX_BODY_CHARS, lines=True)
@@ -1994,7 +2177,7 @@ def open_pull_request(
         pass
     try:
         opened = git_access.open_pull_request(
-            repository, head=branch, base_branch=base, title=title, body=body, draft=draft
+            repository, head=branch, base_branch=base, title=title, body=body, draft=draft, reuse=False
         )
     except RepoFetchError as error:
         raise _github_failure(error) from error
