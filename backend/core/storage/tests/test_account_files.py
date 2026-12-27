@@ -24,9 +24,11 @@ from core.service_gateway.agents.web_skills import (
 )
 from core.storage import account_files
 from core.storage.account_files import (
+    EXPORT_PREFIX,
     SKILL_PREFIX,
     account_store,
     move_skill_archives,
+    new_key,
     read_skill_archive,
     sweep_orphans,
 )
@@ -271,6 +273,51 @@ def test_the_sweep_deletes_what_an_unknown_commit_and_a_failed_delete_left(
     assert sweep_orphans(engine) == 2
     assert _texts(engine) == {skill_id: "One"}
     assert store.list("") == [_rows(engine)[0][1]]
+
+
+def test_a_foreign_file_does_not_stop_the_sweep(
+    engine: Engine, store: LocalObjectStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A file without a write time in its name stays, with a warning. The orphans of both folders go."""
+    monkeypatch.setattr(account_files, "ORPHAN_SECONDS", 0)
+    foreign = [f"{SKILL_PREFIX}.DS_Store", f"{EXPORT_PREFIX}notes.txt"]
+    for key in (*foreign, new_key(SKILL_PREFIX), new_key(EXPORT_PREFIX)):
+        store.put(key, b"x")
+    assert sweep_orphans(engine) == 2
+    assert store.list("") == sorted(foreign)
+    assert all(key in caplog.text for key in foreign)
+
+
+def test_a_failed_delete_does_not_stop_the_sweep(
+    engine: Engine, store: LocalObjectStore, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The later objects of both folders go now, and the next sweep deletes the one that failed."""
+    monkeypatch.setattr(account_files, "ORPHAN_SECONDS", 0)
+    keys = [new_key(SKILL_PREFIX), new_key(SKILL_PREFIX), new_key(EXPORT_PREFIX)]
+    for key in keys:
+        store.put(key, b"x")
+    locked = min(keys[:2])
+    delete = store.delete
+
+    def fail_one(key: str) -> None:
+        """Fail for one object.
+
+        Args:
+            key: The object.
+
+        Raises:
+            OSError: For the locked object.
+        """
+        if key == locked:
+            raise OSError("locked")
+        delete(key)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "delete", fail_one)
+        assert sweep_orphans(engine) == 2
+    assert store.list("") == [locked]
+    assert locked in caplog.text
+    assert sweep_orphans(engine) == 1
 
 
 @pytest.mark.parametrize("step", ["put", "stored", "get", "commit", "committed"])

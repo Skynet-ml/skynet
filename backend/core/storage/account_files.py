@@ -222,13 +222,26 @@ def sweep_orphans(engine: Any) -> int:
         if isinstance(store, LocalObjectStore):
             store.delete_partial(prefix, ORPHAN_SECONDS)
         # The list comes before the rows: a row that a write commits in between is then seen.
-        old = [key for key in store.list(prefix) if int(key.removeprefix(prefix).partition("-")[0]) < limit]
+        old = []
+        for key in store.list(prefix):
+            try:
+                written_ns = int(key.removeprefix(prefix).partition("-")[0])
+            except ValueError:
+                logger.warning("The sweep skips %s, because its name does not start with a time", key)
+                continue
+            if written_ns < limit:
+                old.append(key)
         if not old:
             continue
         with Session(engine) as session:
             named = set(session.scalars(select(column).where(column.is_not(None))))
         for key in old:
-            if key not in named:
+            if key in named:
+                continue
+            try:
                 store.delete(key)
-                deleted += 1
+            except Exception:
+                logger.warning("Could not delete the orphan %s; the next sweep tries again", key, exc_info=True)
+                continue
+            deleted += 1
     return deleted

@@ -12,6 +12,7 @@ this process: the bucket, or in local mode (the Mac app) a folder (SKY-977).
 from __future__ import annotations
 
 import io
+import logging
 import os
 import tempfile
 import time
@@ -29,6 +30,8 @@ except ImportError:
     boto3 = None
     TransferConfig = None
     BotoConfig = None
+
+logger = logging.getLogger(__name__)
 
 # S3 takes at most 10,000 parts, so a streamed object can have up to 78 GiB.
 _PART_BYTES = 8 * 1024 * 1024
@@ -209,6 +212,10 @@ class LocalObjectStore:
                     path.unlink(missing_ok=True)
             except FileNotFoundError:
                 continue
+            except OSError:
+                logger.warning(
+                    "Could not delete the half-written file %s; the next sweep tries again", path, exc_info=True
+                )
 
 
 class S3ObjectStore:

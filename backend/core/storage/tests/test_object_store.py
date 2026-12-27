@@ -240,3 +240,34 @@ def test_an_s3_link_names_the_file_and_its_end(monkeypatch: pytest.MonkeyPatch) 
     assert query["X-Amz-Expires"] == "60"
     assert query["response-content-disposition"] == 'attachment; filename="my.zip"'
     assert query["response-content-type"] == "application/zip"
+
+
+def test_a_locked_partial_file_does_not_stop_the_cleanup(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The other half-written files go, and the log names the file that stays."""
+    store = LocalObjectStore(tmp_path)
+    crashed = [tmp_path / "exports" / f".put-{name}" for name in "abc"]
+    crashed[0].parent.mkdir()
+    for path in crashed:
+        path.write_bytes(b"half")
+        os.utime(path, (0, 0))
+    unlink = Path.unlink
+    calls: list[Path] = []
+
+    def locked_once(path: Path, missing_ok: bool = False) -> None:
+        """Fail for the first file, in the order of the folder.
+
+        Args:
+            path: The file.
+            missing_ok: As in ``Path.unlink``.
+
+        Raises:
+            PermissionError: For the first file.
+        """
+        calls.append(path)
+        if len(calls) == 1:
+            raise PermissionError("locked")
+        unlink(path, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", locked_once)
+    store.delete_partial("exports/", 3600)
+    assert [path for path in crashed if path.exists()] == [calls[0]]
