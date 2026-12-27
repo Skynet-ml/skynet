@@ -15,6 +15,7 @@ from ..catalog import (
     FAILED,
     FINISHED,
     INBOX,
+    IOS,
     PHONE_PAIRED,
     PRODUCT_NEWS,
     SECURITY_EVENTS,
@@ -117,17 +118,18 @@ def test_stored_opt_outs_win_over_the_chrome_default() -> None:
 
 def test_product_news_is_forced_inbox_only() -> None:
     """No stored grid can route product news outside the inbox."""
-    grid = merge_grid({PRODUCT_NEWS: {"email": True, "inbox": False}})
+    grid = merge_grid({PRODUCT_NEWS: {"email": True, "inbox": False, "ios": True}})
 
-    assert grid[PRODUCT_NEWS] == {"inbox": True, "email": False, "chrome": False, "slack": False}
+    assert grid[PRODUCT_NEWS] == {"inbox": True, "email": False, "chrome": False, "slack": False, "ios": False}
 
 
 def test_a_security_notice_has_no_grid_row_and_no_preference_hides_it() -> None:
     """A stored row cannot turn the notice off or send it to another channel, also one that comes later."""
-    settings = NotificationSettings(grid=merge_grid({PHONE_PAIRED: {"inbox": False, "email": True}}))
+    settings = NotificationSettings(grid=merge_grid({PHONE_PAIRED: {"inbox": False, "email": True, "ios": True}}))
     assert PHONE_PAIRED not in settings.grid
     assert settings.any_enabled(PHONE_PAIRED)
     assert settings.enabled(PHONE_PAIRED, INBOX) is True
+    assert IOS in grid_channels()
     assert not any(
         settings.enabled(PHONE_PAIRED, channel) for channel in (*grid_channels(), "later") if channel != INBOX
     )
@@ -154,3 +156,12 @@ def test_hold_and_held_channel_cleaning() -> None:
 def test_unconfigured_engine_falls_back_to_defaults() -> None:
     """Without storage the settings are the defaults, never an error."""
     assert notification_settings("anyone@example.com") == NotificationSettings()
+
+
+def test_the_iphone_follows_the_chrome_defaults() -> None:
+    """A phone gets the events that matter at once, and a stored opt-out wins."""
+    assert {event: row[IOS] for event, row in DEFAULT_GRID.items()} == {
+        event: row[CHROME] for event, row in DEFAULT_GRID.items()
+    }
+    assert merge_grid({FINISHED: {IOS: False}})[FINISHED][IOS] is False
+    assert clean_held_channels(["ios", "email"]) == (EMAIL, IOS)

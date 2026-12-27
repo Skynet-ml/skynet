@@ -160,6 +160,7 @@
     "auth.not_configured": "Backend authentication is not configured.",
     "auth.desktop_token_not_allowed": "The desktop app link cannot do this action. Do it on the {term.appName} website.",
     "auth.phone_route_not_allowed": "The iPhone app cannot do this action. Do it on the {term.appName} website.",
+    "auth.phone_session_required": "Only the iPhone app can do this action.",
     "desktop.scope_missing": "The desktop app link does not have the {scope} permission. Link the desktop app again.",
     "desktop.browser_approval_required": "Phone control needs your approval in the browser. Sign in with the browser.",
     "remote.computer_limit": "You can use phone control on at most {limit} computers. Remove a signed-in computer first.",

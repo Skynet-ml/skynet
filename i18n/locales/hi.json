@@ -269,6 +269,7 @@
     "auth.not_configured": "बैकएंड प्रमाणीकरण कॉन्फ़िगर नहीं किया गया है।",
     "auth.desktop_token_not_allowed": "डेस्कटॉप ऐप का लिंक यह कार्य नहीं कर सकता। इसे {term.appName} वेबसाइट पर करें।",
     "auth.phone_route_not_allowed": "iPhone ऐप यह कार्य नहीं कर सकता। इसे {term.appName} वेबसाइट पर करें।",
+    "auth.phone_session_required": "केवल iPhone ऐप यह कार्य कर सकता है।",
     "desktop.scope_missing": "डेस्कटॉप ऐप के लिंक के पास {scope} अनुमति नहीं है। डेस्कटॉप ऐप को फिर से लिंक करें।",
     "desktop.browser_approval_required": "फ़ोन से नियंत्रण के लिए ब्राउज़र में आपकी मंज़ूरी चाहिए। ब्राउज़र से साइन इन करें।",
     "remote.computer_limit": "आप अधिकतम {limit} कंप्यूटरों पर फ़ोन से नियंत्रण का उपयोग कर सकते हैं। पहले कोई साइन-इन किया हुआ कंप्यूटर हटाएँ।",

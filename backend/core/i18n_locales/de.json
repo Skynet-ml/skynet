@@ -269,6 +269,7 @@
     "auth.not_configured": "Die Backend-Authentifizierung ist nicht konfiguriert.",
     "auth.desktop_token_not_allowed": "Die Verknüpfung der Desktop-App kann diese Aktion nicht ausführen. Führen Sie sie auf der {term.appName}-Website aus.",
     "auth.phone_route_not_allowed": "Die iPhone-App kann diese Aktion nicht ausführen. Führen Sie sie auf der {term.appName}-Website aus.",
+    "auth.phone_session_required": "Nur die iPhone-App kann diese Aktion ausführen.",
     "desktop.scope_missing": "Der Verknüpfung der Desktop-App fehlt die Berechtigung {scope}. Verknüpfen Sie die Desktop-App erneut.",
     "desktop.browser_approval_required": "Die Steuerung per Telefon braucht Ihre Zustimmung im Browser. Melden Sie sich über den Browser an.",
     "remote.computer_limit": "Sie können die Steuerung per Telefon auf höchstens {limit} Computern nutzen. Entfernen Sie zuerst einen angemeldeten Computer.",

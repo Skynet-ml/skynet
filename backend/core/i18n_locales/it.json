@@ -269,6 +269,7 @@
     "auth.not_configured": "L'autenticazione del backend non è configurata.",
     "auth.desktop_token_not_allowed": "Il collegamento dell'app desktop non può eseguire questa azione. Eseguila sul sito di {term.appName}.",
     "auth.phone_route_not_allowed": "L'app per iPhone non può eseguire questa azione. Eseguila sul sito di {term.appName}.",
+    "auth.phone_session_required": "Solo l'app per iPhone può eseguire questa azione.",
     "desktop.scope_missing": "Il collegamento dell'app desktop non ha l'autorizzazione {scope}. Collega di nuovo l'app desktop.",
     "desktop.browser_approval_required": "Il controllo dal telefono richiede la tua approvazione nel browser. Accedi con il browser.",
     "remote.computer_limit": "Puoi usare il controllo dal telefono su un massimo di {limit} computer. Rimuovi prima un computer connesso.",
