@@ -1,0 +1,39 @@
+{
+  "user_message": "Hello",
+  "transcript": {
+    "state": "done",
+    "conversation": {
+      "id": "c-unknown",
+      "title": "Hello"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Hello"
+      },
+      {
+        "role": "assistant",
+        "text": "Hi there.",
+        "tools": [
+          {
+            "id": "j1",
+            "tool": "read_file",
+            "status": "done",
+            "arguments": {
+              "path": "add.py"
+            },
+            "result": "2"
+          }
+        ],
+        "model": "acme/large",
+        "stats": {
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cents": 0.4,
+          "duration_ms": 4200
+        }
+      }
+    ]
+  }
+}

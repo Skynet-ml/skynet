@@ -418,6 +418,21 @@ def _read_phone_name(value: object) -> str:
     return value
 
 
+def read_phone_name(value: object) -> str:
+    """Read a phone name in the only form that a pairing accepts, for a caller outside this package.
+
+    Args:
+        value: The name.
+
+    Returns:
+        The same name.
+
+    Raises:
+        RemoteControlError: ``malformed`` for every other form.
+    """
+    return _read_phone_name(value)
+
+
 def _is_refused_in_name(character: str) -> bool:
     """Tell if a phone name must not hold a character.
 

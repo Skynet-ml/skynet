@@ -39,6 +39,7 @@ import {
   hostedRouteOpen,
   isHostedPath,
   resolveSource,
+  sourceKey,
 } from "@/shared/lib/api-route";
 import type { ApiSource } from "@/shared/lib/api-route";
 // A cycle (use-linked-account imports this module), safe because both sides
@@ -1027,6 +1028,52 @@ export function removeDesktopLink(linkId: string) {
   });
 }
 
+/** A phone that is paired with a computer for phone control. */
+export interface PairedPhone {
+  id: string;
+  name: string;
+  created_at: string;
+  /** True after a removal that the computer did not confirm yet. */
+  removed: boolean;
+  /** True when nobody removed the phone, but its sign-in ended. */
+  signed_out: boolean;
+}
+
+/** A computer with phone control and its paired phones. */
+export interface PhoneControlComputer {
+  id: string;
+  /** Names the computer in a removal. */
+  removal_id: string;
+  name: string;
+  platform: "mac" | "windows";
+  enabled: boolean;
+  /** True when the sign-in of the computer ended. */
+  signed_out: boolean;
+  /** True for a removed computer that did not delete its phones yet. It leaves the list after 24 hours. */
+  removed: boolean;
+  last_seen_at: string;
+  phones: PairedPhone[];
+}
+
+/** List the computers with phone control of the caller, each with its paired phones. */
+export function listPhoneControlComputers() {
+  return request<PhoneControlComputer[]>("/remote-control/devices");
+}
+
+/** Remove a computer from phone control. It ends all its pairings; the computer stays signed in. */
+export function removePhoneControlComputer(removalId: string) {
+  return request<void>(`/remote-control/computers/${encodeURIComponent(removalId)}`, {
+    method: "DELETE",
+  });
+}
+
+/** Remove a paired phone. The server stops it at once; the computer confirms it later. */
+export function removePairedPhone(phoneId: string) {
+  return request<void>(`/remote-control/phones/${encodeURIComponent(phoneId)}`, {
+    method: "DELETE",
+  });
+}
+
 /** Stop a linked Google or GitHub account from signing in to the caller's account. */
 export function unlinkIdentity(provider: string) {
   return request<{ ok: boolean }>(`/auth/security/identities/${encodeURIComponent(provider)}`, {
@@ -1126,11 +1173,17 @@ export type NotificationEventType =
   | "new_best"
   | "stuck"
   | "shared"
-  | "product_news";
-export type NotificationChannel = "inbox" | "email" | "chrome" | "slack";
+  | "approval_needed"
+  | "question"
+  | "answer_ready"
+  | "product_news"
+  | "phone_paired";
+/** An event with a row in the preference grid. A paired phone is a security notice, so it has no switch. */
+export type NotificationGridEvent = Exclude<NotificationEventType, "phone_paired">;
+export type NotificationChannel = "inbox" | "email" | "chrome" | "slack" | "ios";
 /** The channels a non-urgent event may wait on before it goes out. */
 export type NotificationHeldChannel = Exclude<NotificationChannel, "inbox">;
-type NotificationGrid = Record<NotificationEventType, Record<NotificationChannel, boolean>>;
+type NotificationGrid = Record<NotificationGridEvent, Record<NotificationChannel, boolean>>;
 
 export interface NotificationPreferences {
   /** Event type -> channel -> on. */
@@ -1141,11 +1194,13 @@ export interface NotificationPreferences {
   held_channels: NotificationHeldChannel[];
   stuck_fraction: number;
   budget_alert_fraction: number;
+  /** Whether the server can send to an iPhone; an older server does not say. */
+  ios_configured?: boolean;
 }
 
 export interface NotificationPreferencesPatch {
   /** Only the cells to change. */
-  grid?: Partial<Record<NotificationEventType, Partial<Record<NotificationChannel, boolean>>>>;
+  grid?: Partial<Record<NotificationGridEvent, Partial<Record<NotificationChannel, boolean>>>>;
   hold_minutes?: number;
   held_channels?: NotificationHeldChannel[];
 }
@@ -1165,9 +1220,9 @@ export function updateNotificationPreferences(patch: NotificationPreferencesPatc
 
 export interface LocalNotificationChannels {
   /** Delivery channel -> whether this Mac can deliver on it now. */
-  channels: Record<NotificationHeldChannel | "macos", boolean>;
+  channels: Record<Exclude<NotificationHeldChannel, "ios"> | "macos", boolean>;
   /** Event type -> whether it shows as a macOS notification. */
-  macos: Record<NotificationEventType, boolean>;
+  macos: Record<NotificationGridEvent, boolean>;
   /** Whether non-urgent macOS notifications wait the hold. */
   macos_held: boolean;
 }
@@ -1197,7 +1252,7 @@ export async function getLocalNotificationChannels(): Promise<LocalNotificationC
 }
 
 /** Change macOS cells in the Mac app; untouched cells keep their value. */
-export function updateLocalMacosCells(grid: Partial<Record<NotificationEventType, boolean>>) {
+export function updateLocalMacosCells(grid: Partial<Record<NotificationGridEvent, boolean>>) {
   return request<LocalNotificationChannels>("/local/notifications/macos", {
     method: "PATCH",
     body: JSON.stringify({ grid }),
@@ -1690,6 +1745,8 @@ interface NotificationFacts {
   /** A share's kind: an invite, a role change or an ownership transfer. */
   kind?: "invite" | "role" | "transfer" | null;
   role?: string | null;
+  /** The name of a phone that was paired. */
+  phone?: string | null;
 }
 
 export interface NotificationItem {
@@ -1718,7 +1775,8 @@ export interface NotificationUnreadCounts {
 
 /** One page of the inbox, newest first. Never cached: it is polled. */
 export function listNotifications(tab: NotificationTab, cursor?: string | null) {
-  const q = new URLSearchParams({ tab });
+  // The server hides the chat events from a Mac app that does not say that it can show them.
+  const q = new URLSearchParams({ tab, chat_events: "true" });
   if (cursor) q.set("cursor", cursor);
   const source = inboxSource();
   return inboxRequest<NotificationPage>(`/notifications?${q.toString()}`, undefined, source).then(
@@ -1727,9 +1785,12 @@ export function listNotifications(tab: NotificationTab, cursor?: string | null) 
       return {
         ...page,
         items: page.items.map((item) => {
-          if (!item.link?.startsWith("/optimizations/")) return item;
+          if (!item.link) return item;
           const link = new URL(item.link, "https://skynet.invalid");
-          link.searchParams.set("source", "hosted");
+          const chat = link.pathname === "/chat" ? link.searchParams.get("chat") : null;
+          if (chat) link.searchParams.set("chat", sourceKey("hosted", chat));
+          else if (item.link.startsWith("/optimizations/")) link.searchParams.set("source", "hosted");
+          else return item;
           return { ...item, link: `${link.pathname}${link.search}${link.hash}` };
         }),
       };
@@ -1738,7 +1799,7 @@ export function listNotifications(tab: NotificationTab, cursor?: string | null) 
 }
 
 export function getNotificationUnreadCount() {
-  return inboxRequest<NotificationUnreadCounts>("/notifications/unread-count");
+  return inboxRequest<NotificationUnreadCounts>("/notifications/unread-count?chat_events=true");
 }
 
 export function markNotificationRead(id: string) {

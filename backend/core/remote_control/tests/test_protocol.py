@@ -295,7 +295,8 @@ def test_no_label_starts_with_another_one() -> None:
     """Bytes for one purpose are never bytes for another one."""
     source = "".join(path.read_text(encoding="utf-8") for path in Path(protocol.__file__).parent.glob("*.py"))
     labels = sorted(set(re.findall(r'"skynet-remote/([^"]+)"', source)))
-    assert len(labels) == 18
+    # The 18 labels between a phone and the computer, and the one that registers the computer key at the server.
+    assert len(labels) == 19
     assert not any(b.startswith(a) for a in labels for b in labels if a != b)
 
 

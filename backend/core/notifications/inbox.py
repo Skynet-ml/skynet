@@ -5,25 +5,27 @@ from __future__ import annotations
 import base64
 import binascii
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Any, Literal, cast
 
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import CursorResult, and_, func, or_, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.elements import ColumnElement
 
 from ..storage.models import NotificationModel
-from .catalog import EVENT_TYPES, FOCUSED_EVENTS, PRODUCT_NEWS
+from .catalog import CHAT_EVENTS, EVENT_TYPES, FOCUSED_EVENTS, PRODUCT_NEWS, SECURITY_EVENTS
 from .news import live_news_keys
 
 InboxTab = Literal["focused", "everything"]
 
 
-def _tab_filter(username: str, tab: InboxTab) -> list[ColumnElement[bool]]:
+def _tab_filter(username: str, tab: InboxTab, chat_events: bool = True) -> list[ColumnElement[bool]]:
     """Return the WHERE clauses selecting one user's visible items on a tab.
 
     Args:
         username: Inbox owner.
         tab: ``focused`` or ``everything``.
+        chat_events: False leaves out ``CHAT_EVENTS`` and ``SECURITY_EVENTS``, which an old Mac app cannot show.
+            An app that knows the chat events shows a plain line for any other new type.
 
     Returns:
         SQL conditions to AND together. Product news shows only while its
@@ -36,6 +38,8 @@ def _tab_filter(username: str, tab: InboxTab) -> list[ColumnElement[bool]]:
         NotificationModel.event_type.in_(EVENT_TYPES),
         or_(NotificationModel.event_type != PRODUCT_NEWS, NotificationModel.dedupe_key.in_(live_news_keys())),
     ]
+    if not chat_events:
+        clauses.append(NotificationModel.event_type.not_in(sorted(CHAT_EVENTS | SECURITY_EVENTS)))
     if tab == "focused":
         clauses.append(NotificationModel.event_type.in_(sorted(FOCUSED_EVENTS)))
     return clauses
@@ -86,7 +90,7 @@ def decode_cursor(cursor: str) -> tuple[datetime, str] | None:
 
 
 def list_page(
-    session: Session, username: str, tab: InboxTab, cursor: str | None, limit: int
+    session: Session, username: str, tab: InboxTab, cursor: str | None, limit: int, *, chat_events: bool = True
 ) -> tuple[list[NotificationModel], str | None]:
     """Return one page of a tab, newest first.
 
@@ -96,11 +100,12 @@ def list_page(
         tab: ``focused`` or ``everything``.
         cursor: Cursor from the previous page, or ``None`` for the first page.
         limit: Page size.
+        chat_events: As in :func:`_tab_filter`.
 
     Returns:
         ``(rows, next_cursor)``; ``next_cursor`` is ``None`` on the last page.
     """
-    query = select(NotificationModel).where(*_tab_filter(username, tab))
+    query = select(NotificationModel).where(*_tab_filter(username, tab, chat_events))
     position = decode_cursor(cursor) if cursor else None
     if position is not None:
         created, row_id = position
@@ -120,12 +125,13 @@ def list_page(
     return rows, None
 
 
-def unread_counts(session: Session, username: str) -> dict[str, int]:
+def unread_counts(session: Session, username: str, *, chat_events: bool = True) -> dict[str, int]:
     """Count unread items per tab.
 
     Args:
         session: Open session.
         username: Inbox owner.
+        chat_events: As in :func:`_tab_filter`.
 
     Returns:
         ``{"focused": n, "everything": m}``.
@@ -136,7 +142,7 @@ def unread_counts(session: Session, username: str) -> dict[str, int]:
             func.count().filter(NotificationModel.event_type.in_(sorted(FOCUSED_EVENTS))),
         )
         .select_from(NotificationModel)
-        .where(*_tab_filter(username, "everything"), NotificationModel.read_at.is_(None))
+        .where(*_tab_filter(username, "everything", chat_events), NotificationModel.read_at.is_(None))
     ).one()
     return {"focused": focused, "everything": everything}
 
@@ -165,6 +171,34 @@ def mark_read(session: Session, username: str, notification_id: str, now: dateti
         row.read_at = now or datetime.now(UTC)
         session.commit()
     return True
+
+
+def mark_chat_read(
+    session: Session, username: str, link: str, dedupe_key: str | None = None, now: datetime | None = None
+) -> int:
+    """Mark what a chat told the user as read, which also drops its held sends.
+
+    Args:
+        session: Open session; committed here.
+        username: Inbox owner.
+        link: The chat's link, as its items hold it.
+        dedupe_key: Only this item; ``None`` marks every item of the chat.
+        now: Clock override for tests.
+
+    Returns:
+        The number of items marked.
+    """
+    clauses = [
+        NotificationModel.username == username,
+        NotificationModel.event_type.in_(sorted(CHAT_EVENTS)),
+        NotificationModel.link == link,
+        NotificationModel.read_at.is_(None),
+    ]
+    if dedupe_key is not None:
+        clauses.append(NotificationModel.dedupe_key == dedupe_key)
+    result = session.execute(update(NotificationModel).where(*clauses).values(read_at=now or datetime.now(UTC)))
+    session.commit()
+    return int(cast(CursorResult[Any], result).rowcount or 0)
 
 
 def mark_all_read(session: Session, username: str, tab: InboxTab, now: datetime | None = None) -> int:
