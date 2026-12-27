@@ -1494,7 +1494,12 @@ async def test_slow_phone_skips_output_and_stays(world: World) -> None:  # noqa:
             most = max(most, connection.unsent_bytes())
 
     producer = asyncio.create_task(produce())
-    await until(lambda: connection.unsent_bytes() > bridge_module.DIRECT_ROOM_BYTES)
+    # Above the limit and still: until then the system takes more bytes, and the producer goes on.
+    before = -1
+    async with asyncio.timeout(20):
+        while (now := connection.unsent_bytes()) <= bridge_module.DIRECT_ROOM_BYTES or now != before:
+            before = now
+            await asyncio.sleep(0.2)
     stopped = sent
     made += 1_000
     await asyncio.sleep(0.3)
