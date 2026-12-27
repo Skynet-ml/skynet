@@ -722,6 +722,32 @@ struct ChatComposerTests {
         return composer
     }
 
+    /// The first send arrived and its turn ended, but no answer came and the chat cannot load.
+    @Test func answersThatArrivedAreNotAskedAgain() async throws {
+        let composer = await questioned()
+        composer.pick("SQLite", question: 0)
+        composer.pick("Unit", question: 1)
+        let charges = server.charges
+        server.routes["/agent/conversations/c-1"] = { _ in (500, .null) }
+        server.fault = .losesReply
+        server.faultStays = true
+        await composer.tap()
+        #expect(composer.state.notice == .notConfirmed)
+        #expect(composer.state.question?.isComplete == true)
+        server.finish("SQLite it is.")
+        server.fault = nil
+        await composer.tap()
+        #expect(composer.state.question == nil)
+        #expect(texts(composer).last?.contains("SQLite") == true)
+        #expect(composer.chat.state.rows.last?.content == .ending(.lost))
+        server.routes["/agent/conversations/c-1"] = nil
+        await composer.chat.refresh()
+        await chatEventually("shown") { texts(composer).last == "SQLite it is." }
+        #expect(composer.state.question == nil)
+        #expect(server.charges == charges + 1)
+        composer.stop()
+    }
+
     @Test func theAnswersGoAsTheNextMessage() async throws {
         let composer = await questioned()
         #expect(composer.state.question?.asked.title == "Database")
