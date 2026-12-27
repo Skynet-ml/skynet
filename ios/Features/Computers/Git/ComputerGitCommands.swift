@@ -44,6 +44,13 @@ struct ComputerGitDiff: Equatable, Sendable {
     var text: String
     /// The diff goes on after `text`.
     var isCut: Bool
+
+    /// The lines to show. A file from Windows has a return at the end of each line, and that is not a change.
+    static func lines(of text: String) -> [String] {
+        text.unicodeScalars.split(separator: "\n", omittingEmptySubsequences: false).map { line in
+            String(line.last == "\r" ? line.dropLast() : line).replacing("\t", with: "    ")
+        }
+    }
 }
 
 struct ComputerGitPullRequest: Equatable, Sendable {

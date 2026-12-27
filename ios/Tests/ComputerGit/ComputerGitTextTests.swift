@@ -23,6 +23,10 @@ import Testing
         }
     }
 
+    @Test func aDiffOfAWindowsFileHasNoMarkAtEachLine() {
+        #expect(ComputerGitDiff.lines(of: "@@\r\n-\ta\r\n+b\u{2028}c\n") == ["@@", "-    a", "+b\u{2028}c", ""])
+    }
+
     @Test func suggestsAFreeBranchName() {
         func name(_ title: String, _ existing: [String] = []) -> String {
             ComputerGitBranchName.suggestion(for: title, existing: existing)
