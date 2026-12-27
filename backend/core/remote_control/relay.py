@@ -595,16 +595,23 @@ class RelayStore(Protocol):
         """
         ...
 
-    async def remember(self, key: str, value: str, ttl: int) -> None:
-        """Store a small value for ``ttl`` seconds. A store outside this process encrypts it."""
+    async def remember(self, key: str, value: str, ttl: int, *, name: str = "") -> None:
+        """Store a small value for ``ttl`` seconds. A store outside this process encrypts it.
+
+        Args:
+            key: Where to store it.
+            value: The value.
+            ttl: Its life.
+            name: Names this value, so that :meth:`forget` never deletes a newer one.
+        """
         ...
 
     async def recall(self, key: str) -> str | None:
         """Return a small value, or ``None`` when it is gone."""
         ...
 
-    async def forget(self, key: str) -> None:
-        """Delete a small value."""
+    async def forget(self, key: str, name: str) -> None:
+        """Delete a small value in one step, only when it still has this name."""
         ...
 
 
@@ -729,6 +736,10 @@ for i, key in ipairs(KEYS) do
 end
 return answer
 """
+_LUA_FORGET = """
+local value = redis.call('GET', KEYS[1])
+if value and string.sub(value, 1, #ARGV[1]) == ARGV[1] then redis.call('DEL', KEYS[1]) end
+"""
 _LUA_TAKE = """
 for i, key in ipairs(KEYS) do
   if tonumber(redis.call('GET', key) or 0) + ARGV[3 * i - 2] > tonumber(ARGV[3 * i - 1]) then
@@ -759,6 +770,7 @@ class RedisStore:
         self._put = self._redis.register_script(_LUA_COMMON + _LUA_PUT)
         self._detach = self._redis.register_script(_LUA_DETACH)
         self._take = self._redis.register_script(_LUA_TAKE)
+        self._forget = self._redis.register_script(_LUA_FORGET)
         self._presence = self._redis.register_script(_LUA_PRESENCE)
         self._log_again_at = 0.0
 
@@ -889,18 +901,23 @@ class RedisStore:
             pipe.set(f"{_KEY_PREFIX}{key}:mark", 1, nx=True, ex=ttl)
         return [bool(new) for new in await self._run(pipe.execute())]
 
-    async def remember(self, key: str, value: str, ttl: int) -> None:
+    async def remember(self, key: str, value: str, ttl: int, *, name: str = "") -> None:
         """See :meth:`RelayStore.remember`."""
-        await self._run(self._redis.set(f"{_KEY_PREFIX}{key}", self._encrypt(value), ex=ttl))
+        await self._run(self._redis.set(f"{_KEY_PREFIX}{key}", self._tag(name) + self._encrypt(value), ex=ttl))
 
     async def recall(self, key: str) -> str | None:
         """See :meth:`RelayStore.recall`."""
         value = await self._run(self._redis.get(f"{_KEY_PREFIX}{key}"))
-        return None if value is None else self._decrypt(value)
+        return None if value is None else self._decrypt(value.partition(":")[2])
 
-    async def forget(self, key: str) -> None:
+    @staticmethod
+    def _tag(name: str) -> str:
+        """Return the readable start of a stored value: a keyed hash of its name, for a comparison inside Redis."""
+        return _keyed_hash("name", name) + ":"
+
+    async def forget(self, key: str, name: str) -> None:
         """See :meth:`RelayStore.forget`."""
-        await self._run(self._redis.delete(f"{_KEY_PREFIX}{key}"))
+        await self._run(self._forget(keys=[f"{_KEY_PREFIX}{key}"], args=[self._tag(name)]))
 
 
 def _order(entry_id: str) -> tuple[int, int]:
@@ -961,6 +978,7 @@ class MemoryStore:
         self._clock = clock
         self._boxes: dict[str, _MemoryBox] = {}
         self._values: dict[str, tuple[str, float]] = {}
+        self._names: dict[str, str] = {}
 
     def _find(self, box: str) -> _MemoryBox | None:
         """Return a mailbox that did not end."""
@@ -1081,20 +1099,22 @@ class MemoryStore:
                 await self.remember(f"{key}:mark", "1", ttl)
         return answer
 
-    async def remember(self, key: str, value: str, ttl: int) -> None:
+    async def remember(self, key: str, value: str, ttl: int, *, name: str = "") -> None:
         """See :meth:`RelayStore.remember`."""
         now = self._clock()
         self._values = {name: held for name, held in self._values.items() if held[1] > now}
-        self._values[key] = (value, now + ttl)
+        self._names = {held: other for held, other in self._names.items() if held in self._values}
+        self._values[key], self._names[key] = (value, now + ttl), name
 
     async def recall(self, key: str) -> str | None:
         """See :meth:`RelayStore.recall`."""
         value, ends = self._values.get(key, ("", 0.0))
         return value if ends > self._clock() else None
 
-    async def forget(self, key: str) -> None:
+    async def forget(self, key: str, name: str) -> None:
         """See :meth:`RelayStore.forget`."""
-        self._values.pop(key, None)
+        if self._names.get(key) == name:
+            self._values.pop(key, None)
 
 
 def build_store() -> RelayStore | None:
@@ -2048,7 +2068,9 @@ class Relay:
         if (refused := await store.take([opens])) is not None:
             raise _too_many(*refused)
         # First the value and then the phones. A phone that connects in between reads the value itself.
-        await store.remember(_box("offer", username, computer), json.dumps([offer_id, text]), PAIRING_SECONDS)
+        await store.remember(
+            _box("offer", username, computer), json.dumps([offer_id, text]), PAIRING_SECONDS, name=offer_id
+        )
         for phone in await run_in_threadpool(self._read, pairing_links, username):
             try:
                 await store.put(pairing_box(phone), [_offer_item(computer, text)], need_reader=True)
@@ -2068,9 +2090,7 @@ class Relay:
         """
         store = self._require_store()
         await run_in_threadpool(self._read, computer_access, username, computer, link_id)
-        offer = await self._open_offer(username, computer)
-        if offer is not None and offer[0] == offer_id:
-            await store.forget(_box("offer", username, computer))
+        await store.forget(_box("offer", username, computer), offer_id)
 
     async def send_commands(
         self, username: str, link_id: str, computer: str, texts: Sequence[str], require_consent: Callable[[], None]

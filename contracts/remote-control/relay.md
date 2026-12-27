@@ -55,7 +55,8 @@ deleted. The newest stream of a device closes the one before it.
 
 `phone_connected` comes when a phone starts with no `Last-Event-ID`. It also comes for each phone that is connected when the
 computer starts with no `Last-Event-ID`, for example after a 410. A phone that continues gives no `phone_connected`: its
-session goes on. Then only `presence` tells that it left and came back.
+session goes on. Then only `presence` tells that it left and came back. If the computer has no session for a phone that comes
+back with `connected: true`, for example after a restart of the app, it sends a hello too.
 
 ## Times
 
@@ -76,6 +77,7 @@ session goes on. Then only `presence` tells that it left and came back.
    new tries.
 2. The phone opens `GET pairing`. It gets the open offer of each computer of its account, now and later. With a QR code it
    takes the offer with that computer id. With a typed code it takes the one with a correct MAC.
+   An older offer can come after a newer one, so check the MAC of each offer and do not keep only the last one.
 3. The phone sends `pair.request` to `POST computers/{id}/commands`, with the `computer_id` of that frame.
 4. The computer gets it with `offer_id` and `phone_link_id`. It sends `pair.reveal` and `pair.result` with `phone_link_id`,
    and gives the same `phone_link_id` to the registry. It adds the phone there before it sends `pair.result`.

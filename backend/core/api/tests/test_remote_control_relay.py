@@ -1558,6 +1558,33 @@ async def test_a_phone_reads_the_open_offers_and_its_tries_are_counted(home: Hom
     assert frame[:2] == ("closed", {"code": "desktop.link_revoked"})
 
 
+@pytest.mark.parametrize("kind", ["memory", pytest.param("redis", marks=needs_redis)])
+async def test_a_late_close_of_an_old_offer_keeps_the_new_one(
+    engine: Engine, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The close of offer A reaches the store after offer B is there. Only the present offer can be closed."""
+    store = MemoryStore() if kind == "memory" else RedisStore(request.getfixturevalue("redis_server").url)
+    home, passes = Home(engine, httpx.AsyncClient(), "", ""), relay.Relay(_Store(engine), store)
+    offers = [pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer() for _ in range(2)]
+    caller = (ALICE, home.mac.id, home.key.id)
+    await passes.open_offer(*caller, "a", offers[0])
+    real = type(store).forget
+
+    async def late(self: Any, *args: Any) -> None:
+        """Let the new code come first."""
+        await passes.open_offer(*caller, "b", offers[1])
+        await real(self, *args)
+
+    monkeypatch.setattr(type(store), "forget", late)
+    await passes.close_offer(*caller, "a")
+    assert await passes._open_offer(ALICE, home.key.id) == ("b", offers[1])
+    monkeypatch.setattr(type(store), "forget", real)
+    await passes.close_offer(*caller, "a")
+    assert await passes._open_offer(ALICE, home.key.id) == ("b", offers[1])
+    await passes.close_offer(*caller, "b")
+    assert await passes._open_offer(ALICE, home.key.id) is None
+
+
 @needs_redis
 async def test_an_offer_is_checked_and_limited(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
     """Only an offer of this computer opens a pairing, and only over its own route. An account has a limit."""
