@@ -1,0 +1,498 @@
+import Foundation
+import Observation
+import SkynetCore
+
+/// The "New chat" sheet: the place, and for a computer its choices and the start.
+///
+/// One sheet starts at most one chat. After a lost answer it only asks the computer.
+@MainActor
+@Observable
+final class ComputerNewChatModel {
+    enum Place: Hashable {
+        case cloud
+        case computer(String)
+    }
+
+    enum Sending {
+        case no
+        /// Face ID, or the start is on its way.
+        case working
+        /// The phone asks the computer what became of the start.
+        case asking
+        /// Nobody knows if the chat started. The person can only ask again or close the sheet.
+        case unknown
+    }
+
+    struct Started: Hashable {
+        let computerID: String
+        let chatID: String
+    }
+
+    let computers: ComputersModel
+    private(set) var place = Place.cloud
+    /// It is only in memory, and it stays when the place changes.
+    var text = ""
+    /// The app sets it when the person gives or takes back the AI consent.
+    var hasConsent: Bool
+
+    private(set) var access = ComputerChatsModel.Access.locked
+    private(set) var connection = RelayState.connecting
+    /// The last report. A failed load keeps it.
+    private(set) var report: ComputerNewChatReport?
+    private(set) var loadFailure: RelayFailure?
+    private(set) var target: ComputerNewChatTarget?
+    /// Nothing until the person chooses a folder, because each folder has its last choices.
+    private(set) var settings: ComputerNewChatSettings?
+    /// The choices that were gone. The screen says so until the person chooses again.
+    private(set) var gone: Set<ComputerNewChatPart> = []
+
+    private(set) var sending = Sending.no
+    private(set) var problem: ComputerNewChatProblem?
+    /// The new chat. The app opens it.
+    private(set) var started: Started?
+
+    @ObservationIgnored private let connect: (PairedComputer) -> any ComputerNewChatLink
+    @ObservationIgnored private let memory: any ComputerNewChatMemory
+    @ObservationIgnored private let language: String
+    @ObservationIgnored private let timeZone: String
+    @ObservationIgnored private var link: (any ComputerNewChatLink)?
+    @ObservationIgnored private var events: Task<Void, Never>?
+    /// An answer counts only in the visit to the computer in which its question started.
+    @ObservationIgnored private var visit = 0
+    /// Only the answer to the newest read counts.
+    @ObservationIgnored private var read = 0
+    @ObservationIgnored private var isAsking = false
+    @ObservationIgnored private var isClosed = false
+    /// One id for each computer, for as long as the sheet is open.
+    @ObservationIgnored private var turnIDs: [String: String] = [:]
+    /// The start with a lost answer.
+    @ObservationIgnored private var lost: Start?
+
+    init(
+        computers: ComputersModel, memory: any ComputerNewChatMemory, hasConsent: Bool, language: String,
+        timeZone: String = TimeZone.current.identifier,
+        connect: @escaping (PairedComputer) -> any ComputerNewChatLink
+    ) {
+        self.computers = computers
+        self.memory = memory
+        self.hasConsent = hasConsent
+        self.language = language
+        self.timeZone = timeZone
+        self.connect = connect
+    }
+
+    // MARK: - Place
+
+    /// The paired computers. An offline one is here too, in gray.
+    var rows: [ComputersModel.Row] { (computers.rows ?? []).filter { $0.status != .notPaired } }
+
+    var canChange: Bool { sending == .no && started == nil && !isClosed }
+
+    func canSelect(_ place: Place) -> Bool {
+        guard canChange else { return false }
+        guard case .computer(let id) = place else { return true }
+        return rows.contains { $0.id == id && $0.status == .online }
+    }
+
+    /// Changes the place. A computer asks for Face ID when its key is not open.
+    func select(_ place: Place) async {
+        guard place != self.place, canSelect(place) else { return }
+        leave()
+        self.place = place
+        await openComputer()
+    }
+
+    /// Asks for Face ID or the passcode, then connects.
+    func openComputer() async {
+        guard case .computer(let id) = place, access != .open, !isAsking, canChange else { return }
+        isAsking = true
+        let visit = visit
+        var failure: (any Error)?
+        do { try await computers.services.unlock.unlock(id) } catch { failure = error }
+        guard visit == self.visit else { return }
+        isAsking = false
+        if let failure {
+            access = failure as? UnlockFailure == .noPasscode ? .noPasscode : .locked
+            return
+        }
+        access = .open
+        follow()
+    }
+
+    /// Tries again at once.
+    func retry() async {
+        switch connection {
+        case .stopped: follow()
+        case .connected: await load()
+        case .connecting, .waiting: await link?.retry()
+        }
+    }
+
+    /// Ends the use of this model, for example when the sheet closes or at sign-out. A chat that
+    /// starts later appears in the list of its computer.
+    func close() {
+        isClosed = true
+        leave()
+        text = ""
+        sending = .no
+    }
+
+    /// Forgets everything of the computer.
+    private func leave() {
+        visit += 1
+        isAsking = false
+        events?.cancel()
+        events = nil
+        link = nil
+        lost = nil
+        access = .locked
+        connection = .connecting
+        problem = nil
+        forget()
+    }
+
+    private func forget() {
+        read += 1
+        report = nil
+        loadFailure = nil
+        target = nil
+        settings = nil
+        gone = []
+    }
+
+    // MARK: - Connection
+
+    private func follow() {
+        guard !isClosed, case .computer(let id) = place,
+            let computer = try? computers.services.store.pairings().first(where: { $0.id == id })
+        else { return }
+        events?.cancel()
+        let link = connect(computer)
+        self.link = link
+        connection = .connecting
+        events = Task { [weak self] in
+            for await event in await link.events() {
+                guard !Task.isCancelled else { return }
+                self?.handle(event)
+            }
+            guard !Task.isCancelled else { return }
+            self?.end()
+        }
+    }
+
+    private func handle(_ event: ComputerNewChatEvent) {
+        // Nothing of a computer that removed this phone may come back.
+        if connection == .stopped(.removed) { return }
+        guard case .state(let state) = event else {
+            Task { await load() }
+            return
+        }
+        connection = state
+        switch state {
+        case .connected:
+            Task { await load() }
+            Task { await askAgain() }
+        case .stopped(let failure):
+            if failure == .removed { removed() }
+            giveUpAsking()
+        case .connecting, .waiting: break
+        }
+    }
+
+    /// The app closed the computer.
+    private func end() {
+        if case .stopped = connection { return }
+        connection = .stopped(.unreachable)
+        forget()
+        giveUpAsking()
+    }
+
+    /// The keys and the choices have no use now, and this phone must not show the folders any more.
+    private func removed() {
+        forget()
+        guard case .computer(let id) = place else { return }
+        memory.delete(computerID: id)
+        try? computers.services.store.delete(id)
+        Task { [computers] in await computers.load() }
+    }
+
+    // MARK: - Choices
+
+    /// Reads what the computer can run.
+    func load() async {
+        guard let link else { return }
+        read += 1
+        let read = read
+        do {
+            let report = try await link.report()
+            guard read == self.read else { return }
+            loadFailure = nil
+            apply(report)
+        } catch {
+            guard read == self.read else { return }
+            let failure = error as? RelayFailure ?? .unreachable
+            // An older app on the computer does not have these commands.
+            loadFailure = failure == .refused(code: "not_supported") ? .updateNeeded(.computer) : failure
+        }
+    }
+
+    private func apply(_ report: ComputerNewChatReport) {
+        self.report = report
+        guard let target else { return }
+        let place = report.settle(target)
+        self.target = place.target
+        if let part = place.gone { gone.insert(part) }
+        if place.target == nil {
+            settings = nil
+            gone = [.folder]
+        } else {
+            settle(settings)
+        }
+    }
+
+    private func settle(_ wanted: ComputerNewChatSettings?) {
+        guard let result = report?.settle(wanted) else { return }
+        settings = result.settings
+        gone.formUnion(result.gone)
+    }
+
+    func choose(folder id: String) {
+        guard canChange, report?.folders.contains(where: { $0.id == id }) == true else { return }
+        choose(.folder(id))
+    }
+
+    /// Starts with the default branch.
+    func choose(repository id: String) {
+        guard canChange, let target = report?.settle(.repository(id, branch: nil)).target else { return }
+        choose(target)
+    }
+
+    func choose(branch: String) {
+        guard canChange, case .repository(let id, _) = target,
+            report?.repositories.first(where: { $0.id == id })?.branches.contains(branch) == true
+        else { return }
+        target = .repository(id, branch: branch)
+        problem = nil
+        gone.remove(.branch)
+    }
+
+    /// Another folder brings its own last choices, or the defaults of the computer.
+    private func choose(_ target: ComputerNewChatTarget) {
+        guard case .computer(let computerID) = place, target.memoryKey != self.target?.memoryKey else { return }
+        self.target = target
+        problem = nil
+        gone = []
+        settle(memory.settings(computerID: computerID, key: target.memoryKey))
+    }
+
+    func choose(model id: String) {
+        guard canChange, var wanted = settings, let report, let model = report.model(id),
+            report.block(of: model) == nil
+        else { return }
+        // An account belongs to one CLI.
+        if report.model(wanted.model)?.payer != model.payer { wanted.accountID = nil }
+        wanted.model = id
+        problem = nil
+        gone.subtract([.model, .account, .effort, .fast, .plan, .mode])
+        settle(wanted)
+    }
+
+    func choose(account id: String) {
+        guard accounts.contains(where: { $0.id == id && $0.pause == nil }) else { return }
+        change(.account) { $0.accountID = id }
+    }
+
+    /// Nothing is the default of the model.
+    func choose(effort: String?) {
+        guard effort.map({ model?.efforts.contains($0) == true }) ?? true else { return }
+        change(.effort) { $0.effort = effort }
+    }
+
+    func set(fast isOn: Bool) {
+        guard !isOn || model?.hasFastAnswers == true else { return }
+        change(.fast) { $0.isFast = isOn }
+    }
+
+    func set(planning isOn: Bool) {
+        guard !isOn || model?.hasPlanMode == true else { return }
+        change(.plan) { $0.isPlanning = isOn }
+    }
+
+    func choose(mode: ComputerChatMode) {
+        guard modes.contains(mode), !isAboveLimit(mode) else { return }
+        change(.mode) { $0.mode = mode }
+    }
+
+    private func change(_ part: ComputerNewChatPart, _ edit: (inout ComputerNewChatSettings) -> Void) {
+        guard canChange, var settings else { return }
+        edit(&settings)
+        self.settings = settings
+        problem = nil
+        gone.remove(part)
+    }
+
+    /// The chosen model.
+    var model: ComputerNewChatReport.Model? { report?.model(settings?.model) }
+
+    /// The accounts of the chosen model. A paused one is here too, in gray.
+    var accounts: [ComputerNewChatReport.Account] { report?.accounts(of: model) ?? [] }
+
+    /// The modes of the chosen model. A mode above the limit is here too, in gray.
+    var modes: [ComputerChatMode] { (model?.modes ?? ComputerChatMode.allCases).sorted() }
+
+    func isAboveLimit(_ mode: ComputerChatMode) -> Bool { mode > (report?.highestMode ?? .supervised) }
+
+    // MARK: - Start
+
+    /// The connection text to show.
+    var failure: RelayFailure? {
+        switch connection {
+        case .waiting(let failure), .stopped(let failure): failure
+        case .connecting, .connected: loadFailure
+        }
+    }
+
+    /// Why the person cannot start a chat on the computer now.
+    var obstacle: ComputerNewChatObstacle? {
+        if access != .open { return .locked }
+        if connection != .connected { return .notConnected }
+        guard let report, loadFailure == nil else { return .notLoaded }
+        if !hasConsent { return .noConsent }
+        guard let target, let settings else { return report.hasNoPlace ? .noFolders : .missing(.folder) }
+        if case .repository(_, branch: nil) = target { return .missing(.branch) }
+        guard let model else { return .missing(.model) }
+        if settings.accountID == nil, !report.accounts(of: model).isEmpty { return .missing(.account) }
+        if settings.mode == nil { return .missing(.mode) }
+        return trimmedText.isEmpty ? .noText : nil
+    }
+
+    var canSend: Bool { place != .cloud && canChange && obstacle == nil }
+
+    private var trimmedText: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// Asks the person, then starts the chat one time. A cloud chat has its own way.
+    func send() async {
+        guard canSend, let start = makeStart() else { return }
+        let visit = visit
+        sending = .working
+        problem = nil
+        do {
+            let unlock = computers.services.unlock
+            if start.request.mode == .supervised {
+                try await unlock.unlock(start.computerID)
+            } else {
+                try await unlock.askAgain(start.computerID)
+            }
+        } catch {
+            guard visit == self.visit else { return }
+            sending = .no
+            problem = error as? UnlockFailure == .noPasscode ? .noPasscode : .notConfirmed
+            return
+        }
+        guard visit == self.visit else { return }
+        // The choices can change while the person looks at the question.
+        guard obstacle == nil, makeStart() == start, let link else {
+            sending = .no
+            problem = .changed
+            return
+        }
+        do {
+            let chatID = try await link.start(start.request)
+            guard visit == self.visit else { return }
+            finish(start, chatID: chatID)
+        } catch {
+            guard visit == self.visit else { return }
+            await explain(error, of: start)
+        }
+    }
+
+    /// Asks the computer what became of a start with a lost answer. It sends no start.
+    func askAgain() async {
+        guard sending == .unknown, let lost, let link else { return }
+        let visit = visit
+        sending = .asking
+        let result = try? await link.result(of: lost.request.clientTurnID)
+        guard visit == self.visit else { return }
+        switch result {
+        case .started(let chatID): finish(lost, chatID: chatID)
+        case .notStarted:
+            self.lost = nil
+            sending = .no
+            problem = .notStarted
+        case .unknown, nil:
+            sending = .unknown
+            if case .stopped = connection { giveUpAsking() }
+        }
+    }
+
+    private func explain(_ error: any Error, of start: Start) async {
+        switch error as? RelayFailure {
+        case .answerLost, .badEvent, .eventExpired, .sessionEnded, nil:
+            lost = start
+            sending = .unknown
+            await askAgain()
+        case .noConsent:
+            sending = .no
+            hasConsent = false
+        case .refused(let code):
+            sending = .no
+            problem = ComputerNewChatProblem(code: code)
+            // The report shows what is gone.
+            await load()
+        case .some(let failure):
+            sending = .no
+            problem = .failed(failure)
+        }
+    }
+
+    private func finish(_ start: Start, chatID: String) {
+        lost = nil
+        sending = .no
+        guard connection != .stopped(.removed) else {
+            // This phone cannot open the chat any more.
+            problem = .startUnknown
+            return
+        }
+        memory.save(start.settings, computerID: start.computerID, key: start.key)
+        text = ""
+        started = Started(computerID: start.computerID, chatID: chatID)
+    }
+
+    /// The connection ended for good, so no answer can come. The person must look at the computer.
+    private func giveUpAsking() {
+        guard sending == .unknown else { return }
+        lost = nil
+        sending = .no
+        problem = .startUnknown
+    }
+
+    /// A start as the person saw it.
+    private struct Start: Equatable {
+        let computerID: String
+        let request: ComputerNewChatRequest
+        let payer: ComputerNewChatReport.Payer
+        let settings: ComputerNewChatSettings
+        /// The folder in the stored choices.
+        let key: String
+    }
+
+    private func makeStart() -> Start? {
+        guard case .computer(let computerID) = place, let target, let settings, let model, let mode = settings.mode
+        else { return nil }
+        let place: ComputerNewChatRequest.Target
+        switch target {
+        case .folder(let id): place = .folder(id)
+        case .repository(let id, let branch?): place = .repository(id, branch: branch)
+        case .repository(_, nil): return nil
+        }
+        let turnID = turnIDs[computerID] ?? UUID().uuidString.lowercased()
+        turnIDs[computerID] = turnID
+        return Start(
+            computerID: computerID,
+            request: ComputerNewChatRequest(
+                clientTurnID: turnID, text: trimmedText, target: place, model: model.id,
+                accountID: settings.accountID, effort: settings.effort, isFast: settings.isFast,
+                isPlanning: settings.isPlanning, mode: mode, language: language, timeZone: timeZone),
+            payer: model.payer, settings: settings, key: target.memoryKey)
+    }
+}

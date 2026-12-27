@@ -1,0 +1,368 @@
+import Foundation
+import SkynetCore
+import Testing
+
+@testable import Skynet
+
+/// The start, and what becomes of it.
+@MainActor
+struct ComputerNewChatStartTests {
+    private let world = NewChatWorld()
+    private var model: ComputerNewChatModel { world.model }
+    private var link: FakeNewChatLink { world.link }
+    private var key: FakeKey { world.world.key }
+
+    /// Sends, and gives this answer to the start.
+    private func send(_ answer: Result<String, any Error>) async {
+        let number = link.starts.inputs.count
+        let send = Task { await model.send() }
+        await link.starts.finish(number, answer)
+        await send.value
+    }
+
+    /// Sends with a lost answer. The question about it waits.
+    private func loseAnswer() async -> Task<Void, Never> {
+        let send = Task { await model.send() }
+        await link.starts.finish(0, .failure(RelayFailure.answerLost))
+        await eventually("the phone asks") { link.results.inputs.count == 1 }
+        return send
+    }
+
+    @Test func startsOneChatWithTheChoices() async {
+        await world.ready()
+        model.choose(repository: "r1")
+        model.choose(branch: "next")
+        model.choose(account: "a2")
+        model.choose(effort: "high")
+        model.set(fast: true)
+        model.set(planning: true)
+        let settings = model.settings
+        await send(.success("chat1"))
+        let request = link.starts.inputs[0]
+        #expect(
+            request
+                == ComputerNewChatRequest(
+                    clientTurnID: request.clientTurnID, text: "Fix it", target: .repository("r1", branch: "next"),
+                    model: "codex/big", accountID: "a2", effort: "high", isFast: true, isPlanning: true,
+                    mode: .supervised, language: "he", timeZone: "Asia/Jerusalem"))
+        #expect(UUID(uuidString: request.clientTurnID) != nil)
+        #expect(model.started == .init(computerID: "c1", chatID: "chat1") && model.text.isEmpty)
+        #expect(world.memory.saved == ["c1/repository:r1": settings])
+
+        model.text = "Again"
+        await model.send()
+        #expect(link.starts.inputs.count == 1)
+    }
+
+    @Test func aDoubleTapStartsOneChat() async {
+        await world.ready()
+        let first = Task { await model.send() }
+        await eventually("the start is on its way") { link.starts.inputs.count == 1 }
+        await model.send()
+        model.choose(folder: "f2")
+        model.choose(model: "credit/one")
+        await model.select(.cloud)
+        #expect(model.target == .folder("f1") && model.settings?.model == "codex/big")
+        #expect(model.place == .computer("c1"))
+        await link.starts.finish(0, .success("chat1"))
+        await first.value
+        #expect(link.starts.inputs.count == 1)
+    }
+
+    @Test func needsATextAndConsent() async {
+        await world.ready()
+        model.text = " \n"
+        #expect(model.obstacle == .noText && !model.canSend)
+        model.text = "Hi"
+        model.hasConsent = false
+        #expect(model.obstacle == .noConsent && !model.canSend)
+        model.choose(model: "credit/one")
+        #expect(model.settings?.model == "credit/one")
+        await model.send()
+        #expect(link.starts.inputs.isEmpty)
+        model.hasConsent = true
+        #expect(model.canSend)
+    }
+
+    // MARK: Face ID
+
+    @Test func aSupervisedStartUsesTheOpenKey() async {
+        await world.ready()
+        #expect(key.questions == 1)
+        await send(.success("chat1"))
+        #expect(key.questions == 1)
+    }
+
+    @Test(arguments: [ComputerChatMode.autoAcceptEdits, .auto])
+    func aWiderModeAsksEachTime(_ mode: ComputerChatMode) async {
+        await world.ready()
+        model.choose(mode: mode)
+        await send(.success("chat1"))
+        #expect(key.questions == 2 && link.starts.inputs[0].mode == mode)
+    }
+
+    @Test func withoutFaceIDNothingGoesOut() async {
+        await world.ready()
+        model.choose(mode: .auto)
+        key.error = .cancelled
+        await model.send()
+        #expect(model.problem == .notConfirmed && model.sending == .no)
+        key.error = .noPasscode
+        await model.send()
+        #expect(model.problem == .noPasscode)
+        #expect(link.starts.inputs.isEmpty && model.text == " Fix it ")
+    }
+
+    /// Runs something during the question for Face ID. Nothing may go out after it.
+    private func change(_ change: () async -> Void) async {
+        await world.ready()
+        model.choose(mode: .auto)
+        let gate = Gate()
+        key.gates["c1"] = gate
+        let send = Task { await model.send() }
+        await gate.isReached()
+        // A wrong start must fail the test and not wait for an answer.
+        link.starts.answer = { _ in "wrong" }
+        await change()
+        gate.open()
+        await send.value
+        #expect(link.starts.inputs.isEmpty)
+    }
+
+    @Test func aLowerLimitDuringFaceID() async {
+        await change { await world.update { $0.highestMode = .supervised } }
+        #expect(model.problem == .changed && model.sending == .no && model.settings?.mode == .supervised)
+    }
+
+    @Test func anotherPayerDuringFaceID() async {
+        await change {
+            await world.update {
+                $0.accounts = []
+                $0.models[0] = .init(id: "codex/big", name: "Big", payer: .credit)
+            }
+        }
+        #expect(model.problem == .changed)
+    }
+
+    @Test func offlineDuringFaceID() async {
+        await change {
+            link.emit(.waiting(.offline))
+            await eventually("the computer is offline") { model.connection == .waiting(.offline) }
+        }
+        #expect(model.problem == .changed && model.failure == .offline)
+    }
+
+    @Test func consentTakenBackDuringFaceID() async {
+        await change { model.hasConsent = false }
+        #expect(model.problem == .changed)
+    }
+
+    @Test func closeDuringFaceID() async {
+        await change { model.close() }
+        #expect(model.problem == nil && model.sending == .no && model.text.isEmpty)
+    }
+
+    // MARK: Refusals
+
+    @Test func aRefusalSaysWhyAndReadsTheChoicesAgain() async {
+        await world.ready()
+        let send = Task { await model.send() }
+        await link.starts.finish(0, .failure(RelayFailure.refused(code: "cli_signed_out")))
+        var report = ComputerNewChatReport.full
+        report.clis[0].isSignedIn = .no
+        await link.reports.finish(1, .success(report))
+        await send.value
+        #expect(model.problem == .signedOut && model.sending == .no)
+        #expect(model.obstacle == .missing(.model) && model.gone == [.model])
+        #expect(model.text == " Fix it " && link.results.inputs.isEmpty)
+        #expect(world.memory.saved.isEmpty)
+    }
+
+    @Test func consentIsOffOnTheServer() async {
+        await world.ready()
+        await send(.failure(RelayFailure.noConsent))
+        #expect(!model.hasConsent && model.obstacle == .noConsent && model.sending == .no)
+    }
+
+    @Test func aStartThatDidNotLeaveThePhoneCanGoAgain() async {
+        await world.ready()
+        await send(.failure(RelayFailure.unreachable))
+        #expect(model.problem == .failed(.unreachable) && model.canSend)
+        await send(.success("chat1"))
+        #expect(model.problem == nil && model.started?.chatID == "chat1")
+        #expect(Set(link.starts.inputs.map(\.clientTurnID)).count == 1)
+    }
+
+    // MARK: Lost answer
+
+    @Test func aLostAnswerAsksAndFindsTheChat() async {
+        await world.ready()
+        let settings = model.settings
+        let send = await loseAnswer()
+        #expect(model.sending == .asking && !model.canSend)
+        await link.results.finish(0, .success(.started(chatID: "chat1")))
+        await send.value
+        #expect(link.results.inputs == [link.starts.inputs[0].clientTurnID])
+        #expect(link.starts.inputs.count == 1 && model.started?.chatID == "chat1")
+        #expect(world.memory.saved == ["c1/folder:f1": settings])
+    }
+
+    @Test func anErrorThatThePhoneDoesNotKnowIsALostAnswer() async {
+        await world.ready()
+        link.results.answer = { _ in .started(chatID: "chat1") }
+        await send(.failure(CancellationError()))
+        #expect(model.started?.chatID == "chat1")
+    }
+
+    @Test func aStartThatDidNotArriveGoesAgainWithTheSameID() async {
+        await world.ready()
+        let first = await loseAnswer()
+        await link.results.finish(0, .success(.notStarted))
+        await first.value
+        #expect(model.problem == .notStarted && model.canSend)
+        await send(.success("chat1"))
+        #expect(link.starts.inputs[0] == link.starts.inputs[1])
+    }
+
+    @Test func anUnknownResultClosesEverythingUntilTheComputerAnswers() async {
+        await world.ready()
+        let send = await loseAnswer()
+        await link.results.finish(0, .success(.unknown))
+        await send.value
+        #expect(model.sending == .unknown && !model.canSend && !model.canChange)
+        await model.send()
+        await model.select(.cloud)
+        model.choose(folder: "f2")
+        #expect(link.starts.inputs.count == 1 && model.place == .computer("c1") && model.target == .folder("f1"))
+
+        let again = Task { await model.askAgain() }
+        await eventually("the phone asks again") { link.results.inputs.count == 2 }
+        await model.askAgain()
+        #expect(link.results.inputs.count == 2)
+        await link.results.finish(1, .success(.started(chatID: "chat1")))
+        await again.value
+        #expect(model.started?.chatID == "chat1" && link.starts.inputs.count == 1)
+    }
+
+    @Test func aNewConnectionAsksByItself() async {
+        await world.ready()
+        let send = await loseAnswer()
+        link.emit(.waiting(.offline))
+        await link.results.finish(0, .failure(RelayFailure.offline))
+        await send.value
+        #expect(model.sending == .unknown)
+        link.emit(.connected)
+        await link.results.finish(1, .success(.started(chatID: "chat1")))
+        await eventually("the chat is known") { model.started?.chatID == "chat1" }
+        #expect(link.starts.inputs.count == 1)
+    }
+
+    // MARK: Offline and removed
+
+    @Test func theComputerGoesOfflineWhileTheSheetIsOpen() async {
+        await world.ready()
+        link.emit(.waiting(.offline))
+        await eventually("the start is closed") { model.obstacle == .notConnected }
+        #expect(model.failure == .offline && !model.canSend)
+        #expect(model.settings?.model == "codex/big" && model.text == " Fix it ")
+        await model.retry()
+        #expect(link.retries == 1)
+        link.emit(.connected)
+        await link.reports.finish(1, .success(.full))
+        await eventually("the start is open again") { model.canSend }
+    }
+
+    @Test func theComputerRemovesThePhone() async {
+        await world.ready()
+        world.memory.saved = ["c1/folder:f1": .init(), "c4/folder:f1": .init()]
+        link.emit(.stopped(.removed))
+        await eventually("the phone forgets the computer") { model.report == nil }
+        #expect(model.failure == .removed && !model.canSend && model.target == nil && model.settings == nil)
+        #expect(world.memory.saved.keys.sorted() == ["c4/folder:f1"])
+        #expect(!world.world.store.saved.contains { $0.id == "c1" })
+        #expect(model.text == " Fix it ")
+        await eventually("the list leaves it out") { model.rows.map(\.id) == ["c2", "c4"] }
+        await model.select(.cloud)
+        #expect(model.failure == nil)
+    }
+
+    @Test func aReportAfterTheRemovalDoesNotCount() async {
+        await world.open()
+        let load = Task { await model.load() }
+        await eventually("the read starts") { link.reports.inputs.count == 2 }
+        link.emit(.stopped(.removed))
+        await eventually("the phone forgets the computer") { model.report == nil }
+        await link.reports.finish(1, .success(.full))
+        await load.value
+        #expect(model.report == nil && model.failure == .removed)
+    }
+
+    @Test(arguments: [true, false])
+    func aRemovalDuringTheStart(answersAfterIt: Bool) async {
+        await world.ready()
+        let send = Task { await model.send() }
+        await eventually("the start is on its way") { link.starts.inputs.count == 1 }
+        link.emit(.stopped(.removed))
+        await eventually("the phone forgets the computer") { model.report == nil }
+        link.results.answer = { _ in throw RelayFailure.removed }
+        await link.starts.finish(0, answersAfterIt ? .success("chat1") : .failure(RelayFailure.answerLost))
+        await send.value
+        #expect(model.problem == .startUnknown && model.sending == .no && model.started == nil)
+        #expect(world.memory.saved.isEmpty && model.canChange)
+    }
+
+    @Test func aRemovalAfterALostAnswer() async {
+        await world.ready()
+        let send = await loseAnswer()
+        await link.results.finish(0, .success(.unknown))
+        await send.value
+        link.emit(.stopped(.removed))
+        await eventually("the phone stops to ask") { model.problem == .startUnknown }
+        #expect(model.sending == .no && link.starts.inputs.count == 1)
+    }
+
+    @Test func theAppClosesTheComputer() async {
+        await world.ready()
+        link.stream.continuation.finish()
+        await eventually("the content goes away") { model.report == nil }
+        #expect(!model.canSend && model.failure == .unreachable)
+        await model.retry()
+        #expect(world.links.count == 2 && model.connection == .connecting)
+    }
+
+    // MARK: Close
+
+    @Test(arguments: [true, false])
+    func closeDuringTheStart(works: Bool) async {
+        await world.ready()
+        let send = Task { await model.send() }
+        await eventually("the start is on its way") { link.starts.inputs.count == 1 }
+        model.close()
+        await link.starts.finish(0, works ? .success("chat1") : .failure(RelayFailure.answerLost))
+        await send.value
+        #expect(model.started == nil && model.problem == nil && world.memory.saved.isEmpty)
+        #expect(link.results.inputs.isEmpty && model.report == nil && model.text.isEmpty)
+        await model.select(.computer("c4"))
+        await model.retry()
+        #expect(world.links.count == 1)
+    }
+
+    @Test func closeDuringTheQuestionAboutALostAnswer() async {
+        await world.ready()
+        let send = await loseAnswer()
+        model.close()
+        await link.results.finish(0, .success(.started(chatID: "chat1")))
+        await send.value
+        #expect(model.started == nil && model.sending == .no && world.memory.saved.isEmpty)
+    }
+
+    @Test func closeDuringALoad() async {
+        await world.open()
+        let load = Task { await model.load() }
+        await eventually("the read starts") { link.reports.inputs.count == 2 }
+        model.close()
+        await link.reports.finish(1, .success(.full))
+        await load.value
+        #expect(model.report == nil && model.loadFailure == nil)
+    }
+}
