@@ -2172,6 +2172,34 @@ def _may_have_helpers(session: Session, conversation_id: str) -> bool:
     return bool(session.scalar(select(exists().where(AgentMessageModel.conversation_id == conversation_id, found))))
 
 
+def _with_key_models(calls: list[Any], reply_model: str | None) -> list[Any]:
+    """Name the key of the subagents that ran on an own-key reply's own model.
+
+    An older reply stored them under the model's plain id, which now means the hosted model.
+
+    Args:
+        calls: The reply's stored calls.
+        reply_model: The reply's stored model pick.
+
+    Returns:
+        The calls, where a subagent on the reply's own model has the reply's keyed pick.
+    """
+    if not is_hosted_key_pick(reply_model):
+        return calls
+    named = []
+    for call in calls:
+        payload = call.get("payload") if isinstance(call, dict) else None
+        arguments = payload.get("arguments") if isinstance(payload, dict) else None
+        if (
+            isinstance(payload, dict)
+            and isinstance(arguments, dict)
+            and arguments.get("model") == str(reply_model).partition("::")[2]
+        ):
+            call = {**call, "payload": {**payload, "arguments": {**arguments, "model": reply_model}}}
+        named.append(call)
+    return named
+
+
 def _chat_helpers(
     engine: Engine | None, conversation_id: str, username: str, *, away: bool = False
 ) -> tuple[tuple[HelperTask, ...], tuple[SubagentNotice, ...]]:
@@ -2203,6 +2231,8 @@ def _chat_helpers(
     except Exception:
         logger.exception("Failed to read the chat's finished subagents")
         return (), ()
+    # The rows of :func:`own_rows` have no model.
+    models = [row.model for row in rows]
     if away:
         # An empty row keeps the place of what is left out, and whose message a reply answers.
         rows = [
@@ -2231,7 +2261,8 @@ def _chat_helpers(
         if row.role == "assistant" and isinstance(row.tool_calls, list):
             # A reply that stands after a newer message names whom it answers.
             by = (row.router_metadata or {}).get(AUTHOR_KEY, author)
-            add(with_lost_ends(row.tool_calls, row.router_metadata, live) or [], by)
+            ended = with_lost_ends(row.tool_calls, row.router_metadata, live) or []
+            add(_with_key_models(ended, models[index]), by)
         elif row.role == "user" and isinstance(row.router_metadata, dict):
             told.update(row.router_metadata.get("helper_notices") or ())
         if row.role == "user" and not (row.router_metadata or {}).get("steer"):
@@ -4214,7 +4245,7 @@ def _codex_account(chat_folder: Path | None, picked: str | None = None) -> str |
         return None
 
 
-def _own_key_rows(engine: Any, username: str, parent: ModelConfig) -> list[Any]:
+def _own_key_rows(engine: Any, username: str) -> list[Any]:
     """List the models that the subagents of a hosted own-key turn can run on the user's saved keys.
 
     The user's catalog can ask the providers for their models, so a slow answer gives no rows for this turn. A
@@ -4223,11 +4254,9 @@ def _own_key_rows(engine: Any, username: str, parent: ModelConfig) -> list[Any]:
     Args:
         engine: The database engine of the key vault.
         username: The person who sent the message and owns the keys.
-        parent: The turn's config on its key.
 
     Returns:
-        The catalogue rows, each with the id that :func:`route_local_byok_model` runs on its key. The turn's own
-        model keeps its plain id, which the turn's subagents already run on.
+        The catalogue rows, each with the id that :func:`route_local_byok_model` runs on its key.
     """
     lookup = _byok_limits_pool.submit(
         byok_catalog_for_user, ProviderKeyVault(engine=engine), username, endpoint_models=True
@@ -4242,9 +4271,7 @@ def _own_key_rows(engine: Any, username: str, parent: ModelConfig) -> list[Any]:
         provider = row.byok_provider
         if row.available and provider:
             name = row.value.removeprefix(keyed_custom_pick(provider, ""))
-            own = provider == parent.byok_provider and name == parent.name
-            value = name if own else keyed_custom_pick(provider, name)
-            rows.append(row.model_copy(update={"value": value}))
+            rows.append(row.model_copy(update={"value": keyed_custom_pick(provider, name)}))
     return rows
 
 
@@ -4262,8 +4289,10 @@ async def _subagent_catalog(
 
     Each subagent LM is metered under its own source. On the server a turn on
     Skynet credit lists the hosted models. A turn on the user's own key also
-    lists the models of every saved key, and its own model's plain id means
-    that key, so the hosted row with the same id is left out. In the Mac app the
+    lists the models of every saved key, each under an id that names the key: the
+    chat stores that id, so a later follow-up cannot move to another payer. The
+    hosted row of the turn's own model is left out, because older replies stored
+    their subagents on the key under that plain id. In the Mac app the
     catalogue is the composer's Local menu, one-to-one: the host CLIs, the
     saved keys' models and, with a linked account, Managed (SKY-1373). A
     BYOK registry model whose provider has no saved key is left out, and a
@@ -4287,8 +4316,10 @@ async def _subagent_catalog(
         catalog = await asyncio.to_thread(get_catalog_cached)
         entries = [entry for entry in catalog.models if entry.available]
         if not settings.local_mode and engine is not None and metering_token_source(model_config) == TOKEN_SOURCE_BYOK:
-            rows = await asyncio.to_thread(_own_key_rows, engine, username, model_config)
+            rows = await asyncio.to_thread(_own_key_rows, engine, username)
             entries = [*rows, *(entry for entry in entries if entry.value != model_config.name)]
+            own = keyed_custom_pick(str(model_config.byok_provider), model_config.name)
+            return build_catalog(entries, own, parent_effort)
         return build_catalog(entries, model_config.name, parent_effort)
     account = await asyncio.to_thread(_codex_account, chat_folder, codex_pick)
     entries = await local_menu_models(engine, username, fresh_cli=fresh_cli, codex_account=account, tagged=tagged)
@@ -4407,7 +4438,7 @@ async def _subagent_config(
     # A host CLI model runs as a child CLI turn; a route, hold and meter of it would bill a model call that never runs.
     if is_host_cli_model(model):
         raise SubagentPickError(f"Model {model!r} runs on a coding CLI, so Skynet cannot route a subagent to it.")
-    if model == parent.name:
+    if model == catalog.parent_model:
         # The parent's name is a routed id: a server default or a custom endpoint's
         # stripped name may not route again, and the parent already runs on it.
         routed = parent_standard.model_copy(

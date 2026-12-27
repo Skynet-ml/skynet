@@ -1821,6 +1821,12 @@ def subagent_tool(
         try:
             if tagged is not None:
                 tagged.keep_available(current.catalog.efforts)
+            if helper and model not in current.catalog.efforts and model not in current.catalog.missing_keys:
+                # Another model can have another payer, so a follow-up never moves to one.
+                raise SubagentPickError(
+                    f"Subagent {helper!r} runs on {model!r}, which is not available in this chat now. "
+                    "A subagent keeps its model, so start a new subagent for this task."
+                )
             picked, picked_effort = resolve_pick(current.catalog, model, effort)
         except SubagentPickError as error:
             if routing.refresh is None:
