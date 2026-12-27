@@ -327,7 +327,11 @@ class Handler(GroupHandler):
             self._reasons.popitem(last=False)
         end = {"ended": info.ended, "ended_at": datetime.now(UTC).isoformat()}
         key = (self.services.user.username, info.phone_id, opened.command_id)
-        if not self._log_end(key, end):
+        try:
+            stored = self._log_end(key, end)
+        except Exception:
+            stored = False
+        if not stored:
             threading.Thread(target=self._log_end_later, args=(key, end), daemon=True).start()
 
     def _log_end(self, key: tuple[str, str, str], end: Mapping[str, str]) -> bool:
@@ -357,14 +361,15 @@ class Handler(GroupHandler):
             end: The reason and the time.
         """
         deadline = time.monotonic() + _LOG_SECONDS
+        problem = "no result of the start"
         while time.monotonic() < deadline:
             time.sleep(_LOG_LOOK_SECONDS)
             try:
                 if self._log_end(key, end):
                     return
             except Exception as error:
-                logger.warning("The end of a phone terminal was not stored yet (%s)", type(error).__name__)
-        logger.warning("The end of a phone terminal is not in the log")
+                problem = type(error).__name__
+        logger.warning("The end of a phone terminal is not in the log (%s)", problem)
 
     def _wake_soon(self, _phone_id: str, terminal_id: str) -> None:
         """Wake the followers of a terminal, from any thread.

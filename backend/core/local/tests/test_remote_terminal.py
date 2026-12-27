@@ -486,6 +486,41 @@ async def test_a_shell_that_ends_before_its_start_is_in_the_log(desk: _Desk, mon
     assert detail == {"folder": str(desk.world.project.resolve()), "ended": "ended_by_desk"}
 
 
+async def test_a_database_error_does_not_lose_the_end(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The computer tries again, and it does not write one warning for each try.
+
+    Args:
+        desk: The phone.
+        monkeypatch: Pytest monkeypatch.
+        caplog: The log lines.
+    """
+    handler = desk.world.bridge.handlers["terminal"]
+    real, tries = handler._log_end, itertools.count(1)
+
+    def log_end(key: tuple[str, str, str], end: Any) -> bool:
+        """Fail three times, as a locked database does.
+
+        Args:
+            key: The user, the phone and the command.
+            end: The reason and the time.
+
+        Returns:
+            The answer of the real method.
+        """
+        if next(tries) <= 3:
+            raise RuntimeError("locked")
+        return real(key, end)
+
+    opened = await desk.open()
+    monkeypatch.setattr(handler, "_log_end", log_end)
+    desk.phones.end_from_desk(opened["terminal_id"])
+    await until(lambda: "ended" in (desk.row("open").detail or {}))
+    assert (desk.row("open").detail or {})["ended"] == "ended_by_desk"
+    assert "phone terminal" not in caplog.text
+
+
 async def test_the_stop_of_the_bridge_is_no_end_by_the_person(desk: _Desk) -> None:
     """When the app quits, ``close_all`` ends the terminals with its own reason and waits for the shells."""
     await desk.open()
