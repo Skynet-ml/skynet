@@ -682,6 +682,20 @@ def test_old_answer_does_not_work_again(host: FakeHost) -> None:
     assert len(host.connections) == 1
 
 
+@pytest.mark.parametrize("name", ["X:", "Connection:", "Connection: a,"])
+def test_long_line_of_spaces_takes_no_time(name: str) -> None:
+    """An unknown caller cannot keep the process busy with one request.
+
+    Args:
+        name: The start of the header line.
+    """
+    start = time.monotonic()
+    for end in ("\x01", "x", ""):
+        with pytest.raises(ValueError, match=r"header|request"):
+            accept_upgrade(f"GET /direct HTTP/1.1\r\n{name}{' ' * 4000}{end}\r\n\r\n".encode(), "10.0.0.2:28417")
+    assert time.monotonic() - start < 0.5
+
+
 def test_plain_requests_get_nothing(host: FakeHost) -> None:
     """The local API, a page, a web origin and another host name get no byte back."""
     with running(host) as listener:
@@ -858,7 +872,9 @@ def test_silent_phone_gets_a_ping_then_the_end(host: FakeHost) -> None:
 @pytest.mark.parametrize("way", ["revoke", "list", "off", "error"])
 def test_removal_closes_the_socket_within_a_second(host: FakeHost, way: str) -> None:
     """A removal ends the connection from another thread, and also if nobody calls the listener."""
-    with running(host) as listener:
+    # With this slow check, only the call can end the connection in time.
+    called = Timing(handshake=2.0, ping=5.0, check=30.0, check_when_off=0.05, addresses=30.0)
+    with running(host, timing=called if way in ("revoke", "off") else FAST) as listener:
 
         async def phone() -> None:
             """Connect and wait for the end."""

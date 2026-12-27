@@ -86,7 +86,8 @@ MAX_UNSENT_BYTES = 4 * 1024 * 1024
 _READ_BYTES = 64 * 1024
 _GOODBYE_SECONDS = 1.0
 
-_HEADER = re.compile(r"([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*([\x20-\x7e\t]*?)[ \t]*")
+# One class for the whole value: with own groups for the spaces, a long line of spaces would stop the process for minutes.
+_HEADER = re.compile(r"([!#$%&'*+.^_`|~0-9A-Za-z-]+):([\x20-\x7e\t]*)")
 # The library writes messages to its log at the debug level, so this logger never passes anything on.
 _SILENT_LOGGER = logging.Logger("remote-direct-frames", logging.CRITICAL + 1)
 # A caller that nobody knows can cause each of these at any time, so they are not errors of this computer.
@@ -343,13 +344,13 @@ def accept_upgrade(head: bytes, host: str) -> bytes:
         match = _HEADER.fullmatch(line)
         if match is None or match[1].lower() in headers:
             raise ValueError("A bad header or the same header twice")
-        headers[match[1].lower()] = match[2]
+        headers[match[1].lower()] = match[2].strip(" \t")
     key = headers.get("sec-websocket-key", "")
     if (
         "origin" in headers
         or headers.get("host") != host
         or headers.get("upgrade", "").lower() != "websocket"
-        or "upgrade" not in re.split(r"[ \t]*,[ \t]*", headers.get("connection", "").lower())
+        or "upgrade" not in [part.strip(" \t") for part in headers.get("connection", "").lower().split(",")]
         or headers.get("sec-websocket-version") != "13"
         or not _is_websocket_key(key)
     ):
