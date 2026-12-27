@@ -315,6 +315,8 @@ async def test_a_turn_goes_on_when_its_client_leaves(
     assert len(agent_mod._DETACHED_TASKS) == 1
     chat.gate.set()
     await _ended()
+    # Collects the request's error, which the next test would find in its log.
+    await client.leave()
     assert _last_reply(chat) == (1, "re: slow")
     assert chat.charged == ["alice@example.com"]
     rejoined = _follow(chat, client.turn_id)
@@ -543,6 +545,32 @@ async def test_a_dead_follower_counts_only_until_its_time_ends(store: Any, monke
     assert await follower_count("1") == 0
 
 
+def _other_instance(stop: Callable[[str, str], bool]) -> Callable[[str, str], bool]:
+    """Let the request for a stop reach an app instance that does not run the turn, so it stores the stop.
+
+    Args:
+        stop: Stops a turn of this process. The instance that runs the turn calls it when it finds the stop.
+
+    Returns:
+        A function whose first call, from the request, finds no turn.
+    """
+    answers = iter([False])
+
+    def first_finds_none(owner: str, key: str) -> bool:
+        """Answer the request, and then act as the real one.
+
+        Args:
+            owner: The user.
+            key: The turn's key.
+
+        Returns:
+            Whether a turn stops.
+        """
+        return next(answers, None) is None and stop(owner, key)
+
+    return first_finds_none
+
+
 @pytest.mark.usefixtures("store")
 @pytest.mark.parametrize("here", [True, False])
 @pytest.mark.parametrize("watched", [True, False])
@@ -557,8 +585,7 @@ async def test_stop_ends_a_detached_turn(
     since = time.monotonic()
     with monkeypatch.context() as patch:
         if not here:
-            # The other instance streams no turn, so it stores the stop.
-            patch.setattr(agent_mod, "stop_turn", lambda *_args: False)
+            patch.setattr(agent_mod, "stop_turn", _other_instance(agent_mod.stop_turn))
         stopped = await chat.request("POST", _STOP, json={"steer_key": _KEY})
     assert stopped.status_code == 204
     await _ended()
@@ -814,6 +841,55 @@ async def test_a_turn_whose_stages_never_start_frees_the_chat(
         assert not any(
             TURN_RUNS_KEY in (mark or {}) for mark in session.scalars(select(AgentMessageModel.router_metadata))
         )
+
+
+def _marked_rows(chat: _RunningChat) -> list[str]:
+    """Return the texts of the messages whose turn looks as if it runs.
+
+    Args:
+        chat: The served chat.
+
+    Returns:
+        The texts, the oldest first.
+    """
+    with Session(chat.engine) as session:
+        rows = session.scalars(select(AgentMessageModel).order_by(AgentMessageModel.id)).all()
+        return [row.content for row in rows if TURN_RUNS_KEY in (row.router_metadata or {})]
+
+
+@pytest.mark.usefixtures("store")
+async def test_a_turn_whose_start_fails_keeps_no_mark(chat: _RunningChat, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its message is stored before the start fails, and no turn may look as if it runs then."""
+
+    def fail(*_args: Any, **_kwargs: Any) -> Any:
+        """Fail after the message is stored."""
+        assert _marked_rows(chat) == ["slow"]
+        raise RuntimeError("no start")
+
+    monkeypatch.setattr(agent_mod, "_with_media_references", fail)
+    client = _start(chat)
+    with pytest.raises(RuntimeError, match="no start"):
+        await client.task
+    assert _marked_rows(chat) == []
+
+
+@pytest.mark.usefixtures("store")
+async def test_a_new_turn_ends_the_mark_of_a_turn_whose_process_died(chat: _RunningChat) -> None:
+    """The chat names the new turn, and names none when it ends while the chat still looks busy."""
+    with Session(chat.engine) as session:
+        dead = session.scalars(select(AgentMessageModel).where(AgentMessageModel.role == "user")).first()
+        assert dead is not None
+        dead.router_metadata = {TURN_RUNS_KEY: True, "model_tags": []}
+        session.commit()
+        died = dead.id
+    client = _start(chat)
+    await client.until("partial")
+    assert _marked_rows(chat) == ["slow"]
+    with Session(chat.engine) as session:
+        assert session.get_one(AgentMessageModel, died).router_metadata == {"model_tags": []}
+    chat.gate.set()
+    await client.end()
+    assert _marked_rows(chat) == []
 
 
 @pytest.mark.usefixtures("store")
