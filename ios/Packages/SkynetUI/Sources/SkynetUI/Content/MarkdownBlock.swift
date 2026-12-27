@@ -16,6 +16,27 @@ public struct MarkdownBlock: Identifiable, Equatable, Sendable {
     /// It stays the same while the text grows. It is unique among the blocks of one parent.
     public let id: Int
     public let content: Content
+
+    /// The direction of the first text in the block; `nil` for code.
+    var strongDirection: TextDirection? {
+        switch content {
+        case .heading(_, let text), .paragraph(let text): text.strongDirection
+        case .listItem(let item): item.blocks.strongDirection
+        case .quote(let blocks): blocks.strongDirection
+        case .table(let table): table.direction
+        case .code, .rule: nil
+        }
+    }
+}
+
+extension [MarkdownBlock] {
+    /// The side of the marker of an item and of the line beside a quote.
+    var direction: TextDirection { strongDirection ?? .leftToRight }
+
+    var strongDirection: TextDirection? {
+        for block in self { if let direction = block.strongDirection { return direction } }
+        return nil
+    }
 }
 
 public struct MarkdownListItem: Equatable, Sendable {
@@ -35,6 +56,18 @@ public struct MarkdownTable: Equatable, Sendable {
     public let alignments: [Alignment]
     public let header: [InlineText]
     public let rows: [[InlineText]]
+
+    enum Side { case left, center, right }
+
+    /// Where the text of a column lies on the screen.
+    func side(_ column: Int) -> Side {
+        switch column < alignments.count ? alignments[column] : .natural {
+        case .natural: direction == .leftToRight ? .left : .right
+        case .left: .left
+        case .center: .center
+        case .right: .right
+        }
+    }
 
     /// The side where the first column starts.
     public var direction: TextDirection {
@@ -77,6 +110,23 @@ public struct InlineText: Equatable, Sendable {
             if let direction = TextDirection.firstStrong(in: run.text) { return direction }
         }
         return nil
+    }
+
+    /// The runs with invisible marks that keep the direction of the paragraph and the order in its code.
+    ///
+    /// iOS 18 has no API for the direction of a text. Only for the screen, not for a copy.
+    var displayRuns: [Run] {
+        let natural = TextDirection.firstStrong(in: text) ?? .leftToRight
+        guard direction == .rightToLeft || natural != direction else { return runs }
+        var result = runs.map { run in
+            var run = run
+            if run.style.contains(.code) { run.text = "\u{2066}\(run.text)\u{2069}" }
+            return run
+        }
+        if natural != direction, !result.isEmpty {
+            result[0].text = (direction == .rightToLeft ? "\u{200F}" : "\u{200E}") + result[0].text
+        }
+        return result
     }
 
     mutating func append(_ text: String, style: Style, link: URL?) {

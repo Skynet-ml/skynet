@@ -3,7 +3,7 @@ import Foundation
 /// The data of the score chart of a run: the score of each version and the best score until then.
 public struct ScoreSeries: Equatable, Sendable {
     public struct Candidate: Equatable, Sendable {
-        /// The id counts from 0.
+        /// The id counts from 0. The place in the list counts when there is no usable id.
         public let id: Int?
         /// `nil` when the version has no score yet, or its check failed.
         public let score: Double?
@@ -50,7 +50,7 @@ public struct ScoreSeries: Equatable, Sendable {
         var latest: (score: Double, version: Int)?
         var scoredCount = 0
         for candidate in candidates {
-            let version = (candidate.id.flatMap { $0 < Int.max ? $0 : nil } ?? points.count) + 1
+            let version = (candidate.id.flatMap { (0..<1_000_000_000).contains($0) ? $0 : nil } ?? points.count) + 1
             let score = candidate.score.flatMap { $0.isFinite ? $0 : nil }
             if let score {
                 scoredCount += 1
@@ -72,6 +72,11 @@ public struct ScoreSeries: Equatable, Sendable {
             summary = nil
         }
         decimals = Self.decimals(for: points.compactMap(\.score) + [baseline, gain].compactMap { $0 })
+    }
+
+    /// The version that a touch on the chart means.
+    func point(near version: Int) -> Point? {
+        points.min { abs($0.version - version) < abs($1.version - version) }
     }
 
     /// The same rule as `scoreDecimals` on the web: 4 at most, or 6 when two scores would look equal.

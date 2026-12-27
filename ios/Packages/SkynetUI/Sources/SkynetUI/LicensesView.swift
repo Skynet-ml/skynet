@@ -1,10 +1,10 @@
 #if canImport(UIKit)
 import SwiftUI
 
-/// The licenses of the fonts and icons. Their terms require the app to show them.
+/// The licenses of the fonts, icons and libraries. Their terms require the app to show them.
 public struct LicensesView: View {
     // The files of ios/App/Resources/Licenses.
-    private static let names = ["Geist", "Heebo", "Onest", "Phosphor"]
+    private static let names = ["Geist", "Heebo", "Onest", "Phosphor", "swift-cmark"]
 
     public init() {}
 

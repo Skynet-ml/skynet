@@ -20,4 +20,14 @@ public enum TextDirection: Equatable, Sendable {
         }
         return nil
     }
+
+    /// Makes each line of a code text start at the left, also when its first letter is Hebrew.
+    ///
+    /// iOS 18 has no API for the direction of a text, so an invisible mark sets it. Only for the screen.
+    static func leftToRight(_ code: String) -> String {
+        guard code.utf8.contains(where: { $0 >= 0xD6 }) else { return code }
+        return code.split(separator: "\n", omittingEmptySubsequences: false)
+            .map { firstStrong(in: String($0)) == .rightToLeft ? "\u{200E}\($0)" : String($0) }
+            .joined(separator: "\n")
+    }
 }

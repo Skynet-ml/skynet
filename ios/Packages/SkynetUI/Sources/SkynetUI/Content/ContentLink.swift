@@ -6,9 +6,11 @@ public enum ContentLink {
     public static func url(_ target: String) -> URL? {
         guard let url = URL(string: target), let scheme = url.scheme?.lowercased() else { return nil }
         switch scheme {
-        case "https": return url.host()?.isEmpty == false ? url : nil
-        case "mailto": return url
-        default: return nil
+        case "https" where url.host()?.isEmpty == false, "mailto":
+            // SFSafariViewController ends the app for a scheme that it does not know, such as "HTTPS".
+            return URL(string: scheme + url.absoluteString.dropFirst(scheme.count))
+        default:
+            return nil
         }
     }
 }

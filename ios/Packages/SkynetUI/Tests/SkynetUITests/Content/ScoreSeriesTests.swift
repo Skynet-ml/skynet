@@ -38,4 +38,10 @@ import Testing
     func decimalsShowEachDifference(values: [Double], decimals: Int) {
         #expect(ScoreSeries.decimals(for: values) == decimals)
     }
+
+    @Test func touchFindsTheNearestVersion() {
+        let series = ScoreSeries(candidates: [.init(id: 0, score: 1), .init(id: 4, score: 2)])
+        #expect([Int.min + 9, 2, 4, 99].map { series.point(near: $0)?.version } == [1, 1, 5, 5])
+        #expect(ScoreSeries(candidates: []).point(near: 1) == nil)
+    }
 }

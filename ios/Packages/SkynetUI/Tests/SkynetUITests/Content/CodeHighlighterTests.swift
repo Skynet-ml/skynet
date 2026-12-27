@@ -67,4 +67,20 @@ import Testing
         // Below 2 seconds in a debug build.
         #expect(-start.timeIntervalSinceNow < 20)
     }
+
+    @Test func cacheGivesTheTokensOfAGrowingCode() {
+        let cache = CodeTokenCache()
+        #expect(cache.tokens(for: ["/* a\n", "b */ if"], language: "ts").last?.map(\.kind) == [.comment, .plain, .keyword])
+        #expect(cache.tokens(for: ["/* a\n", "b */ if x\n", "y"], language: "ts").map { $0.map(\.text).joined() }
+            == ["/* a", "b */ if x", "y"])
+        // Another first chunk changes the colors of the next one.
+        #expect(cache.tokens(for: ["a\n", "b */ if"], language: "ts").last?.first?.kind == .plain)
+        #expect(cache.tokens(for: ["a\n"], language: "sh").count == 1)
+    }
+
+    @Test func hebrewCommentInCodeStartsAtTheLeft() {
+        let tokens = CodeTokenCache().tokens(for: ["x = 1\n# שלום\n"], language: "py")[0]
+        #expect(tokens.map(\.text).joined() == "\u{200E}x = 1\n\u{200E}# שלום")
+        #expect(tokens.last?.kind == .comment)
+    }
 }

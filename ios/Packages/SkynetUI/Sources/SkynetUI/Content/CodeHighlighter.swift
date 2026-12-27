@@ -223,3 +223,54 @@ public struct CodeHighlighter: Sendable {
         output.add(kind, to: end)
     }
 }
+
+/// Keeps the tokens of the chunks that did not change, so only the end of a growing code gets new colors.
+final class CodeTokenCache {
+    private struct Entry {
+        let chunk: String
+        let tokens: [CodeToken]
+        /// The highlighter after this chunk.
+        let next: CodeHighlighter
+    }
+
+    private var language: String?
+    private var entries: [Entry] = []
+
+    /// The tokens for the screen: a chunk has no line end at its end, and each line starts at the left.
+    func tokens(for chunks: some Collection<String>, language: String) -> [[CodeToken]] {
+        if language != self.language {
+            self.language = language
+            entries = []
+        }
+        for (index, chunk) in chunks.enumerated() {
+            if index < entries.count {
+                if entries[index].chunk == chunk { continue }
+                entries.removeSubrange(index...)
+            }
+            var highlighter = entries.last?.next ?? CodeHighlighter(language: language)
+            let tokens = highlighter.tokens(in: chunk)
+            entries.append(Entry(chunk: chunk, tokens: Self.display(tokens), next: highlighter))
+        }
+        return entries.prefix(chunks.count).map(\.tokens)
+    }
+
+    private static func display(_ tokens: [CodeToken]) -> [CodeToken] {
+        var result = tokens
+        if let last = result.popLast() {
+            let text = last.text.hasSuffix("\n") ? String(last.text.dropLast()) : last.text
+            if !text.isEmpty { result.append(CodeToken(kind: last.kind, text: text)) }
+        }
+        let text = result.map(\.text).joined()
+        guard TextDirection.leftToRight(text) != text else { return result }
+        var isLineStart = true
+        return result.map { token in
+            let parts = token.text.split(separator: "\n", omittingEmptySubsequences: false).enumerated().map { index, part in
+                if index > 0 { isLineStart = true }
+                guard isLineStart, !part.isEmpty else { return String(part) }
+                isLineStart = false
+                return "\u{200E}\(part)"
+            }
+            return CodeToken(kind: token.kind, text: parts.joined(separator: "\n"))
+        }
+    }
+}

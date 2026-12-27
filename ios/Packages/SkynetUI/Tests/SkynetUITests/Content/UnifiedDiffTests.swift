@@ -78,4 +78,19 @@ import Testing
         #expect(UnifiedDiff("--- a/x\n+++ b/x\n@@ -\(big) +\(big) @@\n-a\n+b").files[0].rows.isEmpty)
         _ = UnifiedDiff("diff --git \"\ndiff --git \"\\\ndiff --git \ndiff --git a/ b/\n\\\n@@ @@")
     }
+
+    @Test func gutterHasOneWidth() {
+        let file = UnifiedDiff(diff).files[0]
+        #expect(file.numberWidth == 2)
+        let gutters = file.rows.compactMap { row -> String? in
+            if case .line(let line) = row { line.gutter(numberWidth: file.numberWidth) } else { nil }
+        }
+        #expect(gutters.prefix(3).map { $0.replacing("\u{A0}", with: ".") } == [".1 .1 .", ".2 .. −", ".. .2 +"])
+        #expect(gutters.allSatisfy { $0.count == 7 })
+    }
+
+    @Test func veryLongLineShowsItsStart() {
+        let line = DiffLine(kind: .added, text: String(repeating: "a", count: 1_000_000), oldNumber: nil, newNumber: 1)
+        #expect(line.shownText.count == 4001)
+    }
 }

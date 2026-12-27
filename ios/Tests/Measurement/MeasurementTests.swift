@@ -29,12 +29,6 @@ import FoundationNetworking
         #expect(chunks.joined() == answer)
     }
 
-    @Test func splitsMarkdownAndKeepsAnOpenCodeBlock() {
-        #expect(MarkdownBlock.split("## T\n\na\nb\n- c\n```py\nx\n\n- y\n```\nd\n```\nz") == [
-            .heading("T"), .paragraph("a\nb\n• c"), .code("x\n\n- y"), .paragraph("d"), .code("z"),
-        ])
-    }
-
     @Test func theFrameLogSkipsPauses() {
         var log = FrameLog()
         for time in [0, 0.25, 0.5] { log.record(at: time) }

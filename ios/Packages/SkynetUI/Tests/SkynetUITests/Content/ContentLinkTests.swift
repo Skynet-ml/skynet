@@ -5,7 +5,9 @@ import Testing
 @Suite struct ContentLinkTests {
     @Test(arguments: ["https://example.com", "HTTPS://example.com/a?b=c#d", "mailto:a@example.com"])
     func opens(target: String) {
-        #expect(ContentLink.url(target) != nil)
+        let scheme = ContentLink.url(target)?.scheme
+        // The system browser view ends the app for "HTTPS".
+        #expect(scheme == "https" || scheme == "mailto")
     }
 
     @Test(arguments: [

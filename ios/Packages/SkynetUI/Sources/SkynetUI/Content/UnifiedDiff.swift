@@ -40,6 +40,15 @@ public struct DiffFile: Equatable, Sendable {
         guard index >= 0, index < pageCount else { return [] }
         return rows[index * Self.pageSize..<min((index + 1) * Self.pageSize, rows.count)]
     }
+
+    /// The digits of the largest line number.
+    var numberWidth: Int {
+        let largest = rows.reduce(0) { largest, row in
+            guard case .hunk(let hunk) = row else { return largest }
+            return max(largest, hunk.oldStart + hunk.oldCount, hunk.newStart + hunk.newCount)
+        }
+        return String(largest).count
+    }
 }
 
 public struct DiffHunk: Equatable, Sendable {
@@ -49,6 +58,8 @@ public struct DiffHunk: Equatable, Sendable {
     public let newCount: Int
     /// The function or section that git writes after the numbers.
     public let section: String
+
+    var text: String { "@@ -\(oldStart),\(oldCount) +\(newStart),\(newCount) @@ \(section)" }
 }
 
 public struct DiffLine: Equatable, Sendable {
@@ -60,6 +71,26 @@ public struct DiffLine: Equatable, Sendable {
     public let newNumber: Int?
     /// The file has no line end after this line.
     public internal(set) var isWithoutLineEnd = false
+
+    /// The start of a very long line. A text view needs seconds for a line of a minified file.
+    var shownText: String {
+        let limit = 4000
+        return TextDirection.leftToRight(text.utf8.count > limit ? text.prefix(limit) + "…" : text)
+    }
+
+    /// Both line numbers, each on a fixed width, and the sign. A text view drops normal spaces at the ends.
+    func gutter(numberWidth: Int) -> String {
+        func column(_ number: Int?) -> String {
+            let digits = number.map(String.init) ?? ""
+            return String(repeating: "\u{A0}", count: max(0, numberWidth - digits.count)) + digits
+        }
+        let sign = switch kind {
+        case .context: "\u{A0}"
+        case .added: "+"
+        case .deleted: "−"
+        }
+        return "\(column(oldNumber)) \(column(newNumber)) \(sign)"
+    }
 }
 
 private struct DiffReader {
