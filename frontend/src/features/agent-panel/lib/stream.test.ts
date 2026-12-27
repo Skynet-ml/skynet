@@ -693,6 +693,21 @@ test("the turn shows an error when the server stays away, and a new event starts
   assert.equal(seen.filter((line) => line.startsWith("error")).length, 1);
 });
 
+test("a turn that ends without a reply, as after a stop in another tab, loads the saved chat", async () => {
+  const [meta, text] = turnEvents();
+  const end = `id: ${LOG}:3\nevent: turn_end\ndata: {}\n\n`;
+  let calls = 0;
+  const seen = await follow(async () => {
+    calls += 1;
+    return new Response(meta! + text! + end);
+  });
+  assert.equal(calls, 1);
+  assert.deepEqual(seen.slice(1), ["text שלום ", 'gone {"hadEvents":true}']);
+  // A turn with its reply needs no read of the chat.
+  const whole = await follow(async () => new Response(turnEvents().join("")));
+  assert.ok(!whole.some((line) => line.startsWith("gone")));
+});
+
 test("a lost tail after the reply ends without an error", async () => {
   const seen = await follow(async (url) => {
     if (url.includes("/turns/")) return new Response("", { status: 410 });
