@@ -706,6 +706,32 @@ async def test_a_text_keeps_the_model_and_the_mode_of_the_chat(world: World) -> 
     assert len(world.calls) == 2
 
 
+async def test_a_shared_chat_and_a_fork_never_name_the_phone(world: World) -> None:
+    """Only the owner sees who sent and who answered. A share link and a copy of the chat do not have it."""
+    phone = await world.phone(FakePhone(world.relay, "Phone of Dana"))
+    world.script = asks
+    await phone.ask("chats.send", {"client_turn_id": "t", "text": "go"}, chat=CHAT)
+    turn = await world.turn()
+    [approval] = (await until(lambda: turn.approvals)).values()
+    good = {"request_hash": approval_hash(approval)}
+    assert (await phone.ask("chats.approve", good, **answer_ids(approval)))["code"] == "ok"
+    await until(lambda: not live_turns.running(CHAT))
+    with Session(world.engine) as session:
+        row = session.get_one(AgentConversationModel, CHAT)
+        own = agent_history.conversation_detail(session, row, reader=USER, own=True).model_dump_json()
+        shared = [
+            agent_history.conversation_detail(session, row, reader=reader, own=is_own).model_dump_json()
+            for reader, is_own in ((None, False), (None, True), ("other@example.test", False))
+        ]
+    assert own.count("Phone of Dana") == 2
+    assert [text.count("Phone of Dana") for text in shared] == [0, 0, 0]
+    status, fork = await desk_answers(world.app, f"/agent/conversations/{CHAT}/fork", {"user_turns": 1})
+    assert status == 200
+    copies = [message.router_metadata or {} for message in world.messages(fork["id"])]
+    assert len(copies) == 2
+    assert all(not {"from_device", "answers", "turn_settings"} & meta.keys() for meta in copies)
+
+
 async def test_an_unknown_mode_is_the_narrowest_one(world: World) -> None:
     """A chat from before phone control runs in supervised mode with the model of its last reply."""
     with Session(world.engine) as session, session.begin():
@@ -1072,6 +1098,10 @@ async def test_a_phone_that_comes_later_gets_the_request(world: World) -> None:
             "answered_by": phone.name,
         }
     ]
+    late_desk = {"call_id": approval["call_id"], "approved": False}
+    answered = await desk_answers(world.app, "/optimizations/generalist-agent/confirm", late_desk)
+    assert answered == (200, {"resolved": False})
+    assert world.rows(AgentApprovalModel) == []
 
 
 async def test_deny_can_stop_the_turn(world: World) -> None:
@@ -1156,6 +1186,11 @@ async def test_the_phone_answers_a_question(world: World) -> None:
     assert (await phone.ask("chats.answer", body, **ids))["code"] == "not_waiting"
     await asyncio.wait_for(window.task, 10)
     assert got == [{"Which one?": ["b"]}]
+    # The desk that answers just after gets its own status, so its answer does not become the next message.
+    late = {"call_id": question["call_id"], "answers": {"Which one?": ["a"]}}
+    path = "/optimizations/generalist-agent/input"
+    assert (await desk_answers(world.app, path, late))[0] == 409
+    assert (await desk_answers(world.app, path, {**late, "call_id": "nobody"}))[0] == 404
     assert f'"answered_by": "{phone.name}"' in window.text
 
 

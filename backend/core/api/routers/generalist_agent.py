@@ -3697,8 +3697,6 @@ async def _wrap_with_persistence(
                     await _hold_lease()
                 if tid:
                     tool_calls[tid] = _open_call(tid, data)
-                    if (live := live_turn()) is not None and tid in live.answered:
-                        tool_calls[tid]["payload"]["answered_by"] = live.answered[tid]
                     tool_order.append(tid)
                     if isinstance(parent, str) and parent:
                         child_tools[parent] = child_tools.get(parent, 0) + 1
@@ -7078,6 +7076,9 @@ def create_generalist_agent_router(
             and getattr(request.state, "auth_channel", None) == "api_token"
         ):
             raise DomainError("agent.schedule.session_required", status=403)
+        if live_turns.answered_by_phone(current_user.username, req.call_id) is not None:
+            # Nothing waits any more, so nothing is stored. The window hears who answered from the turn's event.
+            return ConfirmApprovalResponse(resolved=False)
         # The extras go first, so the waiting tool finds them as soon as the decision lands.
         post_approval_choice(current_user.username, req.call_id, req.scope, req.note)
         resolved = get_approval_registry().resolve_or_persist(
@@ -7106,10 +7107,13 @@ def create_generalist_agent_router(
 
         Raises:
             HTTPException: 404 when no question waits under the id, 403 when
-                another user's turn asked it.
+                another user's turn asked it, 409 when a paired phone
+                answered first, so the answers must not become a message.
         """
         outcome = get_user_input_registry().resolve(req.call_id, current_user.username, req.answers)
         # Plain HTTP errors: the Mac app's question card shows its own text, so no catalog code is needed.
+        if outcome == "unknown" and live_turns.answered_by_phone(current_user.username, req.call_id) is not None:
+            raise HTTPException(status_code=409, detail="This question was answered on another device.")
         if outcome == "unknown":
             raise HTTPException(status_code=404, detail="No question waits under this id.")
         if outcome == "forbidden":

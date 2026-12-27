@@ -310,6 +310,8 @@ class LiveTurns:
         self._lock = threading.Lock()
         self._turns: dict[str, list[LiveTurn]] = {}
         self._outcomes: OrderedDict[str, str] = OrderedDict()
+        # The requests of ended turns that a phone answered, for an answer of the desk that comes just after.
+        self._phone_answers: OrderedDict[tuple[str, str], str] = OrderedDict()
         self._tasks: set[asyncio.Task[None]] = set()
         self._username: str | None = None
         self.listener: TurnListener | None = None
@@ -552,6 +554,11 @@ class LiveTurns:
             self._outcomes.move_to_end(turn.chat_id)
             if len(self._outcomes) > _ENDED_KEPT:
                 self._outcomes.popitem(last=False)
+            for call_id, device in turn.answered.items():
+                if device != DESK:
+                    self._phone_answers[turn.username, call_id] = device
+            while len(self._phone_answers) > _ENDED_KEPT:
+                self._phone_answers.popitem(last=False)
         turn.wake()
         if self.listener is not None:
             self.listener.turn_ended(turn)
@@ -572,6 +579,21 @@ class LiveTurns:
         """Return every turn that runs now."""
         with self._lock:
             return tuple(turn for turns in self._turns.values() for turn in turns)
+
+    def answered_by_phone(self, username: str, call_id: str) -> str | None:
+        """Tell which phone answered a request before the desk.
+
+        Args:
+            username: The local user.
+            call_id: The request.
+
+        Returns:
+            The name of the phone, or ``None``.
+        """
+        with self._lock:
+            turns = [turn for turns in self._turns.values() for turn in turns if turn.username == username]
+            device = next((turn.answered[call_id] for turn in turns if call_id in turn.answered), None)
+            return device if device not in (None, DESK) else self._phone_answers.get((username, call_id))
 
     def outcome(self, chat_id: str) -> str | None:
         """Tell how the last turn of a chat ended.
