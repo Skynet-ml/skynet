@@ -418,7 +418,8 @@ MODELS = _list(
             "permission_modes": _list(MODE, 4),
             "plan_mode": BOOL,
         },
-        {"cli_id": ID, "default_effort": EFFORT},
+        # ``key_id`` names the saved key that pays, for ``own_key``.
+        {"cli_id": ID, "default_effort": EFFORT, "key_id": OPAQUE_ID},
     ),
     2000,
 )
