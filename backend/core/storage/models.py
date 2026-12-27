@@ -3263,23 +3263,27 @@ class RemoteControlPhoneModel(Base):
 class RemoteControlCommandModel(Base):
     """The local log of one phone command, which also stops a second run of the same command.
 
-    It never holds the text of a message, an answer or a file. ``run_id`` names the backend process that
-    accepted the command: a row with no ``finished_at`` from another process has an unknown result.
-    There is no foreign key, so the log stays when the chat or the phone goes away.
+    It never holds the text of a message, an answer or a file. ``content_hash`` tells if a repeat has the same
+    content. ``run_id`` names the backend process that accepted the command: a row with no ``finished_at`` from
+    another process has an unknown result. There is no foreign key, so the log stays when the chat or the phone
+    goes away.
     """
 
     __tablename__ = "remote_control_commands"
 
+    username: Mapped[str] = mapped_column(String(255), primary_key=True)
     phone_id: Mapped[str] = mapped_column(String(64), primary_key=True)
     command_id: Mapped[str] = mapped_column(String(64), primary_key=True)
-    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    content_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     phone_name: Mapped[str] = mapped_column(String(100), nullable=False)
     command: Mapped[str] = mapped_column(String(64), nullable=False)
-    conversation_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
+    # As long as the longest id that the protocol allows, because the phone chooses it.
+    conversation_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
     run_id: Mapped[str] = mapped_column(String(32), nullable=False)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     result: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     ids: Mapped[dict[str, str]] = mapped_column(JSON_STORE, nullable=False, default=dict)
     detail: Mapped[str | None] = mapped_column(Text, nullable=True)

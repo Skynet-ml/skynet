@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import importlib.util
+import json
 import os
 import sys
 import threading
@@ -25,25 +26,28 @@ from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
-from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, inspect, text, update
+from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
-from ...config import SECRETS_FILE_KEYS, Settings, app_env, settings
+from ...config import Settings, app_env, settings
+from ...remote_control.pairing import RemoteControlError, phone_id_for
+from ...remote_control.protocol import COMMANDS, Code, Command, Result, earlier_result
+from ...remote_control.tests import test_protocol
 from ...storage.models import (
     AgentConversationModel,
     Base,
     RemoteControlCommandModel,
     RemoteControlLimitsModel,
+    RemoteControlPhoneModel,
 )
 from ..chat_providers.base import ChatMode
 from ..remote import command_log, dialog_proof, policy
 from ..remote.dialog_proof import Change, WaitingChange
-from ..remote.policy import CommandRefusedError
+from ..remote.policy import LimitError
 from ..remote.private_files import PrivateFileError, check_path, is_private, open_shown
 
 USER = "local@skynet.local"
-PHONE = "testphone"
 TEST_SECRET = "ab" * 32
 TEST_DB_URL = app_env("APP_BUDGET_TEST_DB_URL") or ""
 needs_postgres = pytest.mark.skipif(
@@ -73,6 +77,10 @@ def make_key() -> bytes:
     return point.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
 
 
+KEYS = (make_key(), make_key())
+PHONE = phone_id_for(*KEYS)
+
+
 def prove(waiting: WaitingChange, secret: str = TEST_SECRET) -> str:
     """Answer a dialog as the desktop main process does.
 
@@ -87,18 +95,21 @@ def prove(waiting: WaitingChange, secret: str = TEST_SECRET) -> str:
 
 
 @pytest.fixture(autouse=True)
-def _dialogs(monkeypatch: pytest.MonkeyPatch) -> Generator[None]:
-    """Give the backend a test secret, and start with no waiting change.
+def secrets_file(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Generator[Path]:
+    """Give the backend a secrets file with a test key, and start with no waiting change.
 
     Args:
+        tmp_path_factory: Makes a folder that no other test uses.
         monkeypatch: Pytest monkeypatch.
 
     Yields:
-        Nothing.
+        The file.
     """
-    monkeypatch.setattr(settings, "remote_consent_secret", SecretStr(TEST_SECRET))
+    file = tmp_path_factory.mktemp("secrets") / "stack-secrets.json"
+    file.write_text(json.dumps({dialog_proof.SECRET_KEY: TEST_SECRET}), encoding="utf-8")
+    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
     dialog_proof.drop_all(USER)
-    yield
+    yield file
     dialog_proof.drop_all(USER)
 
 
@@ -155,24 +166,27 @@ def _add_chat(engine: Engine, chat_id: str, **fields: Any) -> None:
         session.add(AgentConversationModel(id=chat_id, **{"username": USER, "title": "Chat", **fields}))
 
 
-def _pair(engine: Engine, phone_id: str = PHONE) -> None:
+def _pair(engine: Engine, keys: tuple[bytes, bytes] = KEYS) -> str:
     """Pair a phone.
 
     Args:
         engine: The database.
-        phone_id: The id of the phone.
+        keys: The device key and the command key of the phone.
+
+    Returns:
+        The id of the phone.
     """
-    _agree(
-        engine,
-        policy.ask_phone(
-            USER,
-            phone_id=phone_id,
-            name="Test phone",
-            device_public_key=make_key(),
-            command_public_key=make_key(),
-            digits="012345",
-        ),
+    phone_id = phone_id_for(*keys)
+    waiting = policy.ask_phone(
+        USER,
+        phone_id=phone_id,
+        name="Test phone",
+        device_public_key=keys[0],
+        command_public_key=keys[1],
+        digits="012345",
     )
+    _agree(engine, waiting)
+    return phone_id
 
 
 @pytest.fixture
@@ -193,22 +207,68 @@ def ready(engine: Engine, project: Path) -> Engine:
     return engine
 
 
-def _reason(engine: Engine, command: str, **fields: Any) -> str | None:
+def _command(command: str, chat: str | None = None, command_id: str = "command-1", **changes: Any) -> Command:
+    """Read a command as the computer gets it from the phone, with a good signature.
+
+    Args:
+        command: The type.
+        chat: The chat. The default is ``in`` for a command that needs one, else none.
+        command_id: Any text. The command gets an id made from it.
+        changes: Fields of the body that are not as in the sample. ``None`` leaves a field out.
+
+    Returns:
+        The command.
+    """
+    spec = COMMANDS[command]
+    phone = test_protocol.phone
+    body = {name: value for name, value in {**phone.sample(spec.body), **changes}.items() if value is not None}
+    ids = {name: phone.IDS[name] for name in spec.ids}
+    ids["chat"] = chat if chat is not None else ("in" if "chat" in spec.ids else "")
+    number = hashlib.sha256(command_id.encode()).digest()[:16]
+    return test_protocol.read(command, phone.command(command, body, ids=ids, command_id=number))
+
+
+def _reason(
+    engine: Engine,
+    command: str,
+    chat: str | None = None,
+    *,
+    phone_id: str = PHONE,
+    mode: str | None = "supervised",
+    folder: str | None = None,
+    **changes: Any,
+) -> str | None:
     """Ask the policy.
 
     Args:
         engine: The database.
         command: The command.
-        fields: Its other values.
+        chat: Its chat, see :func:`_command`.
+        phone_id: The phone.
+        mode: The mode of the chat.
+        folder: The path of a place without a folder id.
+        changes: Fields of the body.
 
     Returns:
         The reason of the refusal, or ``None`` when the command may run.
     """
     try:
-        policy.check(engine, USER, phone_id=fields.pop("phone_id", None) or PHONE, command=command, **fields)
-    except CommandRefusedError as refused:
+        policy.check(engine, USER, phone_id, _command(command, chat, **changes), mode=mode, folder=folder)
+    except LimitError as refused:
         return refused.reason
     return None
+
+
+def _folder_id(engine: Engine) -> str:
+    """Return the id of the first approved folder.
+
+    Args:
+        engine: The database.
+
+    Returns:
+        The id.
+    """
+    return policy.read_limits(engine, USER).folders[0].id
 
 
 def test_each_limit_starts_at_its_lowest_value(engine: Engine) -> None:
@@ -217,22 +277,27 @@ def test_each_limit_starts_at_its_lowest_value(engine: Engine) -> None:
     assert (limits.enabled, limits.full_access, limits.session_approval) == (False, False, False)
     assert limits.highest_mode() is ChatMode.SUPERVISED
     assert (limits.groups, limits.folders, limits.phones) == (frozenset(), (), ())
-    assert {_reason(engine, command) for command in policy.COMMAND_GROUPS} == {"off"}
+    assert {_reason(engine, command) for command in COMMANDS} == {"off"}
 
 
-def test_the_command_table_is_whole() -> None:
-    """Each rule names a command of the table, and the table has each command of the protocol."""
-    rules = policy._WORK | policy._SETS_MODE | policy._NEEDS_FOLDER | policy._NEEDS_CHAT_OR_FOLDER
-    assert rules | policy._NEEDS_NO_PLACE <= policy.COMMAND_GROUPS.keys()
-    assert len(policy.COMMAND_GROUPS) == 46
+def test_each_command_of_the_protocol_passes_with_all_limits_open(ready: Engine) -> None:
+    """The policy knows each command of the one table, and refuses each switched group when its switch is off."""
+    folder = _folder_id(ready)
+    fields = {name: {"folder_id": folder} for name, spec in COMMANDS.items() if "folder_id" in spec.body["properties"]}
+    for name, spec in COMMANDS.items():
+        wanted = "group" if spec.group in policy.SWITCHED_GROUPS else None
+        wanted = "session_approval" if name == "controls.approve_session" else wanted
+        assert _reason(ready, name, **fields.get(name, {})) == wanted, name
+    for switch in (*policy.SWITCHED_GROUPS, "session_approval"):
+        _agree(ready, policy.set_switch(ready, USER, switch, True))
+    for name in COMMANDS:
+        assert _reason(ready, name, **fields.get(name, {})) is None, name
 
 
 def test_a_chat_in_an_approved_folder_works_until_phone_control_is_off(ready: Engine) -> None:
     """Turn off, and the removal of the phone, hold for the next command."""
-    assert _reason(ready, "chats.open", conversation_id="in") is None
-    assert _reason(ready, "chats.open", conversation_id="in", phone_id="other") == "phone"
-    assert _reason(ready, "chats.fly", conversation_id="in") == "command"
-    assert _reason(ready, "chats.open") == "chat"
+    assert _reason(ready, "chats.open", "in") is None
+    assert _reason(ready, "chats.open", "in", phone_id="other") == "phone"
     policy.remove_phone(ready, USER, PHONE)
     assert _reason(ready, "chats.list") == "phone"
     policy.set_switch(ready, USER, "enabled", False)
@@ -242,9 +307,9 @@ def test_a_chat_in_an_approved_folder_works_until_phone_control_is_off(ready: En
 def test_a_chat_that_is_taken_out_is_refused(ready: Engine) -> None:
     """Take out needs no dialog. To put the chat back needs one."""
     assert policy.set_chat(ready, USER, "in", False) is None
-    assert _reason(ready, "chats.stop", conversation_id="in") == "chat"
+    assert _reason(ready, "chats.stop", "in") == "chat"
     _agree(ready, policy.set_chat(ready, USER, "in", True))
-    assert _reason(ready, "chats.stop", conversation_id="in") is None
+    assert _reason(ready, "chats.stop", "in") is None
 
 
 def test_only_chosen_chats(ready: Engine, project: Path) -> None:
@@ -252,11 +317,11 @@ def test_only_chosen_chats(ready: Engine, project: Path) -> None:
     _add_chat(ready, "new", repo_provider="local", repo_path=str(project))
     policy.set_chat(ready, USER, "in", False)
     assert policy.set_switch(ready, USER, "all_chats", False) is None
-    assert _reason(ready, "chats.open", conversation_id="new") == "chat"
+    assert _reason(ready, "chats.open", "new") == "chat"
     _agree(ready, policy.set_chat(ready, USER, "new", True))
-    assert _reason(ready, "chats.open", conversation_id="new") is None
+    assert _reason(ready, "chats.open", "new") is None
     _agree(ready, policy.set_switch(ready, USER, "all_chats", True))
-    assert _reason(ready, "chats.open", conversation_id="in") == "chat"
+    assert _reason(ready, "chats.open", "in") == "chat"
 
 
 def test_a_chat_outside_the_folders_is_refused(ready: Engine, project: Path, tmp_path: Path) -> None:
@@ -276,11 +341,11 @@ def test_a_chat_outside_the_folders_is_refused(ready: Engine, project: Path, tmp
         "other-user": {"repo_provider": "local", "repo_path": str(project), "username": "other"},
     }.items():
         _add_chat(ready, chat_id, **fields)
-        assert _reason(ready, "chats.open", conversation_id=chat_id) == "chat", chat_id
-    assert _reason(ready, "chats.open", conversation_id="missing") == "chat"
+        assert _reason(ready, "chats.open", chat_id) == "chat", chat_id
+    assert _reason(ready, "chats.open", "missing") == "chat"
     for chat_id, folder in {"below": project / "below", "way-in": tmp_path / "way-in"}.items():
         _add_chat(ready, chat_id, repo_provider="local", repo_path=str(folder))
-        assert _reason(ready, "chats.open", conversation_id=chat_id) is None, chat_id
+        assert _reason(ready, "chats.open", chat_id) is None, chat_id
 
 
 def test_a_link_that_replaces_an_approved_folder_is_refused(ready: Engine, project: Path, tmp_path: Path) -> None:
@@ -288,19 +353,19 @@ def test_a_link_that_replaces_an_approved_folder_is_refused(ready: Engine, proje
     outside = tmp_path / "outside"
     outside.mkdir()
     project.rename(tmp_path / "moved")
-    assert _reason(ready, "chats.open", conversation_id="in") == "chat"
+    assert _reason(ready, "chats.open", "in") == "chat"
     project.symlink_to(outside)
-    assert _reason(ready, "chats.open", conversation_id="in") == "chat"
+    assert _reason(ready, "chats.open", "in") == "chat"
 
     parent = tmp_path / "parent"
     (parent / "code").mkdir(parents=True)
     _agree(ready, policy.ask_folder(USER, str((parent / "code").resolve())))
     _add_chat(ready, "deep", repo_provider="local", repo_path=str(parent / "code"))
-    assert _reason(ready, "chats.open", conversation_id="deep") is None
+    assert _reason(ready, "chats.open", "deep") is None
     parent.rename(tmp_path / "parent-moved")
     (outside / "code").mkdir()
     parent.symlink_to(outside)
-    assert _reason(ready, "chats.open", conversation_id="deep") == "chat"
+    assert _reason(ready, "chats.open", "deep") == "chat"
 
 
 def test_folders_compare_by_identity_and_not_by_text(tmp_path: Path) -> None:
@@ -318,12 +383,12 @@ def test_a_clone_needs_the_entry_for_clones(ready: Engine, tmp_path: Path, monke
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     (tmp_path / "state" / "clones" / "a" / "b").mkdir(parents=True)
     _add_chat(ready, "clone", repo_provider="github", repository="a/b")
-    assert _reason(ready, "chats.open", conversation_id="clone") == "chat"
+    assert _reason(ready, "chats.open", "clone") == "chat"
     _agree(ready, policy.ask_folder(USER, None))
-    assert _reason(ready, "chats.open", conversation_id="clone") is None
+    assert _reason(ready, "chats.open", "clone") is None
     entry = next(folder for folder in policy.read_limits(ready, USER).folders if folder.kind == "clones")
     policy.remove_folder(ready, USER, entry.id)
-    assert _reason(ready, "chats.open", conversation_id="clone") == "chat"
+    assert _reason(ready, "chats.open", "clone") == "chat"
 
 
 def test_folders_that_no_person_can_approve(tmp_path: Path) -> None:
@@ -348,26 +413,44 @@ def test_the_dialog_shows_the_real_folder(engine: Engine, project: Path, tmp_pat
 
 
 @pytest.mark.parametrize("group", policy.SWITCHED_GROUPS)
-def test_each_group_has_its_own_switch(ready: Engine, project: Path, group: policy.SwitchedGroup) -> None:
+def test_each_group_has_its_own_switch(ready: Engine, group: policy.SwitchedGroup) -> None:
     """A group is off until the person turns on this one, and off again at once."""
-    commands = [name for name, own in policy.COMMAND_GROUPS.items() if own in policy.SWITCHED_GROUPS]
+    commands = [name for name, spec in COMMANDS.items() if spec.group in policy.SWITCHED_GROUPS]
+    folder = _folder_id(ready)
     _agree(ready, policy.set_switch(ready, USER, group, True))
     for command in commands:
-        wanted = None if policy.COMMAND_GROUPS[command] == group else "group"
-        assert _reason(ready, command, folder=str(project)) == wanted, command
+        fields = {"folder_id": folder} if "folder_id" in COMMANDS[command].body["properties"] else {}
+        wanted = None if COMMANDS[command].group == group else "group"
+        assert _reason(ready, command, **fields) == wanted, command
     assert policy.set_switch(ready, USER, group, False) is None
-    assert _reason(ready, commands[0], folder=str(project)) == "group"
+    assert {_reason(ready, command) for command in commands} == {"group"}
 
 
-def test_a_folder_command_needs_an_approved_folder(ready: Engine, tmp_path: Path) -> None:
-    """A file, a Git action, a new terminal and a new chat stay in the approved folders."""
+def test_files_and_git_need_an_approved_folder_and_no_chat(ready: Engine, tmp_path: Path) -> None:
+    """The protocol binds these commands to a folder id. A chat is optional, does not replace the folder, and is checked."""
+    folder = _folder_id(ready)
     for group in ("files", "git", "terminal"):
         _agree(ready, policy.set_switch(ready, USER, group, True))
-    for command in ("files.read", "git.push", "terminal.open", "new_chat.start"):
-        assert _reason(ready, command, new_mode="supervised") == "folder"
-        assert _reason(ready, command, new_mode="supervised", folder=str(tmp_path)) == "folder"
-    assert _reason(ready, "new_chat.start", new_mode="supervised", conversation_id="in") == "folder"
-    assert _reason(ready, "files.read", conversation_id="in") is None
+    named = [name for name, spec in COMMANDS.items() if "folder_id" in spec.body["properties"]]
+    assert {COMMANDS[name].group for name in named} == {"files", "git", "terminal", "new_chat"}
+    for name in named:
+        assert _reason(ready, name, folder_id="unknown") == "folder", name
+        assert _reason(ready, name, folder_id=folder) is None, name
+        if "chat" in COMMANDS[name].optional_ids:
+            assert _reason(ready, name, "in", folder_id="unknown") == "folder", name
+            assert _reason(ready, name, "in", folder_id=folder) is None, name
+            assert _reason(ready, name, "missing", folder_id=folder) == "chat", name
+    assert _reason(ready, "terminal.input", folder=str(tmp_path)) == "folder"
+    policy.remove_folder(ready, USER, folder)
+    assert {_reason(ready, name, folder_id=folder) for name in named} == {"folder"}
+
+
+def test_a_new_chat_in_a_repository_needs_its_clone(ready: Engine, project: Path, tmp_path: Path) -> None:
+    """The caller must give the path of the clone. Without it the policy refuses."""
+    changes: dict[str, Any] = {"folder_id": None, "repository": {"repository_id": "r-1", "branch": "main"}}
+    assert _reason(ready, "new_chat.start", **changes) == "folder"
+    assert _reason(ready, "new_chat.start", folder=str(tmp_path), **changes) == "folder"
+    assert _reason(ready, "new_chat.start", folder=str(project), **changes) is None
 
 
 MODE_NAMES = {
@@ -382,54 +465,73 @@ MODE_NAMES = {
 
 
 @pytest.mark.parametrize("limit", range(4))
-def test_each_mode_and_each_old_name_follows_the_limit(ready: Engine, project: Path, limit: int) -> None:
+def test_each_mode_and_each_old_name_follows_the_limit(ready: Engine, limit: int) -> None:
     """Work in a wider mode is refused. Follow, deny, take back and stop still work."""
     if limit in (1, 2):
         _agree(ready, policy.set_max_mode(ready, USER, policy._MODES[limit]))
     if limit == 3:
         _agree(ready, policy.set_switch(ready, USER, "full_access", True))
     _agree(ready, policy.set_switch(ready, USER, "session_approval", True))
+    folder = _folder_id(ready)
+    work = [name for name, spec in COMMANDS.items() if spec.work and name != "new_chat.start"]
+    assert {"chats.send", "chats.steer", "chats.approve", "chats.answer", "chats.compact"} < set(work)
     for mode, width in MODE_NAMES.items():
         wanted = None if width <= limit else "mode"
-        for command in policy._WORK:
-            assert _reason(ready, command, conversation_id="in", mode=mode) == wanted, (command, mode)
-        assert _reason(ready, "controls.permission_mode", conversation_id="in", new_mode=mode) == wanted
-        assert _reason(ready, "new_chat.start", folder=str(project), new_mode=mode) == wanted
-        plan = _reason(ready, "controls.answer_plan", conversation_id="in", mode="ask", new_mode=mode)
-        assert plan == wanted
+        for command in work:
+            assert _reason(ready, command, mode=mode) == wanted, (command, mode)
         for command in ("chats.follow", "chats.deny", "chats.take_back", "chats.stop", "tasks.stop"):
-            assert _reason(ready, command, conversation_id="in", mode=mode) is None
+            assert _reason(ready, command, mode=mode) is None
+        if mode in policy._MODES:
+            # A new chat has no mode that runs, so only the mode that the phone asks for counts.
+            asked = {"permission_mode": mode}
+            assert _reason(ready, "new_chat.start", mode=None, folder_id=folder, **asked) == wanted
+            assert _reason(ready, "controls.permission_mode", mode=None, **asked) == wanted
+            assert _reason(ready, "controls.answer_plan", **asked) == wanted
 
 
 @pytest.mark.parametrize("mode", [None, "", "AUTO", "unknown"])
-def test_an_unknown_mode_is_refused(ready: Engine, project: Path, mode: str | None) -> None:
+def test_an_unknown_mode_is_refused(ready: Engine, mode: str | None) -> None:
     """The policy never guesses a mode, also with full access on."""
     _agree(ready, policy.set_switch(ready, USER, "full_access", True))
-    assert _reason(ready, "chats.send", conversation_id="in", mode=mode) == "mode"
-    assert _reason(ready, "new_chat.start", folder=str(project), new_mode=mode) == "mode"
+    assert _reason(ready, "chats.send", mode=mode) == "mode"
+    assert _reason(ready, "controls.answer_plan", mode=mode, permission_mode=None) == "mode"
 
 
-def test_a_lower_mode_also_turns_full_access_off(ready: Engine) -> None:
-    """A lower limit needs no dialog and holds at once. Full access has only its own switch."""
-    _agree(ready, policy.set_max_mode(ready, USER, ChatMode.AUTO))
+@pytest.mark.parametrize("stored", ["supervised", "auto_accept_edits", "auto"])
+@pytest.mark.parametrize("lower", ["supervised", "auto_accept_edits", "auto"])
+def test_each_mode_is_lower_than_full_access(ready: Engine, stored: str, lower: str) -> None:
+    """With full access on, each other mode needs no dialog, holds at once and turns the switch off."""
+    if stored != "supervised":
+        _agree(ready, policy.set_max_mode(ready, USER, ChatMode(stored)))
     _agree(ready, policy.set_switch(ready, USER, "full_access", True))
+    assert policy.set_max_mode(ready, USER, ChatMode(lower)) is None
+    limits = policy.read_limits(ready, USER)
+    assert (limits.full_access, limits.highest_mode()) == (False, ChatMode(lower))
+    assert policy.set_switch(ready, USER, "full_access", True) is not None
+
+
+def test_a_higher_mode_needs_a_dialog(ready: Engine) -> None:
+    """The present mode and a lower one do not. Full access has only its own switch."""
+    _agree(ready, policy.set_max_mode(ready, USER, ChatMode.AUTO_ACCEPT_EDITS))
+    assert policy.set_max_mode(ready, USER, ChatMode.AUTO_ACCEPT_EDITS) is None
+    assert policy.set_max_mode(ready, USER, ChatMode.AUTO) is not None
+    assert policy.read_limits(ready, USER).highest_mode() is ChatMode.AUTO_ACCEPT_EDITS
     assert policy.set_max_mode(ready, USER, ChatMode.SUPERVISED) is None
-    assert policy.read_limits(ready, USER).highest_mode() is ChatMode.SUPERVISED
+    assert policy.set_max_mode(ready, USER, ChatMode.AUTO_ACCEPT_EDITS) is not None
     with pytest.raises(ValueError, match="own switch"):
         policy.set_max_mode(ready, USER, ChatMode.FULL_ACCESS)
 
 
 def test_allow_for_this_session_has_its_own_switch(ready: Engine) -> None:
     """It is off by default."""
-    command: dict[str, Any] = {"conversation_id": "in", "mode": "supervised"}
-    assert _reason(ready, "controls.approve_session", **command) == "session_approval"
+    assert _reason(ready, "controls.approve_session") == "session_approval"
     _agree(ready, policy.set_switch(ready, USER, "session_approval", True))
-    assert _reason(ready, "controls.approve_session", **command) is None
+    assert _reason(ready, "controls.approve_session") is None
 
 
 def test_the_phone_is_stored_with_its_raw_keys(engine: Engine) -> None:
     """The change holds the id, the name, both keys and the digits. The digits are not stored."""
-    device, command = make_key(), make_key()
+    device, command = KEYS
     values: dict[str, Any] = {"phone_id": PHONE, "device_public_key": device, "command_public_key": command}
     waiting = policy.ask_phone(USER, name="Test phone", digits="000042", **values)
     names = [name for name, _value in waiting.change.fields]
@@ -441,11 +543,14 @@ def test_the_phone_is_stored_with_its_raw_keys(engine: Engine) -> None:
     assert (phone.device_public_key, phone.command_public_key) == (device, command)
     assert phone.paired_at.tzinfo is not None
 
-    values["command_public_key"] = make_key()
-    other = policy.ask_phone(USER, name="x", digits="000042", **values)
+    # The id comes from the keys, so other keys under one id mean that something changed the row.
+    with Session(engine) as session, session.begin():
+        session.execute(update(RemoteControlPhoneModel).values(command_public_key=make_key()))
+    changed = policy.read_limits(engine, USER).phones
+    again = policy.ask_phone(USER, name="x", digits="000042", **values)
     with pytest.raises(policy.PhoneKnownError):
-        policy.confirm(engine, USER, other.id, prove(other))
-    assert policy.read_limits(engine, USER).phones == (phone,)
+        policy.confirm(engine, USER, again.id, prove(again))
+    assert policy.read_limits(engine, USER).phones == changed
 
 
 @pytest.mark.parametrize(
@@ -457,6 +562,8 @@ def test_the_phone_is_stored_with_its_raw_keys(engine: Engine) -> None:
         {"name": "a\nb"},
         {"name": "a\u202eb"},
         {"phone_id": "a b"},
+        {"phone_id": phone_id_for(*reversed(KEYS))},
+        {"command_public_key": make_key()},
         {"device_public_key": b"\x04" + b"\1" * 64},
         {"device_public_key": b"short"},
     ],
@@ -464,8 +571,8 @@ def test_the_phone_is_stored_with_its_raw_keys(engine: Engine) -> None:
 def test_a_phone_with_a_wrong_value_gets_no_dialog(wrong: dict[str, Any]) -> None:
     """Refuse a wrong value before the person sees it."""
     values: dict[str, Any] = {"phone_id": PHONE, "name": "x", "digits": "123456"}
-    keys: dict[str, Any] = {"device_public_key": make_key(), "command_public_key": make_key()}
-    with pytest.raises(ValueError):
+    keys: dict[str, Any] = {"device_public_key": KEYS[0], "command_public_key": KEYS[1]}
+    with pytest.raises((ValueError, RemoteControlError)):
         policy.ask_phone(USER, **{**values, **keys, **wrong})
 
 
@@ -563,14 +670,24 @@ def test_many_questions_do_not_fill_the_memory() -> None:
     assert dialog_proof.read(USER, asked[-1].id) == asked[-1]
 
 
-@pytest.mark.parametrize("secret", [None, "", "short", "AB" * 32, "ab" * 33])
-def test_with_no_secret_nothing_goes_up(
-    engine: Engine, project: Path, monkeypatch: pytest.MonkeyPatch, secret: str | None
-) -> None:
-    """Without a good secret each such change is refused, and turn off still works."""
+@pytest.mark.parametrize(
+    "content",
+    [
+        None,
+        "{}",
+        "not json",
+        "[]",
+        *(json.dumps({dialog_proof.SECRET_KEY: key}) for key in ("", "x", "AB" * 32, "ab" * 33)),
+    ],
+)
+def test_with_no_secret_nothing_goes_up(engine: Engine, project: Path, secrets_file: Path, content: str | None) -> None:
+    """Without a file with a good key each such change is refused, and turn off still works."""
     waiting = policy.set_switch(engine, USER, "enabled", True)
     assert waiting is not None
-    monkeypatch.setattr(settings, "remote_consent_secret", SecretStr(secret) if secret is not None else None)
+    if content is None:
+        secrets_file.unlink()
+    else:
+        secrets_file.write_text(content, encoding="utf-8")
     with pytest.raises(dialog_proof.NoDialogError):
         policy.confirm(engine, USER, waiting.id, prove(waiting))
     with pytest.raises(dialog_proof.NoDialogError):
@@ -580,22 +697,31 @@ def test_with_no_secret_nothing_goes_up(
     assert policy.set_switch(engine, USER, "enabled", False) is None
 
 
+@pytest.mark.parametrize("place", ["environment", "env file"])
 def test_the_secret_comes_only_from_the_secrets_file(
-    engine: Engine, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    engine: Engine, tmp_path: Path, secrets_file: Path, monkeypatch: pytest.MonkeyPatch, place: str
 ) -> None:
-    """The file gives the key, which stays out of the environment. A key in the environment is refused."""
-    file = tmp_path / "stack-secrets.json"
-    file.write_text(f'{{"REMOTE_CONSENT_SECRET": "{TEST_SECRET}"}}', encoding="utf-8")
-    monkeypatch.setenv("APP_SECRETS_FILE", str(file))
-    read = Settings(_env_file=None).remote_consent_secret
-    assert read is not None
-    assert read.get_secret_value() == TEST_SECRET
-    assert TEST_SECRET not in repr(read)
-    assert dialog_proof.SECRET_KEY in SECRETS_FILE_KEYS
-    assert dialog_proof.SECRET_KEY not in os.environ
-    monkeypatch.setenv(dialog_proof.SECRET_KEY, TEST_SECRET)
+    """A key in the environment or in a real ``.env`` file is no proof key and no setting."""
+    secrets_file.write_text("{}", encoding="utf-8")
+    env_file = tmp_path / ".env"
+    if place == "environment":
+        monkeypatch.setenv(dialog_proof.SECRET_KEY, TEST_SECRET)
+    else:
+        env_file.write_text(
+            f"{dialog_proof.SECRET_KEY}={TEST_SECRET}\nADMIN_USERNAMES=from-env-file\n", encoding="utf-8"
+        )
+    loaded = Settings(_env_file=env_file if place == "env file" else None)
+    # The file is really read.
+    assert place == "environment" or loaded.admin_usernames == "from-env-file"
+    assert TEST_SECRET not in str({name: getattr(loaded, name) for name in Settings.model_fields})
     with pytest.raises(dialog_proof.NoDialogError):
         policy.set_switch(engine, USER, "enabled", True)
+    secrets_file.write_text(json.dumps({dialog_proof.SECRET_KEY: "cd" * 32}), encoding="utf-8")
+    waiting = policy.set_switch(engine, USER, "enabled", True)
+    assert waiting is not None
+    with pytest.raises(dialog_proof.WrongProofError):
+        policy.confirm(engine, USER, waiting.id, prove(waiting))
+    policy.confirm(engine, USER, waiting.id, prove(waiting, "cd" * 32))
 
 
 def test_a_sign_out_turns_off_and_removes_the_phones(ready: Engine) -> None:
@@ -698,73 +824,108 @@ def test_links_are_refused_and_a_file_opens(tmp_path: Path) -> None:
         open_shown(root, "src")
 
 
-def _begin(engine: Engine, command_id: str = "command-1", **fields: Any) -> command_log.Entry:
-    """Write a command to the log.
+def _log(engine: Engine, username: str = USER) -> command_log.StoredCommandLog:
+    """Open the log of an account.
 
     Args:
         engine: The database.
-        command_id: The id of the command.
-        fields: Values that differ.
+        username: The account.
 
     Returns:
-        The entry.
+        The log.
     """
-    values: dict[str, Any] = {
-        "phone_id": PHONE,
-        "command": "chats.send",
-        "conversation_id": "in",
-        "expires_at": datetime.now(UTC) + timedelta(seconds=60),
-    }
-    return command_log.begin(engine, USER, command_id=command_id, **{**values, **fields})
+    return command_log.StoredCommandLog(engine, username)
 
 
 def test_a_repeat_gets_the_first_result(ready: Engine) -> None:
-    """The same id from another phone is another command."""
-    assert _begin(ready).state == "new"
-    assert _begin(ready).state == "running"
-    command_log.finish(ready, phone_id=PHONE, command_id="command-1", result="ok", ids={"chat_id": "c-1"})
-    command_log.finish(ready, phone_id=PHONE, command_id="command-1", result="failed")
-    again = _begin(ready, command="chats.stop")
-    assert (again.state, again.command, again.result, again.ids) == ("done", "chats.send", "ok", {"chat_id": "c-1"})
-    _pair(ready, "second")
-    assert _begin(ready, phone_id="second").state == "new"
-    with pytest.raises(LookupError):
-        _begin(ready, "command-2", phone_id="unknown")
+    """The protocol decides with the stored log. The same id from another phone is another command."""
+    log, first = _log(ready), _command("chats.send")
+    assert earlier_result(log, PHONE, first) is None
+    assert earlier_result(log, PHONE, first) == Result(Code.IN_PROGRESS)
+    log.finish(PHONE, first.command_id, Result(Code.OK, {"turn_id": "turn-9"}))
+    log.finish(PHONE, first.command_id, Result(Code.FAILED))
+    assert earlier_result(log, PHONE, first) == Result(Code.OK, {"turn_id": "turn-9"}, repeated=True)
+    # A repeat in a new session has another counter and expiry, and the same content.
+    assert earlier_result(log, PHONE, replace(first, expires_at=first.expires_at + 5)) is not None
+    second = _pair(ready, (make_key(), make_key()))
+    assert earlier_result(log, second, first) is None
+    with pytest.raises(RemoteControlError, match="removed"):
+        log.begin("unknown", _command("chats.send", command_id="command-2"))
+    with pytest.raises(NoResultFound):
+        log.lookup("unknown", first.command_id)
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_the_same_id_with_other_content_is_refused(ready: Engine, finished: bool) -> None:
+    """Another text, chat or type under a used id does no work and shows no result."""
+    log, first = _log(ready), _command("chats.send")
+    assert earlier_result(log, PHONE, first) is None
+    if finished:
+        log.finish(PHONE, first.command_id, Result(Code.OK, {"turn_id": "turn-9"}))
+    for other in (_command("chats.send", text="other"), _command("chats.send", "chat-2"), _command("chats.compact")):
+        assert other.command_id == first.command_id
+        assert earlier_result(log, PHONE, other) == Result(Code.COMMAND_CHANGED)
+
+
+def test_the_log_is_per_account(ready: Engine) -> None:
+    """The same phone and command id under another account is a new command, and shows nothing of the first."""
+    command = _command("chats.send")
+    assert earlier_result(_log(ready), PHONE, command) is None
+    _log(ready).finish(PHONE, command.command_id, Result(Code.OK, {"turn_id": "turn-9"}))
+    with Session(ready) as session, session.begin():
+        session.add(
+            RemoteControlPhoneModel(
+                username="other",
+                phone_id=PHONE,
+                name="x",
+                device_public_key=KEYS[0],
+                command_public_key=KEYS[1],
+                paired_at=datetime.now(UTC),
+            )
+        )
+    other = _log(ready, "other")
+    assert earlier_result(other, PHONE, command) is None
+    other.finish(PHONE, command.command_id, Result(Code.FAILED))
+    assert earlier_result(_log(ready), PHONE, command) == Result(Code.OK, {"turn_id": "turn-9"}, repeated=True)
+    assert [entry["result"] for entry in command_log.entries(ready, "other")] == ["failed"]
 
 
 def test_after_a_restart_the_result_is_not_known(ready: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """A command that did not end does not run again. A finished one still gives its result."""
-    assert _begin(ready).state == "new"
-    assert _begin(ready, "command-2").state == "new"
-    command_log.finish(ready, phone_id=PHONE, command_id="command-2", result="ok")
+    log, open_one, done = _log(ready), _command("chats.send"), _command("chats.send", command_id="command-2")
+    assert earlier_result(log, PHONE, open_one) is None
+    assert earlier_result(log, PHONE, done) is None
+    log.finish(PHONE, done.command_id, Result(Code.OK))
     monkeypatch.setattr(command_log, "_RUN_ID", "another-process")
-    assert _begin(ready).state == "unknown"
-    assert _begin(ready).state == "unknown"
-    assert _begin(ready, "command-2").result == "ok"
+    for _ in range(2):
+        assert earlier_result(_log(ready), PHONE, open_one) == Result(Code.RESULT_UNKNOWN)
+    assert earlier_result(_log(ready), PHONE, done) == Result(Code.OK, repeated=True)
 
 
-def _run_together(engine: Engine) -> list[str]:
+def _run_together(engine: Engine) -> list[bool]:
     """Send one command id from eight threads.
 
     Args:
         engine: The database.
 
     Returns:
-        The sorted states.
+        For each thread, whether it must do the work.
     """
-    gate = threading.Barrier(8)
+    gate, command = threading.Barrier(8), _command("chats.send")
 
-    def send(_index: int) -> str:
+    def send(_index: int) -> bool:
         """Begin the command.
 
         Args:
             _index: The number of the thread.
 
         Returns:
-            The state.
+            Whether this thread does the work.
         """
         gate.wait()
-        return _begin(engine).state
+        early = earlier_result(_log(engine), PHONE, command)
+        assert early in (None, Result(Code.IN_PROGRESS))
+        return early is None
 
     with ThreadPoolExecutor(8) as pool:
         return sorted(pool.map(send, range(8)))
@@ -772,34 +933,30 @@ def _run_together(engine: Engine) -> list[str]:
 
 def test_the_same_command_in_many_threads_runs_one_time(ready: Engine) -> None:
     """One thread does the work."""
-    assert _run_together(ready) == ["new", *["running"] * 7]
+    assert _run_together(ready) == [False] * 7 + [True]
 
 
 def test_the_log_keeps_no_text(ready: Engine) -> None:
-    """A result or an id that is text is refused. The person sees the phone's name after its removal."""
-    _begin(ready)
-    for result, ids in (("Here is the answer", {}), ("ok", {"answer": "Yes, delete it"})):
-        with pytest.raises(ValueError, match="only codes"):
-            command_log.finish(ready, phone_id=PHONE, command_id="command-1", result=result, ids=ids)
-    command_log.finish(ready, phone_id=PHONE, command_id="command-1", result="ok", detail="src/" + "a" * 2000)
-    policy.remove_phone(ready, USER, PHONE)
-    (entry,) = command_log.entries(ready, USER)
-    assert entry["phone_name"] == "Test phone"
-    assert (entry["command"], entry["conversation_id"], entry["state"], entry["result"]) == (
-        "chats.send",
-        "in",
-        "done",
-        "ok",
+    """Only the code, a short reason and ids stay. The person sees the phone's name after its removal."""
+    log, command = _log(ready), _command("chats.take_back")
+    assert log.begin(PHONE, command)
+    body = {"text": "SECRET-TEXT", "chat_id": "SECRET TEXT", "turn_id": "turn-9", "count": 3}
+    result = Result(Code.FAILED, body, "branch_exists", "SECRET-TEXT")
+    log.finish(PHONE, command.command_id, result, "src/" + "a" * 2000)
+    wordy = _command("chats.take_back", command_id="command-2")
+    assert log.begin(PHONE, wordy)
+    log.finish(PHONE, wordy.command_id, Result(Code.FAILED, {}, "SECRET TEXT"))
+    assert earlier_result(log, PHONE, command) == Result(
+        Code.FAILED, {"turn_id": "turn-9"}, "branch_exists", repeated=True
     )
+    policy.remove_phone(ready, USER, PHONE)
+    with ready.connect() as connection:
+        assert "SECRET" not in str(connection.execute(text("SELECT * FROM remote_control_commands")).all())
+    _newest, entry = command_log.entries(ready, USER)
+    assert (entry["phone_name"], entry["command"], entry["conversation_id"]) == ("Test phone", "chats.take_back", "in")
+    assert (entry["state"], entry["result"]) == ("done", "failed")
     assert len(entry["detail"] or "") == command_log.DETAIL_MAX
     assert datetime.fromisoformat(entry["received_at"] or "").tzinfo is not None
-
-
-@pytest.mark.parametrize("command_id", ["", "a b", "x" * 65, "é"])
-def test_a_wrong_command_id_is_refused(ready: Engine, command_id: str) -> None:
-    """The id fits its column and is no text."""
-    with pytest.raises(ValueError, match="command id"):
-        _begin(ready, command_id)
 
 
 def test_the_clean_up_keeps_90_days_and_each_valid_command(ready: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -811,17 +968,20 @@ def test_the_clean_up_keeps_90_days_and_each_valid_command(ready: Engine, monkey
         "valid": (now - timedelta(days=91), now + timedelta(seconds=30), "before"),
         "own": (now - timedelta(days=91), now - timedelta(days=91), command_log._RUN_ID),
     }
-    for command_id, (received, expires, run_id) in rows.items():
-        _begin(ready, command_id)
+    names = {}
+    for name, (received, expires, run_id) in rows.items():
+        command = _command("chats.send", command_id=name)
+        names[command.command_id] = name
+        assert _log(ready).begin(PHONE, command)
         with Session(ready) as session, session.begin():
             session.execute(
                 update(RemoteControlCommandModel)
-                .where(RemoteControlCommandModel.command_id == command_id)
+                .where(RemoteControlCommandModel.command_id == command.command_id)
                 .values(received_at=received, expires_at=expires, run_id=run_id)
             )
-    assert {entry["command_id"] for entry in command_log.entries(ready, USER)} == {"young", "valid", "own"}
+    assert {names[str(entry["command_id"])] for entry in command_log.entries(ready, USER)} == {"young", "valid", "own"}
     monkeypatch.setattr(command_log, "_STARTED", time.monotonic() - timedelta(days=91).total_seconds())
-    assert {entry["command_id"] for entry in command_log.entries(ready, USER)} == {"young", "valid"}
+    assert {names[str(entry["command_id"])] for entry in command_log.entries(ready, USER)} == {"young", "valid"}
 
 
 @pytest.fixture
@@ -887,7 +1047,12 @@ def test_postgres_runs_one_command_and_makes_one_row_of_limits(postgres: Engine)
     with Session(postgres) as session:
         assert session.query(RemoteControlLimitsModel).count() == 1
     _pair(postgres)
-    assert _run_together(postgres) == ["new", *["running"] * 7]
+    assert _run_together(postgres) == [False] * 7 + [True]
+    # The phone chooses the chat id, so the longest one must fit into its column.
+    longest = _command("chats.send", "c" * 200, command_id="command-2")
+    assert earlier_result(_log(postgres), PHONE, longest) is None
+    _log(postgres).finish(PHONE, longest.command_id, Result(Code.OK, {"turn_id": "t" * 200}))
+    assert earlier_result(_log(postgres), PHONE, longest) == Result(Code.OK, {"turn_id": "t" * 200}, repeated=True)
     _add_chat(postgres, "in")
     policy.set_chat(postgres, USER, "in", False)
     with Session(postgres) as session, session.begin():

@@ -92,7 +92,7 @@ def _domain_errors() -> Generator[None]:
     except policy.ChatMissingError as exc:
         raise DomainError("agent.conversation.not_found", status=404) from exc
     except policy.PhoneKnownError as exc:
-        raise DomainError("local.remote.not_confirmed", status=409) from exc
+        raise DomainError("local.remote.phone_known", status=409) from exc
 
 
 def create_local_remote_control_router(*, job_store: Any) -> APIRouter:

@@ -5,7 +5,8 @@ limit. It only asks: this module keeps the change with an id and a random
 challenge. The desktop main process reads the change, shows it in a native
 dialog, and proves the answer with an HMAC under ``REMOTE_CONSENT_SECRET``,
 which only the secrets file holds. A web page, a chat's command in the sandbox
-and a child process do not have that key.
+and a child process do not have that key. It is not a setting, so a value in the
+environment or in a ``.env`` file does nothing.
 
 The proof is HMAC-SHA256 over :func:`canonical`. The desktop process builds
 those bytes from the values that it showed, so a proof is worth nothing for
@@ -17,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 import re
 import secrets
 import threading
@@ -25,7 +25,7 @@ import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 
-from ...config import settings
+from ...config import read_secrets_file
 
 SECRET_KEY = "REMOTE_CONSENT_SECRET"
 LABEL = b"skynet-remote-consent-v1"
@@ -92,12 +92,14 @@ def _secret() -> bytes:
         The 32 bytes.
 
     Raises:
-        NoDialogError: There is no key, it has another form, or it is in the environment.
+        NoDialogError: The secrets file is missing or damaged, or its key is missing or has another form.
     """
-    value = settings.remote_consent_secret
-    text = value.get_secret_value() if value is not None else ""
-    # Child processes get the environment, so a key there proves nothing.
-    if not _SECRET_FORM.fullmatch(text) or any(name.upper() == SECRET_KEY for name in os.environ):
+    try:
+        text = read_secrets_file().get(SECRET_KEY, "")
+    except (OSError, ValueError):
+        # Without the cause: the error of a damaged file can quote a part of a secret.
+        raise NoDialogError from None
+    if not _SECRET_FORM.fullmatch(text):
         raise NoDialogError
     return bytes.fromhex(text)
 
