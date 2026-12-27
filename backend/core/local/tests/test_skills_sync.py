@@ -3569,6 +3569,177 @@ def test_an_upload_that_never_arrived_claims_no_own_skill(
     assert web.skills()["lint"]["SKILL.md"] == _text(body)
 
 
+@pytest.mark.parametrize(
+    ("method", "cover", "off_first"),
+    [("POST", "plugin", False), ("POST", "all", False), ("PUT", "plugin", False), ("PUT", "plugin", True)],
+)
+def test_a_lost_answer_counts_after_the_sync_was_off(
+    mac: Mac, web: Web, plugins: Plugins, method: str, cover: str, off_first: bool
+) -> None:
+    """The plugin still updates its skill, also when it changed while the sync was off."""
+    name = "tools" if cover == "plugin" else None
+    plugins.write("tools", "lint", "1")
+    if method == "PUT":
+        _set(mac, cover, name)
+        plugins.write("tools", "lint", "2")
+    _lose_answer(web, method)
+    status = _set(mac, cover, name)
+    assert (status["waiting"], set(_pending(mac))) == ([], {"lint"})
+    mac.off()
+    assert mac.status()["on"] is False
+    if off_first:
+        plugins.write("tools", "lint", "3")
+    _set(mac, cover, name)
+    plugins.write("tools", "lint", "3")
+    status = _set(mac, cover, name)
+    if status["waiting"]:
+        status = mac.approve_all(status)
+    assert (status["skipped"], _pending(mac)) == ([], {})
+    assert web.skills()["lint"]["SKILL.md"] == _text("3")
+
+
+@pytest.mark.parametrize("off", [False, True])
+@pytest.mark.parametrize("second", ["1", "2"])
+def test_a_late_first_upload_does_not_stop_the_updates_of_a_plugin(
+    mac: Mac, web: Web, plugins: Plugins, second: str, off: bool
+) -> None:
+    """The first upload ends after the next run read the account, so the server refuses the second one."""
+    handle = web.handle
+    uploads: list[httpx.Request] = []
+
+    def slow(request: httpx.Request) -> httpx.Response:
+        """Store the first upload only when the second one comes.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The answer.
+
+        Raises:
+            httpx.ReadTimeout: For the first upload.
+        """
+        if request.method == "POST":
+            uploads.append(request)
+            if len(uploads) == 1:
+                raise httpx.ReadTimeout("slow", request=request)
+            if len(uploads) == 2:
+                assert handle(uploads[0]).status_code < 300
+        return handle(request)
+
+    web.handle = slow
+    plugins.write("tools", "lint", "1")
+    _set(mac, "plugin", "tools")
+    if off:
+        mac.off()
+    plugins.write("tools", "lint", second)
+    _set(mac, "plugin", "tools")
+    assert (len(uploads), web.skills()["lint"]["SKILL.md"]) == (2, _text("1"))
+    plugins.write("tools", "lint", "3")
+    status = _set(mac, "plugin", "tools")
+    if status["waiting"]:
+        status = mac.approve_all(status)
+    assert (status["skipped"], _pending(mac)) == ([], {})
+    assert web.skills()["lint"]["SKILL.md"] == _text("3")
+
+
+@pytest.mark.parametrize("body", ["l", "other"])
+@pytest.mark.parametrize(
+    ("source", "when"),
+    [("web", "off"), ("dl_another", "off"), ("sent", "off"), ("web", "upload"), ("dl_another", "upload")],
+)
+def test_a_kept_upload_never_claims_an_own_skill(
+    mac: Mac, web: Web, plugins: Plugins, source: str, when: str, body: str
+) -> None:
+    """The user adds the skill while the sync is off, or after the run read the account."""
+    plugins.write("tools", "lint", "l")
+    _lose_answer(web, "POST", arrives=False)
+    _set(mac, "plugin", "tools")
+    mac.off()
+    if when == "upload":
+
+        def add(method: str, _path: str) -> None:
+            """Add the skill just before the upload.
+
+            Args:
+                method: The verb.
+                _path: The path.
+            """
+            if method == "POST":
+                web.before = lambda _method, _path: None
+                web.put("lint", body, writer=source)
+
+        web.before = add
+    elif source == "sent":
+        mac.write("lint", body)
+        _set(mac, "skill", "lint")
+        _set(mac, "skill", "lint", on=False)
+        mac.remove("lint")
+    else:
+        web.put("lint", body, writer=source)
+    _set(mac, "plugin", "tools")
+    mac.sync()
+    plugins.write("tools", "lint", "update")
+    status = _set(mac, "plugin", "tools")
+    assert [row["reason"] for row in status["skipped"] if row.get("plugin")] == ["taken"]
+    assert _pending(mac) == {}
+    assert web.skills()["lint"]["SKILL.md"] == _text(body)
+
+
+def test_an_edit_in_the_account_ends_a_lost_update(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """The update did not arrive, and the user changed the skill while the sync was off."""
+    plugins.write("tools", "lint", "1")
+    _set(mac, "plugin", "tools")
+    plugins.write("tools", "lint", "2")
+    _lose_answer(web, "PUT", arrives=False)
+    _set(mac, "plugin", "tools")
+    mac.off()
+    web.put("lint", "user")
+    status = _set(mac, "plugin", "tools")
+    assert ([row["reason"] for row in status["skipped"]], _pending(mac)) == (["taken"], {})
+    assert web.skills()["lint"]["SKILL.md"] == _text("user")
+
+
+def test_another_account_gets_no_upload_without_an_answer(
+    mac: Mac, web: Web, plugins: Plugins, hosted: FakeHosted
+) -> None:
+    """An entry counts only for the account that the upload was for."""
+    plugins.write("tools", "lint", "l")
+    _lose_answer(web, "POST", arrives=False)
+    _set(mac, "plugin", "tools")
+    mac.off()
+    hosted_link.unlink(mac.engine, _USER)
+    web.user = "erin@example.test"
+    _link(mac.engine, hosted)
+    skills_sync.switch(mac.engine, _USER, "plugin", "tools", on=True)
+    assert _pending(mac) == {}
+
+
+def test_an_upload_that_ends_after_the_sync_is_off_is_not_open(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """The answer arrived, so no entry stays for the next start."""
+    plugins.write("tools", "lint", "l")
+    handle = web.handle
+
+    def turn_off(request: httpx.Request) -> httpx.Response:
+        """Turn the sync off during the upload.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The answer.
+        """
+        answer = handle(request)
+        if request.method == "POST":
+            mac.off()
+        return answer
+
+    web.handle = turn_off
+    _set(mac, "plugin", "tools")
+    state = json.loads((mac.state_dir / "skills-sync" / "state.json").read_text())
+    assert (set(state["from_plugins"]), state.get("sending", {})) == ({"lint"}, {})
+
+
 @pytest.mark.parametrize("sent", [{"digest": "0" * 64}, {"id": "another"}])
 def test_an_upload_without_an_answer_claims_only_what_it_sent(
     mac: Mac, web: Web, plugins: Plugins, sent: dict[str, str]

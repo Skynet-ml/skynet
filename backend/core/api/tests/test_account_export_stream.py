@@ -13,6 +13,7 @@ import zipfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
+from xml.etree import ElementTree as ET
 
 import pyarrow.feather as feather
 import pyarrow.parquet as pq
@@ -25,13 +26,14 @@ from sqlalchemy.pool import QueuePool
 
 from ...service_gateway.agents.web_skills import read_upload, store_skill
 from ...storage.models import AccountSkillModel, Base
-from .. import account_data_service
+from .. import account_data_service, account_export_formats
 from ..account_data_service import export_account
 from ..account_export_formats import EXPORT_FORMATS, render_export
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..routers.account_data import create_account_data_router
 
 _OWNER = "owner@example.com"
+_SHEET = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _TEXT = 'Say שלום.\n"quoted", back\\slash\u2028<&>\x01'
 _BINARY = b"\xff\x00"
 
@@ -263,6 +265,61 @@ def test_an_error_in_the_middle_breaks_the_download(
     calls.clear()
     with pytest.raises(OSError, match="gone"):
         _client(engine).get("/account/export", params={"format": export_format})
+
+
+def _files_sheet(content: bytes) -> tuple[bytes, list[list[str]]]:
+    """Read the sheet of the skill files.
+
+    Args:
+        content: The workbook.
+
+    Returns:
+        Its XML and the text of the cells of each row.
+    """
+    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+        assert archive.testzip() is None
+        # ZIP64 needs version 45, and Excel can show a repair warning for it.
+        assert {info.extract_version for info in archive.infolist()} == {20}
+        workbook = ET.fromstring(archive.read("xl/workbook.xml"))
+        names = [sheet.attrib["name"] for sheet in workbook.iter(f"{_SHEET}sheet")]
+        xml = archive.read(f"xl/worksheets/sheet{names.index('skills_files') + 1}.xml")
+    rows = ET.fromstring(xml).iter(f"{_SHEET}row")
+    return xml, [["".join(cell.itertext()) for cell in row] for row in rows]
+
+
+def test_a_small_workbook_has_all_rows_and_no_zip64(engine: Engine) -> None:
+    """A table that fits has no cut."""
+    _add(engine, "a", "b")
+    xml, rows = _files_sheet(b"".join(_parts(engine, "xlsx")))
+    assert [row[:2] for row in rows] == [
+        ["parent_id", "path"],
+        ["0", "SKILL.md"],
+        ["0", "logo.bin"],
+        ["1", "SKILL.md"],
+        ["1", "logo.bin"],
+    ]
+    assert b"truncated" not in xml
+
+
+def test_a_sheet_with_too_many_rows_ends_with_a_note(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The workbook stays valid, and the note is the last row that Excel opens."""
+    _add(engine, *"abcd")
+    _, all_rows = _files_sheet(b"".join(_parts(engine, "xlsx")))
+    monkeypatch.setattr(account_export_formats, "_XLSX_ROW_LIMIT", 6)
+    _, rows = _files_sheet(b"".join(_parts(engine, "xlsx")))
+    assert rows == [*all_rows[:5], ["…[truncated, see the JSON export]"]]
+
+
+def test_a_sheet_with_too_many_bytes_ends_with_a_note(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The workbook stays valid, and the note is inside the size limit wherever the limit cuts a row."""
+    _add(engine, *"abcdefgh")
+    whole, all_rows = _files_sheet(b"".join(_parts(engine, "xlsx")))
+    for limit in range(len(whole) // 2, len(whole) // 2 + 400, 25):
+        monkeypatch.setattr(account_export_formats, "_XLSX_SHEET_BYTES", limit)
+        xml, rows = _files_sheet(b"".join(_parts(engine, "xlsx")))
+        assert len(xml) <= limit
+        assert 2 < len(rows) < len(all_rows)
+        assert rows == [*all_rows[: len(rows) - 1], ["…[truncated, see the JSON export]"]]
 
 
 def test_an_error_before_the_first_part_keeps_its_status(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -46,6 +46,9 @@ FILE_STEM = "skynet-account-export"
 # Excel refuses to open a workbook with a longer cell, so longer text is cut and marked.
 _XLSX_CELL_LIMIT = 32767
 _XLSX_TRUNCATED = "…[truncated, see the JSON export]"
+# The most rows that Excel opens, and a size below the 2 GiB that a ZIP member can have without ZIP64.
+_XLSX_ROW_LIMIT = 1_048_576
+_XLSX_SHEET_BYTES = 2_000_000_000
 _XML_ILLEGAL = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f￾￿]")
 
 # The event loop compresses each part of the response, so a part must be small.
@@ -375,7 +378,8 @@ def _zip_parts(members: Iterable[tuple[str, Iterable[bytes]]], *, zip64: bool = 
 
     Args:
         members: The name and the bytes of each file.
-        zip64: True when a file can be larger than 2 GiB. Excel does not open a workbook with this form.
+        zip64: True when a file can be larger than 2 GiB. A workbook does not use it, because Excel can show a repair
+            warning for this form.
 
     Yields:
         The ZIP bytes.
@@ -434,16 +438,33 @@ def _xlsx_cell(ref: str, value: Cell) -> str:
 def _xlsx_sheet(table: ExportTable) -> Iterator[bytes]:
     """Render one table as a worksheet, header row first.
 
+    A table that is too large for a sheet ends with a row that says so, as a long cell does.
+
     Args:
         table: A flat export table.
 
     Yields:
         The worksheet XML.
     """
-    yield (
+
+    def cut(index: int) -> bytes:
+        """Render the last row of a sheet that is too small for its table.
+
+        Args:
+            index: The row number.
+
+        Returns:
+            The row.
+        """
+        return f'<row r="{index}">{_xlsx_cell(f"A{index}", _XLSX_TRUNCATED)}</row>'.encode()
+
+    head = (
         b'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         b'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>'
     )
+    tail = b"</sheetData></worksheet>"
+    yield head
+    room = _XLSX_SHEET_BYTES - len(head) - len(tail) - len(cut(_XLSX_ROW_LIMIT))
     row_index = 0
     for rows in itertools.chain([[dict(zip(table.columns, table.columns, strict=True))]], table.parts()):
         rows_xml = []
@@ -452,9 +473,14 @@ def _xlsx_sheet(table: ExportTable) -> Iterator[bytes]:
             cells = "".join(
                 _xlsx_cell(f"{_column_letter(i)}{row_index}", row[col]) for i, col in enumerate(table.columns)
             )
-            rows_xml.append(f'<row r="{row_index}">{cells}</row>')
-        yield "".join(rows_xml).encode("utf-8")
-    yield b"</sheetData></worksheet>"
+            row_xml = f'<row r="{row_index}">{cells}</row>'.encode()
+            room -= len(row_xml)
+            if row_index == _XLSX_ROW_LIMIT or room < 0:
+                yield b"".join([*rows_xml, cut(row_index), tail])
+                return
+            rows_xml.append(row_xml)
+        yield b"".join(rows_xml)
+    yield tail
 
 
 def _sheet_names(tables: list[ExportTable]) -> list[str]:
@@ -484,7 +510,7 @@ def _xlsx_parts(tables: list[ExportTable]) -> Iterator[bytes]:
         tables: The flat tables.
 
     Returns:
-        The ``.xlsx`` bytes.
+        The parts of the ``.xlsx`` file.
     """
     names = _sheet_names(tables)
     sheet_overrides = "".join(
@@ -621,7 +647,7 @@ def render_export(bundle: dict[str, Any], export_format: ExportFormat, date_stam
         date_stamp: ``YYYY-MM-DD`` appended to the filename.
 
     Returns:
-        The file bytes, content type and filename.
+        The parts of the file, its content type and its filename.
     """
     stem = f"{FILE_STEM}_{date_stamp}"
     if export_format == "json":
