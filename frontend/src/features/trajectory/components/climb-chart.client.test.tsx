@@ -342,7 +342,7 @@ void test("the agent run viewer returns the focus to the button that opened it",
     const [open, setOpen] = React.useState(false);
     return (
       <>
-        <button onClick={() => setOpen(true)}>opener</button>
+        <button onClick={() => setOpen(true)} />
         <AgentRunViewer optimizationId="o1" run={null} open={open} onOpenChange={setOpen} />
       </>
     );
