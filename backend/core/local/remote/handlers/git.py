@@ -129,7 +129,8 @@ class Handler(GroupHandler):
             The real path of the top folder, which is the approved folder or inside it. It can be a folder without Git.
 
         Raises:
-            LimitError: The chat works in another folder than the command names.
+            LimitError: The chat works in another folder than the command names, or the approved folder moved, so
+                the search from the folder of the chat does not meet it.
         """
         approved = context.folder
         if approved is None:

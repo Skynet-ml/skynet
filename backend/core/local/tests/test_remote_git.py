@@ -1830,6 +1830,9 @@ async def test_letter_case_leads_to_no_repository_above_the_approved_folder(
                 *arguments: Other arguments.
                 real: The function of the system.
                 **named: Other named arguments.
+
+            Returns:
+                The entry of the disk.
             """
             is_path = not isinstance(path, int)
             return real(os.fspath(path).replace("/code", "/Code") if is_path else path, *arguments, **named)
