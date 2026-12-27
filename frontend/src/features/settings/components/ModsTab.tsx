@@ -3,7 +3,14 @@
 import * as React from "react";
 import { toast } from "react-toastify";
 
-import { deleteMod, listMods, setModEnabled, type LookMod, type LookModResult } from "@/shared/lib/api";
+import {
+  deleteMod,
+  getAppTheme,
+  listMods,
+  setModEnabled,
+  type LookMod,
+  type LookModResult,
+} from "@/shared/lib/api";
 import { useCachedResource } from "@/shared/hooks/use-cached-resource";
 import { onLinkChange } from "@/shared/hooks/use-linked-account";
 import { parseCustomTheme } from "@/shared/lib/custom-theme";
@@ -20,7 +27,12 @@ import { Button } from "@/shared/ui/primitives/button";
 import { Switch } from "@/shared/ui/primitives/switch";
 import { SettingsHeading } from "@/shared/ui/settings-row";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
+import { cancelDelete, deleteWithUndo, isDeleteHeld, useHeldDeletes } from "@/shared/ui/undo-delete";
+import { forgetColors, hideColors } from "../lib/color-removal";
 import { MODS_KEY } from "../lib/mods-resource";
+
+/** A mod saved again keeps its name, so the time of the save tells the two apart. */
+const heldId = (mod: LookMod) => `mod:${mod.name}:${mod.updated_at}`;
 
 /** The list while it loads: bones in the shape of a row. */
 function ModsSkeleton() {
@@ -61,15 +73,18 @@ export function ModsTab() {
     set,
     stale,
   } = useCachedResource(MODS_KEY, listMods);
-  const mods = data?.mods;
+  const held = useHeldDeletes();
+  const mods = data?.mods.filter((mod) => !held.has(heldId(mod)));
+  const sectionRef = React.useRef<HTMLElement>(null);
   useRememberedCount(MODS_KEY, mods && !loadFailed ? mods.length : null);
   // One action at a time for all rows: two at once could leave the wrong colors on screen.
   const [busy, setBusy] = React.useState(false);
   // The switch the user just moved: it shows the new side until the server answers.
   const [moved, setMoved] = React.useState<{ name: string; on: boolean } | null>(null);
-  // Only one mod colors the app, so turning one on turns the others off.
+  // Only one mod colors the app, so turning one on turns the others off. In the Undo time of
+  // "Remove colors" the server still has the colors, but no mod colors the app.
   const isOn = (mod: LookMod) =>
-    !moved ? mod.on : mod.name === moved.name ? moved.on : mod.on && !moved.on;
+    !moved ? mod.on && customTheme !== null : mod.name === moved.name ? moved.on : mod.on && !moved.on;
 
   // The on state comes from the server's colors, so read again when the colors change here.
   const shownTheme = React.useRef(customTheme);
@@ -119,8 +134,51 @@ export function ModsTab() {
     });
   };
 
+  const remove = (mod: LookMod, event: React.MouseEvent<HTMLElement>) => {
+    const id = heldId(mod);
+    const wasOn = isOn(mod);
+    const dialog = event.currentTarget.closest<HTMLElement>("[role=dialog]");
+    const buttons = () =>
+      [...(sectionRef.current?.querySelectorAll<HTMLElement>("li:not([data-leaving])") ?? [])].map(
+        (row) => row.querySelector<HTMLElement>("button:last-of-type"),
+      );
+    const at = buttons().indexOf(event.currentTarget as HTMLElement);
+    const started = deleteWithUndo({
+      id,
+      message: formatMsg("settings.mods.delete_undo", { name: mod.name }),
+      failed: msg("settings.mods.delete_failed"),
+      send: async () => {
+        const now = (await listMods()).mods.find(({ name }) => name === mod.name);
+        if (!isDeleteHeld(id)) return;
+        // Saved again or turned on meanwhile, for example from a chat: the mod stays.
+        if (now && (heldId(now) !== id || (now.on && !mod.on))) cancelDelete(id);
+        else if (now) {
+          const { client_patch: colorsWent } = await deleteMod(mod.name);
+          // Another mod can be on by now, so read the colors and do not just clear them.
+          if (colorsWent) {
+            forgetColors();
+            try {
+              const { custom_theme } = await getAppTheme();
+              if (!stale()) setCustomTheme(parseCustomTheme(custom_theme));
+            } catch {
+              // The mod is gone, so a failed read of the colors is not a failed delete.
+            }
+          }
+        }
+        load();
+      },
+      event,
+      // After Undo the row is back in its place; else the next mod is there.
+      focusAfter: () => (buttons()[at] ?? buttons().at(-1) ?? dialog)?.focus(),
+    });
+    if (started && wasOn && customTheme) {
+      setCustomTheme(null);
+      hideColors({ id, theme: customTheme, stale });
+    }
+  };
+
   return (
-    <section className="flex flex-col gap-2.5">
+    <section ref={sectionRef} className="flex flex-col gap-2.5">
       <SettingsHeading icon={Palette}>{msg("settings.mods.title")}</SettingsHeading>
       {loadFailed ? (
         <InlineErrorRow
@@ -176,7 +234,7 @@ export function ModsTab() {
                   size="icon-sm"
                   className="text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
                   disabled={busy}
-                  onClick={() => run(() => deleteMod(mod.name))}
+                  onClick={(event) => remove(mod, event)}
                   aria-label={formatMsg("settings.mods.delete_aria", { name: mod.name })}
                 >
                   <Trash aria-hidden="true" />

@@ -136,7 +136,7 @@ function InstructionsSection({ owner }: { owner: string }) {
         </SettingsHeading>
         <p
           id="settings-chat-instructions-hint"
-          className={cn(SETTINGS_DESCRIPTION_CLASS, "ps-7")}
+          className={cn(SETTINGS_DESCRIPTION_CLASS, "ps-7 text-pretty")}
         >
           {msg("settings.chat.instructions.description")}
         </p>

@@ -131,15 +131,22 @@ export function SavedSecretsSection() {
   // The hosts are optional (SKY-994): a secret with no host reaches a run only
   // as an environment variable.
   const validHost = hosts.length <= MAX_SECRET_HOSTS && hosts.every(isSecretHost);
-  // The reason waits until the user leaves the field, so it does not move the form at each key.
+  // The reason waits until the user leaves the field or presses Enter, so it does not move the
+  // form at each key.
   const [hostLeft, setHostLeft] = React.useState(false);
+  const [nameLeft, setNameLeft] = React.useState(false);
+  React.useEffect(() => {
+    setHostLeft(false);
+    setNameLeft(false);
+  }, [formOpen, editing]);
   const showHostReason = hostLeft && !validHost;
-  const leaveHost = () => {
+  const showNameReason = nameLeft && name !== "" && !validName;
+  const leave = (setLeft: (left: boolean) => void) => {
     // A press on Cancel also leaves the field. The reason waits for the end of the click, or it
     // moves the button away from the pointer and the click is lost.
-    if (!document.querySelector(":active")) setHostLeft(true);
+    if (!document.querySelector(":active")) setLeft(true);
     else {
-      window.addEventListener("mouseup", () => setTimeout(() => setHostLeft(true)), {
+      window.addEventListener("mouseup", () => setTimeout(() => setLeft(true)), {
         once: true,
         capture: true,
       });
@@ -345,11 +352,24 @@ export function SavedSecretsSection() {
                 dir="ltr"
                 spellCheck={false}
                 value={name}
-                onChange={(event) => setName(event.target.value)}
-                aria-invalid={(name !== "" && !validName) || undefined}
+                onChange={(event) => {
+                  // A pasted name can bring spaces around it.
+                  setName(event.target.value.trim());
+                  if (validName) setNameLeft(false);
+                }}
+                onBlur={() => leave(setNameLeft)}
+                onKeyDown={(event) => event.key === "Enter" && setNameLeft(true)}
+                aria-invalid={showNameReason || undefined}
+                aria-describedby={showNameReason ? "saved-secret-name-reason" : undefined}
                 placeholder="MAPS_KEY"
                 className="font-mono"
               />
+              {showNameReason && (
+                <FieldMessage
+                  id="saved-secret-name-reason"
+                  message={msg("submit.blackbox.repo.validation.secret_name")}
+                />
+              )}
             </div>
             <div className="flex flex-col gap-1">
               <Label htmlFor="saved-secret-value">{msg("settings.secrets.value_label")}</Label>
@@ -414,8 +434,9 @@ export function SavedSecretsSection() {
                 setHost(event.target.value);
                 if (validHost) setHostLeft(false);
               }}
-              onBlur={leaveHost}
-              aria-invalid={(host !== "" && !validHost) || undefined}
+              onBlur={() => leave(setHostLeft)}
+              onKeyDown={(event) => event.key === "Enter" && setHostLeft(true)}
+              aria-invalid={showHostReason || undefined}
               aria-describedby="saved-secret-host-hint"
               placeholder="maps.googleapis.com"
               className="font-mono"
@@ -445,11 +466,6 @@ export function SavedSecretsSection() {
               {msg("settings.secrets.header_hint")}
             </p>
           </div>
-          {name !== "" && !validName && (
-            <p className="text-xs text-destructive">
-              {msg("submit.blackbox.repo.validation.secret_name")}
-            </p>
-          )}
           <Button
             type="submit"
             disabled={busy || !validName || !value || !validHost}

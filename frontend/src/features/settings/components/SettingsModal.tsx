@@ -124,6 +124,7 @@ import { PrivacyTab, prefetchModelPrivacy } from "./PrivacyTab";
 import { ColorThemeControl } from "./ColorThemeControl";
 import { CustomThemeNote } from "./CustomThemeNote";
 import { PrefSwitch } from "./PrefRows";
+import { useHiddenColors } from "../lib/color-removal";
 import { prefetchMods } from "../lib/mods-resource";
 import { ModsTab } from "./ModsTab";
 import { prefetchAccountSkills } from "@/shared/lib/account-skills";
@@ -1315,6 +1316,7 @@ export function SettingsModal() {
   const isAdmin = session?.user?.role === "admin";
   // The same goes for a delete that still waits for its Undo time: it was not the new account's.
   React.useEffect(() => cancelHeldDeletes, [account]);
+  useHiddenColors();
   const prefersReduced = useReducedMotion();
   const [activeTab, setActiveTab] = React.useState<SettingsTab>("account");
   const selectTab = React.useCallback((tab: SettingsTab) => {
@@ -1503,7 +1505,10 @@ export function SettingsModal() {
                               aria-hidden="true"
                               className="size-4 shrink-0 transition-colors duration-200"
                             />
-                            <span className="flex-1 truncate text-start">{msg(labelKey)}</span>
+                            {/* A long name takes a second line in the rail. */}
+                            <span className="flex-1 truncate text-start md:whitespace-normal">
+                              {msg(labelKey)}
+                            </span>
                           </span>
                         </TabsTrigger>
                       );

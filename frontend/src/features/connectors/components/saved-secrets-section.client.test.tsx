@@ -91,6 +91,14 @@ function type(input: HTMLInputElement, text: string) {
   input.dispatchEvent(new dom.window.Event("input", { bubbles: true }));
 }
 
+/** Leave a field with a press somewhere else, and end the press. */
+const leave = (input: HTMLInputElement) =>
+  React.act(async () => {
+    input.dispatchEvent(new dom.window.FocusEvent("focusout", { bubbles: true }));
+    dom.window.dispatchEvent(new dom.window.MouseEvent("mouseup"));
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  });
+
 /** Find a button by its text or aria-label. */
 function button(container: HTMLElement, label: string) {
   const found = [...container.querySelectorAll("button")].find(
@@ -162,13 +170,66 @@ void test("a host that is not a host name disables Save (SKY-994)", async () => 
       type(field("saved-secret-host"), "bad host");
     });
     assert.equal(save.disabled, true);
-    assert.equal(field("saved-secret-host").getAttribute("aria-invalid"), "true");
+    const invalid = () => field("saved-secret-host").getAttribute("aria-invalid");
+    assert.equal(invalid(), null, "the user still types");
+    await leave(field("saved-secret-host"));
+    assert.equal(invalid(), "true");
     await React.act(async () => {
       type(field("saved-secret-host"), "Maps.GoogleAPIs.com.");
     });
     assert.equal(save.disabled, false);
     await React.act(async () => save.click());
     assert.deepEqual(puts[0]!.allowed_hosts, ["maps.googleapis.com"]);
+  } finally {
+    await unmount();
+  }
+});
+
+void test("a wrong name turns red when the user leaves it, and a new form starts clean", async () => {
+  saved = [];
+  const { container, field, unmount } = await mount();
+  try {
+    const name = () => field("saved-secret-name");
+    const reason = () => container.querySelector("#saved-secret-name-reason")?.textContent ?? "";
+    await React.act(async () => type(name(), "2_KEY"));
+    assert.equal(name().getAttribute("aria-invalid"), null);
+    assert.equal(reason(), "");
+    await leave(name());
+    assert.equal(name().getAttribute("aria-invalid"), "true");
+    assert.ok(reason());
+    assert.equal(name().getAttribute("aria-describedby"), "saved-secret-name-reason");
+    await React.act(async () => type(name(), " MAPS_KEY "));
+    assert.equal(name().value, "MAPS_KEY", "pasted spaces go");
+    assert.equal(reason(), "");
+
+    await React.act(async () => type(name(), "2_KEY"));
+    await leave(name());
+    await React.act(async () => button(container, "Cancel").click());
+    await React.act(async () => button(container, "Add secret").click());
+    await React.act(async () => type(name(), "3_KEY"));
+    assert.equal(name().getAttribute("aria-invalid"), null);
+  } finally {
+    await unmount();
+  }
+});
+
+void test("Enter in a field with a bad value shows the reason", async () => {
+  saved = [];
+  const { field, unmount } = await mount();
+  try {
+    const enter = (input: HTMLInputElement) =>
+      React.act(async () => {
+        input.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      });
+    for (const [id, bad] of [
+      ["saved-secret-name", "2_KEY"],
+      ["saved-secret-host", "not a host!"],
+    ] as const) {
+      await React.act(async () => type(field(id), bad));
+      assert.equal(field(id).getAttribute("aria-invalid"), null);
+      await enter(field(id));
+      assert.equal(field(id).getAttribute("aria-invalid"), "true", id);
+    }
   } finally {
     await unmount();
   }

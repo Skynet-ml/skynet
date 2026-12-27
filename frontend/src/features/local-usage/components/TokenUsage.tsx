@@ -404,7 +404,7 @@ function ModelTable({
           <th scope="col" className="py-1.5 ps-4 text-end font-normal">
             {msg("localUsage.cost")}
           </th>
-          <th scope="col" className="hidden py-1.5 ps-4 text-start font-normal @sm:table-cell">
+          <th scope="col" className="hidden py-1.5 ps-4 text-start font-normal @lg:table-cell">
             {msg("localUsage.col.share")}
           </th>
           <th scope="col" className="py-1.5 ps-4 text-end font-normal">
@@ -424,7 +424,7 @@ function ModelTable({
               <td className="py-2 pe-3 align-middle text-muted-foreground tabular-nums">
                 {index + 1}
               </td>
-              <td className="py-2 @max-sm:w-full @max-sm:max-w-0">
+              <td className="py-2 @max-xl:w-full @max-xl:max-w-0">
                 <span className="flex min-w-0 items-center gap-2">
                   <ProviderLogo slug={modelLogoSlug(row.model)} size={16} />
                   <span className="truncate" dir="ltr">
@@ -439,7 +439,7 @@ function ModelTable({
                   <AnimatedNumber value={row.cost} format={(value) => formatUsd(value, locale)} />
                 )}
               </td>
-              <td className="hidden py-2 ps-4 align-middle @sm:table-cell">
+              <td className="hidden py-2 ps-4 align-middle @lg:table-cell">
                 {share !== null && (
                   <span className="flex items-center gap-2">
                     <span className="h-1.5 w-16 overflow-hidden rounded-full bg-muted">

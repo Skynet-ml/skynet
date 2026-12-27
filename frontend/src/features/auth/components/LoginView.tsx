@@ -24,6 +24,7 @@ import { Separator } from "@/shared/ui/primitives/separator";
 import { AnimatedWordmark } from "@/shared/ui/animated-wordmark";
 import { LanguageSwitcher } from "@/shared/ui/language-switcher";
 import { BackLink } from "@/shared/ui/back-link";
+import { useStepSlide } from "@/shared/ui/use-step-slide";
 import { msg } from "@/shared/lib/messages";
 import { isLocalMode } from "@/shared/lib/runtime-env";
 import { callbackPath } from "@/shared/lib/oauth-return";
@@ -94,6 +95,8 @@ function LoginHeader() {
  * authenticator step for an account with two-step verification.
  */
 type Step = "email" | "code" | "totp" | "recovery";
+// The two second factors are one place: the user swaps them, and does not move on.
+const STEP_PLACE: Record<Step, number> = { email: 0, code: 1, totp: 2, recovery: 2 };
 
 export function LoginView() {
   const router = useRouter();
@@ -103,6 +106,7 @@ export function LoginView() {
     github: false,
   });
   const [step, setStep] = useState<Step>("email");
+  const slide = useStepSlide(STEP_PLACE[step]);
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [twoFactorCode, setTwoFactorCode] = useState("");
@@ -547,7 +551,7 @@ export function LoginView() {
                     </Button>
                   </div>
                 ) : step === "totp" || step === "recovery" ? (
-                  <div>
+                  <div key="second-factor" className={slide}>
                     <div className="mb-4">
                       <BackLink
                         onClick={() => goToStep("code")}
@@ -612,7 +616,7 @@ export function LoginView() {
                     </div>
                   </div>
                 ) : step === "code" ? (
-                  <div>
+                  <div key="code" className={slide}>
                     <div className="mb-4">
                       <BackLink
                         onClick={() => goToStep("email")}
@@ -670,7 +674,7 @@ export function LoginView() {
                     </form>
                   </div>
                 ) : (
-                  <>
+                  <div key="email" className={slide}>
                     {(showOAuth || showPasskey) && (
                       <>
                         <div className="space-y-2.5">
@@ -761,7 +765,7 @@ export function LoginView() {
                         {msg("auth.login.continue_email")}
                       </Button>
                     </form>
-                  </>
+                  </div>
                 )}
               </CardContent>
             </Card>
