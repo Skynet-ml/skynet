@@ -186,25 +186,38 @@ struct ProviderKeysChatTests {
         composer.stop()
     }
 
-    /// 422 is a pick that the server does not take. 400 is a key that is gone, that does not work or that does not
-    /// have the model.
-    /// 409 is a busy chat, newer messages or a full storage, so it must not blame a key that works.
+    /// Only the server's code says that a refusal is about the key. 409 is also a busy chat, newer messages or a full
+    /// storage, and 422 is also a message of a wrong form.
     @Test(arguments: [
-        (422, .modelNotOnKey("OpenAI")), (400, .keyRefused("OpenAI")),
-        (409, .refused(.refused(status: 409, code: nil))),
-        (402, .emptyBalance), (403, .refused(.refused(status: 403, code: nil))),
-    ] as [(Int, ChatComposer.Notice)])
-    func aRefusedKeyKeepsThePickAndTheDraft(status: Int, notice: ChatComposer.Notice) async {
+        (422, "models.unknown_model", .modelNotOnKey("OpenAI")),
+        (400, "billing.byok_model_not_served", .modelNotOnKey("OpenAI")),
+        (400, "billing.byok_missing_connection", .keyRefused("OpenAI")),
+        (400, "billing.byok_invalid_endpoint", .keyRefused("OpenAI")),
+        (409, "billing.byok_key_undecryptable", .keyRefused("OpenAI")),
+        (502, "billing.byok_key_unverifiable", .keyRefused("OpenAI")),
+        (503, "billing.byok_not_configured", .keyRefused("OpenAI")),
+        (422, nil, .refused(.refused(status: 422, code: nil))),
+        (409, nil, .refused(.refused(status: 409, code: nil))),
+        (409, "x", .refused(.refused(status: 409, code: "x"))),
+        (402, "billing.insufficient_funds", .emptyBalance),
+        (403, nil, .refused(.refused(status: 403, code: nil))),
+    ] as [(Int, String?, ChatComposer.Notice)])
+    func aRefusedKeyKeepsThePickAndTheDraft(status: Int, code: String?, notice: ChatComposer.Notice) async {
         let composer = await composer()
         saved.keys = [Self.key("a")]
         composer.setModel(onKey)
         composer.setText("Hello")
-        server.fault = .status(status)
+        server.fault = .status(status, code: code)
         await composer.tap()
         #expect(composer.state.notice == notice)
         #expect(composer.state.model == onKey)
         #expect(composer.state.text == "Hello")
         #expect(server.sends.count == 1 && server.charges == 0)
+        // No turn runs, so the person can change who pays.
+        composer.setModel(nil)
+        await composer.tap()
+        #expect(server.sends.count == 2 && server.sends.last?["model"] == nil)
+        #expect(server.charges == 1 && composer.state.text == "")
         composer.stop()
     }
 
@@ -295,7 +308,7 @@ struct ProviderKeysChatTests {
         (400, "billing.byok_model_not_served", .modelNotOnKey("OpenAI")),
         (422, "models.unknown_model", .modelNotOnKey("OpenAI")),
         (409, "agent.schedule.running", nil), (400, "agent.other", nil), (422, "agent.other", nil),
-        (400, nil, .keyRefused("OpenAI")), (409, nil, nil), (422, nil, .modelNotOnKey("OpenAI")), (500, nil, nil),
+        (400, nil, nil), (409, nil, nil), (422, nil, nil), (500, nil, nil),
     ] as [(Int, String?, ChatComposer.Notice?)])
     func onlyARefusalAboutTheKeyNamesIt(status: Int, code: String?, notice: ChatComposer.Notice?) {
         #expect(ChatComposer.Notice(refusal: .refused(status: status, code: code), key: "OpenAI") == notice)
@@ -392,7 +405,7 @@ struct ProviderKeysChatTests {
     @Test(arguments: [true, false]) func thePersonMovesARefusedRepeatToAnotherPayer(isKeyDeleted: Bool) async {
         let composer = await lost(onKey)
         if isKeyDeleted { saved.keys = [] }
-        server.fault = .status(400)
+        server.fault = .status(400, code: "billing.byok_missing_connection")
         await composer.tap()
         #expect(composer.state.notice == .keyRefused("OpenAI"))
         #expect(composer.state.model == onKey)
@@ -460,7 +473,7 @@ struct ProviderKeysChatTests {
         await composer.declineQuestion()
         #expect(composer.state.notice == .keepsModel("OpenAI"))
         #expect(server.sends.count == count)
-        server.fault = .status(400)
+        server.fault = .status(400, code: "billing.byok_missing_connection")
         await composer.declineQuestion()
         #expect(composer.state.notice == .keyRefused("OpenAI"))
         #expect(models == [onKey.id])

@@ -532,8 +532,10 @@ public final class ChatComposer {
 
     private func refuse(_ failure: ChatFailure, _ sent: Unsent) async {
         let key = sent.model?.keyName
-        if Notice(refusal: failure, key: key) != nil {
+        if let notice = Notice(refusal: failure, key: key) {
             for index in unsent.indices where unsent[index].turnID == sent.turnID { unsent[index].keyFailed = true }
+            state.notice = notice
+            return
         }
         switch failure {
         case .unreachable, .unreadable:
@@ -544,14 +546,12 @@ public final class ChatComposer {
         case .refused(402, _), .refused(_, "billing.insufficient_funds"):
             state.notice = .emptyBalance
         case .refused(409, _):
-            // The stream gives only the status, and 409 also means a full storage. Only the chat can tell.
+            // It can also be a full storage or a busy chat. Only the chat can tell if it has newer messages.
             let newest = chat.newestMessageID
             await chat.refresh()
-            state.notice =
-                chat.newestMessageID == newest
-                ? Notice(refusal: failure, key: key) ?? .refused(failure) : .newerMessages
+            state.notice = chat.newestMessageID == newest ? .refused(failure) : .newerMessages
         case .refused:
-            state.notice = Notice(refusal: failure, key: key) ?? .refused(failure)
+            state.notice = .refused(failure)
         }
     }
 

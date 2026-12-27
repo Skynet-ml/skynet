@@ -171,6 +171,15 @@ struct ChatComposerTests {
         composer.stop()
     }
 
+    @Test func aFullStorageHasItsOwnWords() async {
+        let composer = await composer()
+        server.fault = .status(409, code: "user.storage.quota_exceeded")
+        await write("Fix the test", composer)
+        #expect(composer.state.notice?.phrase.key == "mobile.composer.file.storage_full")
+        #expect(composer.state.text == "Fix the test")
+        composer.stop()
+    }
+
     /// The server ended the turn before the turn's first event.
     @Test(arguments: [true, false]) func aTurnThatEndsBeforeItsFirstEventLeavesNoTurnHere(isNew: Bool) async {
         let composer = await composer(isNew: isNew)

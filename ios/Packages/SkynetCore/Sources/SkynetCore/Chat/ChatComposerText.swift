@@ -54,6 +54,7 @@ extension ChatComposer.Notice {
         case .notConfirmed: ChatPhrase("\(prefix)notice.not_confirmed")
         case .emptyBalance: ChatPhrase(MoneyNotice.balanceTooLow.rawValue)
         case .newerMessages: ChatPhrase("\(prefix)notice.newer")
+        case .refused(.refused(_, "user.storage.quota_exceeded")): ChatPhrase("\(prefix)file.storage_full")
         case let .refused(failure): ChatPhrase(failure.textKey)
         case let .keyRefused(name): ChatPhrase("\(prefix)notice.key_refused", name: name)
         case let .modelNotOnKey(name): ChatPhrase("\(prefix)notice.model_not_on_key", name: name)
@@ -76,12 +77,10 @@ extension ChatComposer.Notice {
 extension ChatComposer.Notice {
     /// Names the key only when the refusal is about it. Nil for each other refusal, such as a busy chat.
     init?(refusal failure: ChatFailure, key: String?) {
-        guard let key, case let .refused(status, code) = failure else { return nil }
-        switch (status, code) {
-        // The refusal of a stream has no code. The app's own send gets 400 and 422 only for its key and model.
-        case (422, nil), (_, "models.unknown_model"), (_, "billing.byok_model_not_served"): self = .modelNotOnKey(key)
-        case (400, nil): self = .keyRefused(key)
-        case let (_, code?) where code.hasPrefix("billing.byok_"): self = .keyRefused(key)
+        guard let key, case let .refused(_, code?) = failure else { return nil }
+        switch code {
+        case "models.unknown_model", "billing.byok_model_not_served": self = .modelNotOnKey(key)
+        case _ where code.hasPrefix("billing.byok_"): self = .keyRefused(key)
         default: return nil
         }
     }
