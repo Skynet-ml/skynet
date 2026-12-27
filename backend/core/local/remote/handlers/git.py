@@ -129,8 +129,8 @@ class Handler(GroupHandler):
             The real path of the top folder, which is the approved folder or inside it. It can be a folder without Git.
 
         Raises:
-            LimitError: The chat works in another folder than the command names, or the approved folder moved, so
-                the search from the folder of the chat does not meet it.
+            LimitError: The chat works in another folder than the command names, or the real path of
+                the folder of the chat is not below the approved folder any more.
         """
         approved = context.folder
         if approved is None:
@@ -153,7 +153,7 @@ class Handler(GroupHandler):
             with contextlib.suppress(FileNotFoundError):
                 if os.path.samestat(os.lstat(step), root):
                     return top or real
-        # The folder moved after the check, so nobody knows what is above it.
+        # The folder of the chat moved, or a link on its path changed, after the check. So nobody knows what is above it.
         raise LimitError("folder")
 
     def _status(self, folder: Path, folder_id: str) -> dict[str, Any]:
