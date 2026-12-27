@@ -7,9 +7,9 @@ struct RunTextTests {
     private let english = Locale(identifier: "en_US")
 
     private func detail(_ fields: String, hasScore: Bool = false) throws -> RunDetail {
-        var run = try #require(RunDetail(json(#"{"optimization_id":"r",\#(fields)}"#)))
+        var run = try #require(RunDetail(runsJSON(#"{"optimization_id":"r",\#(fields)}"#)))
         if hasScore {
-            run.progress = [RunProgressRow(json(#"{"event":"candidate","metrics":{"candidate_id":"0","score":1}}"#))]
+            run.progress = [RunProgressRow(runsJSON(#"{"event":"candidate","metrics":{"candidate_id":"0","score":1}}"#))]
         }
         return run
     }
@@ -55,12 +55,6 @@ struct RunTextTests {
         ])
     }
 
-    @Test func offlineNeedsNoRetryButton() {
-        #expect(RunNotUpToDate(isOffline: false, failure: nil) == nil)
-        #expect(RunNotUpToDate(isOffline: true, failure: nil)?.offersRetry == false)
-        #expect(RunNotUpToDate(isOffline: false, failure: .refused(status: 500, code: nil))?.offersRetry == true)
-    }
-
     @Test func theBestVersionPart() throws {
         #expect(try detail(#""status":"running""#).bestTextKey == "mobile.runs.best.not_yet")
         #expect(try detail(#""status":"failed""#).bestTextKey == "mobile.runs.best.none")
@@ -82,7 +76,7 @@ struct RunTextTests {
 
     @Test func costsWithNoModelHaveAText() throws {
         let rows = ["sandbox", "setup", "rounding", "new_role"].map { #"{"role":"\#($0)","calls":1}"# }
-        let usage = try RunUsage(json(#"{"rows":[\#(rows.joined(separator: ",")),{"role":"task","model":"m/a"}]}"#))
+        let usage = try RunUsage(runsJSON(#"{"rows":[\#(rows.joined(separator: ",")),{"role":"task","model":"m/a"}]}"#))
         let keys = usage.groups(by: .model).map(\.textKey)
         #expect(Set(keys) == [
             nil, "mobile.runs.usage.other", "mobile.runs.usage.sandbox", "mobile.runs.usage.setup",
@@ -94,7 +88,7 @@ struct RunTextTests {
 
     @Test func theBudgetBar() throws {
         func share(_ fields: String) throws -> Double? {
-            try #require(RunBudget(json(#"{"run_spent_cents":"30","reserved_cents":"20","job_id":"j",\#(fields)}"#))).usedShare
+            try #require(RunBudget(runsJSON(#"{"run_spent_cents":"30","reserved_cents":"20","job_id":"j",\#(fields)}"#))).usedShare
         }
         #expect(try share(#""total_cents":100"#) == 0.5)
         #expect(try share(#""total_cents":40"#) == 1)
@@ -137,13 +131,13 @@ struct RunTextTests {
 struct RunListContentTests {
     let server = FakeRunsServer()
 
-    private func model(_ table: FakeRunTable) -> RunListModel {
+    private func model(_ table: RunsFakeTable) -> RunListModel {
         server.answer = { table.answer($0) }
-        return RunListModel(connection: server, me: "dana", pace: FakeClock().pace)
+        return RunListModel(connection: server, me: "dana", pace: RunsFakeClock().pace)
     }
 
     @Test func theListGroupsByState() async {
-        let table = FakeRunTable(4)
+        let table = RunsFakeTable(4)
         table.rows[1].status = "running"
         table.rows[2].status = "paused"
         let model = model(table)
@@ -158,26 +152,41 @@ struct RunListContentTests {
     }
 
     @Test func anEmptyListSaysWhy() async {
-        let model = model(FakeRunTable(0))
+        let model = model(RunsFakeTable(0))
         await model.refresh()
         #expect(model.state.content == .noRuns)
         model.setSearch("x")
         #expect(model.state.content == .noRuns)
 
-        let full = self.model(FakeRunTable(2))
+        let full = self.model(RunsFakeTable(2))
         await full.refresh()
         full.setSearch("nothing")
         #expect(full.state.content == .noMatch)
         full.setSearch("")
         full.setFilter(.failed)
-        await eventually("filtered") { full.state.content == .noMatch }
+        await runsEventually("filtered") { full.state.content == .noMatch }
     }
 
     @Test func aFailedFirstLoadShowsItsReason() async {
         server.answer = { _ in .error(500, "x") }
-        let model = RunListModel(connection: server, me: "dana", pace: FakeClock().pace)
+        let model = RunListModel(connection: server, me: "dana", pace: RunsFakeClock().pace)
         await model.refresh()
         #expect(model.state.content == .failed(.refused(status: 500, code: "x")))
-        #expect(model.state.notUpToDate?.textKey == "errors.server")
+        #expect(model.state.staleTextKey == nil)
+    }
+
+    @Test func onlyTheShellSaysThatThePhoneIsOffline() async {
+        let table = RunsFakeTable(1)
+        let model = model(table)
+        await model.refresh()
+        table.isOnline = false
+        await model.refresh()
+        #expect(model.state.staleTextKey == "errors.network")
+        model.networkChanged(isOnline: false)
+        #expect(model.state.staleTextKey == nil)
+        #expect(model.state.runs.count == 1)
+        table.isOnline = true
+        model.networkChanged(isOnline: true)
+        #expect(model.state.staleTextKey == nil)
     }
 }

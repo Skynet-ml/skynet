@@ -70,7 +70,7 @@ extension RunsResponse {
 
 /// A clock that moves only when the test says so. A sleeper waits for `wake()`.
 @MainActor
-final class FakeClock {
+final class RunsFakeClock {
     nonisolated let time = Time()
     private(set) var sleeps: [Double] = []
     private var waiting: [AsyncStream<Void>.Continuation] = []
@@ -102,7 +102,7 @@ final class FakeClock {
 
 /// Holds an answer back until the test lets it go.
 @MainActor
-final class Gate {
+final class RunsGate {
     private var continuation: CheckedContinuation<Void, Never>?
     private var isOpen = false
     private(set) var isReached = false
@@ -118,7 +118,7 @@ final class Gate {
 }
 
 @MainActor
-func eventually(_ what: Comment, sourceLocation: SourceLocation = #_sourceLocation, _ check: () -> Bool) async {
+func runsEventually(_ what: Comment, sourceLocation: SourceLocation = #_sourceLocation, _ check: () -> Bool) async {
     for _ in 0..<2000 {
         if check() { return }
         try? await Task.sleep(for: .milliseconds(1))
@@ -127,8 +127,8 @@ func eventually(_ what: Comment, sourceLocation: SourceLocation = #_sourceLocati
 }
 
 /// Gives work that must not happen the time to happen.
-func settle() async {
+func runsSettle() async {
     try? await Task.sleep(for: .milliseconds(40))
 }
 
-func json(_ text: String) -> RunJSON { try! RunJSON(data: Data(text.utf8)) }
+func runsJSON(_ text: String) -> RunJSON { try! RunJSON(data: Data(text.utf8)) }

@@ -44,6 +44,7 @@ extension RunControlProblem {
         case .attemptsUsedUp: "\(prefix)problem.attempts"
         case .limitTooLow: "\(prefix)problem.limit"
         case .balanceEmpty: "\(prefix)problem.balance"
+        case .money(let notice): notice.rawValue
         case .unconfirmed: "\(prefix)problem.unconfirmed"
         case .notAllowed: "errors.forbidden"
         case .notFound: "errors.not_found"
@@ -167,31 +168,15 @@ extension RunDetailModel.LogPhase {
     }
 }
 
-/// The message above content that is not up to date.
-public struct RunNotUpToDate: Sendable, Equatable {
-    public let textKey: String
-    /// The app tries again by itself when the network is back.
-    public let offersRetry: Bool
-
-    init?(isOffline: Bool, failure: RunFailure?) {
-        if isOffline || failure == .unreachable {
-            textKey = "\(prefix)offline"
-            offersRetry = false
-        } else if let failure {
-            textKey = failure.textKey
-            offersRetry = true
-        } else {
-            return nil
-        }
-    }
-}
-
 extension RunDetailModel.State {
-    public var notUpToDate: RunNotUpToDate? { RunNotUpToDate(isOffline: isOffline, failure: failure) }
+    /// Why the content is not up to date. It is `nil` with no network, because the shell's banner says that.
+    public var staleTextKey: String? { hasNetwork ? failure?.textKey : nil }
 }
 
 extension RunListModel.State {
-    public var notUpToDate: RunNotUpToDate? { RunNotUpToDate(isOffline: isOffline, failure: failure) }
+    /// Why the runs are not up to date. It is `nil` with no network, because the shell's banner says that,
+    /// and before the first runs, because the failure then takes their place.
+    public var staleTextKey: String? { hasNetwork && phase == .ready ? failure?.textKey : nil }
 
     /// What the list shows below its search and filter.
     public enum Content: Sendable, Equatable {

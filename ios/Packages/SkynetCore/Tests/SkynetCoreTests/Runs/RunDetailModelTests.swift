@@ -5,7 +5,7 @@ import Testing
 
 /// One run on the server: the detail route with its delta cursors, the controls, and the log stream.
 @MainActor
-final class FakeRun {
+final class RunsFakeRun {
     var status = "running"
     var pausable = true
     var resumable = false
@@ -62,8 +62,8 @@ final class FakeRun {
 @MainActor
 struct RunDetailModelTests {
     let server = FakeRunsServer()
-    let clock = FakeClock()
-    let run = FakeRun()
+    let clock = RunsFakeClock()
+    let run = RunsFakeRun()
 
     private func model() -> RunDetailModel {
         server.answer = { [run] in run.answer($0) }
@@ -74,7 +74,7 @@ struct RunDetailModelTests {
     private func started() async -> RunDetailModel {
         let model = model()
         model.start()
-        await eventually("loaded") { model.state.phase == .ready && server.open("/run-1/stream").count == 1 }
+        await runsEventually("loaded") { model.state.phase == .ready && server.open("/run-1/stream").count == 1 }
         return model
     }
 
@@ -86,18 +86,18 @@ struct RunDetailModelTests {
         run.log = Array(1...1000)
         let model = await started()
         model.setLogVisible(true)
-        await eventually("log stream") { server.open("/logs/stream").count == 1 }
+        await runsEventually("log stream") { server.open("/logs/stream").count == 1 }
         #expect(server.streams.last?.target == "/optimizations/run-1/logs/stream?after_id=700")
         run.log += [1001, 1003]
         server.open("/logs/stream")[0].send("logs", #"{"entries":\#(run.rows([1001, 1003]))}"#)
-        await eventually("live rows") { model.state.logLines.last?.id == 1003 }
+        await runsEventually("live rows") { model.state.logLines.last?.id == 1003 }
 
         model.stop()
-        await eventually("closed streams") { server.open("stream").isEmpty }
+        await runsEventually("closed streams") { server.open("stream").isEmpty }
         // Row 1002 got its id before 1003, and the writer committed it only now.
         run.log += [1002, 1004, 1005]
         model.start()
-        await eventually("log goes on") { server.open("/logs/stream").count == 1 && model.state.logLines.count == 1005 }
+        await runsEventually("log goes on") { server.open("/logs/stream").count == 1 && model.state.logLines.count == 1005 }
         #expect(model.state.logLines.map(\.id) == Array(1...1005))
     }
 
@@ -105,41 +105,41 @@ struct RunDetailModelTests {
         run.log = [500]
         let model = await started()
         model.setLogVisible(true)
-        await eventually("log stream") { server.open("/logs/stream").count == 1 }
+        await runsEventually("log stream") { server.open("/logs/stream").count == 1 }
         run.log += [2000, 2002]
         server.open("/logs/stream")[0].send("logs", #"{"entries":\#(run.rows([2000, 2002]))}"#)
-        await eventually("rows") { model.state.logLines.count == 3 }
+        await runsEventually("rows") { model.state.logLines.count == 3 }
         server.open("/logs/stream")[0].drop()
-        await eventually("waits") { model.state.logPhase == .reconnecting && clock.sleeps == [1] }
+        await runsEventually("waits") { model.state.logPhase == .reconnecting && clock.sleeps == [1] }
         run.log += [2001, 2003]
         clock.wake()
-        await eventually("connected again") { model.state.logPhase == .live && model.state.logLines.count == 5 }
+        await runsEventually("connected again") { model.state.logPhase == .live && model.state.logLines.count == 5 }
         #expect(server.open("/logs/stream")[0].target.hasSuffix("after_id=1702"))
         #expect(model.state.logLines.map(\.id) == [500, 2000, 2001, 2002, 2003])
     }
 
     @Test func theLogStreamIsOpenOnlyWhileTheLogShows() async {
         let model = await started()
-        await settle()
+        await runsSettle()
         #expect(server.open("/logs/stream").isEmpty)
         model.setLogVisible(true)
-        await eventually("open") { server.open("/logs/stream").count == 1 }
+        await runsEventually("open") { server.open("/logs/stream").count == 1 }
         model.setLogVisible(false)
-        await eventually("closed") { server.open("/logs/stream").isEmpty }
+        await runsEventually("closed") { server.open("/logs/stream").isEmpty }
     }
 
     @Test func theLogGoesOnWhenThePausedRunResumesOnTheWeb() async {
         let model = await started()
         model.setLogVisible(true)
-        await eventually("open") { server.open("/logs/stream").count == 1 }
+        await runsEventually("open") { server.open("/logs/stream").count == 1 }
         (run.status, run.pausable, run.resumable) = ("paused", false, true)
         server.open("/logs/stream")[0].send("done", #"{"status":"paused"}"#)
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await eventually("paused") { model.state.controls == [.resume, .cancel] && model.state.logPhase == .ended }
+        await runsEventually("paused") { model.state.controls == [.resume, .cancel] && model.state.logPhase == .ended }
         #expect(server.open("/run-1/stream").count == 1)
         run.status = "running"
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await eventually("log again") { server.open("/logs/stream").count == 1 && status(model) == .running }
+        await runsEventually("log again") { server.open("/logs/stream").count == 1 && status(model) == .running }
     }
 
     // MARK: State
@@ -151,12 +151,12 @@ struct RunDetailModelTests {
         run.scores += [3]
         run.log += [4]
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await eventually("new score") { model.state.run?.points.count == 3 }
+        await runsEventually("new score") { model.state.run?.points.count == 3 }
         #expect(server.requests.last == "GET /optimizations/run-1?since_progress=2&since_log=3")
         #expect(model.state.run?.scores?.now == 3)
         #expect(model.state.logLines.map(\.id) == [1, 2, 3, 4])
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await settle()
+        await runsSettle()
         #expect(server.requests.count == 2)
     }
 
@@ -168,7 +168,7 @@ struct RunDetailModelTests {
         run.scores = [5]
         run.log = [9]
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await eventually("new run") { model.state.run?.points.map(\.score) == [5] }
+        await runsEventually("new run") { model.state.run?.points.map(\.score) == [5] }
         #expect(model.state.logLines.map(\.id) == [9])
     }
 
@@ -178,8 +178,8 @@ struct RunDetailModelTests {
         let stream = server.open("/run-1/stream")[0]
         stream.send("message", run.tick)
         stream.send("done", #"{"status":"success"}"#)
-        await eventually("ended") { status(model) == .success && model.state.controls.isEmpty && server.requests.count == 2 }
-        await settle()
+        await runsEventually("ended") { status(model) == .success && model.state.controls.isEmpty && server.requests.count == 2 }
+        await runsSettle()
         #expect(server.requests.count == 2)
         #expect(server.open("stream").isEmpty)
         #expect(server.streams.count == 1)
@@ -188,7 +188,7 @@ struct RunDetailModelTests {
     @Test func aLateAnswerDoesNotReplaceANewerState() async {
         run.scores = [1]
         let model = await started()
-        let gate = Gate()
+        let gate = RunsGate()
         let old = run.detail(RunsRequest(.get, ["optimizations", "run-1"]))
         var isFirst = true
         server.answer = { [run] request in
@@ -199,34 +199,34 @@ struct RunDetailModelTests {
         }
         run.scores += [2]
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await eventually("slow load") { gate.isReached }
+        await runsEventually("slow load") { gate.isReached }
         (run.status, run.pausable, run.resumable) = ("paused", false, true)
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await eventually("paused") { status(model) == .paused }
+        await runsEventually("paused") { status(model) == .paused }
         var shown: Set<RunStatus> = []
         model.onChange = { shown.insert($0.run!.status) }
         gate.open()
-        await eventually("asked again") { model.state.controls == [.resume, .cancel] }
+        await runsEventually("asked again") { model.state.controls == [.resume, .cancel] }
         #expect(shown == [.paused])
         #expect(model.state.run?.points.count == 2)
     }
 
     @Test func anAnswerFromBeforeTheBackgroundIsDropped() async {
         let model = model()
-        let gate = Gate()
+        let gate = RunsGate()
         server.answer = { _ in
             await gate.pass()
             return .ok(#"{"optimization_id":"run-1","status":"running"}"#)
         }
         model.start()
-        await eventually("slow load") { gate.isReached }
+        await runsEventually("slow load") { gate.isReached }
         model.stop()
         run.status = "success"
         server.answer = { [run] in run.answer($0) }
         model.start()
-        await eventually("new state") { status(model) == .success }
+        await runsEventually("new state") { status(model) == .success }
         gate.open()
-        await settle()
+        await runsSettle()
         #expect(status(model) == .success)
     }
 
@@ -235,11 +235,11 @@ struct RunDetailModelTests {
         let model = await started()
         run.pausable = true
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await settle()
+        await runsSettle()
         #expect(model.state.controls == [.cancel])
         clock.time.advance(11)
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await eventually("pause") { model.state.controls == [.cancel, .pause] }
+        await runsEventually("pause") { model.state.controls == [.cancel, .pause] }
     }
 
     @Test func anotherPersonsRunIsNotFound() async {
@@ -248,7 +248,7 @@ struct RunDetailModelTests {
             run.username = username
             let model = model()
             model.start()
-            await eventually("not found") { model.state.phase == .notFound }
+            await runsEventually("not found") { model.state.phase == .notFound }
             #expect(model.state.run == nil)
         }
         #expect(server.streams.isEmpty)
@@ -258,8 +258,8 @@ struct RunDetailModelTests {
         let model = await started()
         server.answer = { _ in .error(404, "optimization.not_found") }
         server.open("/run-1/stream")[0].send("error", #"{"error":"Optimization not found"}"#)
-        await eventually("not found") { model.state.phase == .notFound }
-        await settle()
+        await runsEventually("not found") { model.state.phase == .notFound }
+        await runsSettle()
         #expect(server.open("stream").isEmpty)
     }
 
@@ -284,7 +284,7 @@ struct RunDetailModelTests {
         server.streamsWork = true
         run.status = "paused"
         model.networkChanged(isOnline: true)
-        await eventually("back") { status(model) == .paused && !model.state.isOffline && !model.state.isStale }
+        await runsEventually("back") { status(model) == .paused && !model.state.isOffline && !model.state.isStale }
     }
 
     @Test func aFailedLoadOnReturnRepairsItself() async {
@@ -292,12 +292,12 @@ struct RunDetailModelTests {
         model.stop()
         run.isOnline = false
         model.start()
-        await eventually("stale") { model.state.isOffline && server.open("/run-1/stream").count == 1 }
+        await runsEventually("stale") { model.state.isOffline && server.open("/run-1/stream").count == 1 }
         #expect(model.state.controls.isEmpty)
         run.isOnline = true
         clock.time.advance(1)
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await eventually("fresh") { model.state.controls == [.cancel, .pause] }
+        await runsEventually("fresh") { model.state.controls == [.cancel, .pause] }
     }
 
     @Test func aStreamThatFailsWaitsLongerEachTime() async {
@@ -305,7 +305,7 @@ struct RunDetailModelTests {
         let model = model()
         model.start()
         for count in 1...6 {
-            await eventually("sleep \(count)") { clock.sleeps.count == count }
+            await runsEventually("sleep \(count)") { clock.sleeps.count == count }
             clock.wake()
         }
         #expect(clock.sleeps.prefix(6) == [1, 2, 4, 8, 15, 15])
@@ -320,7 +320,7 @@ struct RunDetailModelTests {
     /// Wakes each sleeper in turn. A loop that does not sleep shows as a request count that grows on its own.
     private func delays(_ count: Int) async -> [Double] {
         for number in 1...count {
-            await eventually("sleep \(number)") { clock.sleeps.count >= number }
+            await runsEventually("sleep \(number)") { clock.sleeps.count >= number }
             clock.time.advance(clock.sleeps.last ?? 0)
             clock.wake()
         }
@@ -338,11 +338,11 @@ struct RunDetailModelTests {
             $0.send("done", #"{"status":"success"}"#)
         }
         model.start()
-        await settle()
+        await runsSettle()
         #expect(server.requests.count <= 3)
         #expect(server.streams.count <= 2)
         #expect(await delays(5) == [1, 2, 4, 8, 15])
-        await settle()
+        await runsSettle()
         #expect(server.requests.count <= 8)
         #expect(server.streams.count <= 7)
 
@@ -361,11 +361,11 @@ struct RunDetailModelTests {
             stream.send("message", run.tick)
             try? await Task.sleep(for: .milliseconds(3))
         }
-        await settle()
+        await runsSettle()
         #expect(server.requests.count == 2)
         server.answer = { [run] in run.answer($0) }
         #expect(await delays(1) == [1])
-        await eventually("repaired") { !model.state.isStale && model.state.run?.points.count == 20 }
+        await runsEventually("repaired") { !model.state.isStale && model.state.run?.points.count == 20 }
     }
 
     @Test func aNewFinalStateOfTheServerDoesNotLoop() async {
@@ -376,7 +376,7 @@ struct RunDetailModelTests {
             $0.send("done", #"{"status":"archived"}"#)
         }
         model.start()
-        await settle()
+        await runsSettle()
         #expect(server.requests.count <= 3)
         #expect(server.streams.count <= 2)
         #expect(await delays(3) == [1, 2, 4])
@@ -394,7 +394,7 @@ struct RunDetailModelTests {
         #expect(server.streams.filter { $0.target.contains("/logs/") }.count == 1)
         clock.time.advance(11)
         server.open("/run-1/stream").first?.send("message", run.tick)
-        await eventually("opens again") { server.streams.filter { $0.target.contains("/logs/") }.count == 2 }
+        await runsEventually("opens again") { server.streams.filter { $0.target.contains("/logs/") }.count == 2 }
     }
 
     @Test(arguments: [false, true])
@@ -437,14 +437,14 @@ struct RunDetailModelTests {
 
     @Test func theStateDoesNotChangeBeforeTheServerAnswers() async {
         let model = await started()
-        let gate = Gate()
+        let gate = RunsGate()
         server.answer = { [run] request in
             if request.method == .post { await gate.pass() }
             return run.answer(request)
         }
         model.ask(.pause)
         let confirm = Task { await model.confirm(.pause) }
-        await eventually("sent") { gate.isReached }
+        await runsEventually("sent") { gate.isReached }
         #expect(status(model) == .running)
         #expect(model.state.busy == .pause)
         #expect(model.state.controls.isEmpty)
@@ -461,7 +461,7 @@ struct RunDetailModelTests {
         await model.confirm(.resume)
         #expect(status(model) == .pending)
         #expect(model.state.controls == [.cancel])
-        await eventually("one stream") { server.open("/run-1/stream").count == 1 }
+        await runsEventually("one stream") { server.open("/run-1/stream").count == 1 }
     }
 
     @Test func aRefusedControlShowsWhyAndTheRealState() async {
@@ -493,7 +493,7 @@ struct RunDetailModelTests {
         model.ask(.pause)
         run.status = "validating"
         server.open("/run-1/stream")[0].send("message", run.tick)
-        await eventually("new state") { status(model) == .validating }
+        await runsEventually("new state") { status(model) == .validating }
         await model.confirm(.pause)
         #expect(!server.requests.contains { $0.hasPrefix("POST") })
         #expect(model.state.notice?.problem == .stateChanged)
@@ -554,5 +554,21 @@ struct RunDetailModelTests {
         await model.loadUsage()
         #expect(model.state.usage.value?.total.inputTokens == 107)
         #expect(model.state.usage.failure == .unreachable)
+    }
+
+    @Test func aCancelledLoadOfAPartIsNoFailure() async {
+        let gate = RunsGate()
+        server.answer = { _ in
+            await gate.pass()
+            return nil
+        }
+        let model = RunDetailModel(runID: "run-1", connection: server, me: "dana", pace: clock.pace)
+        let load = Task { await model.loadUsage() }
+        await runsEventually("request") { gate.isReached }
+        load.cancel()
+        gate.open()
+        await load.value
+        #expect(model.state.usage.failure == nil)
+        #expect(!model.state.usage.isLoading)
     }
 }

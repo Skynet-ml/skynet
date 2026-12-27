@@ -5,17 +5,17 @@ import Testing
 
 struct RunDecodingTests {
     private func summary(_ fields: String) throws -> RunSummary {
-        try #require(RunSummary(json(#"{"optimization_id":"r",\#(fields)}"#)))
+        try #require(RunSummary(runsJSON(#"{"optimization_id":"r",\#(fields)}"#)))
     }
 
     private func detail(_ fields: String) throws -> RunDetail {
-        try #require(RunDetail(json(#"{"optimization_id":"r",\#(fields)}"#)))
+        try #require(RunDetail(runsJSON(#"{"optimization_id":"r",\#(fields)}"#)))
     }
 
     // MARK: Server fixtures
 
     @Test func listRow() throws {
-        let page = try RunPage(json(RunFixtures.list), offset: 0)
+        let page = try RunPage(runsJSON(RunFixtures.list), offset: 0)
         let run = try #require(page.rows.first ?? nil)
         #expect(page.total == 1)
         #expect(run.name == "Faster parser")
@@ -26,7 +26,7 @@ struct RunDecodingTests {
     }
 
     @Test func detailPage() throws {
-        let answer = try RunDetailAnswer(json(RunFixtures.detail))
+        let answer = try RunDetailAnswer(runsJSON(RunFixtures.detail))
         var run = answer.run
         run.progress = answer.progress
         #expect(run.points.map(\.score) == [0.5, 0.4, 0.8])
@@ -46,7 +46,7 @@ struct RunDecodingTests {
     }
 
     @Test func statusTick() throws {
-        let tick = try #require(RunTick(json(RunFixtures.tick)))
+        let tick = try #require(RunTick(runsJSON(RunFixtures.tick)))
         #expect(tick.live.status == .running)
         #expect(tick.logCount == 2)
         #expect(tick.progressCount == 3)
@@ -54,15 +54,15 @@ struct RunDecodingTests {
     }
 
     @Test func logBatch() throws {
-        let lines = json(RunFixtures.logs)["entries"].array.compactMap { RunLogLine($0) }
+        let lines = runsJSON(RunFixtures.logs)["entries"].array.compactMap { RunLogLine($0) }
         #expect(lines.map(\.message) == ["line 11", "line 12"])
         #expect(lines.first?.level == "INFO")
         #expect(lines.first?.time != nil)
-        #expect(try lines == RunDetailAnswer(json(RunFixtures.detail)).log)
+        #expect(try lines == RunDetailAnswer(runsJSON(RunFixtures.detail)).log)
     }
 
     @Test func usage() throws {
-        let usage = try RunUsage(json(RunFixtures.usage))
+        let usage = try RunUsage(runsJSON(RunFixtures.usage))
         #expect(usage.usesOwnKey)
         #expect(usage.total.inputTokens == 107)
         #expect(usage.total.outputTokens == 21)
@@ -75,13 +75,13 @@ struct RunDecodingTests {
 
     @Test func ownKeyCostIsUnknownWhenOneCallHasNone() throws {
         let row = #"{"role":"task","billing":"own_key","calls":1,"own_key_cost_cents":"#
-        let usage = try RunUsage(json(#"{"rows":[\#(row)2},\#(row)null}]}"#))
+        let usage = try RunUsage(runsJSON(#"{"rows":[\#(row)2},\#(row)null}]}"#))
         #expect(usage.total.ownKeyCalls == 2)
         #expect(usage.total.ownKeyCents == nil)
     }
 
     @Test func candidate() throws {
-        let candidate = try #require(RunCandidate(json(RunFixtures.candidates)["candidates"].array[0]))
+        let candidate = try #require(RunCandidate(runsJSON(RunFixtures.candidates)["candidates"].array[0]))
         #expect(candidate.state == .done)
         #expect(candidate.callCount == 4)
         #expect(candidate.startedAt != nil)
@@ -115,22 +115,22 @@ struct RunDecodingTests {
         #expect(run.budget == nil)
         #expect(run.best == .none)
         #expect(run.controls == [.cancel])
-        #expect(RunCandidate(json(#"{"candidate_id":"1","state":"resting"}"#))?.state == .unknown("resting"))
+        #expect(RunCandidate(runsJSON(#"{"candidate_id":"1","state":"resting"}"#))?.state == .unknown("resting"))
     }
 
     @Test func oneBadListRowKeepsTheOthersAndTheCount() throws {
-        let page = try RunPage(json(#"{"items":[7,{"optimization_id":"a","status":"x"}],"total":2}"#), offset: 0)
+        let page = try RunPage(runsJSON(#"{"items":[7,{"optimization_id":"a","status":"x"}],"total":2}"#), offset: 0)
         #expect(page.rows.map { $0?.id } == [nil, "a"])
     }
 
     @Test func aBodyOfAnotherKindIsAnError() {
-        #expect(throws: RunFailure.unreadable) { try RunPage(json(#"{"detail":"x"}"#), offset: 0) }
-        #expect(throws: RunFailure.unreadable) { try RunDetailAnswer(json("[]")) }
+        #expect(throws: RunFailure.unreadable) { try RunPage(runsJSON(#"{"detail":"x"}"#), offset: 0) }
+        #expect(throws: RunFailure.unreadable) { try RunDetailAnswer(runsJSON("[]")) }
         #expect(throws: RunFailure.unreadable) { try RunJSON(data: Data("<html>".utf8)) }
     }
 
     @Test func aTimeWithNoZoneIsUTC() {
-        let naive = json(#"["2026-12-27T10:00:00.5","2026-12-27T12:00:00.5+02:00"]"#).array.map(\.date)
+        let naive = runsJSON(#"["2026-12-27T10:00:00.5","2026-12-27T12:00:00.5+02:00"]"#).array.map(\.date)
         #expect(naive[0] != nil)
         #expect(naive[0] == naive[1])
     }
@@ -191,11 +191,11 @@ struct RunDecodingTests {
     }
 
     @Test func onlyAWebAddressOpensAsAPullRequest() {
-        #expect(RunPullRequest(json(#"{"url":"javascript:alert(1)","number":1}"#)) == nil)
-        #expect(RunPullRequest(json(#"{"url":"http://example.com","number":1}"#)) == nil)
-        #expect(RunPullRequest(json(#"{"error":"no access"}"#)) == .failed)
+        #expect(RunPullRequest(runsJSON(#"{"url":"javascript:alert(1)","number":1}"#)) == nil)
+        #expect(RunPullRequest(runsJSON(#"{"url":"http://example.com","number":1}"#)) == nil)
+        #expect(RunPullRequest(runsJSON(#"{"error":"no access"}"#)) == .failed)
         #expect(
-            RunPullRequest(json(#"{"url":"https://example.com/c","branch":"b"}"#))
+            RunPullRequest(runsJSON(#"{"url":"https://example.com/c","branch":"b"}"#))
                 == .branch(url: URL(string: "https://example.com/c")!, name: "b"))
     }
 
@@ -209,7 +209,7 @@ struct RunDecodingTests {
         var run = try detail(#""status":"running""#)
         run.progress = [(0, 5.0), (1, 3.0), (2, 4.0)].map {
             RunProgressRow(
-                json(
+                runsJSON(
                     #"{"event":"candidate","metrics":{"candidate_id":"\#($0.0)","score":\#($0.1),"direction":"minimize"}}"#
                 ))
         }
@@ -220,7 +220,7 @@ struct RunDecodingTests {
     @Test func theChartShowsTheNewestLane() {
         let rows = [("0", 1.0, 0), ("1", 9.0, 0), ("0", 2.0, 1), ("0", 7.0, 1)].map {
             RunProgressRow(
-                json(#"{"event":"candidate","metrics":{"candidate_id":"\#($0.0)","score":\#($0.1),"lane_index":\#($0.2)}}"#))
+                runsJSON(#"{"event":"candidate","metrics":{"candidate_id":"\#($0.0)","score":\#($0.1),"lane_index":\#($0.2)}}"#))
         }
         #expect(RunProgressRow.points(rows, minimizes: false).map(\.score) == [2])
     }
@@ -238,7 +238,7 @@ struct RunDecodingTests {
         (409, "optimization.already_terminal", RunControlProblem.stateChanged),
         (409, "optimization.cancel_conflict", .stateChanged), (409, "optimization.pause_not_pausable", .notPausableYet),
         (409, "optimization.resume_not_resumable", .notResumable), (409, "optimization.resume_exhausted", .attemptsUsedUp),
-        (409, "optimization.resume_budget_projected", .limitTooLow), (402, "billing.insufficient_funds", .balanceEmpty), (402, "budget.insufficient", .limitTooLow),
+        (409, "optimization.resume_budget_projected", .limitTooLow), (402, "billing.insufficient_funds", .balanceEmpty), (402, "budget.insufficient", .money(.notCovered)), (402, "billing.new", .money(.notCovered)),
         (403, "optimization.insufficient_role", .notAllowed), (404, "optimization.not_found", .notFound),
         (409, "optimization.new_reason", .stateChanged), (500, "x", .other(status: 500)),
     ]

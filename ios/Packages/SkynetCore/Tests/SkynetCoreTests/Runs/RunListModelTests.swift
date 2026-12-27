@@ -5,7 +5,7 @@ import Testing
 
 /// The list route of the server: newest first, one status filter, offset pages.
 @MainActor
-final class FakeRunTable {
+final class RunsFakeTable {
     struct Row {
         var id: String
         var status = "success"
@@ -38,9 +38,9 @@ final class FakeRunTable {
 @MainActor
 struct RunListModelTests {
     let server = FakeRunsServer()
-    let clock = FakeClock()
+    let clock = RunsFakeClock()
 
-    private func model(_ table: FakeRunTable) -> RunListModel {
+    private func model(_ table: RunsFakeTable) -> RunListModel {
         server.answer = { table.answer($0) }
         return RunListModel(connection: server, me: "dana", pace: clock.pace)
     }
@@ -49,7 +49,7 @@ struct RunListModelTests {
 
     @Test(arguments: [1, 3, 30])
     func pagesHaveNoRepeatWhenNewRunsArrive(newRuns: Int) async {
-        let table = FakeRunTable(60)
+        let table = RunsFakeTable(60)
         let model = model(table)
         await model.refresh()
         #expect(model.state.runs.count == 25)
@@ -57,7 +57,7 @@ struct RunListModelTests {
         table.rows.insert(contentsOf: new.map { .init(id: $0) }, at: 0)
         while !model.state.hasAllRuns {
             model.loadMore()
-            await eventually("load ends") { !model.state.isLoading }
+            await runsEventually("load ends") { !model.state.isLoading }
         }
         let old = (0..<60).map { "r\($0)" }
         #expect(ids(model).filter { $0.hasPrefix("r") } == old)
@@ -67,17 +67,17 @@ struct RunListModelTests {
     }
 
     @Test func aRemovedRunMakesNoGap() async {
-        let table = FakeRunTable(60)
+        let table = RunsFakeTable(60)
         let model = model(table)
         await model.refresh()
         table.rows.removeFirst(3)
         model.loadMore()
-        await eventually("more runs") { model.state.runs.count > 25 }
+        await runsEventually("more runs") { model.state.runs.count > 25 }
         #expect(ids(model) == (3..<(3 + model.state.runs.count)).map { "r\($0)" })
     }
 
     @Test func theRequestNamesThePersonAndNeverAsksForSharedRuns() async {
-        let table = FakeRunTable(2)
+        let table = RunsFakeTable(2)
         table.rows.append(.init(id: "shared", role: "editor", username: "noa"))
         table.rows.append(.init(id: "other", username: "noa"))
         let model = model(table)
@@ -87,19 +87,19 @@ struct RunListModelTests {
     }
 
     @Test func theFilterGoesToTheServer() async {
-        let table = FakeRunTable(40)
+        let table = RunsFakeTable(40)
         table.rows[39].status = "failed"
         let model = model(table)
         await model.refresh()
         model.setFilter(.failed)
-        await eventually("filtered") { ids(model) == ["r39"] && !model.state.isLoading }
+        await runsEventually("filtered") { ids(model) == ["r39"] && !model.state.isLoading }
         #expect(server.requests.last?.contains("status=failed") == true)
     }
 
     @Test func aLateAnswerOfAnOldFilterIsDropped() async {
-        let table = FakeRunTable(3)
+        let table = RunsFakeTable(3)
         table.rows[2].status = "failed"
-        let gate = Gate()
+        let gate = RunsGate()
         server.answer = { request in
             let answer = table.answer(request)
             if !request.target.contains("status=") { await gate.pass() }
@@ -107,54 +107,54 @@ struct RunListModelTests {
         }
         let model = RunListModel(connection: server, me: "dana", pace: clock.pace)
         model.start()
-        await eventually("first request") { gate.isReached }
+        await runsEventually("first request") { gate.isReached }
         model.setFilter(.failed)
-        await eventually("filtered") { ids(model) == ["r2"] }
+        await runsEventually("filtered") { ids(model) == ["r2"] }
         gate.open()
-        await settle()
+        await runsSettle()
         #expect(model.state.held.map(\.id) == ["r2"])
     }
 
     @Test func aSearchReadsTheRestOfTheList() async {
-        let model = model(FakeRunTable(120))
+        let model = model(RunsFakeTable(120))
         await model.refresh()
         model.setSearch("RUN R119")
-        await eventually("found") { ids(model) == ["r119"] }
-        await eventually("complete") { model.state.hasAllRuns }
+        await runsEventually("found") { ids(model) == ["r119"] }
+        await runsEventually("complete") { model.state.hasAllRuns }
         model.setSearch("  ")
         #expect(model.state.runs.count == 120)
     }
 
     @Test func theListFollowsActiveRuns() async {
-        let table = FakeRunTable(3)
+        let table = RunsFakeTable(3)
         table.rows[0].status = "running"
         let model = model(table)
         model.start()
-        await eventually("stream") { server.open("/optimizations/stream").count == 1 }
+        await runsEventually("stream") { server.open("/optimizations/stream").count == 1 }
         let tick = #"{"active_jobs":[{"optimization_id":"r0","status":"running","name":"Run r0"}],"active_count":1}"#
         server.streams[0].send("message", tick)
-        await eventually("reload after the first tick") { server.requests.count == 2 }
-        await eventually("load ends") { !model.state.isLoading }
+        await runsEventually("reload after the first tick") { server.requests.count == 2 }
+        await runsEventually("load ends") { !model.state.isLoading }
         server.streams[0].send("message", tick)
-        await settle()
+        await runsSettle()
         #expect(server.requests.count == 2)
         table.rows[0].pausable = true
         clock.time.advance(11)
         server.streams[0].send("message", tick)
-        await eventually("quiet reload") { model.state.runs[0].controls.contains(.pause) }
+        await runsEventually("quiet reload") { model.state.runs[0].controls.contains(.pause) }
         table.rows[0].status = "success"
         server.streams[0].send("idle", #"{"active_count":0}"#)
-        await eventually("ended") { model.state.runs[0].status == .success }
+        await runsEventually("ended") { model.state.runs[0].status == .success }
         model.stop()
-        await eventually("closed") { server.open("stream").isEmpty }
+        await runsEventually("closed") { server.open("stream").isEmpty }
     }
 
     @Test func activeRunsDoNotRepeatAFailedLoad() async {
-        let table = FakeRunTable(30)
+        let table = RunsFakeTable(30)
         table.rows[0].status = "running"
         let model = model(table)
         model.start()
-        await eventually("stream") { server.open("/optimizations/stream").count == 1 }
+        await runsEventually("stream") { server.open("/optimizations/stream").count == 1 }
         server.answer = { _ in .error(500, "x") }
         for number in 0..<20 {
             let entry = #"{"optimization_id":"r0","status":"running","name":"n\#(number)"}"#
@@ -162,17 +162,17 @@ struct RunListModelTests {
             model.loadMore()
             try? await Task.sleep(for: .milliseconds(3))
         }
-        await settle()
+        await runsSettle()
         #expect(server.requests.count == 2)
         #expect(clock.sleeps == [1])
         server.answer = { table.answer($0) }
         clock.wake()
-        await eventually("repaired") { !model.state.isStale && !model.state.isLoading }
+        await runsEventually("repaired") { !model.state.isStale && !model.state.isLoading }
         model.stop()
     }
 
     @Test func aStreamThatGoesIdleAtOnceWaitsLongerEachTime() async {
-        let table = FakeRunTable(1)
+        let table = RunsFakeTable(1)
         table.rows[0].status = "running"
         let model = model(table)
         server.onStream = {
@@ -182,7 +182,7 @@ struct RunListModelTests {
         }
         model.start()
         for number in 1...4 {
-            await eventually("sleep \(number)") { clock.sleeps.count == number }
+            await runsEventually("sleep \(number)") { clock.sleeps.count == number }
             clock.wake()
         }
         #expect(clock.sleeps.prefix(4) == [1, 2, 4, 8])
@@ -191,7 +191,7 @@ struct RunListModelTests {
     }
 
     @Test func offlineKeepsTheRunsAndTurnsControlsOff() async {
-        let table = FakeRunTable(2)
+        let table = RunsFakeTable(2)
         table.rows[0].status = "running"
         let model = model(table)
         await model.refresh()
@@ -205,7 +205,7 @@ struct RunListModelTests {
     }
 
     @Test func aFailedFirstLoadCanTryAgain() async {
-        let table = FakeRunTable(1)
+        let table = RunsFakeTable(1)
         table.isOnline = false
         let model = model(table)
         await model.refresh()
@@ -217,7 +217,7 @@ struct RunListModelTests {
     }
 
     @Test func aControlNeedsConfirmationAndReloads() async {
-        let table = FakeRunTable(2)
+        let table = RunsFakeTable(2)
         table.rows[0].status = "running"
         server.answer = { request in
             if request.method == .post {

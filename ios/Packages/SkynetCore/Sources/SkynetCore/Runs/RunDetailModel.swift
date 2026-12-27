@@ -16,6 +16,9 @@ public final class RunDetailModel {
         public internal(set) var logPhase = LogPhase.idle
         /// The content is older than the last start or the last failed load.
         public internal(set) var isStale = true
+        /// False while the phone has no network. The shell shows the banner for that.
+        public internal(set) var hasNetwork = true
+        /// No answer came for the last call. The controls are off.
         public internal(set) var isOffline = false
         /// Why the last load failed. The content stays on the screen.
         public internal(set) var failure: RunFailure?
@@ -89,8 +92,11 @@ public final class RunDetailModel {
     }
 
     public func networkChanged(isOnline: Bool) {
+        state.hasNetwork = isOnline
         guard state.isOffline == isOnline else { return }
         state.isOffline = !isOnline
+        // The load that follows gives a new reason when the server is still out of reach.
+        if isOnline, state.failure == .unreachable { state.failure = nil }
         if isOnline, isStarted { restart() }
     }
 
@@ -193,7 +199,8 @@ public final class RunDetailModel {
             part.value = value
             part.failure = nil
         case .failure(let failure):
-            part.failure = failure
+            // A part that closes cancels its load. That is not a failure.
+            if !Task.isCancelled { part.failure = failure }
         }
     }
 

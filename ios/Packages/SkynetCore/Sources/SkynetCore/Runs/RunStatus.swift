@@ -73,6 +73,8 @@ public enum RunControlProblem: Sendable, Equatable {
     /// The run needs a higher spending limit, which the phone cannot set.
     case limitTooLow
     case balanceEmpty
+    /// Another money error. The app states the same facts as in its other tabs.
+    case money(MoneyNotice)
     case notAllowed
     case notFound
     /// No answer arrived, so the control may have worked. Only the reloaded state tells.
@@ -94,13 +96,16 @@ public enum RunControlProblem: Sendable, Equatable {
             case "optimization.resume_exhausted": .attemptsUsedUp
             case "optimization.resume_budget_projected": .limitTooLow
             case "billing.insufficient_funds": .balanceEmpty
-            case "budget.insufficient": .limitTooLow
             default:
-                switch status {
-                case 403: .notAllowed
-                case 404: .notFound
-                case 409: .stateChanged
-                default: .other(status: status)
+                if let notice = MoneyNotice(code: code, status: status) {
+                    .money(notice)
+                } else {
+                    switch status {
+                    case 403: .notAllowed
+                    case 404: .notFound
+                    case 409: .stateChanged
+                    default: .other(status: status)
+                    }
                 }
             }
     }

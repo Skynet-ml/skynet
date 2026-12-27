@@ -66,17 +66,17 @@ struct RunPatchTests {
     }
 
     @Test func aCutPatchDoesNotCrash() {
-        guard case .changes = RunBestSample.best else {
+        guard case .changes = RunsBestSample.best else {
             Issue.record("the sample has no changes")
             return
         }
-        for length in 0...RunBestSample.patch.count { _ = RunPatch.parse(String(RunBestSample.patch.prefix(length))) }
+        for length in 0...RunsBestSample.patch.count { _ = RunPatch.parse(String(RunsBestSample.patch.prefix(length))) }
     }
 
     @Test func theVersionsFiles() throws {
         let changes = RunPatch.parse(
-            RunBestSample.patch + "diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n")
-        let tree = json(
+            RunsBestSample.patch + "diff --git a/gone b/gone\ndeleted file mode 100644\n--- a/gone\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n")
+        let tree = runsJSON(
             #"{"entries":[{"path":"app","type":"dir"},{"path":"app/main.py","type":"file"},{"path":"gone","type":"file"},{"path":"a.txt","type":"file"}],"truncated":false}"#
         )
         let files = try RunFiles(tree: tree, changes: changes)
@@ -87,8 +87,8 @@ struct RunPatchTests {
     }
 }
 
-enum RunBestSample {
-    static var result: RunJSON { json(RunFixtures.detail)["blackbox_result"] }
+enum RunsBestSample {
+    static var result: RunJSON { runsJSON(RunFixtures.detail)["blackbox_result"] }
     static let patch = result["best_candidate"].string!
     static let best = RunResult(result)!.best
 }
