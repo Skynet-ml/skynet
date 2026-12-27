@@ -149,6 +149,47 @@ struct RunListModelTests {
         await eventually("closed") { server.open("stream").isEmpty }
     }
 
+    @Test func activeRunsDoNotRepeatAFailedLoad() async {
+        let table = FakeRunTable(30)
+        table.rows[0].status = "running"
+        let model = model(table)
+        model.start()
+        await eventually("stream") { server.open("/optimizations/stream").count == 1 }
+        server.answer = { _ in .error(500, "x") }
+        for number in 0..<20 {
+            let entry = #"{"optimization_id":"r0","status":"running","name":"n\#(number)"}"#
+            server.streams[0].send("message", #"{"active_jobs":[\#(entry)]}"#)
+            model.loadMore()
+            try? await Task.sleep(for: .milliseconds(3))
+        }
+        await settle()
+        #expect(server.requests.count == 2)
+        #expect(clock.sleeps == [1])
+        server.answer = { table.answer($0) }
+        clock.wake()
+        await eventually("repaired") { !model.state.isStale && !model.state.isLoading }
+        model.stop()
+    }
+
+    @Test func aStreamThatGoesIdleAtOnceWaitsLongerEachTime() async {
+        let table = FakeRunTable(1)
+        table.rows[0].status = "running"
+        let model = model(table)
+        server.onStream = {
+            $0.send("message", #"{"active_jobs":[]}"#)
+            $0.send("idle", "{}")
+            $0.drop()
+        }
+        model.start()
+        for number in 1...4 {
+            await eventually("sleep \(number)") { clock.sleeps.count == number }
+            clock.wake()
+        }
+        #expect(clock.sleeps.prefix(4) == [1, 2, 4, 8])
+        #expect(server.requests.count <= 11)
+        model.stop()
+    }
+
     @Test func offlineKeepsTheRunsAndTurnsControlsOff() async {
         let table = FakeRunTable(2)
         table.rows[0].status = "running"

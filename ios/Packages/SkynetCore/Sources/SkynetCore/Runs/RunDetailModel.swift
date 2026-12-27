@@ -54,6 +54,12 @@ public final class RunDetailModel {
     private var wantsLoad = false
     private var wantsWholeRun = false
     private var lastLoad = Date.distantPast
+    // Each lasts over the tasks that it slows down, because a failed load and a stream can start each other.
+    private var loadBackoff = RunBackoff()
+    private var updatesBackoff = RunBackoff()
+    private var logBackoff = RunBackoff()
+    /// The server ended the log while the page showed an open state. A tick must not open it at once again.
+    private var logEndedAt: Date?
     private var tickNumber = 0
     private var lastTick: RunTick?
     private var serverLogCount = 0
@@ -200,8 +206,13 @@ public final class RunDetailModel {
     }
 
     /// Closes everything, loads the state, and opens the streams again when the page is in front.
+    ///
+    /// Only the person, the shell or a control calls it, so it does not wait for an old failure.
     private func restart() {
         dropWork()
+        loadBackoff = RunBackoff()
+        updatesBackoff = RunBackoff()
+        logBackoff = RunBackoff()
         // A run that restarted on the web has new rows at the old positions, so a delta is not safe here.
         requestLoad(whole: true)
     }
@@ -216,6 +227,7 @@ public final class RunDetailModel {
 
     private func loadAll(_ epoch: Int) async {
         while wantsLoad {
+            guard await pace.wait(for: loadBackoff), epoch == self.epoch else { return }
             wantsLoad = false
             let whole = wantsWholeRun || state.run == nil
             wantsWholeRun = false
@@ -244,6 +256,7 @@ public final class RunDetailModel {
                 if failure == .unreachable { state.isOffline = true }
                 state.isStale = true
                 if state.run == nil { state.phase = .failed(failure) }
+                loadBackoff.failed(at: pace.now())
                 wantsLoad = false
                 break
             }
@@ -273,6 +286,7 @@ public final class RunDetailModel {
             state.log.appendDelta(answer.log)
         }
         lastLoad = pace.now()
+        loadBackoff = RunBackoff()
         state.phase = .ready
         state.isStale = false
     }
@@ -287,18 +301,19 @@ public final class RunDetailModel {
     }
 
     private func readUpdates(_ epoch: Int) async {
-        var attempt = 0
         while epoch == self.epoch {
+            guard await pace.wait(for: updatesBackoff), epoch == self.epoch else { return }
+            let openedAt = pace.now()
             do {
                 for try await event in try await client.updates(runID) {
                     guard epoch == self.epoch else { return }
-                    attempt = 0
                     state.isOffline = false
                     switch event {
                     case .tick(let tick): apply(tick)
                     case .unreadable: requestLoad()
                     case .ended:
                         updatesTask = nil
+                        updatesBackoff.streamEnded(openedAt: openedAt, now: pace.now())
                         // The last read takes the whole log, because the log stream can be closed.
                         requestLoad(whole: true)
                         return
@@ -316,8 +331,7 @@ public final class RunDetailModel {
                 }
             }
             guard epoch == self.epoch else { return }
-            do { try await pace.sleep(RunPace.retryDelay(attempt)) } catch { return }
-            attempt += 1
+            updatesBackoff.streamEnded(openedAt: openedAt, now: pace.now())
         }
     }
 
@@ -327,6 +341,7 @@ public final class RunDetailModel {
         tickNumber += 1
         guard let held = state.run else { return }
         if held.live != tick.live { state.run?.live = tick.live }
+        if held.status != tick.live.status { logEndedAt = nil }
         let restarted =
             before.map { tick.progressCount < $0.progressCount || tick.logCount < $0.logCount } ?? false
         if restarted {
@@ -347,6 +362,7 @@ public final class RunDetailModel {
     private func followLog() {
         guard isStarted, isLogVisible, logTask == nil, !state.isStale, let run = state.run, !run.status.endsLog
         else { return }
+        if let logEndedAt, pace.now().timeIntervalSince(logEndedAt) < RunPace.quietReload { return }
         let epoch = epoch
         logEpoch += 1
         let logEpoch = logEpoch
@@ -360,20 +376,21 @@ public final class RunDetailModel {
         logEpoch += 1
         logTask?.cancel()
         logTask = nil
+        logEndedAt = phase == .ended ? pace.now() : nil
         state.logPhase = phase
     }
 
     private func readLog(_ epoch: Int, _ logEpoch: Int) async {
         var isCurrent: Bool { epoch == self.epoch && logEpoch == self.logEpoch }
-        var attempt = 0
         while isCurrent {
+            guard await pace.wait(for: logBackoff), isCurrent else { return }
+            let openedAt = pace.now()
             do {
                 let events = try await client.log(runID, after: state.log.resumeAfter)
                 guard isCurrent else { return }
                 state.logPhase = .live
                 for try await event in events {
                     guard isCurrent else { return }
-                    attempt = 0
                     switch event {
                     case .lines(let lines): state.log.appendStreamed(lines)
                     case .ended:
@@ -391,8 +408,7 @@ public final class RunDetailModel {
             }
             guard isCurrent else { return }
             state.logPhase = .reconnecting
-            do { try await pace.sleep(RunPace.retryDelay(attempt)) } catch { return }
-            attempt += 1
+            logBackoff.streamEnded(openedAt: openedAt, now: pace.now())
         }
     }
 }

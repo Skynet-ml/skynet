@@ -10,9 +10,33 @@ public struct RunPace: Sendable {
     /// The longest wait for a value that no stream sends, such as "this run can pause now".
     static let quietReload: TimeInterval = 10
 
-    /// The wait before a stream connects again, the same as on the web.
-    static func retryDelay(_ attempt: Int) -> Double {
-        min(15, pow(2, Double(min(attempt, 4))))
+    /// Waits until `backoff` allows the next request. It returns false when the task was cancelled.
+    func wait(for backoff: RunBackoff) async -> Bool {
+        let seconds = backoff.delay(at: now())
+        guard seconds > 0 else { return true }
+        do { try await sleep(seconds) } catch { return false }
+        return true
+    }
+}
+
+/// The growing delay between requests that fail or streams that end one after the other.
+struct RunBackoff {
+    private var failures = 0
+    private var notBefore = Date.distantPast
+
+    func delay(at now: Date) -> Double { max(0, notBefore.timeIntervalSince(now)) }
+
+    /// The delays are the same as on the web: 1, 2, 4, 8 and then 15 seconds.
+    mutating func failed(at now: Date) {
+        notBefore = now.addingTimeInterval(min(15, pow(2, Double(min(failures, 4)))))
+        failures += 1
+    }
+
+    /// A stream that stayed open for some time worked. One event is no proof: a stream can send one
+    /// and end, again and again.
+    mutating func streamEnded(openedAt: Date, now: Date) {
+        if now.timeIntervalSince(openedAt) >= RunPace.quietReload { self = RunBackoff() }
+        failed(at: now)
     }
 }
 

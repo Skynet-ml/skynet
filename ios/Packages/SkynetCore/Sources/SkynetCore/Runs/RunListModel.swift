@@ -58,6 +58,9 @@ public final class RunListModel {
     private var wantsReload = false
     private var wantsMore = false
     private var lastReload = Date.distantPast
+    // Each lasts over the tasks that it slows down, because a failed load and the stream can start each other.
+    private var loadBackoff = RunBackoff()
+    private var streamBackoff = RunBackoff()
     private var lastActive: [RunListEvent.Entry]?
 
     public init(connection: any RunsConnection, me: String, pace: RunPace = .live) {
@@ -160,8 +163,11 @@ public final class RunListModel {
 
     // MARK: Loading
 
+    /// Only the person, the shell or a control calls it, so the next load does not wait for an old failure.
     private func dropWork() {
         epoch += 1
+        loadBackoff = RunBackoff()
+        streamBackoff = RunBackoff()
         loadTask?.cancel()
         streamTask?.cancel()
         loadTask = nil
@@ -181,12 +187,14 @@ public final class RunListModel {
     private func runLoads() {
         guard loadTask == nil else { return }
         let epoch = epoch
-        state.isLoading = true
+        state.isLoading = loadBackoff.delay(at: pace.now()) == 0
         loadTask = Task { await self.loadAll(epoch) }
     }
 
     private func loadAll(_ epoch: Int) async {
         while wantsReload || wantsMore || (state.isSearching && !state.hasAllRuns) {
+            guard await pace.wait(for: loadBackoff), epoch == self.epoch else { return }
+            state.isLoading = true
             let reloads = wantsReload
             wantsReload = false
             if !reloads { wantsMore = false }
@@ -200,6 +208,7 @@ public final class RunListModel {
                 pager = next
                 state.held = next.rows
                 state.hasAllRuns = next.reachedEnd
+                loadBackoff = RunBackoff()
                 state.phase = .ready
                 if reloads { state.isStale = false }
                 state.isOffline = false
@@ -209,6 +218,7 @@ public final class RunListModel {
                 if failure == .unreachable { state.isOffline = true }
                 state.isStale = true
                 if state.held.isEmpty { state.phase = .failed(failure) }
+                loadBackoff.failed(at: pace.now())
                 wantsReload = false
                 wantsMore = false
                 break
@@ -246,12 +256,12 @@ public final class RunListModel {
     }
 
     private func followActiveRuns(_ epoch: Int) async {
-        var attempt = 0
         while epoch == self.epoch, hasActiveRun {
+            guard await pace.wait(for: streamBackoff), epoch == self.epoch else { return }
+            let openedAt = pace.now()
             do {
                 for try await event in try await client.activeRuns() {
                     guard epoch == self.epoch else { return }
-                    if case .active = event { attempt = 0 }
                     handle(event)
                 }
             } catch {
@@ -260,8 +270,7 @@ public final class RunListModel {
             }
             guard epoch == self.epoch else { return }
             // After "idle" the reload can still show an active run, so the wait also applies there.
-            do { try await pace.sleep(RunPace.retryDelay(attempt)) } catch { return }
-            attempt += 1
+            streamBackoff.streamEnded(openedAt: openedAt, now: pace.now())
         }
         if epoch == self.epoch { streamTask = nil }
     }

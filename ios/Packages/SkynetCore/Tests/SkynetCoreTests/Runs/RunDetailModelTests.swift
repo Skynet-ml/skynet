@@ -295,6 +295,7 @@ struct RunDetailModelTests {
         await eventually("stale") { model.state.isOffline && server.open("/run-1/stream").count == 1 }
         #expect(model.state.controls.isEmpty)
         run.isOnline = true
+        clock.time.advance(1)
         server.open("/run-1/stream")[0].send("message", run.tick)
         await eventually("fresh") { model.state.controls == [.cancel, .pause] }
     }
@@ -309,6 +310,111 @@ struct RunDetailModelTests {
         }
         #expect(clock.sleeps.prefix(6) == [1, 2, 4, 8, 15, 15])
         #expect(model.state.run != nil)
+        model.stop()
+    }
+
+    // MARK: Repeated failures
+
+    private let brokenServer = RunsResponse.error(500, "x")
+
+    /// Wakes each sleeper in turn. A loop that does not sleep shows as a request count that grows on its own.
+    private func delays(_ count: Int) async -> [Double] {
+        for number in 1...count {
+            await eventually("sleep \(number)") { clock.sleeps.count >= number }
+            clock.time.advance(clock.sleeps.last ?? 0)
+            clock.wake()
+        }
+        return Array(clock.sleeps.prefix(count))
+    }
+
+    @Test(arguments: [429, 500])
+    func aFinalRunWhoseLoadFailsWaitsLongerEachTime(code: Int) async {
+        run.status = "success"
+        let model = model()
+        await model.refresh()
+        server.answer = { _ in .error(code, "x") }
+        server.onStream = { [run] in
+            $0.send("message", run.tick)
+            $0.send("done", #"{"status":"success"}"#)
+        }
+        model.start()
+        await settle()
+        #expect(server.requests.count <= 3)
+        #expect(server.streams.count <= 2)
+        #expect(await delays(5) == [1, 2, 4, 8, 15])
+        await settle()
+        #expect(server.requests.count <= 8)
+        #expect(server.streams.count <= 7)
+
+        server.answer = { [run] in run.answer($0) }
+        await model.refresh()
+        #expect(!model.state.isStale)
+        model.stop()
+    }
+
+    @Test func ticksDoNotRepeatAFailedLoad() async {
+        let model = await started()
+        server.answer = { [brokenServer] _ in brokenServer }
+        let stream = server.open("/run-1/stream")[0]
+        for _ in 0..<20 {
+            run.scores.append(1)
+            stream.send("message", run.tick)
+            try? await Task.sleep(for: .milliseconds(3))
+        }
+        await settle()
+        #expect(server.requests.count == 2)
+        server.answer = { [run] in run.answer($0) }
+        #expect(await delays(1) == [1])
+        await eventually("repaired") { !model.state.isStale && model.state.run?.points.count == 20 }
+    }
+
+    @Test func aNewFinalStateOfTheServerDoesNotLoop() async {
+        run.status = "archived"
+        let model = model()
+        server.onStream = { [run] in
+            $0.send("message", run.tick)
+            $0.send("done", #"{"status":"archived"}"#)
+        }
+        model.start()
+        await settle()
+        #expect(server.requests.count <= 3)
+        #expect(server.streams.count <= 2)
+        #expect(await delays(3) == [1, 2, 4])
+        model.stop()
+    }
+
+    @Test func aLogThatEndsAtOnceDoesNotOpenAtEachTick() async {
+        let model = await started()
+        server.onStream = { if $0.target.contains("/logs/") { $0.send("done", #"{"status":"running"}"#) } }
+        model.setLogVisible(true)
+        for _ in 0..<20 {
+            server.open("/run-1/stream").first?.send("message", run.tick)
+            try? await Task.sleep(for: .milliseconds(3))
+        }
+        #expect(server.streams.filter { $0.target.contains("/logs/") }.count == 1)
+        clock.time.advance(11)
+        server.open("/run-1/stream").first?.send("message", run.tick)
+        await eventually("opens again") { server.streams.filter { $0.target.contains("/logs/") }.count == 2 }
+    }
+
+    @Test(arguments: [false, true])
+    func aStreamThatDropsAfterOneEventWaitsLongerEachTime(isLog: Bool) async {
+        run.log = [1]
+        let model = await started()
+        if isLog {
+            server.onStream = { [run] in
+                run.openLog($0)
+                $0.drop()
+            }
+            model.setLogVisible(true)
+        } else {
+            server.onStream = { [run] in
+                $0.send("message", run.tick)
+                $0.drop()
+            }
+            server.open("/run-1/stream")[0].drop()
+        }
+        #expect(await delays(4) == [1, 2, 4, 8])
         model.stop()
     }
 
