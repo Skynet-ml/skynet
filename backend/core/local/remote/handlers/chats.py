@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import Counter
 from collections.abc import Callable, Collection, Coroutine, Generator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
@@ -38,6 +39,8 @@ logger = logging.getLogger(__name__)
 
 # How long a stop waits before it says "stopping". A CLI gets 3 seconds for an end of its own, then the kill.
 STOP_SECONDS = 8.0
+# How long an ended turn can hold a text. A CLI turn gets 3 seconds to give it back.
+CLAIM_SECONDS = 4.0
 _BUSY = failed("turn_running", FixedText("The agent works on another message now."))
 _OTHER_TURN = failed("other_turn", FixedText("Another turn runs now."))
 _ALREADY_STARTED = failed("already_started", FixedText("This message does not wait any more."))
@@ -590,19 +593,63 @@ class Handler(GroupHandler):
         """
         chat_id = turn.chat_id
         try:
-            unread = await self._withdraw(turn, list(turn.steer_ids))
+            async with turn.unread_lock:
+                unread, is_unsure = await self._unread(turn)
 
-            def merge(queue: Queue) -> Queue:
-                """Write the new queue."""
-                return Queue(queue.held or is_held, (*unread.values(), *queue.messages))
+                def merge(queue: Queue) -> Queue:
+                    """Write the new queue."""
+                    waiting = queue.messages
+                    # An earlier end of this turn can have texts at the front, and they came first.
+                    first = max((at for at, message in enumerate(waiting, 1) if message.id in turn.requeued), default=0)
+                    messages = (*waiting[:first], *unread.values(), *waiting[first:])
+                    return Queue(queue.held or is_held or is_unsure, messages)
 
-            await self.queues.change(chat_id, merge)
-            await self._forget_unread(turn, unread)
+                await self.queues.change(chat_id, merge)
+                turn.requeued.update(message.id for message in unread.values())
+                await self._forget_unread(turn, unread)
         except Exception as error:
             logger.warning("The queue of a chat did not change after a turn (%s)", type(error).__name__)
         finally:
             self._release(chat_id)
             self._start_next(chat_id)
+
+    async def _unread(self, turn: LiveTurn) -> tuple[dict[str, QueuedMessage], bool]:
+        """Find the texts that an ended turn did not read.
+
+        The turn can hold a text at its end, and give it back a little later. After a short wait nobody can tell
+        whether the agent got such a text.
+
+        Args:
+            turn: The ended turn.
+
+        Returns:
+            The texts in their order, by id, and whether the agent can have read one of them.
+        """
+        if turn.steer_key is None:
+            return {}, False
+        unread = await self._withdraw(turn, list(turn.steer_ids))
+        until = time.monotonic() + CLAIM_SECONDS
+        is_unsure = False
+        try:
+            while held := [message_id for message_id in turn.steer_ids if message_id not in unread]:
+                is_late = time.monotonic() >= until
+                if is_late:
+                    texts = [(message_id, turn.steer_ids[message_id].text) for message_id in held]
+                    await asyncio.to_thread(get_steer_store().return_unread, turn.username, turn.steer_key, texts)
+                else:
+                    await asyncio.sleep(0.1)
+                found = await self._withdraw(turn, held)
+                unread |= found
+                if is_late:
+                    is_unsure = bool(found)
+                    # Nobody has the other ones any more.
+                    await self._forget_unread(turn, [message_id for message_id in held if message_id not in found])
+                    break
+        except Exception as error:
+            # The rest stays with the message of the turn until the next start of the app.
+            logger.warning("Some texts of an ended turn were not found (%s)", type(error).__name__)
+        # A text can also come during the wait. The ids of the turn have the order in which the texts came.
+        return {message_id: unread[message_id] for message_id in turn.steer_ids if message_id in unread}, is_unsure
 
     def _run(self, work: Coroutine[Any, Any, None]) -> None:
         """Run work of this handler in its own task.
@@ -831,7 +878,7 @@ class Handler(GroupHandler):
             await self._forget_unread(turn, unread)
 
     async def _withdraw(self, turn: LiveTurn, message_ids: list[str]) -> dict[str, QueuedMessage]:
-        """Take texts out of a turn. One that the turn reads now stays.
+        """Take texts out of a turn, and forget the ones that the agent has. One that the turn reads now stays.
 
         The turn still names the texts, so that a stop of the app loses none. Call :meth:`_forget_unread` when they
         have another place.
@@ -845,16 +892,18 @@ class Handler(GroupHandler):
         """
         if not message_ids or turn.steer_key is None:
             return {}
-        messages = {message_id: turn.steer_ids[message_id] for message_id in message_ids}
+        messages = {name: turn.steer_ids[name] for name in message_ids if name in turn.steer_ids}
         store = get_steer_store()
-        withdrawn, _delivered = await asyncio.to_thread(store.withdraw, turn.username, turn.steer_key, message_ids)
+        withdrawn, delivered = await asyncio.to_thread(store.withdraw, turn.username, turn.steer_key, message_ids)
         for message_id in withdrawn:
             # The desk can send the same text later, and that one is not from the phone.
             turn.drop_steer(messages[message_id].text, messages[message_id].device)
+        # The chat has these, also when the turn stopped before it could say so.
+        await self._forget_unread(turn, delivered)
         return {message_id: message for message_id, message in messages.items() if message_id in withdrawn}
 
     async def _forget_unread(self, turn: LiveTurn, message_ids: Collection[str]) -> None:
-        """Take texts from the ones that a turn did not read, after the queue has them.
+        """Take texts from the ones that a turn did not read, after the queue or the chat has them.
 
         Args:
             turn: The turn.
