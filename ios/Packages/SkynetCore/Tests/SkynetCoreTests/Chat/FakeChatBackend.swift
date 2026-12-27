@@ -16,12 +16,24 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
         let turnID: String
         let after: String?
         private let events: EventStream.Continuation
+        private var last: ServerSentEvent?
 
         init(_ turnID: String, _ after: String?, _ events: EventStream.Continuation) {
             (self.turnID, self.after, self.events) = (turnID, after, events)
         }
 
-        func send(_ event: ServerSentEvent) { events.yield(event) }
+        func send(_ event: ServerSentEvent) {
+            last = event
+            events.yield(event)
+        }
+
+        /// The turn is over, and its reply is stored.
+        func endTurn() {
+            send(.turnEnd(after: last!))
+            close()
+        }
+
+        /// Only the connection ends.
         func close() { events.finish() }
         func drop() { events.finish(throwing: Offline()) }
     }
@@ -40,7 +52,7 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
     var beforeDetail: @MainActor (_ query: [String: String]) async -> Void = { _ in }
 
     // The running turn.
-    /// The events that a new connection gets at once.
+    /// The events that a new connection gets at once. With `endsStreams`, the end of the turn follows them.
     var log: [ServerSentEvent] = []
     var streamStatus = 200
     var endsStreams = true
@@ -149,6 +161,7 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
         let stream = Stream(request.url!.pathComponents.dropLast().last!, after, continuation)
         streams.append(stream)
         func number(_ id: String) -> Int { Int(id.split(separator: ":").last!)! }
+        let log = endsStreams ? log.withTurnEnd : log
         for event in log where after.map({ number(event.lastEventID) > number($0) }) ?? true { stream.send(event) }
         if endsStreams { stream.close() }
         return events

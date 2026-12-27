@@ -1,0 +1,103 @@
+{
+  "user_message": "Count to three",
+  "checkpoints": [
+    {
+      "after_events": 6,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-detached",
+          "title": "Count to three"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Count to three"
+          },
+          {
+            "role": "assistant",
+            "text": "one, two, three.",
+            "tools": [
+              {
+                "id": "i1",
+                "tool": "read_file",
+                "status": "done",
+                "result": "3"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "after_events": 7,
+      "transcript": {
+        "state": "done",
+        "conversation": {
+          "id": "c-detached",
+          "title": "Count to three"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Count to three"
+          },
+          {
+            "role": "assistant",
+            "text": "one, two, three.",
+            "tools": [
+              {
+                "id": "i1",
+                "tool": "read_file",
+                "status": "done",
+                "result": "3"
+              }
+            ],
+            "model": "acme/large",
+            "stats": {
+              "input_tokens": 1200,
+              "output_tokens": 80,
+              "cents": 0.4,
+              "duration_ms": 4200
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "transcript": {
+    "state": "done",
+    "conversation": {
+      "id": "c-detached",
+      "title": "Count to three"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Count to three"
+      },
+      {
+        "role": "assistant",
+        "text": "one, two, three.",
+        "tools": [
+          {
+            "id": "i1",
+            "tool": "read_file",
+            "status": "done",
+            "result": "3"
+          }
+        ],
+        "model": "acme/large",
+        "stats": {
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cents": 0.4,
+          "duration_ms": 4200
+        }
+      }
+    ]
+  }
+}

@@ -32,6 +32,7 @@ _BYTES = "the bytes of a file"
 UNTYPED_ROUTES: dict[Route, str] = {
     ("POST", "/optimizations/generalist-agent"): _CHAT_EVENTS,
     ("POST", "/optimizations/generalist-agent/compact"): _CHAT_EVENTS,
+    ("GET", "/optimizations/generalist-agent/turns/{turn_id}/events"): _CHAT_EVENTS,
     ("GET", "/optimizations/stream"): _EVENTS,
     ("GET", "/optimizations/{optimization_id}/stream"): _EVENTS,
     ("GET", "/optimizations/{optimization_id}/logs/stream"): _EVENTS,
