@@ -212,6 +212,36 @@ import Testing
         #expect(ChatToolRow(call: read, awaitsApproval: false, children: []).resultLanguage == language)
     }
 
+    /// A tool often gives JSON as one line of text. The numbers and the order stay as they are.
+    @Test func jsonOnOneLineGetsLines() {
+        func read(_ text: String) -> ChatToolRow {
+            var call = call("x_tool").call
+            call.result = .string(text)
+            return ChatToolRow(call: call, awaitsApproval: false, children: [])
+        }
+        let row = read(#" {"z":[1,2.50,12345678901234567890],"a":{},"b": "x, {\"y\": [1]} \\","c":[ ]} "#)
+        #expect(
+            row.result == #"""
+                {
+                  "z": [
+                    1,
+                    2.50,
+                    12345678901234567890
+                  ],
+                  "a": {},
+                  "b": "x, {\"y\": [1]} \\",
+                  "c": []
+                }
+                """#)
+        #expect(row.resultLanguage == "json")
+        for text in ["[draft] done", "{\n\"a\": 1}", "{\"a\":", "12", "plain", "[1] [2]", ""] {
+            #expect(read(text).result == text)
+            #expect(read(text).resultLanguage == "")
+        }
+        let large = "[" + String(repeating: "1,", count: 60_000) + "1]"
+        #expect(read(large).result == large)
+    }
+
     @Test func aLongResultShowsItsStart() {
         #expect(!ChatShownText("short").isCut)
         let long = ChatShownText(String(repeating: "é", count: ChatShownText.limit + 1))

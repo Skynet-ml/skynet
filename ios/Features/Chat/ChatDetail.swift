@@ -30,8 +30,9 @@ private struct ChatToolDetail: View {
                 ForEach(Array(tool.call.changes.enumerated()), id: \.offset) { ChatChangedFile(change: $0.element) }
             }
         }
-        if !tool.result.isEmpty {
-            section("mobile.chat.detail.result") { ChatCode(text: tool.result, language: tool.resultLanguage) }
+        let result = tool.result
+        if !result.isEmpty {
+            section("mobile.chat.detail.result") { ChatCode(text: result, language: tool.resultLanguage) }
         }
     }
 
