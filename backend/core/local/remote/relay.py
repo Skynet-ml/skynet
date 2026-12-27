@@ -23,8 +23,8 @@ from ...remote_control.protocol import MAX_PARTS, MAX_WIRE_BYTES
 logger = logging.getLogger(__name__)
 
 RelayState = Literal["off", "connecting", "online", "offline"]
-# A computer that hears nothing for this time has no connection.
-SILENCE_SECONDS = 45.0
+# The server sends a heartbeat each 15 seconds on a silent stream. A computer that misses two of them has no connection.
+SILENCE_SECONDS = 35.0
 MAX_BATCH_BYTES = MAX_WIRE_BYTES
 MAX_BATCH_TEXTS = 50
 # What waits for one phone. The largest answer has 64 parts, which is 16 MB, and 4 MB can wait before it. A phone that
