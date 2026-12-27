@@ -597,7 +597,8 @@ async def test_the_owner_stops_an_editors_turn_and_does_not_steer_it(chat: _Runn
     _fund_too(chat.engine)
     client = _start_as_editor(chat)
     await client.until("partial")
-    key = f"turn:{client.turn_id}"
+    detail = (await chat.request("GET", f"/agent/conversations/{chat.conversation_id}")).json()
+    key = f"turn:{detail['turn_id']}"
     engine = chat.engine
     assert agent_mod._turn_key(engine, key, "alice@example.com") == (_EDITOR, _KEY)
     await chat.request("POST", "/optimizations/agent-steer", json={"steer_key": key, "text": "other"})
