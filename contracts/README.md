@@ -49,7 +49,8 @@ These events stay inside the server and have no entry: `context_state`, `turn_me
   The id of the turn's log and a colon can come before the number (`<log id>:<number>`). When the log
   id changes, a client loads the stored chat and starts again from the first event of the turn.
 - After a lost connection, a client asks for the events after its last id.
-- A client ignores a frame whose id is not newer than its last one.
+- A client ignores a frame whose number is not newer than its last one. A frame with no id goes with
+  the frame before it.
 - `done` and `error` end the turn. After them, only `turn_stats`, `conversation_title` and `turn_billed`
   still count. A stream that closes with neither did not say how the turn ended.
 

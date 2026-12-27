@@ -41,7 +41,7 @@ import FoundationNetworking
         return (chat, seen)
     }
 
-    @Test(arguments: ChatFixture.all, [0, 2])
+    @Test(arguments: ChatFixture.all.filter(\.hasIDs), [0, 2])
     func aDropAtEachEventThenARejoinGivesTheSameTranscript(_ fixture: ChatFixture, repeats: Int) async throws {
         for cut in 0...fixture.log.count {
             let server = FakeChatServer(fixture.log, cuts: [cut], repeats: repeats)

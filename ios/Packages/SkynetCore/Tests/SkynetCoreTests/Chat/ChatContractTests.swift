@@ -20,6 +20,12 @@ import Testing
         #expect(chat.neutral == fixture.transcript)
     }
 
+    @Test func theLogFollowsTheIDRules() {
+        #expect(ChatFixture.named("no_ids").log.count == 8)
+        #expect(ChatFixture.named("log_ids").events.count == 10)
+        #expect(ChatFixture.named("log_ids").log.map(\.lastEventID) == (1...8).map { "5f0c:\($0)" })
+    }
+
     /// Every event of the contract has a type. Only the names that the contract keeps free are unknown.
     @Test(arguments: ChatFixture.all)
     func onlyFreeNamesAreUnknown(_ fixture: ChatFixture) throws {
