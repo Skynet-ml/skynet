@@ -22,7 +22,7 @@ struct ComputerChatModelTests {
         _ change: (inout ComputerChatStatus) -> Void = { _ in }
     ) async -> ComputerChatModel<[String]> {
         let model = ComputerChatModel(
-            computer: World.studio, chatID: "chat", link: link, unlock: world.unlock, hasConsent: consent)
+            computer: World.studio, chatID: "chat", title: "Fix", link: link, unlock: world.unlock, hasConsent: consent)
         model.open()
         await eventually("open") { link.opens == 1 }
         link.state.continuation.yield(.connected)
@@ -569,6 +569,41 @@ struct ComputerChatModelTests {
         await model.sendDraft(.send)
         #expect(link.sent.last == .send(ComputerChatText("", mediaIDs: ["f1"])))
         #expect(files.mediaIDs.isEmpty)
+    }
+
+    @Test func aFileThatComesDuringTheSendStaysInTheDraft() async {
+        let model = await open()
+        let files = FakeFiles()
+        files.mediaIDs = ["f1"]
+        model.panels.context.draftFiles = files
+        model.draft = "a"
+        await beforeTheAnswer({ await model.sendDraft(.send) }) { files.mediaIDs.append("f2") }
+        #expect(link.sent == [.send(ComputerChatText("a", mediaIDs: ["f1"]))])
+        #expect(files.mediaIDs == ["f2"])
+        #expect(model.draft.isEmpty)
+    }
+
+    @Test func aFileThatIsRemovedDuringFaceIDDoesNotGo() async {
+        let model = await open()
+        let files = FakeFiles()
+        files.mediaIDs = ["f1", "f2"]
+        model.panels.context.draftFiles = files
+        model.draft = "a"
+        await duringFaceID({ await model.sendDraft(.send) }) { files.mediaIDs = ["f1"] }
+        #expect(link.sent.isEmpty)
+        #expect(model.notice == .chatChanged)
+        #expect(model.draft == "a")
+    }
+
+    // MARK: Title
+
+    @Test func theTitleOfTheListStaysUntilTheComputerSendsOne() async {
+        let model = await open()
+        #expect(model.title == "Fix")
+        await write(model) { $0.title = "Fix the login" }
+        #expect(model.title == "Fix the login")
+        await write(model) { $0.title = nil }
+        #expect(model.title == "Fix the login")
     }
 }
 
