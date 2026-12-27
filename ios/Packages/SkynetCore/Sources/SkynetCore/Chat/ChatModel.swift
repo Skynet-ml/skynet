@@ -261,6 +261,9 @@ public final class ChatModel {
                     continue
                 }
                 switch update {
+                // The server has the message, but it ended the turn before its first event. `.gone` comes next.
+                case let .frame(frame) where frame.event == .turnEnd:
+                    break
                 case let .frame(frame):
                     if case let .failure(code, _, _) = frame.event {
                         throw ChatFailure.refused(status: 200, code: code)
@@ -333,7 +336,8 @@ public final class ChatModel {
         poll()
     }
 
-    /// The server took the stop of the turn. A stopped turn sends no last event.
+    /// The server took the stop of the turn. The answer comes before the end of the turn, and a stop can still fail
+    /// on the server. So the screen does not wait for the turn's last event, and the stored chat has the last word.
     func turnWasStopped(_ id: String) {
         guard state.turnID == id else { return }
         chat.stop()
@@ -551,7 +555,8 @@ public final class ChatModel {
             apply(frame)
         case let .reconnecting(attempt):
             state.connection = .reconnecting
-            // A stopped turn has no last event, so its stream looks like a broken one.
+            // The turn can end while its events do not come through, for example behind a proxy that holds them back.
+            // The client tries for minutes then, and the stored chat tells at once.
             if attempt > 1 { checkTurn(id) }
         case .restarted:
             return await reloadTurn(id, epoch)

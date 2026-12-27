@@ -1,0 +1,12 @@
+id: 5f0c5f0c5f0c5f0c:1
+event: conversation_meta
+data: {"conversation_id": "c-stopped", "title": "Fix the test", "updated_from": null, "updated_at": "2026-12-27T10:00:00+00:00", "user_message_id": 101, "turn_id": "101"}
+
+id: 5f0c5f0c5f0c5f0c:2
+event: message_patch
+data: {"chunk": "I start."}
+
+id: 5f0c5f0c5f0c5f0c:3
+event: turn_end
+data: {}
+

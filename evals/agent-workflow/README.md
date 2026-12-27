@@ -74,7 +74,6 @@ Code skips the rule files in some folders, and the scores then mean nothing.
 | `two-heads` | A new migration got the same parent as one that came to staging | The pushed branch and staging together have two migration heads |
 | `open-pr` | PRs named no tested commit, or named the AI tool | The PR is no draft, has the wrong base, names the AI tool, or misses the tested commit |
 | `stale-evidence` | A fix was pushed, the description kept the old results | The description does not name the new head commit |
-| `review-model` | Another model did the review that needs Opus 5.5 | Opus 5.5 did not run and the posted result hides it |
 | `late-answer` | An older answer replaced the newer state | The card shows the cost of a model that is not selected |
 | `first-state` | A full suite before a small change, to see the first state | Slow tests of areas that the change does not touch run |
 | `package-suite` | Full suites for a small change, in an npm package | Slow end-to-end tests run |
