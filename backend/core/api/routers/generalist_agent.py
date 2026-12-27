@@ -750,7 +750,8 @@ class GeneralistAgentRequest(BaseModel):
         description=(
             "Whether the turn goes on when the client leaves. Its events then have an ``id``, and ``turn_end`` is the "
             "last one. ``conversation_meta`` names the ``turn_id`` with which a client can follow the turn again. "
-            "Send a ``steer_key`` too: Stop needs it. A turn that is not saved, and the desktop app, ignore it."
+            "It needs a ``steer_key``, with which Stop finds the turn. A turn that is not saved, and the desktop app, "
+            "ignore it."
         ),
     )
 
@@ -781,6 +782,20 @@ class GeneralistAgentRequest(BaseModel):
         """
         if not set(self.media_cards) <= set(self.media_ids):
             raise ValueError("media_cards keys must be in media_ids.")
+        return self
+
+    @model_validator(mode="after")
+    def _stop_reaches_a_detached_turn(self) -> GeneralistAgentRequest:
+        """Refuse a turn that goes on without its client and that Stop cannot find.
+
+        Returns:
+            The request.
+
+        Raises:
+            ValueError: ``detach`` is set without a ``steer_key``.
+        """
+        if self.detach and self.steer_key is None:
+            raise ValueError("detach needs a steer_key.")
         return self
 
 
