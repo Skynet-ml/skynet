@@ -3022,7 +3022,7 @@
           },
           "remote_address": {
             "type": "string",
-            "pattern": "^(?!.*:/{2}[^/]*@)[^\\x00-\\x1f\\x7f]{1,2048}$"
+            "pattern": "^(?!.*:/{2,}[^/]*@)[^\\x00-\\x1f\\x7f]{1,2048}$"
           },
           "problem": {
             "type": "string",
@@ -3811,7 +3811,7 @@
           },
           "remote_address": {
             "type": "string",
-            "pattern": "^(?!.*:/{2}[^/]*@)[^\\x00-\\x1f\\x7f]{1,2048}$"
+            "pattern": "^(?!.*:/{2,}[^/]*@)[^\\x00-\\x1f\\x7f]{1,2048}$"
           },
           "problem": {
             "type": "string",

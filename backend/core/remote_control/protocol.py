@@ -112,7 +112,6 @@ class Code(StrEnum):
     FAILED = "failed"
 
 
-# --- Schemas ---
 # These are JSON Schema objects. ``_check`` knows only the words that are used here.
 
 Schema = dict[str, Any]
@@ -209,7 +208,8 @@ OPAQUE_ID = _pattern(r"[A-Za-z0-9_-]{1,64}")
 HASH = _pattern(r"[A-Za-z0-9_-]{43}")
 HEX_HASH = _pattern(r"[0-9a-f]{64}")
 COMMIT = _pattern(r"([0-9a-f]{40}|[0-9a-f]{64})")
-# The patterns are in the published schema, so they have only escapes that Python and JavaScript read in the same way.
+# The patterns are in the published schema, so they have only escapes that Python and JavaScript with the flag ``u``
+# read in the same way. JSON Schema tells its readers to use that flag.
 _WINDOWS_DEVICE = (
     r"(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\$|[Cc][Oo][Nn][Oo][Uu][Tt]\$"
     r"|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\u00b9\u00b2\u00b3])"
@@ -250,7 +250,7 @@ MODE = _one_of("supervised", "auto_accept_edits", "auto", "full_access")
 NAME = _text(256)
 SHOWN = _text(4096)
 # The address of a Git remote with no user part, because that part can be a token.
-REMOTE_ADDRESS = _pattern(r"(?!.*:/{2}[^/]*@)[^\x00-\x1f\x7f]{1,2048}")
+REMOTE_ADDRESS = _pattern(r"(?!.*:/{2,}[^/]*@)[^\x00-\x1f\x7f]{1,2048}")
 MESSAGE_TEXT = _text(100_000, 1)
 CHOICE = _one_of("accept", "accept_for_session", "decline", "cancel")
 # JSON of another contract. This module carries the text and never reads it.
@@ -474,7 +474,6 @@ CAPABILITIES = _object(
     }
 )
 
-# --- Commands ---
 
 EMPTY = _object({})
 
@@ -927,9 +926,6 @@ def _dump(value: Mapping[str, Any], schema: Schema) -> bytes:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
 
 
-# --- Signed bytes ---
-
-
 def command_bytes(
     version: int,
     computer_id: str,
@@ -1003,9 +999,6 @@ def events_bytes(version: int, computer_id: str, phone_id: str, session_id: byte
         sequence,
         hashlib.sha256(body).digest(),
     )
-
-
-# --- Approvals ---
 
 
 def approval_hash(approval: Mapping[str, Any]) -> str:
@@ -1086,9 +1079,6 @@ def check_approval(command: Command, waiting: Mapping[str, Any] | None, chat_id:
     choice = "accept" if command.type == "chats.approve" else "accept_for_session"
     if command.body["request_hash"] != approval_hash(waiting) or choice not in waiting["choices"]:
         raise RemoteControlError(Code.REQUEST_CHANGED)
-
-
-# --- One run for each command id ---
 
 
 @dataclass(frozen=True)
@@ -1207,9 +1197,6 @@ def earlier_result(log: CommandLog, phone_id: str, command: Command) -> Result |
     if entry.result is not None:
         return replace(entry.result, repeated=True)
     return Result(Code.IN_PROGRESS if entry.state == "running" else Code.RESULT_UNKNOWN)
-
-
-# --- The computer side of a session ---
 
 
 def _read_id(value: object) -> str:

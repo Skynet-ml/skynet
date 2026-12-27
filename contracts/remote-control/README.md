@@ -248,6 +248,12 @@ no `.` or `..` step, no backslash and no colon. No step ends with a dot or a spa
 Windows, because Windows reads such a path as another file. The handler must still check links. The name of a file to send has no
 separator, colon, control, format or blank character, no space or dot at its end, and is no device name of Windows.
 
+**The address of a Git remote** has no user part after `://`, not even `git@`, because that part can be a token. The
+handler removes it before it sends a status. If this module refuses an answer of a handler as `malformed`, the caller
+sends the code `failed`, so that the phone never waits for nothing.
+
+**Patterns.** Read each `pattern` in the schema with the Unicode flag (`u` in JavaScript), as JSON Schema says.
+
 **No null.** An optional field that has no value is absent. It is never `null`.
 
 ### Time and repeats

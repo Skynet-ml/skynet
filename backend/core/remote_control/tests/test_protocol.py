@@ -337,7 +337,10 @@ def test_no_remote_address_has_a_user_part() -> None:
     """That part can be a token: a clone with one keeps it in the address."""
     for user in ("x-access-token:t0ken@", "t0ken@", "git@"):
         for scheme in ("https", "ssh"):
-            refused("malformed", protocol._check, f"{scheme}://{user}github.com/o/r.git", protocol.REMOTE_ADDRESS)
+            # Git also uses the user part after three slashes.
+            for slashes in ("//", "///"):
+                address = f"{scheme}:{slashes}{user}github.com/o/r.git"
+                refused("malformed", protocol._check, address, protocol.REMOTE_ADDRESS)
     for address in ("https://github.com/o/r.git", "git@github.com:o/r.git", "ssh://github.com/o/r", "/srv/git/r"):
         protocol._check(address, protocol.REMOTE_ADDRESS)
 

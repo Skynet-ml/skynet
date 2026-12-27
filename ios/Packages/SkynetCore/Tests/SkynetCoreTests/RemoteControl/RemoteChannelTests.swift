@@ -67,7 +67,7 @@ private struct SwiftCommands: Codable {
     let texts: [String]
 }
 
-@Suite struct RemoteChannelTests {
+@Suite(.serialized) struct RemoteChannelTests {
     private func phoneSession() async throws -> RemoteSession {
         let phone = try vectors.phoneHandshake()
         _ = try await phone.answer(to: vectors.session.hello)
@@ -314,6 +314,6 @@ private struct SwiftCommands: Codable {
         let made = SwiftCommands(
             warning: "TEST KEYS ONLY. Everybody can make these private keys again.", text: text, texts: texts)
         try (encoder.encode(made) + Data("\n".utf8))
-            .write(to: RemoteVectors.folder.appendingPathComponent("protocol-swift.json"))
+            .write(to: RemoteVectors.folder.appendingPathComponent("protocol-swift.json"), options: .atomic)
     }
 }
