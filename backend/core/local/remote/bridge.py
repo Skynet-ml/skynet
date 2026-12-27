@@ -765,7 +765,10 @@ class Bridge:
         rows: list[dict[str, Any]] = []
         for phone in list(self._phones.values()):
             sessions = [session for session in list(phone.sessions.values()) if session.is_open]
-            chats_followed = {session.chat_id for session in sessions if session.chat_id is not None}
+            # A held session gets no events, so the person must not read that the phone sees the chat.
+            chats_followed = {
+                session.chat_id for session in sessions if session.chat_id is not None and not self._is_held(session)
+            }
             for chat_id in sorted(chats_followed) or ([None] if sessions else []):
                 session = next((item for item in sessions if item.chat_id == chat_id), sessions[0])
                 rows.append(

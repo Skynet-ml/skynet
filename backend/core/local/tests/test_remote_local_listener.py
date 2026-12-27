@@ -1686,9 +1686,12 @@ async def test_push_goes_to_a_direct_phone_that_gets_no_events(world: World) -> 
     await direct.ask("chats.follow", {"log_id": opened["log_id"]}, chat=CHAT)
     await world.bridge.send_signal("done", CHAT, "follows")
     assert world.relay.signals[-1]["skip_phone_ids"] == [phone.id]
+    assert [row["conversation_id"] for row in world.bridge.connected()] == [CHAT]
     world.bridge._list_deadline = None
     await world.bridge.send_signal("done", CHAT, "old")
     assert "skip_phone_ids" not in world.relay.signals[-1]
+    # The desk still shows the phone, but not that it sees the chat.
+    assert [(row["phone_id"], row["conversation_id"]) for row in world.bridge.connected()] == [(phone.id, None)]
 
 
 @with_port
