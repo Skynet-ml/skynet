@@ -44,12 +44,6 @@ const SECRETS_KEY = "settings:secrets";
 /** A secret saved again keeps its id, so the time of the save tells the two apart. */
 const heldId = (secret: SavedSecret) => `secret:${secret.id}:${secret.updated_at}`;
 
-/** True when the text of the host field holds only hosts that the server takes. */
-function areSecretHosts(text: string): boolean {
-  const hosts = parseSecretHosts(text);
-  return hosts.length <= MAX_SECRET_HOSTS && hosts.every(isSecretHost);
-}
-
 /** The list while it loads: bones in the shape of a row. */
 function SecretsSkeleton() {
   const rows = useSkeletonRows(SECRETS_KEY, 50, 2);
@@ -133,9 +127,10 @@ export function SavedSecretsSection() {
   }, [formOpen, editing]);
 
   const validName = SECRET_NAME.test(name);
+  const hosts = parseSecretHosts(host);
   // The hosts are optional (SKY-994): a secret with no host reaches a run only
   // as an environment variable.
-  const validHost = areSecretHosts(host);
+  const validHost = hosts.length <= MAX_SECRET_HOSTS && hosts.every(isSecretHost);
   // The reason waits until the user leaves the field, so it does not move the form at each key.
   const [hostLeft, setHostLeft] = React.useState(false);
   const showHostReason = hostLeft && !validHost;
@@ -170,7 +165,7 @@ export function SavedSecretsSection() {
     const replaced = data?.secrets.find((secret) => secret.name === name);
     try {
       await saveOverDelete(replaced && heldId(replaced), () =>
-        saveSecret(name, value, [...new Set([...approved, ...parseSecretHosts(host)])], sentHeader),
+        saveSecret(name, value, [...new Set([...approved, ...hosts])], sentHeader),
       );
       clearForm();
       toast.success(msg("settings.secrets.saved"));
@@ -417,7 +412,7 @@ export function SavedSecretsSection() {
               value={host}
               onChange={(event) => {
                 setHost(event.target.value);
-                if (validHost || areSecretHosts(event.target.value)) setHostLeft(false);
+                if (validHost) setHostLeft(false);
               }}
               onBlur={leaveHost}
               aria-invalid={(host !== "" && !validHost) || undefined}
