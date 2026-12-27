@@ -2,17 +2,33 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fs from "node:fs";
 import path from "node:path";
-import { macDownloadUrl } from "./download-platforms.ts";
+import { RELEASES_URL, downloadUrl, fetchLatestRelease } from "./download-platforms.ts";
 
-test("the Mac download URL points to the latest release dmg for each architecture", () => {
-  assert.equal(
-    macDownloadUrl("arm64"),
-    "https://github.com/Skynet-ml/skynet/releases/latest/download/Skynet-arm64.dmg",
+function releaseOf(...names: string[]) {
+  return { version: "0.1.2", url: "", assets: names.map((name) => ({ name, url: `u/${name}` })) };
+}
+
+test("a download link finds its file in the release, also with the file names before 0.1.3", () => {
+  const release = releaseOf(
+    "Skynet-arm64.dmg.blockmap",
+    "Skynet-arm64.dmg",
+    "Skynet-0.1.2-win-x64.exe",
   );
-  assert.equal(
-    macDownloadUrl("x64"),
-    "https://github.com/Skynet-ml/skynet/releases/latest/download/Skynet-x64.dmg",
-  );
+  assert.equal(downloadUrl(release, "arm64.dmg"), "u/Skynet-arm64.dmg");
+  assert.equal(downloadUrl(release, "x64.exe"), "u/Skynet-0.1.2-win-x64.exe");
+});
+
+test("a download link opens the releases page when the release or the file is missing", () => {
+  assert.equal(downloadUrl(null, "x64.exe"), RELEASES_URL);
+  assert.equal(downloadUrl(releaseOf("Skynet-arm64.dmg"), "x64.exe"), RELEASES_URL);
+});
+
+test("a failed GitHub answer gives no release", async (t) => {
+  const signal = new AbortController().signal;
+  t.mock.method(globalThis, "fetch", () => Promise.resolve(new Response("", { status: 403 })));
+  assert.equal(await fetchLatestRelease(signal), null);
+  t.mock.method(globalThis, "fetch", () => Promise.reject(new TypeError("offline")));
+  assert.equal(await fetchLatestRelease(signal), null);
 });
 
 const catalog = (locale: string): Record<string, string> =>
