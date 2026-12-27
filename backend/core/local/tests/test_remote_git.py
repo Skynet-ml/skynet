@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shutil
@@ -14,11 +15,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from sqlalchemy.orm import Session
 
 from ...platform_compat import IS_WINDOWS
 from ...remote_control import protocol
+from ...storage.models import AgentConversationModel, RemoteControlCommandModel, RemoteControlFolderModel
 from .. import git_access, git_actions
 from ..git_actions import Expected, GitActionError, to_answer
+from ..remote.handlers import git as git_handler
+from . import test_remote_bridge as bridge_tests
+from .fake_phone import FakePhone
 
 # The backend conftest replaces this check in every test; here the fake ``gh`` answers it.
 _REAL_GH_SIGNED_IN = git_access.gh_signed_in
@@ -38,15 +44,16 @@ def _idle() -> bool:
 class _Folder:
     """A cloned repository with a bare remote next to it."""
 
-    def __init__(self, base: Path) -> None:
+    def __init__(self, base: Path, path: Path | None = None) -> None:
         """Make the remote, its first commit and the clone.
 
         Args:
             base: An empty folder.
+            path: The folder of the clone, else one in ``base``.
         """
         self.base = base
         self.remote = base / "remote.git"
-        self.path = base / "work"
+        self.path = path or base / "work"
         self.marker = base / "marker"
         seed = base / "seed"
         self.run("init", "-q", "--bare", "-b", "main", str(self.remote), cwd=base)
@@ -174,13 +181,13 @@ class _Folder:
         self.script(self.path / ".git" / "hooks" / name, body)
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Folder:
+def _make_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path: Path | None = None) -> _Folder:
     """Make a clone on the branch ``work``, with a Git configuration of the test only.
 
     Args:
         tmp_path: Pytest temporary folder.
         monkeypatch: Pytest monkeypatch.
+        path: The folder of the clone, else one of its own.
 
     Returns:
         The clone.
@@ -195,7 +202,21 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Folder:
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     base = tmp_path / "base"
     base.mkdir()
-    return _Folder(base)
+    return _Folder(base, path)
+
+
+@pytest.fixture
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Folder:
+    """Make a clone on the branch ``work``.
+
+    Args:
+        tmp_path: Pytest temporary folder.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The clone.
+    """
+    return _make_repo(tmp_path, monkeypatch)
 
 
 def _refused(code: str, action: Callable[[], Any]) -> GitActionError:
@@ -1291,6 +1312,19 @@ def github(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> Path:
     Returns:
         The folder with the state and the calls of the fake ``gh``.
     """
+    return _make_github(repo, monkeypatch)
+
+
+def _make_github(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make a clone look like one from GitHub, with a pushed commit and a fake ``gh`` on ``PATH``.
+
+    Args:
+        repo: The clone.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The folder with the state and the calls of the fake ``gh``.
+    """
     state = repo.base / "gh"
     state.mkdir()
     (state / "list").write_text("[]")
@@ -1453,3 +1487,289 @@ def test_each_code_in_the_module_has_a_message() -> None:
     source = Path(git_actions.__file__).read_text(encoding="utf-8")
     for code in git_actions.MESSAGES:
         assert source.count(f'"{code}"') > 1, code
+
+
+# The computer with its bridge, its relay in memory and its chats.
+world = bridge_tests.world
+
+
+class _Desk:
+    """A phone that uses Git over the bridge in the approved folder ``project``."""
+
+    def __init__(self, world: bridge_tests.World, repo: _Folder, phone: FakePhone) -> None:
+        """Keep the parts.
+
+        Args:
+            world: The computer.
+            repo: The clone in the approved folder.
+            phone: The phone, with an open session.
+        """
+        self.world, self.repo, self.phone = world, repo, phone
+        self.folder_id = phone.ready["limits"]["folders"][0]["folder_id"]
+
+    async def ask(self, name: str, body: dict[str, Any] | None = None, **more: Any) -> dict[str, Any]:
+        """Send a command for the folder.
+
+        Args:
+            name: The command, without its group.
+            body: More fields.
+            **more: As :meth:`FakePhone.ask`.
+
+        Returns:
+            The answer.
+        """
+        return await self.phone.ask(f"git.{name}", {"folder_id": self.folder_id, **(body or {})}, **more)
+
+    async def seen(self) -> dict[str, Any]:
+        """Read the status, and return what a write binds."""
+        status = (await self.ask("status"))["body"]
+        return {name: status[name] for name in ("branch", "commit", "remote_key")}
+
+    async def chosen(self, *paths: str) -> list[dict[str, str]]:
+        """Return files of the status with their hashes.
+
+        Args:
+            *paths: The files.
+        """
+        files = {file["path"]: file for file in (await self.ask("status"))["body"]["files"]}
+        return [{"path": path, "hash": files[path]["hash"]} for path in paths]
+
+    async def commit(self, *paths: str, **more: Any) -> dict[str, Any]:
+        """Commit files.
+
+        Args:
+            *paths: The files.
+            **more: As :meth:`FakePhone.ask`.
+
+        Returns:
+            The answer.
+        """
+        body = {**await self.seen(), "files": await self.chosen(*paths), "message": "from the phone"}
+        return await self.ask("commit", body, **more)
+
+    def row(self, name: str) -> RemoteControlCommandModel:
+        """Return the last row of the log for a command.
+
+        Args:
+            name: The command, without its group.
+        """
+        rows = [row for row in self.world.rows(RemoteControlCommandModel) if row.command == f"git.{name}"]
+        return max(rows, key=lambda row: row.received_at)
+
+
+@pytest.fixture
+async def desk(world: bridge_tests.World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Desk:
+    """Turn Git on for phones, and connect one.
+
+    Args:
+        world: The computer.
+        tmp_path: Pytest temporary folder.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The phone with its folder.
+    """
+    repo = await asyncio.to_thread(_make_repo, tmp_path, monkeypatch, world.project)
+    await world.change(git=True)
+    return _Desk(world, repo, await world.phone())
+
+
+async def test_git_is_off_until_the_person_allows_it(desk: _Desk) -> None:
+    """With the switch off, each command is refused and the folder stays as it is."""
+    seen = await desk.seen()
+    await desk.world.change(git=False)
+    for name, body in {
+        "status": {},
+        "branches": {},
+        "diff": {"path": "a.txt", "hash": "0" * 64},
+        "make_branch": {**seen, "name": "new"},
+        "switch": {**seen, "name": "main"},
+        "commit": {**seen, "files": [{"path": "a.txt", "hash": "0" * 64}], "message": "m"},
+        "pull": seen,
+        "push": seen,
+        "open_pull_request": {**seen, "title": "t", "body": "", "draft": True},
+        "read_pull_request": {},
+    }.items():
+        answer = await desk.ask(name, body)
+        assert (name, answer["code"], answer["body"]) == (name, "not_allowed", {})
+    assert "new" not in desk.repo.run("branch")
+
+
+async def test_the_phone_gets_the_status_without_a_path(desk: _Desk) -> None:
+    """The answer has the ids and names of the frame, and a folder that is not approved is refused."""
+    desk.repo.write("a.txt", "two\n")
+    status = (await desk.ask("status"))["body"]
+    assert (status["folder_id"], status["folder_name"], status["agent_works"]) == (desk.folder_id, "project", False)
+    assert [file["path"] for file in status["files"]] == ["a.txt"]
+    status.pop("remote_address")
+    assert str(desk.world.project) not in json.dumps(status)
+    diff = await desk.ask("diff", (await desk.chosen("a.txt"))[0])
+    assert "+two" in diff["body"]["diff"]
+    assert {branch["name"] for branch in (await desk.ask("branches"))["body"]["branches"]} == {"main", "work"}
+    assert (await desk.ask("status", {"folder_id": "other"}))["code"] == "not_allowed"
+    assert desk.row("diff").detail == {"folder": str(desk.repo.path)}
+
+
+async def test_the_phone_makes_a_branch_commits_and_pushes(desk: _Desk) -> None:
+    """Each write is in the log with the folder, the branch and the commit, and without the message."""
+    desk.repo.write("a.txt", "two\n")
+    made = await desk.ask("make_branch", {**await desk.seen(), "name": "phone"})
+    assert (made["code"], made["body"]["branch"]) == ("ok", "phone")
+    done = await desk.commit("a.txt")
+    commit = desk.repo.run("rev-parse", "HEAD")
+    assert (done["code"], done["body"]) == ("ok", {"branch": "phone", "commit": commit, "changed": True})
+    assert (await desk.ask("push", await desk.seen()))["code"] == "ok"
+    assert desk.repo.run("rev-parse", "phone", cwd=desk.repo.remote) == commit
+    assert (await desk.ask("switch", {**await desk.seen(), "name": "main"}))["code"] == "ok"
+    assert (await desk.ask("pull", await desk.seen()))["body"]["changed"] is False
+    for name in ("commit", "push"):
+        row = desk.row(name)
+        assert row.detail == {"folder": str(desk.repo.path), "branch": "phone", "commit": commit}
+        assert (row.phone_id, row.result) == (desk.phone.id, "ok")
+    assert "from the phone" not in str([vars(row) for row in desk.world.rows(RemoteControlCommandModel)])
+
+
+async def test_a_late_command_gets_the_new_status(desk: _Desk) -> None:
+    """The refusal ``changed`` has it, and the other refusals have their reason and a text."""
+    desk.repo.write("a.txt", "two\n")
+    desk.repo.write(".env", "x")
+    seen, files = await desk.seen(), await desk.chosen("a.txt")
+    desk.repo.write("a.txt", "three\n")
+    late = await desk.ask("commit", {**seen, "files": files, "message": "m"})
+    assert (late["code"], late["reason"]) == ("failed", "changed")
+    assert late["body"]["status"]["files"][1]["hash"] != files[0]["hash"]
+    assert late["body"]["status"]["folder_id"] == desk.folder_id
+
+    private = [{"path": ".env", "hash": files[0]["hash"]}]
+    refused = await desk.ask("commit", {**seen, "files": private, "message": "m"})
+    assert (refused["reason"], refused["body"]) == ("private_file", {})
+    assert ".env" in refused["message"]
+    desk.repo.run("switch", "-q", "main")
+    assert (await desk.commit("a.txt"))["reason"] == "default_branch"
+    assert desk.row("commit").reason == "default_branch"
+
+
+async def test_a_repeated_command_id_makes_one_commit_and_one_pull_request(
+    desk: _Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The second answer comes from the log.
+
+    Args:
+        desk: The phone with its folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    desk.repo.write("a.txt", "new\n")
+    body = {**await desk.seen(), "files": await desk.chosen("a.txt"), "message": "one"}
+    first = await desk.ask("commit", body, command_id=b"a" * 16)
+    again = await desk.ask("commit", body, command_id=b"a" * 16)
+    assert (first["code"], again["code"], again["repeated"]) == ("ok", "ok", True)
+    assert desk.repo.run("rev-list", "--count", "main..HEAD") == "1"
+
+    state = await asyncio.to_thread(_make_github, desk.repo, monkeypatch)
+    request = {**await desk.seen(), "title": "T", "body": "B", "base": "main", "draft": True}
+    opened = await desk.ask("open_pull_request", request, command_id=b"b" * 16)
+    assert opened["body"] == {"number": 7, "url": "https://github.com/acme/app/pull/7", "draft": True}
+    # Without the log, a second one would open.
+    (state / "list").write_text("[]")
+    assert (await desk.ask("open_pull_request", request, command_id=b"b" * 16))["code"] == "ok"
+    assert (state / "calls").read_text().count("pr\0create\0") == 1
+    assert (desk.row("open_pull_request").detail or {})["pull_request"].endswith("/pull/7")
+    assert (await desk.ask("read_pull_request"))["body"] == {}
+
+
+async def test_an_agent_in_the_folder_closes_commit_and_switch(desk: _Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn of any chat in the folder counts, also of a chat that the phone cannot see, and so does later work.
+
+    Args:
+        desk: The phone with its folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    desk.repo.write("a.txt", "two\n")
+    for chat, works in ((bridge_tests.OUTSIDE, False), (bridge_tests.TAKEN, True)):
+        release = asyncio.Event()
+        desk.world.script = bridge_tests.holding(release)
+        window = desk.world.desk(chat)
+        await desk.world.turn(chat)
+        assert (chat, (await desk.ask("status"))["body"]["agent_works"]) == (chat, works)
+        if works:
+            assert (await desk.commit("a.txt"))["reason"] == "agent_works"
+            for name in ("switch", "make_branch"):
+                answer = await desk.ask(name, {**await desk.seen(), "name": "main" if name == "switch" else "new"})
+                assert answer["reason"] == "agent_works"
+        release.set()
+        await window.task
+        await bridge_tests.until(lambda: not bridge_tests.live_turns.all_running())
+    # The heartbeat of the ended turn can count for a moment.
+    async with asyncio.timeout(10):
+        while (await desk.ask("status"))["body"]["agent_works"]:  # noqa: ASYNC110 - no event tells its end
+            await asyncio.sleep(0.05)
+
+    monkeypatch.setitem(git_handler.kept_clis.kept, "session", object())
+    monkeypatch.setattr(git_handler, "running_cli_calls", lambda chat: {"call"} if chat == bridge_tests.CHAT else set())
+    assert (await desk.commit("a.txt"))["reason"] == "agent_works"
+    assert desk.repo.run("rev-list", "--count", "main..HEAD") == "0"
+
+
+async def test_the_repository_of_a_chat_below_the_approved_folder(desk: _Desk, tmp_path: Path) -> None:
+    """With a chat id, the phone reaches the repository of this chat, and nothing above the approved folder."""
+    parent = tmp_path / "many"
+    inner = parent / "app" / "src"
+    desk.repo.run("clone", "-q", str(desk.repo.remote), str(parent / "app"))
+    inner.mkdir()
+    with Session(desk.world.engine) as session, session.begin():
+        row = session.get_one(AgentConversationModel, bridge_tests.OUTSIDE)
+        row.repo_path = str(inner)
+        session.add(
+            RemoteControlFolderModel(id="many", username=bridge_tests.USER, path=str(parent.resolve()), kind="folder")
+        )
+    await bridge_tests.on_thread(desk.world.bridge.limits_changed)
+
+    many = {"folder_id": "many"}
+    assert (await desk.ask("status", many))["reason"] == "not_repository"
+    status = await desk.ask("status", many, chat=bridge_tests.OUTSIDE)
+    assert (status["body"]["folder_name"], status["body"]["folder_id"]) == ("app", "many")
+    # The chat works in another approved folder than the command names.
+    assert (await desk.ask("status", many, chat=bridge_tests.CHAT))["code"] == "not_allowed"
+    shutil.rmtree(parent / "app" / ".git")
+    desk.repo.run("init", "-q", str(tmp_path / "many" / ".."))
+    assert (await desk.ask("status", many, chat=bridge_tests.OUTSIDE))["reason"] == "not_repository_root"
+
+
+async def test_a_limit_that_goes_off_stops_a_commit_that_runs(desk: _Desk) -> None:
+    """After the route returned, a hook that still runs cannot lead to a commit."""
+    started, go = desk.repo.base / "started", desk.repo.base / "go"
+    desk.repo.hook("pre-commit", f"touch '{started}'; while [ ! -e '{go}' ]; do sleep 0.05; done")
+    desk.repo.write("a.txt", "two\n")
+    before = desk.repo.run("rev-parse", "HEAD")
+    asked = asyncio.create_task(desk.commit("a.txt"))
+    await bridge_tests.until(started.exists)
+    await desk.world.change(git=False)
+    go.touch()
+
+    assert (await asked)["code"] == "not_allowed"
+
+    lock = desk.repo.path / ".git/index.lock"
+    await bridge_tests.until(lambda: not lock.exists())
+    assert desk.repo.run("rev-parse", "HEAD") == before
+    assert desk.repo.run("status", "--porcelain") == " M a.txt"
+
+
+async def test_a_folder_that_becomes_a_link_is_refused(desk: _Desk, tmp_path: Path) -> None:
+    """An agent cannot lead the phone to a repository outside after the check of the limits."""
+    real = git_actions.read_status
+
+    def swapped(folder: Path) -> git_actions.RepositoryStatus:
+        """Replace the folder just before the read.
+
+        Args:
+            folder: The folder.
+        """
+        moved = tmp_path / "moved"
+        folder.rename(moved)
+        folder.symlink_to(moved)
+        return real(folder)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(git_actions, "read_status", swapped)
+        answer = await desk.ask("status")
+    assert (answer["code"], answer["body"]) == ("not_allowed", {})

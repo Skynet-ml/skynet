@@ -44,6 +44,8 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Generator, Mapping
+from contextlib import AbstractContextManager, nullcontext
+from contextvars import ContextVar
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -59,6 +61,7 @@ from .cli_probe import cli_env
 from .remote.private_files import is_private_file
 
 AgentCheck = Callable[[], bool]
+Guard = Callable[[], AbstractContextManager[None]]
 
 BlockedReason = Literal[
     "conflict",
@@ -245,6 +248,8 @@ _LFS_POINTER = re.compile(
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # A remote address can hold a password, so its key is a keyed hash that nobody can guess from.
 _KEY = secrets.token_bytes(32)
+# Entered around the start of each command that can change something or run a program of the user.
+_GUARD: ContextVar[Guard] = ContextVar("git_guard", default=nullcontext)
 # (folder, remote key) -> when the remote last answered, and its default branch.
 _LIVE_DEFAULTS: dict[tuple[Path, str], tuple[float, str]] = {}
 
@@ -264,6 +269,26 @@ class GitActionError(RuntimeError):
         self.reason = REASONS.get(code, code)
         self.message = MESSAGES[code]
         self.detail = detail
+
+
+@contextlib.contextmanager
+def guarded(guard: Guard) -> Generator[None]:
+    """Ask the caller again before each step of the writes in this block.
+
+    A commit or a push has many steps and can take minutes. The guard is entered
+    only around the start of a step, so it can hold a lock: it does not wait for a hook or for the network.
+
+    Args:
+        guard: Gives a block. It raises to stop the write.
+
+    Yields:
+        Nothing.
+    """
+    token = _GUARD.set(guard)
+    try:
+        yield
+    finally:
+        _GUARD.reset(token)
 
 
 @dataclass(frozen=True)
@@ -576,15 +601,16 @@ def _git(
         source.write(data)
         source.seek(0)
         try:
-            process = subprocess.Popen(
-                [program, "--no-pager", *arguments],
-                cwd=root,
-                env=environment,
-                stdin=source,
-                stdout=out,
-                stderr=err,
-                **new_group_kwargs(),
-            )
+            with _GUARD.get()() if writes else nullcontext():
+                process = subprocess.Popen(
+                    [program, "--no-pager", *arguments],
+                    cwd=root,
+                    env=environment,
+                    stdin=source,
+                    stdout=out,
+                    stderr=err,
+                    **new_group_kwargs(),
+                )
         except FileNotFoundError as error:
             raise GitActionError("git_missing" if root.is_dir() else "not_repository") from error
         except (OSError, ValueError) as error:
@@ -1573,7 +1599,8 @@ def commit_files(
         # The commit is made. If Windows keeps the index open, the files only show as staged changes.
         with contextlib.suppress(OSError):
             put_index()
-    with contextlib.suppress(GitActionError):
+    # The commit is made, so the answer must have its id, also when the guard refuses this last step.
+    with contextlib.suppress(Exception):
         _hook(repo, "post-commit", repo.git_dir / "index")
     return ActionResult(branch, new)
 
@@ -1803,7 +1830,8 @@ def pull(folder: str | os.PathLike[str], expected: Expected) -> ActionResult:
     done = _git(root, *fetch, writes=True, settings=settings, seconds=_NETWORK_SECONDS)
     found = _git(root, "rev-parse", "-q", "--verify", f"{ref}^{{commit}}")
     if found.code == 0:
-        _git(root, "update-ref", "-d", ref, writes=True)
+        # No write for the guard: this ref belongs to this call and must go in each case.
+        _git(root, "update-ref", "-d", ref)
     if done.code != 0 or found.code != 0:
         if "couldn't find remote ref" in done.err:
             raise GitActionError("no_remote_branch")
@@ -1954,6 +1982,9 @@ def open_pull_request(
     repository = _github_repository(repo)
     if _ask_remote(repo, *_connection(repo, repo.push), branch) != commit:
         raise GitActionError("not_pushed")
+    # The guard cannot stay open while ``gh`` waits for the network.
+    with _GUARD.get()():
+        pass
     try:
         opened = git_access.open_pull_request(
             repository, head=branch, base_branch=base, title=title, body=body, draft=draft
