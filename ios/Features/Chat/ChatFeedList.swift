@@ -11,7 +11,7 @@ struct ChatFeedList: View {
     let store: ChatStore
 
     private static let endID = "end"
-    private static let insets = EdgeInsets(
+    fileprivate static let insets = EdgeInsets(
         top: SpacingTokens.sm, leading: SpacingTokens.lg, bottom: SpacingTokens.sm, trailing: SpacingTokens.lg)
 
     var body: some View {
@@ -19,15 +19,17 @@ struct ChatFeedList: View {
             List {
                 // The row settings must go to each row, so a `Group` is right here.
                 Group {
-                    if store.page.hasOlder { ChatOlderRow(store: store) }
-                    ForEach(store.earlier) { ChatFeedRow(item: $0, isNewest: false, store: store) }
+                    if store.page.hasOlder { ChatOlderRow(store: store).padding(Self.insets) }
+                    ForEach(store.earlier) { ChatPlacedRow(item: $0, isNewest: false, store: store) }
                     ChatTurnRows(store: store)
                     Color.clear
                         .frame(height: 1)
                         .accessibilityHidden(true)
+                        .padding(Self.insets)
                         .id(Self.endID)
                 }
-                .chatListRow(insets: Self.insets)
+                // Each row has its own padding, so that the place of its content is the place of the full row.
+                .chatListRow(insets: EdgeInsets())
             }
             .listStyle(.plain)
             .environment(\.defaultMinListRowHeight, 0)
@@ -45,8 +47,9 @@ struct ChatFeedList: View {
                     if store.isAtEnd { proxy.scrollTo(Self.endID, anchor: .bottom) }
                 }
             }
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { store.listFrame = $0 }
             .onChange(of: store.olderAnchor) { _, anchor in
-                if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+                if let anchor { proxy.scrollTo(anchor.id, anchor: UnitPoint(x: 0.5, y: anchor.y)) }
             }
             .onAppear {
                 if store.isAtEnd { proxy.scrollTo(Self.endID, anchor: .bottom) }
@@ -69,7 +72,23 @@ private struct ChatTurnRows: View {
     let store: ChatStore
 
     var body: some View {
-        ForEach(store.turn) { ChatFeedRow(item: $0, isNewest: true, store: store) }
+        ForEach(store.turn) { ChatPlacedRow(item: $0, isNewest: true, store: store) }
+    }
+}
+
+/// A row that reports its place on the screen while it is one of the first rows.
+private struct ChatPlacedRow: View {
+    let item: ChatFeedItem
+    let isNewest: Bool
+    let store: ChatStore
+
+    var body: some View {
+        let isPlaced = store.placedIDs.contains(item.id)
+        ChatFeedRow(item: item, isNewest: isNewest, store: store)
+            .padding(ChatFeedList.insets)
+            .onGeometryChange(for: CGRect?.self) { isPlaced ? $0.frame(in: .global) : nil } action: {
+                store.placed(item.id, at: $0)
+            }
     }
 }
 

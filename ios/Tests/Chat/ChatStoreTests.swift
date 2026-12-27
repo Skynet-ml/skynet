@@ -66,4 +66,40 @@ import Testing
         #expect(store.model.state.end.isAtEnd)
         store.model.stop()
     }
+
+    /// Gives one turn for each page, and says that older ones exist.
+    private struct PagedSource: ChatSource {
+        func load(limit: Int, before: Int?) async throws -> ChatPage {
+            let first = (before ?? 101) - 2
+            return ChatPage(
+                id: "c1", title: "One",
+                messages: [
+                    ChatMessage(role: .user, text: "Hi", id: first),
+                    ChatMessage(role: .assistant, text: "Hello", id: first + 1),
+                ], hasMore: true)
+        }
+
+        func follow(turnID: String, after place: String?) -> AsyncThrowingStream<ChatUpdate, any Error> {
+            AsyncThrowingStream { $0.finish() }
+        }
+    }
+
+    @Test func olderMessagesKeepThePlaceOfTheFirstRow() async throws {
+        let store = ChatStore(ChatModel(source: PagedSource()))
+        await store.model.refresh()
+        let first = try #require(store.placedIDs.first)
+        store.listFrame = CGRect(x: 0, y: 100, width: 400, height: 600)
+        store.placed(first, at: CGRect(x: 0, y: 160, width: 400, height: 100))
+        await store.model.loadOlder()
+        #expect(store.placedIDs.first != first)
+        // 60 points below the top of the list, as before: 0.12 * 600 - 0.12 * 100.
+        #expect(store.olderAnchor == ChatPlaceAnchor(id: first, y: 0.12))
+
+        // With no known place the old first row goes to the top.
+        store.placed(first, at: nil)
+        let next = try #require(store.placedIDs.first)
+        await store.model.loadOlder()
+        #expect(store.olderAnchor == ChatPlaceAnchor(id: next, y: 0))
+        store.model.stop()
+    }
 }
