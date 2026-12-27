@@ -12,7 +12,7 @@ import pytest
 import requests
 
 from ...config import settings
-from .. import cli_accounts, provider_usage
+from .. import cli_accounts, cli_settings, provider_usage
 from ..chat_providers import muse, registry
 
 
@@ -214,6 +214,28 @@ def test_opencode_db_key_needs_the_console_server(tmp_path: Path, monkeypatch: p
             (json.dumps({"type": "key", "key": "fake-other", "metadata": {"server": "https://example.test"}}),),
         )
     assert provider_usage._opencode_keys() == ["fake-db"]
+
+
+@pytest.mark.parametrize("name", ["XDG_DATA_HOME", "OPENCODE_DB"])
+def test_the_opencode_key_is_in_the_folder_saved_in_its_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Skynet starts OpenCode with the saved variables, so OpenCode's own key is where they point.
+
+    Args:
+        tmp_path: Holds the moved folder.
+        monkeypatch: Replaces the read of OpenCode's database.
+        name: The saved variable.
+    """
+    folder = tmp_path / "moved" / "opencode"
+    folder.mkdir(parents=True)
+    (folder / "auth.json").write_text(json.dumps({"opencode": {"type": "api", "key": "fake-moved"}}))
+    db = folder / "opencode.db"
+    db.touch()
+    monkeypatch.setattr(provider_usage, "_opencode_db_keys", lambda path: ["fake-moved"] if path == db else [])
+    saved = str(tmp_path / "moved" if name == "XDG_DATA_HOME" else db)
+    cli_settings.save_settings("opencode", {"env": {name: saved}})
+    assert provider_usage._opencode_keys() == ["fake-moved"]
 
 
 def test_opencode_403_means_no_go_plan(monkeypatch: pytest.MonkeyPatch) -> None:

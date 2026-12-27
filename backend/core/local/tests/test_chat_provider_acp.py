@@ -27,7 +27,8 @@ from typing import Any, Literal
 import httpx
 import pytest
 
-from core.local import cli_commands
+from core.config import settings
+from core.local import cli_commands, cli_settings
 from core.local.chat_providers import acp, acp_registry, antigravity, copilot, kiro
 from core.local.chat_providers.acp import (
     AcpChatProvider,
@@ -1492,15 +1493,24 @@ async def test_devin_quirks(agent: Path, tmp_path: Path) -> None:
     assert acp_registry.devin_answerable_options(options) == [options[1]]
 
 
-async def test_kimi_failed_turn_from_session_log(agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("saved", [False, True])
+async def test_kimi_failed_turn_from_session_log(
+    agent: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved: bool
+) -> None:
     """Kimi Code's ``end_turn`` becomes an error when its session log records a failed turn.
 
     Args:
         agent: The fake ACP agent executable.
         tmp_path: The test's temporary folder.
         monkeypatch: Sets ``KIMI_CODE_HOME`` for the test.
+        saved: Whether the variable is in the user's settings of the CLI, not in the app's environment.
     """
-    monkeypatch.setenv("KIMI_CODE_HOME", str(tmp_path / "kimi"))
+    if saved:
+        monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+        monkeypatch.delenv("KIMI_CODE_HOME", raising=False)
+        cli_settings.save_settings("acp:kimi-code", {"env": {"KIMI_CODE_HOME": str(tmp_path / "kimi")}})
+    else:
+        monkeypatch.setenv("KIMI_CODE_HOME", str(tmp_path / "kimi"))
     archive = _fake_agent_archive(tmp_path, agent)
     catalog, _ = _catalog(tmp_path, _registry([_binary_agent("kimi-code", archive)]), archive)
     await catalog.refresh()

@@ -26,7 +26,7 @@ from typing import Any
 import requests
 
 from core.config import settings
-from core.local import cli_accounts, cli_quota
+from core.local import cli_accounts, cli_quota, cli_settings
 from core.local.chat_providers import muse, provider_choices, registry
 
 logger = logging.getLogger(__name__)
@@ -152,10 +152,12 @@ def _opencode_keys() -> list[str]:
         The distinct keys from the environment, ``auth.json`` and ``opencode.db``.
     """
     keys: list[str] = []
-    if os.environ.get("OPENCODE_API_KEY"):
-        keys.append(os.environ["OPENCODE_API_KEY"])
-    data_dir = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "opencode"
-    auth_text = os.environ.get("OPENCODE_AUTH_CONTENT")
+    # Skynet starts OpenCode with the variables that the user saved for it.
+    env = {**os.environ, **cli_settings.user_env("opencode")}
+    if env.get("OPENCODE_API_KEY"):
+        keys.append(env["OPENCODE_API_KEY"])
+    data_dir = Path(env.get("XDG_DATA_HOME") or Path.home() / ".local" / "share") / "opencode"
+    auth_text = env.get("OPENCODE_AUTH_CONTENT")
     try:
         auth = json.loads(auth_text or (data_dir / "auth.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -165,7 +167,7 @@ def _opencode_keys() -> list[str]:
             entry = auth.get(name)
             if isinstance(entry, dict) and entry.get("type") == "api" and isinstance(entry.get("key"), str):
                 keys.append(entry["key"])
-    db = Path(os.environ.get("OPENCODE_DB") or data_dir / "opencode.db")
+    db = Path(env.get("OPENCODE_DB") or data_dir / "opencode.db")
     if db.is_file():
         keys.extend(_opencode_db_keys(db))
     return list(dict.fromkeys(key for key in keys if key))

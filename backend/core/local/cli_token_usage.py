@@ -1619,6 +1619,8 @@ def _transcript_roots(provider: str, env: Mapping[str, str], home: Path) -> list
 
 # The CLIs that can have several accounts, by the name of their transcripts here.
 _ACCOUNT_PROVIDERS = {"claude": "claude-code", "codex": "codex-cli", "pi": "pi", "opencode": "opencode"}
+# The CLIs whose saved variables can move their transcripts, with the provider id of their settings.
+_SETTINGS_IDS = {"pi": "pi", "opencode": "opencode", "muse": "muse", "grok": "acp:grok-build"}
 
 _JSONL_FORMATS: dict[str, tuple[Callable[[str], bool], tuple[bytes, ...], Callable[..., list[UsageRecord]]]] = {
     "claude": (
@@ -1907,7 +1909,8 @@ def _scan_owned(
         # The report merges copies by their id only, and a fork in another folder has another id.
         result.records = _opencode_calls(result.records)
     # The same files give each account another report, so the report key must name the account.
-    result.stamps.append((f"account:{account}", tuple(sorted(signed_in.items()))))
+    # It keeps the order of the accounts: the first one gets a call that more than one account has.
+    result.stamps.append((f"account:{account}", tuple(signed_in.items())))
     return result
 
 
@@ -2568,8 +2571,8 @@ def read_token_usage(
     environ = {**os.environ, **cli_folder_env("CLAUDE_CONFIG_DIR", "CODEX_HOME")} if env is None else env
     # Skynet starts each of these CLIs with the variables that the user saved for it, and only for it.
     own_env = {
-        provider: {**environ, **cli_settings.user_env(provider)} if env is None else environ
-        for provider in ("pi", "opencode")
+        provider: {**environ, **cli_settings.user_env(settings_id)} if env is None else environ
+        for provider, settings_id in _SETTINGS_IDS.items()
     }
     user_home = Path.home() if home is None else home
     zone = _zone(time_zone)

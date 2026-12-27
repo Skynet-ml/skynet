@@ -517,6 +517,26 @@ def test_a_call_in_two_account_folders_counts_for_one_account(
     }
 
 
+def test_a_shared_call_moves_to_the_other_added_account_after_a_reorder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The order of the accounts decides who gets a call of a shared folder, so a new order needs a new report."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    top, other = cli_accounts.add("pi").id, cli_accounts.add("pi").id
+    for account in (top, other):
+        folder = cli_accounts.folder("pi", account)
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "settings.json").write_text(json.dumps({"sessionDir": str(tmp_path / "shared")}), "utf-8")
+    _fill_kept_cli(tmp_path / "shared", "pi")
+    accounts = (top, other, None)
+    cli_accounts.reorder("pi", [cli_accounts.FIRST, top, other])
+    before = _outputs(tmp_path, "pi", accounts, {})
+    cli_accounts.reorder("pi", [cli_accounts.FIRST, other, top])
+    after = _outputs(tmp_path, "pi", accounts, {})
+    assert before == {1: [1, 0, 1], 7: [11, 0, 11], 30: [111, 0, 111], 90: [1111, 0, 1111]}
+    assert after == {1: [0, 1, 1], 7: [0, 11, 11], 30: [0, 111, 111], 90: [0, 1111, 1111]}
+
+
 @pytest.mark.parametrize(
     ("provider", "name"),
     [
@@ -543,6 +563,31 @@ def test_the_count_follows_the_folder_saved_in_the_cli_settings(
     )
     found = _outputs(tmp_path, provider, (cli_accounts.FIRST, work, None), None)
     assert found == {1: [1, 0, 1], 7: [11, 0, 11], 30: [111, 0, 111], 90: [1111, 0, 1111]}
+
+
+@pytest.mark.parametrize(
+    ("provider", "settings_id", "name", "sessions"),
+    [
+        ("muse", "muse", "MUSE_SESSIONS_DIR", ""),
+        ("muse", "muse", "XDG_DATA_HOME", "muse/sessions"),
+        ("grok", "acp:grok-build", "GROK_HOME", "sessions"),
+    ],
+)
+def test_the_muse_and_grok_counts_follow_the_folder_saved_in_the_cli_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, settings_id: str, name: str, sessions: str
+) -> None:
+    """Skynet starts these two CLIs with the saved variables also, and another CLI's settings move nothing."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    for variable in ("MUSE_SESSIONS_DIR", "XDG_DATA_HOME", "GROK_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    moved = tmp_path / "moved"
+    cli_settings.save_settings(settings_id, {"env": {name: str(moved)}})
+    row = {"type": "session", "id": "s", "timestamp": "2026-03-10"}
+    _write_jsonl(moved / sessions / "s" / ("session.jsonl" if provider == "muse" else "updates.jsonl"), [row])
+    report = usage.read_token_usage(30, "UTC", state_dir="", now_ms=_NOW, home=tmp_path)
+    assert {source["provider"]: source["scanned_files"] for source in report["sources"]} == {
+        cli: int(cli == provider) for cli in usage.PROVIDERS
+    }
 
 
 def test_muse_sessions_are_in_its_data_folder(tmp_path: Path) -> None:
