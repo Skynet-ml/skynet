@@ -92,11 +92,12 @@ import { deleteChatMedia } from "../lib/chat-media";
 import { endComputerChat, endComputerTurn, startComputerTurn } from "../lib/computer-state";
 import { withBackgroundEnd, withSubagentWaiting } from "../lib/background-end";
 import { liveContextReport } from "../lib/live-context";
-import { loadConversation } from "../lib/conversation-api";
+import { loadConversation, type ConversationDetail } from "../lib/conversation-api";
 import { noteTools } from "../lib/known-tools";
 import { rawExtras, rawWorkspace, type ChatWorkspace } from "../lib/chat-workspace";
 import {
   CHAT_DELETED,
+  CONNECTION_LOST,
   dropPendingToolCalls,
   endToolCalls,
   errorCause,
@@ -108,7 +109,8 @@ import {
 import { editMode, editTarget, retryMode, rollbackRefused } from "../lib/edit-turn";
 import { askedQuestions } from "../lib/ask-user";
 import { carriesPicks, lateAnswerMessage } from "../lib/user-input";
-import { BACKGROUND_WAKE } from "../lib/screen-agent";
+import { BACKGROUND_WAKE, hideKickoffs } from "../lib/screen-agent";
+import { noteRunningTurn, runningTurn } from "../lib/stream-events";
 import type {
   ApprovalChoice,
   ChatMode,
@@ -392,6 +394,11 @@ interface SessionView {
 
 /** A turn captured at send time, replayed verbatim when a slot frees up. */
 interface PendingRun {
+  /**
+   * Names this message to the server, which starts one turn for it. It is the turn's steer key too: for a
+   * joined turn `turn:<id>`, which the server takes from the chat's owner.
+   */
+  clientTurnId: string;
   /** The model and effort at the send. A wait for a free stream must not change who pays. */
   pick: ModelPick;
   message: string;
@@ -424,11 +431,26 @@ interface PendingRun {
   environmentId: string | null;
 }
 
+/** A turn that another tab, or this page before a reload, started. */
+interface JoinedTurn {
+  turnId: string;
+  /** The chat showed the turn just now, so it stays busy while the join is under way. */
+  goesOn: boolean;
+}
+
 /** Per-session mutable machinery that must never trigger a render. */
 interface SessionRuntime {
   controller: AbortController | null;
   /** The server started the running turn: its conversation meta arrived. */
   started: boolean;
+  /** The id of the latest turn that this tab followed, once the server named it. */
+  turnId: string | null;
+  /** The latest turn's own id of its message. */
+  clientTurnId: string | null;
+  /** The message of a running turn while the server did not answer yet if this tab can follow it. */
+  joining: string | null;
+  /** The turn that this tab followed to its end, stopped or lost. A read of the chat does not join it again. */
+  leftTurn: string | null;
   /** The composer's pick when the user left this chat on the web. Its queued work still runs on it. */
   leftPick?: ModelPick;
   replyBuf: string;
@@ -670,6 +692,10 @@ function blankRuntime(): SessionRuntime {
   return {
     controller: null,
     started: false,
+    turnId: null,
+    clientTurnId: null,
+    joining: null,
+    leftTurn: null,
     replyBuf: "",
     persistentExtras: {},
     pendingRun: null,
@@ -1206,28 +1232,44 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
   const [pumpTick, setPumpTick] = React.useState(0);
   const requestPump = React.useCallback(() => setPumpTick((t) => t + 1), []);
 
+  // It can start the stream of a turn again, so it comes after `startStream`.
+  const showSavedRef = React.useRef<(key: string, saved: ConversationDetail, rejoin: boolean) => void>(() => {});
   const startStream = React.useCallback(
-    (key: string, run: PendingRun) => {
+    (key: string, run: PendingRun, joined: JoinedTurn | null = null) => {
       const rt = getRuntime(key);
+      // The Mac app's own server ends a turn with its client.
+      const detached = !isLocalMode();
       const controller = new AbortController();
       rt.controller = controller;
       // The chat stops at once. The connection closes after the server knows that the user stopped the turn.
       const connection = new AbortController();
       controller.signal.addEventListener("abort", () => {
+        // Without a stop by the user a detached turn goes on, and this tab only leaves it.
+        if (controller.signal.reason !== USER_STOP) return connection.abort();
         // A turn that did not start has no work to end, and an open connection could still send it.
-        if (controller.signal.reason !== USER_STOP || !rt.started) return connection.abort();
+        if (!rt.started) {
+          connection.abort();
+          // The server can have the request all the same, and nothing else would end that turn.
+          if (detached && !joined) void stopTurn(steerKey, source, true);
+          return;
+        }
+        rt.leftTurn = rt.turnId;
         const closing = setTimeout(() => connection.abort(), STOP_WAIT_MS);
-        void stopTurn(steerKey, source).then(() => {
+        void (detached ? stopTurn(steerKey, source, true) : stopTurn(steerKey, source)).then(() => {
           clearTimeout(closing);
           connection.abort();
         });
       });
       rt.started = false;
-      rt.replyBuf = "";
-      rt.turnStart = Math.max(0, (sessionsRef.current.get(key)?.messages.length ?? 1) - 1);
+      rt.turnId = joined?.turnId ?? null;
+      rt.clientTurnId = run.clientTurnId;
       // Labels can land after `done`, when the next turn may have moved rt on.
-      const turnStart = rt.turnStart;
-      let steerAnchor = sessionsRef.current.get(key)?.messages[turnStart - 1];
+      let turnStart = 0;
+      let steerAnchor: AgentMessage | undefined;
+      // A joined turn changes nothing in the chat before the server lets this tab follow it.
+      let begun = false;
+      // The events before a join are old: they only show, and no page or setting changes again for them.
+      let replaying = false;
       // The reply `done` landed on; stats that arrive after it belong there.
       let replyAt: number | null = null;
       // A turn that ran a tool may have changed files or spent model steps, so
@@ -1274,16 +1316,36 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const ended = () => controller.signal.aborted || settled;
       const turnPick = run.pick;
 
-      patchSession(key, {
-        status: "streaming",
-        statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
-        turnModel: turnPick.model ?? "",
-        error: null,
-        errorCode: null,
-        pendingApprovals: [],
-        inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? [], true),
-      });
-      patchThinking(key, (segments, toolCount) => startThinking(segments, Date.now(), toolCount));
+      const begin = () => {
+        if (begun) return;
+        begun = true;
+        rt.joining = null;
+        rt.replyBuf = "";
+        // The replay brings the reply and the steers of the turn, so what is saved of them goes.
+        if (joined) {
+          rt.started = true;
+          // A read of the chat can move the message before the server answers.
+          const at = (sessionsRef.current.get(key)?.messages ?? []).findIndex((m) => String(m.id) === joined.turnId);
+          if (at >= 0) run.userIndex = at;
+          patchMessages(key, (prev) => [...prev.slice(0, run.userIndex + 1), { role: "assistant", content: "", toolCalls: [] }]);
+        }
+        rt.turnStart = turnStart = Math.max(0, (sessionsRef.current.get(key)?.messages.length ?? 1) - 1);
+        steerAnchor = sessionsRef.current.get(key)?.messages[turnStart - 1];
+        patchSession(key, {
+          status: "streaming",
+          statusLabel: msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1"),
+          ...(joined ? {} : { turnModel: turnPick.model ?? "" }),
+          error: null,
+          errorCode: null,
+          pendingApprovals: [],
+          inputs: endInputs(sessionsRef.current.get(key)?.inputs ?? [], true),
+        });
+        patchThinking(key, (segments, toolCount) => startThinking(segments, Date.now(), toolCount));
+        steerQueue.openTurn({
+          ...agentSteerChannel(steerKey, applySteer, source),
+          plans: run.interactionMode === "plan",
+        });
+      };
       const patchLast = (fn: (last: AgentMessage) => AgentMessage) =>
         patchMessages(key, (prev) => {
           const last = prev[prev.length - 1];
@@ -1300,6 +1362,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
 
       const releaseSlot = () => {
         rt.controller = null;
+        rt.leftTurn = rt.turnId;
+        rt.joining = null;
         endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
         if (streamingKeysRef.current.delete(key)) requestPump();
       };
@@ -1311,10 +1375,10 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const saved = savedId ? parseSourceKey(savedId) : null;
       const source: ApiSource = saved ? saved.source : webPicked() ? "hosted" : "local";
       rt.source = source;
-      const onTurnEnd = callbacksRef.current.onTurnStart?.(source, turnPick.model);
+      const onTurnEnd = joined ? undefined : callbacksRef.current.onTurnStart?.(source, turnPick.model);
       // A new chat's first turn waits for a model title until it comes.
       let titleWait: { id: string; cutTitle: string } | null = null;
-      const steerKey = newSteerKey();
+      const steerKey = run.clientTurnId;
       const steerQueue = steerQueueFor(key);
       const applySteer = ({ ids, text, modelParts, message_id }: SteerApplied) => {
         if (!steerQueue.applied(ids)) return;
@@ -1351,13 +1415,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             { role: "assistant", content: "", toolCalls: [], ...(todos ? { todos } : {}) }];
         });
       };
-      steerQueue.openTurn({
-        ...agentSteerChannel(steerKey, applySteer, source),
-        plans: run.interactionMode === "plan",
-      });
       // The reply bubble closed by the latest applied steer, which the
       // finished turn's `assistant_message` may repeat.
       let replyBeforeSteer: string | null = null;
+      if (!joined || joined.goesOn) begin();
+      else rt.joining = run.message;
 
       // Every stream callback short-circuits on ``ended()`` (the final stats
       // only on the abort) so a slow stream replaced by a fresh ``send`` (or
@@ -1374,7 +1436,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (session?.inputs.some((entry) => entry.state === "open")) return msg("agent.input.waiting");
         return busy;
       };
-      rememberComposerPick(isLocalMode(), turnPick.model, turnPick.effort);
+      if (!joined) rememberComposerPick(isLocalMode(), turnPick.model, turnPick.effort);
       // The model list can take a while, and the turn keeps what the user chose when they sent it.
       const [pickedEffort, pickedFast, pickedUltrafast] = [turnPick.effort, fastRef.current, ultrafastRef.current];
       const cliAccounts = sessionsRef.current.get(key)?.cliAccounts ?? {};
@@ -1382,7 +1444,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       let turnLists: TurnLists | null = null;
       const listed = (lists: TurnLists) => (turnLists = lists);
       const of = { chat: saved?.id ?? null, picks: cliAccounts, listed };
-      const resolved = localAgentModel(turnModel, hosted, false, of).then(
+      const resolved = (joined ? Promise.resolve(null) : localAgentModel(turnModel, hosted, false, of)).then(
         (model) => ({ model, refusal: null }),
         (error: Error) => ({ model: null, refusal: error.message }),
       );
@@ -1398,7 +1460,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               ? async (_request, handlers) => handlers.onError("", I18N_KEY.AGENT_CLI_NO_PLAN_MODE)
               : streamGeneralistAgent;
         return stream(
-          {
+          joined ? { turnId: joined.turnId } : {
             user_message: run.message,
             chat_history: run.chatHistory,
             wizard_state: run.wizardState,
@@ -1436,15 +1498,41 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               ? { extra_repositories: rawExtras(run.workspace) }
               : {}),
             ...(!saved && run.environmentId ? { environment_id: run.environmentId } : {}),
+            ...(detached ? { detach: true, client_turn_id: run.clientTurnId } : {}),
           },
           {
             signal: connection.signal,
             onReconnect: (progress) => {
-              if (settled) return;
+              if (ended() || !begun) return;
               patchSession(key, { reconnect: progress });
             },
+            onFollow: () => {
+              if (!ended()) begin();
+            },
+            onReplay: (old) => {
+              replaying = old;
+            },
+            onGone: async ({ conversationId, hadEvents }) => {
+              if (ended()) return null;
+              // The chat on view is the saved one already, and its next read shows the end of the turn.
+              if (!begun) {
+                releaseSlot();
+                return null;
+              }
+              const known = sessionsRef.current.get(key)?.conversationId;
+              const id = known ?? (conversationId ? sourceKey(source, conversationId) : null);
+              if (!id) return CONNECTION_LOST;
+              const { detail, missing } = await loadConversation(id);
+              // The user can stop the turn or send another message during the read.
+              if (ended()) return null;
+              if (!detail) return missing ? CHAT_DELETED : CONNECTION_LOST;
+              settled = true;
+              releaseSlot();
+              showSavedRef.current(key, detail, hadEvents);
+              return null;
+            },
             onMediaNotice: () => {
-              if (!ended()) toast.info(msg("agent.media.reference_only"));
+              if (!ended() && !replaying) toast.info(msg("agent.media.reference_only"));
             },
             onCompactionStart: ({ reason, summarizedTurns }) => {
               if (ended()) return;
@@ -1478,6 +1566,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
               if (ended()) return;
               if (!ev.conversation_id) return;
               rt.unsavedEdit = null;
+              rt.turnId = ev.turn_id ?? null;
               const id = sourceKey(source, ev.conversation_id);
               rt.started = true;
               startComputerTurn(id);
@@ -1495,6 +1584,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                     : prev,
                 );
               }
+              // The chat is listed already, and its title can be newer than the one at the turn's start.
+              if (joined) return;
               callbacksRef.current.onConversationMeta?.(
                 id,
                 ev.title,
@@ -1668,7 +1759,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                   ...(ev.stoppable !== undefined ? { stoppable: ev.stoppable } : {}),
                 },
               });
-              callbacksRef.current.onToolStart?.(ev, eventContext(key));
+              if (!replaying) callbacksRef.current.onToolStart?.(ev, eventContext(key));
             },
             onToolEnd: (ev) => {
               if (ended()) return;
@@ -1694,14 +1785,14 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
                 statusLabel: waitLabel(msg("auto.features.agent.panel.hooks.use.generalist.agent.literal.1")),
               });
               if (ev.status === "ok") {
-                if (OPTIMIZATION_MUTATING_TOOLS.has(ev.tool)) {
+                if (OPTIMIZATION_MUTATING_TOOLS.has(ev.tool) && !replaying) {
                   window.dispatchEvent(new Event("optimizations-changed"));
                 }
                 if (SUBMIT_TOOLS.has(ev.tool)) {
                   rt.persistentExtras = {};
                 }
               }
-              callbacksRef.current.onToolEnd?.(ev, eventContext(key));
+              if (!replaying) callbacksRef.current.onToolEnd?.(ev, eventContext(key));
             },
             onToolOutput: (ev) => {
               if (ended()) return;
@@ -1854,6 +1945,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             },
             onError: (message, code, params) => {
               if (ended()) return;
+              if (!begun) return releaseSlot();
               noteTurnRefusal(turnLists, code, params);
               // The text for this code names the account, and the first account has no name.
               const unnamed = code === I18N_KEY.AGENT_CLI_ACCOUNT_SIGNED_OUT && !params?.name;
@@ -1967,6 +2059,92 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     ],
   );
 
+  /**
+   * Follow the turn that the chat's saved copy names as running, from its first event. Returns false when
+   * there is none to follow; the saved chat then shows it when it ends.
+   */
+  const joinTurn = React.useCallback(
+    (key: string, goesOn = false): boolean => {
+      const { conversationId, messages = [] } = sessionsRef.current.get(key) ?? {};
+      const turnId = conversationId && !isLocalMode() ? runningTurn(conversationId) : null;
+      if (!conversationId || !turnId) return false;
+      // One read of the chat gives one join.
+      noteRunningTurn(conversationId, null);
+      const rt = getRuntime(key);
+      if (rt.controller || (rt.leftTurn === turnId && !goesOn)) return false;
+      if (streamingKeysRef.current.size >= MAX_PARALLEL_STREAMS) return false;
+      const at = messages.findIndex((m) => m.role === "user" && String(m.id) === turnId);
+      // The events go to the end of the chat, so a message after the turn must stay.
+      if (at < 0 || messages.slice(at + 1).some((m) => m.role === "user" && !m.steer)) return false;
+      const window = chatWindow(messages.slice(0, at + 1));
+      startStream(
+        key,
+        {
+          clientTurnId: `turn:${turnId}`,
+          pick: pickOf(key),
+          message: messages[at]!.content,
+          chatHistory: [],
+          historyIndices: window.indices.slice(0, -1),
+          compactionSummary: null,
+          userIndex: at,
+          wizardState: snapshotRef.current.wizardState,
+          trustMode: snapshotRef.current.trustMode,
+          interactionMode: "default",
+          regenerate: false,
+          editUserTurn: null,
+          seen: 0,
+          mediaIds: [],
+          modelTags: [],
+          modelParts: NO_PARTS,
+          mediaCards: {},
+          workspace: null,
+          environmentId: null,
+        },
+        { turnId, goesOn },
+      );
+      return true;
+    },
+    [getRuntime, pickOf, startStream],
+  );
+
+  /** Show a chat's saved copy in place of a turn that this tab cannot follow; `rejoin` tries it from its start. */
+  const showSaved = React.useCallback(
+    (key: string, saved: ConversationDetail, rejoin: boolean) => {
+      const session = sessionsRef.current.get(key);
+      if (!session) return;
+      const running = runningTurn(saved.id);
+      getRuntime(key).unsavedEdit = null;
+      patchSession(key, {
+        conversationId: saved.id,
+        savedAt: saved.updatedAt,
+        messages: hideKickoffs(saved.messages),
+        status: "idle",
+        statusLabel: "",
+        error: null,
+        errorCode: null,
+        reconnect: null,
+        pendingApprovals: [],
+        inputs: endInputs(session.inputs),
+        compacting: null,
+      });
+      if (session.conversationId === null) {
+        callbacksRef.current.onConversationMeta?.(saved.id, saved.title, eventContext(key), saved.updatedAt);
+      }
+      if (rejoin && joinTurn(key, true)) return;
+      // A waiting message must not start a turn next to the one that still runs.
+      if (running) steerQueueFor(key).pause();
+    },
+    [eventContext, getRuntime, joinTurn, patchSession, steerQueueFor],
+  );
+  React.useEffect(() => {
+    showSavedRef.current = showSaved;
+  }, [showSaved]);
+
+  // A chat that opens while its turn runs shows that turn live.
+  React.useEffect(() => {
+    joinTurn(activeKey);
+  }, [activeKey, joinTurn]);
+
   // The pump is idempotent, so the mount-time effect run and
   // identity-change re-runs are harmless no-ops.
   const pumpQueue = React.useCallback(() => {
@@ -1993,6 +2171,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           endComputerTurn(sessionsRef.current.get(key)?.conversationId, rt.started);
         rt.controller?.abort(USER_STOP);
         rt.controller = null;
+        rt.joining = null;
         rt.pendingRun = null;
         rt.afterCompact = null;
         rt.compactAfterTurn = null;
@@ -2069,6 +2248,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       sentMedia: AgentMessage["media"] = undefined,
       modelTags: AgentMessage["modelTags"] = undefined,
       interactionMode: InteractionMode = modeOf(key),
+      clientTurnId: string = newSteerKey(),
     ) => {
       const { text: userMessage, modelParts } = asWritten(message);
       // An edit may take a file out of the message; its original stays out too.
@@ -2077,6 +2257,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       // turn — other sessions' streams are untouched.
       abortSession(key);
       const rt = getRuntime(key);
+      const replaced = sessionsRef.current.get(key)?.errorCode === CONNECTION_LOST ? rt.clientTurnId : null;
+      // A lost turn can still run on the server, and this message takes its place.
+      if (replaced && replaced !== clientTurnId && (regenerate || editUserTurn) && !isLocalMode()) {
+        void stopTurn(replaced, rt.source, true);
+      }
       rt.replyBuf = "";
       rt.unsavedEdit = editUserTurn;
       for (const m of sessionsRef.current.get(key)?.messages ?? []) rt.seen = Math.max(rt.seen, m.id ?? 0);
@@ -2111,6 +2296,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       };
       const pick = pickOf(key);
       const run: PendingRun = {
+        clientTurnId,
         pick,
         message: userMessage,
         chatHistory: sent.turns,
@@ -2150,6 +2336,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
           keyPick: isSavedKeyPick(pick.model) ? pick.model : null,
           error: null,
           errorCode: null,
+          reconnect: null,
           pendingApprovals: [],
           inputs: endInputs(cur.inputs, true),
           promptSuggestions: [],
@@ -2239,6 +2426,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       const key = activeKeyRef.current;
       // A hidden send is the wizard's own turn. In a deleted setup chat it would start a new chat by itself.
       if (options?.hidden && sessionsRef.current.get(key)?.errorCode === CHAT_DELETED) return false;
+      // After a reload the wizard asks again for the turn that still runs on the server. This tab joins that one.
+      if (options?.hidden && runtimesRef.current.get(key)?.joining === asWritten(trimmed).text) return true;
       if (wizardStateOverride) keepExtras(getRuntime(key), wizardStateOverride);
       // A message sent during a manual /compact waits in the chat's queue and
       // runs as the next turn when the compaction ends (Gilad, 2026-11-12).
@@ -2370,6 +2559,23 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       toast.error(tI18n(I18N_KEY.AGENT_CLI_NO_PLAN_MODE));
       return;
     }
+    // The web app's turn goes on after a lost connection, so a retry takes that turn and starts no second one.
+    const lost =
+      failed && !isLocalMode() && sessionsRef.current.get(key)?.errorCode === CONNECTION_LOST
+        ? runtimesRef.current.get(key)
+        : undefined;
+    const lostChat = sessionsRef.current.get(key)?.conversationId;
+    if (lost?.turnId && lostChat) {
+      void loadConversation(lostChat).then(({ detail, missing }) => {
+        const now = sessionsRef.current.get(key);
+        if (now?.messages !== current || now.status !== "error") return;
+        if (detail) showSaved(key, detail, true);
+        else if (missing) {
+          patchSession(key, { error: msg("agent.tool.chat_tab.error.chat_not_found"), errorCode: CHAT_DELETED });
+        } else toast.error(msg("auto.features.agent.panel.lib.stream.literal.1"));
+      });
+      return;
+    }
     // The user can be away when the countdown retries, so waiting messages stay held.
     if (!automatic) steerQueueFor(key).release(true);
     const sent = messageOfTurn(lastUser);
@@ -2401,9 +2607,11 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
       modelTags,
       // A new reply to a message that worked is a new choice, so the chat's mode decides there.
       failed ? keptMode(lastUser) : undefined,
+      // The server can have the message although no answer came.
+      (asWritten(message).text === lastUser.content && lost?.clientTurnId) || undefined,
     );
     if (carries) dropLateInputs(key);
-  }, [canPlan, dropLateInputs, patchMessages, requestRun, sendTurn, steerQueueFor]);
+  }, [canPlan, dropLateInputs, patchMessages, patchSession, requestRun, sendTurn, showSaved, steerQueueFor]);
 
   const stopSession = React.useCallback((key: string) => {
     steerQueueFor(key).pause();
@@ -2411,7 +2619,7 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
     abortSession(key);
     // The stopped stream can no longer act on an answer.
     const inputs = endInputs(sessionsRef.current.get(key)?.inputs ?? [], true);
-    patchSession(key, { status: "idle", statusLabel: "", compacting: null, pendingApprovals: [], inputs });
+    patchSession(key, { status: "idle", statusLabel: "", reconnect: null, compacting: null, pendingApprovals: [], inputs });
     patchThinking(key, (segments) => closeThinking(segments, Date.now()));
     patchMessages(key, cutTodos);
     patchMessages(key, (prev) => {
@@ -2673,6 +2881,8 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
         if (session.conversationId !== null && session.goal?.objective.trim()) continue;
         // An account pick lives only here until a turn records it.
         if (Object.keys(session.cliAccounts).length > 0) continue;
+        // The server did not answer yet if this tab can follow the chat's running turn.
+        if (runtimesRef.current.get(key)?.controller) continue;
         draft.delete(key);
         runtimesRef.current.delete(key);
         dropSteerQueue(key);
@@ -2780,11 +2990,12 @@ export function useGeneralistAgent(args: UseGeneralistAgentArgs): GeneralistAgen
             ? { status: "idle", statusLabel: "", error: null, errorCode: null }
             : {}),
         });
+        joinTurn(now.key);
         return true;
       }
       return false;
     },
-    [patchMessages, patchSession],
+    [joinTurn, patchMessages, patchSession],
   );
 
   const discardSession = React.useCallback(

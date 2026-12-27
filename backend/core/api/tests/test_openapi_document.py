@@ -47,6 +47,47 @@ async def test_the_full_document_is_built_one_time_and_not_on_the_event_loop(app
     assert [public.status_code, head.status_code] == [200, 200]
 
 
+def test_the_document_shows_how_a_client_leaves_and_follows_a_turn(app_client) -> None:
+    """``detach`` and the running turn are optional, and the route that follows a turn names its resume header.
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    document = app_client[0].app.openapi()
+    schemas = document["components"]["schemas"]
+    assert schemas["GeneralistAgentRequest"]["properties"]["detach"]["default"] is False
+    for name, field in (
+        ("GeneralistAgentRequest", "detach"),
+        ("ConversationSummary", "turn_id"),
+        ("ConversationDetail", "turn_id"),
+    ):
+        assert field in schemas[name]["properties"]
+        assert field not in schemas[name]["required"]
+    route = document["paths"]["/optimizations/generalist-agent/turns/{turn_id}/events"]["get"]
+    assert {item["name"]: item["required"] for item in route["parameters"] if item["in"] != "header"} == {
+        "turn_id": True
+    }
+    assert "last-event-id" in {item["name"] for item in route["parameters"]}
+
+
+async def test_the_paged_read_of_a_chat_adds_only_optional_parts(app_client) -> None:
+    """An old client sends neither parameter and never has to expect the fields of a page.
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    document = app_client[0].app.openapi()
+
+    parameters = document["paths"]["/agent/conversations/{conversation_id}"]["get"]["parameters"]
+    paging = {p["name"]: p for p in parameters if p["in"] == "query"}
+    assert {name: p["required"] for name, p in paging.items()} == {"limit": False, "before_id": False}
+    limit = next(option for option in paging["limit"]["schema"]["anyOf"] if option["type"] == "integer")
+    assert (limit["minimum"], limit["maximum"]) == (1, 200)
+    detail = document["components"]["schemas"]["ConversationDetail"]
+    assert {"has_more", "open_from"} <= detail["properties"].keys()
+    assert not {"has_more", "open_from"} & set(detail["required"])
+
+
 def test_the_setup_submit_takes_no_user_and_needs_a_key(app_client) -> None:
     """The document shows clients that the run's owner is the session and that a submit has a dedup key.
 

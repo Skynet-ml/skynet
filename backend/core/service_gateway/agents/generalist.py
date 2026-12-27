@@ -984,6 +984,9 @@ class _TurnAuthoringFlag:
         # Fields ``update_wizard_state`` wrote this turn, so a later
         # ``continue_to_next_screen`` judges the screen as it now stands.
         self.wizard_patch: dict[str, Any] = {}
+        # Saves a ``wizard_state`` patch in the chat's draft and tells what it saved. Only a phone's turn has
+        # it: the open page of any other turn applies the patch.
+        self.save_setup: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None
         # A dataset patch lets the page derive the data mode from the rows and
         # roles (use-unified-wizard.tsx), so the mode the snapshot or an
         # earlier write holds is unknown until this turn writes it again.
@@ -1298,6 +1301,40 @@ def _serialize_tool_result(v: Any) -> Any:
         return json.loads(s)
     except (ValueError, TypeError):
         return s
+
+
+def _with_setup_draft(result: Any, saved: dict[str, Any]) -> Any:
+    """Add what a phone turn's save did to the tool result that the model reads.
+
+    Args:
+        result: The tool's result: a dict, or the JSON text of an MCP tool.
+        saved: The save's answer.
+
+    Returns:
+        The result in the same form, with ``setup_draft`` first, so a cut of
+        a long result does not hide it.
+    """
+    if isinstance(result, dict):
+        return {"setup_draft": saved, **result}
+    return json.dumps({"setup_draft": saved, **json.loads(str(result))}, ensure_ascii=False)
+
+
+def _saved_fields(fields: dict[str, Any], saved: dict[str, Any] | None) -> dict[str, Any]:
+    """Drop the fields that a phone turn's save left out, so a second try is not "no change".
+
+    Args:
+        fields: The fields of the write.
+        saved: The save's answer, or ``None`` when the open page saves.
+
+    Returns:
+        The fields that the setup holds now.
+    """
+    if saved is None:
+        return dict(fields)
+    if "reason" in saved:
+        return {}
+    skipped = saved.get("skipped", ())
+    return {key: value for key, value in fields.items() if key not in skipped}
 
 
 # The Metric agent writes the metric from real values, so it reads a few rows of
@@ -2005,26 +2042,35 @@ class _ApprovalGatedTool:
                     approved_host.reset(host_token)
                 stream.close()
             shown = self._keep_existing_job_name(_serialize_tool_result(result))
+            if self._tool_name == GITHUB_CREATE_REPO_TOOL and isinstance(shown, dict) and shown.get("full_name"):
+                shown = {
+                    **shown,
+                    "wizard_state": {"repository": shown["full_name"], "repo_created_by_skynet": True},
+                }
+            saved = await self._save_setup(shown)
+            if saved is not None:
+                shown = {**shown, "setup_draft": saved}
+                result = _with_setup_draft(result, saved)
             if self._tool_name == "update_wizard_state":
-                self._note_source_change(kwargs.get("repository"), kwargs.get("repo_branch"))
+                written = _saved_fields(kwargs, saved)
+                self._note_source_change(written.get("repository"), written.get("repo_branch"))
                 if isinstance(shown, dict):
                     shown = {**shown, "previous": self._previous_values(kwargs)}
-                self._authoring_flag.wizard_patch.update(kwargs)
-                if "data_mode" in kwargs:
+                self._authoring_flag.wizard_patch.update(written)
+                if "data_mode" in written:
                     self._authoring_flag.data_mode_unknown = False
-                if str(kwargs.get("job_name") or "").strip():
+                if str(written.get("job_name") or "").strip():
                     self._authoring_flag.job_named = True
             elif self._tool_name == GITHUB_CREATE_REPO_TOOL and isinstance(shown, dict) and shown.get("full_name"):
-                self._note_source_change(shown["full_name"])
-                created = {"repository": shown["full_name"], "repo_created_by_skynet": True}
-                shown = {**shown, "wizard_state": created}
+                created = _saved_fields(shown["wizard_state"], saved)
+                self._note_source_change(created.get("repository"))
                 self._authoring_flag.wizard_patch.update(created)
             elif (
                 self._tool_name in _WIZARD_PATCH_TOOLS
                 and isinstance(shown, dict)
                 and isinstance(shown.get("wizard_state"), dict)
             ):
-                applied = dict(shown["wizard_state"])
+                applied = _saved_fields(shown["wizard_state"], saved)
                 if "staged_dataset_id" in applied:
                     # The page skips a staged sample's old DSPy metric_code
                     # (use-unified-wizard.tsx), so the form keeps its own.
@@ -2062,6 +2108,20 @@ class _ApprovalGatedTool:
                 }
             )
             raise
+
+    async def _save_setup(self, shown: Any) -> dict[str, Any] | None:
+        """Save the result's ``wizard_state`` patch for a phone's turn.
+
+        Args:
+            shown: The JSON-friendly tool result.
+
+        Returns:
+            What the save did, or ``None`` for any other turn and for a result
+            with nothing to save.
+        """
+        save = self._authoring_flag.save_setup
+        patch = shown.get("wizard_state") if isinstance(shown, dict) else None
+        return await save(patch) if save is not None and isinstance(patch, dict) else None
 
     def _other_checkout(self) -> dict[str, str] | None:
         """Refuse a command or pull request after this turn changed the chat's repository.
@@ -6970,6 +7030,7 @@ async def _drive_generalist_agent(
     auto_review: AutoReviewer | None = None,
     file_tools: list[dspy.Tool] | None = None,
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
+    save_setup: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
     cli_model: str | None = None,
     cli_settings: CliTurnSettings | None = None,
     context_window: int | None = None,
@@ -7038,6 +7099,8 @@ async def _drive_generalist_agent(
             which read its attached files; ``None`` leaves them out.
         change_environment: Stores the chat's new folder or repository
             binding for ``set_environment``; ``None`` leaves the tool out.
+        save_setup: Saves a tool's ``wizard_state`` patch in a phone's turn
+            before the model reads the result; ``None`` for any other turn.
         cli_model: A ``<provider_id>/<model>`` host CLI pick: the turn runs on the
             user's own coding CLI instead of Pi, and ``lm`` is unused.
         cli_settings: The composer's options and files for a host CLI turn, or ``None``.
@@ -7103,6 +7166,7 @@ async def _drive_generalist_agent(
         # One per turn, shared across every wrapper, so a later call sees the
         # wizard fields an earlier call wrote this turn.
         authoring_flag = _TurnAuthoringFlag()
+        authoring_flag.save_setup = save_setup
         authoring_flag.away = (
             away
             or follow_up is not None
@@ -8454,6 +8518,7 @@ async def run_generalist_agent(
     auto_review_send: Callable[[dict[str, Any]], bytes] | None = None,
     file_tools: list[dspy.Tool] | None = None,
     change_environment: Callable[[dict[str, Any] | None], dict[str, Any]] | None = None,
+    save_setup: Callable[[dict[str, Any]], Awaitable[dict[str, Any] | None]] | None = None,
     cli_settings: CliTurnSettings | None = None,
     context_window: int | None = None,
     max_output_tokens: int | None = None,
@@ -8549,6 +8614,7 @@ async def run_generalist_agent(
         file_tools: The chat's tools that read its attached files, or ``None``.
         change_environment: Stores the chat's new binding for
             ``set_environment``, or ``None``.
+        save_setup: Saves the setup patches of a phone's turn, or ``None``.
         cli_settings: The composer's options and files for a host CLI turn;
             other turns ignore it.
         context_window: The model's context window, or ``None`` when unknown.
@@ -8700,6 +8766,7 @@ async def run_generalist_agent(
             auto_review=reviewer,
             file_tools=file_tools,
             change_environment=change_environment,
+            save_setup=save_setup,
             cli_model=cli_model,
             cli_settings=cli_settings,
             context_window=context_window,

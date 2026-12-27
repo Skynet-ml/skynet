@@ -187,6 +187,27 @@ def late_work_runs(session: Session, conversation_id: str) -> bool:
     return any(_is_fresh(value) for value in session.scalars(beats))
 
 
+def oldest_late_reply(session: Session, conversation_id: str) -> datetime | None:
+    """Find the oldest reply that a subagent of :func:`late_work_runs` can still change.
+
+    Args:
+        session: The open session.
+        conversation_id: The chat.
+
+    Returns:
+        The reply's time, or ``None`` when no subagent works.
+    """
+    # The Mac app has no fresh beats, so there each reply with a beat counts while a subagent works.
+    works_here = bool(open_late_calls(conversation_id))
+    beat = AgentMessageModel.router_metadata[_BEAT_KEY].as_string()
+    replies = session.execute(
+        select(AgentMessageModel.created_at, beat).where(
+            AgentMessageModel.conversation_id == conversation_id, beat.is_not(None)
+        )
+    )
+    return min((at for at, value in replies if works_here or _is_fresh(value)), default=None)
+
+
 def with_lost_ends(
     calls: Sequence[dict[str, Any]] | None, metadata: Any, live: Iterable[str]
 ) -> list[dict[str, Any]] | None:
