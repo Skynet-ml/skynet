@@ -513,11 +513,66 @@ struct RunDetailModelTests {
         let files = try #require(model.state.files.value)
         #expect(files.files.map(\.path) == ["app/main.py", "notes.md"])
         #expect(files.isComplete)
-        #expect(await model.content(of: files.files[0]) == .success(.text("import os\nRATE = 2\n")))
+        await open(files.files[0], in: model)
+        #expect(model.state.opened?.content.value == .text("import os\nRATE = 2\n"))
         #expect(server.requests.last == "GET /optimizations/run-1/repository/file?path=app%2Fmain.py")
         let count = server.requests.count
-        #expect(await model.content(of: files.files[1]) == .success(.text("faster\n")))
+        await open(files.files[1], in: model)
+        #expect(model.state.opened?.content.value == .text("faster\n"))
         #expect(server.requests.count == count)
+        // The list is there, so the next look at it needs no request.
+        await model.loadFiles()
+        #expect(server.requests.count == count)
+        await model.loadFiles(again: true)
+        #expect(server.requests.count == count + 1)
+    }
+
+    @Test func aRunThatStayedAtItsStartShowsTheRepository() async {
+        server.answer = {
+            $0.target.contains("/repository/")
+                ? .ok(RunFixtures.tree)
+                : .ok(#"{"optimization_id":"run-1","status":"success","username":"dana","blackbox_result":{"best_candidate":""}}"#)
+        }
+        let model = RunDetailModel(runID: "run-1", connection: server, me: "dana", pace: clock.pace)
+        await model.refresh()
+        await model.loadFiles()
+        #expect(model.state.files.value?.changed.isEmpty == true)
+        #expect(model.state.files.value?.unchanged.map(\.path) == ["app/main.py"])
+    }
+
+    @Test func aLateAnswerDoesNotReplaceTheFileOpenedNow() async {
+        let (first, second) = (RunFiles.File(path: "a.txt", change: nil), RunFiles.File(path: "b.txt", change: nil))
+        let gate = RunsGate()
+        server.answer = { request in
+            if request.target.hasSuffix("a.txt") { await gate.pass() }
+            return .ok(#"{"content":"\#(request.target.suffix(5))"}"#)
+        }
+        let model = RunDetailModel(runID: "run-1", connection: server, me: "dana", pace: clock.pace)
+        model.open(first)
+        #expect(model.state.opened == .init(file: first, content: RunPart(isLoading: true)))
+        await runsEventually("request") { gate.isReached }
+        await open(second, in: model)
+        gate.open()
+        await runsSettle()
+        #expect(model.state.opened?.file == second)
+        #expect(model.state.opened?.content.value == .text("b.txt"))
+    }
+
+    @Test func aFileThatDidNotLoadCanLoadAgain() async {
+        let file = RunFiles.File(path: "a.txt", change: nil)
+        let model = RunDetailModel(runID: "run-1", connection: server, me: "dana", pace: clock.pace)
+        await open(file, in: model)
+        #expect(model.state.opened?.content == RunPart(failure: .unreachable))
+        await runsSettle()
+        #expect(server.requests.count == 1)
+        server.answer = { _ in .ok(#"{"too_large":true}"#) }
+        await open(file, in: model)
+        #expect(model.state.opened?.content == RunPart(value: .tooLarge))
+    }
+
+    private func open(_ file: RunFiles.File, in model: RunDetailModel) async {
+        model.open(file)
+        await runsEventually("the file loads") { model.state.opened?.content.isLoading == false }
     }
 
     @Test func aRefusedFileListStillShowsTheChangedFiles() async {
@@ -530,6 +585,9 @@ struct RunDetailModelTests {
         #expect(model.state.files.value?.files.count == 2)
         #expect(model.state.files.value?.isComplete == false)
         #expect(model.state.files.failure == .refused(status: 403, code: "auth.phone_route_not_allowed"))
+        #expect(model.state.files.failure?.canRetry == false)
+        await runsSettle()
+        #expect(server.requests.filter { $0.contains("/repository/") }.count == 1)
     }
 
     @Test func candidatePagesHaveNoRepeat() async {

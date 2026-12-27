@@ -10,6 +10,12 @@ public final class RunDetailModel {
         case idle, live, reconnecting, ended
     }
 
+    /// The file that the person opened last.
+    public struct OpenedFile: Sendable, Equatable {
+        public let file: RunFiles.File
+        public internal(set) var content = RunPart<RunFileContent>()
+    }
+
     public struct State: Sendable, Equatable {
         public internal(set) var phase = RunPhase.loading
         public internal(set) var run: RunDetail?
@@ -31,6 +37,7 @@ public final class RunDetailModel {
         public internal(set) var usage = RunPart<RunUsage>()
         public internal(set) var candidates = RunPart<[RunCandidate]>()
         public internal(set) var files = RunPart<RunFiles>()
+        public internal(set) var opened: OpenedFile?
         var log = RunLog()
 
         public var logLines: [RunLogLine] { log.lines }
@@ -72,6 +79,10 @@ public final class RunDetailModel {
     private var usageLoad = 0
     private var candidatesLoad = 0
     private var filesLoad = 0
+    /// The changes that `state.files` has.
+    private var filesChanges: [RunFileChange]?
+    private var openTask: Task<Void, Never>?
+    private var openLoad = 0
 
     public init(runID: String, connection: any RunsConnection, me: String, pace: RunPace = .live) {
         self.runID = runID
@@ -168,18 +179,41 @@ public final class RunDetailModel {
     }
 
     /// Loads the file list of the best version. The changed files show at once and need no request.
-    public func loadFiles() async {
-        guard case .changes(let changes)? = state.run?.best else { return }
+    ///
+    /// - Parameter again: Loads also a list that is complete. The list is at a fixed commit, so only the
+    ///   person can ask for this.
+    public func loadFiles(again: Bool = false) async {
+        let changes: [RunFileChange]
+        switch state.run?.best {
+        case .changes(let made): changes = made
+        case .startingPoint: changes = []
+        default: return
+        }
+        if filesChanges != changes {
+            filesChanges = changes
+            state.files.value = RunFiles(changes: changes)
+        } else if !again, state.files.value?.isComplete == true {
+            return
+        }
         filesLoad += 1
         let load = filesLoad
-        if state.files.value?.isComplete != true { state.files.value = RunFiles(changes: changes) }
         state.files.isLoading = true
         let result = await attempt { try await self.client.files(self.runID, changes: changes) }
         if load == filesLoad { Self.finish(&state.files, result) }
     }
 
-    public func content(of file: RunFiles.File) async -> Result<RunFileContent, RunFailure> {
-        await attempt { try await self.client.file(self.runID, file) }
+    /// Opens a file, or loads it again. The answer for a file that was open before is dropped.
+    public func open(_ file: RunFiles.File) {
+        openTask?.cancel()
+        openLoad += 1
+        let load = openLoad
+        state.opened = OpenedFile(file: file, content: RunPart(isLoading: true))
+        openTask = Task {
+            let result = await attempt { try await self.client.file(self.runID, file) }
+            guard load == openLoad, var opened = state.opened else { return }
+            Self.finish(&opened.content, result)
+            state.opened = opened
+        }
     }
 
     private func attempt<Value: Sendable>(

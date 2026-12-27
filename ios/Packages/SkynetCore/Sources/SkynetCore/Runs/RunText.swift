@@ -71,6 +71,30 @@ extension RunFailure {
     }
 }
 
+extension RunFailure {
+    /// The server does not open the route to the app, so another try gives the same answer.
+    public var canRetry: Bool {
+        if case .refused(403, _) = self { return false }
+        return true
+    }
+
+    public var fileListTextKey: String { canRetry ? textKey : "\(prefix)files.closed" }
+    public var fileTextKey: String { canRetry ? textKey : "\(prefix)file.closed" }
+}
+
+extension RunFileContent {
+    /// The text that takes the place of the file; `nil` when the file shows.
+    public var textKey: String? {
+        switch self {
+        case .text(let text): text.isEmpty ? "\(prefix)file.empty" : nil
+        case .binary: "mobile.content.diff.binary"
+        case .tooLarge: "\(prefix)file.too_large"
+        case .missing: "\(prefix)file.missing"
+        case .changeDoesNotFit: "\(prefix)file.no_fit"
+        }
+    }
+}
+
 /// Why a run stands still or ended early.
 ///
 /// The server has a stable value for a limit, a network stop and an interruption. For each other error
