@@ -137,6 +137,9 @@ _MAX_DETAIL_CHARS = 600
 _MAX_CHECKS = 100
 _READ_SECONDS = 60.0
 _NETWORK_SECONDS = 180.0
+# A commit must also work offline, so its question to the remote ends soon.
+_ASK_SECONDS = 8.0
+_DEFAULT_KEPT_SECONDS = 300.0
 _HOOK_SECONDS = 300.0
 _STOP_SECONDS = 2.0
 
@@ -219,6 +222,8 @@ _LFS_POINTER = re.compile(
 _OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 # A remote address can hold a password, so its key is a keyed hash that nobody can guess from.
 _KEY = secrets.token_bytes(32)
+# (folder, remote key) -> when the remote last answered, and its default branch.
+_LIVE_DEFAULTS: dict[tuple[Path, str], tuple[float, str]] = {}
 
 
 class GitActionError(RuntimeError):
@@ -744,11 +749,27 @@ def _open(folder: str | os.PathLike[str]) -> _Repo:
     own = f"branch.{repo.branch}."
     repo.pull = _remote(repo, (f"{own}remote",), push=False)
     repo.push = _remote(repo, (f"{own}pushremote", "remote.pushdefault", f"{own}remote"), push=True)
+    # The remote knows better than the note, so its answer comes first.
+    if _default_is_fresh(repo):
+        repo.defaults = (_LIVE_DEFAULTS[(root, repo.remote_key)][1],)
     for name in dict.fromkeys(remote.name for remote in (repo.push, repo.pull) if remote):
         default = _git(root, "symbolic-ref", "-q", f"refs/remotes/{name}/HEAD")
         if default.code == 0 and default.text.startswith(f"refs/remotes/{name}/"):
             repo.defaults += (default.text.removeprefix(f"refs/remotes/{name}/"),)
     return repo
+
+
+def _default_is_fresh(repo: _Repo) -> bool:
+    """Tell whether the remote gave its default branch a short time ago.
+
+    Args:
+        repo: The repository, with its remotes.
+
+    Returns:
+        False also when the folder or a remote address is another one.
+    """
+    kept = _LIVE_DEFAULTS.get((repo.root, repo.remote_key))
+    return kept is not None and time.monotonic() - kept[0] < _DEFAULT_KEPT_SECONDS
 
 
 def _fold(name: str) -> str:
@@ -771,11 +792,12 @@ def _default_problem(repo: _Repo, branch: str) -> str | None:
         branch: The branch.
 
     Returns:
-        ``default_branch``, ``default_branch_unknown`` for a usual default name when no remote tells it, or ``None``.
+        ``default_branch``, ``default_branch_unknown`` for a usual default name when no default is known, or ``None``.
     """
-    if repo.defaults:
-        return "default_branch" if _fold(branch) in map(_fold, repo.defaults) else None
-    return "default_branch_unknown" if _fold(branch) in ("main", "master") else None
+    # A clone keeps its old note after the remote renames the default branch, so the usual names always count.
+    if _fold(branch) not in {"main", "master", *map(_fold, repo.defaults)}:
+        return None
+    return "default_branch" if repo.defaults else "default_branch_unknown"
 
 
 def _refuse_default(repo: _Repo, branch: str) -> None:
@@ -1365,9 +1387,18 @@ def commit_files(
         raise GitActionError("nothing_to_commit")
     if len(files) > MAX_COMMIT_FILES:
         raise GitActionError("too_large")
-    located = _locate(folder)
+    before = _open(folder)
+    branch, _ = _check(before, expected)
+    _refuse_default(before, branch)
+    if not _default_is_fresh(before):
+        try:
+            _ask_remote(before, *_connection(before, before.push or before.pull), branch, _ASK_SECONDS)
+        except GitActionError as error:
+            # Without an answer, the note of the folder and the usual names decide.
+            if error.code == "default_branch":
+                raise
     with (
-        _index_lock(located) as write_index,
+        _index_lock(before) as write_index,
         tempfile.TemporaryDirectory(prefix="skynet-git-") as private,
     ):
         repo = _open(folder)
@@ -1558,37 +1589,42 @@ def _connection(repo: _Repo, remote: _Remote | None) -> tuple[str, tuple[tuple[s
     return name, tuple(settings)
 
 
-def _remote_heads(
-    repo: _Repo, name: str, settings: tuple[tuple[str, str], ...], branch: str
-) -> tuple[str | None, str | None]:
-    """Ask the remote for its default branch and for the commit of one branch.
+def _ask_remote(
+    repo: _Repo, name: str, settings: tuple[tuple[str, str], ...], branch: str, seconds: float = _NETWORK_SECONDS
+) -> str | None:
+    """Ask the remote for the commit of a branch, and stop when the branch is the remote's default branch.
+
+    The default branch is kept for a short time, for the next status and commit.
 
     Args:
         repo: The repository.
         name: The remote's name from :func:`_connection`.
         settings: Its settings.
         branch: The branch.
+        seconds: The time limit.
 
     Returns:
-        The default branch and the commit, each ``None`` when the remote does not have it.
+        The commit, or ``None`` when the remote does not have the branch.
 
     Raises:
-        GitActionError: When the remote does not answer.
+        GitActionError: When the remote does not answer, or the branch is its default branch.
     """
     ref = f"refs/heads/{branch}"
-    done = _git(
-        repo.root, "ls-remote", "--symref", name, "HEAD", ref, writes=True, settings=settings, seconds=_NETWORK_SECONDS
-    )
+    question = ("ls-remote", "--symref", name, "HEAD", ref)
+    done = _git(repo.root, *question, writes=True, settings=settings, seconds=seconds)
     if done.code != 0:
         raise _network_failure(done, repo.root)
-    default = commit = None
+    commit = None
     for line in done.text.splitlines():
         value, _, found = line.partition("\t")
         if found == "HEAD" and value.startswith("ref: refs/heads/"):
             default = value.removeprefix("ref: refs/heads/")
+            _LIVE_DEFAULTS[(repo.root, repo.remote_key)] = (time.monotonic(), default)
+            repo.defaults = (default, *repo.defaults)
         elif found == ref:
             commit = value
-    return default, commit
+    _refuse_default(repo, branch)
+    return commit
 
 
 def pull(folder: str | os.PathLike[str], expected: Expected) -> ActionResult:
@@ -1654,11 +1690,7 @@ def push(folder: str | os.PathLike[str], expected: Expected) -> ActionResult:
     branch, commit = _check(repo, expected)
     _refuse_default(repo, branch)
     name, settings = _connection(repo, repo.push)
-    default, present = _remote_heads(repo, name, settings, branch)
-    if default is not None:
-        # The folder's own note of the default branch can be old.
-        repo.defaults += (default,)
-        _refuse_default(repo, branch)
+    present = _ask_remote(repo, name, settings, branch)
     if present == commit:
         return ActionResult(branch, commit, changed=False)
     options = ("--porcelain", "--no-force", "--no-follow-tags", "--recurse-submodules=no", "--no-signed")
@@ -1757,11 +1789,7 @@ def open_pull_request(
         if base == branch:
             raise GitActionError("same_branch")
     repository = _github_repository(repo)
-    default, present = _remote_heads(repo, *_connection(repo, repo.push), branch)
-    if default is not None:
-        repo.defaults += (default,)
-        _refuse_default(repo, branch)
-    if present != commit:
+    if _ask_remote(repo, *_connection(repo, repo.push), branch) != commit:
         raise GitActionError("not_pushed")
     try:
         opened = git_access.open_pull_request(

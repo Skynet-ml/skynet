@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import socket
 import subprocess
 import time
 from collections.abc import Callable
@@ -201,6 +202,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Folder:
     home.mkdir()
     (home / ".gitconfig").write_text("[user]\n\tname = Test\n\temail = test@example.invalid\n")
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(git_actions, "_LIVE_DEFAULTS", {})
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(home / ".gitconfig"))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -573,6 +575,8 @@ def test_an_unknown_default_branch_refuses_the_usual_names(repo: _Folder) -> Non
     """Without a note of the default branch, ``main`` is refused with its own code and ``work`` is not."""
     repo.run("remote", "set-head", "origin", "--delete")
     repo.write("a.txt", "two\n")
+    # A remote that does not answer: else it tells its default branch.
+    repo.run("remote", "set-url", "origin", str(repo.base / "gone.git"))
     repo.commit("a.txt")
     repo.run("switch", "-q", "main")
     repo.write("b.txt", "two\n")
@@ -583,13 +587,93 @@ def test_an_unknown_default_branch_refuses_the_usual_names(repo: _Folder) -> Non
 def test_push_asks_the_remote_for_its_default_branch(repo: _Folder) -> None:
     """An old note of the default branch does not open the real one."""
     repo.run("push", "-q", "origin", "work")
-    repo.run("symbolic-ref", "HEAD", "refs/heads/work", cwd=repo.remote)
     repo.write("a.txt", "two\n")
     repo.commit("a.txt")
+    repo.run("symbolic-ref", "HEAD", "refs/heads/work", cwd=repo.remote)
 
     _refused("default_branch", lambda: git_actions.push(repo.path, repo.seen()))
 
     assert repo.run("rev-parse", "work", cwd=repo.remote) == repo.run("rev-parse", "main")
+
+
+@pytest.mark.parametrize("note", ["refs/remotes/origin/old", None])
+def test_commit_asks_the_remote_for_its_default_branch(
+    repo: _Folder, monkeypatch: pytest.MonkeyPatch, note: str | None
+) -> None:
+    """An old or missing note does not open the real default branch, and the answer is kept for a short time.
+
+    Args:
+        repo: The clone.
+        monkeypatch: Pytest monkeypatch.
+        note: The local note of the default branch.
+    """
+    repo.run("push", "-q", "origin", "work")
+    repo.run("symbolic-ref", "HEAD", "refs/heads/work", cwd=repo.remote)
+    repo.run("remote", "set-head", "origin", "--delete")
+    if note:
+        repo.run("symbolic-ref", "refs/remotes/origin/HEAD", note)
+    repo.write("a.txt", "two\n")
+    before = repo.run("rev-parse", "HEAD")
+    assert not repo.status().on_default_branch
+
+    _refused("default_branch", lambda: repo.commit("a.txt"))
+
+    assert repo.run("rev-parse", "HEAD") == before
+    status = repo.status()
+    assert (status.default_branch, status.on_default_branch) == ("work", True)
+    repo.run("symbolic-ref", "HEAD", "refs/heads/main", cwd=repo.remote)
+    _refused("default_branch", lambda: repo.commit("a.txt"))
+    monkeypatch.setattr(git_actions, "_DEFAULT_KEPT_SECONDS", 0.0)
+    assert repo.commit("a.txt").changed
+
+
+@pytest.mark.parametrize("name", ["main", "master"])
+def test_the_usual_default_names_are_refused_next_to_an_old_note(repo: _Folder, name: str) -> None:
+    """The remote does not answer, and the note names another branch.
+
+    Args:
+        repo: The clone.
+        name: The present branch.
+    """
+    repo.run("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/old")
+    repo.run("remote", "set-url", "origin", str(repo.base / "gone.git"))
+    repo.run("switch", "-qC", name)
+    repo.write("a.txt", "two\n")
+    assert repo.status().on_default_branch
+
+    _refused("default_branch", lambda: repo.commit("a.txt"))
+    _refused("default_branch", lambda: git_actions.push(repo.path, repo.seen()))
+
+
+def test_commit_works_when_the_remote_does_not_answer(repo: _Folder, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing or silent remote does not stop a commit for long."""
+    for name in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(git_actions, "_ASK_SECONDS", 1.0)
+    repo.run("remote", "set-url", "origin", str(repo.base / "gone.git"))
+    repo.write("a.txt", "two\n")
+    assert repo.commit("a.txt").changed
+
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        repo.run("remote", "set-url", "origin", f"http://127.0.0.1:{silent.getsockname()[1]}/a.git")
+        repo.write("a.txt", "three\n")
+        started = time.monotonic()
+        assert repo.commit("a.txt").changed
+    assert 0.9 < time.monotonic() - started < 15
+
+
+def test_a_file_that_is_the_same_after_its_filter_makes_no_commit(repo: _Folder) -> None:
+    """The status runs no filter and shows the file, but the commit finds no change."""
+    repo.run("config", "filter.lower.clean", "tr A-Z a-z")
+    repo.run("config", "filter.lower.smudge", "tr a-z A-Z")
+    (repo.path / ".git/info/attributes").write_text("a.txt filter=lower\n")
+    repo.write("a.txt", "ONE\n")
+    before = repo.run("rev-parse", "HEAD")
+    assert [file.path for file in repo.status().files] == ["a.txt"]
+
+    _refused("nothing_to_commit", lambda: repo.commit("a.txt"))
+
+    assert repo.run("rev-parse", "HEAD") == before
 
 
 def _detach(repo: _Folder) -> None:
