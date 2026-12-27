@@ -1120,23 +1120,7 @@ def test_the_answers_fit_the_message_list(repo: _Folder) -> None:
 def test_the_phone_gets_one_reason_for_each_refusal() -> None:
     """The reasons are short codes, and a code that the phone does not know keeps its message."""
     assert git_actions.REASONS.keys() <= git_actions.MESSAGES.keys()
-    assert set(git_actions.REASONS.values()) == {
-        "agent_works",
-        "branch_exists",
-        "changed",
-        "conflicts",
-        "default_branch",
-        "detached",
-        "host_unreachable",
-        "not_fast_forward",
-        "not_on_github",
-        "not_signed_in",
-        "private_file",
-        "push_refused",
-        "rejected",
-    }
-    for code in git_actions.MESSAGES:
-        protocol._check(GitActionError(code).reason, protocol.WORD)
+    assert {GitActionError(code).reason for code in git_actions.MESSAGES} == set(protocol.REASONS["git"])
     for code in ("hook_failed", "hook_timeout", "hooks_changed", "pull_request_exists", "fork_not_supported"):
         assert GitActionError(code).reason == code
 
@@ -2373,6 +2357,74 @@ async def test_an_agent_in_the_folder_closes_commit_and_switch(desk: _Desk, monk
     assert desk.repo.run("rev-list", "--count", "main..HEAD") == "0"
 
 
+async def test_a_queued_message_that_starts_stops_a_commit_that_runs(desk: _Desk) -> None:
+    """The person lets the queue go on while a hook runs. The branch does not move under the agent."""
+    release = asyncio.Event()
+    desk.world.script = bridge_tests.holding(release)
+    named = {"client_turn_id": "1", "text": "one"}
+    sent = await desk.phone.ask("chats.send", named, chat=bridge_tests.CHAT)
+    await bridge_tests.put(desk.phone, "two")
+    await desk.phone.ask("chats.stop", chat=bridge_tests.CHAT, turn=sent["body"]["turn_id"])
+    await bridge_tests.until(lambda: bridge_tests.queue_of(desk.world).held)
+    async with asyncio.timeout(10):
+        while (await desk.ask("status"))["body"]["agent_works"]:  # noqa: ASYNC110 - no event tells its end
+            await asyncio.sleep(0.05)
+    started, go = desk.repo.base / "started", desk.repo.base / "go"
+    desk.repo.hook("pre-commit", f"touch '{started}'; while [ ! -e '{go}' ]; do sleep 0.05; done")
+    await desk.allow_hooks()
+    desk.repo.write("a.txt", "two\n")
+    before = desk.repo.run("rev-parse", "HEAD")
+    asked = asyncio.create_task(desk.commit("a.txt"))
+    await bridge_tests.until(started.exists)
+    try:
+        # The task of the commit reads the answers now.
+        desk.phone.command("chats.resume_queue", chat=bridge_tests.CHAT)
+        await desk.world.turn()
+    finally:
+        go.touch()
+
+    assert (await asked)["reason"] == "agent_works"
+
+    assert desk.repo.run("rev-parse", "HEAD") == before
+    assert desk.repo.run("status", "--porcelain") == " M a.txt"
+    release.set()
+
+
+async def test_a_stopped_agent_that_still_works_counts(desk: _Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stream of the turn is over, but its CLI ignores the stop.
+
+    Args:
+        desk: The phone with its folder.
+        monkeypatch: Pytest monkeypatch.
+    """
+    monkeypatch.setattr("core.async_tasks.CANCEL_WAIT_SECONDS", 0.05)
+    done = asyncio.Event()
+
+    async def stubborn(*_given: Any) -> Any:
+        """Work on after the stop."""
+        yield bridge_tests.TextDelta("working")
+        while not done.is_set():
+            with contextlib.suppress(asyncio.CancelledError):
+                await done.wait()
+
+    desk.world.script = stubborn
+    window = desk.world.desk()
+    turn = await desk.world.turn()
+    await bridge_tests.until(lambda: "working" in window.text)
+    desk.repo.write("a.txt", "two\n")
+    turn.stop()
+    try:
+        await window.task
+        # Only the turn list of phone control knows it now.
+        assert not turn.over.is_set()
+        monkeypatch.setattr(git_handler.chat_turns, "may_run", lambda _row: False)
+        assert (await desk.commit("a.txt"))["reason"] == "agent_works"
+    finally:
+        done.set()
+    await bridge_tests.until(turn.over.is_set)
+    assert (await desk.commit("a.txt"))["code"] == "ok"
+
+
 async def test_the_repository_of_a_chat_below_the_approved_folder(desk: _Desk, tmp_path: Path) -> None:
     """With a chat id, the phone reaches the repository of this chat, and nothing above the approved folder."""
     parent = tmp_path / "many"
@@ -2478,6 +2530,13 @@ async def test_no_text_of_git_reaches_the_phone_or_the_log(desk: _Desk, caplog: 
     desk.repo.write("a.txt", "two\n")
     failed = await desk.commit("a.txt")
     assert (failed["reason"], failed["message"]) == ("hook_failed", git_actions.MESSAGES["hook_failed"])
+    # A repeat gets the fixed message too, but the path of a file stays out of the log.
+    assert desk.row("commit").message == failed["message"]
+    chosen = {**await desk.seen(), "files": await desk.chosen("a.txt"), "message": "x"}
+    desk.repo.write("a.txt", "three\n")
+    late = await desk.ask("commit", chosen)
+    assert late["message"].endswith("a.txt")
+    assert (desk.row("commit").reason, desk.row("commit").message) == ("changed", None)
     assert marker not in str([refused, lost, failed])
     assert marker not in caplog.text
     assert marker not in str([vars(row) for row in desk.world.rows(RemoteControlCommandModel)])

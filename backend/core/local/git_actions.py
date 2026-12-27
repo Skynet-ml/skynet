@@ -1562,9 +1562,9 @@ def switch_branch(
     target = next((found.commit for found in _refs(repo, "refs/heads/") if found.name == name), None)
     if target is None:
         raise GitActionError("branch_not_found")
+    _refuse_new_programs(repo.root, commit, target)
     if agent_works():
         raise GitActionError("agent_working")
-    _refuse_new_programs(repo.root, commit, target)
     # Git takes only the name here, and another program can move the branch.
     if _git(repo.root, "rev-parse", "-q", "--verify", f"refs/heads/{name}").text != target:
         raise GitActionError("state_changed")
@@ -2048,10 +2048,10 @@ def pull(folder: str | os.PathLike[str], expected: Expected, agent_works: AgentC
     if _git(root, "merge-base", "--is-ancestor", commit, new).code != 0:
         raise GitActionError("diverged")
     _check(_open(folder), expected)
+    _refuse_new_programs(root, commit, new)
     # The fetch can take minutes.
     if agent_works():
         raise GitActionError("agent_working")
-    _refuse_new_programs(root, commit, new)
     # These win over ``branch.<name>.mergeOptions`` and ``merge.autoStash``.
     options = ("--ff-only", "--no-squash", "--commit", "--no-autostash", "--no-overwrite-ignore", "--no-stat")
     done = _git_without_hooks(repo, "merge", *options, new)

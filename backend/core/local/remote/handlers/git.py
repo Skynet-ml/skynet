@@ -27,7 +27,7 @@ from ...chat_providers import kept_clis
 from ...git_actions import Expected, GitActionError, to_answer
 from .. import git_approvals
 from ..policy import LimitError, Limits, _holds, chat_folders
-from .base import CommandContext, GroupHandler, Run
+from .base import CommandContext, FixedText, GroupHandler, Run
 
 logger = logging.getLogger(__name__)
 
@@ -174,7 +174,9 @@ class Handler(GroupHandler):
                 refused: dict[str, Any] = {}
                 if error.reason == "changed":
                     refused = self._new_status(folder, body["folder_id"])
-                return Result(Code.FAILED, refused, reason=error.reason, message=str(error))
+                # Only a text without the path of a file may go into the log.
+                message = str(error) if error.detail else FixedText(error)
+                return Result(Code.FAILED, refused, reason=error.reason, message=message)
             _check_place(folder, approved)
             if "changed" in answer:
                 context.detail.update(branch=answer["branch"], commit=answer["commit"])

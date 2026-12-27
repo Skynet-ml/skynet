@@ -1,7 +1,7 @@
 """add the approved Git programs of phone control
 
 Revision ID: d6e1a4c7b392
-Revises: b9d4f2a8e375
+Revises: e3a6c8f1b204
 Create Date: 2026-12-27 18:00:00.000000
 
 The digest of the Git hooks and programs that the person approved for a phone
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "d6e1a4c7b392"
-down_revision: str | None = "b9d4f2a8e375"
+down_revision: str | None = "e3a6c8f1b204"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
