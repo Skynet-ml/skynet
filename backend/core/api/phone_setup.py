@@ -152,6 +152,22 @@ def _guarded_parts(values: Mapping[str, str]) -> dict[str, Any]:
     return {name: part for name, part in parts.items() if part}
 
 
+def check_phone_patch(patch: Mapping[str, Any]) -> None:
+    """Refuse a wizard patch from a phone turn that holds a credential or an endpoint.
+
+    The other parts that a phone may not add have no field in a patch.
+
+    Args:
+        patch: The ``wizard_state`` patch of ``POST /wizard/update``.
+
+    Raises:
+        DomainError: 403 ``auth.phone_route_not_allowed`` for such a model config.
+    """
+    for name in ("model_config", "reflection_model_config"):
+        if _safe_model(patch.get(name)) != patch.get(name):
+            raise DomainError("auth.phone_route_not_allowed", status=403)
+
+
 def check_phone_draft(values: Mapping[str, str], stored: Mapping[str, str]) -> None:
     """Refuse a save from a phone that adds a credential or a part that a phone may not use.
 

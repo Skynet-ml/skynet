@@ -57,6 +57,7 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # Models and engines.
         ("GET", "/models"),
         ("GET", "/models/logos/{slug}"),
+        ("GET", "/models/for-agent"),
         ("GET", "/optimizers"),
         ("GET", "/blackbox/engines"),
         # Run setup (SKY-1718). ``phone_setup`` limits what a phone reads from a draft and writes to it.
@@ -66,6 +67,8 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/wizard/setup-draft/review"),
         ("POST", "/wizard/setup-draft/submit"),
         ("POST", "/agent/optimization/start"),
+        # The setup agent's write tool. It stores nothing: the phone saves the patch with the draft.
+        ("POST", "/wizard/update"),
         # A phone gets only the person's own datasets.
         ("GET", "/datasets/library"),
         ("GET", "/datasets/library/{dataset_id}"),

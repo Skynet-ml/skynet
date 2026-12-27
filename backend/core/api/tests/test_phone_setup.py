@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import secrets
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,8 +17,9 @@ from sqlalchemy.orm import Session
 from core.api.auth import get_authenticated_user, refuse_phone_off_list
 from core.api.errors import DomainError
 from core.api.mcp_mount import _fastmcp_openapi_components, mount_mcp_on_app
+from core.api.model_catalog import CatalogModel
 from core.api.phone_setup import WIZARD_SCREEN_KEY, WIZARD_SESSION_KEY
-from core.api.routers import desktop_link
+from core.api.routers import desktop_link, models
 from core.api.routers.agent_tabs import create_agent_tabs_router
 from core.api.routers.dataset_library import create_dataset_library_router
 from core.api.routers.desktop_link import create_desktop_link_router
@@ -371,8 +373,17 @@ def test_another_client_keeps_its_lease_from_a_phone(phone: _Phone) -> None:
         assert phone.call(method, url, params={"conversation_id": "bob-chat"}).status_code == 404
 
 
-async def test_the_setup_tools_of_a_phone_turn_meet_the_list(phone: _Phone, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The tools of the open routes answer a phone turn, and each other setup tool is refused."""
+@pytest.fixture
+def tools(phone: _Phone, monkeypatch: pytest.MonkeyPatch) -> Client:
+    """Give the agent tools of a phone chat's turn, which call the routes with the phone's bearer.
+
+    Args:
+        phone: The phone.
+        monkeypatch: Gives the turn's bearer to the in-process server, and a small model catalog.
+
+    Returns:
+        The client of the server that the app mounts.
+    """
     built: list[FastMCP] = []
     real = FastMCP.from_openapi
 
@@ -381,25 +392,113 @@ async def test_the_setup_tools_of_a_phone_turn_meet_the_list(phone: _Phone, monk
         built.append(real(**kwargs))
         return built[-1]
 
+    row = CatalogModel(value="openrouter/acme/large", label="Large", provider="openrouter", is_strongest=True)
+    monkeypatch.setattr(models, "get_catalog_cached", lambda: SimpleNamespace(models=[row]))
     monkeypatch.setattr(FastMCP, "from_openapi", record)
     monkeypatch.setattr(_fastmcp_openapi_components, "get_http_headers", lambda *_args, **_kwargs: phone.headers)
     app: Any = phone.client.app
     app.openapi_schema = None
     mount_mcp_on_app(app)
+    return Client(built[0])
+
+
+async def test_the_setup_tools_of_a_phone_turn_meet_the_list(tools: Client) -> None:
+    """The tools of the open routes answer a phone turn, and each other setup tool is refused."""
     opened = {
         "start_optimization": _CHAT,
         "optimizer_catalog_optimizers_get": {"data_mode": "single"},
         "blackbox_engines_blackbox_engines_get": {},
         "list_datasets_for_agent": {"include_usage": False},
+        "update_wizard_state": {"task_objective": "x"},
+        "list_models_for_agent": {},
     }
     closed = {
         "launch_optimization": _CHAT,
         "open_tab": {**_CHAT, "kind": "setup"},
-        "update_wizard_state": {"task_objective": "x"},
-        "list_models_for_agent": {},
+        "discover_models_models_discover_post": {"base_url": "https://x.example.com"},
     }
-    async with Client(built[0]) as tools:
+    async with tools:
         for name, arguments in (opened | closed).items():
             result = await tools.call_tool(name, arguments, raise_on_error=False)
             assert result.is_error is (name in closed), (name, result.content)
             assert ("auth.phone_route_not_allowed" in str(result.content)) is (name in closed), name
+
+
+async def test_a_phone_chat_sets_up_and_starts_a_run(phone: _Phone, tools: Client) -> None:
+    """The agent's tools write the fields, the phone saves them, the review shows them and the submit starts the run."""
+    code = "def score(repo_path, case=None):\n    return 1.0\n"
+    async with tools:
+        await tools.call_tool("start_optimization", _CHAT)
+        listed = (await tools.call_tool("list_models_for_agent", {})).structured_content
+        assert listed is not None
+        fields = {"name", "provider", "supports_thinking", "supports_vision", "max_input_tokens", "recommended_for"}
+        assert [set(row) for row in listed["models"]] == [fields]
+        call = {
+            "job_name": "Phone run",
+            "task_objective": "Make the build faster.",
+            "repository": "example/site",
+            "repo_branch": "dev",
+            "optimizer_choice": "gepa",
+            "reflection_model_config": {"name": listed["models"][0]["name"]},
+            "metric_code": code,
+        }
+        patch = (await tools.call_tool("update_wizard_state", call)).structured_content
+        assert patch is not None
+    written = patch["wizard_state"]
+    assert written == call
+
+    # The phone puts the patch into the draft that the start tool stored.
+    state = _draft_state(phone.call("GET", _DRAFT, params=_CHAT))
+    state["meta"]["name"] = written["job_name"]
+    state["task"]["objective"] = written["task_objective"]
+    state["task"]["repo"] |= {"repository": written["repository"], "branch": written["repo_branch"]}
+    state["optimizer"] |= {"choice": written["optimizer_choice"], "reflectionModel": written["reflection_model_config"]}
+    state["workspace"]["metricCode"] = written["metric_code"]
+    assert phone.save(state).json()["changed"] is True
+
+    review = phone.call("GET", f"{_DRAFT}/review", params=_CHAT).json()
+    shown = {name: review[name] for name in ("name", "goal", "repository", "branch", "engine", "ready")}
+    assert shown == {
+        "name": "Phone run",
+        "goal": "Make the build faster.",
+        "repository": "example/site",
+        "branch": "dev",
+        "engine": "gepa",
+        "ready": True,
+    }
+    assert (review["models"][0]["name"], review["metric"]["text"]) == ("openrouter/acme/large", code)
+    submit = {
+        **_CHAT,
+        "revision": review["revision"],
+        "max_cost_cents": 20,
+        "payments": [{"role": "reflection_model", "token_source": "managed"}],
+    }
+    run = phone.call("POST", f"{_DRAFT}/submit", json=submit, headers={"Idempotency-Key": "k"})
+    assert (run.status_code, run.json()["name"]) == (201, "Phone run"), run.text
+    assert phone.setup.api.count(JobModel) == 1
+
+
+@pytest.mark.parametrize("field", ["model_config", "reflection_model_config"])
+@pytest.mark.parametrize(
+    "secret",
+    [{"base_url": f"https://{_MARK}"}, {"extra": {"api_key": _MARK}}, {"extra": {"nested": {"access_token": _MARK}}}],
+)
+def test_a_phone_patch_takes_no_credential_and_no_endpoint(phone: _Phone, field: str, secret: dict[str, Any]) -> None:
+    """The write tool follows the rule of the draft save for a phone, and answers the web as before."""
+    body = {field: {"name": "openai/gpt", **secret}}
+    refused = phone.call("POST", "/wizard/update", json=body)
+    assert (refused.status_code, _code(refused)) == REFUSED
+    assert _MARK not in refused.text
+    for headers in (phone.other, {}):
+        assert phone.client.post("/wizard/update", json=body, headers=headers).json()["wizard_state"][field]
+    plain = {field: {"name": "openai/gpt", "extra": {"top_p": 1}}}
+    assert phone.call("POST", "/wizard/update", json=plain).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "extra", [{"localPath": "/Users/alice"}, {"proposer": {"subscription_cli": "claude-code"}}, {"secrets": []}]
+)
+def test_a_phone_patch_has_no_field_for_a_part_of_another_app(phone: _Phone, extra: dict[str, Any]) -> None:
+    """An unknown field of the write tool never reaches its patch."""
+    answer = phone.call("POST", "/wizard/update", json={"task_objective": "x", **extra})
+    assert answer.json() == {"wizard_state": {"task_objective": "x"}}
