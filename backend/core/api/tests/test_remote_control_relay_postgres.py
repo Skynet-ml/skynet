@@ -233,14 +233,15 @@ async def test_a_phone_removed_on_the_web_is_closed_and_named(
 
 
 async def test_a_silent_database_closes_the_streams(home: Home) -> None:
-    """No answer for 5 seconds ends each stream, and the devices can connect again after it."""
+    """A check with no answer for 5 seconds ends each stream, and the devices can connect again after it."""
     computer, phone = await _streams_on(home, home.first)
     with home.engine.connect() as blocker:
         blocker.execute(text("LOCK TABLE remote_computers IN ACCESS EXCLUSIVE MODE"))
         started = time.monotonic()
-        codes = await asyncio.gather(computer.next("closed", 6), phone.next("closed", 6))
+        codes = await asyncio.gather(computer.next("closed", 9), phone.next("closed", 9))
         assert codes == [{"code": "remote.unavailable"}] * 2
-        assert time.monotonic() - started < 5.5
+        # At most 3 seconds until the next check, and then its 5 seconds.
+        assert 4.9 < time.monotonic() - started < 8.5
         blocker.rollback()
     computer = await home.computer(home.first, computer.last_id)
     assert (await computer.next("ready"))["resumed"] is True
