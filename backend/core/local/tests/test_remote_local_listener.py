@@ -1453,7 +1453,7 @@ async def test_new_session_with_an_old_list_shows_no_limits(world: World) -> Non
 
 @with_port
 async def test_list_on_an_open_stream_renews_the_day(world: World, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
-    """The server sends the list again on the same connection, also an empty one, and the 24 hours start again."""
+    """The list comes again on the same connection, also an empty one, and the 24 hours start again."""
     now = [0.0]
     clocks = SimpleNamespace(monotonic=lambda: time.monotonic() + now[0], time=lambda: time.time() + now[0])
     monkeypatch.setattr(pairing, "time", clocks)

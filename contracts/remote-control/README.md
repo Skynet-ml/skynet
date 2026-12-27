@@ -225,7 +225,7 @@ is 24 hours old, or if none came since the app started, the computer runs no com
 `server_needed`, and is not in the log, so the same command id works later or on the other route. The connection stays
 open for these answers, but it sends no more events. A new session gets the lowest limits and no folder names in
 `remote.ready`. After the next list the computer ends a connection that missed something, and the phone connects again.
-The server sends the list again on an open connection, and each list starts the 24 hours again.
+On an open connection the computer reads the list again each hour, and each list starts the 24 hours again.
 
 **Two routes.** The log of command ids is the same for both routes. One command id runs one time.
 
