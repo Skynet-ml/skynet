@@ -445,7 +445,8 @@ class _InlineThinking:
         if self._state == "inside":
             self.thought += held
             return held, ""
-        return "", held
+        # A tool-call turn can carry the leftover closing tag and no other text.
+        return "", "" if held.strip() in {close for _, close in _THINK_TAGS} else held
 
 
 def _split_inline_thinking(text: str) -> tuple[str, str]:

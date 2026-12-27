@@ -147,6 +147,15 @@ async def test_native_route_drops_a_leading_closing_tag_with_no_opening_tag(tag:
     assert "".join(delta.get("content") or "" for delta in relayed) == "Answer"
 
 
+@pytest.mark.parametrize("tag", ["</mm:think>", "</think>", "</thinking>"])
+async def test_native_route_drops_a_closing_tag_that_is_the_whole_content(tag: str) -> None:
+    """A turn whose content is only the leftover tag shows no text."""
+    relayed = await _deltas(_DeltaNativeLM([Delta(reasoning_content="I need a."), Delta(content=tag)]))
+
+    assert "".join(_thinking(relayed)) == "I need a."
+    assert "".join(delta.get("content") or "" for delta in relayed) == ""
+
+
 async def test_native_route_moves_a_minimax_think_block_into_thinking() -> None:
     """The ``<mm:think>`` form of an inline block is thinking too."""
     relayed = await _deltas(_DeltaNativeLM([Delta(content="<mm:th"), Delta(content="ink>I need a.</mm:think>Answer")]))
@@ -416,11 +425,12 @@ async def test_native_route_keeps_a_plain_reply_unchanged() -> None:
     assert _thinking(relayed) == []
 
 
-async def test_unstreamed_reply_drops_a_leading_closing_tag_with_no_opening_tag() -> None:
+@pytest.mark.parametrize(("reply", "shown"), [("</mm:think>Answer", "Answer"), ("</mm:think>", "")])
+async def test_unstreamed_reply_drops_a_leading_closing_tag_with_no_opening_tag(reply: str, shown: str) -> None:
     """A whole reply loses the leftover tag too, and keeps its native thinking."""
-    handlers, _ = _handlers(_NativeAndInlineLM(["</mm:think>Answer"]))
+    handlers, _ = _handlers(_NativeAndInlineLM([reply]))
     relayed = [json.loads(chunk) async for chunk in handlers.complete({"messages": [], "tools": []})]
     deltas = [chunk["choices"][0]["delta"] for chunk in relayed]
 
-    assert "".join(delta.get("content") or "" for delta in deltas) == "Answer"
+    assert "".join(delta.get("content") or "" for delta in deltas) == shown
     assert "".join(delta.get("reasoning_content") or "" for delta in deltas) == "Native plan."
