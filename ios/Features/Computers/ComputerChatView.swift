@@ -7,7 +7,6 @@ import SwiftUI
 /// answer with this id.
 struct ComputerChatView<Transcript: Sendable, Blocks: View>: View {
     let model: ComputerChatModel<Transcript>
-    let title: String
     @ViewBuilder let transcript: (Transcript, @escaping (String) -> Void) -> Blocks
 
     @State private var cardsHeight: CGFloat = 0
@@ -35,7 +34,7 @@ struct ComputerChatView<Transcript: Sendable, Blocks: View>: View {
         .toolbar {
             ToolbarItem(placement: .principal) {
                 VStack {
-                    Text(verbatim: ComputerText.name(title)).font(.headline).lineLimit(1)
+                    Text(verbatim: ComputerText.name(model.title)).font(.headline).lineLimit(1)
                     Text(verbatim: ComputerText.name(model.computer.name)).font(.caption).foregroundStyle(.secondary)
                 }
                 .accessibilityElement(children: .combine)
