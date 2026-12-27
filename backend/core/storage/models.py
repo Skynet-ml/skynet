@@ -2381,11 +2381,24 @@ class AgentMessageModel(Base):
     allowed_tools: Mapped[list[str] | None] = mapped_column(JSON_STORE, nullable=True)
     tool_schema_hashes: Mapped[dict[str, str] | None] = mapped_column(JSON_STORE, nullable=True)
     router_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    # On a user row, the id that the client gave the send. The index below makes a repeated send find this row,
+    # so it never starts a second turn. A copied row does not keep it.
+    client_turn_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True
     )
 
-    __table_args__ = (Index("ix_agent_messages_conv_created", "conversation_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_agent_messages_conv_created", "conversation_id", "created_at"),
+        Index(
+            "uq_agent_messages_conv_client_turn",
+            "conversation_id",
+            "client_turn_id",
+            unique=True,
+            postgresql_where=text("client_turn_id IS NOT NULL"),
+            sqlite_where=text("client_turn_id IS NOT NULL"),
+        ),
+    )
 
 
 class ConversationEmbeddingModel(Base):

@@ -38,6 +38,7 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/billing/wallet"),
         # Cloud chat.
         ("POST", "/optimizations/generalist-agent"),
+        ("GET", "/optimizations/generalist-agent/turns/{turn_id}/events"),
         ("POST", "/optimizations/generalist-agent/compact"),
         ("POST", "/optimizations/generalist-agent/confirm"),
         ("POST", "/optimizations/generalist-agent/input"),
