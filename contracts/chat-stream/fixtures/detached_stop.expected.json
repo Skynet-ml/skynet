@@ -1,0 +1,21 @@
+{
+  "user_message": "Fix the test",
+  "transcript": {
+    "state": "lost",
+    "conversation": {
+      "id": "c-stopped",
+      "title": "Fix the test"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Fix the test"
+      },
+      {
+        "role": "assistant",
+        "text": "I start."
+      }
+    ]
+  }
+}

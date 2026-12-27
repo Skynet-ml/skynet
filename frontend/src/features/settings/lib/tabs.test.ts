@@ -62,7 +62,18 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "settings/components/SlackConnectionSection.tsx": ["notifications"],
 };
 
-const EVENTS = ["budget_near", "failed", "finished", "new_best", "stuck", "shared", "product_news"];
+const EVENTS = [
+  "budget_near",
+  "failed",
+  "finished",
+  "new_best",
+  "stuck",
+  "shared",
+  "approval_needed",
+  "question",
+  "answer_ready",
+  "product_news",
+];
 
 /**
  * Titles that the source computes, in file order, with the keys that each can show. An empty

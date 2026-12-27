@@ -33,6 +33,7 @@ registerHooks({
 });
 
 const api = await import("./api.ts");
+const { sourceKey } = await import("./api-route.ts");
 
 test("account reads and writes use hosted on Mac even before link cache loads", async () => {
   const calls: string[] = [];
@@ -92,7 +93,10 @@ test("the inbox and its settings follow the Local/Web pick, local when not linke
   });
   globalThis.fetch = async (url) => {
     calls.push(String(url));
-    return Response.json({ items: [{ id: "alert", link: "/optimizations/run?pair=1#results" }], next_cursor: null });
+    return Response.json({ items: [
+      { id: "alert", link: "/optimizations/run?pair=1#results" },
+      { id: "chat", link: "/chat?chat=c1" },
+    ], next_cursor: null });
   };
   const cases = [
     { name: "web app", local: false, linked: false, pick: null, prefix: "https://desktop.test/", hosted: false },
@@ -114,6 +118,11 @@ test("the inbox and its settings follow the Local/Web pick, local when not linke
         c.hosted ? "/optimizations/run?pair=1&source=hosted#results" : "/optimizations/run?pair=1#results",
         c.name,
       );
+      const chat = new URL(page.items[1]!.link!, "https://desktop.test").searchParams.get("chat");
+      assert.equal(chat, sourceKey(c.hosted ? "hosted" : "local", "c1"), c.name);
+      // Without it, the server takes this app for an old one that cannot show the chat events.
+      const inbox = calls.map((url) => new URL(url)).filter((url) => /\/notifications(\/unread-count)?$/.test(url.pathname));
+      assert.deepEqual(inbox.slice(0, 2).map((url) => url.searchParams.get("chat_events")), ["true", "true"], c.name);
     }
   } finally {
     globalThis.fetch = originalFetch;

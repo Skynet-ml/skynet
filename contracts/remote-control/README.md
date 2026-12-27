@@ -73,6 +73,7 @@ start with `skynet-remote/`. In the table, *roles* means the two text fields `co
 | `session/traffic-key` | role that sends | HKDF info. Input: the ECDH result. Salt: SHA-256 of the transcript. 32 bytes. |
 | `session/message` | role that sends, chosen version, versions of the sender, computer id, phone id, session id, counter, type, size | Authenticated data of the cipher |
 | `direct/answer` | challenge, computer id, phone id, TLS key hash | ECDSA |
+| `server/register` | server challenge, computer id, desktop link id | ECDSA of the computer key. The computer proves its key to the server, not to a phone: `backend/core/remote_control/registry.py`. |
 
 ## Strict JSON
 
@@ -500,6 +501,9 @@ The encrypted text is about one third larger.
 * **`new_chat.start`.** `client_turn_id` names the chat. A second start with the same id, also in another command,
   returns the first chat. If the first start made no chat, the id is free, also with another text. The answer comes
   only when the chat exists. Before that, `new_chat.progress` says `clone` or `start` for this id.
+* **`client_turn_id` here is not the id of the chat stream contract** (`contracts/README.md`), and it has the form of
+  every id here. The computer never gives it to the chat route of the server. In `chats.send` and `chats.queue` it starts
+  nothing one time only: a repeat there is the same command id. A random id of the stricter form fits both contracts.
 * **Capabilities.** `steer` of a CLI says what a text into the running turn does there: `into_turn`, `stops_tool` (it
   ends the present tool first) or `none`. `models_state` is `loading` or `unknown` when the list of models is not
   complete. `images` of a model is absent when the computer does not know it.
