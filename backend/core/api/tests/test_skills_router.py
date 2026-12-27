@@ -28,7 +28,7 @@ from ...service_gateway.agents.web_skills import (
     load_account_skill,
     skill_archives,
 )
-from ...storage.account_files import read_skill_archive
+from ...storage.account_files import SKILL_PREFIX, account_store, read_skill_archive
 from ...storage.models import Base, UserModel
 from ...storage.remote import RemoteDBJobStore
 from .. import rate_limit
@@ -488,3 +488,22 @@ def test_an_upload_for_another_account_is_refused(app: SimpleNamespace) -> None:
     )
     assert answer.status_code == 409
     assert app.client.get(_PATH).json()["skills"] == []
+
+
+def test_a_skill_whose_stored_files_are_missing_answers_404(app: SimpleNamespace) -> None:
+    """The code differs from the one of a deleted skill, the list still has the skill, and an upload repairs it."""
+    path = f"{_PATH}/{_add(app)['id']}"
+    digest = app.client.get(f"{path}/files").json()["digest"]
+    for key in account_store().list(SKILL_PREFIX):
+        account_store().delete(key)
+    answer = app.client.get(f"{path}/files")
+    assert (answer.status_code, answer.json()["code"]) == (404, "agent.skill.files_missing")
+    assert [skill["name"] for skill in app.client.get(_PATH).json()["skills"]] == ["greet"]
+    changed = app.client.put(
+        path,
+        params={"digest": digest},
+        data={"paths": json.dumps(["greet/SKILL.md"])},
+        files=[("files", ("file", _TEXT + b"More.\n"))],
+    )
+    assert changed.status_code == 200, changed.text
+    assert app.client.get(f"{path}/files").status_code == 200

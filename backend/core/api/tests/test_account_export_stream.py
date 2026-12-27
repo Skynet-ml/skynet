@@ -20,7 +20,7 @@ import pyarrow.parquet as pq
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, create_engine, delete, event
+from sqlalchemy import Engine, create_engine, delete, event, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import QueuePool
 
@@ -359,3 +359,47 @@ def test_a_skill_that_the_user_deletes_during_the_export_has_no_files(engine: En
         assert zipfile.ZipFile(io.BytesIO(content)).testzip() is None
     else:
         assert _table(content, "skills_files", export_format) == []
+
+
+@pytest.mark.parametrize("export_format", EXPORT_FORMATS)
+def test_a_skill_whose_stored_files_are_missing_stays_with_a_note(
+    engine: Engine, export_format: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The export has each skill, the files of the other one, and a clear note in place of the missing files."""
+    _add(engine, "a", "b")
+    with Session(engine) as session:
+        key = session.scalar(select(AccountSkillModel.storage_key).where(AccountSkillModel.name == "a"))
+    assert key is not None
+    account_store().delete(key)
+    content = b"".join(_parts(engine, export_format))
+    note = "…[missing, the stored files of this skill were not found]"
+    if export_format in {"json", "pkl"}:
+        skills = (json if export_format == "json" else pickle).loads(content)["skills"]
+        assert [(row["name"], [file["path"] for file in row["files"]]) for row in skills] == [
+            ("a", [note]),
+            ("b", ["SKILL.md", "logo.bin"]),
+        ]
+        assert skills[0]["files"] == [{"path": note}]
+    elif export_format == "xlsx":
+        _, rows = _files_sheet(content)
+        assert rows[1] == ["0", note, "0"]
+        assert [row[1] for row in rows[2:]] == ["SKILL.md", "logo.bin"]
+    else:
+        rows = _table(content, "skills_files", export_format)
+        assert rows is not None
+        assert [row["path"] for row in rows] == [note, "SKILL.md", "logo.bin"]
+        assert (rows[0]["text"] or None, rows[0]["base64"] or None) == (None, None)
+    assert "missing" in caplog.text
+
+
+def test_a_store_that_does_not_answer_fails_the_export(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only a missing object gets a note. The user can try again after every other error."""
+    _add(engine, "a")
+
+    def fail(*_args: Any) -> bytes:
+        """Fail as a lost store does."""
+        raise OSError("the store is gone")
+
+    monkeypatch.setattr(type(account_store()), "get", fail)
+    with pytest.raises(OSError, match="gone"):
+        b"".join(_parts(engine, "json"))

@@ -239,6 +239,7 @@
     "agent.environment.setup_running": "Bu ortamın kurulumu şu anda çalışıyor. Bitmesini bekleyin.",
     "agent.environment.setup_empty": "Bu ortamda çalıştırılacak bir kurulum betiği yok.",
     "agent.skill.not_found": "Bu beceri mevcut değil.",
+    "agent.skill.files_missing": "Bu becerinin dosyaları eksik. Beceriyi tekrar yükleyin.",
     "agent.skill.changed": "Bu beceri aynı anda değişti. Tekrar deneyin.",
     "agent.skill.busy": "Başka bir beceri yükleniyor. Tekrar deneyin.",
     "agent.skill.sync_off": "Beceri eşitlemesi kapalı. Hiçbir şey değişmedi.",

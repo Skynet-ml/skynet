@@ -239,6 +239,7 @@
     "agent.environment.setup_running": "이 환경의 설정이 실행 중입니다. 끝날 때까지 기다리세요.",
     "agent.environment.setup_empty": "이 환경에는 실행할 설정 스크립트가 없습니다.",
     "agent.skill.not_found": "이 스킬은 존재하지 않습니다.",
+    "agent.skill.files_missing": "이 스킬의 파일이 없습니다. 스킬을 다시 업로드하세요.",
     "agent.skill.changed": "이 스킬이 동시에 변경되었습니다. 다시 시도하세요.",
     "agent.skill.busy": "다른 스킬을 업로드하는 중입니다. 다시 시도하세요.",
     "agent.skill.sync_off": "스킬 동기화가 꺼져 있습니다. 변경된 것은 없습니다.",

@@ -97,6 +97,7 @@ class I18nKey(StrEnum):
     AGENT_SKILL_BUSY = 'agent.skill.busy'
     AGENT_SKILL_CHANGED = 'agent.skill.changed'
     AGENT_SKILL_FILE_REFUSED = 'agent.skill.file_refused'
+    AGENT_SKILL_FILES_MISSING = 'agent.skill.files_missing'
     AGENT_SKILL_FOLDER_BLOCKED = 'agent.skill.folder_blocked'
     AGENT_SKILL_NAME_REFUSED = 'agent.skill.name_refused'
     AGENT_SKILL_NAME_TAKEN = 'agent.skill.name_taken'

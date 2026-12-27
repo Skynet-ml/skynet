@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import UTC, datetime
 from functools import partial
 from hashlib import sha256
@@ -39,6 +40,8 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 
 # The files, their paths and the multipart headers around them.
 _BODY_BYTES_MAX = SKILL_BYTES_MAX + 1024 * 1024
+
+logger = logging.getLogger(__name__)
 
 
 # A skill without its files. ``listed`` is false when only the user can start it, with ``$name``.
@@ -411,12 +414,17 @@ def create_skills_router(*, job_store) -> APIRouter:
             The files with their digest.
 
         Raises:
-            DomainError: 404 for an id that is not the caller's.
+            DomainError: 404 for an id that is not the caller's, and with another code when the stored files are gone.
         """
         response.headers["Cache-Control"] = "no-store"
-        stored = read_skill_archive(
-            job_store.engine, AccountSkillModel.id == skill_id, AccountSkillModel.username == user.username
-        )
+        try:
+            stored = read_skill_archive(
+                job_store.engine, AccountSkillModel.id == skill_id, AccountSkillModel.username == user.username
+            )
+        except KeyError as exc:
+            # The sync of the Mac must not take this for a deleted skill, so the code is not ``not_found``.
+            logger.warning("The stored files of skill %s are missing", skill_id)
+            raise DomainError("agent.skill.files_missing", status=404) from exc
         if stored is None:
             raise DomainError("agent.skill.not_found", status=404)
         digest, archive = stored

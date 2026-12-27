@@ -239,6 +239,7 @@
     "agent.environment.setup_running": "إعداد هذه البيئة قيد التشغيل الآن. انتظر حتى ينتهي.",
     "agent.environment.setup_empty": "لا تحتوي هذه البيئة على سكربت إعداد لتشغيله.",
     "agent.skill.not_found": "هذه المهارة غير موجودة.",
+    "agent.skill.files_missing": "ملفات هذه المهارة مفقودة. ارفع المهارة مرة أخرى.",
     "agent.skill.changed": "تغيّرت هذه المهارة في الوقت نفسه. حاول مرة أخرى.",
     "agent.skill.busy": "يجري رفع مهارة أخرى. حاول مرة أخرى.",
     "agent.skill.sync_off": "مزامنة المهارات متوقفة. لم يتغيّر شيء.",

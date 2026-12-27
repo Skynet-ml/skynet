@@ -4027,3 +4027,35 @@ def test_the_values_of_a_plugin_server_stay_on_the_mac(
     assert kept
     for seen in (json.dumps(shown), json.dumps(status), kept, caplog.text):
         assert "canary" not in seen
+
+
+@pytest.mark.parametrize("case", ["new", "changed", "changed_on_both", "deleted_on_mac"])
+def test_a_skill_whose_hosted_files_are_missing_is_skipped_alone(mac: Mac, web: Web, case: str) -> None:
+    """The skill counts as neither deleted nor empty: both sides keep it, and the next skill still syncs."""
+    if case != "new":
+        web.put("greet", "one")
+        mac.on()
+        assert "greet" in mac.skills()
+    if case != "deleted_on_mac":
+        web.put("greet", "two")
+    if case == "changed_on_both":
+        mac.write("greet", "mine")
+    elif case == "deleted_on_mac":
+        mac.remove("greet")
+    before = mac.skills()
+    web.put("next", "hi")
+    with Session(web.engine) as session:
+        key = session.scalar(select(AccountSkillModel.storage_key).where(AccountSkillModel.name == "greet"))
+    store = account_files.account_store()
+    archive = store.get(cast(str, key))
+    store.delete(cast(str, key))
+    status = mac.on()
+    if status["waiting"]:
+        status = mac.approve_all(status)
+    assert (status["error"], status["skipped"]) == (None, [{"name": "greet", "reason": "refused"}])
+    assert {name: files for name, files in mac.skills().items() if name != "next"} == before
+    assert "next" in mac.skills()
+    assert not [call for call in web.calls if call[0] in {"PUT", "DELETE"}]
+    store.put(cast(str, key), archive)
+    assert "greet" in web.skills()
+    assert mac.sync()["skipped"] == []

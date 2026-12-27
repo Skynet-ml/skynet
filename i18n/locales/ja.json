@@ -239,6 +239,7 @@
     "agent.environment.setup_running": "この環境のセットアップは実行中です。終わるまでお待ちください。",
     "agent.environment.setup_empty": "この環境には実行するセットアップスクリプトがありません。",
     "agent.skill.not_found": "このスキルは存在しません。",
+    "agent.skill.files_missing": "このスキルのファイルが見つかりません。スキルをもう一度アップロードしてください。",
     "agent.skill.changed": "このスキルは同時に変更されました。もう一度お試しください。",
     "agent.skill.busy": "別のスキルをアップロード中です。もう一度お試しください。",
     "agent.skill.sync_off": "スキルの同期はオフです。何も変更されていません。",

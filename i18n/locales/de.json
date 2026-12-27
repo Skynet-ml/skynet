@@ -239,6 +239,7 @@
     "agent.environment.setup_running": "Das Setup dieser Umgebung läuft gerade. Warte, bis es endet.",
     "agent.environment.setup_empty": "Diese Umgebung hat kein Setup-Skript.",
     "agent.skill.not_found": "Dieser Skill existiert nicht.",
+    "agent.skill.files_missing": "Die Dateien dieses Skills fehlen. Lade den Skill noch einmal hoch.",
     "agent.skill.changed": "Dieser Skill wurde gleichzeitig geändert. Versuche es noch einmal.",
     "agent.skill.busy": "Ein anderer Skill wird gerade hochgeladen. Versuche es noch einmal.",
     "agent.skill.sync_off": "Die Skill-Synchronisierung ist aus. Es wurde nichts geändert.",

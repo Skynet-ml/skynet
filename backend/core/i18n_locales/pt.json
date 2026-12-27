@@ -239,6 +239,7 @@
     "agent.environment.setup_running": "A preparação deste ambiente está em andamento. Espere até terminar.",
     "agent.environment.setup_empty": "Este ambiente não tem um script de preparação.",
     "agent.skill.not_found": "Esta habilidade não existe.",
+    "agent.skill.files_missing": "Os arquivos desta habilidade não foram encontrados. Envie a habilidade novamente.",
     "agent.skill.changed": "Esta habilidade mudou ao mesmo tempo. Tente novamente.",
     "agent.skill.busy": "Outra habilidade está a ser carregada. Tente novamente.",
     "agent.skill.sync_off": "A sincronização de habilidades está desativada. Nada mudou.",

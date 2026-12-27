@@ -239,6 +239,7 @@
     "agent.environment.setup_running": "La configuration de cet environnement est en cours. Attendez qu’elle se termine.",
     "agent.environment.setup_empty": "Cet environnement n’a pas de script de configuration.",
     "agent.skill.not_found": "Cette compétence n’existe pas.",
+    "agent.skill.files_missing": "Les fichiers de cette compétence sont introuvables. Importez de nouveau la compétence.",
     "agent.skill.changed": "Cette compétence a changé en même temps. Réessayez.",
     "agent.skill.busy": "Une autre compétence est en cours d’envoi. Réessayez.",
     "agent.skill.sync_off": "La synchronisation des compétences est désactivée. Rien n’a changé.",

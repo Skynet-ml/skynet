@@ -214,6 +214,7 @@
     "agent.environment.setup_running": "呢個環境而家設定緊。請等佢完成。",
     "agent.environment.setup_empty": "呢個環境冇設定指令碼可以執行。",
     "agent.skill.not_found": "呢個技能唔存在。",
+    "agent.skill.files_missing": "呢個技能嘅檔案唔見咗。請再上載一次呢個技能。",
     "agent.skill.changed": "呢個技能同時有改動。請再試一次。",
     "agent.skill.busy": "另一個技能正在上載。請再試一次。",
     "agent.skill.sync_off": "技能同步已關閉。冇任何改動。",

@@ -130,6 +130,7 @@
     "agent.environment.setup_running": "The setup of this environment is running now. Wait until it ends.",
     "agent.environment.setup_empty": "This environment has no setup script to run.",
     "agent.skill.not_found": "This skill does not exist.",
+    "agent.skill.files_missing": "The files of this skill are missing. Upload the skill again.",
     "agent.skill.changed": "This skill changed at the same time. Try again.",
     "agent.skill.busy": "Another skill upload is in progress. Try again.",
     "agent.skill.sync_off": "The skills sync is off. Nothing changed.",

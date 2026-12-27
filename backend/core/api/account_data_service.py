@@ -48,6 +48,7 @@ upstream Stripe customer or OpenRouter runtime key is left to a follow-up.
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -153,6 +154,10 @@ EXPORT_FORMAT = "skynet-account-export/v2"
 # 8 hours in the queue. An older stored build id is complete, so the deletion
 # does not read it, also when CodeBuild no longer lets the API read it (SKY-896).
 BUILD_ID_MAX_AGE = timedelta(hours=48)
+# Takes the place of the files of a skill whose stored files are missing.
+MISSING_FILES = "…[missing, the stored files of this skill were not found]"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -203,9 +208,16 @@ def _skill_files(bind: Engine | Connection, username: str, skill_ids: list[str],
         index: The skill's place in ``skill_ids``.
 
     Returns:
-        The files that the skill has now, or an empty list when the user deleted it during the export.
+        The files that the skill has now, or an empty list when the user deleted it during the export. When the store
+        lost the files, one entry without content says so.
     """
-    stored = read_skill_archive(bind, AccountSkillModel.username == username, AccountSkillModel.id == skill_ids[index])
+    skill_id = skill_ids[index]
+    try:
+        stored = read_skill_archive(bind, AccountSkillModel.username == username, AccountSkillModel.id == skill_id)
+    except KeyError:
+        # Only a missing object: a new try cannot help, and the user must still get all other data.
+        logger.warning("The stored files of skill %s are missing; the export says so", skill_id)
+        return [{"path": MISSING_FILES}]
     return [] if stored is None else exported_files(stored[1])
 
 

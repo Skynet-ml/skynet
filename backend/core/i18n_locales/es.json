@@ -239,6 +239,7 @@
     "agent.environment.setup_running": "La configuración de este entorno se está ejecutando. Espera a que termine.",
     "agent.environment.setup_empty": "Este entorno no tiene un script de configuración.",
     "agent.skill.not_found": "Esta habilidad no existe.",
+    "agent.skill.files_missing": "Faltan los archivos de esta habilidad. Sube la habilidad de nuevo.",
     "agent.skill.changed": "Esta habilidad cambió al mismo tiempo. Inténtalo de nuevo.",
     "agent.skill.busy": "Se está subiendo otra habilidad. Inténtalo de nuevo.",
     "agent.skill.sync_off": "La sincronización de habilidades está desactivada. No ha cambiado nada.",

@@ -458,6 +458,10 @@ def _xlsx_files(table: ExportTable) -> ExportTable:
             cut: list[dict[str, Cell]] = []
             for row in rows:
                 text, data = row["text"], row["base64"]
+                if text is None and data is None:
+                    # The note about missing files has no content.
+                    cut.append({**row, "part": 0})
+                    continue
                 # XML has no such characters, and it reads a carriage return as a line feed.
                 if text is not None and (_XML_ILLEGAL.search(str(text)) or "\r" in str(text)):
                     text, data = None, base64.b64encode(str(text).encode()).decode()
