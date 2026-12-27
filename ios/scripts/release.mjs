@@ -157,8 +157,8 @@ function token({ id, issuer, key }) {
   return `${text}.${signature}`;
 }
 
-/** The newest version of the app in App Store Connect, or null when it has no build. */
-async function releasedVersion(key, bundleId) {
+/** The Apple ID of the app and its newest version in App Store Connect; `last` is null when it has no build. */
+async function appRecord(key, bundleId) {
   const authorization = `Bearer ${token(key)}`;
   const get = async (url) => {
     // The token goes only to Apple, also when an answer names the next page.
@@ -179,7 +179,7 @@ async function releasedVersion(key, bundleId) {
     }
     url = page.links?.next;
   }
-  return last;
+  return { appleId: app.id, last };
 }
 
 async function sentrySettings() {
@@ -283,13 +283,19 @@ async function build({ version, variant, key, teamId, sentry }) {
     SkynetSentryDSN: sentry?.dsn ?? "",
   });
   log(`checked ${ipa}`);
-  return { archive, ipa };
+  return { archive, ipa, number };
 }
 
-async function upload(ipa, key) {
+async function upload(ipa, key, { appleId, bundleId, version, number }) {
   const { all } = await run(
     "xcrun",
-    ["altool", "--upload-app", "-f", ipa, "-t", "ios", "--apiKey", key.id, "--apiIssuer", key.issuer],
+    [
+      ...["altool", "--upload-package", ipa, "--type", "ios"],
+      // Without the Apple ID, altool of Xcode 26 can pick another app whose bundle id starts with the same text.
+      ...["--apple-id", appleId, "--bundle-id", bundleId],
+      ...["--bundle-version", number, "--bundle-short-version-string", version],
+      ...["--apiKey", key.id, "--apiIssuer", key.issuer],
+    ],
     // altool finds the key file by its name in this folder.
     { env: { ...childEnv, API_PRIVATE_KEYS_DIR: path.dirname(key.file) } },
   );
@@ -312,14 +318,14 @@ async function release(argv) {
 
   const free = await machineLock(log);
   try {
-    const last = await releasedVersion(key, variant.bundleId);
+    const { appleId, last } = await appRecord(key, variant.bundleId);
     if (last && !newer(opts.version, last)) fail(`${opts.version} is not newer than the released ${last}`);
-    const { archive, ipa } = await build({ version: opts.version, variant, key, teamId, sentry });
+    const { archive, ipa, number } = await build({ version: opts.version, variant, key, teamId, sentry });
     if (opts.dryRun) return log("dry run: nothing was uploaded");
     if (sentry) {
       await run("sentry-cli", ["debug-files", "upload", "--wait", path.join(archive, "dSYMs")], { env: sentry.env });
     }
-    await upload(ipa, key);
+    await upload(ipa, key, { appleId, bundleId: variant.bundleId, version: opts.version, number });
     log(`${variant.bundleId} ${opts.version} is uploaded. TestFlight shows it after Apple processes it`);
   } finally {
     await free();

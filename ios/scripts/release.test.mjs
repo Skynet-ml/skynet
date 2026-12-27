@@ -168,7 +168,14 @@ test("a release archives, exports, checks and uploads the staging app", async (t
   assert.match(archive, /-scheme Skynet-Staging .*MARKETING_VERSION=0\.1\.0 CURRENT_PROJECT_VERSION=\d{12} DEVELOPMENT_TEAM=TEAM123456/);
   const day = new Date().toISOString().slice(0, 10).replaceAll("-", "");
   assert.ok(archive.includes(`CURRENT_PROJECT_VERSION=${day}`));
-  assert.match(calls.at(-1), /^xcrun altool --upload-app -f .*Skynet\.ipa -t ios/);
+  const [number] = /\d{12}/.exec(archive);
+  assert.match(
+    calls.at(-1),
+    new RegExp(
+      "^xcrun altool --upload-package \\S*Skynet\\.ipa --type ios --apple-id app\\d --bundle-id com\\.skynetml\\.ios\\.staging " +
+        `--bundle-version ${number} --bundle-short-version-string 0\\.1\\.0 `,
+    ),
+  );
   assert.match(output, /SENTRY_DSN is not set/);
 });
 
