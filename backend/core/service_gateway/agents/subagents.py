@@ -53,6 +53,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from ...api.model_catalog import REASONING_EFFORTS, CatalogModel
+from ...billing.credential_safety import credential_fragments, redact_secret_text
 from ...storage.models import AgentApprovalModel
 from .agent_program import SUBMIT_TOOL, AgentProgram, history_from_turns
 from .code_mode import CodeMode
@@ -1639,7 +1640,9 @@ def subagent_tool(
             emit=transcript_of(call_id, native_rows=False),
             code_mode=code_mode(child_emit) if code_mode is not None else None,
         )
-        return str(outputs.get("report") or "") if isinstance(outputs, dict) else outputs
+        report = str(outputs.get("report") or "") if isinstance(outputs, dict) else outputs
+        # The parent can run on another provider, and a later turn that knows no key can read the report.
+        return redact_secret_text(report, credential_fragments(config.extra.get("api_key")))
 
     async def run_on_cli(
         runner: CliRunner,

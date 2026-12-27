@@ -239,8 +239,8 @@ def _add_own_calls(
 def _lms_by_source(usage_sink: list, token_source: str) -> dict[str, list]:
     """Group a turn's LMs by the billing source each one is metered under.
 
-    A Mac app subagent can run on another source than its parent turn, so its
-    LM carries its own ``token_source``; every other LM bills as the turn does.
+    A subagent can run on another source than its parent turn, so its LM
+    carries its own ``token_source``; every other LM bills as the turn does.
 
     Args:
         usage_sink: The turn's LM objects.

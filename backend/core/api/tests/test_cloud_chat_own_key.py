@@ -13,6 +13,8 @@ import ipaddress
 import json
 import logging
 import socket
+import threading
+import time
 from collections.abc import Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,7 +37,7 @@ from ...config import settings
 from ...constants import TOKEN_SOURCE_BYOK, TOKEN_SOURCE_MANAGED
 from ...models import ModelConfig
 from ...service_gateway import language_models
-from ...service_gateway.agents import attachment_sandbox, auto_review, generalist
+from ...service_gateway.agents import attachment_sandbox, auto_review, generalist, subagents
 from ...service_gateway.agents.subagents import SubagentCatalog, SubagentPickError
 from ...service_gateway.tests.chat_shell_box import ShellBox, chat_database, fund, open_holds, wallet_charges
 from ...storage.models import (
@@ -52,6 +54,7 @@ from ..errors import DomainError
 from ..model_catalog import CatalogModel, ModelCatalogResponse
 from ..routers import billing as billing_mod
 from ..routers import generalist_agent as agent_mod
+from ..routers import late_subagents
 from ..routers.agent_history import create_agent_history_router
 
 _TURN = "/optimizations/generalist-agent"
@@ -86,6 +89,8 @@ def _completion(text: str) -> httpx.Response:
             "object": "chat.completion",
             "created": 1,
             "model": "served",
+            # LiteLLM's Groq client reads it.
+            "service_tier": "default",
             "choices": [{"index": 0, "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
             "usage": {"prompt_tokens": 1000, "completion_tokens": 1000, "total_tokens": 2000, "cost": 5.0},
         },
@@ -662,12 +667,21 @@ def test_a_call_around_the_turn_without_a_route_is_skipped(
     assert world.balance() == 5_000
 
 
-async def test_subagents_stay_on_the_turns_key(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The catalogue lists only that key's models, and a pick on credit or on another key is refused."""
-    world.save_key("alice", "groq", _KEY)
+_GROQ_PICK = "groq::groq/llama"
+_HOSTED = "openrouter/acme/small"
+
+
+def _list_key_models(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Give the user's keys two OpenAI models, one Groq model and the hosted model on an OpenRouter key.
+
+    Args:
+        monkeypatch: Replaces the catalog of the user's keys.
+    """
+    values = ("openai/gpt-4o", "openai/gpt-4o-mini", "groq/llama", "openrouter/openai/gpt-4o", _HOSTED)
     listed = [
         CatalogModel(value=value, label=value, provider=slug, byok_provider=slug, available=True)
-        for slug, value in (("openai", "openai/gpt-4o"), ("openai", "openai/gpt-4o-mini"), ("groq", "groq/llama"))
+        for value in values
+        for slug in (value.partition("/")[0],)
     ]
     monkeypatch.setattr(
         agent_mod,
@@ -675,33 +689,205 @@ async def test_subagents_stay_on_the_turns_key(world: _World, monkeypatch: pytes
         lambda *_args, **_kwargs: ModelCatalogResponse(providers=[], models=listed),
     )
 
-    def route(pick: str) -> ModelConfig:
-        """Route a pick for alice, on a key or on credit."""
-        store = SimpleNamespace(engine=world.engine)
-        return model_router.route_local_byok_model(pick, job_store=store, username="alice") or ModelConfig(name=pick)
+
+async def _subagent_call(agent: dict[str, Any], model: str) -> str:
+    """Run one subagent model call through the turn's real route, hold and model client.
+
+    Args:
+        agent: The arguments of the agent's tool loop.
+        model: The subagent's pick.
+
+    Returns:
+        The model's text.
+    """
+    routing = agent["subagents"]
+    assert model in routing.catalog.efforts
+    config = await routing.route(model, None)
+    with routing.hold(config):
+        return (await agent["subagent_lm"](config).acall(messages=[{"role": "user", "content": "sub"}]))[0]
+
+
+async def test_subagents_of_a_keyed_turn_can_use_every_saved_key(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each listed model runs where it was picked, and a turn on credit lists only the hosted models."""
+    world.save_key("alice", "groq", _OTHER_KEY)
+    world.save_key("alice", "openrouter", "sk-MARKER-router")
+    _list_key_models(monkeypatch)
 
     async def turn_config(model: str | None, _effort: str | None, _fast: bool) -> ModelConfig:
-        """Route a subagent's pick."""
-        return route(str(model))
+        """Route a pick for alice, on a key or on credit."""
+        store = SimpleNamespace(engine=world.engine)
+        return model_router.route_local_byok_model(model, job_store=store, username="alice") or ModelConfig(
+            name=str(model)
+        )
 
-    parent = route(_PICK)
+    parent = await turn_config(_PICK, None, False)
     catalog = await agent_mod._subagent_catalog(parent, world.engine, "alice")
-    assert list(catalog.efforts) == ["openai/gpt-4o", "openai::openai/gpt-4o-mini"]
-    child = await agent_mod._subagent_config(turn_config, parent, parent, catalog, "openai::openai/gpt-4o-mini", None)
-    assert (child.name, child.token_source, child.extra["api_key"]) == ("openai/gpt-4o-mini", TOKEN_SOURCE_BYOK, _KEY)
+    # One model id under two sources has two ids, so the pick says who pays.
+    expected = {
+        "openai/gpt-4o": ("openai/gpt-4o", TOKEN_SOURCE_BYOK, _KEY),
+        "openai::openai/gpt-4o-mini": ("openai/gpt-4o-mini", TOKEN_SOURCE_BYOK, _KEY),
+        _GROQ_PICK: ("groq/llama", TOKEN_SOURCE_BYOK, _OTHER_KEY),
+        "openrouter::openrouter/openai/gpt-4o": ("openrouter/openai/gpt-4o", TOKEN_SOURCE_BYOK, "sk-MARKER-router"),
+        f"openrouter::{_HOSTED}": (_HOSTED, TOKEN_SOURCE_BYOK, "sk-MARKER-router"),
+        _HOSTED: (_HOSTED, None, None),
+    }
+    assert list(catalog.efforts) == list(expected)
+    for pick, routed in expected.items():
+        child = await agent_mod._subagent_config(turn_config, parent, parent, catalog, pick, None)
+        assert (child.name, child.token_source, child.extra.get("api_key")) == routed
+    managed = ModelConfig(name=_HOSTED, token_source=TOKEN_SOURCE_MANAGED)
+    assert list((await agent_mod._subagent_catalog(managed, world.engine, "alice")).efforts) == [_HOSTED]
     # The route checks the payer also for a model that a catalogue lists by mistake.
-    others = ("openrouter/acme/small", "groq::groq/llama")
-    wrong = SubagentCatalog(dict.fromkeys((parent.name, *others), ()), parent.name)
-    for other in others:
-        with pytest.raises(SubagentPickError, match="bills another way"):
-            await agent_mod._subagent_config(turn_config, parent, parent, wrong, other, None)
-    # A turn on credit keeps the hosted list, and a key's model cannot join it.
-    managed = ModelConfig(name="openrouter/acme/small", token_source=TOKEN_SOURCE_MANAGED)
-    assert list((await agent_mod._subagent_catalog(managed, world.engine, "alice")).efforts) == [
-        "openrouter/acme/small"
-    ]
+    wrong = SubagentCatalog(dict.fromkeys((_HOSTED, _GROQ_PICK), ()), _HOSTED)
     with pytest.raises(SubagentPickError, match="bills another way"):
-        await agent_mod._subagent_config(turn_config, managed, managed, wrong, "groq::groq/llama", None)
+        await agent_mod._subagent_config(turn_config, managed, managed, wrong, _GROQ_PICK, None)
+
+
+def test_two_saved_keys_each_reach_only_their_own_provider(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stream and the stored chat hide both keys, also when a provider quotes one, and credit pays nothing."""
+    fund(world.engine, 5_000)
+    world.save_key("alice", "groq", _OTHER_KEY)
+    _list_key_models(monkeypatch)
+
+    async def use_both(**agent: Any) -> str:
+        """Call the turn's model and a Groq subagent, and let a tool row and the reply quote both keys."""
+        await world.one_call(**agent)
+        assert await _subagent_call(agent, _GROQ_PICK) == "pong"
+        quoted = f"{_KEY} and {_OTHER_KEY}"
+        agent["emit"]({"event": "tool_start", "data": {"id": "c1", "tool": "grep", "arguments": {"q": quoted}}})
+        agent["emit"]({"event": "tool_end", "data": {"id": "c1", "tool": "grep", "status": "ok", "result": quoted}})
+        return quoted
+
+    world.turn = use_both
+    response = world.send()
+    sent = [(request.headers["host"], request.headers["authorization"]) for request in world.requests]
+    assert sent == [("api.openai.com", f"Bearer {_KEY}"), ("api.groq.com", f"Bearer {_OTHER_KEY}")]
+    hidden = f"{REDACTED_CREDENTIAL} and {REDACTED_CREDENTIAL}"
+    assert _event(response.text, "done")["assistant_message"] == hidden
+    assert _event(response.text, "tool_end")["result"] == hidden
+    assert hidden in world.stored()
+    assert _KEY not in response.text
+    assert _OTHER_KEY not in response.text
+    assert wallet_charges(world.engine) == []
+    assert world.balance() == 5_000
+
+
+def test_an_error_hides_the_key_of_a_subagent(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn that fails with a subagent's key in the text does not show it, and does not blame the turn's key."""
+    world.save_key("alice", "groq", _OTHER_KEY)
+    _list_key_models(monkeypatch)
+
+    async def fail(**agent: Any) -> str:
+        """Use the Groq key, then fail with both keys in the text."""
+        await _subagent_call(agent, _GROQ_PICK)
+        raise RuntimeError(f"the tool server got {_OTHER_KEY} and {_KEY}")
+
+    world.turn = fail
+    # The server log is not a part of this test: the fake error itself holds the keys.
+    monkeypatch.setattr(generalist.logger, "exception", lambda *_args, **_kwargs: None)
+    response = world.send()
+    assert _event(response.text, "error") == {
+        "error": f"RuntimeError: the tool server got {REDACTED_CREDENTIAL} and {REDACTED_CREDENTIAL}"
+    }
+
+
+def test_credit_pays_only_for_the_hosted_calls_of_a_mixed_turn(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn with two own-key calls and one hosted call costs the same as a hosted turn with one call."""
+    fund(world.engine, 50_000)
+    world.save_key("alice", "groq", _OTHER_KEY)
+    _list_key_models(monkeypatch)
+
+    async def mixed(**agent: Any) -> str:
+        """Call the turn's model, a Groq subagent and a hosted subagent."""
+        await world.one_call(**agent)
+        await _subagent_call(agent, _GROQ_PICK)
+        return await _subagent_call(agent, _HOSTED)
+
+    world.turn = mixed
+    response = world.send()
+    assert _event(response.text, "done")["assistant_message"] == "pong"
+    assert world.keys_sent() == {_KEY, _OTHER_KEY, _PLATFORM_KEY}
+    [charge] = wallet_charges(world.engine)
+    assert charge > 0
+    assert _event(response.text, "done")["stats"]["cents"] == charge
+    world.turn = world.one_call
+    assert _event(world.send(_HOSTED).text, "done")["assistant_message"] == "pong"
+    assert wallet_charges(world.engine) == [charge, charge]
+    assert open_holds(world.engine) == 0
+    # Here the platform's key is correct; the fixture refuses it for the other tests.
+    world.requests.clear()
+
+
+def test_a_hosted_subagent_of_a_keyed_turn_needs_credit(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An empty wallet refuses the hosted model before a call, and the other key still works."""
+    world.save_key("alice", "groq", _OTHER_KEY)
+    _list_key_models(monkeypatch)
+
+    async def try_hosted(**agent: Any) -> str:
+        """Pick the hosted model, then the Groq one."""
+        with pytest.raises(SubagentPickError, match="balance is too low"):
+            await _subagent_call(agent, _HOSTED)
+        return await _subagent_call(agent, _GROQ_PICK)
+
+    world.turn = try_hosted
+    assert _event(world.send().text, "done")["assistant_message"] == "pong"
+    assert world.keys_sent() == {_OTHER_KEY}
+
+
+def test_a_key_that_is_deleted_during_the_turn_starts_no_subagent(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The pick is refused, and it does not run on credit or on another key."""
+    fund(world.engine, 5_000)
+    world.save_key("alice", "groq", _OTHER_KEY)
+    _list_key_models(monkeypatch)
+
+    async def delete_key(**agent: Any) -> str:
+        """Delete the Groq key after the turn started, then pick its model."""
+        with Session(world.engine) as session:
+            session.execute(delete(BillingProviderKeyModel).where(BillingProviderKeyModel.provider == "groq"))
+            session.commit()
+        with pytest.raises(SubagentPickError, match="cannot run model"):
+            await _subagent_call(agent, _GROQ_PICK)
+        return "refused"
+
+    world.turn = delete_key
+    assert _event(world.send().text, "done")["assistant_message"] == "refused"
+    assert world.requests == []
+    assert world.balance() == 5_000
+
+
+def test_a_subagent_that_ends_after_the_reply_stores_no_key(world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its events do not pass through the stream, so the stored row hides both keys on its own."""
+    world.save_key("alice", "groq", _OTHER_KEY)
+    _list_key_models(monkeypatch)
+    replied = threading.Event()
+
+    async def outlive(**agent: Any) -> str:
+        """Give the reply while a Groq subagent works, then end the subagent with both keys in its result."""
+        world.turn = world.one_call
+        call = {"id": "sub-1", "tool": "subagent"}
+        agent["emit"]({"event": "tool_start", "data": {**call, "arguments": {"task": "look"}}})
+        running = subagents._PARENT_CALL.set("sub-1")
+        await _subagent_call(agent, _GROQ_PICK)
+        subagents._PARENT_CALL.reset(running)
+        agent["hand_over"]("It works.", ["sub-1"])
+        assert await asyncio.to_thread(replied.wait, 5)
+        agent["emit"]({"event": "tool_end", "data": {**call, "status": "ok", "result": f"{_KEY} and {_OTHER_KEY}"}})
+        return "It works."
+
+    world.turn = outlive
+    # One event loop for the whole block, so the subagent lives after its request.
+    with world.client:
+        assert _event(world.send().text, "done")["assistant_message"] == "It works."
+        replied.set()
+        deadline = time.monotonic() + 5
+        while late_subagents._TASKS or agent_mod._WAKE_TASKS:
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+    assert f"{REDACTED_CREDENTIAL} and {REDACTED_CREDENTIAL}" in world.stored()
 
 
 def test_an_editor_uses_the_editors_own_key(world: _World) -> None:
