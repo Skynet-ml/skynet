@@ -19,7 +19,8 @@ public struct CodeText: Equatable, Sendable {
         self.isMath = isMath
     }
 
-    init(language: String, text: String) {
+    /// - Parameter language: A name such as `swift`, or the end of a file name. An unknown one gives no colors.
+    public init(language: String, text: String) {
         self.init(language: language)
         var rest = text.utf8[...]
         while !rest.isEmpty {
