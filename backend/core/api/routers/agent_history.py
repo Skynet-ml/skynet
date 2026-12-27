@@ -97,7 +97,14 @@ from ._helpers import enforce_storage_quota
 from .chat_environments import usable_environment
 from .chat_media import attach_media_to_chat, tool_media_ids
 from .connectors import local_folder
-from .late_subagents import AUTHOR_KEY, author_mark, late_work_runs, with_lost_ends, without_author
+from .late_subagents import (
+    AUTHOR_KEY,
+    author_mark,
+    late_work_runs,
+    oldest_late_reply,
+    with_lost_ends,
+    without_author,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -253,8 +260,8 @@ class ConversationDetail(BaseModel):
     open_from: int | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="The id of the oldest message whose turn still works. The messages from it on can change. "
-        "Only a read with ``limit`` has it, and only while a turn or its subagents work.",
+        description="The messages from the one with this id on can still change, as a turn or a subagent works or left "
+        "calls that come back later. Only a read with ``limit`` has it, and only until then.",
     )
     turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
     own_key_model: str | None = Field(
@@ -1340,14 +1347,14 @@ def _named_tools(msgs: Sequence[AgentMessageModel], *, owner: str | None) -> lis
 
 
 def _open_from(session: Session, row: AgentConversationModel) -> int | None:
-    """Find the oldest message of a chat from which on a message can still come between the stored ones.
+    """Find the oldest message of a chat from which on the stored messages can still change.
 
     Args:
         session: Active SQLAlchemy session.
         row: The chat.
 
     Returns:
-        The message's id, or None when every new message comes last.
+        The message's id, or None when only new messages at the end can come.
     """
     user_rows = select(func.min(AgentMessageModel.id)).where(
         AgentMessageModel.conversation_id == row.id, AgentMessageModel.role == "user"
@@ -1357,15 +1364,16 @@ def _open_from(session: Session, row: AgentConversationModel) -> int | None:
     if turn_may_run(row):
         runs = AgentMessageModel.router_metadata[TURN_RUNS_KEY].as_boolean()
         found.append(session.scalar(user_rows.where(runs.is_(True))))
-    # ``restore_lost_calls`` puts the calls of a dead turn at the time of one of the open calls, and it waits for
-    # the late subagents. The oldest call is the border that never moves back, and the ids of the users' messages
-    # grow with their time.
+    # A late subagent changes its stored reply. ``restore_lost_calls`` puts the calls of a dead turn at the time of
+    # one of the open calls, once no turn and no subagent runs. The oldest call is a border that never moves back.
     first_call = session.scalar(
         select(func.min(AgentCodeCallModel.created_at)).where(AgentCodeCallModel.conversation_id == row.id)
     )
-    if first_call is not None and late_work_runs(session, row.id):
+    times = [at for at in (first_call, oldest_late_reply(session, row.id)) if at is not None]
+    if times:
+        # The ids of the users' messages grow with their time, and those of replies do not.
         before = user_rows.with_only_columns(func.max(AgentMessageModel.id)).where(
-            AgentMessageModel.created_at <= first_call
+            AgentMessageModel.created_at <= min(times)
         )
         found.append(session.scalar(before))
     return min((message for message in found if message is not None), default=None)

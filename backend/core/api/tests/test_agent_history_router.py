@@ -2726,6 +2726,22 @@ class _OpenChat:
         if idle:
             _set_row(self.store, self.chat, activity=None)
 
+    def beat(self, reply: str, at: datetime | None) -> None:
+        """Store the last sign of life of a reply's late subagent.
+
+        Args:
+            reply: The text of the reply.
+            at: The time, or None when the subagent ended.
+        """
+        with self.store._session_factory() as session:
+            row = session.scalars(
+                select(AgentMessageModel).where(
+                    AgentMessageModel.conversation_id == self.chat, AgentMessageModel.content == reply
+                )
+            ).one()
+            row.router_metadata = {_BEAT_KEY: at.isoformat()} if at is not None else None
+            session.commit()
+
     def read(self, **params: int) -> dict[str, Any]:
         """Read the chat, or one page of it.
 
@@ -2872,8 +2888,8 @@ def test_a_turn_whose_process_died_does_not_keep_a_page_open(open_chat: Callable
     assert "open_from" not in chat.read(limit=2)
 
 
-def test_a_lost_script_that_waits_for_a_subagent_keeps_the_page_open(open_chat: Callable[[bool], _OpenChat]) -> None:
-    """Its calls come back at their old time when the subagent ends, so the client reads down to their turn again."""
+def test_a_lost_script_keeps_the_page_open_until_it_comes_back(open_chat: Callable[[bool], _OpenChat]) -> None:
+    """Its calls come back at their old time, once no subagent and no later turn runs, whichever ends last."""
     chat = open_chat(False)
     asked = chat.send("ask")
     now = datetime.now(UTC)
@@ -2890,29 +2906,36 @@ def test_a_lost_script_that_waits_for_a_subagent_keeps_the_page_open(open_chat: 
                 created_at=now,
             )
         )
-        reply = session.scalars(
-            select(AgentMessageModel).where(
-                AgentMessageModel.conversation_id == chat.chat, AgentMessageModel.role == "assistant"
-            )
-        ).one()
-        reply.router_metadata = {_BEAT_KEY: now.isoformat()}
         session.commit()
-        helped = reply.id
-    # The turn's process died. A later turn ran and ended.
+    # The turn's process died, while a subagent of the reply before it works.
     _end_turn_mark(chat.store, asked)
-    chat.end(chat.send("next"), "next reply")
+    chat.beat("old reply", now)
+    later = chat.send("next")
+    assert chat.read(limit=2)["open_from"] < asked
+    chat.beat("old reply", None)
+    # The later turn still runs, so nothing came back yet.
+    assert chat.read(limit=2)["open_from"] == asked
+    chat.end(later, "next reply")
 
-    page = chat.read(limit=2)
-    assert (_texts_of(page["messages"]), page["open_from"]) == (["next", "next reply"], asked)
-    assert "open_from" not in chat.read()
-
-    with chat.store._session_factory() as session:
-        session.get_one(AgentMessageModel, helped).router_metadata = None
-        session.commit()
     messages, still_open = chat.read_again(asked)
     assert still_open is None
     assert _texts_of(messages)[-4:] == ["ask", "", "next", "next reply"]
     assert messages == chat.read()["messages"][-len(messages) :]
+
+
+def test_a_reply_whose_subagent_works_keeps_its_page_open(open_chat: Callable[[bool], _OpenChat]) -> None:
+    """The subagent's end changes the stored reply, also when newer turns ran since then."""
+    chat = open_chat(True)
+    first = chat.send("ask")
+    chat.end(first, "reply")
+    chat.beat("reply", datetime.now(UTC))
+    chat.end(chat.send("next"), "next reply")
+    assert chat.read(limit=1)["open_from"] == first
+    assert "open_from" not in chat.read()
+
+    # Its process died: from then on each read shows a lost end.
+    chat.beat("reply", datetime.now(UTC) - timedelta(days=1))
+    assert "open_from" not in chat.read(limit=1)
 
 
 @pytest.mark.parametrize("ends", ["before", "after"])
