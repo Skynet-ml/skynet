@@ -611,7 +611,7 @@ def test_computer_refuses_to_send_what_the_contract_does_not_allow() -> None:
 
 
 def test_push_signal_has_no_content() -> None:
-    """The server learns the type, the chat id and the event id only."""
+    """The server learns only the type, the ids of the chat and the event, and the phones to skip."""
     signal = protocol.push_signal("needs_you", "chat-1", "event-1")
     assert signal == {"type": "needs_you", "chat_id": "chat-1", "event_id": "event-1"}
     assert protocol.push_signal("answered", "chat-1", "event-1", ["phone-1"])["skip_phone_ids"] == ["phone-1"]

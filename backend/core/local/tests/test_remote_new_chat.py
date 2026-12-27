@@ -6,6 +6,7 @@ Every key, address and path here is made up. A guard fails each test that starts
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import re
 import socket
@@ -24,6 +25,7 @@ from sqlalchemy.orm import Session
 from ...api.errors import DomainError
 from ...api.model_catalog import CatalogModel
 from ...api.routers.generalist_agent import GeneralistAgentRequest
+from ...billing.byok_vault import ProviderKeyVault, SyncedKey
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
 from ...remote_control.protocol import CAPABILITIES, COMMANDS, CONTROLS, Code, _check, _dump, to_parts
@@ -31,19 +33,25 @@ from ...storage.models import (
     AgentConversationModel,
     Base,
     BillingProviderKeyModel,
+    RemoteControlCommandModel,
     RemoteControlFolderModel,
     RemoteControlLimitsModel,
 )
-from .. import byok_sync, cli_accounts, cli_quota, command_sandbox
+from .. import byok_sync, cli_accounts, cli_commands, cli_quota, command_sandbox, workspace
 from ..chat_providers import acp_registry, antigravity_sign_in, registry
 from ..chat_providers.base import ChatMode, ProviderModel, SignedOutModels
 from ..cli_accounts import CliAccount
 from ..picked_folders import PICKED_FOLDERS_FILE
-from ..remote import capabilities, policy
+from ..remote import bridge as bridge_module
+from ..remote import capabilities, command_log, policy
+from ..remote.bridge import Bridge
 from ..remote.capabilities import ChoiceError, Choices
 from ..remote.handlers import new_chat
 from ..remote.handlers.new_chat import NewChat, Steps
 from ..remote.policy import LimitError
+from . import test_remote_bridge
+from .fake_phone import FakePhone, ec
+from .test_remote_bridge import World, until
 
 USER = "local@skynet.local"
 PHONE = "phone-1"
@@ -83,6 +91,9 @@ def _nothing_starts(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def refuse(*_args: Any, **_kwargs: Any) -> Any:
         """Stop the test."""
+        # It reads the name of a Mac and opens nothing. Without it the name of the host counts.
+        if _args and _args[0][0] == "/usr/sbin/scutil":
+            raise FileNotFoundError
         raise AssertionError("A program or a connection started.")
 
     monkeypatch.setattr(subprocess, "Popen", refuse)
@@ -948,3 +959,321 @@ def test_registry_agents_that_the_user_added_are_there(computer: Computer, monke
     clis = _by(computer.report()["clis"], "cli_id")
     assert clis["acp:here"]["installed"]
     assert "acp:gone" not in clis
+
+
+# --- Through the bridge ---
+
+world = test_remote_bridge.world
+
+
+class PhoneWorld:
+    """A computer with its real bridge, and one phone that starts chats on it."""
+
+    def __init__(self, world: World, phone: FakePhone) -> None:
+        """Keep both sides.
+
+        Args:
+            world: The computer.
+            phone: The phone.
+        """
+        self.world, self.phone = world, phone
+
+    async def report(self) -> dict[str, Any]:
+        """Ask for the report.
+
+        Returns:
+            The report.
+        """
+        answer = await self.phone.ask("new_chat.capabilities")
+        assert answer["code"] == "ok"
+        _check(answer["body"], CAPABILITIES)
+        return answer["body"]
+
+    async def body(self, **values: Any) -> dict[str, Any]:
+        """Make the body of a start from the ids of the report.
+
+        Args:
+            **values: Other values. ``None`` leaves a field out.
+
+        Returns:
+            The body.
+        """
+        folder = (await self.report())["limits"]["folders"][0]["folder_id"]
+        body = {
+            "client_turn_id": "turn-1", "text": "Hello", "model": "fake/m1", "fast": False, "plan_mode": False,
+            "permission_mode": "supervised", "language": "en", "time_zone": "UTC", "folder_id": folder, **values,
+        }  # fmt: skip
+        return {name: value for name, value in body.items() if value is not None}
+
+    async def refusal(self, **values: Any) -> tuple[str, str]:
+        """Send a start that the computer refuses.
+
+        Args:
+            **values: As :meth:`body`.
+
+        Returns:
+            The code and the reason.
+        """
+        answer = await self.phone.ask("new_chat.start", await self.body(**values))
+        assert answer["body"] == {}
+        assert self.new_chats() == []
+        assert self.world.calls == []
+        return answer["code"], answer["reason"]
+
+    def new_chats(self) -> list[AgentConversationModel]:
+        """Return the chats that a phone started."""
+        old = {test_remote_bridge.CHAT, test_remote_bridge.OUTSIDE, test_remote_bridge.TAKEN, "earlier"}
+        return [row for row in self.world.rows(AgentConversationModel) if row.id not in old]
+
+    async def finished(self, chat_id: str) -> None:
+        """Wait until the first turn of a chat is over.
+
+        Args:
+            chat_id: The chat.
+        """
+        await until(lambda: len(self.world.messages(chat_id)) == 2)
+        await until(lambda: not test_remote_bridge.live_turns.running(chat_id))
+
+    def add(self, *rows: Any) -> None:
+        """Store rows.
+
+        Args:
+            *rows: The rows.
+        """
+        with Session(self.world.engine) as session, session.begin():
+            session.add_all(rows)
+
+    def add_key(self, provider: str) -> None:
+        """Save a working key with an own endpoint.
+
+        Args:
+            provider: Its provider.
+        """
+        key = SyncedKey(provider, provider, None, "https://203.0.113.7/v1", {}, FAKE_KEY, "verified", False)
+        ProviderKeyVault(engine=self.world.engine).store_synced_key(
+            USER, key, key_id=None, hosted_key_id=provider, digest="d", hosted_account="a"
+        )
+
+    async def approve_clones(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+        """Approve the clones with one repository of an earlier chat, and clone without git.
+
+        Args:
+            monkeypatch: Pytest monkeypatch.
+
+        Returns:
+            The repository as a start names it.
+        """
+        clones = Path(settings.local_state_dir) / "clones"
+        clones.mkdir()
+
+        def clone(_state: str, repository: str, branch: str | None) -> tuple[Path, bool]:
+            """Make the clone."""
+            git = clones / repository.lower() / ".git"
+            git.mkdir(parents=True)
+            (git / "HEAD").write_text(f"ref: refs/heads/{branch}")
+            return git.parent, True
+
+        monkeypatch.setattr(workspace, "ensure_clone", clone)
+        self.add(
+            RemoteControlFolderModel(username=USER, path=str(clones.resolve()), kind="clones"),
+            AgentConversationModel(
+                id="earlier", username=USER, title="Earlier", repo_provider="github", repository="Owner/Repo",
+                repo_branch="dev",
+            ),
+        )  # fmt: skip
+        await asyncio.to_thread(self.world.bridge.limits_changed)
+        [row] = (await self.report())["repositories"]
+        assert (row["name"], row["branches"]) == ("Owner/Repo", ["dev"])
+        return {"repository_id": row["repository_id"], "branch": "dev"}
+
+
+@pytest.fixture
+def picked(world: World) -> None:
+    """Let the app know the project folder.
+
+    Args:
+        world: The computer.
+    """
+    state = Path(settings.local_state_dir)
+    state.mkdir(exist_ok=True)
+    (state / PICKED_FOLDERS_FILE).write_text(json.dumps([str(world.project)]))
+
+
+@pytest.fixture
+async def phoned(world: World, picked: None, monkeypatch: pytest.MonkeyPatch) -> PhoneWorld:
+    """Give the computer of the bridge tests a CLI, Codex accounts, a key and Skynet credit, and connect a phone.
+
+    Args:
+        world: The computer.
+        picked: The folder of the app.
+        monkeypatch: Pytest monkeypatch.
+
+    Returns:
+        The computer and the phone.
+    """
+    model = ProviderModel("m1", "Model 1")
+    codex = importlib.import_module("core.local.chat_providers.codex").PROVIDER
+    monkeypatch.setitem(registry.PROVIDERS, "codex-cli", codex)
+    monkeypatch.setattr(registry, "_installed", {"fake": True, "codex-cli": True})
+    monkeypatch.setattr(registry, "_last_models", {"fake": [model]})
+    monkeypatch.setattr(registry, "_codex_rows", {"first": registry._menu_rows(codex, None, [model], {})})
+    monkeypatch.setattr(registry, "_signed_out", set())
+    paused = CliAccount("a" * 32, "codex-cli", "Work", paused=True)
+    cli_accounts._write({"codex-cli": [CliAccount("first", "codex-cli", "", default=True), paused], "claude-code": []})
+    menu = [row for row in MENU if row.value in ("openrouter/a/managed", "lab::openai/local-1")]
+    monkeypatch.setattr(bridge_module, "key_and_managed_models", lambda *_: list(menu))
+    monkeypatch.setattr(new_chat.byok_sync, "sync_keys", lambda *_: False)
+    # The turn itself looks for the program of the fake CLI, also with a login shell.
+    monkeypatch.setattr(cli_commands, "find_cli", lambda _name: None)
+    made = PhoneWorld(world, await world.phone())
+    made.add_key("lab")
+    return made
+
+
+async def test_the_bridge_gives_the_report(phoned: PhoneWorld) -> None:
+    """The phone gets the choices of this computer, and the group counts as built."""
+    made = await phoned.report()
+    assert [cli["cli_id"] for cli in made["clis"]] == ["fake", "codex-cli"]
+    assert made["computer"]["computer_id"] == phoned.phone.session._values.computer_id
+    assert [folder["name"] for folder in made["limits"]["folders"]] == ["project"]
+    assert {"group": "new_chat", "state": "allowed"} in made["limits"]["groups"]
+    assert str(phoned.world.project) not in json.dumps(made)
+
+
+async def test_a_start_in_a_folder(phoned: PhoneWorld) -> None:
+    """The chat has the ids of the answer, the folder and the text. The log has where it works, and no text."""
+    answer = await phoned.phone.ask("new_chat.start", await phoned.body(text=test_remote_bridge.MARKER))
+    assert (answer["code"], answer["message"]) == ("ok", "")
+    chat_id = answer["body"]["chat_id"]
+    turn = await until(lambda: phoned.world.calls)
+    assert len(turn) == 1
+    await phoned.finished(chat_id)
+    [row] = phoned.new_chats()
+    assert (row.id, row.username, row.repo_provider, row.repo_path) == (
+        chat_id,
+        USER,
+        "local",
+        str(phoned.world.project),
+    )
+    log = next(row for row in phoned.world.rows(RemoteControlCommandModel) if row.command == "new_chat.start")
+    assert log.detail == {"mode": "supervised", "folder": str(phoned.world.project)}
+    assert log.ids == answer["body"]
+    # The phone can open its new chat.
+    assert (await phoned.phone.ask("chats.open", chat=chat_id))["code"] == "ok"
+
+
+async def test_a_start_in_a_repository(phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The clone is made, and the chat has the repository and the branch."""
+    wanted = await phoned.approve_clones(monkeypatch)
+    answer = await phoned.phone.ask("new_chat.start", await phoned.body(folder_id=None, repository=wanted))
+    assert (answer["code"], answer["reason"]) == ("ok", "")
+    await phoned.finished(answer["body"]["chat_id"])
+    [row] = phoned.new_chats()
+    assert (row.repo_provider, row.repository, row.repo_branch) == ("github", "Owner/Repo", "dev")
+    log = next(row for row in phoned.world.rows(RemoteControlCommandModel) if row.command == "new_chat.start")
+    assert log.detail is not None
+    assert log.detail["branch"] == "dev"
+
+
+async def test_a_repeat_through_the_bridge(phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second command, a second session and a restart of the backend give the first chat again."""
+    world, phone = phoned.world, phoned.phone
+    body = await phoned.body()
+    first = (await phone.ask("new_chat.start", body))["body"]
+    assert (await phone.ask("new_chat.start", body))["body"] == first
+    await phone.connect()
+    assert (await phone.ask("new_chat.start", {**body, "text": "Other"}))["body"] == first
+    await phoned.finished(first["chat_id"])
+    await world.bridge.stop()
+    monkeypatch.setattr(command_log, "_RUN_ID", "after-the-restart")
+    new_chat._starts.clear()
+    second = Bridge(world.engine, world.store, world.relay, first_delay=0.01)
+    second.attach_agent(world.bridge._agent_routes())
+    await second.start()
+    world.bridge = second
+    await until(lambda: second.connection == "online")
+    await phone.connect()
+    assert (await phone.ask("new_chat.start", body))["body"] == first
+    assert (len(phoned.new_chats()), len(world.calls), len(world.messages(first["chat_id"]))) == (1, 1, 2)
+
+
+async def test_two_phones_with_one_turn_id_get_two_chats(phoned: PhoneWorld) -> None:
+    """The id of a start belongs to its phone."""
+    keys = [ec.generate_private_key(ec.SECP256R1()) for _ in range(2)]
+    other = await phoned.world.phone(FakePhone(phoned.world.relay, "Other", *keys))
+    body = await phoned.body()
+    first, second = await asyncio.gather(phoned.phone.ask("new_chat.start", body), other.ask("new_chat.start", body))
+    assert (first["code"], second["code"]) == ("ok", "ok")
+    assert first["body"]["chat_id"] != second["body"]["chat_id"]
+
+
+async def test_each_refusal_reaches_the_phone(phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each code that the phone knows comes with the code of the contract, and nothing starts."""
+    names = {row["name"]: row["account_id"] for row in (await phoned.report())["accounts"]}
+    wanted = await phoned.approve_clones(monkeypatch)
+    codex = {"model": "codex-cli/m1"}
+    assert await phoned.refusal(folder_id="unknown") == ("failed", "folder_not_allowed")
+    unknown = {"repository_id": "unknown", "branch": "dev"}
+    assert await phoned.refusal(folder_id=None, repository=unknown) == ("failed", "repository_not_allowed")
+    branch = {**wanted, "branch": "main"}
+    assert await phoned.refusal(folder_id=None, repository=branch) == ("failed", "branch_not_found")
+    assert await phoned.refusal(model="fake/gone") == ("failed", "model_not_found")
+    assert await phoned.refusal(**codex, account_id="unknown") == ("failed", "account_not_found")
+    assert await phoned.refusal(**codex, account_id=names["Work"]) == ("failed", "account_paused")
+    monkeypatch.setattr(cli_accounts, "signed_in", lambda *_: False)
+    assert await phoned.refusal(**codex) == ("failed", "cli_signed_out")
+    assert await phoned.refusal(permission_mode="auto") == ("not_allowed", "mode_above_limit")
+    assert await phoned.refusal(permission_mode="full_access") == ("not_allowed", "full_access_off")
+
+    def empty(*_args: Any, **_kwargs: Any) -> None:
+        """Say that the wallet is empty."""
+        raise DomainError("billing.insufficient_funds", status=402)
+
+    monkeypatch.setattr(test_remote_bridge.agent_mod, "enforce_llm_balance", empty)
+    assert await phoned.refusal(model="openrouter/a/managed") == ("failed", "no_credit")
+    with Session(phoned.world.engine) as session, session.begin():
+        session.query(BillingProviderKeyModel).update({"status": "invalid"})
+    assert await phoned.refusal(model="lab::openai/local-1") == ("failed", "key_not_working")
+
+
+@pytest.mark.parametrize("limit", ["mode", "folder"])
+async def test_a_limit_that_falls_before_the_store_wins(
+    phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    """A limit that goes down after the first checks refuses the start, and no chat stays."""
+    await phoned.world.change(max_mode="auto")
+    body = await phoned.body(permission_mode="auto")
+    find = test_remote_bridge.agent_mod.cli_accounts.subagent_picks
+
+    def lower(folder: Path) -> dict[str, str]:
+        """Change the limit between the check and the store."""
+        with Session(phoned.world.engine) as session, session.begin():
+            if limit == "mode":
+                session.get_one(RemoteControlLimitsModel, USER).max_mode = "supervised"
+            else:
+                session.query(RemoteControlFolderModel).delete()
+        return find(folder)
+
+    monkeypatch.setattr(test_remote_bridge.agent_mod.cli_accounts, "subagent_picks", lower)
+    answer = await phoned.phone.ask("new_chat.start", body)
+    expected = ("not_allowed", "mode_above_limit") if limit == "mode" else ("failed", "folder_not_allowed")
+    assert (answer["code"], answer["reason"]) == expected
+    assert (phoned.new_chats(), phoned.world.calls) == ([], [])
+
+
+async def test_who_pays_through_the_bridge(phoned: PhoneWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The turn of a CLI has no route of Skynet, credit runs managed, and a key runs on the key after a sync."""
+    synced: list[int] = []
+    monkeypatch.setattr(new_chat.byok_sync, "sync_keys", lambda *_: synced.append(len(phoned.world.calls)))
+    monkeypatch.setattr(test_remote_bridge.agent_mod, "enforce_llm_balance", lambda *_a, **_k: None)
+    for turn, model in enumerate(("fake/m1", "openrouter/a/managed", "lab::openai/local-1")):
+        answer = await phoned.phone.ask("new_chat.start", await phoned.body(model=model, client_turn_id=f"t{turn}"))
+        assert (model, answer["code"], answer["reason"]) == (model, "ok", "")
+        await phoned.finished(answer["body"]["chat_id"])
+    cli, credit, key = (call["model_config"] for call in phoned.world.calls)
+    assert (cli.name, cli.extra) == ("fake/m1", {})
+    assert (credit.name, credit.token_source) == ("openrouter/a/managed", "managed")
+    assert (key.name, key.token_source, key.byok_provider) == ("openai/local-1", "byok", "lab")
+    assert key.extra["api_key"] == FAKE_KEY
+    # One sync, before the third turn.
+    assert synced == [2]

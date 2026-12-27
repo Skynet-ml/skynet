@@ -108,6 +108,8 @@ class Code(StrEnum):
     EVENTS_MISSING = "events_missing"
     NOT_ALLOWED = "not_allowed"
     NOT_SUPPORTED = "not_supported"
+    # On the direct route, when the computer has no fresh list of removed phones from the server.
+    SERVER_NEEDED = "server_needed"
     NOT_FOUND = "not_found"
     FAILED = "failed"
 
@@ -416,7 +418,8 @@ MODELS = _list(
             "permission_modes": _list(MODE, 4),
             "plan_mode": BOOL,
         },
-        {"cli_id": ID, "default_effort": EFFORT},
+        # ``key_id`` names the saved key that pays, for ``own_key``.
+        {"cli_id": ID, "default_effort": EFFORT, "key_id": OPAQUE_ID},
     ),
     2000,
 )

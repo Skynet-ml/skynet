@@ -1608,6 +1608,10 @@
                 "default_effort": {
                   "type": "string",
                   "pattern": "^[a-z]{1,16}(?!\\n)$"
+                },
+                "key_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                 }
               }
             },
@@ -2080,6 +2084,10 @@
                 "default_effort": {
                   "type": "string",
                   "pattern": "^[a-z]{1,16}(?!\\n)$"
+                },
+                "key_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9_-]{1,64}(?!\\n)$"
                 }
               }
             },

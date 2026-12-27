@@ -12,6 +12,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 from weakref import WeakValueDictionary
 
@@ -21,13 +22,15 @@ from sqlalchemy.orm import Session
 from ....api.errors import DomainError
 from ....config import settings
 from ....connectors.github_repo import RepoFetchError
-from ....remote_control.protocol import Code, Result
+from ....remote_control.protocol import Code, Command, Result
 from ....storage.models import AgentConversationModel
 from ... import byok_sync, cli_accounts, command_sandbox, workspace
 from ...clones import WorkspaceError
-from .. import capabilities
+from .. import capabilities, policy
 from ..capabilities import Choice, ChoiceError, Choices
-from ..policy import LimitError
+from ..policy import LimitError, Limits
+from ..turns import RemoteTurn
+from .base import CommandContext, GroupHandler, Run, Services
 
 logger = logging.getLogger(__name__)
 
@@ -278,3 +281,134 @@ def _choose(body: Mapping[str, Any], steps: Steps) -> Choice:
         steps.sync_keys()
         choices = steps.read()
     return capabilities.resolve(choices, body, signed_in=steps.signed_in)
+
+
+class Handler(GroupHandler):
+    """The handler of the group ``new_chat``."""
+
+    group = "new_chat"
+
+    def __init__(self, services: Services) -> None:
+        """Start with no known repository.
+
+        Args:
+            services: The services.
+        """
+        super().__init__(services)
+        # The place of each repository id. An id always means one place, so the second look, which holds back the
+        # changes of the limits, does not read the disk again.
+        self._places: dict[str, str] = {}
+
+    def commands(self) -> Mapping[str, Run]:
+        """Return the report and the start."""
+        return {"new_chat.capabilities": self._report, "new_chat.start": self._start}
+
+    def policy_folder(self, command: Command, limits: Limits) -> str | None:
+        """Name the clone of the repository of a new chat.
+
+        Args:
+            command: The command.
+            limits: The limits of the user.
+
+        Returns:
+            The path, or ``None`` for a folder and for an id that is not known.
+        """
+        wanted = command.body.get("repository")
+        if wanted is None:
+            return None
+        repository_id, computer = wanted["repository_id"], self.services.computer
+        place = self._places.get(repository_id) or capabilities.repository_folder(
+            self.services.engine, limits, repository_id, computer_id=computer.id(), secret=computer.id_key()
+        )
+        if place is not None:
+            self._places[repository_id] = place
+        return place
+
+    def limit_refused(self, error: LimitError, command: Command) -> Result:
+        """Say which choice of a start is outside the limits.
+
+        Args:
+            error: The refusal.
+            command: The command.
+
+        Returns:
+            The answer.
+        """
+        if command.type != "new_chat.start":
+            return super().limit_refused(error, command)
+        return limit_refused(error, command.body)
+
+    def _read(self, limits: Limits) -> Choices:
+        """Collect what this computer can run.
+
+        Args:
+            limits: The limits now.
+
+        Returns:
+            The choices.
+        """
+        computer = self.services.computer
+        return capabilities.read_choices(
+            self.services.engine, limits, computer.model_menu(), computer_id=computer.id(), secret=computer.id_key()
+        )
+
+    def _report(self, context: CommandContext) -> Result:
+        """Answer ``new_chat.capabilities``.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The report.
+        """
+        computer = self.services.computer
+        return Result(
+            Code.OK,
+            capabilities.report(
+                self._read(context.limits),
+                name=computer.name(),
+                app_version=computer.app_version,
+                limits=computer.limits(context.limits),
+            ),
+        )
+
+    async def _start(self, context: CommandContext) -> Result:
+        """Answer ``new_chat.start``.
+
+        Args:
+            context: The command.
+
+        Returns:
+            The answer of :func:`start_chat`.
+        """
+        engine, username = self.services.engine, context.username
+
+        async def start(chat: NewChat) -> None:
+            """Start the first turn as the desktop window does.
+
+            Args:
+                chat: The start.
+            """
+            choice = chat.choice
+            context.detail.update(mode=choice.mode.value, folder=choice.folder)
+            if choice.branch is not None:
+                context.detail["branch"] = choice.branch
+            await self.services.agent().start(
+                RemoteTurn(
+                    phone_id=context.phone_id,
+                    device=context.device,
+                    username=username,
+                    conversation_id=chat.chat_id,
+                    turn_id=chat.turn_id,
+                    new_chat=chat.request_fields(),
+                    commit=partial(context.commit, choice.mode.value),
+                )
+            )
+
+        steps = Steps(
+            read=lambda: self._read(policy.read_limits(engine, username)),
+            is_stored=partial(is_stored, engine, username),
+            sync_keys=partial(sync_keys, engine, username),
+            start=start,
+        )
+        return await start_chat(username, context.phone_id, context.body, steps)
