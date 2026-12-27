@@ -333,6 +333,24 @@ def test_no_answer_has_a_secret() -> None:
     }
 
 
+def test_no_remote_address_has_a_user_part() -> None:
+    """That part can be a token: a clone with one keeps it in the address."""
+    for user in ("x-access-token:t0ken@", "t0ken@", "git@"):
+        for scheme in ("https", "ssh"):
+            refused("malformed", protocol._check, f"{scheme}://{user}github.com/o/r.git", protocol.REMOTE_ADDRESS)
+    for address in ("https://github.com/o/r.git", "git@github.com:o/r.git", "ssh://github.com/o/r", "/srv/git/r"):
+        protocol._check(address, protocol.REMOTE_ADDRESS)
+
+
+def test_the_published_patterns_mean_the_same_in_other_languages() -> None:
+    """JavaScript with the flag ``u`` refuses each other escape, and reads ``\\U`` as a letter without the flag."""
+    schemas = [part for spec in COMMANDS.values() for part in (spec.body, spec.result)]
+    patterns = {inner["pattern"] for schema in schemas for _, inner in walk(schema) if "pattern" in inner}
+    assert protocol.FILE_NAME["pattern"] in patterns
+    for pattern in patterns:
+        assert "\\" not in re.sub(r"\\(?:x[0-9a-f]{2}|u[0-9a-f]{4}|[$()*+./?\[\\\]^{|}])", "", pattern)
+
+
 def test_every_object_refuses_unknown_fields() -> None:
     """No schema of the contract is open."""
     schemas = [part for spec in COMMANDS.values() for part in (spec.body, spec.result)]
@@ -600,7 +618,12 @@ def test_snapshot_of_50_long_messages_goes_in_parts() -> None:
         **snapshot,
         "messages": [{"message_id": "m", "data": "x" * (protocol.MAX_PARTS * protocol.MAX_PLAINTEXT_BYTES)}],
     }
-    refused("too_large", phone.channel().result, "id", "chats.open", Result(Code.OK, over))
+    # The phone always gets an answer.
+    computer_session, phone_session = phone.sessions()
+    (text,) = phone.channel(computer_session).result("id", "chats.open", Result(Code.OK, over))
+    answer = phone.PhoneChannel(phone_session).receive(text)
+    assert answer is not None
+    assert (answer[1]["command_id"], answer[1]["code"], answer[2]) == ("id", "too_large", {})
 
 
 def test_the_largest_messages_fit_through_the_relay() -> None:

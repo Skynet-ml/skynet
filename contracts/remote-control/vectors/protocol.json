@@ -1536,7 +1536,7 @@
         "commit": "1111111111111111111111111111111111111111",
         "ahead": 1,
         "behind": 1,
-        "remote_address": "text",
+        "remote_address": "https://github.com/skynet/example.git",
         "problem": "conflict"
       },
       "invalid": [
@@ -2479,6 +2479,48 @@
       "type": "files.read",
       "error": "malformed",
       "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"RxvPmQLj9oOEjRIAUNQGKtZB-DcI6MRzkiXmhRzR7DkzBaAZLWDM-5RAL-yAD32xMoW5kEAk2ksVDflkHecVww\"}\n{\"folder_id\":\"f\",\"path\":\"a\\u0000b\"}"
+    },
+    {
+      "name": "path 'a/.. '",
+      "type": "files.read",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"W6shmiW3-DdfYnCl4z7ge3uyB_WKi_6DluiE5YsloEzp3M9jdQmRNoo0CmPmryEZFwyxSzVa74qhpkdVOcdI-A\"}\n{\"folder_id\":\"f\",\"path\":\"a/.. \"}"
+    },
+    {
+      "name": "path 'a/b.'",
+      "type": "files.read",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"bfTV-4EThOeSZL0b-wAC-k7nKGu4cntZKJT8aeFn3aHPpBmyf1GeSxSKnJ8jSlbPIRUwScz0Q7CMdkQFfZj_pw\"}\n{\"folder_id\":\"f\",\"path\":\"a/b.\"}"
+    },
+    {
+      "name": "path 'a /b'",
+      "type": "files.read",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"dmBKOPaP2bK0X_egrqdKPx6mXLhS9RM63DLfo8QlClGC1ApIkSiHhFmaxUfn0MPBsGz6ALzey4quHbkoa4iZAg\"}\n{\"folder_id\":\"f\",\"path\":\"a /b\"}"
+    },
+    {
+      "name": "path 'CON'",
+      "type": "files.read",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"ObGOgDjfwMfGKJj5G3V4upIMxqj3tz2piyCC5bqDB79IVarEJ2i2DEC8QRHxa6CrRwoW9FkY0gnIB4_1fAB6nA\"}\n{\"folder_id\":\"f\",\"path\":\"CON\"}"
+    },
+    {
+      "name": "path 'src/com1'",
+      "type": "files.read",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"svKTt59ZKFJwe6VuAdqEx_XDvLPq2f8otaDQ_qrn6wx9ghXrZX7ct51FynaD0foSR-ZAbjgvZ0vcjxJQuwH3Yg\"}\n{\"folder_id\":\"f\",\"path\":\"src/com1\"}"
+    },
+    {
+      "name": "path 'a/NUL.txt'",
+      "type": "files.read",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"Bkfrvg9xVF4Czoj5POmJBjt8ZdVtaB-0wZU17VlQdrgOnZ-Nw3Rg4R2JTxxGueIBm0GQ-glHvH4P6aLXjPCI3g\"}\n{\"folder_id\":\"f\",\"path\":\"a/NUL.txt\"}"
+    },
+    {
+      "name": "path 'aux/b'",
+      "type": "files.read",
+      "error": "malformed",
+      "plaintext": "{\"kind\":\"remote.command\",\"type\":\"files.read\",\"command_id\":\"ZH7BGuPJZORqVAI33YP_1A\",\"counter\":1,\"expires_at\":1800000060000,\"chat_id\":\"\",\"turn_id\":\"\",\"call_id\":\"\",\"signature\":\"rYf70ht_qmZz_EuO_4HoLWZdTwylckPZevGqDsS-ao2DPGatvqpCSwdYUfRMXkaANFA55WUo2z8me9g8AFAOsA\"}\n{\"folder_id\":\"f\",\"path\":\"aux/b\"}"
     },
     {
       "name": "path 'that is too long'",

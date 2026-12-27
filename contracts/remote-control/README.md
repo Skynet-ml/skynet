@@ -224,6 +224,10 @@ The limit in bytes is the real limit of a command. The limit of a single text in
 body can be too large while each text is inside its own limit. Then `RemoteCommand` in Swift throws `tooLarge` when the
 screen makes it, before anything is signed. The computer answers `too_large`.
 
+An answer or a batch of events has at most 64 parts, about 12 MB. The schema cannot say this, so a handler cuts a long
+text before that and says so in its field (`truncated`, `cut`, `skipped`). An answer that is larger goes out as the
+failure `too_large`. A batch that is larger is not sent.
+
 **Signed bytes.** These labels follow the rules of the canonical bytes above:
 
 | Label | Fields | Use |
@@ -240,7 +244,8 @@ change a hash.
 sandbox switch. A test walks all schemas and fails for such a name. A second test lists each free text of a command. All
 of them are for people, models, a search or the terminal. Each other text has a strict form. A folder, account and saved key is an opaque id. It
 cannot have `/`, `\`, `.`, `:` or `@`. A `path` is a place inside the project: no start at a root, drive or home folder,
-no `.` or `..` step, no backslash and no colon. The handler must still check links. The name of a file to send has no
+no `.` or `..` step, no backslash and no colon. No step ends with a dot or a space, and no step is a device name of
+Windows, because Windows reads such a path as another file. The handler must still check links. The name of a file to send has no
 separator, colon, control, format or blank character, no space or dot at its end, and is no device name of Windows.
 
 **No null.** An optional field that has no value is absent. It is never `null`.

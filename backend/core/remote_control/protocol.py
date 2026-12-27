@@ -209,19 +209,27 @@ OPAQUE_ID = _pattern(r"[A-Za-z0-9_-]{1,64}")
 HASH = _pattern(r"[A-Za-z0-9_-]{43}")
 HEX_HASH = _pattern(r"[0-9a-f]{64}")
 COMMIT = _pattern(r"([0-9a-f]{40}|[0-9a-f]{64})")
-# A place inside the project: no start at a root, drive or home folder, no ``.`` or ``..`` step, no backslash.
+# The patterns are in the published schema, so they have only escapes that Python and JavaScript read in the same way.
+_WINDOWS_DEVICE = (
+    r"(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\$|[Cc][Oo][Nn][Oo][Uu][Tt]\$"
+    r"|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\u00b9\u00b2\u00b3])"
+)
+# A place inside the project: no start at a root, drive or home folder, no backslash. No step ends with a dot or a
+# space, which also refuses ``.`` and ``..``: Windows drops them from a name. No step is a device name of Windows.
+_STEP = r"[^/\\:\x00-\x1f\x7f]*[^/\\:\x00-\x1f\x7f .]"
 PROJECT_PATH: Schema = {
-    **_pattern(r"(?!~)(?!([^/]*/)*\.{1,2}(/|$))[^/\\:\x00-\x1f\x7f]+(/[^/\\:\x00-\x1f\x7f]+)*"),
+    **_pattern(rf"(?!~)(?!(?:[^/]*/)*{_WINDOWS_DEVICE} *(?:[./]|$)){_STEP}(?:/{_STEP})*"),
     "maxLength": 1024,
 }
 # A name for a new file, which is safe on each system: no separator, colon, control, format or blank character, no
 # space or dot at the end, and no device name of Windows.
 FILE_NAME: Schema = {
     **_pattern(
-        r"(?! )(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\$|[Cc][Oo][Nn][Oo][Uu][Tt]\$"
-        r"|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\u00b9\u00b2\u00b3]) *(?:\.|$))"
-        r"[^/\\:*?\"<>|\x00-\x1f\x7f-\xa0\xad\u034f\u061c\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f"
-        r"\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\U000e0000-\U000e01ef]+"
+        rf"(?! )(?!{_WINDOWS_DEVICE} *(?:\.|$))"
+        r"[^/\\:*?\x22<>|\x00-\x1f\x7f-\xa0\xad\u034f\u061c\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f"
+        r"\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb"
+        # The characters themselves: the two languages write this escape in different ways.
+        "\U000e0000-\U000e01ef]+"
         r"(?<![ .])"
     ),
     "maxLength": 255,
@@ -241,6 +249,8 @@ PAGE_MARK = {**BASE64, "minLength": 1, "maxLength": 1024}
 MODE = _one_of("supervised", "auto_accept_edits", "auto", "full_access")
 NAME = _text(256)
 SHOWN = _text(4096)
+# The address of a Git remote with no user part, because that part can be a token.
+REMOTE_ADDRESS = _pattern(r"(?!.*:/{2}[^/]*@)[^\x00-\x1f\x7f]{1,2048}")
 MESSAGE_TEXT = _text(100_000, 1)
 CHOICE = _one_of("accept", "accept_for_session", "decline", "cancel")
 # JSON of another contract. This module carries the text and never reads it.
@@ -386,7 +396,7 @@ GIT_STATUS = _object(
         "commit": COMMIT,
         "ahead": COUNT,
         "behind": COUNT,
-        "remote_address": SHOWN,
+        "remote_address": REMOTE_ADDRESS,
         "problem": WORD,
     },
 )
@@ -1415,12 +1425,14 @@ class ComputerChannel:
             result: The answer.
 
         Returns:
-            The texts to send.
+            The texts to send. An answer above ``MAX_PARTS`` parts becomes the
+            failure ``too_large``, so that the phone never waits for nothing.
         """
         if result.repeated:
             schema = {**COMMANDS[command_type].result, "required": []} if result.code == Code.OK else FAILURE
         else:
             schema = COMMANDS[command_type].result if result.code == Code.OK else FAILURE
+        body = _dump(result.body, schema)
         head = {
             "command_id": command_id,
             "type": command_type,
@@ -1430,7 +1442,12 @@ class ComputerChannel:
             "repeated": result.repeated,
         }
         with self._lock:
-            return self._seal("remote.result", head, _dump(result.body, schema))
+            try:
+                return self._seal("remote.result", head, body)
+            except RemoteControlError as error:
+                if error.code != Code.TOO_LARGE:
+                    raise
+                return self._seal("remote.result", {**head, "code": Code.TOO_LARGE}, b"{}")
 
     def events(self, events: Sequence[Mapping[str, Any]]) -> list[str]:
         """Sign one batch of events.
