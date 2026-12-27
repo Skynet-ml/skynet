@@ -1222,6 +1222,26 @@
       "error": "update_phone"
     },
     {
+      "name": "newer version with more fields",
+      "text": "skynet-pair:2:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG:more",
+      "error": "update_phone"
+    },
+    {
+      "name": "newer version with fewer fields",
+      "text": "skynet-pair:2:other",
+      "error": "update_phone"
+    },
+    {
+      "name": "name only",
+      "text": "skynet-pair",
+      "error": "bad_code"
+    },
+    {
+      "name": "too many fields",
+      "text": "skynet-pair:1:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG:more",
+      "error": "bad_code"
+    },
+    {
       "name": "version zero",
       "text": "skynet-pair:0:dq7adpj3xe47edrarwd2dt7rnuoumfxr:G6235PG4GXGFJJNVCYHPB5YCYG",
       "error": "bad_code"

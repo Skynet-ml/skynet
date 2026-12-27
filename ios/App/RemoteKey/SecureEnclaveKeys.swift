@@ -46,6 +46,7 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
     nonisolated let publicKey: Data
     private var opened: (context: LAContext, until: ContinuousClock.Instant)?
     private var watchers: [Task<Void, Never>] = []
+    private var endCount = 0
 
     init() throws {
         try self.init(key: .init(accessControl: accessControl(flags: [.privateKeyUsage, .userPresence])))
@@ -63,10 +64,15 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
     /// Asks for Face ID or the passcode when the person opens a computer.
     func open(reason: String) async throws {
         end()
+        let endsBefore = endCount
         // Counts from before the question, so the time on the screen is not extra.
         let until = ContinuousClock.now + Self.maxOpenTime
         let context = try await Self.authenticate(reason: reason)
-        end()
+        // An `end` or another `open` during the question wins over its answer.
+        guard endCount == endsBefore else {
+            context.invalidate()
+            throw SecureEnclaveKeyError.locked
+        }
         opened = (context, until)
         watchers = [
             Task { [weak self] in
@@ -82,6 +88,7 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
 
     /// Stops the use of the key until the next `open`.
     func end() {
+        endCount += 1
         opened?.context.invalidate()
         opened = nil
         for watcher in watchers { watcher.cancel() }
@@ -90,7 +97,9 @@ actor SecureEnclaveCommandKey: RemoteKeySigner {
 
     /// Signs while the key is open.
     func signature(for data: Data) async throws -> Data {
-        guard let opened, ContinuousClock.now < opened.until else {
+        // With nothing open, `end` would also stop a question that is on the screen.
+        guard let opened else { throw SecureEnclaveKeyError.locked }
+        guard ContinuousClock.now < opened.until else {
             end()
             throw SecureEnclaveKeyError.locked
         }
