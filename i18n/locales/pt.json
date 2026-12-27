@@ -207,6 +207,7 @@
     "admin.quota_save_failed": "Não foi possível guardar a substituição de quota.",
     "admin.user_not_found": "Não foi encontrada nenhuma conta para '{email}'.",
     "agent.approval.unknown_call_id": "Não há nenhuma aprovação pendente para o call_id indicado.",
+    "agent.own_key.failed": "A sua chave {provider} falhou. Nenhum crédito foi usado no modelo. Verifique a chave nas definições ou escolha outro modelo. Detalhes: {reason}",
     "agent.cli.rollback_unavailable": "Este fornecedor não permite reverter o histórico da conversa. Inicie antes uma nova conversa.",
     "agent.cli.command_needs_code_mode": "Este chat começou no modo de código, por isso o comando não foi executado. Ative o Modo de código e saia do modo “Automático”, ou envie primeiro uma mensagem normal.",
     "agent.cli.no_plan_mode": "Este modelo não tem modo de planejamento, por isso a mensagem não foi enviada. Edite a mensagem para enviá-la sem esse modo ou escolha outro modelo.",
