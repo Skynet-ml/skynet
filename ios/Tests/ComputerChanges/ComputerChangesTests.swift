@@ -327,6 +327,10 @@ private func file(
         #expect(changes.diff?.file.path == "a.py" && changes.diffFailure == nil)
     }
 
+    @Test func aDiffOfAWindowsFileHasNoMarkAtEachLine() {
+        #expect(ComputerFileDiff.lines(of: "@@\r\n-\ta\r\n+b\u{2028}c\n") == ["@@", "-    a", "+b\u{2028}c", ""])
+    }
+
     @Test func aClosedKeyShowsOnlyTheListWhenADiffNeedsIt() async {
         computer.files = [file("a.py"), file("b.py")]
         await changes.load()
