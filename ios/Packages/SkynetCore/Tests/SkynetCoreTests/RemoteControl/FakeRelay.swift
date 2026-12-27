@@ -16,11 +16,18 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     private var nextSession = 0
     private var firstFrame = 0
     private var results: [String: Data] = [:]
+    private var logPosts: [[RelayCommand]] = []
+    private var logOpenedAfter: [String?] = []
+    private var logRuns: [String] = []
+    private var logEndedSessions: [Int] = []
+    private var logHeld = 0
 
-    private(set) var posts: [[RelayCommand]] = []
-    private(set) var openedAfter: [String?] = []
-    private(set) var runs: [String] = []
-    private(set) var endedSessions: [Int] = []
+    var posts: [[RelayCommand]] { lock.withLock { logPosts } }
+    var openedAfter: [String?] { lock.withLock { logOpenedAfter } }
+    var runs: [String] { lock.withLock { logRuns } }
+    var endedSessions: [Int] { lock.withLock { logEndedSessions } }
+    /// The posts since the last change of `hold`.
+    var held: Int { lock.withLock { logHeld } }
 
     /// Throw these for the next calls, one for each call.
     var openErrors: [any Error] = []
@@ -33,21 +40,19 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
     var check: ([RelayCommand]) -> RelayFailure? = { _ in nil }
     /// Holds a batch before the server gets it.
     var hold: @Sendable () async -> Void = {} {
-        didSet { isHolding = true; held = 0 }
+        didSet { isHolding = true; logHeld = 0 }
     }
     private var isHolding = false
-    /// The posts since the last change of `hold`.
-    private(set) var held = 0
     var refuse: (RelayCommand) -> RelayFailure? = { _ in nil }
 
     var sessionCount: Int { lock.withLock { nextSession } }
-    var commands: [RelayCommand] { lock.withLock { posts.flatMap { $0 } } }
+    var commands: [RelayCommand] { lock.withLock { logPosts.flatMap { $0 } } }
 
     // MARK: Route
 
     func events(after lastEventID: String?) async throws -> AsyncThrowingStream<RelayFrame, any Error> {
         try lock.withLock {
-            openedAfter.append(lastEventID)
+            logOpenedAfter.append(lastEventID)
             if !openErrors.isEmpty { throw openErrors.removeFirst() }
             let start = lastEventID.flatMap(Int.init).map { $0 + 1 } ?? firstFrame
             if start < firstFrame { throw RelayFailure.eventExpired }
@@ -61,7 +66,7 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
 
     func post(_ batch: [Data]) async throws {
         let hold = lock.withLock {
-            if isHolding { held += 1 }
+            if isHolding { logHeld += 1 }
             return self.hold
         }
         await hold()
@@ -74,7 +79,7 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
                 return
             }
             let commands = batch.compactMap { sealed[$0] }
-            posts.append(commands.map(\.command))
+            logPosts.append(commands.map(\.command))
             if let failure = check(commands.map(\.command)) { throw failure }
             for item in commands where item.session == session { run(item.command) }
             if !postErrors.isEmpty { throw postErrors.removeFirst() }
@@ -92,7 +97,7 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
             let parts = String(decoding: command.body, as: UTF8.self).split(separator: "@", omittingEmptySubsequences: false)
             follow(String(parts[0]), after: Int(parts[1]))
         } else if results[command.id] == nil {
-            runs.append(command.id)
+            logRuns.append(command.id)
             results[command.id] = Data("done \(command.type)".utf8)
         }
         if !losesAnswers { emit(.answer(commandID: command.id, body: results[command.id] ?? Data())) }
@@ -210,6 +215,6 @@ final class FakeRelay: RemoteRoute, @unchecked Sendable {
             return session == number ? message : .otherSession
         }
 
-        func end() { relay.lock.withLock { relay.endedSessions.append(number) } }
+        func end() { relay.lock.withLock { relay.logEndedSessions.append(number) } }
     }
 }

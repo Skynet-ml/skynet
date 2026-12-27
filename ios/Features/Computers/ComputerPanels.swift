@@ -32,12 +32,16 @@ final class ComputerPanelContext {
     let relay: any ComputerRelay
     let unlock: ComputerUnlock
 
+    /// The title of the list, or the newer one of the computer.
+    fileprivate(set) var title: String
     fileprivate(set) var connection = RelayState.connecting
     /// Nothing before the computer sends its limits.
     fileprivate(set) var policy: ComputerPolicy?
     /// Nothing before the chat is loaded.
     fileprivate(set) var status: ComputerChatStatus?
     fileprivate(set) var hasConsent: Bool
+    /// The approved folder of the chat. Nothing before the chat is loaded, or when nobody knows it.
+    var folderID: String? { status?.folderID }
 
     /// The requests that this phone answered and that the computer still shows as waiting. A panel
     /// that answers a request adds its id before it sends, and removes it when the answer failed.
@@ -46,19 +50,24 @@ final class ComputerPanelContext {
     /// The attachments panel sets it. The composer sends the files with the next text.
     var draftFiles: (any ComputerDraftFiles)?
 
-    @ObservationIgnored fileprivate var openPanel: (ComputerPanel, String?) -> Void = { _, _ in }
+    @ObservationIgnored fileprivate var openPanel: (ComputerPanel, String?, String?) -> Void = { _, _, _ in }
 
-    init(computer: PairedComputer, chatID: String, relay: any ComputerRelay, unlock: ComputerUnlock, hasConsent: Bool) {
+    init(
+        computer: PairedComputer, chatID: String, title: String = "", relay: any ComputerRelay,
+        unlock: ComputerUnlock, hasConsent: Bool
+    ) {
         self.computer = computer
         self.chatID = chatID
+        self.title = title
         self.relay = relay
         self.unlock = unlock
         self.hasConsent = hasConsent
     }
 
     /// Opens another panel, for example a file from a diff. A panel that is off does not open.
-    func open(_ panel: ComputerPanel, item: String? = nil) {
-        openPanel(panel, item)
+    /// The item is in the folder of the chat when `folderID` is nothing.
+    func open(_ panel: ComputerPanel, item: String? = nil, in folderID: String? = nil) {
+        openPanel(panel, item, folderID)
     }
 }
 
@@ -83,12 +92,13 @@ protocol ComputerPanelEntry: AnyObject {
     func accessory(for approval: ComputerChatApproval) -> AnyView?
     #endif
 
-    /// Runs after the connection, the limits, the consent, the mode or the running turn changed,
-    /// also when the panel is closed.
+    /// Runs after the connection, the limits, the consent, the mode, the folder, the title or the
+    /// running turn changed, also when the panel is closed.
     func contextChanged()
 
     /// Shows one item, such as `src/main.py:12` in the files panel. The panel opens at the same time.
-    func show(_ item: String)
+    /// The files panel always gets the id of an approved folder. The path is only valid in it.
+    func show(_ item: String, in folderID: String?)
 }
 
 extension ComputerPanelEntry {
@@ -99,7 +109,7 @@ extension ComputerPanelEntry {
     func accessory(for approval: ComputerChatApproval) -> AnyView? { nil }
     #endif
     func contextChanged() {}
-    func show(_ item: String) {}
+    func show(_ item: String, in folderID: String?) {}
 }
 
 /// The panels that the computer supports and allows now.
@@ -118,7 +128,7 @@ final class ComputerPanels {
     init(context: ComputerPanelContext, make: @escaping Make = ComputerPanels.entry) {
         self.context = context
         self.make = make
-        context.openPanel = { [weak self] in self?.open($0, item: $1) }
+        context.openPanel = { [weak self] in self?.open($0, item: $1, in: $2) }
     }
 
     var visible: [ComputerPanel] { ComputerPanel.allCases.filter { entries[$0] != nil } }
@@ -128,9 +138,12 @@ final class ComputerPanels {
 
     func entry(_ panel: ComputerPanel) -> (any ComputerPanelEntry)? { entries[panel] }
 
-    func open(_ panel: ComputerPanel, item: String? = nil) {
+    func open(_ panel: ComputerPanel, item: String? = nil, in folderID: String? = nil) {
         guard let entry = entries[panel] else { return }
-        if let item { entry.show(item) }
+        let folderID = folderID ?? context.folderID
+        // The same path can be in another folder, so a file with no approved folder does not open.
+        let isKnown = context.policy?.folders.contains { $0.id == folderID } == true
+        if let item, panel != .files || isKnown { entry.show(item, in: folderID) }
         current = panel
     }
 
@@ -150,8 +163,14 @@ final class ComputerPanels {
         let old = context.status
         guard status != old else { return }
         context.status = status
+        let hasNewTitle = status?.title.map { $0 != context.title } == true
+        if hasNewTitle, let title = status?.title { context.title = title }
         // The queue and the requests change often, and no closed panel needs them.
-        if status?.turnID != old?.turnID || status?.mode != old?.mode { changed() }
+        if status?.turnID != old?.turnID || status?.mode != old?.mode || status?.folderID != old?.folderID
+            || hasNewTitle
+        {
+            changed()
+        }
     }
 
     func update(policy: ComputerPolicy?) {
