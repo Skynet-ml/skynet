@@ -168,6 +168,7 @@ struct RunListModelTests {
             model.loadMore(automatic: true)
             try? await Task.sleep(for: .milliseconds(3))
         }
+        await runsEventually("the load failed") { model.state.failure != nil && clock.sleeps == [1] }
         await runsSettle()
         #expect(server.requests.count == 2)
         #expect(clock.sleeps == [1])
@@ -267,13 +268,20 @@ struct RunListModelTests {
         return model
     }
 
+    /// Sends the first tick of a stream and waits for the reload that it asks for. The reload is a part of
+    /// each start, so a test that counts requests must not count from the middle of it.
+    private func followFirstTick(_ model: RunListModel, _ ids: [String]) async {
+        await runsEventually("stream") { server.open("/optimizations/stream").count == 1 }
+        let count = server.requests.count
+        server.streams[0].send("message", tick(ids))
+        await runsEventually("reload after the first tick") { server.requests.count > count && !model.state.isLoading }
+    }
+
     @Test func aQuietReloadOfALongListReadsOnlyItsHead() async {
         let table = RunsFakeTable(1000)
         table.rows[0].status = "running"
         let model = await longList(table)
-        await runsEventually("stream") { server.open("/optimizations/stream").count == 1 }
-        server.streams[0].send("message", tick(["r0"]))
-        await runsSettle()
+        await followFirstTick(model, ["r0"])
         let count = server.requests.count
         table.rows.insert(.init(id: "new"), at: 0)
         table.rows[1].pausable = true
@@ -287,14 +295,70 @@ struct RunListModelTests {
         model.stop()
     }
 
+    /// Holds the answer of the next request back. The server made the answer before the gate opens.
+    private func holdNextAnswer(of table: RunsFakeTable) -> RunsGate {
+        let gate = RunsGate()
+        server.answer = { request in
+            let answer = table.answer(request)
+            if !gate.isReached { await gate.pass() }
+            return answer
+        }
+        return gate
+    }
+
+    @Test func ticksDuringAReloadAskOneMoreTime() async {
+        let table = RunsFakeTable(3)
+        table.rows[0].status = "running"
+        let model = model(table)
+        model.start()
+        await followFirstTick(model, ["r0"])
+        let gate = holdNextAnswer(of: table)
+        let count = server.requests.count
+        clock.time.advance(11)
+        server.streams[0].send("message", tick(["r0"]))
+        await runsEventually("slow reload") { gate.isReached }
+        table.rows.insert(.init(id: "new"), at: 0)
+        clock.time.advance(11)
+        for _ in 0..<5 { server.streams[0].send("message", tick(["r0"])) }
+        // This tick changes a row, so the test sees that the model has read all of them.
+        server.streams[0].send("message", tick(["r0"]).replacing("running", with: "validating"))
+        await runsEventually("ticks") { model.state.held[0].status == .validating }
+        #expect(server.requests.count == count + 1)
+        gate.open()
+        await runsEventually("new run") { ids(model).first == "new" && !model.state.isLoading }
+        await runsSettle()
+        #expect(server.requests.count == count + 2)
+        model.stop()
+    }
+
+    @Test func aSlowAnswerHidesANewRunOnlyUntilTheNextQuietReload() async {
+        let table = RunsFakeTable(3)
+        table.rows[0].status = "running"
+        let model = model(table)
+        model.start()
+        await followFirstTick(model, ["r0"])
+        let gate = holdNextAnswer(of: table)
+        clock.time.advance(11)
+        server.streams[0].send("message", tick(["r0"]))
+        await runsEventually("slow reload") { gate.isReached }
+        table.rows.insert(.init(id: "new"), at: 0)
+        clock.time.advance(11)
+        gate.open()
+        await runsEventually("old answer") { !model.state.isLoading }
+        #expect(ids(model).first == "r0")
+        // The pause counts from the end of a load, so a slow server gets no requests one after the other.
+        clock.time.advance(10)
+        server.streams[0].send("message", tick(["r0"]))
+        await runsEventually("new run") { ids(model).first == "new" }
+        model.stop()
+    }
+
     @Test func anOldRunThatEndsShowsItsEnd() async {
         let table = RunsFakeTable(400)
         table.rows[0].status = "running"
         table.rows[300].status = "running"
         let model = await longList(table)
-        await runsEventually("stream") { server.open("/optimizations/stream").count == 1 }
-        server.streams[0].send("message", tick(["r0", "r300"]))
-        await runsSettle()
+        await followFirstTick(model, ["r0", "r300"])
         let count = server.requests.count
         table.rows[300].status = "failed"
         server.streams[0].send("message", tick(["r0"]))

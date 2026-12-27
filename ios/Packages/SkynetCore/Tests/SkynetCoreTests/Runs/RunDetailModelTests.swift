@@ -361,6 +361,7 @@ struct RunDetailModelTests {
             stream.send("message", run.tick)
             try? await Task.sleep(for: .milliseconds(3))
         }
+        await runsEventually("the load failed") { model.state.failure != nil }
         await runsSettle()
         #expect(server.requests.count == 2)
         server.answer = { [run] in run.answer($0) }
