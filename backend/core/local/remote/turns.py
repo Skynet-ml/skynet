@@ -20,15 +20,16 @@ import logging
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import AsyncGenerator, AsyncIterator, Callable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Collection, Mapping
 from contextlib import AbstractContextManager, aclosing
 from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Protocol, cast
 from uuid import uuid4
 
 from ...remote_control.protocol import approval_to_show
 from ...service_gateway.agents.chat_stop import TurnEnd, stop_ending
-from ...service_gateway.agents.generalist import APPROVAL_TIMEOUT_SECONDS
+from ...service_gateway.agents.generalist import APPROVAL_TIMEOUT_SECONDS, TurnContext
 from ..chat_providers.base import ChatMode
 from .feed import held_bytes
 from .policy import normalize_mode
@@ -48,6 +49,19 @@ _ENDED_KEPT = 200
 _TITLE_CHARS = 200
 # What gives a chat back to the lists after its turn: the last event of a turn that failed.
 _FAILED_EVENTS = frozenset({"error"})
+# What a restart of the app must know about a turn changes with these events.
+_OPEN_EVENTS = frozenset(
+    {
+        "pending_approval",
+        "approval_resolved",
+        "approval_expired",
+        "user_input_request",
+        "user_input_resolved",
+        "steer_applied",
+    }
+)
+# A turn from before this moment ran in another process, which is gone.
+PROCESS_STARTED = datetime.now(UTC)
 
 
 @dataclass(frozen=True)
@@ -61,6 +75,8 @@ class TurnSettings:
     # The narrowest one, for a chat whose mode nobody knows.
     mode: ChatMode = ChatMode.SUPERVISED
     plan: bool = False
+    # The account of the CLI. ``None`` is the one that the chat has when the turn starts.
+    account: str | None = None
 
     def request_fields(self) -> dict[str, Any]:
         """Return the fields of ``GeneralistAgentRequest`` that these settings set.
@@ -75,6 +91,7 @@ class TurnSettings:
             "ultrafast_mode": self.ultrafast,
             "trust_mode": self.mode.value,
             "interaction_mode": "plan" if self.plan else "default",
+            "cli_account": self.account,
         }
 
     def stored(self) -> dict[str, Any]:
@@ -102,6 +119,7 @@ class TurnSettings:
             ultrafast=request.ultrafast_mode,
             mode=ChatMode(request.trust_mode),
             plan=request.interaction_mode == "plan",
+            account=request.cli_account,
         )
 
     @classmethod
@@ -192,10 +210,14 @@ class LiveTurn:
     withdrawn: set[str] = field(default_factory=set, repr=False)
     # Takes the message of a phone back, when the turn must not take its first step.
     take_back: Callable[[], None] | None = field(default=None, repr=False)
+    # The task that drives the model or the CLI, and whether it was told to stop.
+    work: TurnContext | None = field(default=None, repr=False)
     # A stop that came before the task of the turn took its first step.
     stop_wanted: bool = False
     ended: bool = False
     failed: bool = False
+    # Set at the end, for a command that waits for it.
+    over: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     @property
     def events(self) -> list[dict[str, Any]]:
@@ -226,6 +248,19 @@ class LiveTurn:
                     waiting.add(step)
                     step = calls[step].get("parent_id")
         return waiting == calls.keys()
+
+    def is_stopping(self) -> bool:
+        """Tell whether the turn was told to stop, and its model or CLI did not end yet."""
+        work = self.work
+        return work is not None and work.stopped and work.task is not None and not work.task.done()
+
+    def open_requests(self) -> list[dict[str, Any]]:
+        """Return the approvals and questions that wait now, in the form of the history."""
+        kinds = {**dict.fromkeys(self.approvals, "approval"), **dict.fromkeys(self.questions, "question")}
+        return [
+            {"id": call_id, "kind": kind, "title": self.asked.get(call_id, (0.0, ""))[1]}
+            for call_id, kind in kinds.items()
+        ]
 
     def add_steer(self, text: str, device: str) -> None:
         """Note who sends a text into the turn.
@@ -324,6 +359,8 @@ class LiveTurns:
         self.find_folder: Callable[[str], tuple[str, str]] | None = None
         self.name_card: Callable[[LiveTurn, dict[str, Any]], dict[str, Any]] | None = None
         self.desk_message: Callable[[str, Any], None] | None = None
+        # Stores what waits in a turn, for a restart of the app. It may block.
+        self.keep_open: Callable[[LiveTurn], None] | None = None
         # Tells from memory whether a phone was not removed, also while phone control is off.
         self.is_known_phone: Callable[[str], bool] = lambda _phone_id: True
 
@@ -421,6 +458,8 @@ class LiveTurns:
                     if self.name_card is not None and _asks(event) and (event.get("data") or {}).get("parent_id"):
                         named = await self._named(turn, named)
                     self._note(turn, named)
+                    if event.get("event") in _OPEN_EVENTS:
+                        await self.save_open(turn)
                     text = turn.add(named)
                     self._fit()
                     if self.listener is not None:
@@ -433,6 +472,19 @@ class LiveTurns:
             # A turn with a log ends after its last save.
             if not turn.end.detached:
                 self.finish(turn)
+
+    async def save_open(self, turn: LiveTurn) -> None:
+        """Store what waits in a turn. An error changes nothing for the turn.
+
+        Args:
+            turn: The turn.
+        """
+        if self.keep_open is None:
+            return
+        try:
+            await asyncio.to_thread(self.keep_open, turn)
+        except Exception as error:
+            logger.warning("What waits in a turn was not stored (%s)", type(error).__name__)
 
     def held_bytes(self) -> int:
         """Return the memory that the events of all turns need."""
@@ -541,6 +593,9 @@ class LiveTurns:
             turn.withdrawn.add(str(data.get("id")))
         elif name == "user_input_resolved":
             turn.questions.pop(str(data.get("request_id")), None)
+        elif name == "steer_applied":
+            for message_id in data.get("ids") or ():
+                turn.steer_ids.pop(str(message_id), None)
 
     def finish(self, turn: LiveTurn) -> None:
         """Note that a turn is over.
@@ -571,6 +626,7 @@ class LiveTurns:
                 self._phone_answers.popitem(last=False)
         turn.texts.clear()
         turn.size = 0
+        turn.over.set()
         if self.listener is not None:
             self.listener.turn_ended(turn)
 
@@ -605,6 +661,15 @@ class LiveTurns:
             turns = [turn for turns in self._turns.values() for turn in turns if turn.username == username]
             device = next((turn.answered[call_id] for turn in turns if call_id in turn.answered), None)
             return device or self._phone_answers.get((username, call_id))
+
+    def note_lost(self, chat_ids: Collection[str]) -> None:
+        """Show each chat as failed whose turn ended with the app before this one.
+
+        Args:
+            chat_ids: The chats.
+        """
+        with self._lock:
+            self._outcomes |= dict.fromkeys(chat_ids, "failed")
 
     def outcome(self, chat_id: str) -> str | None:
         """Tell how the last turn of a chat ended.

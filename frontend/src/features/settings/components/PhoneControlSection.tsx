@@ -76,6 +76,7 @@ const CONNECTION_KEYS: Record<NonNullable<RemoteControlState["connection"]>, Mes
   connecting: "settings.phone.state.connecting",
   online: "settings.phone.state.online",
   offline: "settings.phone.state.offline",
+  unapproved: "settings.phone.state.unapproved",
 };
 
 /** The groups with an own switch. The backend says which ones it supports. */

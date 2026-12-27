@@ -149,7 +149,8 @@ def create_local_remote_control_router(*, job_store: Any, bridge: Bridge | None 
             "supported_groups": bridge.supported_groups if bridge else [],
             "connection": bridge.connection if bridge else "off",
             "connected": bridge.connected() if bridge else [],
-            "turn_running": turn_runs(but_not=waiting),
+            # The CLI of a stopped turn can still work after the stream of the turn ended.
+            "turn_running": turn_runs(but_not=waiting) or any(turn.is_stopping() for turn in live_turns.all_running()),
         }
 
     def apply() -> None:

@@ -56,6 +56,10 @@ class PhoneStream(Protocol):
         """Wait until the phone read most of what was sent, or until its session ended."""
 
 
+class FixedText(str):
+    """A sentence of the app with no value in it, so the log of the commands can keep it for a repeat."""
+
+
 @dataclass(frozen=True)
 class AgentRoutes:
     """The functions of the chat routes that the handlers call, as the desktop window does."""
@@ -98,6 +102,9 @@ class Services:
     emit: Callable[[str, Sequence[Mapping[str, Any]]], None]
     # Tells from memory whether a phone may use a group now.
     is_allowed: Callable[[str, str], bool]
+    # The block around the store of a message that starts later than its command: the phone, the chat and the mode. It
+    # asks the limits of now, raises ``LimitError``, and holds back their changes until it ends.
+    hold_limits: Callable[[str, str, str], AbstractContextManager[None]]
     agent: Callable[[], AgentRoutes]
     computer: ComputerFacts
 
@@ -193,6 +200,17 @@ class GroupHandler:
 
         Returns:
             The path for the limits, or ``None``.
+        """
+        return None
+
+    def queued_modes(self, command: Command) -> list[str] | None:
+        """Return the modes of the queued messages that a command changes or starts. It runs in a worker thread.
+
+        Args:
+            command: The command.
+
+        Returns:
+            The modes for the limits, or ``None`` for a command that is not about the queue.
         """
         return None
 
@@ -337,7 +355,7 @@ def failed(reason: str, message: str = "") -> Result:
 
     Args:
         reason: A short word.
-        message: A plain text for the person.
+        message: A plain text for the person. Give a :class:`FixedText` when it has no value in it.
 
     Returns:
         The result.

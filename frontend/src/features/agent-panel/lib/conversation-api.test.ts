@@ -380,6 +380,24 @@ test("a saved reply says which phone answered, at the place of the call", async 
   }
 });
 
+test("a request that ended with the app shows after its message", async () => {
+  const realFetch = globalThis.fetch;
+  const lost = { id: "a1", kind: "approval", title: "ls", outcome: "expired", reason: "app_restarted" };
+  const row = (content: string, answers?: unknown) => ({ role: "user", content, created_at: ROW.created_at, answers });
+  const messages = [row("one", [lost, { ...lost, title: "" }, null]), row("two")];
+  globalThis.fetch = async () => Response.json({ role: "viewer", owner: "a", conversation: { ...ROW, messages } });
+  try {
+    const shown = (await getSharedChat("t"))!.conversation.messages;
+    assert.deepEqual(shown.map((m) => [m.role, m.content]), [["user", "one"], ["assistant", ""], ["user", "two"]]);
+    assert.deepEqual(
+      shown.map((m) => m.notices?.map((n) => n.message)),
+      [undefined, ["agent.phone.lost_request"], undefined],
+    );
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("toSummary counts background work only when some runs", () => {
   assert.equal(toSummary({ ...ROW, background_running: 2 }).backgroundRunning, 2);
   assert.equal("backgroundRunning" in toSummary({ ...ROW, background_running: 0 }), false);

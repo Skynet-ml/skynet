@@ -265,6 +265,11 @@ void test("only a supported group has a switch", async () => {
     assert.equal(rowSwitch(`settings.phone.${group}.label`), undefined);
 });
 
+void test("a computer without the approval of the server says so", async () => {
+  await mount({ connection: "unapproved" });
+  assert.ok(document.body.textContent!.includes(msg("settings.phone.state.unapproved")));
+});
+
 void test("an old backend that names no groups gets no group switch and no pairing", async () => {
   await mount({ supported_groups: undefined, connection: undefined, connected: undefined });
   assert.ok(rowSwitch("settings.phone.all_chats.label"));
