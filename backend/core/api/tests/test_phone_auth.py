@@ -18,6 +18,7 @@ from typing import Annotated, Any
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlparse
 
+import httpx
 import pyotp
 import pytest
 from cryptography.fernet import Fernet
@@ -31,11 +32,13 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from ...billing.byok_vault import ProviderKeyVault, SyncedKey
+from ...billing.credential_safety import REDACTED_CREDENTIAL
 from ...config import settings
 from ...connectors import github
 from ...connectors import oauth as provider_oauth
 from ...connectors.vault import ConnectorVault, vault_cipher
 from ...registry.core import ServiceRegistry
+from ...service_gateway.agents.chat_stop import allow_detached_turns
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
@@ -61,9 +64,12 @@ from ..remote_mcp_routes import session_token
 from ..routers import account_data, desktop_link
 from ..routers.account_data import create_account_data_router
 from ..routers.desktop_link import create_desktop_link_router
+from ..routers.generalist_agent import create_generalist_agent_router
 from ..routers.local_runtime import require_local_mode
 from ..routers.optimizations import create_optimizations_router
 from ..routers.optimizations import repository as repository_module
+from ..routers.turn_events import create_turn_events_router
+from .test_cloud_chat_own_key import _KEY, _PICK, _PLATFORM_KEY, _completion, _event, world  # noqa: F401
 from .test_desktop_link import _bearer, _code, _domain_error_json, _Store
 from .test_optimization_repository import COMMIT, _FakeGithub
 from .test_run_setup_chat import _MemStore
@@ -199,13 +205,13 @@ def _refresh(client: TestClient, token: str, refresh_id: str | None = None) -> A
     return client.post("/desktop/link/token", json=body | ({"refresh_id": refresh_id} if refresh_id else {}))
 
 
-def _headers(form: str, pair: dict[str, Any]) -> dict[str, str]:
-    """Return the bearer header of one token form of a link."""
+def _headers(form: str, pair: dict[str, Any], user: str = ALICE) -> dict[str, str]:
+    """Return the bearer header of one token form of a user's link."""
     if form == "link":
         return _bearer(pair["access_token"])
     assert settings.backend_auth_secret is not None
     key = settings.backend_auth_secret.get_secret_value()
-    return _bearer(session_token(ALICE, key, link_id=pair["link_id"]))
+    return _bearer(session_token(user, key, link_id=pair["link_id"]))
 
 
 def _age_rotation(engine: Engine, age: timedelta) -> None:
@@ -550,6 +556,75 @@ def test_no_allowed_answer_holds_a_raw_provider_key(walk: Any, monkeypatch: pyte
         answered += response.status_code == 200
         assert _PROVIDER_SECRET not in response.text, path
     assert answered >= 5
+
+
+# --- A turn that goes on without the phone (SKY-1699) ---
+
+
+@pytest.fixture
+def turns(
+    world: Any,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    mailbox: list[Any],
+) -> tuple[TestClient, Any]:
+    """Serve the chat turn and its events to phones. Alice has a chat and her own provider key, and Bob an account."""
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(secrets.token_hex(16)))
+    with Session(world.engine) as session, session.begin():
+        session.add_all(UserModel(email=email, name=email, password_hash="x") for email in (ALICE, BOB))
+        session.add(AgentConversationModel(id="c-phone", username=ALICE, title="one"))
+    world.save_key(ALICE, "openai", _KEY)
+    # Another test of this process can stop a server.
+    allow_detached_turns()
+    store = _Store(world.engine)
+    app = FastAPI(dependencies=[Depends(refuse_phone_off_list)])
+    app.state.job_store = store
+    app.add_exception_handler(DomainError, _domain_error_json)
+    for create in (create_desktop_link_router, create_generalist_agent_router, create_turn_events_router):
+        app.include_router(create(job_store=store))
+    return TestClient(app), world
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_phone_follows_only_its_own_turn_and_gets_no_key(turns: Any, form: str, fails: bool) -> None:
+    """The sender reads the turn again, another account's phone does not find it, and no frame holds a key.
+
+    Args:
+        turns: The served chat with fake providers.
+        form: The token form.
+        fails: Whether the provider refuses the key. Both answers quote the key.
+    """
+    client, fakes = turns
+    quote = f"Incorrect API key provided: {_KEY}."
+    refusal = httpx.Response(401, json={"error": {"message": quote, "code": "invalid_api_key"}})
+    fakes.answer = lambda _request: refusal if fails else _completion(quote)
+    alice = _headers(form, _phone(client, fakes.engine))
+    bob = _headers(form, _phone(client, fakes.engine, email=BOB, code=_set_code(fakes.engine, email=BOB)), BOB)
+
+    body = {"user_message": "hello", "model": _PICK, "conversation_id": "c-phone", "detach": True, "steer_key": "k1"}
+    sent = client.post("/optimizations/generalist-agent", json=body, headers=alice)
+    assert sent.status_code == 200, sent.text
+    route = f"/optimizations/generalist-agent/turns/{_event(sent.text, 'conversation_meta')['turn_id']}/events"
+    followed = client.get(route, headers=alice)
+    last = re.findall(r"^id: .+:(\d+)$", sent.text, re.MULTILINE)[-1]
+    replay = f'event: turn_replay\ndata: {{"last": {last}}}\n\n'
+    assert (followed.status_code, followed.text) == (200, replay + sent.text)
+    assert _event(followed.text, "error" if fails else "done")
+    assert followed.text.endswith("event: turn_end\ndata: {}\n\n")
+
+    first = re.findall(r"^id: (.+)$", sent.text, re.MULTILINE)[0]
+    rest = client.get(route, headers={**alice, "Last-Event-ID": first})
+    assert rest.text == sent.text.partition("\n\n")[2]
+
+    refused = client.get(route, headers=bob)
+    assert (refused.status_code, _code(refused)) == (404, "agent.conversation.not_found")
+
+    # The provider got the key and quoted it, so the text above shows that the server took it out.
+    assert fakes.keys_sent() == {_KEY}
+    for answer in (sent, followed, rest, refused):
+        assert REDACTED_CREDENTIAL in answer.text or answer is refused
+        for secret in (_KEY, _PLATFORM_KEY):
+            assert secret not in answer.text + str(answer.headers)
 
 
 # --- The files and the setup chat of a run (SKY-1698) ---

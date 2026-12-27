@@ -17,8 +17,8 @@ public protocol EventStreamConnection: Sendable {
 public enum EventStreamError: Error, Equatable {
     /// The status is not 200. A redirect also arrives here, because no redirect is followed.
     case status(Int)
-    /// The response is not `text/event-stream`.
-    case contentType(String?)
+    /// The response is not `text/event-stream`. A short JSON answer has its body here.
+    case contentType(String?, body: Data = Data())
 }
 
 /// Throws when `response` is not an open event stream.
