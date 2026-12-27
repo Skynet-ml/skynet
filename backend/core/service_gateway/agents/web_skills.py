@@ -24,10 +24,11 @@ import tarfile
 import threading
 import unicodedata
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import PurePosixPath
 from typing import IO, Any, cast
 from uuid import uuid4
@@ -653,8 +654,8 @@ def load_account_skill(engine: Any, username: str, skill: Skill) -> Skill | None
 
 def skill_archives(
     engine: Any, username: str, wanted: Iterable[str], skip: set[str]
-) -> tuple[set[str], Iterator[tuple[str, bytes]]]:
-    """Find the skills that a sandbox may hold, and read the archives that it does not hold yet.
+) -> tuple[set[str], list[tuple[str, Callable[[], bytes]]]]:
+    """Find the skills that a sandbox may hold, and give a reader for each archive that it does not hold yet.
 
     Args:
         engine: The SQLAlchemy engine.
@@ -663,7 +664,8 @@ def skill_archives(
         skip: The folders whose archives are not needed.
 
     Returns:
-        The folders of the skills that are on in this account now, and each other archive with its folder.
+        The folders of the skills that are on in this account now, and each other folder with the reader of its
+        archive. The caller reads one at a time, so a failed read stops only its own skill.
     """
     ids = {_row_id(key) for key in wanted}
     with Session(engine) as session:
@@ -676,20 +678,26 @@ def skill_archives(
         ).all()
     live = {_box_key(row.id, row.digest) for row in rows} & set(wanted)
 
-    def read() -> Iterator[tuple[str, bytes]]:
-        """Read one archive at a time.
+    def read(key: str) -> bytes:
+        """Read one archive.
 
-        Yields:
-            Each folder with its archive.
+        Args:
+            key: The skill's folder.
+
+        Returns:
+            The archive.
+
+        Raises:
+            KeyError: When the user deleted the skill in the meantime, or its archive is missing.
         """
-        for key in sorted(live - skip):
-            stored = read_skill_archive(
-                engine, AccountSkillModel.id == _row_id(key), AccountSkillModel.username == username
-            )
-            if stored is not None:
-                yield key, stored[1]
+        stored = read_skill_archive(
+            engine, AccountSkillModel.id == _row_id(key), AccountSkillModel.username == username
+        )
+        if stored is None:
+            raise KeyError(key)
+        return stored[1]
 
-    return live, read()
+    return live, [(key, partial(read, key)) for key in sorted(live - skip)]
 
 
 def _read_repo_skills(token: str | None, choice: RepoChoice) -> tuple[list[tuple[str, str]], bool]:
