@@ -167,6 +167,11 @@ void describe("LocalCliUsageView with several accounts", () => {
     const out: Quota = { status: "reconnect", windows: [] };
     assert.deepEqual(barsOf({ report: withAccounts(out, used(37)) }), [37]);
     assert.match(render({ report: withAccounts(out, out) }), /localUsage\.signedOut/);
+    // The CLI list asks for a sign-in only when no account has one.
+    const signIn = /local_providers\.wizard\.step\.sign_in/;
+    assert.match(render({ report: withAccounts(out, out) }), signIn);
+    for (const [own, work] of [[out, used(37)], [used(12), out], [used(12), used(37)]] as const)
+      assert.doesNotMatch(render({ report: withAccounts(own, work) }), signIn);
   });
 
   void it("says unknown for an email and a plan that it does not know", () => {

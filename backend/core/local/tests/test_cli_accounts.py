@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Literal
 
@@ -36,9 +37,31 @@ esac
 _BOTH = pytest.mark.parametrize("provider", ["claude-code", "codex-cli"])
 
 
+def pause(provider: str, account_id: str) -> None:
+    """Pause an account as an older Skynet did; the app has no pause any more.
+
+    Args:
+        provider: The provider.
+        account_id: The account.
+    """
+    cli_accounts._change(
+        provider, lambda rows: [replace(row, paused=True) if row.id == account_id else row for row in rows]
+    )
+
+
+def drop(provider: str, account_id: str) -> None:
+    """Take an account off the list as an older Skynet did; the app has no removal any more.
+
+    Args:
+        provider: The provider.
+        account_id: The account.
+    """
+    cli_accounts._change(provider, lambda rows: [row for row in rows if row.id != account_id])
+
+
 @pytest.fixture
 def calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Install the fake CLI, a fake Trash and an empty state folder.
+    """Install the fake CLI, an empty state folder.
 
     Args:
         tmp_path: A temp folder.
@@ -52,10 +75,6 @@ def calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     fake = tmp_path / "fake-cli"
     fake.write_text(_FAKE_CLI % log)
     fake.chmod(0o755)
-    (tmp_path / "trash").mkdir()
-    trash = tmp_path / "fake-trash"
-    trash.write_text(f'#!/bin/sh\nmv "$1" "{tmp_path}/trash/"\n')
-    trash.chmod(0o755)
     first = tmp_path / "home" / "first"
     first.mkdir(parents=True)
     (first / "signed-in").write_text("the first account")
@@ -66,7 +85,6 @@ def calls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     monkeypatch.setattr(cli_accounts, "find_cli", lambda _name: str(fake))
     monkeypatch.setattr(cli_accounts, "claude_login_token", lambda _settings: None)
-    monkeypatch.setattr(cli_accounts, "_TRASH_BINARY", str(trash))
     monkeypatch.setattr(kept_clis, "sign_outs", kept_clis.sign_outs.copy())
     return log
 
@@ -164,7 +182,7 @@ async def test_an_unreadable_list_is_an_error_and_stays(calls: Path, tmp_path: P
         lambda: cli_accounts.account_env("codex-cli"),
         lambda: cli_accounts.chat_env(chat),
         lambda: cli_accounts.add("codex-cli"),
-        lambda: cli_accounts.update("codex-cli", work, default=True),
+        lambda: cli_accounts.reorder("codex-cli", [work, FIRST]),
         lambda: cli_accounts.signed_in("codex-cli", work),
     ]
     for use in uses:
@@ -172,7 +190,7 @@ async def test_an_unreadable_list_is_an_error_and_stays(calls: Path, tmp_path: P
             use()
         assert _reason(error) == "unreadable"
     with pytest.raises(AccountError):
-        await cli_accounts.remove("codex-cli", work)
+        await cli_accounts.sign_out("codex-cli", work)
     assert cli_accounts.added_folders("codex-cli") == []
     assert _calls(calls) == []
     if damage is not None:
@@ -272,37 +290,13 @@ def test_an_add_that_is_not_saved_leaves_no_folder(
     assert list((tmp_path / "state" / "cli-accounts" / "codex-cli").iterdir()) == []
 
 
-def test_a_change_of_an_account_that_just_went_away_is_refused(calls: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A removal between the click and the save gives an error, not a saved change of nothing."""
-    monkeypatch.setattr(cli_accounts, "find", lambda provider, account: cli_accounts.CliAccount(account, provider, "x"))
-    with pytest.raises(AccountError) as error:
-        cli_accounts.update("codex-cli", "0" * 32, default=True)
-    assert _reason(error) == "removed"
-    assert [row.default for row in cli_accounts.accounts("codex-cli")] == [True]
-
-
-def test_default_and_pause(calls: Path) -> None:
-    """The default cannot pause, and a paused account resumes on top of the order as the default."""
-    work = cli_accounts.add("codex-cli").id
-    with pytest.raises(AccountError) as error:
-        cli_accounts.update("codex-cli", FIRST, paused=True)
-    assert _reason(error) == "is_default"
-    cli_accounts.update("codex-cli", work, paused=True)
-    assert [(row.id, row.default, row.paused) for row in cli_accounts.accounts("codex-cli")] == [
-        (FIRST, True, False),
-        (work, False, True),
-    ]
-    rows = cli_accounts.update("codex-cli", work, default=True)
-    assert [(row.id, row.default, row.paused) for row in rows] == [(work, True, False), (FIRST, False, False)]
-
-
 def test_a_chat_keeps_its_account_when_the_default_changes(calls: Path, tmp_path: Path) -> None:
     """The pick wins, then the chat's own account, then the default."""
     work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
     assert cli_accounts.choose("codex-cli", None, chat).id == FIRST
     cli_accounts.remember("codex-cli", FIRST, chat)
-    cli_accounts.update("codex-cli", work, default=True)
+    cli_accounts.reorder("codex-cli", [work, FIRST])
     assert cli_accounts.choose("codex-cli", None, chat).id == FIRST
     assert cli_accounts.choose("codex-cli", work, chat).id == work
     assert cli_accounts.choose("codex-cli", None, tmp_path / "new").id == work
@@ -311,7 +305,7 @@ def test_a_chat_keeps_its_account_when_the_default_changes(calls: Path, tmp_path
 
 def test_a_chat_from_before_the_accounts_stays_on_the_first(calls: Path, tmp_path: Path) -> None:
     """A stored session of the same CLI belongs to the first account; another CLI's session says nothing."""
-    cli_accounts.update("codex-cli", cli_accounts.add("codex-cli").id, default=True)
+    cli_accounts.reorder("codex-cli", [cli_accounts.add("codex-cli").id, FIRST])
     (tmp_path / "cli-session.json").write_text('{"provider": "codex-cli", "resume_id": "s"}')
     assert cli_accounts.choose("codex-cli", None, tmp_path).id == FIRST
     (tmp_path / "cli-session.json").write_text('{"provider": "claude-code", "resume_id": "s"}')
@@ -324,7 +318,7 @@ def test_a_paused_account_takes_no_new_chat_and_no_subagent(calls: Path, tmp_pat
     chat = tmp_path / "chat"
     cli_accounts.keep_email("codex-cli", work, "work@example.com")
     cli_accounts.remember("codex-cli", work, chat)
-    cli_accounts.update("codex-cli", work, paused=True)
+    pause("codex-cli", work)
     assert cli_accounts.choose("codex-cli", None, chat).id == work
     for refused in (
         lambda: cli_accounts.choose("codex-cli", work, tmp_path / "new"),
@@ -335,13 +329,13 @@ def test_a_paused_account_takes_no_new_chat_and_no_subagent(calls: Path, tmp_pat
         assert (_reason(error), error.value.name) == ("paused", "work@example.com")
 
 
-async def test_a_removed_account_never_becomes_another_one(calls: Path, tmp_path: Path) -> None:
+def test_a_removed_account_never_becomes_another_one(calls: Path, tmp_path: Path) -> None:
     """A chat on a removed account fails, and its terminal gets no other account."""
     work = cli_accounts.add("codex-cli").id
     chat = tmp_path / "chat"
     cli_accounts.remember("codex-cli", work, chat)
     assert list(cli_accounts.chat_env(chat)) == ["CODEX_HOME"]
-    await cli_accounts.remove("codex-cli", work)
+    drop("codex-cli", work)
     with pytest.raises(AccountError) as error:
         cli_accounts.choose("codex-cli", None, chat)
     assert _reason(error) == "removed"
@@ -351,15 +345,15 @@ async def test_a_removed_account_never_becomes_another_one(calls: Path, tmp_path
 
 
 @_BOTH
-async def test_remove_signs_out_and_moves_only_its_own_folder(calls: Path, tmp_path: Path, provider: str) -> None:
-    """Remove runs the vendor's sign-out on the account's folder, then puts that folder in the Trash."""
+async def test_a_sign_out_uses_only_its_own_folder_and_keeps_it(calls: Path, tmp_path: Path, provider: str) -> None:
+    """The vendor's sign-out runs on the account's folder, and the history in that folder stays."""
     work, other = (cli_accounts.add(provider).id for _ in range(2))
     folder = cli_accounts.folder(provider, work)
     for account in (work, other):
         (cli_accounts.folder(provider, account) / "signed-in").touch()
-    assert [row.id for row in await cli_accounts.remove(provider, work)] == [FIRST, other]
-    assert not folder.exists()
-    assert (tmp_path / "trash" / work).is_dir()
+    await cli_accounts.sign_out(provider, work)
+    assert [row.id for row in cli_accounts.accounts(provider)] == [FIRST, work, other]
+    assert folder.is_dir()
     vendor = cli_accounts.VENDORS[provider]
     assert _calls(calls) == [
         f"{folder}|{' '.join(vendor.logout)}|none",
@@ -369,56 +363,23 @@ async def test_remove_signs_out_and_moves_only_its_own_folder(calls: Path, tmp_p
     assert (tmp_path / "home" / "first" / "signed-in").read_text() == "the first account"
 
 
-@pytest.mark.parametrize("by_hand", [False, True])
-async def test_remove_stops_the_kept_clis_of_the_account(
-    calls: Path, monkeypatch: pytest.MonkeyPatch, by_hand: bool
-) -> None:
-    """A kept CLI and its background work do not outlive the account, also when its folder is gone already."""
-    stopped: list[tuple[str, str]] = []
-
-    async def stop(provider: str, account: str) -> None:
-        """Record the account."""
-        stopped.append((provider, account))
-
-    monkeypatch.setattr(kept_clis, "stop_provider", stop)
-    work = cli_accounts.add("claude-code").id
-    folder = cli_accounts.folder("claude-code", work)
-    if by_hand:
-        folder.rmdir()
-    assert [row.id for row in await cli_accounts.remove("claude-code", work)] == [FIRST]
-    assert stopped == [("claude-code", str(folder))]
-
-
-async def test_remove_keeps_the_folder_when_the_sign_out_fails(calls: Path, tmp_path: Path) -> None:
-    """The login would outlive its folder, so the account stays until the CLI says it is signed out."""
+async def test_a_sign_out_that_does_not_work_is_an_error(calls: Path) -> None:
+    """The account counts as signed out only when the CLI says so."""
     work = cli_accounts.add("claude-code").id
     folder = cli_accounts.folder("claude-code", work)
     for marker in ("signed-in", "stuck"):
         (folder / marker).touch()
     with pytest.raises(AccountError) as error:
-        await cli_accounts.remove("claude-code", work)
+        await cli_accounts.sign_out("claude-code", work)
     assert _reason(error) == "logout_failed"
-    assert folder.is_dir()
-    assert cli_accounts.find("claude-code", work).id == work
 
 
-async def test_remove_refuses_the_first_and_a_used_account(calls: Path) -> None:
-    """Neither of these removals runs a command."""
-    work = cli_accounts.add("codex-cli").id
+async def test_the_first_account_is_never_signed_out(calls: Path) -> None:
+    """It is the user's own sign-in, so no command runs."""
     with pytest.raises(AccountError) as error:
-        await cli_accounts.remove("codex-cli", FIRST)
+        await cli_accounts.sign_out("codex-cli", FIRST)
     assert _reason(error) == "first_account"
-    with cli_accounts.using("codex-cli", work), pytest.raises(AccountError) as error:
-        await cli_accounts.remove("codex-cli", work)
-    assert _reason(error) == "in_use"
     assert _calls(calls) == []
-
-
-async def test_a_removed_top_account_leaves_the_next_one_as_the_default(calls: Path) -> None:
-    """The account below takes the new chats."""
-    work = cli_accounts.add("codex-cli").id
-    cli_accounts.reorder("codex-cli", [work, FIRST])
-    assert [(row.id, row.default) for row in await cli_accounts.remove("codex-cli", work)] == [(FIRST, True)]
 
 
 def _default(provider: str = "codex-cli") -> str:
@@ -508,12 +469,85 @@ def test_a_limit_without_a_usable_reset_time_still_ends(
     assert not cli_accounts.find("codex-cli", FIRST).limited
 
 
+@pytest.mark.parametrize("window", [None, "seven_day_opus"], ids=["account", "model"])
+@pytest.mark.parametrize("order", [(None, 18_000.0), (18_000.0, None), (90_000.0, 18_000.0)])
+def test_the_latest_reset_of_an_account_counts(
+    calls: Path, monkeypatch: pytest.MonkeyPatch, order: tuple[float | None, float | None], window: str | None
+) -> None:
+    """A second limit, or another chat with an unknown reset, does not end the first limit early.
+
+    Args:
+        calls: The file with the calls of the fake CLI.
+        monkeypatch: The patcher.
+        order: The seconds until each reported reset, in the order of the reports.
+        window: The limit window of one model, or ``None``.
+    """
+    now = 1_000_000.0
+    monkeypatch.setattr(cli_accounts.time, "time", lambda: now)
+    cli_accounts.add("claude-code")
+    for resets_in in order:
+        cli_accounts.mark_limited("claude-code", FIRST, None if resets_in is None else now + resets_in, window)
+    now += max(at or 0.0 for at in order) - 1
+    assert cli_accounts.find("claude-code", FIRST).limited_for(window)
+    now += 1
+    assert not cli_accounts.find("claude-code", FIRST).limited_for(window)
+
+
+def test_a_limit_of_one_model_leaves_the_account_in_use(calls: Path) -> None:
+    """New chats stay on the account; only the limited model counts as limited, also after a new read."""
+    cli_accounts.add("claude-code")
+    cli_accounts.mark_limited("claude-code", FIRST, None, "seven_day_opus")
+    first = cli_accounts.find("claude-code", FIRST)
+    assert _default("claude-code") == FIRST
+    assert (first.limited, first.limited_for(None)) == (False, False)
+    assert (first.limited_for("seven_day_opus"), first.limited_for("seven_day_sonnet")) == (True, False)
+    # A limit of the whole account stops each model.
+    cli_accounts.mark_limited("claude-code", FIRST, None)
+    assert cli_accounts.find("claude-code", FIRST).limited_for("seven_day_sonnet")
+
+
+@pytest.mark.parametrize("saved", ["absent", None, [], {"seven_day_opus": "soon"}])
+def test_a_list_with_no_usable_model_limits_loads_whole(calls: Path, tmp_path: Path, saved: Any) -> None:
+    """A limit is only a hint, so a damaged one never makes the accounts unreadable.
+
+    Args:
+        calls: The file with the calls of the fake CLI.
+        tmp_path: Holds the state folder.
+        saved: The value in the file.
+    """
+    work = cli_accounts.add("claude-code").id
+    path = tmp_path / "state" / "cli-accounts" / "accounts.json"
+    listed = json.loads(path.read_text())
+    for row in listed["claude-code"]:
+        row.pop("window_limits")
+        if saved != "absent":
+            row["window_limits"] = saved
+    path.write_text(json.dumps(listed))
+    assert [(row.id, row.window_limits) for row in cli_accounts.accounts("claude-code")] == [(FIRST, {}), (work, {})]
+
+
+def test_a_cleared_limit_is_only_that_of_its_account(calls: Path, tmp_path: Path) -> None:
+    """The account works again at once; a CLI with one account and a damaged list are no error."""
+    work = cli_accounts.add("claude-code").id
+    for account in (FIRST, work):
+        cli_accounts.mark_limited("claude-code", account, None)
+        cli_accounts.mark_limited("claude-code", account, None, "seven_day_opus")
+    cli_accounts.clear_limit("claude-code", FIRST)
+    first, other = cli_accounts.accounts("claude-code")
+    assert (first.limited_until, first.window_limits) == (0.0, {})
+    assert (other.limited, other.limited_for("seven_day_opus")) == (True, True)
+    cli_accounts.clear_limit("antigravity", FIRST)
+    (tmp_path / "state" / "cli-accounts" / "accounts.json").write_text("{")
+    cli_accounts.clear_limit("claude-code", work)
+
+
 def test_only_a_new_top_account_works_again_at_once(calls: Path) -> None:
     """A drag to the top is the user's choice; a drag of the others does not end their limit or pause."""
     work, home = (cli_accounts.add("codex-cli").id for _ in range(2))
     cli_accounts.mark_limited("codex-cli", FIRST, None)
     cli_accounts.mark_limited("codex-cli", work, None)
-    cli_accounts.update("codex-cli", work, paused=True)
+    cli_accounts.mark_limited("codex-cli", work, None, "seven_day_opus")
+    pause("codex-cli", work)
     kept = cli_accounts.reorder("codex-cli", [FIRST, home, work])
     assert [(row.id, row.limited, row.paused) for row in kept] == [
         (FIRST, True, False),
@@ -526,19 +560,20 @@ def test_only_a_new_top_account_works_again_at_once(calls: Path) -> None:
         (FIRST, True, False),
         (home, False, False),
     ]
+    assert not moved[0].limited_for("seven_day_opus")
     assert _default() == work
 
 
 @pytest.mark.parametrize("broken", [False, True], ids=["to_a_folder", "to_nothing"])
-async def test_remove_refuses_a_folder_that_is_a_symlink(calls: Path, tmp_path: Path, broken: bool) -> None:
-    """A link in place of the folder is never followed, signed out or moved."""
+async def test_a_sign_out_refuses_a_folder_that_is_a_symlink(calls: Path, tmp_path: Path, broken: bool) -> None:
+    """A link in place of the folder is never followed or signed out."""
     work = cli_accounts.add("codex-cli").id
     folder = cli_accounts.folder("codex-cli", work)
     folder.rmdir()
     target = tmp_path / ("missing" if broken else "home")
     folder.symlink_to(target)
     with pytest.raises(AccountError) as error:
-        await cli_accounts.remove("codex-cli", work)
+        await cli_accounts.sign_out("codex-cli", work)
     assert _reason(error) == "removed"
     assert folder.is_symlink()
     assert (tmp_path / "home" / "first" / "signed-in").exists()
@@ -740,9 +775,7 @@ def test_the_list_of_an_older_app_loads_whole_and_survives_a_change(calls: Path,
     claude = [(FIRST, "", True, False), (ids[2], "Home", False, False)]
     assert (shown("codex-cli"), shown("claude-code")) == (codex, claude)
     cli_accounts.keep_email("codex-cli", ids[0], "work@example.com")
-    cli_accounts.update("codex-cli", ids[1], paused=False)
     codex[0] = (ids[0], "work@example.com", True, False)
-    codex[2] = (ids[1], "עבודה", False, False)
     assert (shown("codex-cli"), shown("claude-code")) == (codex, claude)
 
 
@@ -921,43 +954,6 @@ def windows(calls: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @_BOTH
-async def test_windows_moves_a_removed_account_to_the_apps_trash(
-    windows: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str
-) -> None:
-    """The folder leaves the list whole, goes to the app's own trash, and the Mac trash never runs."""
-    monkeypatch.setattr(cli_accounts, "_TRASH_BINARY", str(tmp_path / "must-not-run"))
-    account = cli_accounts.add(provider)
-    folder = cli_accounts.folder(provider, account.id)
-    (folder / "chat.jsonl").write_text("mine")
-    assert [entry.id for entry in await cli_accounts.remove(provider, account.id)] == [FIRST]
-    [kept] = (tmp_path / "state" / "trash").iterdir()
-    assert (kept / "chat.jsonl").read_text() == "mine"
-    assert kept.name.startswith(folder.name)
-    assert not folder.exists()
-
-
-async def test_windows_keeps_an_account_that_it_cannot_move(
-    windows: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A folder that a program holds stays whole and on the list."""
-
-    def held(_self: Path, _target: Path) -> None:
-        """Fail like Windows when a program holds a file."""
-        raise PermissionError("in use")
-
-    account = cli_accounts.add("codex-cli")
-    folder = cli_accounts.folder("codex-cli", account.id)
-    (folder / "chat.jsonl").write_text("mine")
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "rename", held)
-        with pytest.raises(AccountError) as error:
-            await cli_accounts.remove("codex-cli", account.id)
-    assert _reason(error) == "trash_failed"
-    assert (folder / "chat.jsonl").read_text() == "mine"
-    assert [entry.id for entry in cli_accounts.accounts("codex-cli")] == [FIRST, account.id]
-
-
-@_BOTH
 def test_the_sign_in_command_sets_the_account_without_env(windows: Path, provider: str) -> None:
     """Python removes the old token and folder in any case, and sets the account's own folder."""
     account = cli_accounts.add(provider)
@@ -1091,25 +1087,6 @@ def test_a_junction_names_no_account_folder(calls: Path, monkeypatch: pytest.Mon
 
 
 _real_windows = pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")
-
-
-@pytest.mark.windows
-@_real_windows
-def test_real_trash_moves_a_folder_whole_or_not_at_all(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """While a program holds a file nothing moves; after that the whole folder moves."""
-    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
-    folder = tmp_path / "account"
-    folder.mkdir()
-    for name in ("a", "b"):
-        (folder / name).write_text(name)
-    with (folder / "b").open(), pytest.raises(AccountError) as error:
-        cli_accounts._to_trash(folder)
-    assert _reason(error) == "trash_failed"
-    assert sorted(path.name for path in folder.iterdir()) == ["a", "b"]
-    cli_accounts._to_trash(folder)
-    [kept] = (tmp_path / "state" / "trash").iterdir()
-    assert sorted(path.name for path in kept.iterdir()) == ["a", "b"]
-    assert not folder.exists()
 
 
 @pytest.mark.windows

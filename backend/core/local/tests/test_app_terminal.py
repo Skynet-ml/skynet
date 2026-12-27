@@ -109,7 +109,7 @@ def test_no_shell_starts_on_an_account_that_cannot_be_used(
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     work = cli_accounts.add("codex-cli").id
     if fault == "folder":
-        cli_accounts.update("codex-cli", work, default=True)
+        cli_accounts.reorder("codex-cli", [work, cli_accounts.FIRST])
         cli_accounts.folder("codex-cli", work).rmdir()
     else:
         (tmp_path / cli_accounts.CHOICE_FILE).write_text("{")

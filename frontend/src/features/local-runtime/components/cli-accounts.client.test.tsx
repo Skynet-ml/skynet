@@ -273,6 +273,66 @@ void test("a move back before the first save returns is saved too", async () => 
   }
 });
 
+/** Hold each save until its release; a save in `failed` (1 is the first) gets an error. */
+function holdSaves(failed: number[] = []) {
+  const answer = globalThis.fetch;
+  const releases: Array<() => void> = [];
+  globalThis.fetch = async (input, init) => {
+    if (init?.method !== "PUT") return answer(input, init);
+    const nth = await new Promise<number>((resolve) => {
+      const own = releases.length + 1;
+      releases.push(() => resolve(own));
+    });
+    if (failed.includes(nth)) return new Response(JSON.stringify({ detail: "unknown_account" }), { status: 409 });
+    return answer(input, init);
+  };
+  return releases;
+}
+
+void test("a save that returns does not undo a later move that is still on its way", async () => {
+  const m = await mount([first, work, { ...work, id: "third", name: "Third" }]);
+  const releases = holdSaves();
+  try {
+    await m.move("Account 3", "ArrowUp");
+    await m.move("Account 2", "ArrowUp");
+    releases[0]!();
+    await m.flush();
+    assert.deepEqual(m.order(), ["third", "first", "work"]);
+    // The next move starts from the order on the screen.
+    await m.move("Account 3", "ArrowUp");
+    releases[1]!();
+    await m.flush();
+    releases[2]!();
+    await m.flush();
+    assert.deepEqual(m.sent.at(-1)?.body, { accounts: ["third", "work", "first"] });
+    assert.deepEqual(m.order(), ["third", "work", "first"]);
+  } finally {
+    await m.unmount();
+  }
+});
+
+for (const [failed, after, end] of [
+  [1, ["third", "first", "work"], ["third", "first", "work"]],
+  [2, ["third", "first", "work"], ["first", "third", "work"]],
+] as const) {
+  void test(`the true order shows after save ${failed} of two fails`, async () => {
+    const m = await mount([first, work, { ...work, id: "third", name: "Third" }]);
+    const releases = holdSaves([failed]);
+    try {
+      await m.move("Account 3", "ArrowUp");
+      await m.move("Account 2", "ArrowUp");
+      releases[0]!();
+      await m.flush();
+      assert.deepEqual(m.order(), after);
+      releases[1]!();
+      await m.flush();
+      assert.deepEqual(m.order(), end);
+    } finally {
+      await m.unmount();
+    }
+  });
+}
+
 void test("an order that the backend refuses goes back", async () => {
   const m = await mount([first, work], {}, "unknown_account");
   try {

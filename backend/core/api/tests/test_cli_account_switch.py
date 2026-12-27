@@ -159,7 +159,7 @@ class _SwitchingChat(_WakingChat):
     async def begin_reply(self) -> None:
         """Let the old CLI begin its due reply, and wait until a turn on "Work" streams it."""
         self.fed.feed(_INIT, _said("own"), cli=0)
-        await _until(lambda: cli_accounts._in_use[(_CLAUDE, self.work)] == 1 and "sess-1" not in kept_clis.kept)
+        await _until(lambda: "sess-1" not in kept_clis.kept)
 
     async def answer(self, *requests: asyncio.Task[Any]) -> None:
         """Answer each prompt of a new session until the requests end.
@@ -218,7 +218,7 @@ def switching(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> _SwitchingChat:
-    """Build the chat with a removal that touches no real account.
+    """Build the chat with a sign-out that touches no real account.
 
     Args:
         client: The test client.
@@ -235,7 +235,6 @@ def switching(
     signed_out: list[str] = []
     monkeypatch.setattr(cli_accounts, "signed_in", lambda _provider, account: account not in signed_out)
     monkeypatch.setattr(cli_accounts, "_command", lambda _provider, account, *_args: signed_out.append(account))
-    monkeypatch.setattr(cli_accounts, "_to_trash", lambda _path: None)
     engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}", connect_args={"check_same_thread": False})
     cast(FastAPI, client.app).include_router(create_agent_history_router(job_store=_Store(engine)))
     chat = _SwitchingChat(client.app, engine, fed, tmp_path)
@@ -243,7 +242,7 @@ def switching(
     return chat
 
 
-@pytest.mark.parametrize("action", ["none", "remove", "sign_out", "second_switch", "delete"])
+@pytest.mark.parametrize("action", ["none", "sign_out", "second_switch", "delete"])
 @pytest.mark.parametrize("due", list(_DUE_REPLIES))
 async def test_a_due_reply_ends_on_its_own_account_before_the_switch(
     switching: _SwitchingChat, monkeypatch: pytest.MonkeyPatch, due: str, action: str
@@ -266,12 +265,7 @@ async def test_a_due_reply_ends_on_its_own_account_before_the_switch(
     if begins:
         await chat.begin_reply()
 
-    if action == "remove" and begins:
-        with pytest.raises(cli_accounts.AccountError, match="in_use"):
-            await cli_accounts.remove(_CLAUDE, chat.work)
-    elif action == "remove":
-        await cli_accounts.remove(_CLAUDE, chat.work)
-    elif action == "sign_out":
+    if action == "sign_out":
         await cli_accounts.sign_out(_CLAUDE, chat.work)
     elif action == "second_switch":
         second = chat.send_until(
@@ -305,7 +299,7 @@ async def test_a_due_reply_ends_on_its_own_account_before_the_switch(
     sessions = (due != "stop") + (action == "second_switch")
     assert chat.given() == [text] * sessions
 
-    lost = "The account was signed out." if action in ("remove", "sign_out") else "The settings changed."
+    lost = "The account was signed out." if action == "sign_out" else "The settings changed."
     expected = {
         "fails": [("own", "other", agent_mod._WAKE_FAILED)],
         "limit": [("own", "rate_limit", "Claude usage limit reached."), ("own", "account_limit", chat.work)],
@@ -493,7 +487,7 @@ def _background(event: dict[str, Any]) -> tuple[str, str] | None:
 
 
 @pytest.mark.parametrize("tool", ["Agent", "Bash"])
-@pytest.mark.parametrize("action", ["switch", "sign_out", "remove"])
+@pytest.mark.parametrize("action", ["switch", "sign_out"])
 async def test_open_background_work_of_the_left_account_stores_a_true_end(
     switching: _SwitchingChat, action: str, tool: str
 ) -> None:
@@ -525,10 +519,8 @@ async def test_open_background_work_of_the_left_account_stores_a_true_end(
     if action == "switch":
         again = switching.send("two", cli_account=cli_accounts.FIRST, chat_history=_KNOWN)
         await switching.answer(asyncio.create_task(again))
-    elif action == "sign_out":
-        await cli_accounts.sign_out(_CLAUDE, switching.work)
     else:
-        await cli_accounts.remove(_CLAUDE, switching.work)
+        await cli_accounts.sign_out(_CLAUDE, switching.work)
     await _until(lambda: ends() != [None])
     assert ends() == [("lost", "settings_changed" if action == "switch" else "signed_out")]
     assert await _gone(old.proc.pid)

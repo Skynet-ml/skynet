@@ -28,6 +28,8 @@ from sqlalchemy import event as sa_event
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
+from core.local.tests.test_cli_accounts import drop, pause
+
 from ...constants import TOKEN_SOURCE_BYOK
 from ...local import cli_accounts, cli_busy, cli_update, command_sandbox
 from ...local.chat_providers import registry
@@ -2309,9 +2311,9 @@ async def test_a_scheduled_run_refuses_a_bad_account_as_a_message_does(
     await codex.message(codex=pick)
     if fault == "removed":
         shutil.rmtree(cli_accounts.folder(_CODEX, codex.work))
-        await cli_accounts.remove(_CODEX, codex.work)
+        drop(_CODEX, codex.work)
     elif fault == "paused":
-        cli_accounts.update(_CODEX, codex.work, paused=True)
+        pause(_CODEX, codex.work)
     elif fault == "damaged":
         (codex.folder / cli_accounts.CHOICE_FILE).write_text("{")
 

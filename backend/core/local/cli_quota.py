@@ -728,7 +728,11 @@ def use_cli_reset(cli: str, settings: Settings) -> str:
     """
     if cli != "codex":
         return "unsupported"
-    return use_codex_reset(settings)
+    outcome = use_codex_reset(settings)
+    if outcome == "reset":
+        # The reset runs with the Mac's own sign-in, which is the first account.
+        cli_accounts.clear_limit(_ACCOUNT_PROVIDERS[cli], cli_accounts.FIRST)
+    return outcome
 
 
 def read_codex_quota(settings: Settings) -> dict[str, Any]:

@@ -80,7 +80,7 @@ export function useAccountTokenUsage(
   React.useEffect(() => {
     if (!query || !owner) return;
     let current = true;
-    fetchTokenReport(query)
+    void fetchTokenReport(query)
       .catch(() => null)
       .then((report) => {
         if (current) setHeld({ owner, query, report });

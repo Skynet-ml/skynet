@@ -15,9 +15,10 @@ from typing import Any
 import pytest
 
 from ...config import Settings
+from ...config import settings as app_settings
 from ...sandbox import sync_bridge
 from ...sandbox.environment import ExecResult
-from .. import cli_login_folders, cli_quota
+from .. import cli_accounts, cli_login_folders, cli_quota
 from ..cli_catalog import CliProvider
 
 # Shapes from real reads (codex-cli 0.163.0), with synthetic values.
@@ -603,6 +604,26 @@ def test_codex_reset_gives_error_without_a_clear_answer(
     """No answer, an error from an older codex or an unknown outcome all give ``error``."""
     _fake_codex_reset(monkeypatch, answer)
     assert cli_quota.use_codex_reset(Settings()) == "error"
+
+
+@pytest.mark.parametrize("outcome", ["reset", "nothingToReset", "noCredit", "alreadyRedeemed", "surprise"])
+def test_only_a_codex_reset_that_worked_clears_the_saved_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, outcome: str
+) -> None:
+    """The reset is for the first account; the limit of an added account stays.
+
+    Args:
+        monkeypatch: The patcher.
+        tmp_path: Holds the state folder.
+        outcome: What Codex answers.
+    """
+    monkeypatch.setattr(app_settings, "local_state_dir", str(tmp_path))
+    work = cli_accounts.add("codex-cli").id
+    for account in (cli_accounts.FIRST, work):
+        cli_accounts.mark_limited("codex-cli", account, None)
+    _fake_codex_reset(monkeypatch, {"result": {"outcome": outcome}})
+    cli_quota.use_cli_reset("codex", Settings())
+    assert [row.limited for row in cli_accounts.accounts("codex-cli")] == [outcome != "reset", True]
 
 
 def test_codex_reset_drops_the_cached_codex_quota(monkeypatch: pytest.MonkeyPatch) -> None:
