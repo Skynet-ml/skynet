@@ -47,6 +47,8 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
     var title = "Fix the test"
     var version = 1
     var turnID: String?
+    /// The messages from this one on can still change.
+    var openFrom: Int?
     var detailStatus = 200
     /// Holds an answer of the detail route back, or changes something before it.
     var beforeDetail: @MainActor (_ query: [String: String]) async -> Void = { _ in }
@@ -139,7 +141,12 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
     /// The paged detail route (SKY-1717): the newest messages before `before_id`, oldest first.
     private func detail(_ query: [String: String]) -> (Int, ChatJSON) {
         guard detailStatus == 200 else { return (detailStatus, .object(["code": .string("x")])) }
-        let end = query["before_id"].flatMap { before in rows.firstIndex { "\($0.object!["id"]!.int!)" == before } }
+        let end = query["before_id"].flatMap { before in
+            rows.firstIndex { $0.object!["id"]?.int.map(String.init) == before }
+        }
+        if query["before_id"] != nil, end == nil {
+            return (404, .object(["code": .string("agent.conversation.message_not_found")]))
+        }
         let earlier = rows[..<(end ?? rows.count)]
         let page = earlier.suffix(Int(query["limit"]!)!)
         return (
@@ -147,7 +154,7 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
             .object([
                 "id": .string("c-1"), "title": .string(title), "updated_at": .string("v\(version)"),
                 "messages": .array(Array(page)), "has_more": .bool(page.count < earlier.count),
-                "turn_id": .text(turnID),
+                "turn_id": .text(turnID), "open_from": .count(openFrom),
             ])
         )
     }

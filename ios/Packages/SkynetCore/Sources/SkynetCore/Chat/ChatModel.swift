@@ -96,6 +96,9 @@ public final class ChatModel {
     private var chat = ChatTranscript()
     private var keys = ChatKeys()
     private var version: String?
+    /// The messages from this one on can still get parts between them. When the server names no such message any
+    /// more, or a later one, the ones that are here must be read again.
+    private var openFrom: Int?
 
     /// The turn that `chat` shows live.
     private var turnID: String?
@@ -166,6 +169,8 @@ public final class ChatModel {
             if before == oldestID { prepend(page) }
         } catch {
             guard epoch == self.epoch else { return }
+            // An earlier message was written again on another device, so the first one here is gone.
+            if ChatFailure(error).isPageGone { return await refresh() }
             state.olderFailure = ChatFailure(error)
         }
         state.isLoadingOlder = false
@@ -229,17 +234,32 @@ public final class ChatModel {
         poll()
     }
 
-    /// The newest page, with the message that began the running turn: the turn's events begin after it.
+    /// The newest page, with the message that began the running turn: the turn's events begin after it. It also has
+    /// all the messages here that changed for the last time.
     private func newestPage() async throws -> ChatPage {
         var page = try await source.load(limit: Self.pageSize, before: nil)
-        while page.turnID != nil, page.hasMore, !page.messages.contains(where: \.startsTurn),
-            let first = page.messages.first(where: { $0.id != nil })?.id
+        while page.hasMore, let first = page.messages.first(where: { $0.id != nil })?.id,
+            (page.turnID != nil && !page.messages.contains(where: \.startsTurn)) || missesEnd(page, from: first)
         {
             let earlier = try await source.load(limit: Self.pageSize, before: first)
             page.messages = earlier.messages + page.messages
             page.hasMore = earlier.hasMore && !earlier.messages.isEmpty
         }
         return page
+    }
+
+    /// Whether the messages that could change here can have their last form now.
+    private func ends(_ page: ChatPage) -> Bool {
+        guard let openFrom else { return false }
+        return page.openFrom.map { $0 > openFrom } ?? true
+    }
+
+    /// Whether messages that are here, and that changed for the last time, come before the page.
+    private func missesEnd(_ page: ChatPage, from first: Int) -> Bool {
+        guard ends(page), let openFrom, !page.messages.contains(where: { $0.id.map { $0 <= openFrom } ?? false })
+        else { return false }
+        // With no such message here, the page can begin with a new part.
+        return (older + chat.messages).first { $0.id != nil }?.id != first
     }
 
     private func showNotFound() {
@@ -256,13 +276,19 @@ public final class ChatModel {
         if let runs = page.turnID, runs == turnID, chat.state == .streaming, place != nil || startsAgain {
             // The live turn is newer than the stored chat, which gets the reply only at its end.
             if followTask == nil, runs != unseenTurn { follow() }
+            // Earlier messages wait for the end of the turn.
+            openFrom = openFrom ?? page.openFrom
             return
         }
         let userID = page.messages.last(where: \.startsTurn)?.id
         // The server can still name a turn that said here that it ended.
         let hasEnded = chat.state == .done || chat.state == .error
         let runs = page.turnID.flatMap { $0 == turnID && hasEnded ? nil : $0 }
-        if justEnded, hasEnded, runs == nil, userID != nil, userID == chat.messages.last(where: \.startsTurn)?.id {
+        let endsEarlier = ends(page) && openFrom != userID
+        openFrom = page.openFrom
+        if justEnded, hasEnded, runs == nil, userID != nil, userID == chat.messages.last(where: \.startsTurn)?.id,
+            !endsEarlier
+        {
             // The turn is whole on the screen. A second copy of it would only move the feed.
             state.phase = .ready
             return
@@ -303,6 +329,7 @@ public final class ChatModel {
         }
         let anchor = state.rows.first?.id
         older = new + older
+        if let from = page.openFrom { openFrom = min(openFrom ?? from, from) }
         var next = state
         next.hasOlder = page.hasMore
         next.olderAnchor = anchor
@@ -412,7 +439,7 @@ public final class ChatModel {
                 return false
             }
             keepOlder(than: page)
-            version = page.version
+            (version, openFrom) = (page.version, page.openFrom)
             chat = ChatTranscript(conversationID: page.id, title: page.title, messages: page.messages)
             beginTurn(id)
         } else {
@@ -453,6 +480,7 @@ public final class ChatModel {
         guard isStarted, followTask == nil, pollTask == nil else { return }
         let epoch = epoch
         pollTask = Task {
+            var looks = 0
             while epoch == self.epoch {
                 let wait = unseenTurn == nil ? ChatPace.quiet : ChatPace.unseenTurn
                 do { try await pace.sleep(wait) } catch { return }
@@ -461,8 +489,13 @@ public final class ChatModel {
                     let page = try await source.load(limit: 1, before: nil)
                     guard epoch == self.epoch else { return }
                     state.isOffline = false
+                    looks += 1
+                    // Nothing tells of the end of a background command, and a whole page is large.
+                    let mustReadCommand = looks % 4 == 0 && hasOpenCommand
                     // A chat with an open failure, or with a lost turn, also loads again.
-                    if page.version == version, page.turnID == unseenTurn, state.phase == .ready,
+                    // While a turn runs unseen, earlier messages wait for its end.
+                    if page.version == version, page.turnID == unseenTurn, chat.state == .streaming || !ends(page),
+                        !mustReadCommand, state.phase == .ready,
                         state.failure == nil, chat.state != .lost
                     {
                         continue
@@ -479,6 +512,10 @@ public final class ChatModel {
                 return
             }
         }
+    }
+
+    private var hasOpenCommand: Bool {
+        chat.messages.contains { $0.tools.contains { $0.background && $0.backgroundEnd == nil } }
     }
 
     // MARK: Rows

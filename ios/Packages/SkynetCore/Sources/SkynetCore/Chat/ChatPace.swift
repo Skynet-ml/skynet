@@ -31,7 +31,12 @@ extension ChatFailure {
     }
 
     var isNotFound: Bool {
-        if case let .refused(status, _) = self { return status == 403 || status == 404 }
+        if case let .refused(status, _) = self { return (status == 403 || status == 404) && !isPageGone }
         return false
+    }
+
+    /// The chat is there, but not the message that a page of it must end before.
+    var isPageGone: Bool {
+        if case .refused(_, "agent.conversation.message_not_found") = self { true } else { false }
     }
 }
