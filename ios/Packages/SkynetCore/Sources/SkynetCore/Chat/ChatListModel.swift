@@ -31,8 +31,13 @@ public final class ChatListModel {
         public internal(set) var failure: ChatFailure?
         /// The chat whose delete waits for the person's confirmation.
         public internal(set) var deletePrompt: ChatSummary?
-        public internal(set) var busyChatID: String?
-        public internal(set) var notice: ChatListNotice?
+        /// The chats with a rename or a delete that is not finished.
+        public internal(set) var busyChatIDs: Set<String> = []
+        /// The oldest change that failed and that the person did not close yet.
+        public var notice: ChatListNotice? { notices.first }
+        /// The last older page failed. The list then asks for it only after a tap, a refresh or a network return.
+        public internal(set) var olderFailed = false
+        var notices: [ChatListNotice] = []
     }
 
     public private(set) var state = State() {
@@ -58,6 +63,11 @@ public final class ChatListModel {
     private var pollTask: Task<Void, Never>?
     private var wantsReload = false
     private var wantsMore = false
+    private var isReadingMore = false
+    /// The reload that runs is the person's, and not a quiet one.
+    private var allowsOlderPage = false
+    /// The newest change of each chat. The next change of the same chat waits for it.
+    private var changes: [String: Task<Void, Never>] = [:]
 
     public init(client: ChatHistoryClient, pace: ChatPace = .live) {
         self.client = client
@@ -77,6 +87,7 @@ public final class ChatListModel {
     }
 
     public func networkChanged(isOnline: Bool) {
+        if isOnline, !state.hasNetwork { state.olderFailed = false }
         if state.hasNetwork != isOnline { state.hasNetwork = isOnline }
         guard state.isOffline == isOnline else { return }
         state.isOffline = !isOnline
@@ -89,6 +100,7 @@ public final class ChatListModel {
     /// Pull to refresh. It returns when the list is new.
     public func refresh() async {
         dropWork()
+        allowsOlderPage = true
         requestReload()
         await loadTask?.value
     }
@@ -98,12 +110,18 @@ public final class ChatListModel {
         guard text != state.search else { return }
         dropWork()
         state.search = text
+        state.olderFailed = false
         requestReload(after: ChatPace.typing)
     }
 
-    /// The view calls this when the last row appears.
-    public func loadMore() {
-        guard !state.hasAllChats, state.phase == .ready else { return }
+    /// Reads the next older page.
+    ///
+    /// - Parameter automatic: The list asks, and not the person. After a failure this does nothing, because
+    ///   the row stays on the screen and nothing would tell the person that the list waits.
+    public func loadMore(automatic: Bool = false) {
+        guard !state.hasAllChats, state.phase == .ready, !(automatic && (state.olderFailed || isReadingMore))
+        else { return }
+        state.olderFailed = false
         wantsMore = true
         runLoads()
     }
@@ -120,7 +138,7 @@ public final class ChatListModel {
     }
 
     public func askToDelete(_ chat: ChatSummary) {
-        state.notice = nil
+        state.notices.removeAll { $0.chatID == chat.id }
         state.deletePrompt = chat
     }
 
@@ -129,12 +147,12 @@ public final class ChatListModel {
     }
 
     public func dismissNotice() {
-        state.notice = nil
+        if !state.notices.isEmpty { state.notices.removeFirst() }
     }
 
     /// - Parameter chat: The chat that the dialog showed. A closing dialog clears `deletePrompt` first.
     public func confirmDelete(_ chat: ChatSummary? = nil) async {
-        guard let id = (chat ?? state.deletePrompt)?.id, state.busyChatID == nil else { return }
+        guard let id = (chat ?? state.deletePrompt)?.id else { return }
         state.deletePrompt = nil
         await change(id, .delete) {
             do {
@@ -147,22 +165,35 @@ public final class ChatListModel {
     }
 
     private func change(
+        _ id: String, _ action: ChatListNotice.Action, _ work: @escaping @MainActor () async throws -> Void
+    ) async {
+        let earlier = changes[id]
+        let change = Task {
+            await earlier?.value
+            await self.run(id, action, work)
+        }
+        changes[id] = change
+        state.busyChatIDs.insert(id)
+        await change.value
+        guard changes[id] == change else { return }
+        changes[id] = nil
+        state.busyChatIDs.remove(id)
+    }
+
+    private func run(
         _ id: String, _ action: ChatListNotice.Action, _ work: @MainActor () async throws -> Void
     ) async {
-        guard state.busyChatID == nil else { return }
-        state.notice = nil
-        state.busyChatID = id
+        state.notices.removeAll { $0.chatID == id }
         dropWork()
         do {
             try await work()
         } catch {
-            state.notice = ChatListNotice(chatID: id, action: action, failure: ChatFailure(error))
+            state.notices.append(ChatListNotice(chatID: id, action: action, failure: ChatFailure(error)))
         }
         // An answer from before the change can still show the old row, so it is dropped.
         dropWork()
         requestReload()
         await loadTask?.value
-        state.busyChatID = nil
     }
 
     // MARK: Loading
@@ -172,7 +203,9 @@ public final class ChatListModel {
         loadTask?.cancel()
         pollTask?.cancel()
         (loadTask, pollTask) = (nil, nil)
-        (wantsReload, wantsMore) = (false, false)
+        // The row at the end of the list stays on the screen and does not ask again.
+        (wantsReload, wantsMore) = (false, wantsMore || isReadingMore)
+        (isReadingMore, allowsOlderPage) = (false, false)
         state.isLoading = false
     }
 
@@ -197,13 +230,16 @@ public final class ChatListModel {
         while epoch == self.epoch, wantsReload || wantsMore {
             let reloads = wantsReload
             let query = Self.trimmed(state.search, to: Self.longestSearch)
-            if reloads { wantsReload = false } else { wantsMore = false }
+            if reloads { wantsReload = false } else { (wantsMore, isReadingMore) = (false, true) }
             do {
                 let next =
                     reloads
                     ? try await read(query, from: ChatPager(), until: max(Self.firstPage, state.chats.count))
                     : try await read(query, from: pager, until: pager.chats.count + 1)
                 guard epoch == self.epoch else { return }
+                isReadingMore = false
+                // A quiet reload is not the person's refresh, so it allows no new automatic page.
+                if reloads, allowsOlderPage { (state.olderFailed, allowsOlderPage) = (false, false) }
                 (pager, pagerQuery) = (next, query)
                 state.chats = next.chats
                 state.hasAllChats = next.reachedEnd
@@ -221,7 +257,8 @@ public final class ChatListModel {
                     (state.chats, state.hasAllChats) = ([], false)
                 }
                 if state.chats.isEmpty { state.phase = .failed(failure) }
-                (wantsReload, wantsMore) = (false, false)
+                if wantsMore || isReadingMore { state.olderFailed = true }
+                (wantsReload, wantsMore, isReadingMore) = (false, false, false)
             }
         }
         guard epoch == self.epoch else { return }

@@ -52,6 +52,8 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
     var titles: [String: String] = [:]
     var beforeList: @MainActor (_ query: [String: String]) async -> Void = { _ in }
     var changeStatus = 200
+    /// Holds a rename or a delete back, or changes something before its answer.
+    var beforeChange: @MainActor (_ method: String, _ id: String) async -> Void = { _, _ in }
 
     var source: CloudChatSource {
         let host = URL(string: "https://api.example.com")!
@@ -72,6 +74,7 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
         guard isOnline else { throw Offline() }
         if let body = request.httpBody { bodies.append(try JSONDecoder().decode(ChatJSON.self, from: body)) }
         let id = url.path.split(separator: "/").last.map(String.init) ?? ""
+        let title = bodies.last
         switch (request.httpMethod!, id) {
         case ("GET", "conversations"):
             // Python counts code points.
@@ -81,10 +84,12 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
             await beforeList(query)
             return (200, .array(answer))
         case ("PATCH", _):
+            await beforeChange("PATCH", id)
             guard changeStatus == 200 else { return (changeStatus, .object(["code": .string("x")])) }
-            titles[id] = bodies.last?.object?["title"]?.string
+            titles[id] = title?.object?["title"]?.string
             return (200, row(id))
         case ("DELETE", _):
+            await beforeChange("DELETE", id)
             guard changeStatus < 300 else { return (changeStatus, .object(["code": .string("x")])) }
             chats.removeAll { $0 == id }
             return (204, .null)

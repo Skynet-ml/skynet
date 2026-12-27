@@ -17,6 +17,7 @@ struct ChatFeedList: View {
     var body: some View {
         ScrollViewReader { proxy in
             List {
+                // The row settings must go to each row, so a `Group` is right here.
                 Group {
                     if store.page.hasOlder { ChatOlderRow(store: store) }
                     ForEach(store.earlier) { ChatFeedRow(item: $0, isNewest: false, store: store) }
@@ -87,7 +88,8 @@ private struct ChatOlderRow: View {
     let store: ChatStore
 
     var body: some View {
-        Group {
+        // Not a `Group`: it would give `onAppear` to each branch, so each end of a load would start the next one.
+        VStack(spacing: 0) {
             if store.page.isLoadingOlder {
                 ProgressView()
                     .accessibilityLabel(Localized.text("mobile.common.loading"))
