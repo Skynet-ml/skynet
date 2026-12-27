@@ -7,7 +7,8 @@ project. Set the deployment target, bundle ids and schemes only in `project.yml`
 brew install xcodegen just
 just ios-generate                        # again after each pull, new file or changed string
 just ios-check                           # generate, build, unit tests and the smoke test on a simulator
-cd ios/Packages/SkynetCore && swift test # also runs on Linux
+(cd ios/Packages/SkynetCore && swift test)   # also runs on Linux
+ios/scripts/generate.d/tokens.sh && (cd ios/Packages/SkynetUI && swift test)   # also runs on Linux
 ```
 
 ## Layout

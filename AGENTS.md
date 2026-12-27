@@ -65,8 +65,9 @@ just ci                                     # all checks in one session, one lin
 - iPhone app: run `just ios-check` on a Mac when a diff touches `ios/`,
   `contracts/`, `design/`, `backend/core/api/phone_auth.py` or a `mobile.`
   string. When it touches `ios/scripts/`, also run
-  `node --test ios/scripts/*.test.mjs`. The Linux gate runs only the tests of
-  `ios/Packages/SkynetCore` (`ios-core`).
+  `node --test ios/scripts/*.test.mjs`. The Linux gate (`ios-core`) runs only the
+  tests of `ios/Packages/SkynetCore` and `ios/Packages/SkynetUI`. Run
+  `ios/scripts/generate.d/tokens.sh` before you test `SkynetUI` by hand.
 
 - New UI strings go into the source catalogs: `i18n/locales/ui/he.json` (base)
   **and** `en.json`. Then run `python3 scripts/generate_i18n.py`.
