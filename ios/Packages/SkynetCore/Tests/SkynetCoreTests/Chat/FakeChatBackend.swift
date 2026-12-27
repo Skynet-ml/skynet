@@ -74,6 +74,8 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
         let id = url.path.split(separator: "/").last.map(String.init) ?? ""
         switch (request.httpMethod!, id) {
         case ("GET", "conversations"):
+            // Python counts code points.
+            guard (query["q"] ?? "").unicodeScalars.count <= 200 else { return (422, .object([:])) }
             let found = chats.filter { matches($0, query["q"]) }
             let answer = found.dropFirst(Int(query["offset"]!)!).prefix(Int(query["limit"]!)!).map(row)
             await beforeList(query)

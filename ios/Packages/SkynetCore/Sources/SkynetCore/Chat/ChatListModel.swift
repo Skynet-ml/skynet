@@ -39,10 +39,14 @@ public final class ChatListModel {
     static let firstPage = 30
     /// The longest title that the server takes.
     static let longestTitle = 200
+    /// The longest search that the server takes.
+    static let longestSearch = 200
 
     private let client: ChatHistoryClient
     private let pace: ChatPace
     private var pager = ChatPager()
+    /// The search that gave the rows of `pager`.
+    private var pagerQuery = ""
     private var isStarted = false
     /// Work from an older epoch is out of date, and its answer is dropped.
     private var epoch = 0
@@ -102,9 +106,7 @@ public final class ChatListModel {
     // MARK: Rename and delete
 
     public func rename(_ chat: ChatSummary, to title: String) async {
-        let title = String(
-            String.UnicodeScalarView(
-                title.trimmingCharacters(in: .whitespacesAndNewlines).unicodeScalars.prefix(Self.longestTitle)))
+        let title = Self.trimmed(title, to: Self.longestTitle)
         guard !title.isEmpty, title != chat.title else { return }
         await change(chat.id, .rename) {
             let new = try await self.client.rename(chat.id, to: title)
@@ -188,14 +190,15 @@ public final class ChatListModel {
     private func loadAll(_ epoch: Int) async {
         while epoch == self.epoch, wantsReload || wantsMore {
             let reloads = wantsReload
+            let query = Self.trimmed(state.search, to: Self.longestSearch)
             if reloads { wantsReload = false } else { wantsMore = false }
             do {
                 let next =
                     reloads
-                    ? try await read(from: ChatPager(), until: max(Self.firstPage, state.chats.count))
-                    : try await read(from: pager, until: pager.chats.count + 1)
+                    ? try await read(query, from: ChatPager(), until: max(Self.firstPage, state.chats.count))
+                    : try await read(query, from: pager, until: pager.chats.count + 1)
                 guard epoch == self.epoch else { return }
-                pager = next
+                (pager, pagerQuery) = (next, query)
                 state.chats = next.chats
                 state.hasAllChats = next.reachedEnd
                 state.phase = .ready
@@ -204,6 +207,11 @@ public final class ChatListModel {
                 guard epoch == self.epoch else { return }
                 let failure = ChatFailure(error)
                 if failure == .unreachable { state.isOffline = true }
+                if query != pagerQuery {
+                    // The rows of another search are no answer to this one.
+                    (pager, pagerQuery) = (ChatPager(), query)
+                    (state.chats, state.hasAllChats) = ([], false)
+                }
                 if state.chats.isEmpty { state.phase = .failed(failure) }
                 (wantsReload, wantsMore) = (false, false)
             }
@@ -214,8 +222,13 @@ public final class ChatListModel {
         poll()
     }
 
-    private func read(from start: ChatPager, until count: Int) async throws -> ChatPager {
-        let search = state.search.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// The text as the server gets it. The server counts code points, not characters.
+    private static func trimmed(_ text: String, to longest: Int) -> String {
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(String.UnicodeScalarView(text.unicodeScalars.prefix(longest)))
+    }
+
+    private func read(_ search: String, from start: ChatPager, until count: Int) async throws -> ChatPager {
         var pager = start
         var restarts = 0
         while !pager.reachedEnd, pager.chats.count < count {
