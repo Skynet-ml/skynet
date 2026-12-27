@@ -117,7 +117,7 @@ _KEY_PREFIX = "skynet:remote:"
 _SEALED = "sealed"
 
 
-# --- The message format. SKY-1727 and SKY-1733 own the contract; only this part and AI_CONSENT_COMMANDS know it. ---
+# SKY-1727 and SKY-1733 own the message format; only this part and AI_CONSENT_COMMANDS know it.
 
 # The commands of the contract that count as parts. All others count as commands.
 PART_COMMANDS = frozenset({"attachments.part", "files.read", "terminal.input"})
@@ -324,9 +324,6 @@ def read_message(text: str, *, from_phone: bool) -> WireMessage:
         computer_id,
         phone_id,
     )
-
-
-# --- Mailboxes ---
 
 
 @dataclass(frozen=True)
@@ -1019,7 +1016,7 @@ def build_store() -> RelayStore | None:
     return MemoryStore() if settings.local_mode else None
 
 
-# --- What the database says. Each function runs in a thread with a session of its own. ---
+# Each database function below runs in a thread with a session of its own.
 
 
 @dataclass(frozen=True)
@@ -1284,9 +1281,6 @@ def _open_computers(session: Session, username: str) -> list[str]:
             )
         )
     )
-
-
-# --- An open stream ---
 
 
 # A silent database can block these threads, but never the threads of other requests. One check runs at a time, so the
@@ -1650,9 +1644,6 @@ class RelayStream(Response):
         """
         while (await receive())["type"] != "http.disconnect":
             pass
-
-
-# --- The calls of the routes ---
 
 
 class Relay:
