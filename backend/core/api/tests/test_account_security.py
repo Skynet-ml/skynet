@@ -17,6 +17,7 @@ import pyotp
 import pytest
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from sqlalchemy import create_engine
@@ -27,6 +28,7 @@ from webauthn.helpers import bytes_to_base64url
 from ...brand import APP_NAME
 from ...config import settings
 from ...storage.models import (
+    ApiTokenModel,
     EmailVerificationAttemptModel,
     EmailVerificationCodeModel,
     UserIdentityModel,
@@ -34,16 +36,20 @@ from ...storage.models import (
     WebAuthnChallengeModel,
     WebAuthnCredentialModel,
 )
-from ..auth import AuthenticatedUser, get_authenticated_user
+from ..auth import AuthenticatedUser, generate_api_token, get_authenticated_user, hash_api_token, token_last4
 from ..email_verification import issue_verification_code
 from ..errors import DomainError
+from ..remote_mcp_routes import session_token
 from ..routers import account_security as security_module
 from ..routers.account_security import create_account_security_router
 from ..routers.accounts import create_accounts_router
+from ..routers.api_tokens import create_api_tokens_router
 
 _SECRET = "test-internal-secret"
 _AUTH_HEADER = {"X-Internal-Auth": _SECRET}
 _EMAIL = "user@example.com"
+# These run before a session exists, behind the internal secret, so no bearer credential reaches them.
+_INTERNAL_ROUTES = {("POST", "/auth/webauthn/options"), ("POST", "/auth/webauthn/verify")}
 
 
 class _Store:
@@ -74,6 +80,7 @@ def client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr(_SECRET))
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     for model in (
+        ApiTokenModel,
         UserModel,
         WebAuthnCredentialModel,
         WebAuthnChallengeModel,
@@ -433,3 +440,60 @@ def test_link_requires_an_existing_account(client: TestClient) -> None:
     missing = _link(client, "ghost@example.com")
     assert missing.status_code == 404
     assert missing.json()["code"] == "accounts.not_found"
+
+
+def _use_real_auth(client: TestClient) -> tuple[dict[str, str], dict[str, str]]:
+    """Drop the auth bypass and issue one API token and one web session for the test account.
+
+    Args:
+        client: The fixture client.
+
+    Returns:
+        The API token's headers and the web session's headers.
+    """
+    app = cast(FastAPI, client.app)
+    app.dependency_overrides.clear()
+    engine = app.state.job_store.engine
+    token = generate_api_token()
+    with Session(engine) as session:
+        session.add(ApiTokenModel(username=_EMAIL, token_hash=hash_api_token(token), last4=token_last4(token)))
+        session.commit()
+    return {"Authorization": f"Bearer {token}"}, {"Authorization": f"Bearer {session_token(_EMAIL, _SECRET)}"}
+
+
+def test_api_token_is_refused_on_every_signed_in_write_route(client: TestClient) -> None:
+    """Every write route of both routers refuses an API token, so a new unguarded route fails here."""
+    api_token, _ = _use_real_auth(client)
+    store = cast(FastAPI, client.app).state.job_store
+    tokens_router = create_api_tokens_router(job_store=store)
+    cast(FastAPI, client.app).include_router(tokens_router)
+    writes = {
+        (method, route.path)
+        for router in (create_account_security_router(job_store=store), tokens_router)
+        for route in router.routes
+        if isinstance(route, APIRoute)
+        for method in route.methods - {"GET", "HEAD", "OPTIONS"}
+    }
+    assert writes > _INTERNAL_ROUTES
+
+    accepted = {}
+    for method, path in sorted(writes - _INTERNAL_ROUTES):
+        response = client.request(method, path, headers=api_token)
+        if response.status_code != 403 or response.json()["code"] != "accounts.session_required":
+            accepted[(method, path)] = response.status_code
+    assert accepted == {}
+
+
+def test_api_token_reads_security_and_web_session_still_writes(client: TestClient) -> None:
+    """An API token changes nothing but still reads the status; a web session still enrolls."""
+    api_token, web_session = _use_real_auth(client)
+
+    assert client.post("/auth/security/totp/setup", headers=api_token).status_code == 403
+    with Session(cast(FastAPI, client.app).state.job_store.engine) as session:
+        account = session.get(UserModel, _EMAIL)
+        assert account is not None
+        assert account.totp_pending_secret is None
+    assert client.get("/auth/security", headers=api_token).status_code == 200
+
+    assert client.post("/auth/security/totp/setup", headers=web_session).status_code == 200
+    assert client.post("/auth/security/passkeys/options", headers=web_session).status_code == 200

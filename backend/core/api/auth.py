@@ -11,9 +11,9 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import Header, Request
+from fastapi import Depends, Header, Request
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -385,6 +385,26 @@ def get_authenticated_user(request: Request, authorization: str | None = Header(
     )
     # The Mac app's first signed-in request starts the token usage warm-up; later calls return at once.
     warm_up_once(local_mode=settings.local_mode, state_dir=settings.local_state_dir)
+    return user
+
+
+def require_session_user(
+    request: Request, user: Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+) -> AuthenticatedUser:
+    """Refuse a personal API token on a route that changes how the account signs in.
+
+    Args:
+        request: Incoming request, which carries how the caller signed in.
+        user: Authenticated caller.
+
+    Returns:
+        The caller.
+
+    Raises:
+        DomainError: 403 when the caller uses an API token.
+    """
+    if getattr(request.state, "auth_channel", None) == "api_token":
+        raise DomainError("accounts.session_required", status=403)
     return user
 
 
