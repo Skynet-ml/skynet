@@ -386,6 +386,7 @@ The encrypted text is about one third larger.
     when any waiting message has a wider mode. The code is `not_allowed`, and the queue stays held.
   * `chats.take_back` removes a message and gives back its text and files. When it began, the reason is
     `already_started`. This is also true for the other commands with a `queued_message_id`.
+    The file ids go only to the phone that sent the files, also after another phone edited the text.
   * `chats.send_queued` starts one message now. During a turn it steers this turn, and the head must have its id.
 * **Device key.** It also signs what only ends something or reads again what the phone already had: `chats.stop`,
   `chats.deny`, `command.status`, `tasks.stop`, `attachments.cancel`, `terminal.end`, `terminal.follow` and `controls.read`. So a person
