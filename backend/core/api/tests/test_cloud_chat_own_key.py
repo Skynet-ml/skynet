@@ -843,6 +843,51 @@ def test_a_hosted_subagent_of_a_keyed_turn_needs_credit(world: _World, monkeypat
     assert world.keys_sent() == {_OTHER_KEY}
 
 
+def test_the_cost_of_own_key_calls_does_not_block_a_hosted_subagent(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The balance check of a new subagent counts only the calls that credit pays."""
+    credit = agent_mod.settings.interactive_min_balance_cents + 5
+    fund(world.engine, credit)
+    _list_key_models(monkeypatch)
+
+    async def spend_then_hosted(**agent: Any) -> str:
+        """Make key calls that list for more than the wallet, then run a hosted subagent."""
+        for _ in range(4):
+            await world.one_call(**agent)
+        assert agent_mod.estimate_run_cents([agent["lm"]]) > credit
+        return await _subagent_call(agent, _HOSTED)
+
+    world.turn = spend_then_hosted
+    response = world.send()
+    # The platform's key is correct for the hosted call; the fixture refuses it for the other tests.
+    calls, world.requests[:] = list(world.requests), []
+    assert _event(response.text, "done")["assistant_message"] == "pong"
+    assert [r.headers["authorization"] for r in calls] == [f"Bearer {_KEY}"] * 4 + [f"Bearer {_PLATFORM_KEY}"]
+    assert len(wallet_charges(world.engine)) == 1
+    assert open_holds(world.engine) == 0
+
+
+def test_a_default_subagent_runs_on_the_loaded_key_after_the_key_is_deleted(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A subagent on the chat's own model uses the turn's route, as the turn's next call does."""
+    helpers = _Helpers(world, monkeypatch)
+
+    async def delete_then_start(**agent: Any) -> str:
+        """Delete the chat's key, then call the chat's model and start a subagent on it."""
+        _delete_key(world, "openai")
+        assert await world.one_call(**agent) == "pong"
+        assert "pong" in await helpers.give(agent)
+        return "ok"
+
+    world.turn = delete_then_start
+    assert _event(world.send().text, "done")["assistant_message"] == "ok"
+    assert [r.headers["authorization"] for r in world.requests] == [f"Bearer {_KEY}"] * 2
+    assert wallet_charges(world.engine) == []
+    assert world.balance() == 50_000
+
+
 def test_a_key_that_is_deleted_during_the_turn_starts_no_subagent(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
