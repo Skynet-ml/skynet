@@ -47,6 +47,9 @@ COMMAND_MILLISECONDS = 60_000
 _CLOCK_SLACK_MILLISECONDS = 5_000
 MAX_APPROVAL_CHARACTERS = 20_000
 MAX_SNAPSHOT_MESSAGES = 50
+# A phone that missed more than this gets a snapshot and no replay.
+MAX_REPLAY_EVENTS = 500
+MAX_REPLAY_BYTES = 512 * 1024
 # The relay and the direct port take at most 256 KB for one encrypted text.
 MAX_WIRE_BYTES = 256 * 1024
 # What fits into it before the encryption: base64 adds a third, and the readable header needs up to 1 KB.
@@ -60,6 +63,11 @@ _MAX_LONG_TEXT = MAX_PARTS * MAX_PLAINTEXT_BYTES
 
 DEVICE_KEY = "device"
 COMMAND_KEY = "command"
+# The one command that asks the log and not a handler. No limit of the computer holds for it.
+STATUS = "command.status"
+# Optional fields that a later app adds inside one protocol version. ``remote.ready`` lists their names, and a phone
+# sends such a field only when its name is there. The computer still refuses every field that it does not know.
+FEATURES: tuple[str, ...] = ()
 # How the relay counts a command: parts of a file and terminal input come many at a time.
 RATE_COMMANDS = "commands"
 RATE_PARTS = "parts"
@@ -112,6 +120,83 @@ class Code(StrEnum):
     SERVER_NEEDED = "server_needed"
     NOT_FOUND = "not_found"
     FAILED = "failed"
+
+
+# The short codes in ``reason`` that a phone has a text or an action for. A handler can have more. A reason and its
+# message never have the output of Git or of another program.
+REASONS: dict[str, tuple[str, ...]] = {
+    "chats": ("turn_running", "other_turn", "already_started"),
+    "files": ("private", "not_found", "unreadable", "changed", "invalid"),
+    "terminal": (
+        "app_quits",
+        "bad_input",
+        "bad_size",
+        "busy",
+        "ended",
+        "input_too_large",
+        "locked",
+        "not_found",
+        "not_started",
+        "other_shell",
+        "too_many",
+    ),
+    "git": (
+        "agent_working",
+        "bad_branch_name",
+        "bad_message",
+        "branch_exists",
+        "branch_in_use",
+        "branch_not_found",
+        "conflicts",
+        "default_branch",
+        "default_branch_unknown",
+        "detached",
+        "detached_head",
+        "diverged",
+        "drafts_not_supported",
+        "file_changed",
+        "file_refused",
+        "fork_not_supported",
+        "git_failed",
+        "git_missing",
+        "git_too_old",
+        "github_cli_missing",
+        "hook_changed_files",
+        "hook_failed",
+        "hook_refused",
+        "hook_timeout",
+        "hooks_changed",
+        "host_unreachable",
+        "local_changes",
+        "merge_in_progress",
+        "no_connection",
+        "no_identity",
+        "no_remote",
+        "no_remote_branch",
+        "not_github",
+        "not_pushed",
+        "not_repository",
+        "not_repository_root",
+        "not_signed_in",
+        "nothing_to_commit",
+        "private_file",
+        "pull_request_exists",
+        "pull_request_failed",
+        "rebase_in_progress",
+        "rejected",
+        "remote_moved",
+        "remote_refused",
+        "repository_busy",
+        "same_branch",
+        "signing_failed",
+        "state_changed",
+        "timed_out",
+        "too_large",
+        "unborn_branch",
+        "unsupported_remote",
+        "unsupported_repository",
+    ),
+}
 
 
 # These are JSON Schema objects. ``_check`` knows only the words that are used here.
@@ -283,7 +368,7 @@ LIMITS = _object(
         "session_approval": BOOL,
     }
 )
-READY = _object({"time": COUNT, "app_version": NAME, "limits": LIMITS})
+READY = _object({"time": COUNT, "app_version": NAME, "limits": LIMITS, "features": _list(WORD, 100)})
 
 CHAT = _object(
     {
@@ -338,6 +423,28 @@ QUESTIONS = _object(
     },
     _SUBAGENT,
 )
+# All messages that wait for the end of a turn. A held queue starts nothing until the person says so.
+QUEUE = _object(
+    {
+        "held": BOOL,
+        "messages": _list(
+            _object(
+                {
+                    "queued_message_id": ID,
+                    "text": MESSAGE_TEXT,
+                    "media_names": _list(NAME, 10),
+                    # The settings of the moment when the person sent it.
+                    "permission_mode": MODE,
+                    "plan_mode": BOOL,
+                    "queued_at": COUNT,
+                },
+                # ``from_device`` is absent for the desk. ``problem`` says why the message could not start.
+                {"model": MODEL, "from_device": NAME, "problem": WORD},
+            ),
+            50,
+        ),
+    }
+)
 PLAN = _object({"turn_id": ID, "plan_id": ID, "text": _text(100_000)})
 SNAPSHOT = _object(
     {
@@ -347,7 +454,7 @@ SNAPSHOT = _object(
         "has_older": BOOL,
         "approvals": _list(APPROVAL, 50),
         "questions": _list(QUESTIONS, 50),
-        "queued": _list(_object({"queued_message_id": ID, "text": MESSAGE_TEXT}), 50),
+        "queue": QUEUE,
         "permission_mode": MODE,
         "plan_mode": BOOL,
         "fast": BOOL,
@@ -355,19 +462,23 @@ SNAPSHOT = _object(
     {
         "last_event_id": ID,
         "turn": _object({"turn_id": ID, "started_at": COUNT, "data": OPAQUE_JSON}),
+        # The last turn, when the app stopped before its end.
+        "ended": _object({"turn_id": ID, "state": _one_of("lost"), "reason": _one_of("app_restarted")}),
         "plan": PLAN,
         "effort": EFFORT,
     },
 )
 CHAT_LIST = _object({"chats": _list(CHAT, 200), "last_event_id": ID}, {"next_cursor": ID})
 TERMINAL_STATE = _object(
-    {"terminal_id": ID, "folder_name": NAME, "columns": COUNT, "rows": COUNT, "locked": BOOL},
+    {"terminal_id": ID, "shell_id": ID, "folder_name": NAME, "columns": COUNT, "rows": COUNT, "locked": BOOL},
     {"ended": WORD, "exit_code": _integer(2**32, -(2**31))},
 )
 # ``position`` counts code points from the start of the terminal to the end of ``data``. ``skipped`` code points
 # before ``data`` are gone.
 TERMINAL_OUTPUT: dict[str, Schema] = {
     "terminal_id": ID,
+    # Another shell in the same terminal has another id, and its positions start again.
+    "shell_id": ID,
     "position": COUNT,
     "data": _text(_MAX_LONG_TEXT),
     "skipped": COUNT,
@@ -419,7 +530,7 @@ MODELS = _list(
             "plan_mode": BOOL,
         },
         # ``key_id`` names the saved key that pays, for ``own_key``.
-        {"cli_id": ID, "default_effort": EFFORT, "key_id": OPAQUE_ID},
+        {"cli_id": ID, "default_effort": EFFORT, "key_id": OPAQUE_ID, "images": BOOL},
     ),
     2000,
 )
@@ -442,11 +553,14 @@ CAPABILITIES = _object(
                     "installed": BOOL,
                     "enabled": BOOL,
                     "signed_in": _one_of("yes", "no", "unknown"),
+                    # What a text into the running turn does there.
+                    "steer": _one_of("into_turn", "stops_tool", "none"),
                 }
             ),
             100,
         ),
         "models": MODELS,
+        "models_state": _one_of("ready", "loading", "unknown"),
         "accounts": _list(
             _object(
                 {
@@ -496,7 +610,10 @@ EMPTY = _object({})
 
 @dataclass(frozen=True)
 class CommandSpec:
-    """What one command needs. ``ids`` must be there, and ``optional_ids`` can be."""
+    """What one command needs. ``ids`` must be there, and ``optional_ids`` can be.
+
+    ``group`` is empty for :data:`STATUS`, which works under every limit.
+    """
 
     group: str
     key: str
@@ -559,29 +676,59 @@ def _person(
 _MESSAGE: dict[str, Schema] = {"text": MESSAGE_TEXT}
 _MEDIA: dict[str, Schema] = {"media_ids": _list(ID, 10)}
 _TRANSFER: dict[str, Schema] = {"transfer_id": ID}
+_QUEUED: dict[str, Schema] = {"queued_message_id": ID}
 _FOLDER: dict[str, Schema] = {"folder_id": OPAQUE_ID}
 # What the person saw in the status. The computer refuses a write when one of these changed.
 _BOUND: dict[str, Schema] = {**_FOLDER, "branch": BRANCH, "commit": COMMIT, "remote_key": OPAQUE_ID}
 _TERMINAL: dict[str, Schema] = {"terminal_id": ID}
+_TASK_STATES = ("done", "failed", "stopped", "lost")
 _SIZE: dict[str, Schema] = {"columns": _integer(500, 2), "rows": _integer(300, 2)}
 _GIT_DONE = _object({"branch": SHOWN, "commit": COMMIT, "changed": BOOL})
 _APPROVE = _object({"request_hash": HASH})
 
+_NEW_MESSAGE = _object({"client_turn_id": ID, **_MESSAGE}, {**_MEDIA, "language": LANGUAGE, "time_zone": TIME_ZONE})
+# The ids that a result can have and the log keeps.
+RESULT_IDS = (
+    "chat_id",
+    "turn_id",
+    "queued_message_id",
+    "transfer_id",
+    "media_id",
+    "terminal_id",
+    "shell_id",
+)
+
 COMMANDS: dict[str, CommandSpec] = {
+    STATUS: _device(
+        body=_object({"command_id": _pattern(r"[A-Za-z0-9_-]{22}")}),
+        result=_object(
+            {"state": _one_of("done", "refused", "running", "not_known")},
+            {"code": WORD, "reason": WORD, "message": SHOWN, "ids": _object({}, dict.fromkeys(RESULT_IDS, ID))},
+        ),
+    ),
     "chats.list": _device(body=_object({}, {"cursor": ID}), result=CHAT_LIST),
     "chats.follow_list": _device(body=_object({"after": ID}), result=_object({}, {"snapshot": CHAT_LIST})),
     "chats.open": _device("chat", result=SNAPSHOT),
     "chats.follow": _device("chat", _object({"log_id": ID}, {"after": ID}), _object({}, {"snapshot": SNAPSHOT})),
-    "chats.send": _person(
+    "chats.send": _person("chat", _NEW_MESSAGE, _object({"turn_id": ID}), work=True, consent=True),
+    "chats.queue": _person(
         "chat",
-        _object({"client_turn_id": ID, **_MESSAGE}, {**_MEDIA, "language": LANGUAGE, "time_zone": TIME_ZONE}),
-        _object({}, {"turn_id": ID, "queued_message_id": ID}),
+        _NEW_MESSAGE,
+        {
+            **_object({}, {**_QUEUED, "turn_id": ID}),
+            "oneOf": [{"required": ["queued_message_id"]}, {"required": ["turn_id"]}],
+        },
         work=True,
         consent=True,
     ),
+    "chats.edit_queued": _person("chat", _object({**_QUEUED, **_MESSAGE}, _MEDIA), work=True, consent=True),
+    "chats.send_queued": _person(
+        "chat", _object(_QUEUED), _object({"turn_id": ID}), may="turn", work=True, consent=True
+    ),
+    "chats.resume_queue": _person("chat", result=_object({}, {"turn_id": ID}), work=True, consent=True),
     "chats.steer": _person("chat turn", _object(_MESSAGE, _MEDIA), work=True, consent=True),
-    "chats.take_back": _person("chat", _object({"queued_message_id": ID}), _object(_MESSAGE)),
-    "chats.stop": _device("chat turn"),
+    "chats.take_back": _person("chat", _object(_QUEUED), _object(_MESSAGE, _MEDIA)),
+    "chats.stop": _device("chat turn", result=_object({"state": _one_of("stopped", "stopping")})),
     "chats.approve": _person("chat turn call", _APPROVE, work=True),
     "chats.deny": _device("chat turn call", _object({}, {"stop_turn": BOOL})),
     "chats.answer": _person(
@@ -680,7 +827,7 @@ COMMANDS: dict[str, CommandSpec] = {
                             "task_id": ID,
                             "kind": _one_of("command", "subagent", "other"),
                             "title": SHOWN,
-                            "state": _one_of("running", "done", "failed", "stopped"),
+                            "state": _one_of("running", *_TASK_STATES),
                             "started_at": COUNT,
                             "stoppable": BOOL,
                         }
@@ -690,7 +837,7 @@ COMMANDS: dict[str, CommandSpec] = {
             }
         ),
     ),
-    "tasks.stop": _device("chat", _object({"task_id": ID}), _object({"state": _one_of("done", "failed", "stopped")})),
+    "tasks.stop": _device("chat", _object({"task_id": ID}), _object({"state": _one_of(*_TASK_STATES)})),
     "attachments.begin": _person(
         body=_object({"name": FILE_NAME, "media_type": MEDIA_TYPE, "size": COUNT, "sha256": HASH}),
         result=_object(_TRANSFER),
@@ -713,7 +860,9 @@ COMMANDS: dict[str, CommandSpec] = {
     "terminal.follow": _device(
         body=_object({**_TERMINAL, "position": COUNT}), result=_object(TERMINAL_OUTPUT, _TERMINAL_MODES)
     ),
-    "terminal.input": _device(body=_object({**_TERMINAL, "data": _text(16 * 1024, 1)}), rate=RATE_PARTS),
+    "terminal.input": _device(
+        body=_object({**_TERMINAL, "shell_id": ID, "data": _text(16 * 1024, 1)}), rate=RATE_PARTS
+    ),
     "terminal.resize": _device(body=_object({**_TERMINAL, **_SIZE})),
     "terminal.end": _device(body=_object(_TERMINAL)),
     "files.list": _person(
@@ -822,7 +971,7 @@ COMMANDS: dict[str, CommandSpec] = {
     ),
 }
 COMMANDS = {
-    name: replace(spec, group="chats" if name == "limits.read" else name.split(".")[0])
+    name: replace(spec, group={"limits.read": "chats", STATUS: ""}.get(name, name.split(".")[0]))
     for name, spec in COMMANDS.items()
 }
 
@@ -836,6 +985,10 @@ EVENTS: dict[str, Schema] = {
     "chat.answered": _object(
         {"chat_id": ID, "turn_id": ID, "call_id": ID, "device": NAME, "expired": BOOL},
     ),
+    "chat.queue": _object({"chat_id": ID, "event_id": ID, "queue": QUEUE}),
+    # The phone may not see a chat any more that it follows, and deletes its text.
+    "chat.removed": _object({"chat_id": ID}),
+    "new_chat.progress": _object({"client_turn_id": ID, "step": _one_of("clone", "start")}, {"percent": _integer(100)}),
     "list.changed": _object({"event_id": ID, "chat": CHAT}),
     "list.removed": _object({"event_id": ID, "chat_id": ID}),
     "list.snapshot": _object({"snapshot": CHAT_LIST}),
@@ -1108,7 +1261,7 @@ def check_approval(command: Command, waiting: Mapping[str, Any] | None, chat_id:
 
 @dataclass(frozen=True)
 class Command:
-    """A command with a correct signature, form and time. The limits are not checked yet."""
+    """A command with a correct signature, form and time. The log and the limits are not checked yet."""
 
     type: str
     command_id: str
@@ -1124,6 +1277,19 @@ class Command:
     def spec(self) -> CommandSpec:
         """Return the entry of the command in the table."""
         return COMMANDS[self.type]
+
+
+@dataclass(frozen=True)
+class ExpiredCommand:
+    """A signed command that came too late. It has no body and no chat, so nobody can run it.
+
+    :func:`earlier_result` gives the first result when the command ran before,
+    and else the refusal ``expired``.
+    """
+
+    type: str
+    command_id: str
+    content_hash: str
 
 
 class CommandRefusedError(RemoteControlError):
@@ -1150,15 +1316,19 @@ class Result:
     body: Mapping[str, Any] = field(default_factory=dict, repr=False)
     reason: str = ""
     message: str = ""
-    # A log can keep only the code and ids, so the body of a repeat can miss fields.
+    # A log keeps the code, the reason and the ids. It can drop the rest, so the body of a repeat can miss fields.
     repeated: bool = False
 
 
 @dataclass(frozen=True)
 class LogEntry:
-    """What the log knows about a command id. ``result`` is set when ``state`` is ``done``."""
+    """What the log knows about a command id.
 
-    # The command of the entry had the same content as the one that asks.
+    ``state`` is ``running``, ``done``, or ``unknown`` when the app stopped
+    before the result. ``result`` is set when it is ``done``.
+    """
+
+    # The command of the entry had the content hash that the caller gave.
     is_same: bool
     state: str
     result: Result | None = None
@@ -1184,7 +1354,7 @@ class CommandLog(Protocol):
         ...
 
     def finish(self, phone_id: str, command_id: str, result: Result) -> None:
-        """Store the result after the work.
+        """Store the result after the work: at least the code, the reason and the ids, which :data:`STATUS` needs.
 
         Args:
             phone_id: The phone.
@@ -1193,40 +1363,102 @@ class CommandLog(Protocol):
         """
         ...
 
-    def lookup(self, phone_id: str, command: Command) -> LogEntry:
-        """Return the entry of an id that :meth:`begin` refused.
+    def lookup(self, phone_id: str, command_id: str, content_hash: str = "") -> LogEntry | None:
+        """Return what the store knows about an id. It changes nothing.
 
         Args:
-            phone_id: The phone.
-            command: The command that has the id now.
+            phone_id: The phone that asks. The id of another phone is not known.
+            command_id: The id of the command.
+            content_hash: The hash of the command that has the id now. It is
+                empty when the phone only asks for the state.
 
         Returns:
-            The entry. Its state is ``running``, ``done``, or ``unknown`` when
-            the app stopped before the result.
+            The entry, or ``None`` when this phone never used the id.
         """
         ...
 
 
-def earlier_result(log: CommandLog, phone_id: str, command: Command) -> Result | None:
-    """Let each command id do its work one time.
+def earlier_result(log: CommandLog, phone_id: str, command: Command | ExpiredCommand) -> Result | None:
+    """Let each command id do its work one time, and answer :data:`STATUS`.
+
+    Call it before the limits. The log comes before the 60 seconds, so a phone
+    that lost an answer still learns what happened.
 
     Args:
         log: The store.
         phone_id: The phone that signed the command.
-        command: The command.
+        command: What :meth:`ComputerChannel.read` returned.
 
     Returns:
         ``None`` when the caller must do the work now and then call
-        ``log.finish``. Else the result to send, with no work.
+        ``log.finish``. Else the result to send, with no work. It is never
+        ``None`` for an :class:`ExpiredCommand`.
     """
-    if log.begin(phone_id, command):
-        return None
-    entry = log.lookup(phone_id, command)
+    if isinstance(command, Command):
+        if command.type == STATUS:
+            return _status(log.lookup(phone_id, command.body["command_id"]))
+        if log.begin(phone_id, command):
+            return None
+    entry = log.lookup(phone_id, command.command_id, command.content_hash)
+    if entry is None:
+        return Result(Code.EXPIRED if isinstance(command, ExpiredCommand) else Code.RESULT_UNKNOWN)
     if not entry.is_same:
         return Result(Code.COMMAND_CHANGED)
     if entry.result is not None:
         return replace(entry.result, repeated=True)
     return Result(Code.IN_PROGRESS if entry.state == "running" else Code.RESULT_UNKNOWN)
+
+
+# With these reasons a command of a chat did nothing, so the phone can offer to send the text again.
+_NOT_STARTED = frozenset({"turn_running", "other_turn", "already_started"})
+
+
+def _status(entry: LogEntry | None) -> Result:
+    """Tell a phone what became of one of its commands, with no text of a chat.
+
+    Args:
+        entry: What the log knows about the command.
+
+    Returns:
+        The result of :data:`STATUS`.
+    """
+    if entry is None:
+        return Result(Code.OK, {"state": "not_known"})
+    if entry.state == "running":
+        return Result(Code.OK, {"state": "running"})
+    result = entry.result or Result(Code.RESULT_UNKNOWN)
+    # A handler can fail after a part of the work, and after a crash nobody knows. So both are not "refused".
+    has_run = result.code in (Code.OK, Code.FAILED, Code.RESULT_UNKNOWN) and result.reason not in _NOT_STARTED
+    body: dict[str, Any] = {
+        "state": "done" if has_run else "refused",
+        "code": str(result.code),
+        "ids": {name: result.body[name] for name in RESULT_IDS if name in result.body},
+    }
+    body |= {
+        name: text
+        for name, text in (("reason", result.reason), ("message", result.message[: SHOWN["maxLength"]]))
+        if text
+    }
+    return Result(Code.OK, body)
+
+
+def can_replay(events: Sequence[Mapping[str, Any]]) -> bool:
+    """Tell if a phone gets the events that it missed, or a snapshot.
+
+    Args:
+        events: All events after the last one that the phone has.
+
+    Returns:
+        ``False`` above ``MAX_REPLAY_EVENTS`` events or ``MAX_REPLAY_BYTES``.
+    """
+    if len(events) > MAX_REPLAY_EVENTS:
+        return False
+    size = 0
+    for event in events:
+        size += len(json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode())
+        if size > MAX_REPLAY_BYTES:
+            return False
+    return True
 
 
 def _read_id(value: object) -> str:
@@ -1308,28 +1540,36 @@ class ComputerChannel:
         Returns:
             The texts to send.
         """
-        body = _dump({"time": self._clock(), "app_version": app_version, "limits": limits}, READY)
+        values = {"time": self._clock(), "app_version": app_version, "limits": limits, "features": list(FEATURES)}
+        body = _dump(values, READY)
         with self._lock:
             return self._seal("remote.ready", {}, body)
 
-    def read(self, text: str) -> Command:
+    def read(self, text: str) -> Command | ExpiredCommand | None:
         """Decrypt and check one command.
 
         Args:
             text: The JSON text from the phone.
 
         Returns:
-            The command. The caller still checks the limits and the log.
+            What to give to :func:`earlier_result`, or ``None`` for a text with
+            a counter that is not higher than the last one. A route can bring a
+            text two times or late, so drop it with no answer.
 
         Raises:
             RemoteControlError: The text is no command, and gets no answer.
             CommandRefusedError: The command is refused, and the phone gets the code.
         """
         with self._lock:
-            message = self._session.open(text)
+            try:
+                message = self._session.open(text)
+            except RemoteControlError as error:
+                if error.code == Code.REPLAYED:
+                    return None
+                raise
             return self.read_plain(message.type, message.body)
 
-    def read_plain(self, message_type: str, data: bytes) -> Command:
+    def read_plain(self, message_type: str, data: bytes) -> Command | ExpiredCommand:
         """Check one decrypted command. :meth:`read` calls this under its lock.
 
         Args:
@@ -1337,7 +1577,7 @@ class ComputerChannel:
             data: The head line and the body.
 
         Returns:
-            The command.
+            The command, or the form of a late one that nobody can run.
 
         Raises:
             RemoteControlError: The data is no command.
@@ -1354,8 +1594,10 @@ class ComputerChannel:
         except RemoteControlError as error:
             raise CommandRefusedError(error.code, command_id, message_type) from None
 
-    def _checked(self, message_type: str, head: dict[str, Any], command_id: str, body: bytes) -> Command:
-        """Check the rules of one command in the order: list, signature, counter, time, form.
+    def _checked(
+        self, message_type: str, head: dict[str, Any], command_id: str, body: bytes
+    ) -> Command | ExpiredCommand:
+        """Check one command: list, signature, counter, a time that is too far away, form, and then if it is late.
 
         Args:
             message_type: The type from the encrypted header.
@@ -1364,7 +1606,7 @@ class ComputerChannel:
             body: The exact bytes of the body.
 
         Returns:
-            The command.
+            The command, or the form of a late one that nobody can run.
 
         Raises:
             RemoteControlError: The first rule that does not hold.
@@ -1392,8 +1634,6 @@ class ComputerChannel:
             raise RemoteControlError(Code.REPLAYED)
         self._counter = head["counter"]
         left = head["expires_at"] - self._clock()
-        if left <= 0:
-            raise RemoteControlError(Code.EXPIRED)
         if left > COMMAND_MILLISECONDS + _CLOCK_SLACK_MILLISECONDS:
             raise RemoteControlError(Code.BAD_EXPIRY)
         if len(body) > MAX_COMMAND_BODY_BYTES:
@@ -1402,6 +1642,11 @@ class ComputerChannel:
         if not {*spec.ids, *spec.optional_ids} >= given >= set(spec.ids):
             _malformed()
         content = canonical("skynet-remote/message/content", message_type, *ids.values(), hashlib.sha256(body).digest())
+        content_hash = to_base64(hashlib.sha256(content).digest())
+        fields = _load(body, spec.body)
+        # The log can know this command, so the time alone does not refuse it here.
+        if left <= 0:
+            return ExpiredCommand(message_type, command_id, content_hash)
         return Command(
             type=message_type,
             command_id=command_id,
@@ -1409,8 +1654,8 @@ class ComputerChannel:
             turn_id=ids["turn"],
             call_id=ids["call"],
             expires_at=head["expires_at"],
-            body=_load(body, spec.body),
-            content_hash=to_base64(hashlib.sha256(content).digest()),
+            body=fields,
+            content_hash=content_hash,
         )
 
     def _check_signature(self, spec: CommandSpec, signature: bytes, signed: bytes) -> None:
@@ -1444,11 +1689,15 @@ class ComputerChannel:
         Returns:
             The texts to send. An answer above ``MAX_PARTS`` parts becomes the
             failure ``too_large``, so that the phone never waits for nothing.
+
+        Raises:
+            RemoteControlError: ``malformed`` for a body or a reason that the contract does not allow.
         """
+        if result.reason:
+            _check(result.reason, WORD)
+        schema = COMMANDS[command_type].result if result.code == Code.OK else FAILURE
         if result.repeated:
-            schema = {**COMMANDS[command_type].result, "required": []} if result.code == Code.OK else FAILURE
-        else:
-            schema = COMMANDS[command_type].result if result.code == Code.OK else FAILURE
+            schema = {**schema, "required": [], "oneOf": [{"required": []}]}
         body = _dump(result.body, schema)
         head = {
             "command_id": command_id,

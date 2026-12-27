@@ -6,6 +6,7 @@ import importlib.util
 import json
 import re
 from collections.abc import Iterator, Mapping
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,7 @@ from core.remote_control.protocol import (
     Code,
     Command,
     CommandRefusedError,
+    ExpiredCommand,
     LogEntry,
     Result,
     approval_hash,
@@ -54,6 +56,7 @@ DEVICE_KEY_COMMANDS = {
     "route.addresses",
     "chats.stop",
     "chats.deny",
+    "command.status",
     "terminal.input",
     "terminal.resize",
     "attachments.cancel",
@@ -67,7 +70,12 @@ ALL_COMMANDS = {
     "chats.open",
     "chats.follow",
     "chats.follow_list",
+    "command.status",
     "chats.send",
+    "chats.queue",
+    "chats.edit_queued",
+    "chats.send_queued",
+    "chats.resume_queue",
     "chats.steer",
     "chats.take_back",
     "chats.stop",
@@ -151,18 +159,21 @@ class MemoryLog:
         row = (phone_id, command_id)
         self.rows[row] = (self.rows[row][0], "done", result)
 
-    def lookup(self, phone_id: str, command: Command) -> LogEntry:
+    def lookup(self, phone_id: str, command_id: str, content_hash: str = "") -> LogEntry | None:
         """Return a row.
 
         Args:
             phone_id: The phone.
-            command: The command that has the id now.
+            command_id: The command.
+            content_hash: The hash of the command that has the id now.
 
         Returns:
-            The entry.
+            The entry, or ``None`` for an unknown id.
         """
-        content_hash, state, result = self.rows[phone_id, command.command_id]
-        return LogEntry(content_hash == command.content_hash, state, result)
+        if (phone_id, command_id) not in self.rows:
+            return None
+        stored, state, result = self.rows[phone_id, command_id]
+        return LogEntry(stored == content_hash, state, result)
 
     def restart(self) -> None:
         """Forget which commands run now, as a new process does."""
@@ -182,7 +193,24 @@ def read(command_type: str, data: bytes, now: int = NOW) -> Command:
     Returns:
         The command.
     """
-    return phone.channel(now=now).read_plain(command_type, data)
+    command = phone.channel(now=now).read_plain(command_type, data)
+    assert isinstance(command, Command)
+    return command
+
+
+def read_late(command_type: str, data: bytes) -> ExpiredCommand:
+    """Read a command after its 60 seconds.
+
+    Args:
+        command_type: The type in the encrypted header.
+        data: The plaintext.
+
+    Returns:
+        What the caller gets.
+    """
+    command = phone.channel(now=NOW + 3_600_000).read_plain(command_type, data)
+    assert isinstance(command, ExpiredCommand)
+    return command
 
 
 def read_refused(code: str, command_type: str, data: bytes, now: int = NOW) -> CommandRefusedError:
@@ -213,7 +241,8 @@ def test_the_table_is_the_table_of_the_issue() -> None:
     """Each command is there with its key, and has one valid and one invalid vector."""
     assert set(COMMANDS) == ALL_COMMANDS
     assert {name for name, spec in COMMANDS.items() if spec.key == protocol.DEVICE_KEY} == DEVICE_KEY_COMMANDS
-    assert {spec.group for spec in COMMANDS.values()} == set(protocol.GROUPS)
+    assert {spec.group for spec in COMMANDS.values()} == {*protocol.GROUPS, ""}
+    assert [name for name, spec in COMMANDS.items() if not spec.group] == [protocol.STATUS]
     assert COMMANDS["limits.read"].group == "chats"
     vectors = {case["type"]: case for case in VECTORS["commands"]}
     assert set(vectors) == ALL_COMMANDS
@@ -230,8 +259,13 @@ def test_work_and_consent_lists() -> None:
         "chats.answer",
         "chats.compact",
         "controls.answer_plan",
+        "chats.queue",
+        "chats.edit_queued",
+        "chats.send_queued",
+        "chats.resume_queue",
     }
     work = {name for name, spec in COMMANDS.items() if spec.work}
+    # An edit is work too: the message can come from the computer, with a mode above the limit of the phone.
     assert work == consent | {"chats.approve", "controls.approve_session"}
 
 
@@ -310,6 +344,8 @@ def test_every_free_text_of_a_command_is_for_people_or_models() -> None:
     }
     assert free == {
         ("chats.send", "text"),
+        ("chats.queue", "text"),
+        ("chats.edit_queued", "text"),
         ("chats.steer", "text"),
         ("chats.answer", "question_id"),  # the text of the question for one CLI
         ("chats.answer", "values"),
@@ -388,7 +424,7 @@ def test_command_vectors(case: dict[str, Any]) -> None:
     assert command.body == json.loads(case["body"])
     assert command.spec == COMMANDS[case["type"]]
     jsonschema.Draft202012Validator(command.spec.body).validate(command.body)
-    jsonschema.Draft202012Validator(command.spec.result).validate(case["result"])
+    jsonschema.Draft202012Validator(command.spec.result).validate(json.loads(case["result"]))
     for invalid in case["invalid"]:
         error = read_refused(invalid["error"], case["type"], invalid["plaintext"].encode())
         assert (error.command_id, error.command_type) == (command.command_id, case["type"])
@@ -447,7 +483,8 @@ def test_counter_only_goes_up() -> None:
     send(4)
     text = phone_session.seal("chats.list", phone.command("chats.list", counter=5))
     channel.read(text)
-    refused("replayed", channel.read, text)
+    # A route can bring the same text two times. It is no error and gets no answer.
+    assert channel.read(text) is None
 
 
 def test_a_command_with_a_wrong_signature_does_not_use_its_counter() -> None:
@@ -462,7 +499,8 @@ def test_command_ends_after_60_seconds() -> None:
     """The clock of the computer decides."""
     data = phone.command("chats.stop")
     assert read("chats.stop", data, NOW + 59_999).expires_at == NOW + 60_000
-    read_refused("expired", "chats.stop", data, NOW + 60_000)
+    late = phone.channel(now=NOW + 60_000).read_plain("chats.stop", data)
+    assert earlier_result(MemoryLog(), "phone", late) == Result(Code.EXPIRED)
     read_refused("bad_expiry", "chats.stop", data, NOW - 5_001)
 
 
@@ -521,6 +559,103 @@ def test_command_with_no_result_does_not_run_again() -> None:
     log.restart()
     assert earlier_result(log, "phone", command) == Result(Code.RESULT_UNKNOWN)
     assert earlier_result(log, "other phone", command) is None
+
+
+def test_known_command_is_answered_after_its_time() -> None:
+    """The log comes before the 60 seconds, so a lost answer does not look like "not sent"."""
+    log = MemoryLog()
+    body = {"client_turn_id": "t", "text": "x"}
+    data = phone.command("chats.send", body)
+    command = read("chats.send", data)
+    assert earlier_result(log, "phone", command) is None
+    late = read_late("chats.send", data)
+    assert earlier_result(log, "phone", late) == Result(Code.IN_PROGRESS)
+    log.finish("phone", command.command_id, Result(Code.OK, {"turn_id": "turn-1"}))
+    assert earlier_result(log, "phone", late) == Result(Code.OK, {"turn_id": "turn-1"}, repeated=True)
+    changed = read_late("chats.send", phone.command("chats.send", {**body, "text": "y"}))
+    assert earlier_result(log, "phone", changed) == Result(Code.COMMAND_CHANGED)
+
+
+def test_unknown_late_command_is_refused_and_cannot_run() -> None:
+    """It is not in the log after it, and its form has nothing to work with."""
+    log = MemoryLog()
+    late = read_late("chats.compact", phone.command("chats.compact"))
+    for _ in range(2):
+        assert earlier_result(log, "phone", late) == Result(Code.EXPIRED)
+    assert log.rows == {}
+    assert set(vars(late)) == {"type", "command_id", "content_hash"}
+    # The signature, the counter and the form are still checked before the time.
+    channel = phone.channel(now=NOW + 3_600_000)
+    for code, bad in (
+        ("bad_signature", phone.command("chats.compact", key=phone.base.OTHER_KEY)),
+        ("malformed", phone.command("chats.compact", {"x": 1})),
+        ("replayed", phone.command("chats.compact", counter=1)),
+    ):
+        with pytest.raises(CommandRefusedError) as caught:
+            channel.read_plain("chats.compact", bad)
+        assert caught.value.code == code
+
+
+def ask_status(log: MemoryLog, command_id: str, phone_id: str = "phone") -> Mapping[str, Any]:
+    """Ask for the state of a command as the phone does.
+
+    Args:
+        log: The store.
+        command_id: The command.
+        phone_id: The phone that asks.
+
+    Returns:
+        The body of the result, which the contract allows.
+    """
+    command = read(protocol.STATUS, phone.command(protocol.STATUS, {"command_id": command_id}))
+    before = dict(log.rows)
+    result = earlier_result(log, phone_id, command)
+    assert result is not None
+    assert result.code == Code.OK
+    assert log.rows == before
+    assert phone.channel().result(command.command_id, command.type, result)
+    return result.body
+
+
+def test_status_tells_what_became_of_a_command() -> None:
+    """Each state has its own answer, and the question itself is not in the log."""
+    log = MemoryLog()
+    command = read("chats.queue", phone.command("chats.queue"))
+    assert ask_status(log, command.command_id) == {"state": "not_known"}
+    assert earlier_result(log, "phone", command) is None
+    assert ask_status(log, command.command_id) == {"state": "running"}
+    log.restart()
+    assert ask_status(log, command.command_id) == {"state": "done", "code": "result_unknown", "ids": {}}
+    log.finish("phone", command.command_id, Result(Code.OK, {"queued_message_id": "q-1"}))
+    done = {"state": "done", "code": "ok", "ids": {"queued_message_id": "q-1"}}
+    assert ask_status(log, command.command_id) == done
+    log.finish("phone", command.command_id, Result(Code.FAILED, {}, "hook_timeout", "A hook did not end."))
+    failure = {"state": "done", "code": "failed", "reason": "hook_timeout", "message": "A hook did not end.", "ids": {}}
+    assert ask_status(log, command.command_id) == failure
+    for reason in ("turn_running", "other_turn", "already_started"):
+        log.finish("phone", command.command_id, Result(Code.FAILED, {}, reason))
+        nothing = {"state": "refused", "code": "failed", "reason": reason, "ids": {}}
+        assert ask_status(log, command.command_id) == nothing
+    log.finish("phone", command.command_id, Result(Code.NOT_ALLOWED, {}, "mode"))
+    refusal = {"state": "refused", "code": "not_allowed", "reason": "mode", "ids": {}}
+    assert ask_status(log, command.command_id) == refusal
+
+
+def test_status_has_no_text_and_nothing_of_another_phone() -> None:
+    """Only ids leave the log, and only for the phone that sent the command."""
+    log = MemoryLog()
+    command = read("chats.take_back", phone.command("chats.take_back"))
+    assert earlier_result(log, "phone", command) is None
+    log.finish("phone", command.command_id, Result(Code.OK, {"text": "hidden words"}))
+    assert ask_status(log, command.command_id) == {"state": "done", "code": "ok", "ids": {}}
+    assert ask_status(log, command.command_id, "other phone") == {"state": "not_known"}
+
+
+def test_result_ids_are_the_ids_of_the_table() -> None:
+    """The state of a command can name each thing that a command makes."""
+    ids = {name for spec in COMMANDS.values() for name in spec.result["properties"] if name.endswith("_id")}
+    # These are parts of a state that a phone reads. No command makes them.
+    assert ids - {"folder_id", "log_id", "last_event_id", "account_id"} == set(protocol.RESULT_IDS)
 
 
 def approve(approval: Mapping[str, Any], command_type: str = "chats.approve", **ids: str) -> Command:
@@ -582,7 +717,7 @@ def test_request_that_is_too_large_cannot_be_approved() -> None:
 
 @pytest.mark.parametrize("case", VECTORS["from_computer"], ids=lambda case: case["name"])
 def test_messages_from_the_computer(case: dict[str, Any]) -> None:
-    """A changed, repeated, missing or reordered batch is refused, and parts join in order.
+    """A changed, missing or reordered batch is refused, a repeated one is dropped, and parts join in order.
 
     Args:
         case: Texts in one session, and what the phone says to each one.
@@ -609,6 +744,143 @@ def test_computer_refuses_to_send_what_the_contract_does_not_allow() -> None:
     assert channel.result("id", "chats.take_back", Result(Code.OK, repeated=True))
     assert channel.result("id", "chats.delete", Result(Code.UNKNOWN_COMMAND))
     assert channel.events([{"type": "list.removed", "event_id": "e", "chat_id": "c"}])
+
+
+def test_reason_is_a_short_code() -> None:
+    """The output of a program cannot get to the phone as a reason."""
+    channel = phone.channel()
+    for reason in ("fatal: no such remote", "Rejected", "a\n"):
+        refused("malformed", channel.result, "id", "git.push", Result(Code.FAILED, reason=reason))
+    for reasons in protocol.REASONS.values():
+        assert len(set(reasons)) == len(reasons)
+        for reason in reasons:
+            assert channel.result("id", "git.push", Result(Code.FAILED, reason=reason))
+    assert set(protocol.REASONS["git"]) >= {
+        "rejected",
+        "hook_failed",
+        "hook_timeout",
+        "host_unreachable",
+        "hooks_changed",
+        "detached",
+        "pull_request_exists",
+    }
+
+
+def test_a_new_optional_field_needs_a_feature(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The computer lists what it reads, and refuses a field that it does not know.
+
+    Args:
+        monkeypatch: The pytest patcher.
+    """
+    limits = phone.sample(protocol.LIMITS)
+
+    def listed() -> list[str]:
+        """Read the features from the first message.
+
+        Returns:
+            The names.
+        """
+        computer_session, phone_session = phone.sessions()
+        received = phone.PhoneChannel(phone_session).receive(phone.channel(computer_session).ready(limits, "1")[0])
+        assert received is not None
+        return received[2]["features"]
+
+    assert protocol.FEATURES == ()
+    assert listed() == []
+    newer = phone.command("chats.compact", {"focus": "tests"})
+    read_refused("malformed", "chats.compact", newer)
+    monkeypatch.setattr(protocol, "FEATURES", ("compact_focus",))
+    schema = protocol._object({}, {"focus": protocol.WORD})
+    monkeypatch.setitem(COMMANDS, "chats.compact", replace(COMMANDS["chats.compact"], body=schema))
+    assert listed() == ["compact_focus"]
+    assert read("chats.compact", newer).body == {"focus": "tests"}
+
+
+def test_replay_has_a_limit() -> None:
+    """A phone that missed too much gets a snapshot."""
+    event = {"type": "chat.event", "chat_id": "c", "event_id": "e", "data": "{}"}
+    assert protocol.can_replay([])
+    assert protocol.can_replay([event] * 500)
+    assert not protocol.can_replay([event] * 501)
+    empty = len(json.dumps({**event, "data": ""}, separators=(",", ":")))
+    # Each of these characters has 2 bytes.
+    data = "ש" * ((512 * 1024 - empty) // 2)
+    assert protocol.can_replay([{**event, "data": data}])
+    assert not protocol.can_replay([{**event, "data": data + "שש"}])
+
+
+def test_gap_is_repaired_with_no_loss_and_no_double() -> None:
+    """The phone opens a new session and follows from the last good event id."""
+    events = [
+        {"type": "chat.event", "chat_id": "chat-1", "event_id": f"log:{number}", "data": "{}"} for number in range(6)
+    ]
+    applied: list[str] = []
+
+    def take(receiver: Any, texts: list[str]) -> None:
+        """Give texts to the phone, which applies each new batch.
+
+        Args:
+            receiver: The channel of the phone.
+            texts: The texts that the route brings.
+        """
+        for text in texts:
+            received = receiver.receive(text)
+            if received is not None:
+                applied.extend(event["event_id"] for event in received[2]["events"])
+
+    computer_session, phone_session = phone.sessions()
+    computer, receiver = phone.channel(computer_session), phone.PhoneChannel(phone_session)
+    batches = [computer.events([event]) for event in events]
+    take(receiver, [*batches[0], *batches[1], *batches[1], *batches[0]])
+    refused("events_missing", take, receiver, batches[3])
+    refused("events_missing", take, receiver, batches[2])
+
+    computer_session, phone_session = phone.sessions()
+    last = next(number for number, event in enumerate(events) if event["event_id"] == applied[-1])
+    missed = events[last + 1 :]
+    assert protocol.can_replay(missed)
+    take(phone.PhoneChannel(phone_session), phone.channel(computer_session).events(missed))
+    assert applied == [event["event_id"] for event in events]
+
+
+def test_restart_leaves_no_open_state() -> None:
+    """The contract has an ended state for a turn and a task, and no way to say that a lost turn runs."""
+    ended = protocol.SNAPSHOT["properties"]["ended"]
+    protocol._check({"turn_id": "t", "state": "lost", "reason": "app_restarted"}, ended)
+    refused("malformed", protocol._check, {"turn_id": "t", "state": "running", "reason": "app_restarted"}, ended)
+    task = COMMANDS["tasks.list"].result["properties"]["tasks"]["items"]["properties"]["state"]
+    assert "lost" in task["enum"]
+
+
+def test_queue_is_always_complete_and_says_if_it_waits() -> None:
+    """The snapshot and the event have the same form, with the settings of each message."""
+    assert protocol.EVENTS["chat.queue"]["properties"]["queue"] == protocol.SNAPSHOT["properties"]["queue"]
+    message = protocol.QUEUE["properties"]["messages"]["items"]
+    assert {"permission_mode", "plan_mode", "queued_at", "media_names"} <= set(message["required"])
+    assert {"model", "from_device", "problem"} == set(message["properties"]) - set(message["required"])
+    channel = phone.channel()
+    assert channel.result("id", "chats.queue", Result(Code.OK, {"queued_message_id": "q"}))
+    assert channel.result("id", "chats.queue", Result(Code.OK, {"turn_id": "t"}))
+    refused("malformed", channel.result, "id", "chats.queue", Result(Code.OK))
+    both = {"queued_message_id": "q", "turn_id": "t"}
+    refused("malformed", channel.result, "id", "chats.queue", Result(Code.OK, both))
+    refused("malformed", channel.result, "id", "chats.send", Result(Code.OK, {"queued_message_id": "q"}))
+
+
+def test_stop_and_steer_name_their_turn() -> None:
+    """A late stop cannot end the next turn, and "stopping" is not "stopped"."""
+    for name in ("chats.stop", "chats.steer"):
+        assert COMMANDS[name].ids == ("chat", "turn")
+        read_refused("malformed", name, phone.command(name, ids={"chat": "chat-1"}))
+    assert COMMANDS["chats.stop"].result["properties"]["state"]["enum"] == ["stopped", "stopping"]
+    assert COMMANDS["chats.send_queued"].optional_ids == ("turn",)
+
+
+def test_terminal_input_names_its_shell() -> None:
+    """Keys for an old shell do not go to a new one."""
+    read_refused("malformed", "terminal.input", phone.command("terminal.input", {"terminal_id": "t", "data": "x"}))
+    for schema in (protocol.TERMINAL_STATE, protocol.EVENTS["terminal.output"], COMMANDS["terminal.open"].result):
+        assert "shell_id" in schema["required"]
 
 
 def test_push_signal_has_no_content() -> None:

@@ -14,7 +14,7 @@ from __future__ import annotations
 import os
 import stat
 import unicodedata
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -46,6 +46,9 @@ SwitchedGroup = Literal["terminal", "files", "git", "route"]
 SWITCHED_GROUPS: tuple[SwitchedGroup, ...] = ("terminal", "files", "git", "route")
 Switch = Literal["enabled", "all_chats", "full_access", "terminal", "files", "git", "route", "session_approval"]
 
+# These need only phone control. The empty group is the question for the state of a command, which starts no work.
+# Any other group is closed, also one that this module does not know yet.
+_OPEN_GROUPS = frozenset({"", "chats", "new_chat", "controls", "changes", "tasks", "attachments"})
 # From narrow to wide.
 _MODES = (ChatMode.SUPERVISED, ChatMode.AUTO_ACCEPT_EDITS, ChatMode.AUTO, ChatMode.FULL_ACCESS)
 Reason = Literal["off", "phone", "group", "session_approval", "chat", "folder", "mode"]
@@ -318,6 +321,7 @@ def check(
     command: Command,
     *,
     mode: str | None = None,
+    queued_modes: Sequence[str | None] | None = None,
     folder: str | None = None,
 ) -> Limits:
     """Refuse a phone command that a limit does not allow.
@@ -328,6 +332,7 @@ def check(
     - A ``folder_id`` in the body must be an approved folder. A chat does not replace it.
     - A command that works in a chat needs a ``mode`` within the limit. A ``permission_mode`` in the body is
       checked too, for a new chat, a change of the mode and the work after a plan.
+    - A command that edits or starts queued messages needs the ``queued_modes`` of all of them within the limit.
 
     Args:
         engine: The local database.
@@ -335,6 +340,8 @@ def check(
         phone_id: The phone that signed the command.
         command: The command, whose signature, form and time are good.
         mode: The mode of the turn that runs now, also of a turn from the desk, or the mode of a chat that waits.
+        queued_modes: The mode that each queued message keeps: of the one message for ``chats.edit_queued`` and
+            ``chats.send_queued``, and of all that wait for ``chats.resume_queue``. Without it, these are refused.
         folder: The path of a place that the body names in another way: the clone of the repository of a new chat,
             which needs it, or the start folder of a terminal that is open.
 
@@ -352,7 +359,7 @@ def check(
         raise LimitError("off")
     if all(phone.phone_id != phone_id for phone in limits.phones):
         raise LimitError("phone")
-    if spec.group in SWITCHED_GROUPS and spec.group not in limits.groups:
+    if spec.group not in _OPEN_GROUPS and spec.group not in limits.groups:
         raise LimitError("group")
     if command.type == "controls.approve_session" and not limits.session_approval:
         raise LimitError("session_approval")
@@ -364,6 +371,11 @@ def check(
     if not all(path is not None and limits.allows_folder(path) for path in folders):
         raise LimitError("folder")
     if spec.work and "chat" in spec.ids and not limits.allows_mode(mode):
+        raise LimitError("mode")
+    one_queued = spec.work and "queued_message_id" in body
+    if (one_queued and not queued_modes) or (command.type == "chats.resume_queue" and queued_modes is None):
+        raise LimitError("mode")
+    if not all(limits.allows_mode(queued) for queued in queued_modes or ()):
         raise LimitError("mode")
     if "permission_mode" in body and not limits.allows_mode(body["permission_mode"]):
         raise LimitError("mode")

@@ -3292,5 +3292,7 @@ class RemoteControlCommandModel(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     result: Mapped[str | None] = mapped_column(String(64), nullable=True)
     reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # Only a fixed sentence of the app.
+    message: Mapped[str | None] = mapped_column(String(300), nullable=True)
     ids: Mapped[dict[str, str]] = mapped_column(JSON_STORE, nullable=False, default=dict)
     detail: Mapped[dict[str, str] | None] = mapped_column(JSON_STORE, nullable=True)

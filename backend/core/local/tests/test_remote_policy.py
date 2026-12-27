@@ -14,7 +14,7 @@ import os
 import sys
 import threading
 import time
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -29,10 +29,10 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from pydantic import SecretStr
 from sqlalchemy import Engine, create_engine, event, inspect, select, text, update
-from sqlalchemy.exc import NoResultFound
 from sqlalchemy.orm import Session
 
 from ...config import Settings, app_env, settings
+from ...remote_control import protocol
 from ...remote_control.pairing import (
     ComputerPairing,
     PairedPhone,
@@ -41,7 +41,7 @@ from ...remote_control.pairing import (
     phone_id_for,
     read_base64,
 )
-from ...remote_control.protocol import COMMANDS, Code, Command, Result, earlier_result
+from ...remote_control.protocol import COMMANDS, STATUS, Code, Command, ExpiredCommand, Result, earlier_result
 from ...remote_control.tests import test_pairing, test_protocol
 from ...storage.models import (
     AgentConversationModel,
@@ -239,13 +239,20 @@ def ready(engine: Engine, project: Path) -> Engine:
     return engine
 
 
-def _command(command: str, chat: str | None = None, command_id: str = "command-1", **changes: Any) -> Command:
+def _command(
+    command: str,
+    chat: str | None = None,
+    command_id: str = "command-1",
+    command_id_asked: str | None = None,
+    **changes: Any,
+) -> Command:
     """Read a command as the computer gets it from the phone, with a good signature.
 
     Args:
         command: The type.
         chat: The chat. The default is ``in`` for a command that needs one, else none.
         command_id: Any text. The command gets an id made from it.
+        command_id_asked: The id in the body of the status command, whose name is taken here.
         changes: Fields of the body that are not as in the sample. ``None`` leaves a field out.
 
     Returns:
@@ -254,6 +261,8 @@ def _command(command: str, chat: str | None = None, command_id: str = "command-1
     spec = COMMANDS[command]
     phone = test_protocol.phone
     body = {name: value for name, value in {**phone.sample(spec.body), **changes}.items() if value is not None}
+    if command_id_asked is not None:
+        body["command_id"] = command_id_asked
     ids = {name: phone.IDS[name] for name in spec.ids}
     ids["chat"] = chat if chat is not None else ("in" if "chat" in spec.ids else "")
     number = hashlib.sha256(command_id.encode()).digest()[:16]
@@ -267,6 +276,7 @@ def _reason(
     *,
     phone_id: str = PHONE,
     mode: str | None = "supervised",
+    queued_modes: Sequence[str | None] | None = ("supervised",),
     folder: str | None = None,
     **changes: Any,
 ) -> str | None:
@@ -278,6 +288,7 @@ def _reason(
         chat: Its chat, see :func:`_command`.
         phone_id: The phone.
         mode: The mode of the chat.
+        queued_modes: The mode of each queued message that the command can start or edit.
         folder: The path of a place without a folder id.
         changes: Fields of the body.
 
@@ -285,7 +296,15 @@ def _reason(
         The reason of the refusal, or ``None`` when the command may run.
     """
     try:
-        policy.check(engine, USER, phone_id, _command(command, chat, **changes), mode=mode, folder=folder)
+        policy.check(
+            engine,
+            USER,
+            phone_id,
+            _command(command, chat, **changes),
+            mode=mode,
+            queued_modes=queued_modes,
+            folder=folder,
+        )
     except LimitError as refused:
         return refused.reason
     return None
@@ -324,6 +343,23 @@ def test_each_command_of_the_protocol_passes_with_all_limits_open(ready: Engine)
         _agree(ready, policy.set_switch(ready, USER, switch, True))
     for name in COMMANDS:
         assert _reason(ready, name, **fields.get(name, {})) is None, name
+
+
+def test_the_status_command_has_no_group_and_needs_a_paired_phone(ready: Engine) -> None:
+    """No switch holds for it. Phone control and the phone itself do."""
+    assert COMMANDS[STATUS].group == ""
+    assert _reason(ready, STATUS) is None
+    assert _reason(ready, STATUS, phone_id="other") == "phone"
+    policy.set_switch(ready, USER, "enabled", False)
+    assert _reason(ready, STATUS) == "off"
+
+
+def test_a_group_that_the_policy_does_not_know_is_refused(ready: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A later command group is closed until somebody decides its limit."""
+    command = _command("chats.list")
+    monkeypatch.setitem(COMMANDS, "chats.list", replace(COMMANDS["chats.list"], group="new_group"))
+    with pytest.raises(LimitError, match="group"):
+        policy.check(ready, USER, PHONE, command)
 
 
 @pytest.mark.parametrize("command", [name for name, spec in COMMANDS.items() if spec.group == "attachments"])
@@ -563,6 +599,34 @@ def test_each_mode_and_each_old_name_follows_the_limit(ready: Engine, limit: int
             assert _reason(ready, "new_chat.start", mode=None, folder_id=folder, **asked) == wanted
             assert _reason(ready, "controls.permission_mode", mode=None, **asked) == wanted
             assert _reason(ready, "controls.answer_plan", **asked) == wanted
+
+
+@pytest.mark.parametrize("command", ["chats.edit_queued", "chats.send_queued", "chats.resume_queue"])
+@pytest.mark.parametrize("limit", [ChatMode.SUPERVISED, ChatMode.AUTO])
+def test_a_queued_message_with_a_wider_mode_is_refused(ready: Engine, command: str, limit: ChatMode) -> None:
+    """A message keeps its own mode. The phone cannot change or start one above the limit, also in a narrow chat."""
+    if limit is not ChatMode.SUPERVISED:
+        _agree(ready, policy.set_max_mode(ready, USER, limit))
+    for mode, width in MODE_NAMES.items():
+        wanted = None if width <= policy._MODES.index(limit) else "mode"
+        assert _reason(ready, command, queued_modes=[mode]) == wanted, mode
+        # A narrow message does not open a chat that runs in a wide mode.
+        assert _reason(ready, command, mode=mode) == wanted, mode
+    # The caller must name the modes, or the policy refuses. A mode that is not known is too wide.
+    assert _reason(ready, command, queued_modes=None) == "mode"
+    assert _reason(ready, command, queued_modes=[None]) == "mode"
+
+
+def test_the_queue_goes_on_only_when_each_message_is_within_the_limit(ready: Engine) -> None:
+    """One wide message holds the whole queue. An empty queue has nothing to refuse, but an edit needs its message."""
+    resume = "chats.resume_queue"
+    assert _reason(ready, resume, queued_modes=["supervised", "ask"]) is None
+    assert _reason(ready, resume, queued_modes=["supervised", "auto", "supervised"]) == "mode"
+    assert _reason(ready, resume, queued_modes=[]) is None
+    for command in ("chats.edit_queued", "chats.send_queued"):
+        assert _reason(ready, command, queued_modes=[]) == "mode"
+    # To take a message back starts nothing.
+    assert _reason(ready, "chats.take_back", mode="full_access", queued_modes=None) is None
 
 
 @pytest.mark.parametrize("mode", [None, "", "AUTO", "unknown"])
@@ -1051,8 +1115,7 @@ def test_a_repeat_gets_the_first_result(ready: Engine) -> None:
     assert earlier_result(log, second, first) is None
     with pytest.raises(RemoteControlError, match="removed"):
         log.begin("unknown", _command("chats.send", command_id="command-2"))
-    with pytest.raises(NoResultFound):
-        log.lookup("unknown", first)
+    assert log.lookup("unknown", first.command_id, first.content_hash) is None
 
 
 @pytest.mark.parametrize("finished", [True, False])
@@ -1110,6 +1173,115 @@ def test_the_log_is_per_account(ready: Engine) -> None:
     assert [entry["result"] for entry in command_log.entries(ready, "other")] == ["failed"]
 
 
+def _status(engine: Engine, asked: Command, phone_id: str = PHONE) -> dict[str, Any]:
+    """Ask what became of a command, as the phone does after a lost answer.
+
+    Args:
+        engine: The database.
+        asked: The command that the phone sent before.
+        phone_id: The phone that asks.
+
+    Returns:
+        The body of the answer.
+    """
+    question = _command(STATUS, command_id="question", command_id_asked=asked.command_id)
+    answer = earlier_result(_log(engine), phone_id, question)
+    assert answer is not None
+    assert answer.code == Code.OK
+    # What the computer sends must fit the contract.
+    protocol._check(dict(answer.body), COMMANDS[STATUS].result)
+    return dict(answer.body)
+
+
+def _run_checked(engine: Engine, command: Command, runs: list[str]) -> Result:
+    """Handle a command in the order of the contract: the log, the limits, the work, the result.
+
+    Args:
+        engine: The database.
+        command: The command.
+        runs: Gets the id when the work runs.
+
+    Returns:
+        The answer for the phone.
+    """
+    log = _log(engine)
+    earlier = earlier_result(log, PHONE, command)
+    if earlier is not None:
+        return earlier
+    try:
+        policy.check(engine, USER, PHONE, command, mode="auto")
+        runs.append(command.command_id)
+        result = Result(Code.OK, {"turn_id": "turn-9"})
+    except LimitError:
+        result = Result(Code.NOT_ALLOWED)
+    log.finish(PHONE, command.command_id, result)
+    return result
+
+
+def test_a_refused_command_stays_refused_after_the_limit_went_up(
+    ready: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The answer to a refused command is lost. The same id gives the refusal again and never does the work."""
+    command, runs = _command("chats.send"), []
+    assert _run_checked(ready, command, runs) == Result(Code.NOT_ALLOWED)
+    _agree(ready, policy.set_max_mode(ready, USER, ChatMode.AUTO))
+    late = ExpiredCommand(command.type, command.command_id, command.content_hash)
+    for run_id in (command_log._RUN_ID, "another-process"):
+        monkeypatch.setattr(command_log, "_RUN_ID", run_id)
+        assert _run_checked(ready, command, runs) == Result(Code.NOT_ALLOWED, repeated=True)
+        assert earlier_result(_log(ready), PHONE, late) == Result(Code.NOT_ALLOWED, repeated=True)
+        assert _status(ready, command) == {"state": "refused", "code": "not_allowed", "ids": {}}
+    assert runs == []
+    # The person sends it again, which is a new command.
+    fresh = _command("chats.send", command_id="command-2")
+    assert _run_checked(ready, fresh, runs).code == Code.OK
+    assert runs == [fresh.command_id]
+
+
+def test_the_status_of_a_command(ready: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The phone learns each state from the log. The question writes nothing, and needs no vault key."""
+    log, command = _log(ready), _command("chats.queue")
+    assert _status(ready, command) == {"state": "not_known"}
+    assert command_log.entries(ready, USER) == []
+    assert log.begin(PHONE, command)
+    monkeypatch.setattr(settings, "byok_vault_key", None)
+    assert _status(ready, command) == {"state": "running"}
+    monkeypatch.setattr(command_log, "_RUN_ID", "another-process")
+    assert _status(ready, command) == {"state": "done", "code": "result_unknown", "ids": {}}
+    log.finish(PHONE, command.command_id, Result(Code.OK, {"queued_message_id": "queued-1", "text": "SECRET"}))
+    assert _status(ready, command) == {"state": "done", "code": "ok", "ids": {"queued_message_id": "queued-1"}}
+    assert _status(ready, command, "other") == {"state": "not_known"}
+    assert len(command_log.entries(ready, USER)) == 1
+
+
+def test_the_status_of_a_failure_has_its_reason(ready: Engine) -> None:
+    """The reason and a fixed sentence come back. A sentence that is not marked as fixed does not."""
+    log, command = _log(ready), _command("chats.send")
+    assert log.begin(PHONE, command)
+    log.finish(
+        PHONE, command.command_id, Result(Code.FAILED, {}, "turn_running", "A turn runs."), message_is_fixed=True
+    )
+    # The reason comes back with the state, because the protocol reads from it that nothing started.
+    wanted = {"state": "refused", "code": "failed", "reason": "turn_running", "message": "A turn runs.", "ids": {}}
+    assert _status(ready, command) == wanted
+    other = _command("chats.send", command_id="command-2")
+    assert log.begin(PHONE, other)
+    log.finish(PHONE, other.command_id, Result(Code.FAILED, {}, "turn_running", "SECRET"))
+    assert _status(ready, other) == {"state": "refused", "code": "failed", "reason": "turn_running", "ids": {}}
+    begun = _command("chats.send", command_id="command-3")
+    assert log.begin(PHONE, begun)
+    log.finish(PHONE, begun.command_id, Result(Code.FAILED, {}, "error"))
+    assert _status(ready, begun) == {"state": "done", "code": "failed", "reason": "error", "ids": {}}
+
+
+def test_a_late_command_is_not_in_the_log(ready: Engine) -> None:
+    """A late command that the log does not know is refused and writes nothing."""
+    command = _command("chats.send")
+    late = ExpiredCommand(command.type, command.command_id, command.content_hash)
+    assert earlier_result(_log(ready), PHONE, late) == Result(Code.EXPIRED)
+    assert command_log.entries(ready, USER) == []
+
+
 def test_after_a_restart_the_result_is_not_known(ready: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
     """A command that did not end does not run again. A finished one still gives its result."""
     log, open_one, done = _log(ready), _command("chats.send"), _command("chats.send", command_id="command-2")
@@ -1160,7 +1332,7 @@ def test_the_log_keeps_no_text(ready: Engine) -> None:
     """Only the code, a short reason and ids stay. The person sees the phone's name after its removal."""
     log, command = _log(ready), _command("chats.take_back")
     assert log.begin(PHONE, command)
-    body = {"text": "SECRET-TEXT", "chat_id": "SECRET TEXT", "turn_id": "turn-9", "count": 3}
+    body = {"text": "SECRET-TEXT", "chat_id": "SECRET TEXT", "turn_id": "turn-9", "task_id": "t-1", "count": 3}
     result = Result(Code.FAILED, body, "branch_exists", "SECRET-TEXT")
     log.finish(PHONE, command.command_id, result, {"folder": "project", "path": "a" * 2000})
     wordy = _command("chats.take_back", command_id="command-2")
@@ -1169,10 +1341,17 @@ def test_the_log_keeps_no_text(ready: Engine) -> None:
     assert earlier_result(log, PHONE, command) == Result(
         Code.FAILED, {"turn_id": "turn-9"}, "branch_exists", repeated=True
     )
+    # A handler says when its message is a fixed sentence. Only then a repeat gets it too.
+    fixed = _command("chats.take_back", command_id="command-3")
+    assert log.begin(PHONE, fixed)
+    log.finish(PHONE, fixed.command_id, Result(Code.FAILED, {}, "busy", "x" * 5000), message_is_fixed=True)
+    again = earlier_result(log, PHONE, fixed)
+    assert again is not None
+    assert again.message == "x" * command_log.MESSAGE_MAX
     policy.remove_phone(ready, USER, PHONE)
     with ready.connect() as connection:
         assert "SECRET" not in str(connection.execute(text("SELECT * FROM remote_control_commands")).all())
-    newest, entry = command_log.entries(ready, USER)
+    _fixed, newest, entry = command_log.entries(ready, USER)
     assert (entry["phone_name"], entry["command"], entry["conversation_id"]) == ("Test phone", "chats.take_back", "in")
     assert (entry["state"], entry["result"]) == ("done", "failed")
     assert entry["detail"] == {"folder": "project", "path": "a" * command_log.DETAIL_MAX}
@@ -1203,6 +1382,75 @@ def test_the_clean_up_keeps_90_days_and_each_valid_command(ready: Engine, monkey
     assert {names[str(entry["command_id"])] for entry in command_log.entries(ready, USER)} == {"young", "valid", "own"}
     monkeypatch.setattr(command_log, "_STARTED", time.monotonic() - timedelta(days=91).total_seconds())
     assert {names[str(entry["command_id"])] for entry in command_log.entries(ready, USER)} == {"young", "valid"}
+
+
+def _fill(engine: Engine, phone_id: str, ages: list[int], **values: Any) -> None:
+    """Put old finished commands of a phone into the log.
+
+    Args:
+        engine: The database.
+        phone_id: The phone.
+        ages: The age of each command in minutes, which is also its id.
+        values: Columns that differ.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session, session.begin():
+        for age in ages:
+            times = dict.fromkeys(("received_at", "expires_at", "finished_at"), now - timedelta(minutes=age))
+            row = {"run_id": "before", "result": "not_allowed", **times, **values}
+            names = {"username": USER, "phone_id": phone_id, "command_id": str(age), "phone_name": "x"}
+            session.add(RemoteControlCommandModel(content_hash="", command="chats.send", **names, **row))
+
+
+def _left(engine: Engine, phone_id: str) -> set[str]:
+    """Return the ids that the log has of a phone.
+
+    Args:
+        engine: The database.
+        phone_id: The phone.
+
+    Returns:
+        The command ids.
+    """
+    return {str(row["command_id"]) for row in command_log.entries(engine, USER) if row["phone_id"] == phone_id}
+
+
+def _check_the_bound(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prove the bound of the log. The engine has phone control on and one phone.
+
+    Args:
+        engine: The database.
+        monkeypatch: Pytest monkeypatch.
+    """
+    second = _pair(engine, (make_key(), make_key()))
+    monkeypatch.setattr(command_log, "ROWS_MAX", 3)
+    _fill(engine, PHONE, [1, 2, 3, 4, 5])
+    _fill(engine, PHONE, [90], expires_at=datetime.now(UTC) + timedelta(seconds=30))
+    _fill(engine, PHONE, [91], run_id=command_log._RUN_ID, finished_at=None)
+    _fill(engine, second, [10, 11, 12])
+    assert _left(engine, PHONE) == {"1", "2", "3", "90", "91"}
+    # A flood of one phone never takes the entries of another one.
+    assert _left(engine, second) == {"10", "11", "12"}
+    # All phones that are gone share one bound, so a new pair again and again does not fill the disk.
+    policy.remove_phone(engine, USER, second)
+    _fill(engine, "gone", [20, 21])
+    assert _left(engine, second) | _left(engine, "gone") == {"10", "11", "12"}
+
+
+def test_a_flood_does_not_fill_the_log(ready: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The oldest entries of a phone go first, but none that is still valid or still runs."""
+    _check_the_bound(ready, monkeypatch)
+
+
+def test_the_bound_holds_while_the_commands_come(ready: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Nobody has to open the log for the clean-up."""
+    monkeypatch.setattr(command_log, "ROWS_MAX", 3)
+    monkeypatch.setattr(command_log, "_TRIM_EVERY", 5)
+    _fill(ready, PHONE, list(range(1, 11)))
+    for number in range(5):
+        assert _log(ready).begin(PHONE, _command("chats.send", command_id=f"new-{number}"))
+    with Session(ready) as session:
+        assert len(session.scalars(select(RemoteControlCommandModel)).all()) <= 3 + 5
 
 
 @pytest.fixture
@@ -1257,6 +1505,15 @@ def test_the_migration_goes_up_and_down(postgres: Engine) -> None:
     _migrate(postgres, "downgrade")
     assert inspect(postgres).get_table_names() == ["agent_conversations"]
     _migrate(postgres, "upgrade")
+
+
+@needs_postgres
+def test_postgres_bounds_the_log(postgres: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same bound holds with the real database, where two rows can have one time."""
+    _migrate(postgres, "upgrade")
+    _agree(postgres, policy.set_switch(postgres, USER, "enabled", True))
+    _pair(postgres)
+    _check_the_bound(postgres, monkeypatch)
 
 
 @needs_postgres

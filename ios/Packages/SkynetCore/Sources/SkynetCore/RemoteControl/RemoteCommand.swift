@@ -9,11 +9,16 @@ import Crypto
 /// Everything that a phone can ask. The Python table in `protocol.py` is the
 /// source, and a test compares the two. The bodies are in `protocol.schema.json`.
 public enum RemoteCommandType: String, Sendable, CaseIterable {
+    case commandStatus = "command.status"
     case chatsList = "chats.list"
     case chatsFollowList = "chats.follow_list"
     case chatsOpen = "chats.open"
     case chatsFollow = "chats.follow"
     case chatsSend = "chats.send"
+    case chatsQueue = "chats.queue"
+    case chatsEditQueued = "chats.edit_queued"
+    case chatsSendQueued = "chats.send_queued"
+    case chatsResumeQueue = "chats.resume_queue"
     case chatsSteer = "chats.steer"
     case chatsTakeBack = "chats.take_back"
     case chatsStop = "chats.stop"
@@ -61,15 +66,19 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
     case gitReadPullRequest = "git.read_pull_request"
     case routeAddresses = "route.addresses"
 
-    /// The group whose limit on the computer holds for the command.
+    /// The group whose limit on the computer holds for the command. `command.status` has none and always works.
     public var group: String {
-        self == .limitsRead ? "chats" : String(rawValue.prefix { $0 != "." })
+        switch self {
+        case .commandStatus: ""
+        case .limitsRead: "chats"
+        default: String(rawValue.prefix { $0 != "." })
+        }
     }
 
     /// The device key signs these with no question. All others need Face ID or the passcode.
     public var usesDeviceKey: Bool {
         switch self {
-        case .chatsList, .chatsFollowList, .chatsOpen, .chatsFollow, .limitsRead, .newChatCapabilities,
+        case .commandStatus, .chatsList, .chatsFollowList, .chatsOpen, .chatsFollow, .limitsRead, .newChatCapabilities,
             .routeAddresses, .chatsStop, .chatsDeny, .controlsRead, .tasksStop, .attachmentsCancel, .terminalFollow,
             .terminalInput, .terminalResize, .terminalEnd:
             true
@@ -94,15 +103,17 @@ public enum RemoteCommandType: String, Sendable, CaseIterable {
     /// The ids that the computer also accepts.
     var optionalIDs: Set<ID> {
         switch self {
-        case .changesList, .changesDiff: [.turn]
+        case .changesList, .changesDiff, .chatsSendQueued: [.turn]
         case .terminalOpen: [.chat]
         default: ["attachments", "files", "git"].contains(group) ? [.chat] : []
         }
     }
 }
 
-/// One command of the person. To repeat it after a lost connection, send the
-/// same value again: the id and the body stay the same, so it runs only once.
+/// One command of the person.
+///
+/// After a lost answer, ask what became of it with `status(of:)`. Never send a
+/// text or another change again without the person.
 public struct RemoteCommand: Sendable {
     /// The most bytes of a body in JSON. This is the real limit, also when each text is inside its own limit.
     public static let maxBodyBytes = 188 * 1024
@@ -116,18 +127,27 @@ public struct RemoteCommand: Sendable {
     let turnID: String
     let callID: String
     let body: Data
+    let feature: String?
 
-    /// - Parameter body: The fields of the command in `protocol.schema.json`.
+    /// - Parameters:
+    ///   - body: The fields of the command in `protocol.schema.json`.
+    ///   - feature: The feature that a new optional field in the body needs. `RemoteChannel` does not send
+    ///     the command to a computer that does not list it.
     /// - Throws: `tooLarge` above `maxBodyBytes`, before anything asks the person. `wrongState` for an
     ///   approval: make it from the request on the screen, with `approve`.
     public init(
         _ type: RemoteCommandType, chatID: String = "", turnID: String = "", callID: String = "",
-        body: some Encodable = [String: String]()
+        body: some Encodable = [String: String](), feature: String? = nil
     ) throws {
         guard type != .chatsApprove, type != .controlsApproveSession else { throw RemoteControlError.wrongState }
         try self.init(
             type, chatID: chatID, turnID: turnID, callID: callID, body: JSONEncoder().encode(body),
-            idBytes: Self.newID())
+            idBytes: Self.newID(), feature: feature)
+    }
+
+    /// Asks what became of a command. The result decodes as `RemoteCommandStatus`.
+    public static func status(of command: RemoteCommand) throws -> RemoteCommand {
+        try RemoteCommand(.commandStatus, body: ["command_id": command.id])
     }
 
     /// Approves exactly the request that the person reads.
@@ -145,7 +165,8 @@ public struct RemoteCommand: Sendable {
 
     /// Only tests choose the id and the exact body.
     init(
-        _ type: RemoteCommandType, chatID: String, turnID: String, callID: String, body: Data, idBytes: Data
+        _ type: RemoteCommandType, chatID: String, turnID: String, callID: String, body: Data, idBytes: Data,
+        feature: String? = nil
     ) throws {
         let values: [(RemoteCommandType.ID, String)] = [(.chat, chatID), (.turn, turnID), (.call, callID)]
         let given = Set(values.filter { !$0.1.isEmpty }.map(\.0))
@@ -160,6 +181,7 @@ public struct RemoteCommand: Sendable {
         self.turnID = turnID
         self.callID = callID
         self.body = body
+        self.feature = feature
     }
 
     private static func newID() -> Data {
