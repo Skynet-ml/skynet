@@ -53,6 +53,7 @@ const TITLE_FILES: Record<string, Tab[]> = {
   "settings/components/ModsTab.tsx": ["mods"],
   "settings/components/NotificationsTab.tsx": ["notifications"],
   "settings/components/OptimizationDefaults.tsx": ["wizard"],
+  "settings/components/PhoneControlSection.tsx": ["security"],
   "settings/components/PrivacyTab.tsx": ["privacy"],
   "settings/components/SecurityTab.tsx": ["security"],
   "settings/components/SettingsModal.tsx": ["account", "privacy", "api", "admin"],
@@ -89,6 +90,8 @@ const COMPUTED_TITLES: Record<string, string[][]> = {
   "settings/components/LinkedMacsSection.tsx": [[]],
   "settings/components/NotificationsTab.tsx": [EVENTS.map((name) => `notifications.event.${name}`)],
   "settings/components/OptimizationDefaults.tsx": [[]],
+  // The backend says which of these switches show, so the search does not list them.
+  "settings/components/PhoneControlSection.tsx": [[]],
   "settings/components/PrivacyTab.tsx": [[]],
   "settings/components/SecurityTab.tsx": [[]],
   "settings/components/SettingsModal.tsx": [

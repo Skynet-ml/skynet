@@ -55,6 +55,7 @@ import { TOUCH_FIELD, TOUCH_FIELD_SM } from "@/shared/ui/touch";
 import { RemovableRow, RowList } from "@/shared/ui/list-motion";
 import { cn } from "@/shared/lib/utils";
 import { ConnectedAccounts } from "./ConnectedAccounts";
+import { PhoneControlSection } from "./PhoneControlSection";
 import { LinkedMacsSection, prefetchLinkedMacs } from "./LinkedMacsSection";
 
 /** Whether the server refused the typed authenticator or recovery code itself. */
@@ -242,7 +243,16 @@ export function SecurityTab() {
       }
     />
   );
-  if (!status) return loadError || <SettingsRowsSkeleton rows={skeletonRows} inline />;
+  // Phone control needs no account data, so a person can stop a phone also when this read fails. The key keeps
+  // its state when the rest of the tab comes in.
+  const phoneControl = <PhoneControlSection key="phone-control" formatDate={formatDate} />;
+  if (!status)
+    return (
+      <div className="space-y-1">
+        {loadError || <SettingsRowsSkeleton rows={skeletonRows} inline />}
+        {phoneControl}
+      </div>
+    );
 
   return (
     <div className="space-y-1">
@@ -414,6 +424,8 @@ export function SecurityTab() {
       <ConnectedAccounts identities={status.identities ?? []} onChange={refresh} />
 
       <LinkedMacsSection formatDate={formatDate} />
+
+      {phoneControl}
 
       <Dialog open={totpSetup !== null} onOpenChange={(open) => !open && closeTotpDialog()}>
         <DialogContent

@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, clipboard, ClipboardItem, dialog, ipcMain, nativeTheme, powerSaveBlocker, safeStorage, screen, session, shell, systemPreferences, type IpcMainInvokeEvent } from "electron";
 import { appScheme, appWindowUrl, type ConnectorsCallback, HOSTED_APP_ORIGINS, hostedAppOrigin, hostedDocsUrl, useAppScheme } from "./app-url";
 import { type AppLink, appUserModelId, receiveAppLinks, relaunchArgs } from "./deep-link";
 import { clearCopiedFiles, fileClipboardData, handleCopyIpc } from "./copy-file";
@@ -36,7 +36,9 @@ import { executableName, installedNames, isWindows } from "./platform";
 import { cliFolders, dataFolder, runtimeFolder } from "./platform/paths";
 import { killTree, pythonCommand } from "./platform/process-control";
 import { ensureSandboxImage, ImageMissingError, sandboxImageDir } from "./sandbox-image";
-import { ensurePrivateDir, loadDevSecrets, loadOrCreateSecrets, writeStackSecrets } from "./secrets";
+import { type ConsentBackend, createConsent } from "./remote-consent";
+import { endTurnsWithPage, handlePowerIpc, KeepAwake, REMOTE_POWER_FILE } from "./remote-power";
+import { ensurePrivateDir, loadDevSecrets, loadOrCreateSecrets, WEB_SECRETS_FILE, writeStackSecrets } from "./secrets";
 import { finishSteps, loadStepTimes, newTimeline, saveStepTimes, startStep, type Timeline } from "./step-timing";
 import { queuesRecheck, rerunStep } from "../shared/timeline";
 import { clearPids, psStartOf, recordPid, sweepOrphans } from "./stack-pids";
@@ -124,6 +126,12 @@ let hostedOrigin: string = HOSTED_APP_ORIGINS.production;
 let sweptOrphans = false;
 let sweptSandboxes = false;
 let hostedLink: HostedLinkClient | null = null;
+// Only this process and the backend know the key of the phone control dialogs.
+let consentBackend: ConsentBackend | null = null;
+const keepAwake = new KeepAwake(
+  { start: (type) => powerSaveBlocker.start(type), stop: (id) => powerSaveBlocker.stop(id) },
+  path.join(dataDir, REMOTE_POWER_FILE),
+);
 let stopLinkWatch: (() => void) | null = null;
 let signInUrl: string | null = null;
 let finishingSignIn = false;
@@ -465,12 +473,14 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   const feOrigin = `http://127.0.0.1:${ports.frontend}`;
   const apiOrigin = `http://127.0.0.1:${ports.api}`;
   agentBrowserBlocked = [feOrigin, apiOrigin];
+  const sessionSecrets = { BACKEND_AUTH_SECRET: secrets.backendAuthSecret, AUTH_SECRET: secrets.authSecret };
   const secretsFile = writeStackSecrets(runtimeDir, {
     REMOTE_DB_URL: dbUrl,
-    BACKEND_AUTH_SECRET: secrets.backendAuthSecret,
-    AUTH_SECRET: secrets.authSecret,
+    ...sessionSecrets,
+    REMOTE_CONSENT_SECRET: secrets.remoteConsentSecret,
     ...(sourceMode ? loadDevSecrets(dataDir) : {}),
   });
+  const webSecretsFile = writeStackSecrets(runtimeDir, sessionSecrets, WEB_SECRETS_FILE);
   const piBin = installPiLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
   log(piBin ? `bundled pi ${piBin}` : "no bundled pi; the API looks up pi on PATH");
   const sandboxBin = installSandboxLauncher(resourcesDir, path.join(dataDir, "bin"), nodeBinary());
@@ -553,7 +563,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
       HOSTNAME: "127.0.0.1",
       APP_LOCAL_MODE: "1",
       API_URL: apiOrigin,
-      APP_SECRETS_FILE: secretsFile,
+      APP_SECRETS_FILE: webSecretsFile,
       AUTH_URL: feOrigin,
       APP_HOSTED_APP_URL: hostedOrigin,
       // The web app names this app's scheme when it starts a connector sign-in.
@@ -598,6 +608,7 @@ async function startStack(base: OnboardingState, loginPath: string, choice: Copy
   // The app opens only for a Mac linked to a Skynet account. Hosted confirms
   // the link, because the local link row can outlive a revoked link (SKY-329).
   hostedLink = new HostedLinkClient(apiOrigin, secrets.backendAuthSecret);
+  consentBackend = { origin: apiOrigin, authSecret: secrets.backendAuthSecret, consentSecret: secrets.remoteConsentSecret };
   await hostedLink.ensureLocalUser();
   let result: LinkCheck = "unreachable";
   try {
@@ -862,6 +873,7 @@ async function stopStack(): Promise<void> {
   stopLinkWatch = null;
   stopReconnect();
   hostedLink = null;
+  consentBackend = null;
   signInUrl = null;
   const fe = frontend;
   const be = api;
@@ -972,6 +984,7 @@ function createWindow(): void {
   const sendInset = () => win?.webContents.send("titlebar:inset", process.platform === "darwin" && !win.isFullScreen());
   win.webContents.on("dom-ready", sendInset);
   win.webContents.on("did-finish-load", sendConnectorsChanged);
+  endTurnsWithPage(win.webContents, keepAwake);
   // The page from a cross-origin load, or a window that comes back from the
   // browser, does not get the keyboard by itself: arrows would do nothing until a click.
   win.webContents.on("did-finish-load", () => {
@@ -1120,6 +1133,20 @@ onUpdateProgress((progress) => {
 onUpdateStatus((status) => {
   if (showsWebApp()) win?.webContents.send("updates:status", status);
 });
+/** The language of the web app: its saved choice, or Chromium's language, which the web app uses with no choice. */
+async function appLanguage(): Promise<"en" | "he"> {
+  const saved = win && frontendUrl ? await win.webContents.session.cookies.get({ url: frontendUrl, name: "app_locale" }) : [];
+  return (saved[0]?.value || app.getLocale()).toLowerCase().startsWith("he") ? "he" : "en";
+}
+const confirmRemoteChange = createConsent({
+  backend: () => consentBackend,
+  language: appLanguage,
+  show: (options) => (win ? dialog.showMessageBox(win, options) : Promise.reject(new Error("the window is closed"))),
+  log,
+});
+// The page sends only the id of the change. The main process reads the change from the backend.
+ipcMain.handle("remote:confirm", (event, id: unknown) => (fromAppPage(event) ? confirmRemoteChange(id) : "failed"));
+handlePowerIpc(ipcMain, fromAppPage, keepAwake, app);
 ipcMain.handle("folders:pick", async (event) => {
   if (!win || !fromAppPage(event)) return null;
   const result = await dialog.showOpenDialog(win, { properties: ["openDirectory", "createDirectory"] });
