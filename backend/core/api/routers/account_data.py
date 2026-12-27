@@ -36,10 +36,21 @@ from ..account_data_service import (
 from ..account_export_formats import ExportFormat, render_export
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from .accounts import prove_account_owner
+from .desktop_link import _client_address
 
 logger = logging.getLogger(__name__)
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+
+
+# The proof that a phone sends with a deletion. A web session sends no body.
+class AccountDeletionProof(BaseModel):
+    code: str = Field(default="", max_length=12, description="Fresh one-time code emailed to the account.")
+    totp_code: str = Field(default="", max_length=12, description="Authenticator code, when the account has one.")
+    recovery_code: str = Field(
+        default="", max_length=64, description="Recovery code instead of the authenticator code."
+    )
 
 
 # Row-count outcome returned to the client after a deletion completes.
@@ -104,19 +115,25 @@ def create_account_data_router(*, job_store) -> APIRouter:
         response_model=AccountDeletionResult,
         summary="Irreversibly delete the caller's account and all its data",
     )
-    def delete_my_account(request: Request, user: AuthenticatedUserDep) -> AccountDeletionResult:
+    def delete_my_account(
+        request: Request, user: AuthenticatedUserDep, proof: AccountDeletionProof | None = None
+    ) -> AccountDeletionResult:
         """Permanently delete the caller's account and everything it owns.
 
         A browser session authorizes the deletion: sign-in uses no password,
         so there is no password to confirm. A personal access token cannot
         delete, so a leaked token cannot erase the account (SKY-1195). Computer
-        link tokens never reach this route (``desktop_auth`` refuses them).
+        link tokens never reach this route (``desktop_auth`` refuses them). A
+        phone session lives for months, so a phone also sends a fresh code from
+        ``/desktop/link/email/start`` and any second factor. A deletion that
+        fails keeps that code usable until it expires.
         Financial and audit rows are anonymized rather than deleted, to satisfy
         record-retention obligations.
 
         Args:
             request: Incoming request, after ``get_authenticated_user`` ran.
             user: Authenticated caller whose account is deleted.
+            proof: The email code and second factor. Only a phone needs it.
 
         Returns:
             Counts of hard-deleted and anonymized rows.
@@ -124,6 +141,10 @@ def create_account_data_router(*, job_store) -> APIRouter:
         Raises:
             DomainError: 403 (``accounts.session_required``) for a personal
                 access token caller. Nothing is deleted.
+            DomainError: 400 (``accounts.invalid_verification_code``) or 401
+                (``accounts.two_factor_required``,
+                ``accounts.invalid_second_factor``) for a phone without a
+                valid proof. Nothing is deleted.
             DomainError: 409 (``accounts.deletion_runs_active``) when the
                 deployment has a user image registry and one of the account's
                 runs is not finished, or a worker still holds a live lease on
@@ -150,6 +171,17 @@ def create_account_data_router(*, job_store) -> APIRouter:
             raise DomainError("accounts.session_required", status=403)
         ensure_wallet(job_store.engine, user.username)
         with Session(job_store.engine) as session:
+            if user.phone:
+                proof = proof or AccountDeletionProof()
+                prove_account_owner(
+                    session,
+                    email=user.username,
+                    code=proof.code,
+                    totp_code=proof.totp_code,
+                    recovery_code=proof.recovery_code,
+                    source=_client_address(request),
+                    now=datetime.now(UTC),
+                )
             try:
                 summary = delete_account(session, user.username)
             except AccountRunsActiveError as exc:

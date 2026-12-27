@@ -2,7 +2,7 @@ import Foundation
 @testable import SkynetCore
 
 let testClient = PhoneClient(
-    redirectURI: "skynet-ios-staging://link/callback", scope: "identity balance:read", deviceName: "iPhone")
+    redirectURI: "skynet-ios-staging://link/callback", deviceName: "iPhone")
 
 /// Stands in for SHA-256, which Foundation does not have on Linux.
 func fakeChallenge(_ verifier: String) -> String { "challenge-of-" + verifier }
@@ -166,16 +166,17 @@ actor FakeServer: SessionTransport {
     private var tokenProblem: String { linkIsRevoked ? "desktop.link_revoked" : "auth.invalid_token" }
 
     private func delete(_ body: [String: String]) -> SessionResponse {
-        guard body["code"] == emailCode else { return Self.problem(400, "desktop.invalid_code") }
+        guard body["code"] == emailCode else { return Self.problem(400, "accounts.invalid_verification_code") }
         if let totpCode, body["totp_code"] != totpCode {
             return Self.problem(
-                401, body["totp_code"] == nil ? "desktop.two_factor_required" : "accounts.invalid_second_factor")
+                401, body["totp_code"] == nil ? "accounts.two_factor_required" : "accounts.invalid_second_factor")
         }
         return Self.json(200, #"{"deleted_rows": 1, "anonymized_rows": 0}"#)
     }
 
     private func verify(_ body: [String: String]) -> SessionResponse {
         guard body["client_id"] == "skynet-mobile", body["redirect_uri"] == testClient.redirectURI,
+            body["scope"] == "identity balance:read phone",
             body["code_challenge_method"] == "S256", let challenge = body["code_challenge"]
         else { return Self.problem(400, "desktop.invalid_redirect") }
         guard body["code"] == emailCode else { return Self.problem(400, "desktop.invalid_code") }
@@ -206,6 +207,9 @@ actor FakeServer: SessionTransport {
     }
 
     private func refresh(_ body: [String: String]) -> SessionResponse {
+        guard body["refresh_id"]?.wholeMatch(of: /[A-Za-z0-9_-]{16,128}/) != nil else {
+            return Self.json(422, #"{"status": 422, "detail": [], "error": "invalid_request"}"#)
+        }
         guard let token = body["refresh_token"], var old = refreshTokens[token] else {
             return Self.problem(400, "desktop.invalid_grant")
         }
