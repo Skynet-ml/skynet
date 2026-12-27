@@ -1034,7 +1034,7 @@ class _Run:
             state["from_plugins"] = {**records, key: record}
             if "agreed" in state:
                 state["agreed"]["mac"].pop(key, None)
-                state.get("sending", {}).pop(key, None)
+            state.get("sending", {}).pop(key, None)
             _write_json(_base() / "state.json", state)
         self.from_plugins[key] = record
 
@@ -1042,13 +1042,15 @@ class _Run:
         """Record the plugin skills that reached the account in a run that got no answer.
 
         Without the record such a skill is not the plugin's to change any more. Equal files alone are no proof,
-        because the user can put the same ones there. Each entry counts for one run only.
+        because the user can put the same ones there. An entry stays only while the account looks as it did before
+        the upload, because a slow upload can still arrive.
 
         Args:
             own: The name keys of the user's own skills, which a plugin never takes over.
         """
         if not self.sending:
             return
+        still_open = {}
         with self.state() as state:
             for key, sent in state["sending"].items():
                 hosted = self.account.skills.get(key)
@@ -1063,7 +1065,13 @@ class _Run:
                     self.from_plugins[key] = state["from_plugins"][key] = record
                     if state["agreed"]["mac"].get(key) == hosted.digest:
                         del state["agreed"]["mac"][key]
-            state["sending"] = {}
+                elif key not in own and (
+                    sent["id"] is None
+                    if hosted is None
+                    else sent["id"] == hosted.id and hosted.digest == self.from_plugins.get(key, {}).get("digest")
+                ):
+                    still_open[key] = sent
+            state["sending"] = still_open
 
     def forget(self, key: str) -> None:
         """Drop a pair, the record of what this Mac sent and the user's approvals of the skill.
@@ -1188,8 +1196,10 @@ class _Run:
         upload = [(f"{local.name}/{path}", data) for path, data in files]
         if hosted is not None and (pair is None or pair["digest"] != hosted.digest):
             self.keep_hosted(key, hosted, pair)
+        earlier = None
         if local.plugin:
             with self.state() as state:
+                earlier = state["sending"].get(key)
                 state["sending"][key] = {
                     "digest": local.digest,
                     "plugin": local.plugin,
@@ -1201,10 +1211,14 @@ class _Run:
             else:
                 answer = self.call("PUT", f"/{hosted.id}?digest={hosted.digest}", upload)
         except (_MovedError, DomainError) as exc:
-            # The server refused it, so nothing arrived that a later run could claim.
+            # The server refused it, so nothing arrived that a later run could claim. An earlier upload without an
+            # answer can be the reason, so its entry comes back.
             if local.plugin and (isinstance(exc, _MovedError) or exc.status_code < 500):
                 with self.state() as state:
-                    state["sending"].pop(key, None)
+                    if earlier is None:
+                        state["sending"].pop(key, None)
+                    else:
+                        state["sending"][key] = earlier
             raise
         if local.plugin:
             self.came_from(key, str(answer["id"]), local)
@@ -1950,18 +1964,19 @@ def preview(engine: Engine, username: str, kind: Kind | None = None, name: str |
     }
 
 
-def _kept_records(account: str) -> dict[str, dict[str, Any]]:
+def _kept_records(account: str, name: str = "from_plugins") -> dict[str, dict[str, Any]]:
     """Read which hosted skills came from a plugin before the sync was off.
 
     Args:
         account: The linked account.
+        name: The field of the state, ``sending`` for the uploads without an answer.
 
     Returns:
         The records, or an empty map for another account.
     """
     try:
         state = json.loads((_base() / "state.json").read_text(encoding="utf-8"))
-        records = state["from_plugins"] if state["account"] == account else {}
+        records = state[name] if state["account"] == account else {}
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return {}
     return records if isinstance(records, dict) else {}
@@ -2070,7 +2085,7 @@ def switch(
                 "waiting": [],
                 "skipped": [],
                 "plugins": {},
-                "sending": {},
+                "sending": _kept_records(account.account, "sending"),
                 "choice": None,
             }
         current["choice"] = _chosen(current["choice"], kind, name, on=on)
@@ -2105,8 +2120,7 @@ def turn_off(engine: Engine, username: str) -> None:
         last = _last_link()
         if last is not None and last[0] == _link_stamp(engine, username):
             # The hosted skills that came from a plugin must not come back as the user's own after a new start.
-            records = _kept_records(last[1])
-            kept = {"from_plugins": records} if records else {}
+            kept = {name: rows for name in ("from_plugins", "sending") if (rows := _kept_records(last[1], name))}
             _write_json(_base() / "state.json", {"link": last[0], "account": last[1], **kept})
 
 
