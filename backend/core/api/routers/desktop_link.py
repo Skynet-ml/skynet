@@ -570,14 +570,15 @@ def _refresh_retry_allowed(
         age: Time since the token was rotated.
 
     Returns:
-        True for a Mac inside the grace window whose new refresh token is
-        unused. True for a phone with the same refresh id inside the recovery
-        window, when no token of the new pair is used.
+        True inside the grace window when the new refresh token is unused, for
+        a Mac and for a phone that sent no refresh id both times. True for a
+        phone with the same refresh id inside the recovery window, when no
+        token of the new pair is used.
     """
     used = select(func.count()).where(
         DesktopTokenModel.parent_hash == row.token_hash, DesktopTokenModel.used_at.is_not(None)
     )
-    if is_phone(link.client_kind):
+    if is_phone(link.client_kind) and (refresh_id is not None or row.refresh_id_hash is not None):
         same_id = (
             refresh_id is not None
             and row.refresh_id_hash is not None

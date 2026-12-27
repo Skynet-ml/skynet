@@ -319,19 +319,20 @@ def _authenticate_desktop_token(request: Request, token: str) -> AuthenticatedUs
             403 ``auth.phone_route_not_allowed`` for a phone off its list, or
             the desktop token errors of :func:`resolve_desktop_principal`.
     """
-    if is_phone(link_client_kind(request, token=token)):
-        phone = resolve_desktop_principal(request, token, PHONE_SCOPE)
-        request.state.auth_channel = "phone"
-        return AuthenticatedUser(
-            username=phone.username, role="user", groups=(), desktop=True, link_id=phone.link_id, phone=True
-        )
     route_path = getattr(request.scope.get("route"), "path", None)
-    if route_path is None or not desktop_sync_route_allowed(route_path, request.method):
+    mac_route = route_path is not None and desktop_sync_route_allowed(route_path, request.method)
+    # Only a route closed to the Mac needs the kind first. Else the principal check decides from the link row.
+    if not mac_route and not is_phone(link_client_kind(request, token=token)):
         raise DomainError("auth.desktop_token_not_allowed", status=401)
-    principal = resolve_desktop_principal(request, token, "sync")
-    request.state.auth_channel = "desktop"
+    principal = resolve_desktop_principal(request, token, "sync", phone_scope=PHONE_SCOPE)
+    request.state.auth_channel = "phone" if principal.phone else "desktop"
     return AuthenticatedUser(
-        username=principal.username, role="user", groups=(), desktop=True, link_id=principal.link_id
+        username=principal.username,
+        role="user",
+        groups=(),
+        desktop=True,
+        link_id=principal.link_id,
+        phone=principal.phone,
     )
 
 

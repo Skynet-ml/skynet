@@ -293,6 +293,7 @@ import {
   WarningBold,
   WarningCircleBold,
   WarningOctagonBold,
+  WindowsLogoBold,
   WrenchBold,
   XBold,
   XCircleBold,
@@ -619,6 +620,7 @@ export const Wallet = /* @__PURE__ */ bold("Wallet", WalletBold);
 export const Warning = /* @__PURE__ */ bold("Warning", WarningBold);
 export const WarningCircle = /* @__PURE__ */ bold("WarningCircle", WarningCircleBold);
 export const WarningOctagon = /* @__PURE__ */ bold("WarningOctagon", WarningOctagonBold);
+export const WindowsLogo = /* @__PURE__ */ bold("WindowsLogo", WindowsLogoBold);
 export const Wrench = /* @__PURE__ */ bold("Wrench", WrenchBold);
 export const X = /* @__PURE__ */ still("X", XBold);
 export const XCircle = /* @__PURE__ */ still("XCircle", XCircleBold, XCircleFill);
