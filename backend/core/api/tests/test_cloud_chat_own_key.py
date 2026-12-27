@@ -427,7 +427,7 @@ def test_a_key_that_fails_in_the_middle_ends_the_turn(world: _World, detach: boo
         return await world.one_call(**agent)
 
     world.answer, world.turn = answer, two_calls
-    response = world.send(detach=detach, steer_key="key-1")
+    response = world.send(detach=True, steer_key="key-1") if detach else world.send()
     error = _event(response.text, "error")
     assert error["code"] == "agent.own_key.failed"
     assert error["params"]["provider"] == "openai"
