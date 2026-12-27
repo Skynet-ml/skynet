@@ -11,12 +11,14 @@ import hmac
 import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import aclosing
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -30,14 +32,14 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ...api.auth import AuthenticatedUser, get_authenticated_user
-from ...api.routers import agent_history
+from ...api.routers import agent_history, turn_events
 from ...api.routers import generalist_agent as agent_mod
 from ...api.routers.agent_history import create_agent_history_router
 from ...api.routers.chat_turns import chat_turns
 from ...api.routers.local_remote_control import create_local_remote_control_router
 from ...config import settings
 from ...connectors.vault import ConnectorVault
-from ...remote_control.pairing import RemoteControlError
+from ...remote_control.pairing import RemoteControlError, read_base64
 from ...remote_control.protocol import (
     COMMANDS,
     EVENTS,
@@ -79,6 +81,7 @@ from ..chat_providers.base import (
 from ..remote import bridge as bridge_module
 from ..remote import command_log, computer_key, dialog_proof, policy, requests, topics
 from ..remote import feed as feed_module
+from ..remote import relay as relay_module
 from ..remote import turns as turns_module
 from ..remote.approve import approve
 from ..remote.bridge import Bridge
@@ -89,6 +92,7 @@ from ..remote.relay import (
     MAX_ALL_UNSENT_BYTES,
     MAX_UNSENT_BYTES,
     PairingText,
+    PairingWanted,
     PhonePresence,
     PhoneText,
     RelayConnection,
@@ -101,6 +105,7 @@ USER = "local@skynet.local"
 TEST_SECRET = "ab" * 32
 MARKER = "marker-text-that-no-log-may-have"
 UNBUILT = tuple(group for group in GROUPS if group != "chats")
+LINK = "link-of-the-phone"
 CHAT, OUTSIDE, TAKEN = "chat-in", "chat-outside", "chat-taken"
 MODEL = "fake/m1"
 _REAL_MODULES = bridge_module._MODULES
@@ -799,7 +804,10 @@ async def test_a_closed_window_does_not_end_the_turn(world: World) -> None:
     window = world.desk()
     await until(lambda: "working" in window.text)
     turn = await world.turn()
-    assert f'"turn_id": "{turn.id}"' in window.text
+    # The window follows the log of the turn, and has the id to follow it again.
+    assert f'"turn_id": "{turn.log_id}"' in window.text
+    assert turn.id == turn.log_id == str(world.messages()[0].id)
+    assert "id: " in window.text
     snapshot = (await phone.event("chat.snapshot"))["snapshot"]
     assert snapshot["turn"]["turn_id"] == turn.id
     assert snapshot["chat"]["state"] == "working"
@@ -821,6 +829,10 @@ async def test_a_closed_window_does_not_end_the_turn(world: World) -> None:
     assert len(world.messages()) == 2
     row = next(row for row in world.rows(AgentConversationModel) if row.id == CHAT)
     assert not chat_turns.may_run(row)
+    # The window opens again, and gets each event with no gap, the end too.
+    again = [event["event"] for event in await _collect(turn)]
+    assert (again[0], again[-1]) == ("conversation_meta", "turn_end")
+    assert "done" in again
 
 
 async def test_stop_at_the_desk_ends_a_followed_turn(world: World) -> None:
@@ -924,7 +936,13 @@ async def test_a_handler_can_start_a_new_chat(world: World, monkeypatch: pytest.
     place[0] = str(world.project.parent / "other")
     assert (await phone.ask("new_chat.start", NEW_CHAT))["reason"] == "folder"
     place[0] = str(world.project)
+    seen: list[Any] = []
+    real = world.bridge._topics.turn_event
+    replace_part(world.bridge._topics, "turn_event", lambda *found: (seen.append(json.loads(found[2])), real(*found)))
     assert (await phone.ask("new_chat.start", NEW_CHAT))["body"] == {"chat_id": chat_id, "turn_id": turn_id}
+    # A phone sees the id that it knows, although the log has another one.
+    await until(lambda: seen)
+    assert (seen[0]["event"], seen[0]["data"]["turn_id"]) == ("conversation_meta", turn_id)
     await until(lambda: len(world.messages(chat_id)) == 2)
     row = next(row for row in world.rows(AgentConversationModel) if row.id == chat_id)
     assert (row.username, row.repo_path, row.title) == (USER, str(world.project), "a new chat")
@@ -1663,7 +1681,13 @@ async def _collect(turn: Any) -> list[dict[str, Any]]:
     Returns:
         The events.
     """
-    return [item async for item in turn.follow()]
+    found = []
+    async with aclosing(await turn_events._join(turn_events.turn_log_store(), turn.log_id, None)) as stream:
+        async for text in stream:
+            lines = dict(line.split(": ", 1) for line in text.splitlines() if ": " in line[1:])
+            if lines:
+                found.append({"event": lines["event"], "data": json.loads(lines["data"])})
+    return found
 
 
 async def test_the_desk_answers_first(world: World) -> None:
@@ -1819,7 +1843,7 @@ async def test_the_subagent_of_a_request_reaches_the_phone(world: World) -> None
         return {**card, "data": {**card["data"], "subagent": {"id": card["data"]["parent_id"], "name": "Tester"}}}
 
     replace_part(world.bridge.handlers["tasks"], "name_card", name_card)
-    turn = LiveTurn(chat_id=CHAT, username=USER, settings=TurnSettings(), end=TurnEnd(), detached=True)
+    turn = LiveTurn(chat_id=CHAT, username=USER, settings=TurnSettings(), end=TurnEnd(detached=True))
     world.bridge._topics.chat_feed(CHAT)
 
     async def source() -> AsyncIterator[dict[str, Any]]:
@@ -1907,21 +1931,26 @@ async def test_a_stop_before_the_first_step_ends_the_turn(world: World, monkeypa
     """A phone that is removed between the start of a turn and its first step leaves no running turn."""
     phone = await world.phone()
     world.script = holding(asyncio.Event())
-    detach = live_turns.detach
+    detach = agent_mod._detach
 
-    def removed(response: Any, **texts: str) -> Any:
+    def removed(response: Any, turn_id: str) -> Any:
         """Stop the turn before its task runs."""
-        follower = detach(response, **texts)
+        log = detach(response, turn_id)
         assert not response.live.stop()
-        return follower
+        return log
 
-    monkeypatch.setattr(live_turns, "detach", removed)
+    monkeypatch.setattr(agent_mod, "_detach", removed)
     answer = await phone.ask("chats.send", {"client_turn_id": "1", "text": "one"}, chat=CHAT)
     assert answer["code"] == "not_allowed"
     await until(lambda: not live_turns.running(CHAT))
     assert world.calls == []
     # No message stays without a reply.
     await until(lambda: world.messages() == [])
+    # A turn of the desk has no message to take back, but it does not start either.
+    window = world.desk()
+    await asyncio.wait_for(window.task, 10)
+    assert world.calls == []
+    assert live_turns.running(CHAT) == ()
 
 
 def after_the_commit(world: World, monkeypatch: pytest.MonkeyPatch, change: Callable[[], object]) -> None:
@@ -2444,7 +2473,7 @@ async def test_all_feeds_have_one_limit(world: World, monkeypatch: pytest.Monkey
 
 
 async def test_running_turns_have_one_limit_and_ended_ones_hold_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """All turns together stay below the limit, a window that keeps up gets each event, and the end frees the texts."""
+    """All turns together stay below the limit, and the end of a turn frees its texts."""
     monkeypatch.setattr(turns_module, "MAX_HELD_BYTES", 200_000)
     turns = LiveTurns()
     turns.set_user(USER)
@@ -2458,48 +2487,13 @@ async def test_running_turns_have_one_limit_and_ended_ones_hold_nothing(monkeypa
         """Write more than the limit."""
         for number in range(100):
             yield {"event": "message_patch", "data": {"chunk": f"{number} " + "x" * 10_000}}
-            await asyncio.sleep(0)
 
-    large.expect_follower()
-    window = asyncio.create_task(_collect(large))
     async for _ in turns.tap(large, much()):
         assert turns.held_bytes() <= 200_000
-    seen = [item["data"]["chunk"].split()[0] for item in await window]
-    assert seen == [str(number) for number in range(100)]
     assert (len(small.texts), large.dropped > 70) == (1, True)
-    large.leave()
     assert (len(large.texts), large.events, large.size) == (0, [], 0)
     turns.finish(small)
     assert turns.held_bytes() == 0
-
-
-async def test_a_window_that_reads_late_gets_the_end_of_a_fast_turn(world: World) -> None:
-    """A turn that ends before its window reads keeps its events until the window has them."""
-    assert world.bridge.username == USER
-    turn = LiveTurn(chat_id="c", username=USER, settings=TurnSettings(), end=TurnEnd())
-    turn.expect_follower()
-    turn.add({"event": "done", "data": {"assistant_message": "x"}})
-    live_turns.finish(turn)
-    assert [item["event"] async for item in turn.follow()] == ["done"]
-    turn.leave()
-    assert len(turn.texts) == 0
-
-
-async def test_a_follower_joins_after_a_number() -> None:
-    """The numbers start at 1 and have no gap, and the end of the log does not hide how the turn ended."""
-    turn = LiveTurn(CHAT, USER, TurnSettings(), TurnEnd())
-    ids = []
-    for name in ("a", "error", "turn_end"):
-        turn.add({"event": name, "data": {}})
-        ids.append(turn.event_id())
-    assert ids == [f"{turn.log_id}:{number}" for number in (1, 2, 3)]
-    assert turn.last_event == "error"
-    turn.ended = True
-    assert [item["event"] async for item in turn.follow(1)] == ["error", "turn_end"]
-    turn.forget_oldest()
-    assert turn.event_id() == ids[-1]
-    with pytest.raises(RuntimeError):
-        _ = [item async for item in turn.follow()]
 
 
 async def test_push_signals_are_known_but_not_sent(world: World) -> None:
@@ -2561,7 +2555,7 @@ def test_a_card_hides_nothing() -> None:
 
 
 async def start_pairing(world: World) -> tuple[dict[str, Any], str]:
-    """Make a code at the desk and wait for the offer.
+    """Open the pairing screen of the phone, make a code at the desk and wait for the offer.
 
     Args:
         world: The computer.
@@ -2569,10 +2563,11 @@ async def start_pairing(world: World) -> tuple[dict[str, Any], str]:
     Returns:
         The answer of the route and the offer.
     """
+    world.relay.frames_in.put_nowait(PairingWanted(LINK))
+    await until(world.relay.frames_in.empty)
     status, code = await desk_answers(world.app, "/local/remote-control/pairing")
     assert status == 200
-    offer = await until(lambda: world.relay.offers.get(code["id"]))
-    return code, offer
+    return code, await asyncio.wait_for(world.relay.posted[LINK].get(), 10)
 
 
 def phone_pairing(code: dict[str, Any]) -> Any:
@@ -2628,9 +2623,9 @@ async def test_a_phone_pairs_after_allow(world: World) -> None:
     await until(lambda: world.bridge.connection == "online")
     code, offer = await start_pairing(world)
     phone = phone_pairing(code)
-    world.relay.frames_in.put_nowait(PairingText(code["id"], phone.request(offer), "phone-link"))
+    world.relay.frames_in.put_nowait(PairingText(LINK, phone.request(offer)))
     asking = await state_of(world, code["id"], "asking")
-    posted = world.relay.posted[code["id"]]
+    posted = world.relay.posted[LINK]
     digits = phone.digits(await asyncio.wait_for(posted.get(), 10))
     assert (asking["phone_name"], asking["code"]) == ("New phone", digits)
     assert (posted.empty(), world.rows(RemoteControlPhoneModel)) == (True, [])
@@ -2642,9 +2637,77 @@ async def test_a_phone_pairs_after_allow(world: World) -> None:
     assert (await state_of(world, code["id"], "paired"))["change_id"] == asking["change_id"]
     assert [added.name for added in world.relay.added] == ["New phone"]
     # The server gave the sign-in of the phone with its request, and needs it back.
-    assert world.relay.added_links == ["phone-link"]
-    await until(lambda: world.relay.closed_pairings == [code["id"]])
+    assert world.relay.added_links == [LINK]
     assert (await FakePhone(world.relay).connect()).ready["limits"]["all_chats"] is True
+
+
+async def test_each_phone_that_waits_gets_the_offer(world: World) -> None:
+    """A phone can open its screen before or after the code, and each new code has a new offer. The first one wins."""
+    await until(lambda: world.bridge.connection == "online")
+    posted = world.relay.posted
+    world.relay.gone.add("link-gone")
+    world.relay.frames_in.put_nowait(PairingWanted("link-gone"))
+    code, offer = await start_pairing(world)
+    world.relay.frames_in.put_nowait(PairingWanted("link-later"))
+    assert await asyncio.wait_for(posted["link-later"].get(), 10) == offer
+    # The phones that still wait get the offer of a new code too.
+    _, code = await desk_answers(world.app, "/local/remote-control/pairing")
+    second, again = [await asyncio.wait_for(posted[link].get(), 10) for link in (LINK, "link-later")]
+    assert offer != second == again
+    phone = phone_pairing(code)
+    world.relay.frames_in.put_nowait(PairingText("link-later", phone.request(second)))
+    await state_of(world, code["id"], "asking")
+    phone.digits(await asyncio.wait_for(posted["link-later"].get(), 10))
+    # The other phone hears nothing of it, and gets no offer that is used.
+    world.relay.frames_in.put_nowait(PairingWanted("link-too-late"))
+    await until(world.relay.frames_in.empty)
+    await asyncio.sleep(0.1)
+    assert posted[LINK].empty()
+    assert posted["link-too-late"].empty()
+    assert posted["link-gone"].empty()
+
+
+async def test_the_memory_for_phones_that_want_to_pair_has_a_limit(world: World) -> None:
+    """A relay that names many phones makes no large list."""
+    for number in range(50):
+        world.bridge.pairings.wanted(f"link-{number}")
+    assert list(world.bridge.pairings._phones) == [f"link-{number}" for number in range(40, 50)]
+
+
+async def test_a_full_mailbox_delays_only_its_phone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The texts go out later in their order, and the other phones do not wait. A phone that never reads ends."""
+    monkeypatch.setattr(relay_module, "_FULL_RETRY_SECONDS", 0.05)
+    ended: list[str] = []
+    host: Any = SimpleNamespace(relay_overflow=ended.append, phones_removed=AsyncMock(), paired_ids=list)
+    server = FakeRelay()
+    relay = RelayConnection(server, host, first_delay=0.01)
+    server.full = {"slow": 3, "never": 10_000}
+    task = asyncio.create_task(relay.run())
+    try:
+        await until(lambda: relay.state == "online")
+        relay.send("phone", "slow", ["1", "2"])
+        relay.send("phone", "never", ["x"])
+        relay.send("phone", "quick", ["a"])
+        assert await asyncio.wait_for(server.posted["quick"].get(), 5) == "a"
+        assert server.full["slow"] > 0
+        relay.send("phone", "slow", ["3"])
+        assert [await asyncio.wait_for(server.posted["slow"].get(), 5) for _ in range(3)] == ["1", "2", "3"]
+        assert relay._sizes == {("phone", "never"): 1}
+        assert ended == []
+        monkeypatch.setattr(relay_module, "_FULL_SECONDS", 0.1)
+        await until(lambda: ended == ["never"])
+        assert (relay._waiting, relay._sizes, relay._full) == ({}, {}, {})
+    finally:
+        task.cancel()
+
+
+async def test_a_phone_that_the_server_does_not_know_loses_its_session(world: World) -> None:
+    """The mailbox of a phone that is away for long is gone, so its session cannot go on."""
+    phone = await world.phone()
+    session = world.bridge._phones[phone.id].sessions["relay"]
+    world.relay.gone.add(phone.id)
+    session.push([{"type": "limits.changed", "limits": session.shown_limits(world.bridge._limits_or_refuse())}])
+    await until(lambda: not session.is_open)
 
 
 async def test_refuse_stores_nothing_and_tells_the_phone(world: World) -> None:
@@ -2652,9 +2715,9 @@ async def test_refuse_stores_nothing_and_tells_the_phone(world: World) -> None:
     await until(lambda: world.bridge.connection == "online")
     code, offer = await start_pairing(world)
     phone = phone_pairing(code)
-    world.relay.frames_in.put_nowait(PairingText(code["id"], phone.request(offer)))
+    world.relay.frames_in.put_nowait(PairingText(LINK, phone.request(offer)))
     change_id = (await state_of(world, code["id"], "asking"))["change_id"]
-    posted = world.relay.posted[code["id"]]
+    posted = world.relay.posted[LINK]
     phone.digits(await asyncio.wait_for(posted.get(), 10))
     status, _ = await desk_answers(world.app, f"/local/remote-control/changes/{change_id}", method="DELETE")
     assert status == 204
@@ -2670,12 +2733,12 @@ async def test_the_server_refuses_the_phone(world: World) -> None:
     world.relay.refuses_phones = True
     code, offer = await start_pairing(world)
     phone = phone_pairing(code)
-    world.relay.frames_in.put_nowait(PairingText(code["id"], phone.request(offer)))
+    world.relay.frames_in.put_nowait(PairingText(LINK, phone.request(offer)))
     change_id = (await state_of(world, code["id"], "asking"))["change_id"]
     await desk_answers(world.app, f"/local/remote-control/changes/{change_id}/confirm", {"proof": prove(change_id)})
     await state_of(world, code["id"], "failed")
     assert world.rows(RemoteControlPhoneModel) == []
-    assert world.relay.posted[code["id"]].qsize() == 1
+    assert world.relay.posted[LINK].qsize() == 1
 
 
 async def test_guesses_and_floods_end_the_pairing(world: World) -> None:
@@ -2686,16 +2749,44 @@ async def test_guesses_and_floods_end_the_pairing(world: World) -> None:
     request = wrong.request(offer)
     for _ in range(5):
         text = json.dumps({**json.loads(request), "mac": "A" * 43})
-        world.relay.frames_in.put_nowait(PairingText(code["id"], text))
+        world.relay.frames_in.put_nowait(PairingText(LINK, text))
     await state_of(world, code["id"], "failed")
-    world.relay.frames_in.put_nowait(PairingText(code["id"], request))
+    world.relay.frames_in.put_nowait(PairingText(LINK, request))
     second, _ = await start_pairing(world)
     for _ in range(40):
-        world.relay.frames_in.put_nowait(PairingText(second["id"], "{}"))
+        world.relay.frames_in.put_nowait(PairingText(LINK, "{}"))
     await state_of(world, second["id"], "failed")
     assert (await desk_answers(world.app, "/local/remote-control/pairing/unknown", method="GET"))[1][
         "state"
     ] == "expired"
+
+
+@pytest.mark.parametrize("has_new_code", [False, True])
+async def test_a_request_for_an_older_offer_does_not_end_the_new_code(world: World, has_new_code: bool) -> None:
+    """A phone that answers the offer of an earlier code changes nothing, and is no guess. A flood of it still ends."""
+    await until(lambda: world.bridge.connection == "online")
+    code, offer = await start_pairing(world)
+    late = phone_pairing(code).request(offer)
+    _, second = await desk_answers(world.app, "/local/remote-control/pairing")
+    new_offer = await asyncio.wait_for(world.relay.posted[LINK].get(), 10)
+    if has_new_code:
+        # The right MAC of the new code around the commitment of the older offer.
+        phone = phone_pairing(second)
+        phone.request(new_offer)
+        values = replace(phone.values, commitment=read_base64(json.loads(offer)["commitment"]))
+        late = base.encode_request(values, phone.secret)
+    for _ in range(6):
+        world.relay.frames_in.put_nowait(PairingText(LINK, late))
+    await until(lambda: world.bridge.pairings._now is not None and world.bridge.pairings._now.messages == 6)
+    assert world.bridge.pairings.view(second["id"])["state"] == "waiting"
+    assert world.bridge.pairings._now is not None
+    assert world.bridge.pairings._now.guesses == 0
+    world.relay.frames_in.put_nowait(PairingText(LINK, phone_pairing(second).request(new_offer)))
+    await state_of(world, second["id"], "asking")
+    third, _ = await start_pairing(world)
+    for _ in range(30):
+        world.relay.frames_in.put_nowait(PairingText(LINK, late))
+    await state_of(world, third["id"], "failed")
 
 
 async def test_a_pairing_needs_phone_control(world: World) -> None:
@@ -2703,7 +2794,7 @@ async def test_a_pairing_needs_phone_control(world: World) -> None:
     await until(lambda: world.bridge.connection == "online")
     code, offer = await start_pairing(world)
     request = phone_pairing(code).request(offer)
-    world.relay.frames_in.put_nowait(PairingText(code["id"], request))
+    world.relay.frames_in.put_nowait(PairingText(LINK, request))
     change_id = (await state_of(world, code["id"], "asking"))["change_id"]
     await on_thread(policy.set_switch, world.engine, USER, "enabled", False)
     await on_thread(world.bridge.limits_changed)
