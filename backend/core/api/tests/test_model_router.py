@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import socket
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from cryptography.fernet import Fernet
+from pydantic import SecretStr
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from ...config import DEFAULT_AGENT_MODEL_ID
+from ...storage.models import Base, BillingProviderKeyModel
 from .. import model_catalog
 from .. import model_router as mr
 from ..errors import DomainError
@@ -242,3 +250,103 @@ def test_local_byok_refuses_a_subscription_id(monkeypatch: pytest.MonkeyPatch, n
 
     assert raised.value.code == "models.unknown_model"
     assert raised.value.status_code == 422
+
+
+@pytest.fixture
+def hosted_vault(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Serve the hosted router over an encrypted vault, with a DNS answer that a test can change.
+
+    Returns:
+        ``store``, ``save`` (a key of ``alice``) and ``address``.
+    """
+    engine = create_engine("sqlite://", poolclass=StaticPool, connect_args={"check_same_thread": False})
+    Base.metadata.create_all(engine)
+    monkeypatch.setattr(mr.settings, "local_mode", False)
+    vault_key = Fernet.generate_key()
+    monkeypatch.setattr(mr.settings, "byok_vault_key", SecretStr(vault_key.decode()))
+    state = SimpleNamespace(store=SimpleNamespace(engine=engine), address="93.184.216.34")
+
+    def save(provider: str, **fields: Any) -> None:
+        """Store a verified key.
+
+        Args:
+            provider: The provider slug.
+            **fields: Other columns.
+        """
+        secret = Fernet(vault_key).encrypt(b"sk-own")
+        row = {"username": "alice", "provider": provider, "secret_ciphertext": secret, "last4": "-own"}
+        with Session(engine) as session:
+            session.add(BillingProviderKeyModel(**{**row, "status": "verified", "params": {}, **fields}))
+            session.commit()
+
+    def resolve(*_args: Any, **_kwargs: Any) -> list[Any]:
+        """Answer DNS, or fail when the test sets no address."""
+        if not state.address:
+            raise socket.gaierror
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (state.address, 443))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    state.save = save
+    return state
+
+
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        ("openai", "openai/gpt-4o"),
+        ("google", "gemini/gemini-2.5-flash"),
+        ("together", "together_ai/meta/llama"),
+        ("openrouter", "openrouter/acme/large"),
+    ],
+)
+def test_a_hosted_keyed_pick_runs_on_the_callers_key(hosted_vault: SimpleNamespace, provider: str, model: str) -> None:
+    """The slug names the key and the provider's own model prefix stays (SKY-1708)."""
+    hosted_vault.save(provider)
+    config = mr.route_local_byok_model(f"{provider}::{model}", job_store=hosted_vault.store, username="alice")
+    assert config is not None
+    assert (config.name, config.byok_provider, config.base_url) == (model, provider, None)
+    assert mr.metering_token_source(config) == "byok"
+    assert config.extra == {"api_key": "sk-own", mr.OWN_KEY_CALL: True}
+    with pytest.raises(DomainError) as raised:
+        mr.route_local_byok_model(f"{provider}::{model}", job_store=hosted_vault.store, username="bob")
+    assert raised.value.code == "billing.byok_missing_connection"
+
+
+def test_a_hosted_plain_pick_never_reads_a_key(hosted_vault: SimpleNamespace) -> None:
+    """A pick without a slug stays on credit, also when a saved key serves the model (SKY-1708)."""
+    hosted_vault.save("openai")
+    for pick in (None, "", "openai/gpt-4o"):
+        assert mr.route_local_byok_model(pick, job_store=hosted_vault.store, username="alice") is None
+
+
+def test_a_hosted_openrouter_pick_needs_an_openrouter_id(hosted_vault: SimpleNamespace) -> None:
+    """The shape check of the Mac app holds for the hosted app too (SKY-1708)."""
+    hosted_vault.save("openrouter")
+    with pytest.raises(DomainError) as raised:
+        mr.route_local_byok_model("openrouter::openrouter/gpt", job_store=hosted_vault.store, username="alice")
+    assert raised.value.code == "models.unknown_model"
+
+
+@pytest.mark.parametrize(
+    ("address", "code"),
+    [
+        ("93.184.216.34", None),
+        ("10.0.0.7", "billing.byok_invalid_endpoint"),
+        ("169.254.169.254", "billing.byok_invalid_endpoint"),
+        ("", "billing.byok_key_unverifiable"),
+    ],
+)
+def test_a_hosted_endpoint_pick_checks_the_address(
+    hosted_vault: SimpleNamespace, address: str, code: str | None
+) -> None:
+    """A name that resolves to a private address, or to none, is refused (SKY-1708)."""
+    hosted_vault.save("home", api_base="https://models.example.com/v1")
+    hosted_vault.address = address
+    if code is None:
+        config = mr.route_local_byok_model("home::openai/m", job_store=hosted_vault.store, username="alice")
+        assert config is not None
+        assert config.base_url == "https://models.example.com/v1"
+        return
+    with pytest.raises(DomainError) as raised:
+        mr.route_local_byok_model("home::openai/m", job_store=hosted_vault.store, username="alice")
+    assert (raised.value.code, raised.value.params) == (code, {"provider": "home"})

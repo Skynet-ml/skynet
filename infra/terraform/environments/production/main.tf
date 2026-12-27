@@ -31,8 +31,10 @@ module "env" {
 
   services = var.services
 
-  # Production-only names from the Railway export.
+  # OPENROUTER_FLOAT_ALERT_EMAIL: production-only name from the Railway export.
+  # CHAT_SANDBOX_IMAGE: the web chat machine (backend/SANDBOX_RUNTIME.md).
   app_secret_keys_extra = [
+    "CHAT_SANDBOX_IMAGE",
     "OPENROUTER_FLOAT_ALERT_EMAIL",
   ]
 

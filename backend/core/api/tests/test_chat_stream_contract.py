@@ -39,6 +39,7 @@ from ...local.chat_providers.base import (
     UsageUpdated,
     UserInputRequested,
 )
+from ...models import ModelConfig
 from ...service_gateway.agents import cli_turn, generalist
 from ...service_gateway.agents.chat_start_steps import StartSteps, tell_traffic_stop
 from ...service_gateway.agents.pi_bridge import PiEventTranslator
@@ -51,6 +52,7 @@ from ...service_gateway.agents.subagent_runs import (
 )
 from ...service_gateway.agents.todo_tools import TodoItem, TodoState, todo_tool
 from ...service_gateway.agents.tool_output import ToolOutputStream
+from ...service_gateway.language_models import OwnKeyLM
 from ..routers import generalist_agent as agent_mod
 from .test_generalist_persistence import _fund, _post_turn, _session_token, persistence_client  # noqa: F401
 
@@ -308,6 +310,29 @@ def test_a_failed_turn_matches_the_schema(
     frames = _turn(persistence_client, monkeypatch, {"event": "error", "data": data})
     assert _problems(frames) == []
     assert frames[-1]["event"] == "error"
+
+
+def test_the_events_of_a_turn_on_the_users_own_key_match_the_schema() -> None:
+    """A turn on a saved key changes events after the agent wrote them, where the code scan cannot see it."""
+
+    async def adapted() -> list[dict[str, Any]]:
+        """Send each event that such a turn changes through its adapter."""
+        config = ModelConfig(name="openai/m", token_source="byok", byok_provider="openai", extra={"api_key": "sk-test"})
+        lm = OwnKeyLM("openai/m", api_key="sk-test")
+        lm.usage_totals.own_key_failed = True
+
+        async def turn() -> AsyncIterator[dict[str, Any]]:
+            """Send the events as the agent writes them."""
+            yield {"event": "compaction_error", "data": {"reason": "threshold", "cents": None}}
+            yield {"event": "error", "data": {"error": "invalid key"}}
+
+        return [event async for event in agent_mod._own_key_events(turn(), "openai::openai/m", config, [lm])]
+
+    failed, error = asyncio.run(adapted())
+    assert _problems([failed, error]) == []
+    assert failed["data"]["provider"] == "openai"
+    assert error["data"]["code"] == "agent.own_key.failed"
+    assert set(error["data"]["params"]) == {"provider", "reason"}
 
 
 @pytest.mark.parametrize(
