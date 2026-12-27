@@ -25,6 +25,8 @@ public final class ChatListModel {
         public internal(set) var hasAllChats = false
         public internal(set) var isLoading = false
         public internal(set) var isOffline = false
+        /// Why the newest load failed; the rows are then older.
+        public internal(set) var failure: ChatFailure?
         /// The chat whose delete waits for the person's confirmation.
         public internal(set) var deletePrompt: ChatSummary?
         public internal(set) var busyChatID: String?
@@ -127,8 +129,9 @@ public final class ChatListModel {
         state.notice = nil
     }
 
-    public func confirmDelete() async {
-        guard let id = state.deletePrompt?.id, state.busyChatID == nil else { return }
+    /// - Parameter chat: The chat that the dialog showed. A closing dialog clears `deletePrompt` first.
+    public func confirmDelete(_ chat: ChatSummary? = nil) async {
+        guard let id = (chat ?? state.deletePrompt)?.id, state.busyChatID == nil else { return }
         state.deletePrompt = nil
         await change(id, .delete) {
             do {
@@ -203,10 +206,12 @@ public final class ChatListModel {
                 state.hasAllChats = next.reachedEnd
                 state.phase = .ready
                 state.isOffline = false
+                state.failure = nil
             } catch {
                 guard epoch == self.epoch else { return }
                 let failure = ChatFailure(error)
                 if failure == .unreachable { state.isOffline = true }
+                state.failure = failure
                 if query != pagerQuery {
                     // The rows of another search are no answer to this one.
                     (pager, pagerQuery) = (ChatPager(), query)

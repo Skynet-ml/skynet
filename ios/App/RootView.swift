@@ -1,14 +1,61 @@
+import SkynetUI
 import SwiftUI
 
-/// The start screen. The tabs go here when the first feature needs them.
+/// Shows the screen that `AppModel` picks.
 struct RootView: View {
+    let model: AppModel
+    @State private var connectivity = Connectivity()
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some View {
-        VStack(spacing: 24) {
-            Text(verbatim: "Skynet")
-                .font(.largeTitle)
-            #if DEVELOPMENT
-            MeasurementButton()
-            #endif
+        screen
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ColorTokens.background.color)
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if connectivity.isOffline {
+                    SkynetBanner(Localized.text("mobile.offline.banner"), kind: .warning)
+                        .padding(.horizontal, SpacingTokens.lg)
+                        .padding(.bottom, SpacingTokens.sm)
+                }
+            }
+            .task { await model.followSession() }
+            .task { await connectivity.follow(Connectivity.changes()) }
+            .onChange(of: scenePhase, initial: true) {
+                guard scenePhase == .active else { return }
+                Task { await model.start() }
+                Task { await model.checkVersion() }
+            }
+    }
+
+    @ViewBuilder private var screen: some View {
+        switch model.screen {
+        case .starting:
+            ProgressView().accessibilityLabel(Localized.text("mobile.common.loading"))
+        case .startFailed:
+            ScrollView {
+                SkynetEmptyState(
+                    icon: .lock,
+                    title: Localized.text("errors.generic"),
+                    actionTitle: Localized.text("mobile.common.retry")
+                ) { Task { await model.start() } }
+            }
+        case .updateRequired:
+            ScrollView {
+                SkynetEmptyState(
+                    icon: .arrowCircleUp,
+                    title: Localized.text("mobile.update.title"),
+                    message: Localized.text("mobile.update.message")
+                )
+            }
+            .accessibilityIdentifier("update-required")
+        case .signIn:
+            if let signIn = model.signIn { SignInView(model: signIn, notice: model.notice) }
+        case .tabs:
+            if let session = model.signedIn {
+                TabsView(session: session, signOut: model.signOut)
+                    // A new sign-in starts with new screens.
+                    .id(session.account)
+            }
         }
     }
 }
