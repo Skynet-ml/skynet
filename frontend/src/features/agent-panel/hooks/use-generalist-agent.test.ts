@@ -5097,6 +5097,30 @@ test("a retry after a lost connection takes the first turn and pays for no secon
   }
 });
 
+test("a retry that cannot read the lost turn's chat says why", async () => {
+  const { agent, calls, act, done: end } = await mountHosted();
+  const g = globalThis as { toastErrors?: string[] };
+  try {
+    await act(() => agent().send("now"));
+    await act(() => calls[0]!.handlers.onConversationMeta!(metaOf()));
+    await act(() => calls[0]!.handlers.onError!("lost", "connection_lost"));
+    g.toastErrors = [];
+    // The network is still down: the error and its Retry stay.
+    await act(() => agent().retry());
+    assert.deepEqual(g.toastErrors, ["auto.features.agent.panel.lib.stream.literal.1"]);
+    assert.equal(agent().errorCode, "connection_lost");
+    // Another tab deleted the chat.
+    hosted.savedMissing = true;
+    await act(() => agent().retry());
+    assert.equal(g.toastErrors.length, 1);
+    assert.equal(agent().errorCode, "agent.conversation.deleted");
+    assert.equal(calls.length, 1);
+  } finally {
+    delete g.toastErrors;
+    await end();
+  }
+});
+
 test("a deleted chat says so when its turn cannot go on", async () => {
   const { agent, calls, act, done: end } = await mountHosted();
   try {
