@@ -247,7 +247,8 @@ void test("the moving logos are known products, and a click opens the plugin", a
   };
   answers["GET /local/plugins/directory"] = {
     plugins: [
-      entry("Linear", { author: "OpenAI", has_logo: true }),
+      // Another CLI can spell the name of the same plugin in another way.
+      entry("LINEAR", { id: "Linear", author: "OpenAI", has_logo: true }),
       entry("Build Web Apps", { author: "OpenAI", has_logo: true }),
       entry("Acme", { author: "Acme Inc", has_logo: true }),
       entry("No Logo", { author: "Acme Inc" }),
@@ -261,6 +262,14 @@ void test("the moving logos are known products, and a click opens the plugin", a
   });
   const nameOf = (node: HTMLElement) => node.querySelector("[dir=auto]")?.textContent;
   assert.deepEqual([...new Set(logos.map(nameOf))].sort(), ["Acme", "Linear"]);
+  // The rows repeat a short list, and a screen reader gets each plugin one time.
+  assert.deepEqual(
+    logos
+      .filter((node) => !node.closest("[aria-hidden]"))
+      .map(nameOf)
+      .sort(),
+    ["Acme", "Linear"],
+  );
 
   // The installed plugin opens as installed, not as an entry of the directory.
   await React.act(async () => logos.find((node) => nameOf(node) === "Linear")!.click());

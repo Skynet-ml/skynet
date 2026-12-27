@@ -96,7 +96,9 @@ export function LogoMarquee<Item extends MarqueeItem>({
             {[0, 1].map((copy) => (
               <div key={copy} className="flex shrink-0 gap-2 pe-2">
                 {turn.map((item, index) => {
-                  const repeated = copy > 0 || index >= own.length;
+                  // A list shorter than the rows is the same in each row.
+                  const repeated =
+                    copy > 0 || index >= own.length || (row > 0 && items.length < ROWS);
                   const content = (
                     <>
                       <span className="flex size-5 shrink-0 items-center justify-center">

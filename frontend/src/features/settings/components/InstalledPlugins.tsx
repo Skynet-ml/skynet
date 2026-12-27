@@ -535,9 +535,9 @@ export function InstalledPlugins() {
       logo: <PluginLogo plugin={plugin} size={20} />,
       view: { kind: "installed", plugin } as View,
     }));
-    const names = new Set(own.map(({ name }) => name));
+    const ids = new Set(own.map(({ id }) => id));
     const others = (directory ?? [])
-      .filter((entry) => isProduct(entry) && !names.has(entry.name))
+      .filter((entry) => isProduct(entry) && !ids.has(entry.id))
       .map((entry) => ({
         id: entry.id,
         name: entry.name,
