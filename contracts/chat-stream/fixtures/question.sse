@@ -8,7 +8,7 @@ data: {"request_id": "q1", "questions": [{"id": "db", "question": "Which databas
 
 id: 3
 event: user_input_resolved
-data: {"request_id": "q1", "answered_by": "My phone"}
+data: {"request_id": "q1"}
 
 id: 4
 event: user_input_request
