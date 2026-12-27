@@ -1,0 +1,360 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Remote control: pairing and session messages",
+  "description": "The shape of each message. README.md has the rules that a schema cannot say: key checks, MACs, signatures, order and strict JSON.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/pair_offer"
+    },
+    {
+      "$ref": "#/$defs/pair_request"
+    },
+    {
+      "$ref": "#/$defs/pair_reveal"
+    },
+    {
+      "$ref": "#/$defs/pair_result"
+    },
+    {
+      "$ref": "#/$defs/session_hello"
+    },
+    {
+      "$ref": "#/$defs/session_answer"
+    },
+    {
+      "$ref": "#/$defs/session_finish"
+    },
+    {
+      "$ref": "#/$defs/session_message"
+    }
+  ],
+  "$defs": {
+    "versions": {
+      "description": "Supported versions, lowest first.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 65535
+      }
+    },
+    "account": {
+      "description": "Opaque account name. maxLength counts characters; both sides also refuse more than 256 UTF-8 bytes.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "device_id": {
+      "description": "Lowercase base32 of the first 20 bytes of a SHA-256 hash over public keys.",
+      "type": "string",
+      "pattern": "^[a-z2-7]{32}(?!\\n)$"
+    },
+    "public_key": {
+      "description": "P-256 public key, X9.63 uncompressed, 65 bytes in base64url.",
+      "type": "string",
+      "pattern": "^B[A-Za-z0-9_-]{86}(?!\\n)$"
+    },
+    "bytes32": {
+      "description": "32 bytes in base64url with no padding.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}(?!\\n)$"
+    },
+    "signature": {
+      "description": "ECDSA r and s, 64 bytes in base64url.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}(?!\\n)$"
+    },
+    "header": {
+      "title": "Readable and authenticated header",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "versions",
+        "computer_id",
+        "phone_id",
+        "session_id",
+        "counter",
+        "type",
+        "size"
+      ],
+      "properties": {
+        "versions": {
+          "description": "Versions of the sender.",
+          "allOf": [
+            {
+              "$ref": "#/$defs/versions"
+            }
+          ]
+        },
+        "computer_id": {
+          "$ref": "#/$defs/device_id"
+        },
+        "phone_id": {
+          "$ref": "#/$defs/device_id"
+        },
+        "session_id": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "counter": {
+          "description": "Number of the message in its direction, from 1.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "type": {
+          "type": "string",
+          "pattern": "^[a-z_.]{1,64}(?!\\n)$"
+        },
+        "size": {
+          "description": "Bytes of the readable body.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 194560
+        }
+      }
+    },
+    "pair_offer": {
+      "title": "Pairing 1, computer to phone",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "versions",
+        "account",
+        "computer_id",
+        "computer_key",
+        "commitment",
+        "mac"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pair.offer"
+        },
+        "versions": {
+          "$ref": "#/$defs/versions"
+        },
+        "account": {
+          "$ref": "#/$defs/account"
+        },
+        "computer_id": {
+          "$ref": "#/$defs/device_id"
+        },
+        "computer_key": {
+          "$ref": "#/$defs/public_key"
+        },
+        "commitment": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "mac": {
+          "$ref": "#/$defs/bytes32"
+        }
+      }
+    },
+    "pair_request": {
+      "title": "Pairing 2, phone to computer",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "versions",
+        "account",
+        "computer_id",
+        "commitment",
+        "phone_name",
+        "device_key",
+        "command_key",
+        "phone_nonce",
+        "mac"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pair.request"
+        },
+        "versions": {
+          "$ref": "#/$defs/versions"
+        },
+        "account": {
+          "$ref": "#/$defs/account"
+        },
+        "computer_id": {
+          "$ref": "#/$defs/device_id"
+        },
+        "commitment": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "phone_name": {
+          "description": "NFC, with no control, direction or blank characters. README.md has the complete rule.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "device_key": {
+          "$ref": "#/$defs/public_key"
+        },
+        "command_key": {
+          "$ref": "#/$defs/public_key"
+        },
+        "phone_nonce": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "mac": {
+          "$ref": "#/$defs/bytes32"
+        }
+      }
+    },
+    "pair_reveal": {
+      "title": "Pairing 3, computer to phone",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "computer_nonce",
+        "mac"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pair.reveal"
+        },
+        "computer_nonce": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "mac": {
+          "$ref": "#/$defs/bytes32"
+        }
+      }
+    },
+    "pair_result": {
+      "title": "Pairing 4, computer to phone",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "decision",
+        "mac"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pair.result"
+        },
+        "decision": {
+          "enum": [
+            "allowed",
+            "refused"
+          ]
+        },
+        "mac": {
+          "$ref": "#/$defs/bytes32"
+        }
+      }
+    },
+    "session_hello": {
+      "title": "Session 1, computer to phone",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "versions",
+        "computer_id",
+        "phone_id",
+        "session_id",
+        "one_time_key"
+      ],
+      "properties": {
+        "kind": {
+          "const": "session.hello"
+        },
+        "versions": {
+          "$ref": "#/$defs/versions"
+        },
+        "computer_id": {
+          "$ref": "#/$defs/device_id"
+        },
+        "phone_id": {
+          "$ref": "#/$defs/device_id"
+        },
+        "session_id": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "one_time_key": {
+          "$ref": "#/$defs/public_key"
+        }
+      }
+    },
+    "session_answer": {
+      "title": "Session 2, phone to computer",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "versions",
+        "session_id",
+        "one_time_key",
+        "signature"
+      ],
+      "properties": {
+        "kind": {
+          "const": "session.answer"
+        },
+        "versions": {
+          "$ref": "#/$defs/versions"
+        },
+        "session_id": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "one_time_key": {
+          "$ref": "#/$defs/public_key"
+        },
+        "signature": {
+          "$ref": "#/$defs/signature"
+        }
+      }
+    },
+    "session_finish": {
+      "title": "Session 3, computer to phone",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "session_id",
+        "signature"
+      ],
+      "properties": {
+        "kind": {
+          "const": "session.finish"
+        },
+        "session_id": {
+          "$ref": "#/$defs/bytes32"
+        },
+        "signature": {
+          "$ref": "#/$defs/signature"
+        }
+      }
+    },
+    "session_message": {
+      "title": "Encrypted message, both directions",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "header",
+        "ciphertext"
+      ],
+      "properties": {
+        "kind": {
+          "const": "session.message"
+        },
+        "header": {
+          "$ref": "#/$defs/header"
+        },
+        "ciphertext": {
+          "description": "ChaCha20-Poly1305 output with its 16-byte tag, in base64url.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{22,259435}(?!\\n)$"
+        }
+      }
+    }
+  }
+}
