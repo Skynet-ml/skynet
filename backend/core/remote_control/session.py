@@ -53,10 +53,11 @@ from .pairing import (
 SESSION_ID_BYTES = 32
 SESSION_SECONDS = 24 * 60 * 60
 HANDSHAKE_SECONDS = 60
-MAX_BODY_BYTES = 256 * 1024
+# The relay and the direct connection take at most 256 KB for one sealed message, and base64 makes a body a third larger.
+MAX_BODY_BYTES = 190 * 1024
 TAG_BYTES = 16
-# The base64 of the largest body, and about 10 KB for the header.
-MAX_MESSAGE_WIRE_BYTES = 352 * 1024
+# The base64 of the largest body, and at least 2 KB for the header.
+MAX_MESSAGE_WIRE_BYTES = 256 * 1024
 
 _MESSAGE_TYPE = re.compile(r"[a-z_.]{1,64}")
 
@@ -266,7 +267,7 @@ class Session:
 
         Args:
             message_type: Readable name of the message, such as ``chats.send``.
-            body: At most 256 KB.
+            body: At most 190 KB.
 
         Returns:
             The JSON text to send.

@@ -591,9 +591,11 @@ class PairedPhone:
 class PhoneRequest:
     """What the person must see before they allow or refuse a phone.
 
-    It has no key, so a caller cannot store the phone before the answer.
+    It has no key, so a caller cannot store the phone before the answer. The
+    id comes from both keys, so an answer for the id is an answer for the keys.
     """
 
+    phone_id: str
     phone_name: str
     digits: str = field(repr=False)
     reveal: str = field(repr=False)
@@ -881,7 +883,12 @@ class ComputerPairing:
                     "mac": to_base64(pairing_mac(self._secret, COMPUTER, reveal_bytes(transcript))),
                 },
             )
-            return PhoneRequest(values.phone_name, digits_for(self._secret, transcript), reveal)
+            return PhoneRequest(
+                phone_id_for(values.device_key, values.command_key),
+                values.phone_name,
+                digits_for(self._secret, transcript),
+                reveal,
+            )
 
     def _check_mac(self, values: PairingValues, mac: bytes) -> None:
         """Check the MAC of a request and count a wrong one.
