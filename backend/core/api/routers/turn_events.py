@@ -26,6 +26,7 @@ import logging
 import secrets
 import sys
 import time
+import weakref
 from collections import deque
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field
@@ -572,16 +573,31 @@ class TurnLog:
         self._last += 1
         entry = Entry(self._last, text)
         if self._client is not None:
-            # The desktop window cannot join again, so no count ends its stream, only the memory that its events need.
-            if self._client.full() or (settings.local_mode and self._client_size > MAX_MEMORY_BYTES):
+            if self._client.full():
                 self._client = None
             else:
                 self._client.put_nowait(entry)
                 self._client_size += sys.getsizeof(text)
+                if self in _WINDOWS:
+                    _fit_windows()
         if not self._failed:
             self._pending.append(entry)
             self._pending_chars += len(text)
             self._wake.set()
+
+    def waiting(self) -> tuple[int, int]:
+        """Return how much waits for the client.
+
+        Returns:
+            The number of events, and their memory in bytes.
+        """
+        return (self._client.qsize(), self._client_size) if self._client is not None else (0, 0)
+
+    def end_client(self) -> None:
+        """End the stream of the client, and forget what waits for it."""
+        client, self._client, self._client_size = self._client, None, 0
+        while client is not None and not client.empty():
+            client.get_nowait()
 
     async def write(self) -> None:
         """Store the events until the last one is stored, and renew the log meanwhile.
@@ -653,6 +669,8 @@ class TurnLog:
         """
         client: asyncio.Queue[Entry] = asyncio.Queue(0 if settings.local_mode else _MAX_WAITING_EVENTS)
         self._client = client
+        if settings.local_mode:
+            _WINDOWS.add(self)
 
         async def read() -> list[Entry] | None:
             """Take what the turn wrote since the last read.
@@ -671,7 +689,8 @@ class TurnLog:
                     return []
             else:
                 entries = [client.get_nowait() for _ in range(client.qsize())]
-            self._client_size -= sum(sys.getsizeof(entry.text) for entry in entries)
+            if self._client is client:
+                self._client_size -= sum(sys.getsizeof(entry.text) for entry in entries)
             return entries
 
         async def events() -> AsyncGenerator[str]:
@@ -686,9 +705,25 @@ class TurnLog:
                         yield text
             finally:
                 if self._client is client:
-                    self._client = None
+                    self.end_client()
 
         return _FollowerResponse(events())
+
+
+# The logs that a window of this computer follows.
+_WINDOWS: weakref.WeakSet[TurnLog] = weakref.WeakSet()
+
+
+def _fit_windows() -> None:
+    """End the stream of the window with the most waiting events until all windows fit into the memory limit.
+
+    The desktop window cannot join a turn again, so no count of events ends its stream.
+    """
+    while sum(log.waiting()[1] for log in _WINDOWS) > MAX_MEMORY_BYTES:
+        long = [log for log in _WINDOWS if log.waiting()[0] > 1]
+        if not long:
+            return
+        max(long, key=lambda log: log.waiting()[1]).end_client()
 
 
 class _FollowerResponse(StreamingResponse):

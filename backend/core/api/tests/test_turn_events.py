@@ -15,7 +15,7 @@ import sys
 import time
 from collections.abc import AsyncIterator, Callable, Generator
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import anyio
 import fakeredis
@@ -854,10 +854,8 @@ async def test_a_slow_client_joins_again_and_delays_nobody(chat: _RunningChat, m
     assert len([text async for text in joined]) == 6
 
 
-async def test_the_window_of_a_computer_gets_each_event_until_the_memory_is_full(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The desktop window cannot join again, so no count of events ends its stream. Only the memory has a limit."""
+async def test_the_window_of_a_computer_gets_each_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The desktop window cannot join again, so no count of events ends its stream."""
     monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(turn_events, "_MAX_WAITING_EVENTS", 5)
     log = TurnLog("1")
@@ -870,20 +868,30 @@ async def test_the_window_of_a_computer_gets_each_event_until_the_memory_is_full
     assert got == [*(f"id: {log.log_id}:{n}\n{n}\n\n" for n in range(1, 1001)), f"id: {log.log_id}:1001\n{TURN_END}"]
     await asyncio.wait_for(writing, 2)
 
+
+async def test_all_windows_of_a_computer_share_one_memory_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The window with the most waiting events ends. The others go on, and get each event."""
+    monkeypatch.setattr(settings, "local_mode", True)
     monkeypatch.setattr(turn_events, "MAX_MEMORY_BYTES", 100_000)
-    log = TurnLog("2")
-    writing = asyncio.create_task(log.write())
-    large: Any = log.follow().body_iterator
+    logs = [TurnLog(name) for name in ("stalled", "slow", "reads")]
+    writing = [asyncio.create_task(log.write()) for log in logs]
+    stalled, slow, reads = [cast(Any, log.follow().body_iterator) for log in logs]
     text = "x" * 1000
-    # A window that reads can get more than the limit in the end.
-    for _ in range(300):
-        log.append(text)
-        assert text in await anext(large)
-    for _ in range(300):
-        log.append(text)
-    log.append(TURN_END)
-    assert 80 < len([text async for text in large]) < 100
-    await asyncio.wait_for(writing, 2)
+    for n in range(300):
+        logs[0].append(text)
+        if n < 20:
+            logs[1].append(text)
+        # This window gets more than the limit in the end.
+        logs[2].append(text)
+        assert text in await anext(reads)
+        assert sum(log.waiting()[1] for log in logs) <= 100_000
+    for log in logs:
+        log.append(TURN_END)
+    assert [text async for text in stalled] == []
+    assert len([text async for text in slow]) == 21
+    assert len([text async for text in reads]) == 1
+    await asyncio.wait_for(asyncio.gather(*writing), 2)
+    assert not any(log.waiting()[1] for log in logs)
 
 
 @pytest.mark.usefixtures("store")
