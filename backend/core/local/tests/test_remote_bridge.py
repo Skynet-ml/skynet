@@ -39,6 +39,7 @@ from ...api.routers import generalist_agent as agent_mod
 from ...api.routers.agent_history import create_agent_history_router
 from ...api.routers.chat_turns import chat_turns
 from ...api.routers.local_remote_control import create_local_remote_control_router
+from ...api.tests import test_chat_stream_contract
 from ...config import settings
 from ...connectors.vault import ConnectorVault
 from ...remote_control.pairing import RemoteControlError, read_base64, to_base64
@@ -1157,6 +1158,32 @@ async def test_a_phone_sees_the_chat_that_it_started_while_all_chats_is_off(
         await again.stop()
     assert {row.conversation_id: row.allowed for row in world.rows(RemoteControlChatModel)}[chat_id] is False
     assert len(world.messages(chat_id)) == 2
+
+
+async def test_a_repeated_send_of_the_desk_starts_one_turn_and_gives_no_chat_to_a_phone(world: World) -> None:
+    """The chat has an id from the send. Only a chat that a phone starts goes on the phone while "all chats" is off."""
+    await world.change(all_chats=False)
+    phone = await world.phone()
+    release = asyncio.Event()
+    world.script = holding(release)
+    send: dict[str, Any] = {"conversation_id": None, "client_turn_id": "one-send-of-the-desk"}
+    window = world.desk(**send)
+    await until(lambda: "working" in window.text)
+    [message] = world.rows(AgentMessageModel)
+    chat = message.conversation_id
+    known = {"conversation_id": chat, "turn_id": str(message.id)}
+    repeated = world.desk(**send)
+    await asyncio.wait_for(repeated.task, 10)
+    assert json.loads(repeated.text) == {**known, "state": "running"}
+    assert [row.conversation_id for row in world.rows(RemoteControlChatModel) if row.allowed] == []
+    assert (await phone.ask("chats.open", chat=chat))["code"] == "not_allowed"
+    release.set()
+    await asyncio.wait_for(window.task, 10)
+    await until(lambda: not live_turns.running(chat))
+    late = world.desk(**send)
+    await asyncio.wait_for(late.task, 10)
+    assert json.loads(late.text) == {**known, "state": "finished"}
+    assert (len(world.calls), len(world.rows(AgentMessageModel))) == (1, 2)
 
 
 def test_only_a_new_chat_goes_on_the_phone_with_no_question(world: World) -> None:
@@ -2416,6 +2443,7 @@ async def test_two_phones_answer_and_one_wins(world: World) -> None:
         assert (answered["device"], answered["expired"]) == (winner.name, False)
     await asyncio.wait_for(window.task, 10)
     assert f'"answered_by": "{winner.name}"' in window.text
+    assert test_chat_stream_contract._problems(test_chat_stream_contract._frames(window.text)) == []
     taken = ApprovalDecision.ACCEPT if winner is phones[0] else ApprovalDecision.DECLINE
     assert world.factory.sessions[0].answers == {"r1": taken}
     assert world.rows(AgentApprovalModel) == []
@@ -2600,6 +2628,7 @@ async def test_the_phone_answers_a_question(world: World) -> None:
     assert (await desk_answers(world.app, path, late))[0] == 409
     assert (await desk_answers(world.app, path, {**late, "call_id": "nobody"}))[0] == 404
     assert f'"answered_by": "{phone.name}"' in window.text
+    assert test_chat_stream_contract._problems(test_chat_stream_contract._frames(window.text)) == []
 
 
 async def test_a_refused_answer_leaves_the_question_open() -> None:
@@ -2642,6 +2671,7 @@ async def test_the_subagent_of_a_request_reaches_the_phone(world: World) -> None
     await until(lambda: live_turns.name_card is not None)
     [shown] = [item async for item in live_turns.tap(turn, source())]
     assert shown["data"]["subagent"] == {"id": "sub-1", "name": "Tester"}
+    assert "subagent" in test_chat_stream_contract._SCHEMA["$defs"][shown["event"]]["properties"]
     assert turn.approvals["c"]["subagent"] == {"id": "sub-1", "name": "Tester"}
     feed = world.bridge._topics.chat_feed(CHAT)
     events = feed.read(0, 0) or []

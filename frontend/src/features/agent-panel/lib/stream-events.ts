@@ -21,6 +21,26 @@ import type {
   ContextRowReport,
 } from "@/shared/ui/agent/context-usage";
 
+// The turn that ran when each chat was last read, by the chat's key.
+const runningTurns = new Map<string, string>();
+
+/** Note the turn that a chat's saved copy names as running; null when none runs. */
+export function noteRunningTurn(chat: string, turnId: string | null): void {
+  if (turnId) runningTurns.set(chat, turnId);
+  else runningTurns.delete(chat);
+}
+
+/** The turn that ran when the chat was last read, or null. */
+export function runningTurn(chat: string): string | null {
+  return runningTurns.get(chat) ?? null;
+}
+
+/** Read an SSE id `<log_id>:<n>` of a turn that writes a log, or null. */
+export function parseEventId(id: string | undefined): { log: string; n: number } | null {
+  const [, log, n] = /^([0-9a-f]{16}):(\d{1,12})$/.exec(id ?? "") ?? [];
+  return log && n ? { log, n: Number(n) } : null;
+}
+
 /** True when `value` is the auto-review's `{denied: true}` block. */
 function isDenial(value: unknown): value is { denied: true } {
   return typeof value === "object" && value !== null && (value as { denied?: unknown }).denied === true;
@@ -546,6 +566,7 @@ export function dispatchGeneralistEvent(
         ...(typeof data.user_message_id === "number" ? { user_message_id: data.user_message_id } : {}),
         ...(text(data.from_device) ? { from_device: text(data.from_device) } : {}),
         ...(data.after_wake === true ? { after_wake: true } : {}),
+        ...(typeof data.turn_id === "string" ? { turn_id: data.turn_id } : {}),
         ...savedTimes(data),
       });
       break;

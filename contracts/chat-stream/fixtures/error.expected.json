@@ -1,0 +1,91 @@
+{
+  "user_message": "Fix the test",
+  "checkpoints": [
+    {
+      "after_events": 5,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-error",
+          "title": "Fix the test"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Fix the test"
+          },
+          {
+            "role": "assistant",
+            "text": "I start.",
+            "tools": [
+              {
+                "id": "g1",
+                "tool": "read_file",
+                "status": "running",
+                "arguments": {
+                  "path": "add.py"
+                }
+              }
+            ],
+            "todos": {
+              "steps": [
+                {
+                  "step": "Fix",
+                  "status": "in_progress"
+                }
+              ]
+            }
+          }
+        ],
+        "approvals": [
+          {
+            "id": "g1",
+            "tool": "read_file",
+            "arguments": {
+              "path": "add.py"
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "transcript": {
+    "state": "error",
+    "error_code": "capacity",
+    "conversation": {
+      "id": "c-error",
+      "title": "Fix the test"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Fix the test"
+      },
+      {
+        "role": "assistant",
+        "text": "I start.",
+        "tools": [
+          {
+            "id": "g1",
+            "tool": "read_file",
+            "status": "error",
+            "arguments": {
+              "path": "add.py"
+            }
+          }
+        ],
+        "todos": {
+          "steps": [
+            {
+              "step": "Fix",
+              "status": "in_progress"
+            }
+          ],
+          "cut_short": true
+        }
+      }
+    ]
+  }
+}
