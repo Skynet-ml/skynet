@@ -229,7 +229,9 @@ class PhoneComputer(BaseModel):
     id: str | None = None
     pairing_id: str | None = Field(default=None, description="Id of the pairing of this phone.")
     platform: str | None = Field(default=None, description="`mac` or `windows`.")
-    enabled: bool | None = Field(default=None, description="Whether phone control is on.")
+    enabled: bool | None = Field(
+        default=None, description="Whether phone control is on. False for a computer that signed out."
+    )
     last_seen_at: datetime | None = None
 
 
@@ -249,8 +251,8 @@ class ComputerWithPhones(BaseModel):
     enabled: bool = Field(description="Whether phone control is on. False for a computer that signed out.")
     signed_out: bool = Field(description="True when the sign-in of the computer ended.")
     removed: bool = Field(
-        description="True when the computer was removed, or has a new key. It comes only with phones that it did not "
-        "delete yet, for 24 hours at most, and nobody can remove it again."
+        description="True when the computer was removed, or has a new key. It comes only with phones whose "
+        "removal it did not confirm, for 24 hours at most, and nobody can remove it again."
     )
     last_seen_at: datetime
     phones: list[PairedPhone]
@@ -300,10 +302,10 @@ def _require_phone(user: AuthenticatedUser) -> str:
         The link of the phone session.
 
     Raises:
-        DomainError: 403 ``remote.phone_required``.
+        DomainError: 403 ``auth.phone_session_required``.
     """
     if not user.phone or user.link_id is None:
-        raise DomainError("remote.phone_required", status=403)
+        raise DomainError("auth.phone_session_required", status=403)
     return user.link_id
 
 
@@ -506,11 +508,13 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
             The full row of a paired computer, and only the name of each other one.
 
         Raises:
-            DomainError: 403 ``remote.phone_required`` for each other caller.
+            DomainError: 403 ``auth.phone_session_required`` for each other caller.
         """
         link_id = _require_phone(user)
+        now = datetime.now(UTC)
         with Session(job_store.engine) as session:
-            rows = registry.phone_computers(session, user.username, link_id, datetime.now(UTC))
+            signed_out = registry.signed_out_computers(session, user.username, now)
+            rows = registry.phone_computers(session, user.username, link_id, now)
             return [
                 PhoneComputer(name=row.name, removal_id=row.removal_id, paired=False)
                 if pairing is None
@@ -521,7 +525,7 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
                     id=row.id,
                     pairing_id=pairing,
                     platform=row.platform,
-                    enabled=row.enabled,
+                    enabled=row.enabled and row.id not in signed_out,
                     last_seen_at=as_utc(row.last_seen_at),
                 )
                 for row, pairing in rows
