@@ -1,0 +1,201 @@
+import Foundation
+import Testing
+
+@testable import SkynetCore
+
+/// The list route of the server: newest first, one status filter, offset pages.
+@MainActor
+final class FakeRunTable {
+    struct Row {
+        var id: String
+        var status = "success"
+        var role: String?
+        var pausable = false
+        var username = "dana"
+    }
+
+    var rows: [Row]
+    var isOnline = true
+
+    init(_ count: Int) {
+        rows = (0..<count).map { Row(id: "r\($0)") }
+    }
+
+    func answer(_ request: RunsRequest) -> RunsResponse? {
+        guard isOnline else { return nil }
+        let query = URLComponents(string: request.target)!.queryItems ?? []
+        func value(_ name: String) -> String? { query.first { $0.name == name }?.value }
+        let limit = min(50, Int(value("limit")!)!)
+        let offset = Int(value("offset")!)!
+        let all = rows.filter { value("status") == nil || $0.status == value("status") }
+        let items = all.dropFirst(offset).prefix(limit).map {
+            #"{"optimization_id":"\#($0.id)","name":"Run \#($0.id)","status":"\#($0.status)","pausable":\#($0.pausable),"username":"\#($0.username)","role":\#($0.role.map { "\"\($0)\"" } ?? "null")}"#
+        }
+        return .ok(#"{"items":[\#(items.joined(separator: ","))],"total":\#(all.count),"limit":\#(limit),"offset":\#(offset)}"#)
+    }
+}
+
+@MainActor
+struct RunListModelTests {
+    let server = FakeRunsServer()
+    let clock = FakeClock()
+
+    private func model(_ table: FakeRunTable) -> RunListModel {
+        server.answer = { table.answer($0) }
+        return RunListModel(connection: server, me: "dana", pace: clock.pace)
+    }
+
+    private func ids(_ model: RunListModel) -> [String] { model.state.runs.map(\.id) }
+
+    @Test(arguments: [1, 3, 30])
+    func pagesHaveNoRepeatWhenNewRunsArrive(newRuns: Int) async {
+        let table = FakeRunTable(60)
+        let model = model(table)
+        await model.refresh()
+        #expect(model.state.runs.count == 25)
+        let new = (0..<newRuns).map { "new\($0)" }
+        table.rows.insert(contentsOf: new.map { .init(id: $0) }, at: 0)
+        while !model.state.hasAllRuns {
+            model.loadMore()
+            await eventually("load ends") { !model.state.isLoading }
+        }
+        let old = (0..<60).map { "r\($0)" }
+        #expect(ids(model).filter { $0.hasPrefix("r") } == old)
+        #expect(Set(ids(model)).count == ids(model).count)
+        await model.refresh()
+        #expect(ids(model) == new + old)
+    }
+
+    @Test func aRemovedRunMakesNoGap() async {
+        let table = FakeRunTable(60)
+        let model = model(table)
+        await model.refresh()
+        table.rows.removeFirst(3)
+        model.loadMore()
+        await eventually("more runs") { model.state.runs.count > 25 }
+        #expect(ids(model) == (3..<(3 + model.state.runs.count)).map { "r\($0)" })
+    }
+
+    @Test func theRequestNamesThePersonAndNeverAsksForSharedRuns() async {
+        let table = FakeRunTable(2)
+        table.rows.append(.init(id: "shared", role: "editor", username: "noa"))
+        table.rows.append(.init(id: "other", username: "noa"))
+        let model = model(table)
+        await model.refresh()
+        #expect(server.requests == ["GET /optimizations?limit=25&offset=0&username=dana"])
+        #expect(ids(model) == ["r0", "r1"])
+    }
+
+    @Test func theFilterGoesToTheServer() async {
+        let table = FakeRunTable(40)
+        table.rows[39].status = "failed"
+        let model = model(table)
+        await model.refresh()
+        model.setFilter(.failed)
+        await eventually("filtered") { ids(model) == ["r39"] && !model.state.isLoading }
+        #expect(server.requests.last?.contains("status=failed") == true)
+    }
+
+    @Test func aLateAnswerOfAnOldFilterIsDropped() async {
+        let table = FakeRunTable(3)
+        table.rows[2].status = "failed"
+        let gate = Gate()
+        server.answer = { request in
+            let answer = table.answer(request)
+            if !request.target.contains("status=") { await gate.pass() }
+            return answer
+        }
+        let model = RunListModel(connection: server, me: "dana", pace: clock.pace)
+        model.start()
+        await eventually("first request") { gate.isReached }
+        model.setFilter(.failed)
+        await eventually("filtered") { ids(model) == ["r2"] }
+        gate.open()
+        await settle()
+        #expect(model.state.held.map(\.id) == ["r2"])
+    }
+
+    @Test func aSearchReadsTheRestOfTheList() async {
+        let model = model(FakeRunTable(120))
+        await model.refresh()
+        model.setSearch("RUN R119")
+        await eventually("found") { ids(model) == ["r119"] }
+        await eventually("complete") { model.state.hasAllRuns }
+        model.setSearch("  ")
+        #expect(model.state.runs.count == 120)
+    }
+
+    @Test func theListFollowsActiveRuns() async {
+        let table = FakeRunTable(3)
+        table.rows[0].status = "running"
+        let model = model(table)
+        model.start()
+        await eventually("stream") { server.open("/optimizations/stream").count == 1 }
+        let tick = #"{"active_jobs":[{"optimization_id":"r0","status":"running","name":"Run r0"}],"active_count":1}"#
+        server.streams[0].send("message", tick)
+        await eventually("reload after the first tick") { server.requests.count == 2 }
+        await eventually("load ends") { !model.state.isLoading }
+        server.streams[0].send("message", tick)
+        await settle()
+        #expect(server.requests.count == 2)
+        table.rows[0].pausable = true
+        clock.time.advance(11)
+        server.streams[0].send("message", tick)
+        await eventually("quiet reload") { model.state.runs[0].controls.contains(.pause) }
+        table.rows[0].status = "success"
+        server.streams[0].send("idle", #"{"active_count":0}"#)
+        await eventually("ended") { model.state.runs[0].status == .success }
+        model.stop()
+        await eventually("closed") { server.open("stream").isEmpty }
+    }
+
+    @Test func offlineKeepsTheRunsAndTurnsControlsOff() async {
+        let table = FakeRunTable(2)
+        table.rows[0].status = "running"
+        let model = model(table)
+        await model.refresh()
+        #expect(model.state.controls(for: model.state.runs[0]) == [.cancel])
+        table.isOnline = false
+        await model.refresh()
+        #expect(ids(model) == ["r0", "r1"])
+        #expect(model.state.phase == .ready)
+        #expect(model.state.isOffline)
+        #expect(model.state.controls(for: model.state.runs[0]).isEmpty)
+    }
+
+    @Test func aFailedFirstLoadCanTryAgain() async {
+        let table = FakeRunTable(1)
+        table.isOnline = false
+        let model = model(table)
+        await model.refresh()
+        #expect(model.state.phase == .failed(.unreachable))
+        table.isOnline = true
+        await model.refresh()
+        #expect(model.state.phase == .ready)
+        #expect(!model.state.isOffline)
+    }
+
+    @Test func aControlNeedsConfirmationAndReloads() async {
+        let table = FakeRunTable(2)
+        table.rows[0].status = "running"
+        server.answer = { request in
+            if request.method == .post {
+                table.rows[0].status = "cancelled"
+                return .ok(#"{"optimization_id":"r0","status":"cancelled"}"#)
+            }
+            return table.answer(request)
+        }
+        let model = RunListModel(connection: server, me: "dana", pace: clock.pace)
+        await model.refresh()
+        model.ask(.pause, for: model.state.runs[0])
+        #expect(model.state.prompt == nil)
+        model.ask(.cancel, for: model.state.runs[0])
+        #expect(model.state.prompt?.control == .cancel)
+        #expect(!server.requests.contains { $0.hasPrefix("POST") })
+        await model.confirmPrompt()
+        #expect(server.requests.contains("POST /optimizations/r0/cancel"))
+        #expect(model.state.runs[0].status == .cancelled)
+        #expect(model.state.busyRunID == nil)
+        #expect(model.state.notice == nil)
+    }
+}
