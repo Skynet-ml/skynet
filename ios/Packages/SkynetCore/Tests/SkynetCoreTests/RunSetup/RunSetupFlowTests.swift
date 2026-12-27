@@ -121,6 +121,15 @@ struct RunSetupFlowTests {
         #expect(try await flow.agentFields(Self.chat())?["optimizer_choice"] == .string("auto"))
     }
 
+    /// The metric is in the repository, so the server cannot read it without the connection.
+    @Test func anExpiredConnectionThatHidesTheMetricGoesBackToGitHub() async {
+        let flow = await atGoal()
+        server.hasDraftMetric = false
+        server.repositoryError = "connectors.expired"
+        flow.openReview()
+        await setupEventually("the flow asks for GitHub") { flow.state.step == .connect }
+    }
+
     /// The person can disconnect GitHub on another device after the start.
     @Test func anOpenStartNeedsNoGitHub() async {
         server.isGitHubConnected = false

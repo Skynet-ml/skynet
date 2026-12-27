@@ -135,19 +135,57 @@ struct RunSetupReviewTests {
             ])
     }
 
+    /// The rule of the server: a clear refusal stops each run, and another error only a run whose metric it hides.
     @Test(arguments: [
-        ("connectors.not_found", RunSetupProblem.notFound), ("connectors.unreachable", .other(status: 0)),
-        ("connectors.expired", .gitHubNeeded),
+        ("connectors.not_found", RunSetupProblem.notFound, true), ("connectors.rejected", .other(status: 0), true),
+        ("connectors.expired", .gitHubNeeded, false), ("connectors.reconnect_required", .gitHubNeeded, false),
+        ("connectors.unreachable", .other(status: 0), false), ("connectors.rate_limited", .other(status: 0), false),
     ])
-    func aRepositoryThatCannotBeReadBlocksTheStart(code: String, problem: RunSetupProblem) async {
-        server.repositoryError = code
-        let model = model()
-        var asked = 0
-        model.onNeedsGitHub = { asked += 1 }
-        await open(model)
-        #expect(model.state.blockers == [.repository(problem)])
-        #expect(!model.state.canStart)
-        #expect((asked > 0) == (problem == .gitHubNeeded))
+    func anErrorOfTheRepositoryStopsWhatItStopsOnTheServer(
+        code: String, problem: RunSetupProblem, isRefusal: Bool
+    ) async {
+        for (hasDraftMetric, hasGoal) in [(true, true), (true, false), (false, true), (false, false)] {
+            server.repositoryError = code
+            server.hasDraftMetric = hasDraftMetric
+            server.missing = hasGoal ? [] : ["task_objective"]
+            let model = model()
+            var asked = 0
+            model.onNeedsGitHub = { asked += 1 }
+            await open(model)
+            let blocks = isRefusal || !hasDraftMetric
+            // Nobody read the metric, so it is not missing.
+            var blockers: [RunSetupBlocker] = hasGoal ? [] : [.missing(.goal)]
+            if blocks { blockers.append(.repository(problem)) }
+            #expect(model.state.blockers == blockers)
+            #expect(model.state.canStart == (!blocks && hasGoal))
+            #expect((asked > 0) == (blocks && problem == .gitHubNeeded))
+            model.close()
+        }
+    }
+
+    /// The server reads no repository for these setups, so it cannot know whether the metric is there.
+    @Test func aMetricThatNobodyLookedForIsNotMissing() async {
+        server.hasDraftMetric = false
+        for name in ["typed_secrets", "local_folder"] {
+            server.unsupported = [name]
+            let model = await opened()
+            #expect(model.state.missing.isEmpty)
+            #expect(model.state.onComputer.count == 1 && !model.state.canStart)
+            model.close()
+        }
+        server.unsupported = []
+        for name in ["commit", "repository"] {
+            server.missing = [name]
+            let model = await opened()
+            #expect(model.state.blockers == [.missing(.repository)])
+            model.close()
+        }
+    }
+
+    /// The server knows no other reason, or one that this version does not know.
+    @Test func aSetupThatIsNotReadyNeverStarts() throws {
+        let review = try RunSetupContract.review(SetupJSON(["revision": 1, "ready": false]))
+        #expect(review.repositoryProblem == .other(status: 0))
     }
 
     @Test func aReviewWithUnknownPartsStillReads() throws {

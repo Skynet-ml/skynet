@@ -33,6 +33,8 @@ final class FakeSetupServer: RunSetupConnection {
     var missing: [String] = []
     var unsupported: [String] = []
     var repositoryError: String?
+    /// Without one, the metric is `metric.py` of the repository, and the server must read it.
+    var hasDraftMetric = true
     var secrets: [[String: Any]] = []
     var limit: Int? = 300
     var balance = 1000
@@ -102,6 +104,7 @@ final class FakeSetupServer: RunSetupConnection {
     private func submit(_ request: RunSetupRequest, _ body: SetupJSON) -> RunSetupResponse {
         if let id = runs[request.idempotencyKey!] { return .ok(["optimization_id": id]) }
         if body["revision"].int != revision { return .error(409, "wizard.setup_draft.changed") }
+        if let repositoryError, repositoryBlocks { return .error(409, repositoryError) }
         if balance <= 0 { return .error(402, "billing.insufficient_funds") }
         let usesKey = body["payments"].array!.contains { $0["token_source"].string == "byok" }
         if usesKey, !keyWorks { return .error(400, "billing.byok_missing_connection") }
@@ -126,6 +129,22 @@ final class FakeSetupServer: RunSetupConnection {
         ]
     }
 
+    /// `load_run_setup`: the server reads no repository for a setup with an unsupported part or a wrong name, and
+    /// then it lists a metric of the repository as missing.
+    private var allMissing: [String] {
+        let isUnread =
+            repositoryError != nil || unsupported.contains { $0 != "repository_secrets" }
+            || !Set(missing).isDisjoint(with: ["repository", "commit"])
+        return isUnread && !hasDraftMetric ? ["metric_code"] + missing : missing
+    }
+
+    /// `RunSetup.repository_blocks`
+    private var repositoryBlocks: Bool {
+        guard let repositoryError else { return false }
+        return ["connectors.not_found", "connectors.rejected"].contains(repositoryError)
+            || allMissing.contains("metric_code")
+    }
+
     /// The exact shape of `SetupReviewResponse` (SKY-1718).
     private var review: [String: Any] {
         let credit: [String: Any] = ["token_source": "managed", "byok_provider": NSNull()]
@@ -134,7 +153,7 @@ final class FakeSetupServer: RunSetupConnection {
         let main: [String: Any] = [
             "role": "reflection_model", "name": model, "current": payment, "choices": choices,
         ]
-        let isReady = missing.isEmpty && unsupported.isEmpty && repositoryError == nil
+        let isReady = allMissing.isEmpty && unsupported.isEmpty && !repositoryBlocks
         return [
             "conversation_id": "chat-1", "revision": revision, "name": "", "goal": "Make the parser faster",
             "background": "", "repository": "octo/parser", "repo_provider": "github", "branch": "main", "commit": "",
@@ -148,7 +167,7 @@ final class FakeSetupServer: RunSetupConnection {
                 "input_fields": ["text"], "expected_field": "answer",
             ],
             "engine": engine, "sandbox_provider": NSNull(), "models": [main] + otherModels, "secrets": secrets,
-            "is_private": true, "max_cost_cents": limit ?? NSNull(), "missing": missing, "unsupported": unsupported,
+            "is_private": true, "max_cost_cents": limit ?? NSNull(), "missing": allMissing, "unsupported": unsupported,
             "repository_error": repositoryError ?? NSNull(), "ready": isReady,
         ]
     }

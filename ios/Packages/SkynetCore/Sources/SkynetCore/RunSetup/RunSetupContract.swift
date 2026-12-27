@@ -19,8 +19,9 @@ enum RunSetupContract {
                 choices: (model["choices"].array ?? []).compactMap { payment($0) })
         }
         let secrets = json["secrets"].array ?? []
-        let missing = json["missing"].strings.map { RunSetupField($0) }
-        var parts = json["unsupported"].strings.map { RunSetupDesktopPart($0) }
+        var missing = json["missing"].strings.map { RunSetupField($0) }
+        let unsupported = json["unsupported"].strings
+        var parts = unsupported.map { RunSetupDesktopPart($0) }
         if missing.contains(.localFolder) { parts.append(.localFolder) }
         parts += secrets.compactMap { secret in
             guard let name = secret["name"].text else { return nil }
@@ -31,7 +32,17 @@ enum RunSetupContract {
             }
         }
         let metric = json["metric"], inputs = json["inputs"]
+        // The rule of `RunSetup.repository_blocks`. For another error, `ready` can be false only for another reason.
+        let repositoryError = json["repository_error"].string
+        let repositoryBlocks = repositoryError.map { refusals.contains($0) || missing.contains(.metric) } ?? false
         let hasIssue = !missing.isEmpty || !parts.isEmpty
+        // The server reads no repository after an error, and none for a setup with one of these problems. Then it
+        // also lists a metric as missing that can be in the repository.
+        if repositoryError != nil || missing.contains(.repository)
+            || unsupported.contains(where: { $0 != "repository_secrets" })
+        {
+            missing.removeAll { $0 == .metric }
+        }
         return RunSetupReview(
             revision: revision,
             goal: json["goal"].text,
@@ -48,11 +59,11 @@ enum RunSetupContract {
             models: models,
             missing: unique(missing),
             desktopParts: unique(parts),
-            isReadOnlyHere: json["unsupported"].strings.contains("typed_secrets"),
+            isReadOnlyHere: unsupported.contains("typed_secrets"),
             savedSecretIDs: secrets.compactMap { $0["saved_secret_id"].text },
-            // The host's error stops the run only when nothing else explains why the setup is not ready.
-            repositoryProblem: ready || hasIssue
-                ? nil : RunSetupProblem(.refused(status: 0, code: json["repository_error"].string)),
+            // Also for a setup that is not ready with no reason that this version knows.
+            repositoryProblem: !ready && (repositoryBlocks || !hasIssue)
+                ? RunSetupProblem(.refused(status: 0, code: repositoryError)) : nil,
             limitCents: json["max_cost_cents"].int)
     }
 
@@ -100,6 +111,8 @@ enum RunSetupContract {
 
     // MARK: Error codes
 
+    /// The host says that the repository is not there, or that Skynet may not read it.
+    private static let refusals: Set<String> = ["connectors.not_found", "connectors.rejected"]
     /// The setup is not the one that the person saw: another revision, other models or other secrets.
     static let changed: Set<String> = [
         "wizard.setup_draft.changed", "wizard.setup_draft.payments", "wizard.setup_draft.secrets",
