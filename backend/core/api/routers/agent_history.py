@@ -1414,12 +1414,15 @@ def _message_page(
         if after is None:
             raise DomainError("agent.conversation.message_not_found", status=404)
         query = query.where(place < (after.created_at, after.id))
-    found = session.scalars(query.order_by(*newest_first).limit(limit + 1)).all()
-    msgs = list(reversed(found[:limit]))
+    msgs = list(reversed(session.scalars(query.order_by(*newest_first).limit(limit)).all()))
+    has_more = False
     # The page can start inside a turn, whose first row holds the calls of its lost reply.
     before: Sequence[Any] = ()
-    if len(found) > limit:
+    if msgs:
         older = place < (msgs[0].created_at, msgs[0].id)
+        # Only the id: a reply can hold megabytes of tool results.
+        has_more = session.scalar(select(AgentMessageModel.id).where(*shown, older).limit(1)) is not None
+    if has_more:
         turn = session.execute(
             select(AgentMessageModel.created_at, AgentMessageModel.id)
             .where(*shown, older, _starts_turn())
@@ -1432,7 +1435,7 @@ def _message_page(
             ).all()
     lost = unanswered_helpers([*before, *msgs, *([after] if after is not None else [])])
     page_lost = {index - len(before): calls for index, calls in lost.items() if 0 < index - len(before) <= len(msgs)}
-    return msgs, page_lost, len(found) > limit
+    return msgs, page_lost, has_more
 
 
 def conversation_detail(
