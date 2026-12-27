@@ -886,6 +886,31 @@ async def test_a_submit_during_the_turn_is_not_undone_by_a_later_write(phone: _P
 
 
 @pytest.mark.usefixtures("no_embed")
+async def test_a_phone_submits_during_its_turn(phone: _Phone) -> None:
+    """The turn's lease does not stop the reviewed revision, and the turn then writes nothing back."""
+    code = "def score(repo_path, case=None):\n    return 1.0\n"
+    files = {"workspace_files": {"src/a.py": "A = 1"}, "ascent_toml": _CONTRACT, "workspace_base": "a" * 40}
+    payments = [{"role": "reflection_model", "token_source": "managed"}]
+    answers: list[Any] = []
+
+    def submit() -> None:
+        """Review the setup and start the run while the turn holds the lease."""
+        assert phone.setup.row_of("phone-chat", ALICE).lock_client_id == setup_draft.PHONE_TURN_CLIENT_ID
+        review = phone.call("GET", f"{_DRAFT}/review", params=_CHAT).json()
+        body = {**_CHAT, "revision": review["revision"], "max_cost_cents": 20, "payments": payments}
+        for revision in (review["revision"] - 1, review["revision"]):
+            sent = {**body, "revision": revision}
+            headers = {"Idempotency-Key": f"k-{revision}"}
+            answers.append(phone.call("POST", f"{_DRAFT}/submit", json=sent, headers=headers))
+
+    results = await _turn(phone, _PATCH, {"metric_code": code}, files, submit, {"task_background": "Later."})
+    assert (answers[0].status_code, _code(answers[0])) == (409, "wizard.setup_draft.changed")
+    assert answers[1].status_code == 201, answers[1].text
+    assert "setup_draft" not in results[-1]
+    assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
+
+
+@pytest.mark.usefixtures("no_embed")
 async def test_a_failed_save_does_not_stop_the_turn(phone: _Phone, monkeypatch: pytest.MonkeyPatch) -> None:
     """The phone still gets the patch, with no mark that the server saved it."""
 
