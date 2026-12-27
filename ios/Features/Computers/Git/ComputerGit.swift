@@ -1,0 +1,396 @@
+import Foundation
+import Observation
+
+/// The Git panel of one computer chat: the status of the folder, and the writes that the person confirms.
+///
+/// Each write starts with `ask` and goes out only from `confirm`. Nothing here sends a write again.
+@MainActor
+@Observable
+final class ComputerGit {
+    /// What the person must confirm. It keeps the state of the folder that was on the screen.
+    struct Question: Identifiable, Equatable {
+        let computerName: String
+        let folderName: String
+        let seen: ComputerGitSeen
+        let actions: [ComputerGitAction]
+
+        var id: [ComputerGitAction] { actions }
+    }
+
+    struct Step: Equatable {
+        enum State: Equatable {
+            case waiting
+            case running
+            case done
+            case failed(ComputerGitProblem)
+        }
+
+        let action: ComputerGitAction
+        fileprivate(set) var state: State
+    }
+
+    struct PullRequestDraft: Equatable {
+        var title = ""
+        var text = ""
+        /// `nil` until the person changes it: the default branch.
+        var base: String?
+        var isDraft = true
+    }
+
+    /// The panel and its button show only when this is true.
+    private(set) var isAllowed: Bool
+    /// `nil` until the first status is here. A failed load keeps the last one.
+    private(set) var status: ComputerGitStatus?
+    private(set) var statusProblem: ComputerGitProblem?
+    private(set) var pullRequest: ComputerGitPullRequest?
+    private(set) var pullRequestProblem: ComputerGitProblem?
+    private(set) var branches: [String]?
+    private(set) var branchesProblem: ComputerGitProblem?
+
+    private(set) var question: Question?
+    /// The steps of the last write. They stay until the person closes them or starts another write.
+    private(set) var steps: [Step] = []
+    private(set) var isWriting = false
+
+    var message = ""
+    var pullRequestDraft = PullRequestDraft()
+    var branchSearch = ""
+    /// The files that the person switched off.
+    private var leftOut: Set<String> = []
+    private var typedBranch: String?
+
+    @ObservationIgnored private let computerName: String
+    @ObservationIgnored private let chatTitle: String
+    @ObservationIgnored private let commands: any ComputerGitCommanding
+    @ObservationIgnored private let confirming: any ComputerGitConfirming
+    /// Only the answer to the newest read counts.
+    @ObservationIgnored private var statusRead = 0
+    @ObservationIgnored private var branchesRead = 0
+    /// The commit that the last write made.
+    @ObservationIgnored private var newCommit: String?
+
+    init(
+        computerName: String, chatTitle: String, isAllowed: Bool, commands: any ComputerGitCommanding,
+        confirming: any ComputerGitConfirming
+    ) {
+        self.computerName = computerName
+        self.chatTitle = chatTitle
+        self.isAllowed = isAllowed
+        self.commands = commands
+        self.confirming = confirming
+    }
+
+    // MARK: - Reading
+
+    /// Call it when the computer sends new limits.
+    func limitsChanged(isAllowed: Bool) {
+        self.isAllowed = isAllowed
+        guard !isAllowed else { return }
+        statusRead += 1
+        branchesRead += 1
+        status = nil
+        statusProblem = nil
+        pullRequest = nil
+        pullRequestProblem = nil
+        branches = nil
+        branchesProblem = nil
+        question = nil
+    }
+
+    /// Reads the status and the pull request. Call it again when a turn of the agent starts or ends.
+    func load() async {
+        guard isAllowed else { return }
+        statusRead += 1
+        let read = statusRead
+        do {
+            let status = try await commands.status()
+            guard read == statusRead else { return }
+            show(status)
+        } catch {
+            guard read == statusRead else { return }
+            statusProblem = readProblem(error)
+            return
+        }
+        await loadPullRequest(read)
+    }
+
+    func loadBranches() async {
+        guard isAllowed else { return }
+        branchesRead += 1
+        let read = branchesRead
+        do {
+            let branches = try await commands.branches()
+            guard read == branchesRead else { return }
+            self.branches = branches
+            branchesProblem = nil
+        } catch {
+            guard read == branchesRead else { return }
+            branchesProblem = readProblem(error)
+        }
+    }
+
+    private func loadPullRequest(_ read: Int) async {
+        guard let status, status.isOnGitHub, !status.isDefaultBranch, let branch = status.branch else {
+            pullRequest = nil
+            pullRequestProblem = nil
+            return
+        }
+        do {
+            let pullRequest = try await commands.pullRequest(of: branch)
+            guard read == statusRead else { return }
+            self.pullRequest = pullRequest
+            pullRequestProblem = nil
+        } catch {
+            guard read == statusRead else { return }
+            pullRequestProblem = readProblem(error)
+        }
+    }
+
+    private func show(_ status: ComputerGitStatus) {
+        if status.branch != self.status?.branch || status.remote != self.status?.remote {
+            pullRequest = nil
+            pullRequestProblem = nil
+        }
+        self.status = status
+        statusProblem = nil
+    }
+
+    private func readProblem(_ error: any Error) -> ComputerGitProblem {
+        let problem = ComputerGitProblem(error)
+        if problem == .notAllowed { limitsChanged(isAllowed: false) }
+        return problem
+    }
+
+    // MARK: - What the person can do
+
+    /// Why every write is closed now.
+    var writeProblem: ComputerGitProblem? {
+        if !isAllowed { return .notAllowed }
+        guard let status, statusProblem == nil else { return .oldStatus }
+        return status.isAgentWorking ? .agentWorks : nil
+    }
+
+    var pushProblem: ComputerGitProblem? {
+        directWriteProblem ?? remoteProblem ?? (status?.ahead == 0 ? .nothingToPush : nil)
+    }
+
+    var pullProblem: ComputerGitProblem? {
+        if let problem = writeProblem ?? remoteProblem { return problem }
+        if status?.branch == nil { return .noBranch }
+        return status?.behind == nil ? .notPushed : nil
+    }
+
+    var pullRequestBlock: ComputerGitProblem? {
+        if let problem = directWriteProblem ?? remoteProblem { return problem }
+        if status?.isOnGitHub == false { return .notOnGitHub }
+        return status?.ahead == 0 ? nil : .notPushed
+    }
+
+    /// The folder is on the default branch or on no branch, so a commit needs a new branch first.
+    var needsNewBranch: Bool { status.map { $0.isDefaultBranch || $0.branch == nil } ?? false }
+
+    private var directWriteProblem: ComputerGitProblem? {
+        if let writeProblem { return writeProblem }
+        if status?.branch == nil { return .noBranch }
+        return status?.isDefaultBranch == true ? .defaultBranch : nil
+    }
+
+    private var remoteProblem: ComputerGitProblem? { status?.remote == nil ? .noRemote : nil }
+
+    // MARK: - Commit
+
+    var chosenFiles: [ComputerGitChosenFile] {
+        (status?.files ?? []).compactMap { file in
+            guard isChosen(file), let hash = file.hash else { return nil }
+            return ComputerGitChosenFile(path: file.path, hash: hash)
+        }
+    }
+
+    var canCommit: Bool {
+        !isWriting && directWriteProblem == nil && !chosenFiles.isEmpty && !trimmed(message).isEmpty
+    }
+
+    var canCommitAndPush: Bool { canCommit && remoteProblem == nil }
+
+    func isChosen(_ file: ComputerGitFile) -> Bool { !file.isPrivate && !leftOut.contains(file.path) }
+
+    func choose(_ file: ComputerGitFile, _ isChosen: Bool) {
+        if isChosen { leftOut.remove(file.path) } else { leftOut.insert(file.path) }
+    }
+
+    func askToCommit(andPush: Bool) {
+        guard andPush ? canCommitAndPush : canCommit else { return }
+        ask([.commit(message: trimmed(message), files: chosenFiles)] + (andPush ? [.push] : []))
+    }
+
+    // MARK: - Branches
+
+    /// The name of the new branch: a suggestion until the person types.
+    var newBranch: String {
+        get { typedBranch ?? ComputerGitBranchName.suggestion(for: chatTitle, existing: branches ?? []) }
+        set { typedBranch = newValue }
+    }
+
+    var canMakeBranch: Bool {
+        !isWriting && writeProblem == nil && ComputerGitBranchName.isValid(newBranch)
+            && branches?.contains(newBranch) != true
+    }
+
+    var foundBranches: [String] {
+        let search = trimmed(branchSearch)
+        return (branches ?? []).filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }
+    }
+
+    func canSwitch(to branch: String) -> Bool { !isWriting && writeProblem == nil && branch != status?.branch }
+
+    func askToMakeBranch() {
+        if canMakeBranch { ask([.makeBranch(newBranch)]) }
+    }
+
+    func askToSwitch(to branch: String) {
+        if canSwitch(to: branch) { ask([.switchBranch(branch)]) }
+    }
+
+    // MARK: - Remote
+
+    var canPush: Bool { !isWriting && pushProblem == nil }
+    var canPull: Bool { !isWriting && pullProblem == nil }
+
+    /// The last write made a commit that the remote does not have.
+    var canPushAgain: Bool {
+        guard canPush, let newCommit, newCommit == status?.commit, let last = steps.last, last.action == .push,
+            case .failed = last.state
+        else { return false }
+        return true
+    }
+
+    /// The commit exists, also when the push after it did not work.
+    var hasCommitWithoutPush: Bool {
+        guard newCommit != nil, let last = steps.last, last.action == .push, case .failed = last.state else {
+            return false
+        }
+        return true
+    }
+
+    var pullRequestBase: String {
+        get { pullRequestDraft.base ?? status?.defaultBranch ?? "" }
+        set { pullRequestDraft.base = newValue }
+    }
+
+    var canOpenPullRequest: Bool {
+        !isWriting && pullRequestBlock == nil && pullRequest?.state != .open
+            && !trimmed(pullRequestDraft.title).isEmpty && ComputerGitBranchName.isValid(pullRequestBase)
+            && pullRequestBase != status?.branch
+    }
+
+    func askToPush() {
+        if canPush { ask([.push]) }
+    }
+
+    func askToPull() {
+        if canPull { ask([.pull]) }
+    }
+
+    func askToOpenPullRequest() {
+        guard canOpenPullRequest else { return }
+        ask([
+            .openPullRequest(
+                title: trimmed(pullRequestDraft.title), text: trimmed(pullRequestDraft.text), base: pullRequestBase,
+                isDraft: pullRequestDraft.isDraft)
+        ])
+    }
+
+    // MARK: - Writing
+
+    private func ask(_ actions: [ComputerGitAction]) {
+        guard let status else { return }
+        question = Question(
+            computerName: computerName, folderName: status.folderName, seen: ComputerGitSeen(status), actions: actions)
+    }
+
+    func cancel() { question = nil }
+
+    func closeSteps() {
+        guard !isWriting else { return }
+        steps = []
+    }
+
+    /// Does the steps of the question. A step that fails ends the write, and the steps after it do not start.
+    func confirm() async {
+        guard let question, !isWriting else { return }
+        self.question = nil
+        let isPushOfNewCommit = question.actions == [.push] && question.seen.commit == newCommit
+        if !isPushOfNewCommit { newCommit = nil }
+        steps = question.actions.map { Step(action: $0, state: .waiting) }
+        isWriting = true
+        var seen = question.seen
+        var isSent = false
+        for index in steps.indices {
+            // The agent can start, and the limits can change, while a question or Face ID is open.
+            if let writeProblem {
+                fail(index, writeProblem)
+                break
+            }
+            steps[index].state = .running
+            let action = steps[index].action
+            do {
+                try await confirming.confirm(action, seen: seen)
+            } catch {
+                if case ComputerGitConfirmError.noPasscode = error {
+                    fail(index, .noPasscode)
+                } else {
+                    fail(index, .notConfirmed)
+                }
+                break
+            }
+            guard isAllowed else {
+                fail(index, .notAllowed)
+                break
+            }
+            isSent = true
+            do {
+                let result = try await commands.run(action, seen: seen)
+                try finish(action, result)
+                steps[index].state = .done
+                if case .committed(let commit) = result { seen.commit = commit }
+            } catch {
+                fail(index, ComputerGitProblem(error))
+                if case ComputerGitError.refused(.changed(let status)) = error, isAllowed {
+                    // An older read must not replace the status that came with the answer.
+                    statusRead += 1
+                    show(status)
+                }
+                if case ComputerGitError.refused(.notAllowed) = error { limitsChanged(isAllowed: false) }
+                break
+            }
+        }
+        if isSent {
+            await load()
+            if branches != nil { await loadBranches() }
+        }
+        isWriting = false
+    }
+
+    private func fail(_ index: Int, _ problem: ComputerGitProblem) { steps[index].state = .failed(problem) }
+
+    /// Takes the result of a step and empties its form.
+    private func finish(_ action: ComputerGitAction, _ result: ComputerGitResult) throws {
+        switch (action, result) {
+        case (.commit, .committed(let commit)):
+            newCommit = commit
+            message = ""
+        case (.makeBranch, .done):
+            typedBranch = nil
+        case (.openPullRequest, .opened(let opened)):
+            pullRequest = opened
+            pullRequestDraft = PullRequestDraft()
+        case (.switchBranch, .done), (.pull, .done), (.push, .done):
+            break
+        default:
+            // The answer does not fit the command, so its result is not known.
+            throw ComputerGitError.answerLost
+        }
+    }
+
+    private func trimmed(_ text: String) -> String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+}

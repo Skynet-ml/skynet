@@ -1,0 +1,73 @@
+// Keys of the text catalog.
+
+extension ComputerGitProblem {
+    var textKey: String {
+        switch self {
+        case .notSent: "mobile.computer_git.problem.not_sent"
+        case .answerLost: "mobile.computer_git.problem.answer_lost"
+        case .notConfirmed: "mobile.computer_git.problem.not_confirmed"
+        case .noPasscode: "mobile.computer_git.problem.no_passcode"
+        case .notAllowed: "mobile.computer_git.problem.not_allowed"
+        case .changed: "mobile.computer_git.problem.changed"
+        case .defaultBranch: "mobile.computer_git.problem.default_branch"
+        case .agentWorks: "mobile.computer_git.problem.agent_works"
+        case .noSignIn: "mobile.computer_git.problem.no_sign_in"
+        case .conflicts: "mobile.computer_git.problem.conflicts"
+        case .notOnGitHub: "mobile.computer_git.problem.not_on_github"
+        case .privateFile: "mobile.computer_git.problem.private_file"
+        case .branchExists: "mobile.computer_git.problem.branch_exists"
+        case .notFastForward: "mobile.computer_git.problem.not_fast_forward"
+        case .other: "mobile.computer_git.problem.other"
+        case .oldStatus: "mobile.computer_git.problem.old_status"
+        case .noBranch: "mobile.computer_git.problem.no_branch"
+        case .noRemote: "mobile.computer_git.problem.no_remote"
+        case .notPushed: "mobile.computer_git.problem.not_pushed"
+        case .nothingToPush: "mobile.computer_git.problem.nothing_to_push"
+        }
+    }
+}
+
+extension ComputerGitFile.Change {
+    var textKey: String {
+        switch self {
+        case .added: "mobile.computer_git.change.added"
+        case .edited: "mobile.computer_git.change.edited"
+        case .deleted: "mobile.computer_git.change.deleted"
+        case .renamed: "mobile.computer_git.change.renamed"
+        }
+    }
+}
+
+extension ComputerGitPullRequest.State {
+    var textKey: String {
+        switch self {
+        case .open: "mobile.computer_git.pull_request.open"
+        case .merged: "mobile.computer_git.pull_request.merged"
+        case .closed: "mobile.computer_git.pull_request.closed"
+        }
+    }
+}
+
+extension ComputerGitPullRequest.Check.State {
+    var textKey: String {
+        switch self {
+        case .running: "mobile.computer_git.check.running"
+        case .passed: "mobile.computer_git.check.passed"
+        case .failed: "mobile.computer_git.check.failed"
+        case .skipped: "mobile.computer_git.check.skipped"
+        }
+    }
+}
+
+extension ComputerGitAction {
+    var textKey: String {
+        switch self {
+        case .makeBranch: "mobile.computer_git.action.make_branch"
+        case .switchBranch: "mobile.computer_git.action.switch_branch"
+        case .commit: "mobile.computer_git.action.commit"
+        case .pull: "mobile.computer_git.action.pull"
+        case .push: "mobile.computer_git.action.push"
+        case .openPullRequest: "mobile.computer_git.action.open_pull_request"
+        }
+    }
+}
