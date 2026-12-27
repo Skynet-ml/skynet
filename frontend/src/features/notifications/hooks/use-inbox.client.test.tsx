@@ -470,6 +470,21 @@ void test("a refused Mark all as read puts back the dots and the counts", async 
   assert.equal(inbox.counts.everything, 2);
 });
 
+void test("a refused Mark all as read keeps the cleared items out of the count", async () => {
+  await render({ open: true });
+  const cleared = await clear();
+  try {
+    readDown = true;
+    await React.act(async () => inbox.markAllRead());
+    await settle();
+    assert.deepEqual(inbox.counts, { focused: 0, everything: 0 });
+    await cleared.undo();
+    assert.deepEqual(inbox.counts, { focused: 1, everything: 1 });
+  } finally {
+    await cleared.end();
+  }
+});
+
 void test("a list read from before the save that answers last does not bring the dot back", async () => {
   await render({ open: true });
   let list = () => {};
