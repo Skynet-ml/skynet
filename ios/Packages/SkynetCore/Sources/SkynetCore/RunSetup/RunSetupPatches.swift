@@ -187,17 +187,13 @@ public final class RunSetupPatches {
     /// The chat of the setup changed.
     public func follow(_ chat: ChatModel.State) {
         guard chat.conversationID == conversationID, chat.phase == .ready else { return }
-        guard chat.isWhole else {
-            // The last turn is not here yet, and it can have changes.
-            state.isAgentWorking = true
-            return
-        }
         let isFirst = state.status == .unknown
         let new = newPatches(chat.rows)
         // The setup as it is before the agent works: later differences are from another device. The phone must
         // not read it in a turn that it did not see from the start, because a web page can be ahead there.
-        if chat.isWorking ? !isFirst && !state.isAgentWorking : isFirst { needsLook = true }
-        state.isAgentWorking = chat.isWorking
+        let isWorking = chat.isWorking || chat.hasLostTurn
+        if isWorking ? !isFirst && !state.isAgentWorking : isFirst { needsLook = true }
+        state.isAgentWorking = isWorking
         queue += new
         if isFirst { state.status = .saved }
         if !new.isEmpty || needsLook { run() }
@@ -207,7 +203,7 @@ public final class RunSetupPatches {
     func agentFields(_ chat: ChatModel.State) async throws -> [String: ChatJSON]? {
         // The view can be late with the newest state of the chat.
         follow(chat)
-        guard chat.isWhole else { throw RunSetupFailure.unreachable }
+        guard !chat.hasLostTurn else { throw RunSetupFailure.unreachable }
         run()
         while work != nil, !isWaiting { await withCheckedContinuation { waiters.append($0) } }
         // Another device holds the setup, so nobody knows yet what it will be.
@@ -367,4 +363,9 @@ extension RunSetupPatch {
             return ended(row)
         }
     }
+}
+
+extension ChatModel.State {
+    /// The end of the newest turn is not here, so it can have changes that nobody saw. The next load brings them.
+    fileprivate var hasLostTurn: Bool { turnRows.last?.content == .ending(.lost) }
 }

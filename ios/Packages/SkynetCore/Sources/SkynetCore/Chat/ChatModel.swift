@@ -63,8 +63,6 @@ public final class ChatModel {
         public internal(set) var end = ChatEndFollow()
         /// Nil for a new chat until the server stored its first message.
         public internal(set) var conversationID: String?
-        /// False while the chat knows of a turn from its id only: the stored chat did not load since then.
-        var isWhole = true
         /// The turn that runs, as far as this phone knows. A lost turn still counts.
         public internal(set) var turnID: String?
         /// What the running turn asks the person now.
@@ -296,7 +294,7 @@ public final class ChatModel {
                         return
                     }
                 case let .alreadySent(sent):
-                    open(sent, message)
+                    open(sent, message, replacesLast: send.replacesLast)
                     answer.resume(returning: sent.turnID)
                     return
                 // The same send again tells more.
@@ -345,18 +343,28 @@ public final class ChatModel {
         return id
     }
 
-    /// The server has the message already, and nobody can follow its turn. The stored chat has the rest.
-    private func open(_ sent: ChatSentTurn, _ message: ChatMessage) {
+    /// The server has the message already, and nobody can follow its turn. The stored chat has the rest. The message
+    /// shows at once, because the load can fail: a question that it answers must not ask again.
+    private func open(_ sent: ChatSentTurn, _ message: ChatMessage, replacesLast: Bool) {
         dropWork()
-        if !isStored, let open {
-            source = open(sent.conversationID)
-            var message = message
-            // A turn has the id of its message.
-            message.id = Int(sent.turnID)
-            chat = ChatTranscript(conversationID: sent.conversationID, title: "", messages: [message])
+        if !isStored, let open { source = open(sent.conversationID) }
+        (failure, turnID) = (nil, nil)
+        var message = message
+        // A turn has the id of its message.
+        message.id = Int(sent.turnID)
+        message.createdAt = pace.now()
+        if message.id == nil || !chat.messages.contains(where: { $0.id == message.id }) {
+            var messages = chat.messages
+            if replacesLast, let last = messages.lastIndex(where: \.startsTurn) { messages.removeSubrange(last...) }
+            chat = ChatTranscript(
+                conversationID: sent.conversationID, title: chat.title, messages: messages + [message])
+            if sent.isFinished {
+                // Its answer is on the server, so "Try again" loads the chat and does not send.
+                chat.startTurn()
+                chat.loseConnection()
+            }
         }
         if !sent.isFinished { unseenTurn = sent.turnID }
-        state.isWhole = false
         showAll()
         requestLoad()
     }
@@ -471,7 +479,6 @@ public final class ChatModel {
     private func adopt(_ page: ChatPage) {
         let justEnded = turnJustEnded
         turnJustEnded = false
-        state.isWhole = true
         version = page.version
         ownKeyModel = page.ownKeyModel
         if let stopped = stoppedTurn {

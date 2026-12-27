@@ -502,22 +502,45 @@ struct RunSetupPatchesTests {
         #expect(self.phone().state.unsaved.isEmpty)
     }
 
-    /// A repeat of a lost message gives only the ids of a turn that is over. Its changes come with the load.
-    @Test func aTurnThatDidNotLoadYetIsNotDone() async {
-        let phone = phone()
-        chat.begin()
-        chat.write("call-1", ["job_name": "Site"])
-        chat.end()
-        var state = chat.state(last: 0)
-        state.isWhole = false
-        phone.follow(state)
+    /// The answer to a repeat of a lost message gives only the ids of a turn that is over. Its changes come with
+    /// the load.
+    @Test func aTurnThatDidNotLoadYetIsNotDone() async throws {
+        let turns = FakeTurnServer()
+        let model = ChatModel(newChat: { turns.source($0) }, pace: FakeChatClock().pace)
+        let composer = ChatComposer(chat: model, client: turns.client(), locale: { "en" }, timeZone: { "UTC" })
+        composer.start()
+        composer.setText("Hello")
+        (turns.fault, turns.faultStays) = (.losesReply, true)
+        await composer.tap()
+        turns.finish(
+            tools: [
+                .object([
+                    "id": .string("call-1"), "tool": .string("update_wizard_state"), "status": .string("done"),
+                    "payload": .object([
+                        "result": .object(["wizard_state": .object(["job_name": .string("Site")])])
+                    ]),
+                ])
+            ])
+        turns.fault = nil
+        turns.routes["/agent/conversations/c-1"] = { _ in (500, .null) }
+        await composer.tap()
+        #expect(model.state.conversationID == "c-1")
+
+        let phone = RunSetupPatches(conversationID: "c-1", connection: server, store: store, pace: clock.pace)
+        phone.open()
+        phone.follow(model.state)
         await settle(phone)
         #expect(!phone.state.isDone)
-        await #expect(throws: RunSetupFailure.unreachable) { try await phone.agentFields(state) }
+        await #expect(throws: RunSetupFailure.unreachable) { try await phone.agentFields(model.state) }
         #expect(server.requests.isEmpty)
-        await show(phone)
+
+        turns.routes = [:]
+        await model.refresh()
+        phone.follow(model.state)
+        await settle(phone)
         #expect(phone.state.isDone)
         #expect(server["meta", "name"] as? String == "Site")
+        composer.stop()
     }
 
     // MARK: A chat that this phone does not know

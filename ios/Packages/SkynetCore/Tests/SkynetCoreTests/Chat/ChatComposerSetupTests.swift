@@ -132,7 +132,6 @@ struct ChatComposerSetupTests {
         #expect(composer.chat.state.conversationID == "c-1")
         #expect(composer.state.text == "")
         #expect(composer.state.notice == nil)
-        await chatEventually("loaded") { composer.chat.state.isWhole }
         #expect(composer.chat.state.isWorking)
         composer.stop()
     }
