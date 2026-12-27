@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import re
 import secrets
@@ -29,6 +30,7 @@ import httpx
 import pytest
 import sentry_sdk
 import uvicorn
+from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
 from fastapi import Depends, FastAPI
 from pydantic import SecretStr
@@ -40,6 +42,7 @@ from ...config import settings
 from ...error_reporting import configure_error_reporting
 from ...remote_control import pairing, registry, relay
 from ...remote_control.relay import Cursor, Item, Limit, MemoryStore, RedisStore, RelayStore, StreamEndedError
+from ...remote_control.tests.test_pairing import vectors
 from ...storage.models import Base, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
 from .. import phone_auth
 from ..auth import refuse_phone_off_list
@@ -388,8 +391,9 @@ def sqlite_engine(path: Path) -> Engine:
 
 @pytest.fixture(autouse=True)
 def _keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Set the session signing key."""
+    """Set the session signing key and the key for stored secrets."""
     monkeypatch.setattr(settings, "backend_auth_secret", SecretStr("test-backend-auth-secret-0123456789"))
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
 
 
 @pytest.fixture
@@ -432,7 +436,7 @@ async def _read(store: RelayStore, reader: str, cursor: Cursor, count: int) -> t
     bodies: list[str] = []
     while len(bodies) < count:
         for entry in await store.read("box", reader, cursor.after, None):
-            bodies.append(entry.body)
+            bodies.append(entry.body or "")
             cursor = Cursor(cursor.epoch, entry.id)
     return bodies, cursor
 
@@ -1312,6 +1316,106 @@ async def test_pairing_uses_the_same_transport_and_counts_its_tries(home: Home) 
     while (frame := await asyncio.wait_for(phone.frames.get(), 5))[0] == "message":
         pass
     assert frame[:2] == ("closed", {"code": "desktop.link_revoked"})
+
+
+def redis_dump(server: RedisServer) -> str:
+    """Return every key and value of Redis as one text."""
+    client = server.client
+    readers = {
+        "string": client.get,
+        "hash": client.hgetall,
+        "stream": client.xrange,
+        "zset": lambda name: client.zrange(name, 0, -1),
+    }
+    return "\n".join(f"{key} {readers[client.type(key)](key)}" for key in client.keys("*"))
+
+
+@needs_redis
+async def test_a_real_pairing_leaves_no_account_or_phone_name_in_redis(home: Home, redis_server: RedisServer) -> None:
+    """Both devices finish the pairing over the relay, and Redis never holds what a snapshot could show."""
+    link = _phone_link(home.engine)
+    with vectors.fixed_randomness():
+        on_computer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), vectors.ACCOUNT)
+    on_phone = vectors.PhonePairing(vectors.SECRET)
+    computer = await home.computer()
+    await computer.next("ready")
+    phone = await open_sse(home.client, f"{home.second}/remote-control/pairing", link.headers)
+    await phone.next("ready")
+    await computer.next("phone_connected")
+
+    offer = on_computer.offer()
+    assert await home.answer(offer, phone=link) == ["sent"]
+    request = on_phone.request((await phone.next("message"))["message"])
+    assert await home.command(request, phone=link) == (200, 1)
+    asked = on_computer.receive_request((await computer.next("message"))["message"])
+    assert asked.phone_name == vectors.PHONE_NAME
+    assert await home.answer(asked.reveal, phone=link) == ["sent"]
+    assert on_phone.digits((await phone.next("message"))["message"]) == asked.digits
+    paired, result = on_computer.allow()
+    assert await home.answer(result, phone=link) == ["sent"]
+    on_phone.finish((await phone.next("message"))["message"], digits_confirmed=True)
+    assert paired.name == vectors.PHONE_NAME
+
+    hello = {
+        "versions": [1],
+        "computer_id": home.key.id,
+        "phone_id": home.names["phone_id"],
+        "session_id": pairing.to_base64(b"s" * 32),
+        "one_time_key": Key().public,
+    }
+    reader = await home.reader()
+    await reader.next("ready")
+    text = json.dumps({"kind": "session.hello", **hello})
+    assert await home.answer(text) == ["sent"]
+    assert (await reader.next("message"))["message"] == text
+
+    dump = redis_dump(redis_server)
+    assert dump.count(":messages") >= 3
+    for secret in (vectors.ACCOUNT, vectors.PHONE_NAME, ALICE, "phone_name", hello["one_time_key"]):
+        assert secret not in dump
+        assert json.dumps(secret)[1:-1] not in dump
+    # Someone who knows a text cannot find it by its hash.
+    for known in (offer, request, text):
+        assert hashlib.sha256(known.encode()).hexdigest() not in dump
+    # A repeat is still a repeat.
+    assert await home.command(request, phone=link) == (200, 0)
+    assert await home.answer(text) == ["repeated"]
+
+
+@needs_redis
+async def test_a_pairing_message_that_cannot_be_decrypted_is_dropped(
+    home: Home, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The key changed while a message waited. The stream stays open and gives the messages after it."""
+    offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
+    first = await home.computer()
+    await first.next("ready")
+    await home.answer(offer)
+    await first.close()
+    store = RedisStore(home.redis_url)
+    await store.attach(relay.computer_box(ALICE, home.key.id), "dead", Cursor.read(first.last_id or ""), 45)
+    assert await home.command(pair_request(home.key.id), home.stop_command("after")) == (200, 2)
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    computer = await home.computer(after=first.last_id)
+    await computer.next("ready")
+    assert await home.got(computer, 1) == ["after"]
+    await computer.quiet()
+    assert not computer.ended.is_set()
+
+
+@needs_redis
+async def test_a_server_with_no_key_does_not_store_a_pairing_message(
+    home: Home, redis_server: RedisServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It fails closed. Session messages are encrypted by the devices, so they still pass."""
+    monkeypatch.setattr(settings, "byok_vault_key", None)
+    computer = await home.computer()
+    await computer.next("ready")
+    offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
+    assert await home.answer(offer) == "remote.unavailable"
+    assert ALICE not in redis_dump(redis_server)
+    assert await home.command(home.stop_command("hello")) == (200, 1)
+    assert await home.got(computer, 1) == ["hello"]
 
 
 # --- Failures ---

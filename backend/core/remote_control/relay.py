@@ -1,8 +1,18 @@
 """Pass encrypted messages between a phone and its computer (SKY-1700).
 
 Both devices only call this server. Each one reads a long SSE ``GET`` and sends
-``POST`` batches. The server cannot read a message body: it reads the kind and
-the readable header of a message, and nothing else.
+``POST`` batches. The server cannot read the body of a session message: the
+devices encrypt it, and only its header is readable. Pairing and handshake
+messages are not encrypted by the devices: a pairing request has the account and
+the name of the phone. The server checks them, passes them on and never logs
+them.
+
+**In Redis.** A session message is there as the devices made it. The server
+encrypts the text of each other message with the vault key of the stored secrets,
+and names it only by a keyed hash. So a snapshot of the cache shows the headers
+of session messages and the random ids of links, pairings and devices, but no
+account, no phone name and no key. A text that the server cannot decrypt, for
+example after a change of the key, is dropped.
 
 **Mailbox.** Each reader has one mailbox: the computer, a phone for one
 computer, and a phone that wants to pair. In Redis it is a hash and a stream,
@@ -28,6 +38,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import hmac
 import json
 import logging
 import re
@@ -41,6 +52,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple, NoReturn, Protocol
 
+from cryptography.fernet import InvalidToken
 from fastapi.concurrency import run_in_threadpool
 from redis.asyncio import Redis
 from redis.exceptions import RedisError
@@ -52,6 +64,7 @@ from starlette.types import Receive, Scope, Send
 from ..api.errors import DomainError
 from ..api.phone_auth import AI_CONSENT_COMMANDS
 from ..config import settings
+from ..connectors.vault import vault_cipher
 from ..storage.models import DesktopLinkModel, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
 from .pairing import (
     MAX_HANDSHAKE_WIRE_BYTES,
@@ -95,6 +108,8 @@ PAIRING_SECONDS = 300
 _READ_COUNT = 8
 _READ_WAIT_SECONDS = 1.0
 _KEY_PREFIX = "skynet:remote:"
+# Marks a body in Redis that this server encrypted.
+_SEALED = "sealed"
 
 
 # --- The message format. SKY-1727 and SKY-1733 own the contract; only this part and AI_CONSENT_COMMANDS know it. ---
@@ -223,17 +238,42 @@ class WireMessage:
     kind: str
     # The command of a phone. Empty for a pairing or handshake message, and for each message of a computer.
     command: str = ""
-    # A repeat of a lost POST has the same id: the session and counter, or the hash of another message. Each pairing
-    # and handshake message has a random value, so only a repeat has the same text.
+    # A repeat of a lost POST has the same id: the session and counter, or the keyed hash of another message. Each
+    # pairing and handshake message has a random value, so only a repeat has the same text.
     dedup_id: str = ""
     # The devices that the message names. Empty when it names none.
     computer_id: str = ""
     phone_id: str = ""
 
     @property
+    def is_encrypted(self) -> bool:
+        """Return whether the devices encrypted the body."""
+        return self.kind == _SESSION_MESSAGE
+
+    @property
     def is_pairing(self) -> bool:
         """Return whether a phone that is not paired can send or get it."""
         return self.kind.startswith("pair.")
+
+
+def _text_id(text: str) -> str:
+    """Name a readable message with a keyed hash. The same text always has the same id.
+
+    A plain hash would let someone with a copy of the cache check a guess of
+    the text.
+
+    Args:
+        text: The message.
+
+    Returns:
+        The id. With no vault key it is a plain hash, and then
+        :class:`RedisStore` refuses to store the message.
+    """
+    key = settings.byok_vault_key
+    value = b"skynet-relay-message-v1:" + text.encode()
+    if key is None:
+        return hashlib.sha256(value).hexdigest()
+    return hmac.new(key.get_secret_value().encode(), value, hashlib.sha256).hexdigest()
 
 
 def read_message(text: str, *, from_phone: bool) -> WireMessage:
@@ -267,8 +307,7 @@ def read_message(text: str, *, from_phone: bool) -> WireMessage:
     header = value.get("header", value)
     computer_id, phone_id = header.get("computer_id", ""), header.get("phone_id", "")
     if kind != _SESSION_MESSAGE:
-        text_hash = hashlib.sha256(text.encode()).hexdigest()
-        return WireMessage(text, kind, "", text_hash, computer_id, phone_id)
+        return WireMessage(text, kind, "", _text_id(text), computer_id, phone_id)
     name = header["type"]
     if name not in (COMMANDS if from_phone else _COMPUTER_MESSAGES):
         raise DomainError("remote.unknown_command", status=400)
@@ -321,7 +360,8 @@ class Entry:
 
     id: str
     meta: dict[str, Any]
-    body: str = field(repr=False)
+    # ``None`` for a text that the server cannot decrypt any more.
+    body: str | None = field(repr=False)
 
 
 @dataclass(frozen=True)
@@ -331,6 +371,8 @@ class Item:
     meta: dict[str, Any]
     body: str = field(default="", repr=False)
     dedup_id: str = ""
+    # The devices did not encrypt the body, so a store outside this process must.
+    is_readable: bool = False
 
 
 class Limit(NamedTuple):
@@ -367,7 +409,7 @@ def _unavailable() -> DomainError:
 
 
 def _box(*parts: str) -> str:
-    """Name a mailbox or counter. The hash keeps emails and ids out of Redis."""
+    """Name a mailbox, counter or mark. The hash keeps the email of the account out of the names of the keys."""
     return hashlib.sha256("\0".join(parts).encode()).hexdigest()
 
 
@@ -640,6 +682,45 @@ class RedisStore:
                 logger.warning("Phone control relay: Redis call failed (%s)", type(error).__name__)
         raise _unavailable()
 
+    @staticmethod
+    def _seal(item: Item) -> tuple[dict[str, Any], str]:
+        """Encrypt a readable body with the cipher of the stored secrets.
+
+        Args:
+            item: The message.
+
+        Returns:
+            The meta with a mark, and the encrypted body.
+
+        Raises:
+            DomainError: 503 ``remote.unavailable`` when the server has no usable key.
+        """
+        try:
+            return {**item.meta, _SEALED: True}, vault_cipher().encrypt(item.body.encode()).decode()
+        except (DomainError, ValueError) as error:
+            logger.warning("Phone control relay: no usable vault key, so no phone can pair (%s)", type(error).__name__)
+        raise _unavailable()
+
+    @staticmethod
+    def _entry(id_: str, meta: dict[str, Any], body: str) -> Entry:
+        """Read one stored message, and decrypt it when :meth:`_seal` made it.
+
+        Args:
+            id_: The stream id.
+            meta: The stored meta.
+            body: The stored body.
+
+        Returns:
+            The message. Its body is ``None`` when the key does not fit.
+        """
+        if not meta.pop(_SEALED, False):
+            return Entry(id_, meta, body)
+        try:
+            return Entry(id_, meta, vault_cipher().decrypt(body.encode()).decode())
+        except (InvalidToken, DomainError, ValueError) as error:
+            logger.warning("Phone control relay: dropped a message that does not decrypt (%s)", type(error).__name__)
+        return Entry(id_, meta, None)
+
     async def attach(self, box: str, reader: str, cursor: Cursor | None, ttl: int) -> Cursor:
         """See :meth:`RelayStore.attach`."""
         fresh = Cursor(secrets.token_hex(8), "0-0")
@@ -656,14 +737,17 @@ class RedisStore:
             if isinstance(answer, str):
                 raise StreamEndedError(answer)
             if answer or not wait:
-                return [Entry(id_, json.loads(fields[1]), fields[3]) for id_, fields in answer]
+                return [self._entry(id_, json.loads(fields[1]), fields[3]) for id_, fields in answer]
             # Only wakes this reader. The script reads again, so an old reader never gets a message.
             await self._run(self._redis.xread({keys[1]: after}, count=1, block=int(_READ_WAIT_SECONDS * 1000)))
         return []
 
     async def put(self, box: str, items: Sequence[Item], *, need_reader: bool) -> list[bool]:
         """See :meth:`RelayStore.put`."""
-        args = [value for item in items for value in (item.dedup_id, json.dumps(item.meta), item.body)]
+        args: list[str] = []
+        for item in items:
+            meta, body = self._seal(item) if item.is_readable else (item.meta, item.body)
+            args += (item.dedup_id, json.dumps(meta), body)
         answer = await self._run(self._put(keys=self._keys(box), args=[int(need_reader), *args]))
         if answer == "offline":
             raise DomainError("remote.offline", status=409)
@@ -1463,6 +1547,8 @@ class RelayStream(Response):
                 await asyncio.sleep(0.5)
             for entry in entries:
                 after = entry.id
+                if entry.body is None:
+                    continue
                 if not await self._may_pass(entry.meta.get("pairing_id")):
                     if self._refusal.done():
                         # The stream ends, and the device continues before this message.
@@ -1708,12 +1794,15 @@ class Relay:
     ) -> int:
         """Pass a batch of a phone to its computer: all messages, or none.
 
-        Each command of a paired phone writes one audit row with its type and
-        result. A refusal before the consent check is the exception: it writes
-        one row for each command type, code and window, which is a minute or
-        the rest of the window of the limit. A phone can send any number of
-        such batches, and with one row each, a flood would fill the table. The
-        rate limits bound the number of all other rows.
+        A command of a paired phone that is inside the rate limits writes one
+        audit row with its type and result. This is also true when it is
+        refused, for example with no consent or because the computer is offline.
+        The rate limits bound the number of these rows.
+
+        A command that a rate limit refuses, or that is refused before the
+        limits count it, has no such bound: a phone can send any number of
+        them. So these write one row for each command type, code and window,
+        which is a minute or the rest of the window of the limit.
 
         Redis counts these windows for all API copies. When Redis does not
         answer, the database does it: a type and code that has a row from the
@@ -1767,6 +1856,7 @@ class Relay:
                 phone.names() if phone and not message.is_pairing else _unpaired(link_id),
                 message.text,
                 message.dedup_id,
+                not message.is_encrypted,
             )
             for message in messages
         ]
@@ -1786,8 +1876,8 @@ class Relay:
     ) -> RelayStore:
         """Check a batch before anything of it is stored, and count it against all limits in one step.
 
-        A batch that is refused later still counts, so the limits also bound
-        the audit rows of such batches.
+        A batch that is refused later still counts. Each of its commands writes
+        one audit row, and the limits bound these rows.
 
         Args:
             username: The account of the phone.
@@ -1846,7 +1936,7 @@ class Relay:
     async def _audit_refusal(
         self, username: str, phone: Phone, computer: str, commands: Sequence[str], refusal: DomainError
     ) -> None:
-        """Write the rows of a refused batch: one for each command type, code and window.
+        """Write the rows of a batch that no rate limit counted: one for each command type, code and window.
 
         Args:
             username: Owner of the computer.
@@ -1908,10 +1998,12 @@ class Relay:
             groups.setdefault(box, []).append(index)
             if message.kind == _PAIR_OFFER:
                 # A new secret makes a new offer, and with it a new count of tries.
-                offer = hashlib.sha256(message.text.encode()).hexdigest()
-                await store.remember(_box("offer", username, computer), offer, PAIRING_SECONDS)
+                await store.remember(_box("offer", username, computer), message.dedup_id, PAIRING_SECONDS)
         for box, indexes in groups.items():
-            items = [Item({"computer_id": computer}, messages[i][1].text, messages[i][1].dedup_id) for i in indexes]
+            items = [
+                Item({"computer_id": computer}, message.text, message.dedup_id, not message.is_encrypted)
+                for message in (messages[i][1] for i in indexes)
+            ]
             try:
                 answers = ["sent" if new else "repeated" for new in await store.put(box, items, need_reader=False)]
             except DomainError as refusal:

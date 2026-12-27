@@ -24,6 +24,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import uvicorn
+from cryptography.fernet import Fernet
 from fastapi import FastAPI
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.engine import make_url
@@ -47,6 +48,7 @@ from .test_remote_control_relay import (
     _keys,
     free_port,
     http,
+    redis_dump,
     redis_process,
     redis_server,
     relay_app,
@@ -65,6 +67,8 @@ pytestmark = [
 _BACKEND = Path(__file__).parents[3]
 # Fewer connections than streams: a stream that held one would stop the others.
 _POOL = 2
+# Both copies read what the other one stored.
+_VAULT_KEY = Fernet.generate_key().decode()
 
 
 def serve() -> None:
@@ -102,6 +106,7 @@ class CopyProcess:
             "RELAY_TEST_DB": database,
             "RELAY_TEST_REDIS": redis_url,
             "RELAY_TEST_PORT": str(self.port),
+            "BYOK_VAULT_KEY": _VAULT_KEY,
             "BACKEND_AUTH_SECRET": "test-backend-auth-secret-0123456789",
         }
         self.start()
@@ -293,7 +298,7 @@ async def test_a_marker_text_is_nowhere_on_the_server(
     with pytest.raises(SseError):
         await home.computer(after=MARKER)
 
-    values = [str(_redis_value(redis_server, key)) for key in redis_server.client.keys("*")]
+    values = [redis_dump(redis_server)]
     assert any("ciphertext" in value for value in values)
     with home.engine.connect() as connection:
         for table in Base.metadata.sorted_tables:
@@ -304,17 +309,6 @@ async def test_a_marker_text_is_nowhere_on_the_server(
     assert [value[:200] for value in [*values, *logs] if MARKER.lower() in value.lower()] == []
     # The log and the database do not even have the encrypted text.
     assert not [log for log in logs if "ciphertext" in log]
-
-
-def _redis_value(server: RedisServer, key: str) -> object:
-    """Return all of one Redis key."""
-    readers = {
-        "string": server.client.get,
-        "hash": server.client.hgetall,
-        "stream": server.client.xrange,
-        "zset": lambda name: server.client.zrange(name, 0, -1),
-    }
-    return key, readers[server.client.type(key)](key)
 
 
 async def test_a_killed_copy_loses_and_repeats_nothing(home: Home, copies: list[CopyProcess]) -> None:
