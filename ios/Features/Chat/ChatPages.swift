@@ -135,6 +135,7 @@ final class ChatPages {
             if let id = page.id { picks[id] = page.composer.pick }
         }
         pages.removeAll { !$0.composer.holdsWork && $0 != openSetup }
+        setupPages.formIntersection(pages)
         if let page = pages.first(where: { $0.id == id && (id != nil || !setupPages.contains($0)) }) { return page }
         let page = ChatPageStore(id: id, make(), client: client, history: history, keys: keys)
         if let pick = id.flatMap({ picks[$0] }) { page.composer.restore(pick) }
