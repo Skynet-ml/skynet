@@ -4,21 +4,31 @@
 /// - `]:` gets a mark, so that `[label]: url` stays text. An open `[` becomes the same mark.
 /// - At the end of a text that streams, open styles close and an open link shows its label.
 ///
+/// It changes only the places that cmark reads as text. A first parse finds them, so both
+/// always agree about the quotes, lists and code blocks.
+///
 /// The marks are Unicode noncharacters. `clean` removes them again.
 struct MarkdownSource {
+    /// The text of one paragraph, heading or table cell.
+    struct TextRange: Equatable {
+        let range: Range<Int>
+        /// More text can come at its end.
+        let canGrow: Bool
+    }
+
     static let definitionMark: [UInt8] = [0xEF, 0xB7, 0x90] // U+FDD0
     static let mathStart: [UInt8] = [0xEF, 0xB7, 0x91] // U+FDD1
     static let mathEnd: [UInt8] = [0xEF, 0xB7, 0x92] // U+FDD2
 
     private(set) var output: [UInt8] = []
     private let input: ArraySlice<UInt8>
-    private let isStreaming: Bool
     private var index: Int
     /// The end of the paragraph around `index`. No span goes across it.
     private var paragraphEnd: Int
     /// Closers that the rest of this paragraph does not have. Without it, each opener searches again.
     private var missing: Set<[UInt8]> = []
-    private var fence: MarkdownLine.Fence?
+    /// Where the text of this line starts, after the marks of its quotes.
+    private var lineStart: Int
 
     private struct OpenStyle {
         let character: UInt8
@@ -32,16 +42,38 @@ struct MarkdownSource {
     private var brackets: [Range<Int>] = []
 
     /// More text can come at the end of this paragraph.
-    private var canGrow: Bool { isStreaming && paragraphEnd == input.endIndex }
+    private var canGrow = false
 
-    init(_ input: ArraySlice<UInt8>, isStreaming: Bool) {
+    /// - Parameter texts: The places of the text in the input, in their order.
+    init(_ input: ArraySlice<UInt8>, texts: [TextRange], isStreaming: Bool) {
         self.input = input
-        self.isStreaming = isStreaming
         index = input.startIndex
         paragraphEnd = input.startIndex
+        lineStart = input.startIndex
         output.reserveCapacity(input.count + 64)
-        while index < input.endIndex { readLine() }
-        if isStreaming, fence == nil { closeOpenSpans() }
+        for text in texts {
+            copy(to: text.range.lowerBound)
+            paragraphEnd = text.range.upperBound
+            lineStart = index
+            canGrow = isStreaming && text.canGrow
+            styles = []
+            brackets = []
+            missing = []
+            while index < paragraphEnd { readInline() }
+            if canGrow { closeOpenSpans() }
+        }
+        copy(to: input.endIndex)
+    }
+
+    /// Marks each `]:`, so that no line is a definition.
+    static func markDefinitions(_ text: ArraySlice<UInt8>) -> [UInt8] {
+        var result: [UInt8] = []
+        result.reserveCapacity(text.count + 16)
+        for byte in text {
+            if byte == UInt8(ascii: ":"), result.last == UInt8(ascii: "]") { result += definitionMark }
+            result.append(byte)
+        }
+        return result
     }
 
     static func clean(_ text: String) -> String {
@@ -68,58 +100,7 @@ struct MarkdownSource {
         return String(decoding: result, as: UTF8.self)
     }
 
-    private mutating func readLine() {
-        let lineEnd = input[index...].firstIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? input.endIndex
-        var line = MarkdownLine(input[index..<lineEnd].prefix { $0 != UInt8(ascii: "\n") })
-        // A fence in a list or a quote.
-        while let first = line.content.first {
-            if first == UInt8(ascii: ">") {
-                line = MarkdownLine(line.content.dropFirst())
-            } else if fence == nil, let marker = line.listMarker, !marker.isEmpty {
-                line = MarkdownLine(line.content.drop { !MarkdownLine.isSpace($0) })
-            } else {
-                break
-            }
-        }
-        let wasFence = fence
-        if let open = fence {
-            if line.content.count >= open.count, line.content.allSatisfy({ $0 == open.character }) { fence = nil }
-        } else {
-            fence = line.fence
-        }
-        if wasFence != nil || fence != nil {
-            output.append(contentsOf: input[index..<lineEnd])
-            index = lineEnd
-            endParagraph(at: lineEnd)
-            return
-        }
-        if index >= paragraphEnd { startParagraph() }
-        let textStart = line.content.startIndex
-        output.append(contentsOf: input[index..<textStart])
-        index = textStart
-        while index < lineEnd { readInline(lineEnd: lineEnd) }
-    }
-
-    private mutating func endParagraph(at end: Int) {
-        paragraphEnd = end
-        styles = []
-        brackets = []
-        missing = []
-    }
-
-    private mutating func startParagraph() {
-        var end = index
-        while end < input.endIndex {
-            let next = input[end...].firstIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? input.endIndex
-            var line = MarkdownLine(input[end..<next].prefix { $0 != UInt8(ascii: "\n") })
-            while line.isQuote { line = MarkdownLine(line.content.dropFirst()) }
-            if end > index, line.isBlank || line.fence != nil || line.isHeading || line.listMarker != nil { break }
-            end = next
-        }
-        endParagraph(at: end)
-    }
-
-    private mutating func readInline(lineEnd: Int) {
+    private mutating func readInline() {
         let isLast = canGrow && index + 1 == paragraphEnd
         switch input[index] {
         case UInt8(ascii: "\\"):
@@ -156,14 +137,19 @@ struct MarkdownSource {
             var end = wordEnd(from: index + 1) { Self.addressEnds.contains($0) }
             while input[end - 1] == UInt8(ascii: "_") { end -= 1 }
             copy(to: end)
+        case UInt8(ascii: "\n"):
+            var end = index + 1
+            while end < paragraphEnd, MarkdownLine.isSpace(input[end]) || input[end] == UInt8(ascii: ">") { end += 1 }
+            copy(to: end)
+            lineStart = end
         default:
             var end = index + 1
-            while end < lineEnd, !Self.special.contains(input[end]) { end += 1 }
+            while end < paragraphEnd, !Self.special.contains(input[end]) { end += 1 }
             copy(to: end)
         }
     }
 
-    private static let special = Array("\\$`*_~[]<&:!".utf8)
+    private static let special = Array("\\$`*_~[]<&:!\n".utf8)
     private static let addressEnds = Array("*~`)]<\"".utf8)
 
     private func wordEnd(from start: Int, orAt isEnd: (UInt8) -> Bool) -> Int {
@@ -208,7 +194,7 @@ struct MarkdownSource {
             if end == nil { hold() }
             return end == nil
         }
-        guard !tex.contains(tick), output.last != tick, after == input.endIndex || input[after] != tick else { return false }
+        guard !tex.contains(tick), output.last != tick, after == paragraphEnd || input[after] != tick else { return false }
         output.append(tick)
         output += Self.mathStart
         output += input[index..<index + 2]
@@ -236,14 +222,18 @@ struct MarkdownSource {
             }
             missing.insert(run)
         }
-        guard isStreaming, paragraphEnd == input.endIndex else { return copy(to: index + run.count) }
+        guard canGrow else { return copy(to: index + run.count) }
         // The rest of the text is code that has no end yet.
-        let rest = input[index + run.count..<paragraphEnd]
-        if !rest.allSatisfy({ MarkdownLine.isSpace($0) || $0 == UInt8(ascii: "\n") }) {
-            output += run
+        var rest = input[index + run.count..<paragraphEnd]
+        // With a space at both ends, as in "`` ` ``", cmark removes them.
+        if let first = rest.first, Self.isSpace(first) { rest.removeFirst() }
+        // This can be the first part of the closer.
+        while rest.last == tick { rest.removeLast() }
+        if !rest.allSatisfy(Self.isSpace) {
+            let space = rest.first == tick ? [UInt8(ascii: " ")] : []
+            output += run + space
             output += rest
-            if rest.last == tick { output.append(UInt8(ascii: " ")) }
-            output += run
+            output += space + run
         }
         index = paragraphEnd
     }
@@ -256,7 +246,7 @@ struct MarkdownSource {
         guard canGrow else { return copy(to: end) }
         // The next characters decide if these open or close a style. `closeOpenSpans` closes the open ones.
         if end == paragraphEnd { return hold() }
-        let before = index > input.startIndex ? input[index - 1] : UInt8(ascii: " ")
+        let before = index > lineStart ? input[index - 1] : UInt8(ascii: " ")
         let after = input[end]
         let isWordBefore = Self.isLetter(before), isWordAfter = Self.isLetter(after)
         let isLeft = !Self.isSpace(after) && (isWordAfter || !isWordBefore)
@@ -297,10 +287,7 @@ struct MarkdownSource {
             if canGrow, !brackets.isEmpty { hold() } else { copy(to: end) }
             return
         }
-        if input[end] == UInt8(ascii: ":") {
-            copy(to: end)
-            output += Self.definitionMark
-        } else if input[end] == UInt8(ascii: "("), let close = addressEnd(from: end) {
+        if input[end] == UInt8(ascii: "("), let close = addressEnd(from: end) {
             copy(to: close + 1)
         } else if input[end] == UInt8(ascii: "("), canGrow, !brackets.isEmpty {
             // The label is complete and the address is not.
@@ -343,7 +330,12 @@ struct MarkdownSource {
                 output.append(contentsOf: repeatElement(style.character, count: style.count))
             }
         }
+        // Without its hidden end, a line such as "- <b" is an empty item or the line below a title.
+        let line = output[(output.lastIndex(of: UInt8(ascii: "\n")).map { $0 + 1 } ?? 0)...]
+        if line.allSatisfy({ Self.blockMarks.contains($0) }) { output += Self.definitionMark }
     }
+
+    private static let blockMarks = Array(" \t>-=+*#|:.)0123456789".utf8)
 
     private mutating func removeOpenBrackets() {
         guard !brackets.isEmpty else { return }

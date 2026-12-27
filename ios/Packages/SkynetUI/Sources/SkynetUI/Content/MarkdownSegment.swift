@@ -95,7 +95,7 @@ struct MarkdownSegment: Sendable {
                 appendMath(line.bytes, hasLineEnd: hasLineEnd)
                 return .open
             }
-            appendMath(line.content.dropLast(2), hasLineEnd: false)
+            appendMath(line.bytes[..<(line.content.endIndex - 2)], hasLineEnd: false)
             return .ended
         default:
             if line.isBlank { return addBlank(line) }
@@ -191,8 +191,11 @@ struct MarkdownSegment: Sendable {
     func appendBlocks(to blocks: inout [MarkdownBlock], isStreaming: Bool) {
         let contents: [MarkdownBlock.Content]
         switch kind {
-        case .fence, .math:
+        case .fence:
             contents = [.code(code.withoutLastLineEnd)]
+        case .math(let closer):
+            // The first half of the closer does not show.
+            contents = [.code((isStreaming && !isClosed ? code.without(last: closer[0]) : code).withoutLastLineEnd)]
         case .plain:
             var text = InlineText()
             text.append(String(decoding: MarkdownLine(bytes[...]).content, as: UTF8.self), style: [], link: nil)
@@ -213,7 +216,9 @@ struct MarkdownSegment: Sendable {
 
     private func startsTable(_ bytes: ArraySlice<UInt8>) -> Bool {
         var line = MarkdownLine(bytes.prefix { $0 != UInt8(ascii: "\n") })
-        while line.isQuote { line = MarkdownLine(line.content.dropFirst()) }
+        while line.isQuote || line.listMarker?.isEmpty == false {
+            line = MarkdownLine(line.content.drop { !MarkdownLine.isSpace($0) && $0 != UInt8(ascii: ">") }.dropFirst())
+        }
         return line.content.first == UInt8(ascii: "|")
     }
 }

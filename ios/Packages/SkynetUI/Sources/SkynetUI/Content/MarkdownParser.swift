@@ -13,19 +13,131 @@ enum MarkdownParser {
         of text: ArraySlice<UInt8>, firstNumber: Int?, isStreaming: Bool
     ) -> [MarkdownBlock.Content] {
         guard !text.isEmpty else { return [] }
+        let marked = MarkdownSource.markDefinitions(text)
+        let texts = read(marked, extensions: ["table"]) { TextFinder(source: marked).texts(in: $0) }
+        let source = MarkdownSource(marked[...], texts: texts ?? [], isStreaming: isStreaming).output
+        return read(source, extensions: ["table", "strikethrough", "autolink", "tasklist"]) {
+            Reader(source: source).contents(in: $0, depth: 0, firstNumber: firstNumber)
+        } ?? []
+    }
+
+    private static func read<Result>(_ source: [UInt8], extensions names: [String], _ use: (Node) -> Result) -> Result? {
         _ = extensions
-        let source = MarkdownSource(text, isStreaming: isStreaming).output
-        guard let parser = cmark_parser_new(CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE) else { return [] }
+        guard let parser = cmark_parser_new(CMARK_OPT_STRIKETHROUGH_DOUBLE_TILDE) else { return nil }
         defer { cmark_parser_free(parser) }
-        for name in ["table", "strikethrough", "autolink", "tasklist"] {
-            cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension(name))
-        }
+        for name in names { cmark_parser_attach_syntax_extension(parser, cmark_find_syntax_extension(name)) }
         source.withUnsafeBytes { bytes in
             cmark_parser_feed(parser, bytes.bindMemory(to: CChar.self).baseAddress, bytes.count)
         }
-        guard let document = cmark_parser_finish(parser) else { return [] }
+        guard let document = cmark_parser_finish(parser) else { return nil }
         defer { cmark_node_free(document) }
-        return Reader(source: source).contents(in: document, depth: 0, firstNumber: firstNumber)
+        return use(document)
+    }
+}
+
+/// Finds the places that cmark reads as text.
+private struct TextFinder {
+    private let source: [UInt8]
+    /// The start of each line, and the end of the source.
+    private let lines: [Int]
+    private var texts: [MarkdownSource.TextRange] = []
+
+    init(source: [UInt8]) {
+        self.source = source
+        var lines = [0]
+        for (index, byte) in source.enumerated() where byte == UInt8(ascii: "\n") { lines.append(index + 1) }
+        if lines.last != source.count { lines.append(source.count) }
+        self.lines = lines
+    }
+
+    /// Goes over the tree with an iterator, because quotes and lists can nest deep.
+    func texts(in document: Node) -> [MarkdownSource.TextRange] {
+        var finder = self
+        let iterator = cmark_iter_new(document)
+        defer { cmark_iter_free(iterator) }
+        while cmark_iter_next(iterator) != CMARK_EVENT_DONE {
+            guard let node = cmark_iter_get_node(iterator) else { break }
+            switch cmark_node_get_type(node) {
+            case CMARK_NODE_DOCUMENT, CMARK_NODE_LIST, CMARK_NODE_ITEM, CMARK_NODE_BLOCK_QUOTE:
+                continue
+            case CMARK_NODE_PARAGRAPH, CMARK_NODE_HEADING:
+                finder.addText(node)
+            case CMARK_NODE_CODE_BLOCK, CMARK_NODE_HTML_BLOCK, CMARK_NODE_THEMATIC_BREAK:
+                finder.endLastText(at: lines[Int(cmark_node_get_start_line(node)) - 1])
+                continue
+            default:
+                finder.addTable(node)
+            }
+            // Goes past the parts of the text.
+            cmark_iter_reset(iterator, node, CMARK_EVENT_EXIT)
+        }
+        return finder.texts
+    }
+
+    private mutating func addText(_ node: Node) {
+        let first = Int(cmark_node_get_start_line(node))
+        // The table after this paragraph adds its text: cmark gives the paragraph no place.
+        guard first > 0 else { return }
+        var last = first
+        while last < Int(cmark_node_get_end_line(node)), !isBlank(last + 1) { last += 1 }
+        let isParagraph = cmark_node_get_type(node) == CMARK_NODE_PARAGRAPH
+        add(from: start(of: node), to: end(of: last), canGrow: isParagraph)
+    }
+
+    private mutating func addTable(_ table: Node) {
+        var last = Int(cmark_node_get_start_line(table))
+        while last < Int(cmark_node_get_end_line(table)), !isBlank(last + 1) { last += 1 }
+        // The place of the table is that of the paragraph that became its header.
+        let rows = sequence(first: cmark_node_first_child(table)) { cmark_node_next($0) }.prefix { $0 != nil }.count
+        let header = last - rows
+        guard header >= Int(cmark_node_get_start_line(table)) else { return }
+        if header > Int(cmark_node_get_start_line(table)) {
+            add(from: start(of: table), to: end(of: header - 1), canGrow: false)
+            addCells(from: contentStart(of: header), line: header)
+        } else {
+            addCells(from: start(of: table), line: header)
+        }
+        for line in header + 2..<max(last + 1, header + 2) { addCells(from: contentStart(of: line), line: line) }
+    }
+
+    private mutating func addCells(from start: Int, line: Int) {
+        var cell = start
+        let end = end(of: line)
+        for index in start..<end where source[index] == UInt8(ascii: "|") && (index == start || source[index - 1] != UInt8(ascii: "\\")) {
+            add(from: cell, to: index, canGrow: false)
+            cell = index + 1
+        }
+        add(from: cell, to: end, canGrow: false)
+    }
+
+    private mutating func add(from start: Int, to end: Int, canGrow: Bool) {
+        guard start < end else { return }
+        endLastText(at: start)
+        // The last line of each kind can grow while it has no end.
+        let isOpen = end == source.count && (canGrow || source.last != UInt8(ascii: "\n"))
+        texts.append(MarkdownSource.TextRange(range: start..<end, canGrow: isOpen))
+    }
+
+    /// For cmark, a title with a line below it also has the line after that.
+    private mutating func endLastText(at start: Int) {
+        guard let last = texts.last, last.range.upperBound > start else { return }
+        texts.removeLast()
+        guard last.range.lowerBound < start else { return }
+        texts.append(MarkdownSource.TextRange(range: last.range.lowerBound..<start, canGrow: false))
+    }
+
+    private func start(of node: Node) -> Int {
+        min(lines[Int(cmark_node_get_start_line(node)) - 1] + max(Int(cmark_node_get_start_column(node)) - 1, 0), source.count)
+    }
+
+    private func end(of line: Int) -> Int { lines[min(line, lines.count - 1)] }
+
+    private func contentStart(of line: Int) -> Int {
+        source[lines[line - 1]..<end(of: line)].firstIndex { !MarkdownLine.isSpace($0) && $0 != UInt8(ascii: ">") } ?? end(of: line)
+    }
+
+    private func isBlank(_ line: Int) -> Bool {
+        line >= lines.count || contentStart(of: line) == end(of: line) || source[contentStart(of: line)] == UInt8(ascii: "\n")
     }
 }
 

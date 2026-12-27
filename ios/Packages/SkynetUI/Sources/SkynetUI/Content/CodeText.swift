@@ -45,12 +45,13 @@ public struct CodeText: Equatable, Sendable {
     }
 
     /// The last line end belongs to the closing fence.
-    var withoutLastLineEnd: CodeText {
+    var withoutLastLineEnd: CodeText { without(last: UInt8(ascii: "\n")) }
+
+    func without(last byte: UInt8) -> CodeText {
+        guard let last = chunks.last, last.utf8.last == byte else { return self }
         var copy = self
-        if let last = chunks.last, last.utf8.last == UInt8(ascii: "\n") {
-            let text = String(decoding: last.utf8.dropLast(), as: UTF8.self)
-            if text.isEmpty { copy.chunks.removeLast() } else { copy.chunks[chunks.count - 1] = text }
-        }
+        let text = String(decoding: last.utf8.dropLast(), as: UTF8.self)
+        if text.isEmpty { copy.chunks.removeLast() } else { copy.chunks[chunks.count - 1] = text }
         return copy
     }
 }

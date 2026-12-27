@@ -194,10 +194,13 @@ import Testing
         "a ~~old~~ b", "a **[link](https://a.b)** c", "**`code`** b", "a [label](https://a.b/c_(d)?x=1) b", "a [**bold** x](https://a.b) c",
         "[![alt](https://a.b/i.png)](https://a.b) c", "wow ![alt](https://a.b/i.png) b", "a <https://a.b/c_d> b", "a <me@a.b> c",
         "R&amp;D &copy; 2026 &#8212; AT&T x", "a \\*b\\* c", "a \\(x_1 + y\\) b", "a $$x_1$$ b", "costs $5 or $6 now", "x \\[y\\] z",
-        "go to https://a.b/_x/y_z now", "f(\\*args) and a*(b+c) d", "a `x *y* _z_` b", "- item\n  - **a** b\n  - _c_ d",
+        "go to https://a.b/_x/y_z now", "f(\\*args) and a*(b+c) d", "a `x *y* _z_` b", "a `` `x` `` b", "- item\n  - **a** b\n  - _c_ d",
         "- text\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |", "> | a | b |\n> |---|---|\n> | _c_ | d |", "> **a** b\n>\n> _c_ d",
         "# A **b** _c_", "- [ ] _a_ b", "“**a**” b", "**א _ב_** ג", "x<y and a < b",
         "2*3 is **6** d", "[1. a](https://a.b) c", "_https://a.b/_c_ d", "~~https://a.b/_~~ d", "**f(a*b)** c",
+        "> ```\nThe \\(a*b*c\\) and **bold** x", "- ```\nThe \\(a*b*c\\) and **bold** x", "- a\n  > ~~~\n  **b** c",
+        "- x\n  - <https://a.b> c", "- x\n  - &amp; c", "a\n-<https://a.b> c", "> a\n**b** c\n> _d_ e", "- a\n\n      x **y** z\n  **b** c",
+        "| **a** | b |\n|---|---|\n| **c** | _d_ |\n| `e` | f", "text\n| a | b |\n|---|---|\n| **c** | d",
     ])
     func streamedTextNeverJumps(text: String) {
         expectNoJump(text)
@@ -227,6 +230,82 @@ import Testing
         }
     }
 
+    @Test func definitionAfterAFenceInAQuoteStaysText() {
+        let blocks = MarkdownDocument("> ```\n[x]: https://a.b/c\n\n[x]").blocks
+        #expect(characters(blocks).map { String($0.first!) }.joined() == "[x]: https://a.b/c[x]")
+    }
+
+    /// Lines in quotes and lists that open and close, with a formula in each text line.
+    ///
+    /// - Returns: The text, and the same text with a plain word for each formula.
+    static func containerText(_ random: inout SeededRandom) -> (text: String, plain: String) {
+        let prefixes = ["", "", "> ", "> ", "- ", "1. ", "  ", "   ", "    ", "> > ", "> - ", "- > ", "  - ", "  > ", ">", "      "]
+        let lines = ["```", "```", "~~~", "~~~ py", "| a | b |", "|---|---|", "| @ | **c** |", "", "", "# @", "[x]: https://a.b", "$$", "@", "@ **b** c",
+                     "@ _c_ `d` e", "**@ b** x", "[@](https://a.b) x", "<https://a.b> @", "&amp; @"]
+        var text = "", plain = ""
+        for number in 0..<Int.random(in: 2...7, using: &random) {
+            let line = prefixes.randomElement(using: &random)! + lines.randomElement(using: &random)!
+            text += (number > 0 ? "\n" : "") + line.replacing("@", with: "\\(\(number)*b*\(number)\\)")
+            plain += (number > 0 ? "\n" : "") + line.replacing("@", with: "F\(number)F")
+        }
+        return (text, plain)
+    }
+
+    /// The count of random texts. For a long run, set `CONTENT_FUZZ` and another `CONTENT_SEED`.
+    private static let fuzzCount = Int(ProcessInfo.processInfo.environment["CONTENT_FUZZ"] ?? "") ?? 300
+    private static let fuzzSeed = UInt64(ProcessInfo.processInfo.environment["CONTENT_SEED"] ?? "") ?? 1
+
+    /// The formulas show where cmark has text, and code keeps their characters.
+    @Test func sourceAndTreeAgreeAboutCode() {
+        var random = SeededRandom(state: Self.fuzzSeed)
+        for _ in 0..<Self.fuzzCount {
+            let (text, plain) = Self.containerText(&random)
+            // A formula between two `$$` holds the other formulas as its text.
+            if hasOpenSyntax(plain) || text.contains("$$") { continue }
+            let expected = pieces(MarkdownDocument(plain).blocks).map { piece in
+                var piece = piece
+                for number in 0..<7 {
+                    piece = piece.replacing("F\(number)F", with: piece.hasPrefix("code") ? "\\(\(number)*b*\(number)\\)" : "\(number)*b*\(number)")
+                }
+                return piece
+            }
+            #expect(pieces(MarkdownDocument(text).blocks) == expected, "\(text.debugDescription)")
+        }
+    }
+
+    @Test func containersThatStreamGiveTheSameBlocksAndDoNotJump() {
+        var random = SeededRandom(state: Self.fuzzSeed &+ 1000)
+        for _ in 0..<Self.fuzzCount {
+            let text = Self.containerText(&random).text
+            var stream = MarkdownDocument()
+            for character in text { stream.append(String(character)) }
+            stream.finish()
+            #expect(stream.blocks == MarkdownDocument(text).blocks, "\(text.debugDescription)")
+            if !hasOpenSyntax(text) { expectNoJump(text) }
+        }
+    }
+
+    /// Whether the text has a code span, formula or table that starts and never ends. It shows as text only at the end.
+    private func hasOpenSyntax(_ text: String) -> Bool {
+        pieces(MarkdownDocument(text).blocks).contains { piece in
+            !piece.hasPrefix("code") && ["```", "$$", "|", "---"].contains(where: piece.contains)
+        }
+    }
+
+    /// The text of each paragraph and code block, with its kind.
+    private func pieces(_ blocks: [MarkdownBlock]) -> [String] {
+        blocks.flatMap { block -> [String] in
+            switch block.content {
+            case .heading(_, let text), .paragraph(let text): ["text \(text.text)"]
+            case .listItem(let item): ["item"] + pieces(item.blocks)
+            case .quote(let blocks): ["quote"] + pieces(blocks)
+            case .table(let table): (table.header + table.rows.joined()).map { "cell \($0.text)" }
+            case .code(let code): ["code \(code.text)"]
+            case .rule: ["rule"]
+            }
+        }
+    }
+
     private func expectNoJump(_ text: String) {
         let final = characters(MarkdownDocument(text).blocks)
         var stream = MarkdownDocument()
@@ -237,7 +316,7 @@ import Testing
             var now = characters(stream.blocks)
             while now.last?.first == " " { now.removeLast() }
             guard now == Array(final.prefix(now.count)) else {
-                Issue.record("after \(shown) of \(text): \(now) and not \(final)")
+                Issue.record("after \(shown.debugDescription) of \(text.debugDescription): \(now) and not \(final)")
                 return
             }
         }
@@ -270,6 +349,7 @@ import Testing
 
     @Test func formulaKeepsItsSource() {
         let blocks = MarkdownDocument("A \\(x_1 \\\\ y_1\\) b costs $5.\n\n$$a_1$$\n\n$$ is text\n\nend").blocks
+        #expect(MarkdownDocument("> ```\nThe \\(a*b*c\\)").blocks.last?.inline?.runs.last?.style == [.code, .math])
         #expect(blocks[0].inline?.runs.map(\.text) == ["A ", "x_1 \\\\ y_1", " b costs $5."])
         #expect(blocks[0].inline?.runs[1].style == [.code, .math])
         guard case .code(let code) = blocks[1].content else { return #expect(Bool(false)) }
