@@ -16,8 +16,9 @@ import json
 import re
 import sys
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from datetime import datetime
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -61,21 +62,17 @@ _PATH = re.compile(
 # A person can paste a whole key into the name of a key, also one of a form that nobody knows.
 _LONG_RUN = re.compile(r"(?=[A-Za-z_-]*\d)[A-Za-z0-9_-]{20,}|[A-Za-z0-9]{20,}")
 
-# Why the computer refuses a choice, with the plain text. No text has a value from the phone or the computer.
+# Why the computer refuses a choice, with the plain text. The phone knows exactly these codes. No text has a value from the phone or the computer.
 REFUSALS = {
     "folder_not_allowed": "This folder is not approved for the phone. Approve it on your computer.",
     "repository_not_allowed": "This repository is not available to the phone. Check the limits on your computer.",
     "branch_not_found": "The computer cannot start on this branch.",
-    "model_not_found": "The computer does not offer this model now.",
-    "cli_not_available": "This coding CLI is not installed or is turned off on your computer.",
+    # Also for a CLI that is off or not installed, and for an option that the model does not have.
+    "model_not_found": "Your computer does not offer this model with these options now.",
     "cli_signed_out": "Sign in on your computer.",
     "account_not_found": "This account is not on your computer.",
     "account_paused": "This account is paused on your computer.",
     "key_not_working": "This saved key does not work. Check it in the settings.",
-    "effort_not_supported": "This model does not have this effort level.",
-    "fast_not_supported": "This model does not have fast answers.",
-    "plan_not_supported": "This model does not have plan mode.",
-    "mode_not_supported": "This model does not have this permission mode.",
     "mode_above_limit": "This permission mode is above the limit on your computer.",
     "full_access_off": "Full access is off for the phone on your computer.",
 }
@@ -448,7 +445,7 @@ def _cli_sign_in(cli: KnownCli, accounts: Sequence[CliAccount]) -> str:
     return "unknown" if None in states else "no"
 
 
-def _quota(account: CliAccount) -> str:
+def _quota(account: CliAccount) -> tuple[str, int | None]:
     """Tell from the last answer of the CLI how much of a plan is left.
 
     Args:
@@ -456,18 +453,100 @@ def _quota(account: CliAccount) -> str:
 
     Returns:
         ``used_up``, ``low``, ``ok`` or ``unknown``. A limit that is used up stays so until its reset, also when the
-        answer is old.
+        answer is old. Then the time of that reset in milliseconds since 1970, when it is known.
     """
     with cli_quota._cache_lock:
         kept = cli_quota._last_good.get(cli_quota._account_key(account.provider_id, account.id))
     if kept is None or not kept[1]["windows"] or cli_quota._reset_passed(kept[1]):
-        return "unknown"
-    used = max(window["used_percent"] for window in kept[1]["windows"])
-    if used >= 100:
-        return "used_up"
+        return "unknown", None
+    windows = kept[1]["windows"]
+    full = [window["resets_at"] for window in windows if window["used_percent"] >= 100]
+    if full:
+        # The account works again only after the last of these resets.
+        ends = [int(datetime.fromisoformat(reset).timestamp() * 1000) for reset in full if reset]
+        return "used_up", max(ends) if len(ends) == len(full) else None
     if time.monotonic() - kept[0] > cli_quota._GOOD_QUOTA_SECONDS:
-        return "unknown"
-    return "low" if used >= _LOW_PERCENT else "ok"
+        return "unknown", None
+    return "low" if any(window["used_percent"] >= _LOW_PERCENT for window in windows) else "ok", None
+
+
+def _default_model(choices: Choices) -> str | None:
+    """Find the model that a new chat gets with no choice, by the rule of the desktop menu: the first one that can run.
+
+    Args:
+        choices: What this computer can run.
+
+    Returns:
+        The id of the model, or ``None``.
+    """
+    for model in choices.models.values():
+        if model.cli_id is None:
+            return model.id
+        try:
+            account = _account(choices, model, None)
+        except ChoiceError:
+            continue
+        if not _is_signed_out(model.cli_id, known_sign_in(model.cli_id, account)):
+            return model.id
+    return None
+
+
+def _is_signed_out(cli_id: str, answer: bool | None) -> bool:
+    """Tell whether a chat may not start a CLI because of its sign-in.
+
+    Args:
+        cli_id: The CLI.
+        answer: Whether somebody is signed in, or ``None`` when nobody knows.
+
+    Returns:
+        True also for an unknown sign-in of Antigravity: its start would open the browser.
+    """
+    return answer is False or (answer is None and cli_id == _ANTIGRAVITY)
+
+
+def _model_rows(models: Iterable[Model]) -> list[dict[str, Any]]:
+    """Write models for the phone.
+
+    Args:
+        models: The models.
+
+    Returns:
+        A value of the schema ``MODELS``.
+    """
+    return [
+        {
+            "model": model.id,
+            "label": model.label,
+            "paid_by": model.paid_by,
+            "efforts": list(model.efforts),
+            "fast": model.fast,
+            "permission_modes": list(model.modes),
+            "plan_mode": model.plan,
+            **({"cli_id": model.cli_id} if model.cli_id else {}),
+            **({"default_effort": model.default_effort} if model.default_effort else {}),
+        }
+        for model in models
+    ]
+
+
+def chat_models(choices: Choices, value: str | None) -> dict[str, Any]:
+    """Write the models that a present chat can change to, for ``controls.read``.
+
+    A chat of a CLI stays with that CLI, and a chat of Skynet's own agent stays with that agent. The real value of a
+    model that the phone then sends is ``choices.models[id].value``.
+
+    Args:
+        choices: What this computer can run.
+        value: The real model value of the chat, or ``None`` for the default of Skynet's own agent.
+
+    Returns:
+        ``models``, and ``model`` when the present model is one of them.
+    """
+    found = registry.resolve(value)
+    cli_id = found[0].provider_id if found else None
+    mine = [model for model in choices.models.values() if model.cli_id == cli_id]
+    present = next((model.id for model in mine if model.value == value), None)
+    return {"models": _model_rows(mine), **({"model": present} if present else {})}
 
 
 def report(choices: Choices, *, name: str, app_version: str, limits: Mapping[str, Any]) -> dict[str, Any]:
@@ -482,13 +561,14 @@ def report(choices: Choices, *, name: str, app_version: str, limits: Mapping[str
     Returns:
         A value of the schema ``CAPABILITIES``.
     """
-    sandbox = command_sandbox.remembered()
+    sandbox, default = command_sandbox.remembered(), _default_model(choices)
     names = {cli.id: _shown(cli.name, cli.id, typed=True) for cli in choices.clis}
     accounts: dict[str, list[CliAccount]] = {}
     account_rows = []
     for account_id, account in choices.accounts.items():
         mine = accounts.setdefault(account.provider_id, [])
         mine.append(account)
+        quota, until = _quota(account)
         account_rows.append(
             {
                 "account_id": account_id,
@@ -496,7 +576,9 @@ def report(choices: Choices, *, name: str, app_version: str, limits: Mapping[str
                 "name": _shown(account.name, f"{names[account.provider_id]} {len(mine)}"[:_NAME_CHARS], typed=True),
                 "default": account.default,
                 "paused": account.paused,
-                "quota": _quota(account),
+                "quota": quota,
+                # Nobody knows when a person ends a pause.
+                **({"paused_until": until} if until is not None and not account.paused else {}),
             }
         )
     return {
@@ -517,20 +599,7 @@ def report(choices: Choices, *, name: str, app_version: str, limits: Mapping[str
             }
             for cli in choices.clis
         ],
-        "models": [
-            {
-                "model": model.id,
-                "label": model.label,
-                "paid_by": model.paid_by,
-                "efforts": list(model.efforts),
-                "fast": model.fast,
-                "permission_modes": list(model.modes),
-                "plan_mode": model.plan,
-                **({"cli_id": model.cli_id} if model.cli_id else {}),
-                **({"default_effort": model.default_effort} if model.default_effort else {}),
-            }
-            for model in choices.models.values()
-        ],
+        "models": _model_rows(choices.models.values()),
         "accounts": account_rows,
         "saved_keys": [
             {
@@ -558,6 +627,7 @@ def report(choices: Choices, *, name: str, app_version: str, limits: Mapping[str
                 for folder_id, path in choices.folders.items()
             ],
         },
+        **({"default_model": default} if default else {}),
     }
 
 
@@ -589,19 +659,17 @@ def resolve(
     if not limits.allows_mode(mode):
         raise ChoiceError("full_access_off" if mode is ChatMode.FULL_ACCESS else "mode_above_limit")
     effort = body.get("effort")
-    for wrong, reason in (
-        (mode not in model.modes, "mode_not_supported"),
-        (effort is not None and effort not in model.efforts, "effort_not_supported"),
-        (body["fast"] and not model.fast, "fast_not_supported"),
-        (body["plan_mode"] and not model.plan, "plan_not_supported"),
+    if (
+        mode not in model.modes
+        or (effort is not None and effort not in model.efforts)
+        or (body["fast"] and not model.fast)
+        or (body["plan_mode"] and not model.plan)
     ):
-        if wrong:
-            raise ChoiceError(reason)
+        raise ChoiceError("model_not_found")
     account = _account(choices, model, body.get("account_id"))
     if model.cli_id is not None:
         answer = signed_in(model.cli_id, account)
-        # A start of Antigravity with no sign-in opens the browser, so there "unknown" is not enough.
-        if answer is False or (answer is None and model.cli_id == _ANTIGRAVITY):
+        if _is_signed_out(model.cli_id, answer):
             raise ChoiceError("cli_signed_out")
     if model.key_provider is not None and not any(
         key.provider == model.key_provider and key.status == STATUS_VERIFIED for key in choices.keys.values()
@@ -664,7 +732,7 @@ def _account(choices: Choices, model: Model, account_id: str | None) -> CliAccou
     if model.cli_id is not None and not any(
         cli.id == model.cli_id and cli.installed and cli.enabled for cli in choices.clis
     ):
-        raise ChoiceError("cli_not_available")
+        raise ChoiceError("model_not_found")
     if account_id is None and model.cli_id not in cli_accounts.VENDORS:
         return None
     mine = {key: account for key, account in choices.accounts.items() if account.provider_id == model.cli_id}

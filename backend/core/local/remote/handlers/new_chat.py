@@ -27,6 +27,7 @@ from ... import byok_sync, cli_accounts, command_sandbox, workspace
 from ...clones import WorkspaceError
 from .. import capabilities
 from ..capabilities import Choice, ChoiceError, Choices
+from ..policy import LimitError
 
 logger = logging.getLogger(__name__)
 
@@ -163,6 +164,37 @@ class Steps:
     clone: Callable[[Choice], None] = clone
 
 
+def refused(reason: str, message: str | None = None) -> Result:
+    """Write the answer for a choice that the computer refuses.
+
+    Args:
+        reason: A code of :data:`~..capabilities.REFUSALS`, or ``no_credit`` or ``start_failed``.
+        message: Another text than the one of the code.
+
+    Returns:
+        ``not_allowed`` for a mode above a limit, else ``failed``.
+    """
+    code = Code.NOT_ALLOWED if reason in ("mode_above_limit", "full_access_off") else Code.FAILED
+    return Result(code, reason=reason, message=message or capabilities.REFUSALS[reason])
+
+
+def limit_refused(error: LimitError, body: Mapping[str, Any]) -> Result:
+    """Write the answer for a start that :func:`~..policy.check` refused, so that the phone can say what to change.
+
+    Args:
+        error: The refusal.
+        body: The body of the command.
+
+    Returns:
+        The answer. Another limit than the one of the folder or the mode has no reason.
+    """
+    if error.reason == "folder":
+        return refused("repository_not_allowed" if "repository" in body else "folder_not_allowed")
+    if error.reason == "mode":
+        return refused("full_access_off" if body["permission_mode"] == "full_access" else "mode_above_limit")
+    return Result(Code.NOT_ALLOWED)
+
+
 def ids_for(username: str, phone_id: str, client_turn_id: str) -> tuple[str, str]:
     """Make the ids of a chat and its first turn from the id that the phone gave the start.
 
@@ -188,7 +220,7 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
         steps: What the start calls.
 
     Returns:
-        The ids of the chat and its turn, or why there is no chat. An error of a limit passes through.
+        The ids of the chat and its turn, or why there is no chat.
     """
     chat_id, turn_id = ids_for(username, phone_id, body["client_turn_id"])
     started = Result(Code.OK, {"chat_id": chat_id, "turn_id": turn_id})
@@ -212,15 +244,17 @@ async def start_chat(username: str, phone_id: str, body: Mapping[str, Any], step
                 )
             )
         except ChoiceError as error:
-            return Result(Code.FAILED, reason=error.reason, message=str(error))
+            return refused(error.reason)
+        except LimitError as error:
+            return limit_refused(error, body)
         except (WorkspaceError, RepoFetchError) as error:
             # The text of the error can name a folder.
             logger.warning("The clone for a new chat of a phone failed (%s)", type(error).__name__)
-            return Result(Code.FAILED, reason="clone_failed", message="Your computer cannot clone this repository.")
+            return refused("repository_not_allowed", "Your computer cannot clone this repository.")
         except DomainError as error:
             logger.warning("A new chat of a phone did not start (%s)", error.code)
             reason, message = _START_REFUSALS.get(error.code, ("start_failed", "The chat did not start."))
-            return Result(Code.FAILED, reason=reason, message=message)
+            return refused(reason, message)
     return started
 
 

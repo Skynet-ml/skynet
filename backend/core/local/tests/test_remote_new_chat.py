@@ -26,7 +26,7 @@ from ...api.model_catalog import CatalogModel
 from ...api.routers.generalist_agent import GeneralistAgentRequest
 from ...config import settings
 from ...connectors.github_repo import RepoFetchError
-from ...remote_control.protocol import CAPABILITIES, COMMANDS, Code, _check, _dump, to_parts
+from ...remote_control.protocol import CAPABILITIES, COMMANDS, CONTROLS, Code, _check, _dump, to_parts
 from ...storage.models import (
     AgentConversationModel,
     Base,
@@ -43,6 +43,7 @@ from ..remote import capabilities, policy
 from ..remote.capabilities import ChoiceError, Choices
 from ..remote.handlers import new_chat
 from ..remote.handlers.new_chat import NewChat, Steps
+from ..remote.policy import LimitError
 
 USER = "local@skynet.local"
 PHONE = "phone-1"
@@ -440,6 +441,61 @@ def test_quota(computer: Computer, used: float, age: float, reset: str | None, l
     assert [row["quota"] for row in rows] == [left, "unknown"]
 
 
+def test_an_account_says_when_it_works_again(computer: Computer) -> None:
+    """The time is the last reset of the limits that are used up. A pause of the person has no end."""
+    windows = [
+        {"window": name, "used_percent": used, "resets_at": f"21{year}-01-01T00:00:00+00:00"}
+        for name, used, year in (("5h", 100, "01"), ("7d", 100, "02"), ("7d", 50, "03"))
+    ]
+    for key in ("codex", f"codex-cli@{'a' * 32}"):
+        cli_quota._last_good[key] = (time.monotonic(), cli_quota._quota("ok", windows))
+    first, paused = (row for row in computer.report()["accounts"] if row["cli_id"] == "codex-cli")
+    assert first["paused_until"] == int(datetime(2102, 1, 1, tzinfo=UTC).timestamp() * 1000)
+    assert paused["paused"]
+    assert "paused_until" not in paused
+
+
+def test_the_default_model_can_run(computer: Computer) -> None:
+    """The default is the first model of the menu that can run."""
+    assert computer.report()["default_model"] == "claude-code/m1"
+    registry._signed_out.add(("claude-code", "first"))
+    assert computer.report()["default_model"] == "codex-cli/m1"
+    registry._installed.clear()
+    assert computer.report()["default_model"] == "openrouter::openrouter/a/keyed"
+
+
+def test_the_models_of_a_present_chat(computer: Computer) -> None:
+    """A chat stays with its CLI or with Skynet's own agent, and its present model has the id of the report."""
+    path = "pi/Users/MARKER/m.gguf"
+    registry._last_models["pi"] = [ProviderModel(path.removeprefix("pi/"), "m")]
+    choices = computer.read()
+    cli = capabilities.chat_models(choices, path)
+    assert [row["model"] for row in cli["models"]] == [cli["model"]]
+    assert choices.models[cli["model"]].value == path
+    assert "MARKER" not in json.dumps(cli)
+    own = capabilities.chat_models(choices, "openrouter/a/managed")
+    assert own["model"] == "openrouter/a/managed"
+    assert {row["paid_by"] for row in own["models"]} == {"skynet_credit", "own_key"}
+    assert "model" not in capabilities.chat_models(choices, None)
+    for found in (cli, own):
+        _check({"permission_mode": "auto", "plan_mode": False, "fast": False, **found}, CONTROLS)
+
+
+def test_a_refusal_of_a_limit_has_the_reason_of_the_phone(computer: Computer) -> None:
+    """The bridge asks the limits before the handler, and the phone still learns what to change."""
+    place = {"folder_id": None, "repository": {"repository_id": "r", "branch": "main"}}
+    cases: list[tuple[Any, dict[str, Any], Code, str]] = [
+        ("folder", {}, Code.FAILED, "folder_not_allowed"),
+        ("folder", place, Code.FAILED, "repository_not_allowed"),
+        ("mode", {}, Code.NOT_ALLOWED, "mode_above_limit"),
+        ("mode", {"permission_mode": "full_access"}, Code.NOT_ALLOWED, "full_access_off"),
+        ("off", {}, Code.NOT_ALLOWED, ""),
+    ]
+    for limit, values, code, reason in cases:
+        result = new_chat.limit_refused(LimitError(limit), computer.body(**values))
+        assert (result.code, result.reason) == (code, reason)
+
+
 def test_the_sandbox_state(computer: Computer) -> None:
     """The report has the setting of the last message from the desk."""
     command_sandbox.remember(True)
@@ -624,18 +680,18 @@ def test_refused_clis(computer: Computer) -> None:
     off = replace(choices, clis=tuple(replace(cli, enabled=False) for cli in choices.clis))
     with pytest.raises(ChoiceError) as caught:
         capabilities.resolve(off, computer.body(model="codex-cli/m1"))
-    assert caught.value.reason == "cli_not_available"
+    assert caught.value.reason == "model_not_found"
 
 
 def test_refused_models_and_options(computer: Computer) -> None:
     """A model and an option must be in the report, and the key of a model must work."""
     assert computer.refusal(model="openrouter/b/unknown") == "model_not_found"
     assert computer.refusal(model="anthropic/direct") == "model_not_found"
-    assert computer.refusal(effort="max") == "effort_not_supported"
-    assert computer.refusal(fast=True) == "fast_not_supported"
-    assert computer.refusal(plan_mode=True) == "plan_not_supported"
+    assert computer.refusal(effort="max") == "model_not_found"
+    assert computer.refusal(fast=True) == "model_not_found"
+    assert computer.refusal(plan_mode=True) == "model_not_found"
     registry._last_models["muse"] = [ProviderModel("m1", "M", modes=(ChatMode.SUPERVISED,))]
-    assert computer.refusal(model="muse/m1") == "mode_not_supported"
+    assert computer.refusal(model="muse/m1") == "model_not_found"
     with Session(computer.engine) as session, session.begin():
         session.query(BillingProviderKeyModel).filter_by(provider="lab").update({"status": "invalid"})
     assert computer.refusal(model="lab::openai/local-1") == "key_not_working"
@@ -802,10 +858,10 @@ async def test_the_sync_waits_for_another_one(computer: Computer, monkeypatch: p
 async def test_a_refused_start_does_no_work(desk: Desk) -> None:
     """The phone gets the code and the text, and the same turn id can start a chat later."""
     refused = await desk.run(desk.computer.body(permission_mode="full_access"))
-    assert (refused.code, refused.reason) == (Code.FAILED, "full_access_off")
+    assert (refused.code, refused.reason) == (Code.NOT_ALLOWED, "full_access_off")
     assert refused.message == capabilities.REFUSALS["full_access_off"]
     assert not desk.started
-    assert (await desk.run(desk.computer.body())).code == Code.OK
+    assert (await desk.run(desk.computer.body(text="Another text"))).code == Code.OK
 
 
 @pytest.mark.parametrize(
@@ -813,7 +869,8 @@ async def test_a_refused_start_does_no_work(desk: Desk) -> None:
     [
         (DomainError("billing.insufficient_funds", status=402), "no_credit"),
         (DomainError("agent.media.changed", status=409), "start_failed"),
-        (RepoFetchError("/Users/MARKER/clones"), "clone_failed"),
+        (RepoFetchError("/Users/MARKER/clones"), "repository_not_allowed"),
+        (LimitError("folder"), "folder_not_allowed"),
     ],
 )
 async def test_a_failed_start_has_no_private_text(desk: Desk, error: Exception, reason: str) -> None:
