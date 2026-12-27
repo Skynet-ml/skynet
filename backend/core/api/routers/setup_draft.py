@@ -50,6 +50,7 @@ from ...storage.models import AgentConversationModel, SetupDraftModel
 from ...storage.usage import json_byte_size
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from ..phone_setup import check_phone_draft, phone_draft_values
 from ._helpers import enforce_storage_quota
 from .agent_history import ACTIVITY_BEAT_SECONDS
 
@@ -278,6 +279,23 @@ def _slot(row: SetupDraftModel | None, *, changed: bool) -> SetupDraftSlot:
         writer=made[0] if made else None,
         seq=made[1] if made else None,
     )
+
+
+def _slot_for(user: AuthenticatedUser, row: SetupDraftModel | None, *, changed: bool) -> SetupDraftSlot:
+    """Render the caller's slot, without credentials for a phone.
+
+    Args:
+        user: The caller.
+        row: The stored row, or ``None``.
+        changed: Whether this call wrote the row.
+
+    Returns:
+        The slot that this caller may read.
+    """
+    slot = _slot(row, changed=changed)
+    if user.phone and slot.draft is not None:
+        slot.draft.values = phone_draft_values(slot.draft.values)
+    return slot
 
 
 def _aware(moment: datetime) -> datetime:
@@ -570,7 +588,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
         """
         with Session(job_store.engine) as session:
             _own_chat(session, user.username, conversation_id)
-            return _slot(session.get(SetupDraftModel, (user.username, conversation_id)), changed=False)
+            return _slot_for(user, session.get(SetupDraftModel, (user.username, conversation_id)), changed=False)
 
     @router.put(
         "/wizard/setup-draft",
@@ -612,7 +630,9 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             DomainError: ``user.storage.quota_exceeded`` (409) when a larger
                 draft would push the caller past their storage budget,
                 ``wizard.setup_draft.locked`` (409) when another client holds
-                the edit lease, and 404 when the caller does not own the chat.
+                the edit lease, 403 ``auth.phone_route_not_allowed`` when a
+                phone adds a part that a phone may not use, and 404 when the
+                caller does not own the chat.
         """
         chat = _fit_chat(body.values, body.chat)
         new_size = _stored_size(body.values, chat)
@@ -637,6 +657,8 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
                 return row, False
             if copy_base is not None and _copy_is_stale(row, writer, seq, copy_base):
                 return row, False
+            if user.phone:
+                check_phone_draft(body.values, {} if row is None or row.deleted else row.draft_values)
             old_size = 0 if row is None or row.deleted else _stored_size(row.draft_values, row.chat)
             if new_size > old_size:
                 enforce_storage_quota(job_store, user.username, incoming_bytes=new_size - old_size)
@@ -655,7 +677,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             row.updated_at = datetime.now(UTC)
             return row, True
 
-        return _commit(job_store.engine, write)
+        return _commit(job_store.engine, write, lambda row, changed: _slot_for(user, row, changed=changed))
 
     @router.delete(
         "/wizard/setup-draft",

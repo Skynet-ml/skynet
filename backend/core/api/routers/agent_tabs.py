@@ -43,6 +43,7 @@ from ..auth import AuthenticatedUser, get_authenticated_user
 from ..converters import parse_overview
 from ..dataset_access import dataset_owner, resolve_effective_role
 from ..errors import DomainError
+from ..phone_setup import WIZARD_SCREEN_KEY, WIZARD_SESSION_KEY, check_phone_draft, phone_draft_values
 from . import setup_draft
 from ._helpers import load_job_for_user
 from .optimizations_meta import _sanitize_payload
@@ -51,9 +52,6 @@ AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_us
 
 TAB_KINDS = ("setup", "data", "tasks", "optimizations", "changes", "library", "artifact")
 _REF_KINDS = ("data", "artifact")
-# The setup draft keys of ``frontend/src/features/submit/lib/session-state.ts``.
-WIZARD_SESSION_KEY = "skynet.wizard.session.v1"
-WIZARD_SCREEN_KEY = "skynet.wizard.screen.v1"
 _OPTIMIZER_CHOICES = ("auto", "gepa", "best_of_n", "autoresearch", "shinka_evolve")
 # The clone drops these proposer knobs: no run reads them now (SKY-1034, SKY-1105).
 _DROPPED_PROPOSER_KEYS = ("max_tool_calls", "max_no_eval_seconds", "max_candidates_per_iter")
@@ -746,6 +744,9 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
             ``{"status": "error", "code": ...}`` for a chat or a run the
             caller cannot read, a clone over a setup in progress without
             ``replace``, a full storage budget, or a setup too large to store.
+
+        Raises:
+            DomainError: 403 when a phone clones a run that uses a part of the Mac app.
         """
         if not owns_chat(job_store.engine, user.username, req.conversation_id):
             return _error("chat_not_found")
@@ -772,6 +773,10 @@ def create_agent_tabs_router(*, job_store: Any) -> APIRouter:
                     # The chat's setup in progress stays as it is.
                     return _queued_tab("setup", preview=True)
                 draft = setup_draft_payload(user.username, state, previous)
+                if user.phone:
+                    # A run of the Mac app can hold parts that a phone may not add to a draft.
+                    draft["values"] = phone_draft_values(draft["values"])
+                    check_phone_draft(draft["values"], (previous or {}).get("values") or {})
                 setup_draft.save_chat_setup_draft(
                     session, user.username, req.conversation_id, draft, job_store=job_store
                 )

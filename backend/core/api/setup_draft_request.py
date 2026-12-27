@@ -70,7 +70,8 @@ from ..storage.models import JobModel
 from .auth import AuthenticatedUser, get_authenticated_user
 from .errors import DomainError
 from .model_billing import routes_through_openrouter
-from .routers.agent_tabs import WIZARD_SESSION_KEY, missing_launch_fields
+from .phone_setup import WIZARD_SESSION_KEY
+from .routers.agent_tabs import missing_launch_fields
 from .routers.connectors import GITHUB_FILE_MAX_BYTES
 from .routers.models import call_hold_cents
 from .routers.setup_draft import (
