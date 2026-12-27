@@ -185,7 +185,7 @@ function AccessSegments({
               aria-label={accessLabel(a.name)}
               onClick={() => onSelect(a.name)}
               onKeyDown={(e) => onActivate(e, () => onSelect(a.name))}
-              className="h-full min-w-[3px] transition-opacity duration-300 hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="h-full min-w-[3px] transition-opacity duration-300 hover:opacity-75 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-foreground"
               style={{
                 width: `${pct}%`,
                 backgroundColor: ACCESS_COLOR[a.name] ?? "var(--color-chart-5)",
