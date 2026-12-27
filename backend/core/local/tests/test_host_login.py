@@ -15,6 +15,7 @@ from typing import Any, cast
 import pytest
 
 from core import platform_compat
+from core.config import settings
 from core.local import claude_code, cli_accounts, cli_probe, host_login, provider_usage, terminal
 from core.local.chat_providers import kept_clis, registry
 from core.local.chat_providers.acp import AcpChatProvider
@@ -200,6 +201,52 @@ async def test_a_new_login_stops_the_kept_clis_of_its_provider(
     assert set(kept_clis.kept) == {"codex-cli"}
     lost = [BackgroundEnded("call", "lost", kept_clis.LOST_SIGNED_OUT)]
     assert kept_ends == {fake_cli: lost, "codex-cli": []}
+
+
+@pytest.mark.parametrize("how", ["done", "failed", "cancelled"])
+@pytest.mark.parametrize("who", ["bare", "first", "added"])
+@pytest.mark.parametrize("vendor", ["claude-code", "codex-cli", "pi", "opencode"])
+async def test_only_a_completed_login_clears_the_limit_of_its_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, vendor: str, who: str, how: str
+) -> None:
+    """The new sign-in can be another subscription; the other account keeps its limit.
+
+    Args:
+        tmp_path: Holds the state folder and the fake CLI.
+        monkeypatch: The patcher.
+        vendor: The provider.
+        who: The account that signs in; ``bare`` is the provider id alone.
+        how: How the login ends.
+    """
+    script = tmp_path / "fake_login.py"
+    script.write_text(_FAKE_LOGIN)
+    fake = tmp_path / "fake-cli"
+    fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}"\n')
+    fake.chmod(0o755)
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    monkeypatch.setattr(host_login, "find_cli", lambda _name: str(fake))
+    monkeypatch.setitem(registry.PROVIDERS, vendor, object())
+    monkeypatch.setenv("SHELL", "/bin/sh")
+    work = cli_accounts.add(vendor).id
+    for account in (cli_accounts.FIRST, work):
+        cli_accounts.mark_limited(vendor, account, None)
+        cli_accounts.mark_limited(vendor, account, None, "seven_day_opus")
+    key = {"bare": vendor, "first": f"{vendor}@first", "added": f"{vendor}@{work}"}[who]
+    try:
+        await host_login.start(key)
+        await _wait(key, lambda s: _shown(key, "Type yes"))
+        task = host_login._SESSIONS[key].task
+        if how == "cancelled":
+            await asyncio.to_thread(host_login.cancel, key)
+        else:
+            host_login.write(key, "yes\r" if how == "done" else "no\r")
+        assert task is not None
+        await asyncio.wait([task], timeout=10)
+    finally:
+        host_login.cancel(key)
+    signed_in = (work if who == "added" else cli_accounts.FIRST) if how == "done" else None
+    for row in cli_accounts.accounts(vendor):
+        assert (row.limited, row.limited_for("seven_day_opus")) == (row.id != signed_in, row.id != signed_in)
 
 
 @pytest.mark.parametrize("how", ["failed", "cancelled", "install"])

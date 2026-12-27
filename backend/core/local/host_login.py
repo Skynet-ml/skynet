@@ -49,7 +49,16 @@ from core.local.chat_providers import kept_clis, provider_choices, registry
 from core.local.chat_providers.acp import AcpError
 from core.local.chat_providers.acp_registry import RegistryError, RegistryProviderFactory
 from core.local.claude_code import cli_argv, find_cli
-from core.local.cli_accounts import FIRST, VENDORS, AccountError, folder_env, login_changed, login_command, login_line
+from core.local.cli_accounts import (
+    FIRST,
+    VENDORS,
+    AccountError,
+    clear_limit,
+    folder_env,
+    login_changed,
+    login_command,
+    login_line,
+)
 from core.local.cli_login_folders import _ANSI, _DEVICE_CODE, _URL, LOGIN_SECONDS
 from core.local.terminal import TerminalSession, find_program, shell_env
 from core.platform_compat import IS_WINDOWS
@@ -793,7 +802,10 @@ async def _run(session: _Session, provider: Any, previous: _Session | None = Non
             vendor, account_id = _account_of(session.provider_id)
             if isinstance(provider, RegistryProviderFactory):
                 await asyncio.to_thread(_follow_pick, provider, session)
-            # An account that was removed meanwhile has no kept CLI: the removal stopped them.
+            if account_id:
+                # The new sign-in can be another subscription, so the old limit says nothing about it.
+                await asyncio.to_thread(clear_limit, vendor, account_id)
+            # An account that is not on the list has no kept CLI.
             with contextlib.suppress(AccountError):
                 env = folder_env(vendor, account_id) if account_id else {}
                 await kept_clis.stop_provider(vendor, kept_clis.account_folder(vendor, env))

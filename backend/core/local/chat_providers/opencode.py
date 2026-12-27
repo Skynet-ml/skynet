@@ -1381,8 +1381,11 @@ class OpenCodeSession:
                 return []
             if self._interrupted or error.get("name") == "MessageAbortedError":
                 return [TurnCompleted(self._session_id, "interrupted")]
-            limit = [UsageLimitReached()] if _USAGE_LIMITS & {error.get("name"), error.get("type")} else []
-            return [*limit, TurnCompleted(self._session_id, "error", _error_message(error))]
+            completed = TurnCompleted(self._session_id, "error", _error_message(error))
+            if not _USAGE_LIMITS & {error.get("name"), error.get("type")}:
+                return [completed]
+            # One OpenCode account holds a sign-in per model provider, so the others still work.
+            return [UsageLimitReached(window=self._prompt["model"]["providerID"]), completed]
         return []
 
     def _todo(self, todos: list[dict[str, Any]]) -> PlanUpdated:

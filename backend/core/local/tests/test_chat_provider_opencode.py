@@ -1906,7 +1906,9 @@ async def test_only_a_named_plan_limit_is_a_usage_limit(
     finally:
         await session.close()
     assert events[-1] == TurnCompleted("ses_new", "error", "quota gone")
-    assert [event for event in events if isinstance(event, UsageLimitReached)] == [UsageLimitReached()] * limited
+    assert [event for event in events if isinstance(event, UsageLimitReached)] == [
+        UsageLimitReached(window="opencode")
+    ] * limited
 
 
 @pytest.mark.parametrize("added", [False, True])

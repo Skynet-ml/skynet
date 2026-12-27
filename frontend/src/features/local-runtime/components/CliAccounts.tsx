@@ -304,7 +304,10 @@ function CliAccountGroup({
   // The last order sent, until the list shows a new one: a move back must also be saved.
   const sent = React.useRef<string | null>(null);
   const saving = React.useRef(Promise.resolve());
+  // The saves on their way. Until the last one ends, a list can still hold an older order.
+  const pending = React.useRef(0);
   React.useEffect(() => {
+    if (pending.current > 0) return;
     sent.current = null;
     setDragOrder(null);
   }, [savedKey]);
@@ -312,12 +315,18 @@ function CliAccountGroup({
     const key = next.join(" ");
     if (key === (sent.current ?? savedKey)) return;
     sent.current = key;
+    pending.current += 1;
     saving.current = saving.current
       .then(() => orderCliAccounts(provider.id, next))
       .catch((error) => {
         showError(error);
+        // A later save holds the whole order, so it decides.
+        if (pending.current > 1) return;
         sent.current = null;
         setDragOrder(null);
+      })
+      .finally(() => {
+        pending.current -= 1;
       });
   };
   const move = (id: string, by: -1 | 1) => {

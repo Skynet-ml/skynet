@@ -989,6 +989,30 @@ void test("Wait stops the move while the accounts are still being asked", async 
   }
 });
 
+void test("a click on an account wins over the move that is still asking another one", async () => {
+  Object.assign(signedIn, { a1: true, a2: true });
+  const answer = globalThis.fetch;
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  globalThis.fetch = async (...call) => {
+    if (String(call[0]).includes("/a1/")) await held;
+    return answer(...call);
+  };
+  try {
+    const m = await mountAtWork();
+    const second = [...m.container.querySelectorAll("button")].at(-1);
+    assert.match(second?.textContent ?? "", /^Continue with Account 3/);
+    await click(second);
+    await flush();
+    release();
+    await flush();
+    assert.deepEqual(m.picks, ["a2"]);
+    await m.unmount();
+  } finally {
+    globalThis.fetch = answer;
+  }
+});
+
 void test("a late CLI question says that its answer goes as the next message", async () => {
   const view = await mount(
     <UserInputCard

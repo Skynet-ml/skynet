@@ -627,7 +627,7 @@ export function LocalCliUsageView({
                 name: cliLabel(value),
                 logo: <CliLogo cli={value} size={20} />,
                 state:
-                  row?.quota.status === "reconnect"
+                  all.every((item) => item.quota?.status === "reconnect")
                     ? { tone: "paused" as const, text: msg("local_providers.wizard.step.sign_in") }
                     : undefined,
                 accounts: accountChoices(all).map((item) => ({

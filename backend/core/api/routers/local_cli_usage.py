@@ -49,7 +49,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, Query
 
 from ...async_tasks import log_failure
 from ...config import settings
-from ...local import cli_session, cli_update, provider_usage
+from ...local import cli_accounts, cli_session, cli_update, provider_usage
 from ...local.chat_providers import antigravity_sign_in, kept_clis
 from ...local.cli_catalog import CLI_PROVIDER_IDS, CliProvider
 from ...local.cli_login import sign_out_cli, start_cli_login
@@ -263,12 +263,13 @@ def create_local_cli_usage_router(*, job_store: Any) -> APIRouter:
         del user
         loop = asyncio.get_running_loop()
 
-        def stop_kept() -> None:
-            """Stop the provider's kept CLIs on the API loop, which owns their timers and locks."""
+        def signed_in() -> None:
+            """Forget the old sign-in's limit, and stop the kept CLIs on the API loop, which owns their timers."""
+            cli_accounts.clear_limit(CLI_PROVIDER_IDS[cli], cli_accounts.FIRST)
             stop = asyncio.run_coroutine_threadsafe(kept_clis.stop_provider(CLI_PROVIDER_IDS[cli]), loop)
             stop.add_done_callback(log_failure)
 
-        return await asyncio.to_thread(start_cli_login, cli, settings, on_signed_in=stop_kept)
+        return await asyncio.to_thread(start_cli_login, cli, settings, on_signed_in=signed_in)
 
     @router.post("/local/cli-usage/{cli}/logout", include_in_schema=False, dependencies=[Depends(require_local_mode)])
     async def cli_logout(cli: CliProvider, user: AuthenticatedUserDep) -> dict[str, str]:

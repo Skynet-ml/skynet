@@ -1767,12 +1767,19 @@ def _scan_claude_account(env: Mapping[str, str], home: Path, since_ms: int, acco
     own = env.get("CLAUDE_CONFIG_DIR")
     signed_in = {FIRST: _claude_owner((_expand(own, home) if own else home) / ".claude.json")}
     try:
-        for row in cli_accounts("claude-code"):
-            if row.id != FIRST:
-                signed_in[row.id] = _claude_owner(account_folder("claude-code", row.id) / ".claude.json")
+        listed = cli_accounts("claude-code")
     except AccountError:
-        # The accounts that were read still count.
+        # The first account still counts.
         logger.warning("CLI accounts could not be read for the usage panel")
+        listed = []
+    for row in listed:
+        if row.id == FIRST:
+            continue
+        try:
+            signed_in[row.id] = _claude_owner(account_folder("claude-code", row.id) / ".claude.json")
+        except AccountError:
+            # A folder that is gone holds no use, and the other accounts still count.
+            logger.warning("The folder of a CLI account could not be read for the usage panel")
     return _scan_owned("claude", env, home, since_ms, account, signed_in)
 
 

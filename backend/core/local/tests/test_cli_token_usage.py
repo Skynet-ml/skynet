@@ -219,6 +219,31 @@ def test_a_transcript_copied_to_another_folder_counts_for_one_account(
     assert _output(tmp_path) == 5
 
 
+@pytest.mark.parametrize("bad", ["missing", "symlink"])
+def test_a_bad_account_folder_hides_only_its_own_use(
+    tmp_path: Path, two_accounts: tuple[str, Path, Path], bad: str
+) -> None:
+    """The accounts after it on the list keep their use.
+
+    Args:
+        tmp_path: The home folder.
+        two_accounts: The added account and both folders.
+        bad: What is wrong with the folder.
+    """
+    work, mine, _ = two_accounts
+    last = cli_accounts.add("claude-code").id
+    (cli_accounts.folder("claude-code", last) / ".claude.json").write_text(
+        '{"oauthAccount": {"accountUuid": "owner-3"}}'
+    )
+    folder = cli_accounts.folder("claude-code", work)
+    folder.rename(tmp_path / "elsewhere")
+    if bad == "symlink":
+        folder.symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    _write_jsonl(mine / "a.jsonl", _owned("owner-1", "a", _claude_line("m1", 1)))
+    _write_jsonl(mine / "b.jsonl", _owned("owner-3", "b", _claude_line("m2", 10)))
+    assert (_output(tmp_path, cli_accounts.FIRST), _output(tmp_path, last), _output(tmp_path)) == (1, 10, 11)
+
+
 def test_use_of_an_account_that_is_not_listed_shows_under_no_other_one(
     tmp_path: Path, two_accounts: tuple[str, Path, Path]
 ) -> None:

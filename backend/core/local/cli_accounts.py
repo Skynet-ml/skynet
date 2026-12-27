@@ -28,7 +28,6 @@ import json
 import logging
 import os
 import re
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -36,9 +35,8 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Generator, Mapping
-from contextlib import contextmanager
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable, Mapping
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -52,7 +50,7 @@ from core.platform_compat import IS_WINDOWS, is_link, kill_tree, new_group_kwarg
 
 logger = logging.getLogger(__name__)
 
-# The user's present sign-in. Its folder is the vendor's own, so it cannot be removed.
+# The user's present sign-in. Its folder is the vendor's own, so nothing here signs it out.
 FIRST = "first"
 
 CHOICE_FILE = "cli-accounts.json"
@@ -69,8 +67,6 @@ _UNKNOWN_RESET_SECONDS = 3600.0
 _SHORTEST_LIMIT_SECONDS = 60.0
 _STATUS_SECONDS = 20.0
 _LOGOUT_SECONDS = 30.0
-# macOS 15 and later; an older macOS gets a move into ~/.Trash.
-_TRASH_BINARY = "/usr/bin/trash"
 # A program on Windows needs these to start, to use the network and to find the user's folders. None holds a secret.
 _WINDOWS_ENV = frozenset(
     {
@@ -210,6 +206,8 @@ class CliAccount:
         email: The last known email of its sign-in; empty when it is signed out or the CLI gives none.
         limited_until: When its usage limit resets, in epoch seconds; 0 without a limit.
         vendor_id: The vendor's own id of the signed-in account, for the usage count; empty when it is not known.
+        window_limits: When the limit of one model resets, by the CLI's name for the limit window. The
+            account still works with its other models.
     """
 
     id: str
@@ -220,6 +218,7 @@ class CliAccount:
     email: str = ""
     limited_until: float = 0.0
     vendor_id: str = ""
+    window_limits: dict[str, float] = field(default_factory=dict)
 
     @property
     def limited(self) -> bool:
@@ -229,6 +228,17 @@ class CliAccount:
             Whether its limit did not reset yet.
         """
         return self.limited_until > time.time()
+
+    def limited_for(self, window: str | None) -> bool:
+        """Tell whether the account is at the limit that stopped a chat.
+
+        Args:
+            window: The limit window of one model, or ``None`` for the whole account.
+
+        Returns:
+            Whether the account, or its use of that model, did not reset yet.
+        """
+        return self.limited or (window is not None and self.window_limits.get(window, 0.0) > time.time())
 
     @property
     def label(self) -> str:
@@ -249,8 +259,7 @@ class AccountError(Exception):
         Args:
             reason: ``unknown_provider``, ``removed``, ``paused``, ``unreadable`` (the account list),
                 ``chat_unreadable`` (the account of this chat), ``signed_out``, ``too_many``, ``first_account``,
-                ``is_default``, ``in_use``, ``not_installed``, ``logout_failed``, ``trash_failed`` or
-                ``not_available`` (on Windows).
+                ``not_installed``, ``logout_failed`` or ``not_available`` (on Windows).
             name: The account's :attr:`CliAccount.label`, when it is known.
             account_id: The account's id, for ``signed_out`` and ``paused``.
         """
@@ -260,10 +269,8 @@ class AccountError(Exception):
         self.account_id = account_id
 
 
-# Guards the list file and the two marks below: routes and turns run on several threads.
+# Guards the list file and the marks below: routes and turns run on several threads.
 _lock = threading.RLock()
-_in_use: Counter[tuple[str, str]] = Counter()
-_removing: set[tuple[str, str]] = set()
 _signing_out: set[tuple[str, str]] = set()
 _Answer = TypeVar("_Answer")
 # How often each account's sign-in changed, so an answer from before a change is not saved.
@@ -329,6 +336,7 @@ def _rows(provider_id: str, rows: Any) -> list[CliAccount]:
             raise AccountError("unreadable")
         email = row.get("email")
         limited_until = row.get("limited_until")
+        windows = row.get("window_limits")
         found.append(
             CliAccount(
                 row["id"],
@@ -339,6 +347,9 @@ def _rows(provider_id: str, rows: Any) -> list[CliAccount]:
                 email=email if isinstance(email, str) else "",
                 limited_until=float(limited_until) if isinstance(limited_until, int | float) else 0.0,
                 vendor_id=vendor_id if isinstance(vendor_id := row.get("vendor_id"), str) else "",
+                window_limits={name: float(at) for name, at in windows.items() if isinstance(at, int | float)}
+                if isinstance(windows, dict)
+                else {},
             )
         )
     # A list from before the order was the priority: the account that new chats used goes to the top.
@@ -567,46 +578,6 @@ def keep_email(provider_id: str, account_id: str, email: str, generation: int | 
         logger.warning("The email of a CLI account was not saved.")
 
 
-def update(provider_id: str, account_id: str, *, default: bool = False, paused: bool | None = None) -> list[CliAccount]:
-    """Put an account on top of the order, or pause or resume it.
-
-    Args:
-        provider_id: The provider.
-        account_id: The account.
-        default: Whether to put it on top. A paused or limited account then resumes.
-        paused: Whether to pause it, or ``None`` to keep the state.
-
-    Returns:
-        The provider's accounts after the change.
-
-    Raises:
-        AccountError: ``removed``, ``unreadable``, or ``is_default`` for a pause of the default
-            account, as new chats would then have no account.
-    """
-
-    def edit(rows: list[CliAccount]) -> list[CliAccount]:
-        """Apply the change to the account.
-
-        Args:
-            rows: The present accounts.
-
-        Returns:
-            The new accounts.
-        """
-        if all(row.id != account_id for row in rows):
-            raise AccountError("removed")
-        row = next(row for row in rows if row.id == account_id)
-        if default and (provider_id, account_id) in _removing:
-            raise AccountError("removed", row.label)
-        if paused and (row.default or default):
-            raise AccountError("is_default", row.label)
-        if default:
-            return [_resumed(row), *(other for other in rows if other.id != account_id)]
-        return [replace(other, paused=paused) if other is row and paused is not None else other for other in rows]
-
-    return _change(provider_id, edit)
-
-
 def _resumed(account: CliAccount) -> CliAccount:
     """Let an account work again, as the user put it on top by hand.
 
@@ -614,9 +585,9 @@ def _resumed(account: CliAccount) -> CliAccount:
         account: The account.
 
     Returns:
-        The account without its pause and its limit.
+        The account without its pause and its limits.
     """
-    return replace(account, paused=False, limited_until=0.0)
+    return replace(account, paused=False, limited_until=0.0, window_limits={})
 
 
 def reorder(provider_id: str, account_ids: list[str]) -> list[CliAccount]:
@@ -651,13 +622,18 @@ def reorder(provider_id: str, account_ids: list[str]) -> list[CliAccount]:
     return _change(provider_id, edit)
 
 
-def mark_limited(provider_id: str, account_id: str, resets_at: float | None) -> list[CliAccount]:
+def mark_limited(
+    provider_id: str, account_id: str, resets_at: float | None, window: str | None = None
+) -> list[CliAccount]:
     """Remember that an account is at its usage limit, so the next one takes over.
+
+    Several limits can stop one account, so the latest reset counts.
 
     Args:
         provider_id: The provider.
         account_id: The account at its limit.
         resets_at: When the limit resets, in epoch seconds, or ``None``.
+        window: The limit window when it stops one model only, or ``None`` when it stops the account.
 
     Returns:
         The provider's accounts after the change.
@@ -667,10 +643,61 @@ def mark_limited(provider_id: str, account_id: str, resets_at: float | None) -> 
     """
     now = time.time()
     until = max(now + _SHORTEST_LIMIT_SECONDS, resets_at or now + _UNKNOWN_RESET_SECONDS)
-    return _change(
-        provider_id,
-        lambda rows: [replace(row, limited_until=until) if row.id == account_id else row for row in rows],
-    )
+
+    def edit(rows: list[CliAccount]) -> list[CliAccount]:
+        """Save the limit on the account.
+
+        Args:
+            rows: The present accounts.
+
+        Returns:
+            The new accounts.
+        """
+        return [_with_limit(row, until, window) if row.id == account_id else row for row in rows]
+
+    return _change(provider_id, edit)
+
+
+def _with_limit(account: CliAccount, until: float, window: str | None) -> CliAccount:
+    """Add a limit to an account; a later reset of the same limit stays.
+
+    Args:
+        account: The account.
+        until: When the limit resets, in epoch seconds.
+        window: The limit window of one model, or ``None`` for the whole account.
+
+    Returns:
+        The account with the limit.
+    """
+    if window is None:
+        return replace(account, limited_until=max(account.limited_until, until))
+    latest = max(account.window_limits.get(window, 0.0), until)
+    return replace(account, window_limits={**account.window_limits, window: latest})
+
+
+def clear_limit(provider_id: str, account_id: str) -> None:
+    """Forget the saved limits of an account, as a sign-in or a reset made them out of date.
+
+    Args:
+        provider_id: The provider; a CLI with one account only has no saved limit.
+        account_id: The account.
+    """
+    if provider_id not in VENDORS:
+        return
+    try:
+        with _lock:
+            account = find(provider_id, account_id)
+            if account.limited_until or account.window_limits:
+                _change(
+                    provider_id,
+                    lambda rows: [
+                        replace(row, limited_until=0.0, window_limits={}) if row.id == account_id else row
+                        for row in rows
+                    ],
+                )
+    except (AccountError, OSError):
+        # The sign-in or the reset itself worked, so its own answer still counts.
+        logger.warning("The usage limit of a CLI account was not cleared.")
 
 
 def _folder_path(provider_id: str, account_id: str) -> Path:
@@ -987,34 +1014,8 @@ def choose(
     return account
 
 
-@contextmanager
-def using(provider_id: str, account_id: str) -> Generator[None]:
-    """Mark an account as used by a running turn, so its removal waits.
-
-    Args:
-        provider_id: The provider.
-        account_id: The account.
-
-    Yields:
-        Nothing.
-
-    Raises:
-        AccountError: ``removed`` when the removal already runs.
-    """
-    key = (provider_id, account_id)
-    with _lock:
-        if key in _removing:
-            raise AccountError("removed")
-        _in_use[key] += 1
-    try:
-        yield
-    finally:
-        with _lock:
-            _in_use[key] -= 1
-
-
 def is_leaving(provider_id: str, account_id: str) -> bool:
-    """Tell whether the sign-out or the removal of an account runs now.
+    """Tell whether the sign-out of an account runs now.
 
     Args:
         provider_id: The provider.
@@ -1024,7 +1025,7 @@ def is_leaving(provider_id: str, account_id: str) -> bool:
         ``True`` while no new CLI may use its login.
     """
     with _lock:
-        return (provider_id, account_id) in _signing_out | _removing
+        return (provider_id, account_id) in _signing_out
 
 
 def sign_in_generation(provider_id: str, account_id: str) -> int:
@@ -1148,8 +1149,6 @@ def _login_folder(provider_id: str, account_id: str) -> dict[str, str]:
         AccountError: ``removed`` or ``unreadable``.
     """
     find(provider_id, account_id)
-    if (provider_id, account_id) in _removing:
-        raise AccountError("removed")
     return folder_env(provider_id, account_id) or _first_env(provider_id)
 
 
@@ -1361,85 +1360,6 @@ def _printed_email(output: str | None) -> str:
         return ""
     email = printed.get("email") if isinstance(printed, dict) else None
     return email if isinstance(email, str) else ""
-
-
-def _to_trash(path: Path) -> None:
-    """Move a folder to the user's Trash, so a wrong click can be undone.
-
-    On Windows it goes to the ``trash`` folder in the app's own data folder.
-
-    Args:
-        path: The folder.
-
-    Raises:
-        AccountError: ``trash_failed`` when the folder is still there.
-    """
-    try:
-        if IS_WINDOWS:
-            trash = Path(settings.local_state_dir).absolute() / "trash"
-            _private_dir(trash)
-            # Not ``shutil.move``: when a program holds a file, it copies the folder and deletes only a part of it.
-            path.rename(trash / f"{path.name}-{uuid.uuid4().hex}")
-        elif Path(_TRASH_BINARY).exists():
-            subprocess.run([_TRASH_BINARY, str(path)], capture_output=True, timeout=30, check=False)
-        else:
-            shutil.move(str(path), str(Path.home() / ".Trash" / path.name))
-    except (OSError, subprocess.SubprocessError, shutil.Error) as error:
-        raise AccountError("trash_failed") from error
-    if path.exists():
-        raise AccountError("trash_failed")
-
-
-async def remove(provider_id: str, account_id: str) -> list[CliAccount]:
-    """Sign an added account out, put its folder in the Trash and take it off the list.
-
-    The folder stays when the sign-out does not work, because the login would outlive it: Claude
-    Code keeps the login in the macOS keychain, under a name made from the folder.
-
-    Args:
-        provider_id: The provider.
-        account_id: The added account.
-
-    Returns:
-        The provider's accounts after the change.
-
-    Raises:
-        AccountError: ``first_account``, ``in_use``, ``removed``, ``not_installed``, ``logout_failed`` or
-            ``trash_failed``. The account stays on the list.
-    """
-    account = find(provider_id, account_id)
-    if account_id == FIRST:
-        raise AccountError("first_account", account.label)
-    key = (provider_id, account_id)
-    with _lock:
-        if _in_use[key] or key in _removing:
-            raise AccountError("in_use", account.label)
-        _removing.add(key)
-    try:
-        # A symlink, broken or not, goes on to ``folder``, which refuses it.
-        path = _folder_path(provider_id, account_id)
-        if await asyncio.to_thread(os.path.lexists, path):
-            await sign_out(provider_id, account_id)
-            await asyncio.to_thread(_to_trash, folder(provider_id, account_id))
-        else:
-            # The user can delete the folder by hand, and a CLI that started before still runs.
-            await _stop_kept(provider_id, {VENDORS[provider_id].folder_variable: str(path)})
-
-        def edit(rows: list[CliAccount]) -> list[CliAccount]:
-            """Take the account off the list.
-
-            Args:
-                rows: The present accounts.
-
-            Returns:
-                The new accounts.
-            """
-            return [row for row in rows if row.id != account_id]
-
-        return _change(provider_id, edit)
-    finally:
-        with _lock:
-            _removing.discard(key)
 
 
 async def _stop_kept(provider_id: str, env: dict[str, str]) -> None:

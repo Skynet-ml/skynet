@@ -1269,18 +1269,22 @@ def _subagent_output(result: dict[str, Any]) -> str:
     return ""
 
 
-def _usage_limit(error: str) -> UsageLimitReached | None:
+def _usage_limit(error: str, model: str | None) -> UsageLimitReached | None:
     """Read a used-up plan from the error that ended a Pi turn.
+
+    One Pi account holds a sign-in per model provider, so the limit stops the models of one provider only.
 
     Args:
         error: Pi's error text.
+        model: The turn's model. ``default`` and ``None`` name no provider, so their limit stops the account.
 
     Returns:
         The limit, with its reset when Pi gives one, or ``None`` for another error.
     """
+    window = model.partition("/")[0] if model and "/" in model else None
     if (chatgpt := _CHATGPT_LIMIT.search(error)) is not None:
-        return UsageLimitReached(time.time() + 60 * int(chatgpt[1]))
-    return UsageLimitReached() if _USAGE_LIMIT.search(error) else None
+        return UsageLimitReached(time.time() + 60 * int(chatgpt[1]), window)
+    return UsageLimitReached(window=window) if _USAGE_LIMIT.search(error) else None
 
 
 def _user_entries(listing: Any) -> list[str]:
@@ -2454,7 +2458,7 @@ class PiChatSession:
                 return
             if event is _SETTLED:
                 end = await self._settle(config)
-                if end.stop_reason == "error" and (limit := _usage_limit(self._error or "")) is not None:
+                if end.stop_reason == "error" and (limit := _usage_limit(self._error or "", config.model)) is not None:
                     yield limit
                 yield end
                 return

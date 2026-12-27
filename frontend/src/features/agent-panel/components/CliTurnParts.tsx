@@ -247,8 +247,11 @@ function AccountLimitRow({
     };
   }, [onContinueWith]);
   const asking = React.useRef(false);
+  // Set by any click of the user: it wins over the automatic move.
+  const stay = React.useRef(false);
   const continueWith = async (id: string) => {
     if (asking.current) return;
+    stay.current = true;
     asking.current = true;
     const can = await canContinue(provider, id);
     asking.current = false;
@@ -258,14 +261,12 @@ function AccountLimitRow({
   const [movedTo, setMovedTo] = React.useState<string | null>(null);
   // One try for each notice: when no account can take the chat, the buttons stay.
   const tried = React.useRef(false);
-  const stay = React.useRef(false);
   React.useEffect(() => {
     if (!live || !open || !ids || tried.current) return;
     tried.current = true;
     const usable = ids.split(" ");
     const order = limit.others.map((other) => other.id).filter((id) => usable.includes(id));
     void (async () => {
-      asking.current = true;
       for (const id of order) {
         const can = await canContinue(provider, id);
         if (stay.current || !continueRef.current) break;
@@ -274,7 +275,6 @@ function AccountLimitRow({
         continueRef.current(limit, id);
         break;
       }
-      asking.current = false;
     })();
   }, [live, open, ids, limit, provider]);
   const next = accounts.find(({ id }) => id === movedTo);

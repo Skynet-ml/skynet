@@ -1121,7 +1121,10 @@ async def test_model_error_ends_turn_with_error(tmp_path: Path, fake_pi: Path) -
         ("429 insufficient_quota", None),
     ],
 )
-async def test_a_used_up_plan_is_a_usage_limit(tmp_path: Path, fake_pi: Path, error: str, minutes: int | None) -> None:
+@pytest.mark.parametrize(("model", "window"), [("default", None), ("openai/gpt-5.5", "openai")])
+async def test_a_used_up_plan_is_a_usage_limit(
+    tmp_path: Path, fake_pi: Path, error: str, minutes: int | None, model: str, window: str | None
+) -> None:
     """The limit comes before the end of the turn, with a reset time only when Pi gives one.
 
     Args:
@@ -1129,16 +1132,18 @@ async def test_a_used_up_plan_is_a_usage_limit(tmp_path: Path, fake_pi: Path, er
         fake_pi: The fake ``pi`` executable.
         error: The error of the turn.
         minutes: The minutes until the reset.
+        model: The model of the turn.
+        window: The model provider that the limit stops, or ``None`` for the whole account.
     """
     config = _config(tmp_path, "error")
     session = pi.PiChatSession(str(fake_pi))
     try:
-        limit, end = await _run(session, replace(config, env={**config.env, "FAKE_PI_ERROR": error}))
+        limit, end = await _run(session, replace(config, model=model, env={**config.env, "FAKE_PI_ERROR": error}))
     finally:
         await session.close()
     assert isinstance(limit, UsageLimitReached)
     expected = None if minutes is None else pytest.approx(time.time() + 60 * minutes, abs=60)
-    assert limit.resets_at == expected
+    assert (limit.resets_at, limit.window) == (expected, window)
     assert end == TurnCompleted("/sessions/new.jsonl", "error", error)
 
 
@@ -1155,7 +1160,7 @@ async def test_a_used_up_plan_is_a_usage_limit(tmp_path: Path, fake_pi: Path, er
 )
 def test_a_short_limit_or_another_error_is_no_usage_limit(error: str) -> None:
     """These pass after a short time, or do not tell that the plan is used up."""
-    assert pi._usage_limit(error) is None
+    assert pi._usage_limit(error, "openai/gpt-5.5") is None
 
 
 async def test_rejected_prompt_ends_turn_with_error(tmp_path: Path, fake_pi: Path) -> None:

@@ -1388,4 +1388,7 @@ async def test_only_a_named_plan_limit_is_a_usage_limit(
     config = _config(tmp_path, "error")
     config.env["FAKE_OC_ERROR"] = kind
     events = await _collect(session, config)
-    assert events == [*[UsageLimitReached()] * limited, TurnCompleted("ses_new", "error", "quota gone")]
+    assert events == [
+        *[UsageLimitReached(window="opencode")] * limited,
+        TurnCompleted("ses_new", "error", "quota gone"),
+    ]

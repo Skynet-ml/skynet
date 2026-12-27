@@ -57,7 +57,7 @@ _BOTH = pytest.mark.parametrize("provider", ["pi", "opencode"])
 
 @pytest.fixture
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Install the fake CLIs, a fake Trash and an empty state folder.
+    """Install the fake CLIs and an empty state folder.
 
     Args:
         tmp_path: A temp folder.
@@ -69,8 +69,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     found = tmp_path / "home"
     found.mkdir()
     (found / "calls.log").touch()
-    (tmp_path / "trash").mkdir()
-    for name, text in {**_FAKES, "fake-trash": f'#!/bin/sh\nmv "$1" "{tmp_path}/trash/"\n'}.items():
+    for name, text in _FAKES.items():
         (tmp_path / name).write_text(text)
         (tmp_path / name).chmod(0o755)
     for provider in _FAKES:
@@ -82,7 +81,6 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
     for module in (cli_accounts, host_login):
         monkeypatch.setattr(module, "find_cli", lambda name: str(tmp_path / name))
-    monkeypatch.setattr(cli_accounts, "_TRASH_BINARY", str(tmp_path / "fake-trash"))
     monkeypatch.setattr(kept_clis, "sign_outs", kept_clis.sign_outs.copy())
     return found
 
@@ -231,7 +229,7 @@ def test_a_run_uses_the_first_opencode_account(home: Path) -> None:
     for provider in ("pi", "opencode"):
         work = cli_accounts.add(provider).id
         _keep(cli_accounts.folder(provider, work), "openai")
-        cli_accounts.update(provider, work, default=True)
+        cli_accounts.reorder(provider, [work, FIRST])
         assert cli_accounts.choose(provider).id == work
         assert cli_turn_runner._account_id(provider) == (work if provider == "pi" else FIRST)
 
