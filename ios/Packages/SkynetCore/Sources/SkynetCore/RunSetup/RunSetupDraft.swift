@@ -18,6 +18,7 @@ public enum RunSetupLease: Sendable, Equatable {
 struct RunSetupDraftSlot {
     let revision: Int
     let changed: Bool
+    /// `nil` when the chat has no setup, or when its run started.
     let draft: [String: Any]?
 
     init(_ json: SetupJSON) throws(RunSetupFailure) {
@@ -28,22 +29,59 @@ struct RunSetupDraftSlot {
     }
 }
 
+/// The web wizard's state inside a stored setup. All that nobody changes here stays as it is.
+struct RunSetupSession {
+    private static let key = "skynet.wizard.session.v1"
+
+    private var draft: [String: Any]
+    private var session: [String: Any]
+    var state: [String: Any]
+
+    init(_ draft: [String: Any]) throws(RunSetupFailure) {
+        guard let text = (draft["values"] as? [String: Any])?[Self.key] as? String,
+            let session = try SetupJSON(data: Data(text.utf8)).object,
+            let state = session["state"] as? [String: Any]
+        else { throw .unreadable }
+        self.draft = draft
+        self.session = session
+        self.state = state
+    }
+
+    /// The first setup of a chat.
+    init(newFor account: String) {
+        draft = ["values": [String: Any](), "chat": NSNull(), "staged_dataset_id": NSNull()]
+        // The web app opens only a setup with this form of the account.
+        session = ["account": account.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        state = RunSetupState.new
+    }
+
+    /// When a device last changed the setup, by its own clock.
+    var changedAt: Date? {
+        (draft["left_at"] as? Int).map { Date(timeIntervalSince1970: Double($0) / 1000) }
+    }
+
+    func draft(changedAt: Date? = nil) throws(RunSetupFailure) -> [String: Any] {
+        var (draft, session) = (draft, session)
+        session["state"] = state
+        guard var values = draft["values"] as? [String: Any],
+            let data = try? JSONSerialization.data(withJSONObject: session)
+        else { throw .unreadable }
+        values[Self.key] = String(decoding: data, as: UTF8.self)
+        draft["values"] = values
+        if let changedAt { draft["left_at"] = Int(changedAt.timeIntervalSince1970 * 1000) }
+        return draft
+    }
+}
+
 /// A change that the person makes on the review. The submit route takes no engine and no model, so
 /// the change goes into the stored setup, and the server reviews it again.
 enum RunSetupDraftEdit: Sendable, Equatable {
     case engine(String)
     case model(name: String, payment: RunSetupPayment)
 
-    private static let sessionKey = "skynet.wizard.session.v1"
-
-    /// Changes only its own fields. The rest of the web wizard's state stays as it is.
     func apply(to draft: [String: Any]) throws(RunSetupFailure) -> [String: Any] {
-        guard var values = draft["values"] as? [String: Any],
-            let text = values[Self.sessionKey] as? String,
-            var session = try SetupJSON(data: Data(text.utf8)).object,
-            var state = session["state"] as? [String: Any],
-            var optimizer = state["optimizer"] as? [String: Any]
-        else { throw .unreadable }
+        var session = try RunSetupSession(draft)
+        guard var optimizer = session.state["optimizer"] as? [String: Any] else { throw .unreadable }
         switch self {
         case .engine(let id):
             optimizer["choice"] = id
@@ -56,13 +94,8 @@ enum RunSetupDraftEdit: Sendable, Equatable {
             follows["reflectionModel"] = false
             optimizer["followsDefaults"] = follows
         }
-        state["optimizer"] = optimizer
-        session["state"] = state
-        guard let data = try? JSONSerialization.data(withJSONObject: session) else { throw .unreadable }
-        values[Self.sessionKey] = String(decoding: data, as: UTF8.self)
-        var changed = draft
-        changed["values"] = values
-        return changed
+        session.state["optimizer"] = optimizer
+        return try session.draft()
     }
 }
 

@@ -4,7 +4,7 @@ import Foundation
 @MainActor
 public final class RunSetupStore {
     private let defaults: UserDefaults
-    private let account: String
+    public let account: String
 
     /// - Parameter account: The signed-in person. Another person on the same phone gets other values.
     public init(defaults: UserDefaults = .standard, account: String) {
@@ -37,9 +37,38 @@ public final class RunSetupStore {
         pendingStarts[conversationID] = start
     }
 
+    /// What this phone did with the agent's changes, by chat. A chat leaves with the start of its run.
+    private var patchRecords: [String: RunSetupPatchRecord] {
+        get { read("patches") ?? [:] }
+        set { write(newValue, "patches") }
+    }
+
+    func patchRecord(_ conversationID: String) -> RunSetupPatchRecord? { patchRecords[conversationID] }
+
+    func keepPatches(_ record: RunSetupPatchRecord?, conversationID: String) {
+        var records = patchRecords
+        records[conversationID] = record
+        while records.count > 20, let oldest = records.min(by: { $0.value.usedAt < $1.value.usedAt })?.key {
+            records[oldest] = nil
+        }
+        patchRecords = records
+    }
+
+    /// The chat of the last setup, until its run starts. The app can end in the middle of a turn.
+    var openSetup: String? {
+        get { read("open") }
+        set { write(newValue, "open") }
+    }
+
+    /// The setup has a run now, or it is gone.
+    func endSetup(_ conversationID: String) {
+        keepPatches(nil, conversationID: conversationID)
+        if openSetup == conversationID { openSetup = nil }
+    }
+
     /// Sign-out and account deletion call this.
     public func removeAll() {
-        for name in ["recent", "pending"] { defaults.removeObject(forKey: key(name)) }
+        for name in ["recent", "pending", "patches", "open"] { defaults.removeObject(forKey: key(name)) }
     }
 
     private func key(_ name: String) -> String { "run_setup.\(name).\(account)" }

@@ -10,6 +10,8 @@ public final class RunSetupStarts {
         case noAnswer
         case started(runID: String)
         case refused(RunSetupProblem)
+        /// The agent worked on a setup, but no run started from it.
+        case unfinished
     }
 
     public struct Start: Sendable, Equatable {
@@ -46,6 +48,7 @@ public final class RunSetupStarts {
             else { return }
             if let runID = state.startedRunID {
                 known[id] = .started(runID: runID)
+                store.endSetup(id)
             } else if state.busy == .start {
                 known[id] = .sending
             } else if state.pendingStart != nil {
@@ -66,7 +69,10 @@ public final class RunSetupStarts {
     public func screenClosed() { forgetEnded() }
 
     /// The person read the message or acted on it.
-    public func dismiss() { forgetEnded() }
+    public func dismiss() {
+        if shown?.status == .unfinished { store.openSetup = nil }
+        forgetEnded()
+    }
 
     private func forgetEnded() {
         known = known.filter { $0.value == .sending || $0.value == .noAnswer }
@@ -76,6 +82,7 @@ public final class RunSetupStarts {
     private func update() {
         var all = known
         for id in store.pendingStarts.keys where all[id] == nil { all[id] = .noAnswer }
+        if all.isEmpty, let id = store.openSetup { all[id] = .unfinished }
         // News first, then the start that needs the person.
         func rank(_ status: Status) -> Int {
             switch status {
@@ -83,6 +90,7 @@ public final class RunSetupStarts {
             case .refused: 1
             case .noAnswer: 2
             case .sending: 3
+            case .unfinished: 4
             }
         }
         shown = all.min { (rank($0.value), $0.key) < (rank($1.value), $1.key) }
@@ -108,6 +116,7 @@ extension RunSetupStarts.Status {
         case .noAnswer: RunSetupText("pending.text")
         case .started: RunSetupText("start.done")
         case .refused(let problem): problem.text
+        case .unfinished: RunSetupText("unfinished.text")
         }
     }
 }

@@ -96,19 +96,50 @@ actor RunSetupClient {
     func edit(
         _ edit: RunSetupDraftEdit, in conversationID: String, revision: Int, writer: String
     ) async throws -> Bool {
-        let slot = try RunSetupDraftSlot(
+        let slot = try await draft(conversationID)
+        guard slot.revision == revision, let draft = slot.draft else { return false }
+        return try await save(
+            Self.save(edit.apply(to: draft), in: conversationID, revision: revision, writer: writer)).changed
+    }
+
+    /// Reads the stored setup and decides what the agent's changes make of it. Nothing is saved yet.
+    func plan(
+        _ patches: [RunSetupPatch], after record: RunSetupPatchRecord?, in conversationID: String,
+        account: String, writer: String, now: Date
+    ) async throws -> RunSetupPatchPlan {
+        let slot = try await draft(conversationID)
+        guard slot.draft != nil || slot.revision == 0 else { return RunSetupPatchPlan(endedAt: slot.revision) }
+        var session = RunSetupSession(newFor: account)
+        if let draft = slot.draft { session = try RunSetupSession(draft) }
+        var plan = RunSetupPatchPlan(
+            patches, after: record, state: &session.state, revision: slot.revision,
+            changedAt: slot.draft == nil ? nil : session.changedAt)
+        if plan.after != plan.before {
+            plan.save = try Self.save(
+                session.draft(changedAt: now), in: conversationID, revision: slot.revision, writer: writer)
+        }
+        return plan
+    }
+
+    /// Sends a save. The answer says `changed: false` when the setup changed in between.
+    func save(_ request: RunSetupRequest) async throws -> (revision: Int, changed: Bool) {
+        let slot = try RunSetupDraftSlot(await json(request))
+        return (slot.revision, slot.changed)
+    }
+
+    private func draft(_ conversationID: String) async throws -> RunSetupDraftSlot {
+        try RunSetupDraftSlot(
             await json(
                 RunSetupRequest(.get, ["wizard", "setup-draft"], query: [("conversation_id", conversationID)])))
-        guard slot.revision == revision, let draft = slot.draft else { return false }
-        return try RunSetupDraftSlot(
-            await json(
-                RunSetupRequest(
-                    .put, ["wizard", "setup-draft"],
-                    query: [
-                        ("conversation_id", conversationID), ("base_revision", "\(revision)"), ("writer", writer),
-                    ],
-                    body: edit.apply(to: draft)))
-        ).changed
+    }
+
+    private static func save(
+        _ draft: [String: Any], in conversationID: String, revision: Int, writer: String
+    ) throws(RunSetupFailure) -> RunSetupRequest {
+        try RunSetupRequest(
+            .put, ["wizard", "setup-draft"],
+            query: [("conversation_id", conversationID), ("base_revision", "\(revision)"), ("writer", writer)],
+            body: draft)
     }
 
     func options() async throws -> RunSetupOptions {

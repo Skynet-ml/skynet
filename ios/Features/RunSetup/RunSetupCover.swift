@@ -9,6 +9,8 @@ struct RunSetupEntry: Identifiable {
     let id = UUID()
     /// A chat that already has a setup or an open start. `nil` starts a new setup.
     let conversationID: String?
+    /// The setup is not ready, so its chat opens and not its review.
+    var opensChat = false
 }
 
 /// The run setup of the signed-in person, over the tabs. A started run opens in the Runs tab.
@@ -18,7 +20,7 @@ struct RunSetupCover: View {
     private let onClose: () -> Void
 
     init(
-        session: AppSession, starts: RunSetupStarts, conversationID: String?, onClose: @escaping () -> Void
+        session: AppSession, starts: RunSetupStarts, entry: RunSetupEntry, onClose: @escaping () -> Void
     ) {
         guard let callback = GitHubCallback(urlScheme: AppConfiguration.current.urlScheme) else {
             fatalError("The server does not know the URL scheme of this app")
@@ -27,7 +29,8 @@ struct RunSetupCover: View {
         self.onClose = onClose
         _model = State(initialValue: RunSetupScreenModel(
             connection: session.setupConnection, callback: callback, sheet: GitHubSheet(),
-            chat: RunSetupChatStore(pages: ChatPages.of(session)), starts: starts, conversationID: conversationID))
+            chat: RunSetupChatStore(pages: ChatPages.of(session)), starts: starts,
+            conversationID: entry.conversationID, opensChat: entry.opensChat))
     }
 
     var body: some View {
@@ -82,6 +85,9 @@ struct RunStartBanner: View {
             case .noAnswer:
                 SkynetBanner(
                     text, kind: .warning, actionTitle: Localized.setup("pending.open"), action: onOpenSetup)
+            case .unfinished:
+                SkynetBanner(
+                    text, actionTitle: Localized.setup("continue"), onClose: onDismiss, action: onOpenSetup)
             case .started(let runID):
                 SkynetBanner(
                     text, kind: .success, actionTitle: Localized.setup("start.open"), onClose: onDismiss

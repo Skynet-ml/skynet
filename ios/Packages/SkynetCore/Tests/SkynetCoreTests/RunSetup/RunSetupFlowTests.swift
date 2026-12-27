@@ -23,13 +23,17 @@ struct RunSetupFlowTests {
     let clock = SetupClock()
     let chat = FakeSetupChat()
     let sheet = FakeSheet()
+    let store = RunSetupStore(defaults: UserDefaults(suiteName: UUID().uuidString)!, account: "dana")
 
-    private func flow(conversationID: String? = nil, pendingStart: RunSetupPendingStart? = nil) -> RunSetupFlow {
+    private func flow(conversationID: String? = nil, opensChat: Bool = false, pendingStart: RunSetupPendingStart? = nil) -> RunSetupFlow {
         RunSetupFlow(
             gitHub: GitHubConnectModel(
                 connection: server, callback: GitHubCallback(urlScheme: "skynet-ios")!, sheet: sheet),
             picker: RepositoryPickerModel(connection: server, pace: clock.pace), chat: chat,
-            conversationID: conversationID
+            conversationID: conversationID, opensChat: opensChat,
+            makePatches: { [server, clock, store] id in
+                RunSetupPatches(conversationID: id, connection: server, store: store, pace: clock.pace)
+            }
         ) { [server, clock] id in
             RunSetupReviewModel(
                 conversationID: id, connection: server, writer: "phone-1", pendingStart: pendingStart,
@@ -50,7 +54,20 @@ struct RunSetupFlowTests {
         await pick(flow)
         flow.setGoal("Faster", measure: "Time of the test")
         await flow.sendGoal()
+        flow.chatChanged(Self.chat())
         return flow
+    }
+
+    /// The chat with the agent's work, or with nothing that runs.
+    private static func chat(isWorking: Bool = false, _ call: ChatToolCall? = nil) -> ChatModel.State {
+        var state = ChatModel.State()
+        (state.phase, state.conversationID, state.isWorking) = (.ready, "chat-1", isWorking)
+        if let call {
+            let row = ChatToolRow(call: call, awaitsApproval: false, children: [])
+            let work = ChatWork(items: [.tool(row)], isRunning: isWorking, seconds: nil)
+            state.turnRows = [ChatRow(id: "work", content: .work(work))]
+        }
+        return state
     }
 
     private func atReview() async -> RunSetupFlow {
@@ -58,6 +75,42 @@ struct RunSetupFlowTests {
         flow.openReview()
         await setupEventually("the review is ready") { flow.review?.state.canStart == true }
         return flow
+    }
+
+    @Test func theReviewWaitsForTheChangesOfTheAgent() async {
+        let flow = await atGoal()
+        await setupEventually("the phone knows the setup") { store.patchRecord("chat-1") != nil }
+        flow.chatChanged(Self.chat(isWorking: true))
+        flow.openReview()
+        #expect(flow.state.step == .goal)
+        #expect(flow.state.patches.text == RunSetupText("save.working"))
+
+        var call = ChatToolCall(id: "call-1", tool: "update_wizard_state", status: .done)
+        call.result = .object(["wizard_state": .object(["optimizer_choice": .string("gepa")])])
+        server.isOnline = false
+        flow.chatChanged(Self.chat(call))
+        await setupEventually("the save fails") { flow.state.patches.status == .failed(.noConnection) }
+        #expect(flow.state.patches.text == RunSetupText("save.failed"))
+        flow.openReview()
+        #expect(flow.state.step == .goal)
+
+        server.isOnline = true
+        flow.saveAgain()
+        await setupEventually("the change is saved") { flow.state.canOpenReview }
+        #expect(server.engine == "gepa")
+        flow.openReview()
+        #expect(flow.state.step == .review)
+    }
+
+    @Test func aSetupThatIsNotReadyOpensAtItsChat() async {
+        let flow = flow(conversationID: "chat-1", opensChat: true)
+        await flow.begin()
+        #expect(flow.state.step == .goal)
+        #expect(flow.state.hasChat)
+        // The chat did not load yet, so it can hold a change that is not saved.
+        #expect(!flow.state.canOpenReview)
+        flow.chatChanged(Self.chat())
+        #expect(flow.state.canOpenReview)
     }
 
     @Test func aPersonGoesFromTheSignInToARun() async {
@@ -75,6 +128,7 @@ struct RunSetupFlowTests {
         #expect(!flow.state.canSendGoal)
         flow.setGoal("Faster", measure: "Time of the test")
         await flow.sendGoal()
+        flow.chatChanged(Self.chat())
         #expect(chat.briefs.map(\.pick) == [.init(repository: "octo/parser", branch: "main")])
         flow.openReview()
         #expect(flow.state.step == .review)
@@ -107,6 +161,7 @@ struct RunSetupFlowTests {
         flow.chatBegan("chat-2")
         #expect(flow.state.conversationID == "chat-1")
         #expect(chat.briefs.count == 1)
+        flow.chatChanged(Self.chat())
         flow.openReview()
         #expect(flow.state.step == .review)
     }

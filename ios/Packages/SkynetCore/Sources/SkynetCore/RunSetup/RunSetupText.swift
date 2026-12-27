@@ -88,6 +88,32 @@ extension RunSetupReviewModel.Notice {
     }
 }
 
+extension RunSetupPatches.State {
+    /// How the agent's changes come into the setup. `nil` when there is nothing to say.
+    public var text: RunSetupText? {
+        switch status {
+        case .unknown: nil
+        case .saving: RunSetupText("save.saving")
+        case .waiting(.agent): RunSetupText("save.working")
+        case .waiting: RunSetupText("save.waiting")
+        case .failed: RunSetupText("save.failed")
+        case .saved: isAgentWorking ? RunSetupText("save.working") : nil
+        }
+    }
+}
+
+extension RunSetupUnsaved {
+    public var text: RunSetupText {
+        switch self {
+        case .dataset: RunSetupText("review.inputs")
+        case .deletedFiles: RunSetupText("save.deleted_files")
+        case .file(let path): RunSetupText("save.file", path)
+        case .newRepository: RunSetupText("save.new_repository")
+        case .model: RunSetupText("review.model")
+        }
+    }
+}
+
 extension RunSetupLease {
     /// Why the setup is read-only. `nil` while the phone can change it or does not know.
     public var text: RunSetupText? {

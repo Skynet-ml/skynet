@@ -44,7 +44,10 @@ private struct RunsRoot: View {
                     if let start = starts.shown {
                         RunStartBanner(
                             start: start,
-                            onOpenSetup: { setup = RunSetupEntry(conversationID: start.conversationID) },
+                            onOpenSetup: {
+                                setup = RunSetupEntry(
+                                    conversationID: start.conversationID, opensChat: start.status == .unfinished)
+                            },
                             onOpenRun: { id in
                                 starts.model.dismiss()
                                 path = [RunRoute(id: id)]
@@ -69,7 +72,7 @@ private struct RunsRoot: View {
                 }
         }
         .fullScreenCover(item: $setup) { entry in
-            RunSetupCover(session: session, starts: starts.model, conversationID: entry.conversationID) {
+            RunSetupCover(session: session, starts: starts.model, entry: entry) {
                 // Before the screen goes: what ends later is news.
                 starts.model.screenClosed()
                 setup = nil

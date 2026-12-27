@@ -17,18 +17,24 @@ final class RunSetupScreenModel {
     @ObservationIgnored private let starts: RunSetupStarts
     @ObservationIgnored private weak var seenReview: RunSetupReviewModel?
 
-    /// - Parameter conversationID: A chat that already has a setup: a copy of a run, or a start with an
-    ///   open result.
+    /// - Parameters:
+    ///   - conversationID: A chat that already has a setup: a copy of a run, a start with an open result, or a
+    ///     setup that is not ready.
+    ///   - opensChat: The setup is not ready, so its chat opens.
     init(
         connection: any RunSetupConnection, callback: GitHubCallback, sheet: any GitHubSignInSheet,
-        chat: RunSetupChatStore, starts: RunSetupStarts, conversationID: String? = nil
+        chat: RunSetupChatStore, starts: RunSetupStarts, conversationID: String? = nil,
+        opensChat: Bool = false
     ) {
         let store = starts.store
         self.starts = starts
         self.chat = chat
         let gitHub = GitHubConnectModel(connection: connection, callback: callback, sheet: sheet)
         let picker = RepositoryPickerModel(connection: connection, recent: store.recent)
-        flow = RunSetupFlow(gitHub: gitHub, picker: picker, chat: chat, conversationID: conversationID) { id in
+        flow = RunSetupFlow(
+            gitHub: gitHub, picker: picker, chat: chat, conversationID: conversationID, opensChat: opensChat,
+            makePatches: { RunSetupPatches(conversationID: $0, connection: connection, store: store) }
+        ) { id in
             RunSetupReviewModel(
                 conversationID: id, connection: connection, writer: store.writer,
                 pendingStart: store.pendingStarts[id])

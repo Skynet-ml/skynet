@@ -56,6 +56,26 @@ struct RunSetupStartsTests {
         #expect(starts.shown == nil)
     }
 
+    @Test func aSetupWithNoRunCanGoOnAfterARestartOfTheApp() async throws {
+        let store = try store()
+        RunSetupPatches(conversationID: "chat-1", connection: server, store: store).open()
+        let starts = RunSetupStarts(store: store)
+        #expect(starts.shown == .init(conversationID: "chat-1", status: .unfinished))
+        starts.dismiss()
+        #expect(starts.shown == nil)
+        #expect(RunSetupStarts(store: store).shown == nil)
+    }
+
+    @Test func aStartedSetupIsNotOpenAnyMore() async throws {
+        let store = try store()
+        RunSetupPatches(conversationID: "chat-1", connection: server, store: store).open()
+        let starts = RunSetupStarts(store: store)
+        await (opened(starts)).start()
+        #expect(starts.shown?.status == .started(runID: "run-1"))
+        starts.dismiss()
+        #expect(starts.shown == nil)
+    }
+
     @Test func aRefusalAfterTheCloseSaysWhy() async throws {
         let starts = RunSetupStarts(store: try store())
         await closeDuringTheStart(starts) { .error(402, "billing.insufficient_funds") }

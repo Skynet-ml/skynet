@@ -131,6 +131,10 @@ private final class ClosedSheet: GitHubSignInSheet {
         await page.composer.choose(.once, approval: try #require(page.input.state.approvals.first?.id))
         try await waitUntil { !page.chat.page.isWorking && page.chat.page.turnID == nil }
 
+        // The view tells the flow about the chat. Without it, nobody knows that the setup is saved.
+        #expect(!model.state.canOpenReview)
+        model.flow.chatChanged(page.chat.model.state)
+        try await waitUntil { model.state.canOpenReview }
         model.flow.openReview()
         try await waitUntil { model.review?.canStart == true }
         model.flow.askForChange()

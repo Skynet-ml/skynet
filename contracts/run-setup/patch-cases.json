@@ -1,0 +1,2256 @@
+{
+  "fields": {
+    "applied": [
+      "job_name",
+      "job_description",
+      "is_private",
+      "task_objective",
+      "task_background",
+      "repository",
+      "repo_branch",
+      "data_mode",
+      "column_roles",
+      "split_fractions",
+      "shuffle",
+      "optimizer_choice",
+      "model_config",
+      "reflection_model_config",
+      "max_cost_cents",
+      "run_code",
+      "metric_code",
+      "ascent_toml",
+      "workspace_files",
+      "workspace_base"
+    ],
+    "left_out": {
+      "staged_dataset_id": "The web app reads the rows from GET /datasets/staged/{id}, which is closed to a phone. The column roles and the metric of the same result belong to these rows, so they stay out too.",
+      "workspace_deleted": "check_phone_draft refuses a changed list of deleted files. A phone saves only an empty list. A file from the list that the agent writes again stays out while other files are in the list.",
+      "repo_created_by_skynet": "check_phone_draft refuses the mark: a run pushes its versions straight to such a repository."
+    },
+    "not_stored": {
+      "starting_version": "The web app keeps no starting version for a repository run.",
+      "seed": "The web app keeps no seed.",
+      "model_configured": "A mark for the agent only.",
+      "columns_configured": "A mark for the agent only.",
+      "dataset_ready": "A mark for the agent only.",
+      "dataset_columns": "The names that column_roles uses. The stored columns come from the rows.",
+      "screen_notes": "The agent's own notes for a later screen."
+    },
+    "request_names": {
+      "spending_limit_usd": "max_cost_cents"
+    },
+    "web_names": {
+      "input_fields": "column_roles",
+      "expected_field": "column_roles"
+    }
+  },
+  "new_session": {
+    "step": "task",
+    "furthestStep": "task",
+    "level": "expert",
+    "task": {
+      "objective": "",
+      "background": "",
+      "repo": {
+        "repository": "",
+        "branch": "",
+        "commit": "",
+        "editablePaths": [
+          "."
+        ],
+        "setupCommand": ""
+      }
+    },
+    "inputs": {
+      "mode": "single",
+      "cases": [],
+      "stagedDatasetId": null,
+      "sourceDatasetId": null,
+      "datasetLabel": null,
+      "columns": [],
+      "sampleRows": [],
+      "rowCount": 0,
+      "inputFields": [],
+      "expectedField": null,
+      "split": {
+        "train": 0.7,
+        "val": 0.15,
+        "test": 0.15
+      },
+      "shuffle": true,
+      "rationale": ""
+    },
+    "optimizer": {
+      "choice": "auto",
+      "taskModel": null,
+      "reflectionModel": null,
+      "followsDefaults": {
+        "taskModel": true,
+        "reflectionModel": true
+      },
+      "extraReflectionModels": [],
+      "budget": {
+        "max_scorer_runs": null,
+        "max_iterations": null
+      },
+      "maxCostCents": null,
+      "budgetUncapped": false,
+      "proposer": {
+        "max_candidates_per_iter": 3,
+        "ralph": true
+      },
+      "shinka": null,
+      "sandboxProvider": null
+    },
+    "workspace": {
+      "runCode": "",
+      "metricCode": "",
+      "metricModel": null,
+      "files": {},
+      "metricTimeoutSeconds": 60
+    },
+    "meta": {
+      "name": "",
+      "description": "",
+      "isPrivate": true,
+      "tokenSource": "managed"
+    }
+  },
+  "sessions": {
+    "repository": [
+      {
+        "path": [
+          "task",
+          "repo",
+          "repository"
+        ],
+        "value": "example/site"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "branch"
+        ],
+        "value": "main"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "commit"
+        ],
+        "value": "0123abc"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "editablePaths"
+        ],
+        "value": [
+          "src",
+          "web/app"
+        ]
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "setupCommand"
+        ],
+        "value": "make deps"
+      },
+      {
+        "path": [
+          "step"
+        ],
+        "value": "metric"
+      },
+      {
+        "path": [
+          "furthestStep"
+        ],
+        "value": "metric"
+      },
+      {
+        "path": [
+          "task",
+          "objective"
+        ],
+        "value": "Make it faster."
+      },
+      {
+        "path": [
+          "task",
+          "background"
+        ],
+        "value": "Old context"
+      },
+      {
+        "path": [
+          "meta",
+          "description"
+        ],
+        "value": "Old words"
+      },
+      {
+        "path": [
+          "optimizer",
+          "maxCostCents"
+        ],
+        "value": 700
+      },
+      {
+        "path": [
+          "optimizer",
+          "limitSet"
+        ],
+        "value": true
+      },
+      {
+        "path": [
+          "optimizer",
+          "taskModel"
+        ],
+        "value": {
+          "name": "openai/gpt-old",
+          "token_source": "byok",
+          "byok_provider": "openai",
+          "max_tokens": 9
+        }
+      },
+      {
+        "path": [
+          "optimizer",
+          "extraReflectionModels"
+        ],
+        "value": [
+          {
+            "name": "openai/gpt-extra",
+            "token_source": "managed",
+            "extra": {
+              "reasoning_effort": "low"
+            }
+          }
+        ]
+      },
+      {
+        "path": [
+          "optimizer",
+          "proposer",
+          "newer_field"
+        ],
+        "value": {
+          "a": [
+            1,
+            2.5,
+            null,
+            true
+          ]
+        }
+      },
+      {
+        "path": [
+          "newerSlice"
+        ],
+        "value": {
+          "kept": ""
+        }
+      }
+    ],
+    "gitlab": [
+      {
+        "path": [
+          "task",
+          "repo",
+          "repository"
+        ],
+        "value": "example/site"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "branch"
+        ],
+        "value": "main"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "commit"
+        ],
+        "value": "0123abc"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "editablePaths"
+        ],
+        "value": [
+          "src",
+          "web/app"
+        ]
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "setupCommand"
+        ],
+        "value": "make deps"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "provider"
+        ],
+        "value": "gitlab"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "createdBySkynet"
+        ],
+        "value": true
+      }
+    ],
+    "files": [
+      {
+        "path": [
+          "task",
+          "repo",
+          "repository"
+        ],
+        "value": "example/site"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "branch"
+        ],
+        "value": "main"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "commit"
+        ],
+        "value": "0123abc"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "editablePaths"
+        ],
+        "value": [
+          "src",
+          "web/app"
+        ]
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "setupCommand"
+        ],
+        "value": "make deps"
+      },
+      {
+        "path": [
+          "workspace",
+          "files"
+        ],
+        "value": {
+          "ascent.toml": "[run]\n",
+          "src/a.py": "a = 1\n"
+        }
+      },
+      {
+        "path": [
+          "workspace",
+          "filesBase"
+        ],
+        "value": "0123abcdef"
+      },
+      {
+        "path": [
+          "workspace",
+          "metricCode"
+        ],
+        "value": "def metric(): ..."
+      }
+    ],
+    "deleted": [
+      {
+        "path": [
+          "task",
+          "repo",
+          "repository"
+        ],
+        "value": "example/site"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "branch"
+        ],
+        "value": "main"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "commit"
+        ],
+        "value": "0123abc"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "editablePaths"
+        ],
+        "value": [
+          "src",
+          "web/app"
+        ]
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "setupCommand"
+        ],
+        "value": "make deps"
+      },
+      {
+        "path": [
+          "workspace",
+          "files"
+        ],
+        "value": {
+          "src/a.py": "a = 1\n"
+        }
+      },
+      {
+        "path": [
+          "workspace",
+          "filesBase"
+        ],
+        "value": "0123abcdef"
+      },
+      {
+        "path": [
+          "workspace",
+          "deleted"
+        ],
+        "value": [
+          "old.py",
+          "src/b.py"
+        ]
+      }
+    ],
+    "one_deleted": [
+      {
+        "path": [
+          "task",
+          "repo",
+          "repository"
+        ],
+        "value": "example/site"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "branch"
+        ],
+        "value": "main"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "commit"
+        ],
+        "value": "0123abc"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "editablePaths"
+        ],
+        "value": [
+          "src",
+          "web/app"
+        ]
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "setupCommand"
+        ],
+        "value": "make deps"
+      },
+      {
+        "path": [
+          "workspace",
+          "filesBase"
+        ],
+        "value": "0123abcdef"
+      },
+      {
+        "path": [
+          "workspace",
+          "deleted"
+        ],
+        "value": [
+          "old.py"
+        ]
+      }
+    ],
+    "table": [
+      {
+        "path": [
+          "task",
+          "repo",
+          "repository"
+        ],
+        "value": "example/site"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "branch"
+        ],
+        "value": "main"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "commit"
+        ],
+        "value": "0123abc"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "editablePaths"
+        ],
+        "value": [
+          "src",
+          "web/app"
+        ]
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "setupCommand"
+        ],
+        "value": "make deps"
+      },
+      {
+        "path": [
+          "inputs",
+          "mode"
+        ],
+        "value": "pairs"
+      },
+      {
+        "path": [
+          "inputs",
+          "columns"
+        ],
+        "value": [
+          "text",
+          "lang",
+          "label"
+        ]
+      },
+      {
+        "path": [
+          "inputs",
+          "rowCount"
+        ],
+        "value": 2
+      },
+      {
+        "path": [
+          "inputs",
+          "datasetLabel"
+        ],
+        "value": "cases.csv"
+      },
+      {
+        "path": [
+          "inputs",
+          "inputFields"
+        ],
+        "value": [
+          "text",
+          "lang"
+        ]
+      },
+      {
+        "path": [
+          "inputs",
+          "expectedField"
+        ],
+        "value": "label"
+      },
+      {
+        "path": [
+          "inputs",
+          "cases"
+        ],
+        "value": [
+          {
+            "input": {
+              "text": "שלום 👋",
+              "lang": "he"
+            },
+            "expected": {
+              "label": 0.1
+            }
+          },
+          {
+            "input": {
+              "text": "a/b   \"q\"",
+              "lang": null
+            },
+            "expected": {
+              "label": 9007199254740991
+            }
+          }
+        ]
+      },
+      {
+        "path": [
+          "inputs",
+          "sampleRows"
+        ],
+        "value": [
+          {
+            "text": "שלום 👋",
+            "lang": "he",
+            "label": 0.1
+          }
+        ]
+      }
+    ],
+    "library": [
+      {
+        "path": [
+          "task",
+          "repo",
+          "repository"
+        ],
+        "value": "example/site"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "branch"
+        ],
+        "value": "main"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "commit"
+        ],
+        "value": "0123abc"
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "editablePaths"
+        ],
+        "value": [
+          "src",
+          "web/app"
+        ]
+      },
+      {
+        "path": [
+          "task",
+          "repo",
+          "setupCommand"
+        ],
+        "value": "make deps"
+      },
+      {
+        "path": [
+          "inputs",
+          "mode"
+        ],
+        "value": "pairs"
+      },
+      {
+        "path": [
+          "inputs",
+          "sourceDatasetId"
+        ],
+        "value": "data-1"
+      },
+      {
+        "path": [
+          "inputs",
+          "columns"
+        ],
+        "value": [
+          "text",
+          "label"
+        ]
+      },
+      {
+        "path": [
+          "inputs",
+          "rowCount"
+        ],
+        "value": 9
+      },
+      {
+        "path": [
+          "inputs",
+          "inputFields"
+        ],
+        "value": [
+          "text"
+        ]
+      },
+      {
+        "path": [
+          "inputs",
+          "expectedField"
+        ],
+        "value": "label"
+      }
+    ],
+    "folder": [
+      {
+        "path": [
+          "task",
+          "repo",
+          "localPath"
+        ],
+        "value": "/home/ada/site"
+      }
+    ]
+  },
+  "staged_datasets": {
+    "staged-1": {
+      "columns": [
+        "q",
+        "a"
+      ],
+      "rows": [
+        {
+          "q": "1+1",
+          "a": "2"
+        }
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "the first write makes the setup",
+      "stored": null,
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "job_name": "Site speed",
+            "task_objective": "Make it faster.",
+            "repository": "example/site"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "meta",
+            "name"
+          ],
+          "value": "Site speed"
+        },
+        {
+          "path": [
+            "task",
+            "objective"
+          ],
+          "value": "Make it faster."
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "repository"
+          ],
+          "value": "example/site"
+        }
+      ]
+    },
+    {
+      "name": "plain fields",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "job_name": "Site speed",
+            "job_description": "Shorter build",
+            "is_private": false,
+            "task_objective": "זמן בנייה קצר",
+            "task_background": "CI",
+            "data_mode": "pairs",
+            "shuffle": false,
+            "optimizer_choice": "gepa",
+            "split_fractions": {
+              "train": 0.6,
+              "val": 0.2,
+              "test": 0.2
+            },
+            "run_code": "print(1)\n",
+            "metric_code": "def metric(): return 1\n"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "meta",
+            "name"
+          ],
+          "value": "Site speed"
+        },
+        {
+          "path": [
+            "meta",
+            "description"
+          ],
+          "value": "Shorter build"
+        },
+        {
+          "path": [
+            "meta",
+            "isPrivate"
+          ],
+          "value": false
+        },
+        {
+          "path": [
+            "task",
+            "objective"
+          ],
+          "value": "זמן בנייה קצר"
+        },
+        {
+          "path": [
+            "task",
+            "background"
+          ],
+          "value": "CI"
+        },
+        {
+          "path": [
+            "inputs",
+            "mode"
+          ],
+          "value": "pairs"
+        },
+        {
+          "path": [
+            "inputs",
+            "shuffle"
+          ],
+          "value": false
+        },
+        {
+          "path": [
+            "optimizer",
+            "choice"
+          ],
+          "value": "gepa"
+        },
+        {
+          "path": [
+            "inputs",
+            "split"
+          ],
+          "value": {
+            "train": 0.6,
+            "val": 0.2,
+            "test": 0.2
+          }
+        },
+        {
+          "path": [
+            "workspace",
+            "runCode"
+          ],
+          "value": "print(1)\n"
+        },
+        {
+          "path": [
+            "workspace",
+            "metricCode"
+          ],
+          "value": "def metric(): return 1\n"
+        }
+      ]
+    },
+    {
+      "name": "empty text clears a field",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "job_description": "",
+            "task_background": ""
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "meta",
+            "description"
+          ],
+          "value": ""
+        },
+        {
+          "path": [
+            "task",
+            "background"
+          ],
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "a new repository starts at its default branch",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "repository": "example/other"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "task",
+            "repo",
+            "repository"
+          ],
+          "value": "example/other"
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "branch"
+          ],
+          "value": ""
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "commit"
+          ],
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "the branch comes after the repository",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "repo_branch": "dev",
+            "repository": "example/other"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "task",
+            "repo",
+            "repository"
+          ],
+          "value": "example/other"
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "branch"
+          ],
+          "value": "dev"
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "commit"
+          ],
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "the same repository keeps its branch and commit",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "repository": "example/site"
+          }
+        }
+      ],
+      "changes": []
+    },
+    {
+      "name": "the same branch drops the pinned commit",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "repo_branch": "main"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "task",
+            "repo",
+            "commit"
+          ],
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "an empty branch is the default branch",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "repo_branch": ""
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "task",
+            "repo",
+            "branch"
+          ],
+          "value": ""
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "commit"
+          ],
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "another repository keeps the host and loses the mark of a new one",
+      "stored": "gitlab",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "repository": "example/other"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "task",
+            "repo",
+            "repository"
+          ],
+          "value": "example/other"
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "branch"
+          ],
+          "value": ""
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "commit"
+          ],
+          "value": ""
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "createdBySkynet"
+          ],
+          "value": false
+        }
+      ]
+    },
+    {
+      "name": "another repository drops the draft files",
+      "stored": "files",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "repository": "example/other"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "task",
+            "repo",
+            "repository"
+          ],
+          "value": "example/other"
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "branch"
+          ],
+          "value": ""
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "commit"
+          ],
+          "value": ""
+        },
+        {
+          "path": [
+            "workspace",
+            "files"
+          ],
+          "value": {}
+        },
+        {
+          "path": [
+            "workspace",
+            "filesBase"
+          ],
+          "removed": true
+        }
+      ]
+    },
+    {
+      "name": "another branch drops the draft files and deletes",
+      "stored": "deleted",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "repo_branch": "dev"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "task",
+            "repo",
+            "branch"
+          ],
+          "value": "dev"
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "commit"
+          ],
+          "value": ""
+        },
+        {
+          "path": [
+            "workspace",
+            "files"
+          ],
+          "value": {}
+        },
+        {
+          "path": [
+            "workspace",
+            "filesBase"
+          ],
+          "removed": true
+        },
+        {
+          "path": [
+            "workspace",
+            "deleted"
+          ],
+          "removed": true
+        }
+      ]
+    },
+    {
+      "name": "a repository does not replace a folder",
+      "stored": "folder",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "repository": "example/site",
+            "repo_branch": "dev",
+            "job_name": "Site"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "meta",
+            "name"
+          ],
+          "value": "Site"
+        }
+      ]
+    },
+    {
+      "name": "models stop to follow the defaults",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "model_config": {
+              "name": "openai/gpt-small"
+            },
+            "model_configured": true,
+            "reflection_model_config": {
+              "name": "openai/gpt-large",
+              "token_source": "byok",
+              "byok_provider": "openai",
+              "extra": {
+                "reasoning_effort": "high"
+              }
+            }
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "optimizer",
+            "taskModel"
+          ],
+          "value": {
+            "name": "openai/gpt-small",
+            "token_source": "managed"
+          }
+        },
+        {
+          "path": [
+            "optimizer",
+            "reflectionModel"
+          ],
+          "value": {
+            "name": "openai/gpt-large",
+            "token_source": "byok",
+            "byok_provider": "openai",
+            "extra": {
+              "reasoning_effort": "high"
+            }
+          }
+        },
+        {
+          "path": [
+            "optimizer",
+            "followsDefaults"
+          ],
+          "value": {
+            "taskModel": false,
+            "reflectionModel": false
+          }
+        }
+      ]
+    },
+    {
+      "name": "one model leaves the other one",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "reflection_model_config": {
+              "name": "openai/gpt-large"
+            }
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "optimizer",
+            "reflectionModel"
+          ],
+          "value": {
+            "name": "openai/gpt-large",
+            "token_source": "managed"
+          }
+        },
+        {
+          "path": [
+            "optimizer",
+            "followsDefaults",
+            "reflectionModel"
+          ],
+          "value": false
+        }
+      ]
+    },
+    {
+      "name": "a model with no name changes nothing",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "model_config": {
+              "token_source": "managed"
+            },
+            "job_name": "Site"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "meta",
+            "name"
+          ],
+          "value": "Site"
+        }
+      ]
+    },
+    {
+      "name": "a model with an own endpoint",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "reflection_model_config": {
+              "name": "openai/gpt-large",
+              "api_base": "https://models.example"
+            },
+            "job_name": "Site"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "optimizer",
+            "reflectionModel"
+          ],
+          "value": {
+            "name": "openai/gpt-large",
+            "token_source": "managed",
+            "api_base": "https://models.example"
+          }
+        },
+        {
+          "path": [
+            "optimizer",
+            "followsDefaults",
+            "reflectionModel"
+          ],
+          "value": false
+        },
+        {
+          "path": [
+            "meta",
+            "name"
+          ],
+          "value": "Site"
+        }
+      ],
+      "phone": {
+        "changes": [
+          {
+            "path": [
+              "meta",
+              "name"
+            ],
+            "value": "Site"
+          }
+        ],
+        "left_out": [
+          "reflection_model_config"
+        ]
+      }
+    },
+    {
+      "name": "a budget limit",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "max_cost_cents": 1250
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "optimizer",
+            "maxCostCents"
+          ],
+          "value": 1250
+        }
+      ]
+    },
+    {
+      "name": "no budget limit",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "max_cost_cents": null
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "optimizer",
+            "maxCostCents"
+          ],
+          "value": null
+        }
+      ]
+    },
+    {
+      "name": "column roles make the cases again",
+      "stored": "table",
+      "results": [
+        {
+          "tool": "set_column_roles_datasets_column_roles_post",
+          "wizard_state": {
+            "dataset_columns": [
+              "text",
+              "lang",
+              "label"
+            ],
+            "column_roles": {
+              "text": "input",
+              "lang": "output",
+              "label": "ignore"
+            },
+            "columns_configured": true
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "inputs",
+            "inputFields"
+          ],
+          "value": [
+            "text"
+          ]
+        },
+        {
+          "path": [
+            "inputs",
+            "expectedField"
+          ],
+          "value": "lang"
+        },
+        {
+          "path": [
+            "inputs",
+            "cases"
+          ],
+          "value": [
+            {
+              "input": {
+                "text": "שלום 👋"
+              },
+              "expected": {
+                "lang": "he"
+              }
+            },
+            {
+              "input": {
+                "text": "a/b   \"q\""
+              },
+              "expected": {
+                "lang": null
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "column roles win over the data mode",
+      "stored": "table",
+      "results": [
+        {
+          "tool": "set_column_roles_datasets_column_roles_post",
+          "wizard_state": {
+            "data_mode": "single",
+            "dataset_columns": [
+              "text",
+              "lang",
+              "label"
+            ],
+            "column_roles": {
+              "text": "input",
+              "lang": "ignore",
+              "label": "output"
+            },
+            "job_name": "Site"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "inputs",
+            "inputFields"
+          ],
+          "value": [
+            "text"
+          ]
+        },
+        {
+          "path": [
+            "inputs",
+            "cases"
+          ],
+          "value": [
+            {
+              "input": {
+                "text": "שלום 👋"
+              },
+              "expected": {
+                "label": 0.1
+              }
+            },
+            {
+              "input": {
+                "text": "a/b   \"q\""
+              },
+              "expected": {
+                "label": 9007199254740991
+              }
+            }
+          ]
+        },
+        {
+          "path": [
+            "meta",
+            "name"
+          ],
+          "value": "Site"
+        }
+      ]
+    },
+    {
+      "name": "roles for a column that the table does not have",
+      "stored": "table",
+      "results": [
+        {
+          "tool": "set_column_roles_datasets_column_roles_post",
+          "wizard_state": {
+            "dataset_columns": [
+              "text",
+              "score"
+            ],
+            "column_roles": {
+              "text": "input",
+              "score": "output"
+            }
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "inputs",
+            "mode"
+          ],
+          "value": "single"
+        },
+        {
+          "path": [
+            "inputs",
+            "inputFields"
+          ],
+          "value": [
+            "text"
+          ]
+        },
+        {
+          "path": [
+            "inputs",
+            "expectedField"
+          ],
+          "value": null
+        },
+        {
+          "path": [
+            "inputs",
+            "cases"
+          ],
+          "value": [
+            {
+              "input": {
+                "text": "שלום 👋"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "roles for a library dataset, whose rows stay on the server",
+      "stored": "library",
+      "results": [
+        {
+          "tool": "set_column_roles_datasets_column_roles_post",
+          "wizard_state": {
+            "dataset_columns": [
+              "text",
+              "label"
+            ],
+            "column_roles": {
+              "text": "output",
+              "label": "input"
+            }
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "inputs",
+            "inputFields"
+          ],
+          "value": [
+            "label"
+          ]
+        },
+        {
+          "path": [
+            "inputs",
+            "expectedField"
+          ],
+          "value": "text"
+        }
+      ]
+    },
+    {
+      "name": "roles with no table",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "set_column_roles_datasets_column_roles_post",
+          "wizard_state": {
+            "dataset_columns": [
+              "text",
+              "label"
+            ],
+            "column_roles": {
+              "text": "input",
+              "label": "output"
+            }
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "inputs",
+            "inputFields"
+          ],
+          "value": [
+            "text"
+          ]
+        },
+        {
+          "path": [
+            "inputs",
+            "expectedField"
+          ],
+          "value": "label"
+        }
+      ]
+    },
+    {
+      "name": "roles with no output change nothing",
+      "stored": "table",
+      "results": [
+        {
+          "tool": "set_column_roles_datasets_column_roles_post",
+          "wizard_state": {
+            "dataset_columns": [
+              "text"
+            ],
+            "column_roles": {
+              "text": "input"
+            },
+            "job_name": "Site"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "meta",
+            "name"
+          ],
+          "value": "Site"
+        }
+      ]
+    },
+    {
+      "name": "two writes of one turn, in their order",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "optimizer_choice": "gepa",
+            "job_name": "First"
+          }
+        },
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "optimizer_choice": "auto",
+            "repository": "example/other"
+          }
+        },
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "repo_branch": "dev"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "meta",
+            "name"
+          ],
+          "value": "First"
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "repository"
+          ],
+          "value": "example/other"
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "branch"
+          ],
+          "value": "dev"
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "commit"
+          ],
+          "value": ""
+        }
+      ]
+    },
+    {
+      "name": "the file tools write whole files",
+      "stored": "files",
+      "results": [
+        {
+          "tool": "write_file",
+          "wizard_state": {
+            "workspace_base": "fedcba9876",
+            "workspace_files": {
+              "src/new dir/ü.py": "b = 2\n",
+              "metric.py": "def metric(): return 2\n"
+            }
+          }
+        },
+        {
+          "tool": "edit_file",
+          "wizard_state": {
+            "workspace_base": "fedcba9876",
+            "ascent_toml": "[run]\nx = 1\n"
+          }
+        },
+        {
+          "tool": "write_file",
+          "wizard_state": {
+            "run_code": "print(2)\n"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "workspace",
+            "files",
+            "src/new dir/ü.py"
+          ],
+          "value": "b = 2\n"
+        },
+        {
+          "path": [
+            "workspace",
+            "files",
+            "ascent.toml"
+          ],
+          "value": "[run]\nx = 1\n"
+        },
+        {
+          "path": [
+            "workspace",
+            "metricCode"
+          ],
+          "value": "def metric(): return 2\n"
+        },
+        {
+          "path": [
+            "workspace",
+            "runCode"
+          ],
+          "value": "print(2)\n"
+        },
+        {
+          "path": [
+            "workspace",
+            "filesBase"
+          ],
+          "value": "fedcba9876"
+        }
+      ]
+    },
+    {
+      "name": "a deleted file",
+      "stored": "files",
+      "results": [
+        {
+          "tool": "exec_command",
+          "wizard_state": {
+            "workspace_base": "fedcba9876",
+            "workspace_deleted": [
+              "src/a.py"
+            ]
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "workspace",
+            "files"
+          ],
+          "value": {
+            "ascent.toml": "[run]\n"
+          }
+        },
+        {
+          "path": [
+            "workspace",
+            "deleted"
+          ],
+          "value": [
+            "src/a.py"
+          ]
+        },
+        {
+          "path": [
+            "workspace",
+            "filesBase"
+          ],
+          "value": "fedcba9876"
+        }
+      ],
+      "phone": {
+        "changes": [
+          {
+            "path": [
+              "workspace",
+              "filesBase"
+            ],
+            "value": "fedcba9876"
+          }
+        ],
+        "left_out": [
+          "workspace_deleted"
+        ]
+      }
+    },
+    {
+      "name": "a file that is no longer deleted, with other deletes",
+      "stored": "deleted",
+      "results": [
+        {
+          "tool": "write_file",
+          "wizard_state": {
+            "workspace_base": "0123abcdef",
+            "workspace_deleted": [
+              "old.py"
+            ],
+            "workspace_files": {
+              "src/b.py": "b\n",
+              "src/a.py": "a = 2\n"
+            }
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "workspace",
+            "files"
+          ],
+          "value": {
+            "src/a.py": "a = 2\n",
+            "src/b.py": "b\n"
+          }
+        },
+        {
+          "path": [
+            "workspace",
+            "deleted"
+          ],
+          "value": [
+            "old.py"
+          ]
+        }
+      ],
+      "phone": {
+        "changes": [
+          {
+            "path": [
+              "workspace",
+              "files",
+              "src/a.py"
+            ],
+            "value": "a = 2\n"
+          }
+        ],
+        "left_out": [
+          "workspace_deleted",
+          "workspace_files|src/b.py"
+        ]
+      }
+    },
+    {
+      "name": "the last deleted file comes back",
+      "stored": "one_deleted",
+      "results": [
+        {
+          "tool": "write_file",
+          "wizard_state": {
+            "workspace_base": "0123abcdef",
+            "workspace_deleted": [],
+            "workspace_files": {
+              "old.py": "b\n"
+            }
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "workspace",
+            "files"
+          ],
+          "value": {
+            "old.py": "b\n"
+          }
+        },
+        {
+          "path": [
+            "workspace",
+            "deleted"
+          ],
+          "value": []
+        }
+      ]
+    },
+    {
+      "name": "a dataset that the agent staged",
+      "stored": "table",
+      "results": [
+        {
+          "tool": "stage_sample_dataset_datasets_samples",
+          "wizard_state": {
+            "staged_dataset_id": "staged-1",
+            "dataset_columns": [
+              "q",
+              "a"
+            ],
+            "column_roles": {
+              "q": "input",
+              "a": "output"
+            },
+            "metric_code": "old metric",
+            "job_name": "Sample"
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "inputs",
+            "stagedDatasetId"
+          ],
+          "value": "staged-1"
+        },
+        {
+          "path": [
+            "inputs",
+            "datasetLabel"
+          ],
+          "value": "dataset.json"
+        },
+        {
+          "path": [
+            "inputs",
+            "columns"
+          ],
+          "value": [
+            "q",
+            "a"
+          ]
+        },
+        {
+          "path": [
+            "inputs",
+            "sampleRows"
+          ],
+          "value": [
+            {
+              "q": "1+1",
+              "a": "2"
+            }
+          ]
+        },
+        {
+          "path": [
+            "inputs",
+            "rowCount"
+          ],
+          "value": 1
+        },
+        {
+          "path": [
+            "inputs",
+            "inputFields"
+          ],
+          "value": [
+            "q"
+          ]
+        },
+        {
+          "path": [
+            "inputs",
+            "expectedField"
+          ],
+          "value": "a"
+        },
+        {
+          "path": [
+            "inputs",
+            "cases"
+          ],
+          "value": [
+            {
+              "input": {
+                "q": "1+1"
+              },
+              "expected": {
+                "a": "2"
+              }
+            }
+          ]
+        },
+        {
+          "path": [
+            "meta",
+            "name"
+          ],
+          "value": "Sample"
+        }
+      ],
+      "phone": {
+        "changes": [
+          {
+            "path": [
+              "meta",
+              "name"
+            ],
+            "value": "Sample"
+          }
+        ],
+        "left_out": [
+          "staged_dataset_id"
+        ]
+      }
+    },
+    {
+      "name": "a repository that the agent made",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "github_create_repository",
+          "wizard_state": {
+            "repository": "example/new",
+            "repo_created_by_skynet": true
+          }
+        }
+      ],
+      "changes": [
+        {
+          "path": [
+            "task",
+            "repo",
+            "repository"
+          ],
+          "value": "example/new"
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "branch"
+          ],
+          "value": ""
+        },
+        {
+          "path": [
+            "task",
+            "repo",
+            "commit"
+          ],
+          "value": ""
+        }
+      ],
+      "phone": {
+        "changes": [
+          {
+            "path": [
+              "task",
+              "repo",
+              "repository"
+            ],
+            "value": "example/new"
+          },
+          {
+            "path": [
+              "task",
+              "repo",
+              "branch"
+            ],
+            "value": ""
+          },
+          {
+            "path": [
+              "task",
+              "repo",
+              "commit"
+            ],
+            "value": ""
+          }
+        ],
+        "left_out": [
+          "repo_created_by_skynet"
+        ]
+      }
+    },
+    {
+      "name": "fields that no setup stores",
+      "stored": "repository",
+      "results": [
+        {
+          "tool": "update_wizard_state",
+          "wizard_state": {
+            "seed": 7,
+            "starting_version": "v0",
+            "model_configured": true,
+            "columns_configured": true,
+            "dataset_ready": true,
+            "screen_notes": [
+              {
+                "screen": "goal",
+                "note": "x"
+              }
+            ]
+          }
+        }
+      ],
+      "changes": []
+    }
+  ]
+}

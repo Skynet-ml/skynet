@@ -17,3 +17,37 @@ Readers:
 A new wizard field fails the TypeScript test until `draft-fields.json` has it.
 Then the Python test fails until `backend/core/api/setup_draft_request.py`
 supports or refuses the field.
+
+## Patches of the setup agent
+
+A tool of the setup agent gives a `wizard_state` patch. The server stores
+nothing: the page or the phone that shows the chat puts the patch into the
+setup draft. `patch-cases.json` tests that both give the same setup.
+
+- `new_session`: the setup that a first write starts from.
+- `sessions`: stored setups, each as changes of `new_session`.
+- `cases`: a stored setup (`null` for a chat with no setup), the results of one
+  turn in their order, and the `changes` that they make. All other parts of the
+  setup stay. When a phone may not write a part, `phone` has the changes of the
+  phone and the names of the parts that it leaves out.
+- `fields`: each name that a patch can hold. `applied` has a case for each name.
+  `left_out` says why a phone does not write a name. `not_stored` says why no
+  setup holds a name. `request_names` and `web_names` join two names of one field.
+
+Readers:
+
+- TypeScript: `frontend/src/features/submit/lib/draft-patch.contract.test.ts`.
+  It runs the web app's own path from the patch to the saved draft.
+- Swift: `RunSetupPatchTests.swift` in `ios/Packages/SkynetCore`
+
+A new field of `WizardUpdateRequest`, or a new field that the web form writes,
+fails the TypeScript test until `fields` and a case have it. Then the Swift test
+fails until the phone writes the field or names it.
+
+The web app sets the mark `createdBySkynet` in its Task screen and not on this
+path, so the case for `repo_created_by_skynet` does not show the mark.
+
+The phone differs from the web app in two points. It reads a patch only from
+`wizard_state`, while the web app also takes a result with no such part. It
+leaves out a model config with an endpoint, a key or an `extra` value other than
+`reasoning_effort`; the server refuses such a config of a phone's own turn.
