@@ -170,6 +170,7 @@ const limited: AgentMessage = {
       message: "",
       retryInS: null,
       limit: {
+        id: "",
         provider: "claude-code",
         account: { id: "first", name: "" },
         others: [
@@ -924,15 +925,20 @@ void test("the limit card offers an account when another screen reads it after t
   await view.unmount();
 });
 
+/** The limited turn with an id on its limit. */
+const limitedAs = (id: string): AgentMessage => {
+  const [notice] = limited.notices!;
+  return { ...limited, notices: [{ ...notice!, limit: { ...notice!.limit!, id } }] };
+};
+
 /** Mount the limit card of a chat at work, and record each account it continues with. */
-const mountAtWork = async ({ message = limited, place }: { message?: AgentMessage; place?: string } = {}) => {
+const mountAtWork = async (message = limited) => {
   const picks: string[] = [];
   const m = await mount(
     <parts.CliTurnParts
       message={message}
       accounts={rows}
       live
-      place={place}
       onContinueWith={(_, id) => picks.push(id)}
     />,
   );
@@ -975,7 +981,7 @@ void test("a chat at work that no account can take keeps its choice, and does no
 void test("a reply with two limit notices moves the chat one time", async () => {
   Object.assign(signedIn, { a1: true, a2: true });
   const [notice] = limited.notices!;
-  const m = await mountAtWork({ message: { ...limited, notices: [notice!, notice!] } });
+  const m = await mountAtWork({ ...limited, notices: [notice!, notice!] });
   await flush();
   assert.deepEqual(m.picks, ["a1"]);
   await m.unmount();
@@ -983,13 +989,13 @@ void test("a reply with two limit notices moves the chat one time", async () => 
 
 void test("two windows on one chat move it one time, and a later limit moves it again", async () => {
   Object.assign(signedIn, { a1: true, a2: true });
-  const first = await mountAtWork({ place: "moved:1" });
-  const second = await mountAtWork({ place: "moved:1" });
+  const first = await mountAtWork(limitedAs("moved-1"));
+  const second = await mountAtWork(limitedAs("moved-1"));
   await flush();
   assert.deepEqual([...first.picks, ...second.picks], ["a1"]);
   // The window that did not move the chat still lets the user choose.
   assert.equal(second.buttons().length, 3);
-  const later = await mountAtWork({ place: "moved:2" });
+  const later = await mountAtWork(limitedAs("moved-2"));
   await flush();
   assert.deepEqual(later.picks, ["a1"]);
   for (const m of [first, second, later]) await m.unmount();
@@ -997,11 +1003,11 @@ void test("two windows on one chat move it one time, and a later limit moves it 
 
 void test("Wait in one window holds the chat in the other windows", async () => {
   Object.assign(signedIn, { a1: false, a2: false });
-  const first = await mountAtWork({ place: "waits:1" });
+  const first = await mountAtWork(limitedAs("waits-1"));
   await flush();
   await click(first.container.querySelector("button"));
   Object.assign(signedIn, { a1: true, a2: true });
-  const second = await mountAtWork({ place: "waits:1" });
+  const second = await mountAtWork(limitedAs("waits-1"));
   await flush();
   assert.deepEqual([...first.picks, ...second.picks], []);
   for (const m of [first, second]) await m.unmount();

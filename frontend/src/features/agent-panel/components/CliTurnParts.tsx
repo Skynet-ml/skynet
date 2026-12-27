@@ -135,7 +135,6 @@ export function CliTurnParts({
   streaming = false,
   accounts,
   live = false,
-  place,
   onContinueWith,
 }: {
   message: AgentMessage;
@@ -144,8 +143,6 @@ export function CliTurnParts({
   accounts?: readonly AccountChoice[];
   /** This chat was at work here, so a usage limit moves it to the next account by itself. */
   live?: boolean;
-  /** Names this message in every window of the browser, so one limit moves the chat one time. */
-  place?: string;
   /** Continues the chat on another account; absent when the limit is not the chat's latest state. */
   onContinueWith?: (limit: AccountLimit, account: string) => void;
 }) {
@@ -177,7 +174,6 @@ export function CliTurnParts({
             accounts={accounts}
             // Each notice would move the chat, so only the latest limit does.
             live={live && !notices.slice(i + 1).some((later) => later.limit)}
-            place={place && [place, n.limit.account.id, n.limit.resetsAt].join(" ")}
             onContinueWith={onContinueWith}
           />
         ) : (
@@ -211,18 +207,18 @@ const ANSWERED_MAX = 200;
  * can show the same chat at work, and each would send its own message.
  *
  * Args:
- *   place: The limit's name in every window, or undefined when it has none.
+ *   id: The limit's id, or an empty string when it has none.
  *
  * Returns:
  *   False when the limit had an answer already.
  */
-function answerLimit(place: string | undefined): boolean {
-  if (!place) return true;
+function answerLimit(id: string): boolean {
+  if (!id) return true;
   try {
     const stored: unknown = JSON.parse(window.localStorage.getItem(ANSWERED_KEY) ?? "[]");
-    const places: unknown[] = Array.isArray(stored) ? stored : [];
-    if (places.includes(place)) return false;
-    window.localStorage.setItem(ANSWERED_KEY, JSON.stringify([...places, place].slice(-ANSWERED_MAX)));
+    const ids: unknown[] = Array.isArray(stored) ? stored : [];
+    if (ids.includes(id)) return false;
+    window.localStorage.setItem(ANSWERED_KEY, JSON.stringify([...ids, id].slice(-ANSWERED_MAX)));
   } catch {
     // With no storage, each window answers for itself.
   }
@@ -237,13 +233,11 @@ function AccountLimitRow({
   limit,
   accounts = [],
   live = false,
-  place,
   onContinueWith,
 }: {
   limit: AccountLimit;
   accounts?: readonly AccountChoice[];
   live?: boolean;
-  place?: string;
   onContinueWith?: (limit: AccountLimit, account: string) => void;
 }) {
   const [waits, setWaits] = React.useState(false);
@@ -286,7 +280,7 @@ function AccountLimitRow({
   const continueWith = async (id: string) => {
     if (asking.current) return;
     stay.current = true;
-    answerLimit(place);
+    answerLimit(limit.id);
     asking.current = true;
     const can = await canContinue(provider, id);
     asking.current = false;
@@ -311,13 +305,13 @@ function AccountLimitRow({
         const can = await canContinue(provider, id);
         if (stay.current || !liveRef.current || !continueRef.current) break;
         if (!can) continue;
-        if (!answerLimit(place)) break;
+        if (!answerLimit(limit.id)) break;
         setMovedTo(id);
         continueRef.current(limit, id);
         break;
       }
     })();
-  }, [live, open, ids, limit, provider, place]);
+  }, [live, open, ids, limit, provider]);
   const next = accounts.find(({ id }) => id === movedTo);
   const cli = HOST_CLI_PROVIDERS[limit.provider] ?? limit.provider;
   // The chat stores only the ids. A notice of an older version can still hold a name.
@@ -355,7 +349,7 @@ function AccountLimitRow({
                 size="xs"
                 onClick={() => {
                   stay.current = true;
-                  answerLimit(place);
+                  answerLimit(limit.id);
                   setWaits(true);
                 }}
               >

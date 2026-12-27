@@ -485,6 +485,7 @@ async def test_a_limit_offers_the_other_accounts_once_and_starts_nothing(
     await _send("claude-code", tmp_path / "chat", tmp_path, events=events)
     [offer] = [event["data"] for event in events if event["event"] == "provider_notice"]
     assert offer["kind"] == "account_limit"
+    assert offer["limit"].pop("id")
     assert offer["limit"] == {
         "provider": "claude-code",
         "account": {"id": FIRST},

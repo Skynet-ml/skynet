@@ -2446,6 +2446,8 @@ def _limit_offer(
     if subagent or not others:
         return None
     limit = {
+        # Two windows can show one limit, and a later limit can have the same account and reset time.
+        "id": uuid.uuid4().hex,
         "provider": factory.provider_id,
         "account": {"id": account.id},
         "others": others,
