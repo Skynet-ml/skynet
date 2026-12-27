@@ -47,7 +47,7 @@ SWITCHED_GROUPS: tuple[SwitchedGroup, ...] = ("terminal", "files", "git", "route
 Switch = Literal["enabled", "all_chats", "full_access", "terminal", "files", "git", "route", "session_approval"]
 
 # These need only phone control. The empty group is the question for the state of a command. ``earlier_result`` answers
-# it before the limits, so this module does not see it. With phone control off, no session is open that could ask.
+# it before the limits, so the answer does not wait for this module. It has only the phone's own commands, with no text.
 # Any other group is closed, also one that this module does not know yet.
 _OPEN_GROUPS = frozenset({"", "chats", "new_chat", "controls", "changes", "tasks", "attachments"})
 # From narrow to wide.
