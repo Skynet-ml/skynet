@@ -790,7 +790,7 @@ async def test_the_models_stay_after_a_restart(computer: Computer, monkeypatch: 
         return [ProviderModel("kept", "Kept", efforts=("low",), modes=(ChatMode.SUPERVISED,))]
 
     for one in (provider, codex):
-        monkeypatch.setattr(type(one), "available", lambda _self: True)
+        monkeypatch.setattr(one, "available", lambda: True)
         monkeypatch.setattr(one, "list_models", listed)
     registry._answered.difference_update((("claude-code", ""), ("codex-cli", "first")))
     for name in ("claude-code", "codex-cli"):
