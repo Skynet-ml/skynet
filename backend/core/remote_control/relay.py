@@ -334,7 +334,7 @@ class Item:
 
 
 class Limit(NamedTuple):
-    """One count in a fixed window, and what a batch adds to it."""
+    """One count in a fixed window, and what a batch adds to it. ``code`` is the refusal when the window is full."""
 
     code: str
     key: str
@@ -1114,6 +1114,29 @@ def phone_access(session: Session, username: str, computer: str, link_id: str) -
         raise
 
 
+def _present_pairing(session: Session, username: str, computer: str, link_id: str) -> Phone | None:
+    """Return the pairing of a phone, also when its computer is off or signed out.
+
+    Args:
+        session: Open session.
+        username: The account of the phone.
+        computer: The computer id.
+        link_id: The link of the phone session.
+
+    Returns:
+        The paired phone, or ``None``.
+    """
+    row = session.execute(
+        select(RemotePhoneModel.id, RemotePhoneModel.phone_id).where(
+            RemotePhoneModel.username == username,
+            RemotePhoneModel.computer_id == computer,
+            RemotePhoneModel.link_id == link_id,
+            ~pairing_ended(datetime.now(UTC)),
+        )
+    ).one_or_none()
+    return None if row is None else Phone(link_id, row.id, row.phone_id)
+
+
 def pairing_links(session: Session, username: str) -> set[str]:
     """List the phone links of an account that can sign in now.
 
@@ -1200,27 +1223,42 @@ class StreamChecks:
         """Forget a stream that ended."""
         self._streams.discard(stream)
 
-    async def ask(self, keys: Collection[StreamKey]) -> dict[StreamKey, Access | DomainError] | None:
-        """Read the state of some streams, with a new try after an error.
+    async def check(self, streams: Collection[RelayStream]) -> None:
+        """Read the state of some streams and give each one its answer.
+
+        An error gets a new try. When no good answer comes for 5 seconds, the
+        streams get 503 ``remote.unavailable``.
+
+        Args:
+            streams: The open streams.
+        """
+        started, answers = await self._ask({stream.key for stream in streams})
+        for stream in streams:
+            stream.checked(started, _unavailable() if answers is None else answers[stream.key])
+
+    async def _ask(self, keys: Collection[StreamKey]) -> tuple[float, dict[StreamKey, Access | DomainError] | None]:
+        """Run one check, with a new try after an error.
 
         Args:
             keys: The streams.
 
         Returns:
-            The answers, or ``None`` when no good answer came for 5 seconds.
+            Loop time at the start of the last try, and its answers or ``None``.
         """
         loop = asyncio.get_running_loop()
-        deadline = loop.time() + CHECK_LIMIT_SECONDS
+        started = loop.time()
+        deadline = started + CHECK_LIMIT_SECONDS
         while (left := deadline - loop.time()) > 0:
+            started = loop.time()
             try:
-                return await asyncio.wait_for(loop.run_in_executor(_CHECKS, self._read, keys), left)
+                return started, await asyncio.wait_for(loop.run_in_executor(_CHECKS, self._read, keys), left)
             except TimeoutError:
                 break
             except Exception as error:
                 # Any fault counts as no answer: a stream must never stay open with no check.
                 logger.warning("Phone control stream check failed (%s)", type(error).__name__)
                 await asyncio.sleep(0.25)
-        return None
+        return started, None
 
     def _read(self, keys: Collection[StreamKey]) -> dict[StreamKey, Access | DomainError]:
         """Run one batched check in a thread."""
@@ -1238,14 +1276,11 @@ class StreamChecks:
             while self._streams:
                 await asyncio.sleep(max(0.0, started + CHECK_SECONDS - loop.time()))
                 started = loop.time()
-                streams = tuple(self._streams)
-                answers = await self.ask({stream.key for stream in streams})
-                for stream in streams:
-                    stream.checked(_unavailable() if answers is None else answers[stream.key])
+                await self.check(tuple(self._streams))
         finally:
             # Fail closed if this task ends for a reason that nobody expects.
             for stream in tuple(self._streams):
-                stream.checked(_unavailable())
+                stream.checked(loop.time(), _unavailable())
 
 
 class RelayStream(Response):
@@ -1290,7 +1325,7 @@ class RelayStream(Response):
         self.init_headers({"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
         self._store, self._box, self._cursor, self._reader = store, box, cursor, reader
         self._resumed, self._ttl, self._checks = resumed, reading_extends, checks
-        self.key, self._access = key, access
+        self.key, self._access, self._checked_at = key, access, 0.0
         # The pairings that ended. A pairing never comes back, so no second check is necessary.
         self._ended: set[str] = set()
         self._loop = asyncio.get_running_loop()
@@ -1302,12 +1337,19 @@ class RelayStream(Response):
         """End the stream from any thread."""
         self._loop.call_soon_threadsafe(self._stopped.set)
 
-    def checked(self, answer: Access | DomainError) -> None:
+    def checked(self, started: float, answer: Access | DomainError) -> None:
         """Take the answer of a check. A refusal ends the stream.
 
+        Two checks can run at one time. The one that started last read the
+        newest state, so an older answer that comes after it changes nothing.
+
         Args:
+            started: Loop time at the start of the check.
             answer: The new state, or the refusal.
         """
+        if started < self._checked_at:
+            return
+        self._checked_at = started
         if isinstance(answer, DomainError):
             if not self._refusal.done():
                 self._refusal.set_result(answer.code)
@@ -1458,8 +1500,7 @@ class RelayStream(Response):
             return False
         if pairing_id not in {phone.pairing_id for phone in self._access.paired.values()}:
             # It ended, or it began after the last check.
-            answers = await self._checks.ask([self.key])
-            self.checked(_unavailable() if answers is None else answers[self.key])
+            await self._checks.check([self])
             if self._refusal.done():
                 return False
             if pairing_id not in {phone.pairing_id for phone in self._access.paired.values()}:
@@ -1667,11 +1708,20 @@ class Relay:
     ) -> int:
         """Pass a batch of a phone to its computer: all messages, or none.
 
-        Each command writes one audit row with its type and result. A refusal
-        of a rate limit is the exception: it writes one row for each command
-        type and window. A phone can send any number of batches over its limit,
-        and with one row each, such a flood would fill the table. The limit
-        itself bounds the number of all other rows.
+        Each command of a paired phone writes one audit row with its type and
+        result. A refusal before the consent check is the exception: it writes
+        one row for each command type, code and window, which is a minute or
+        the rest of the window of the limit. A phone can send any number of
+        such batches, and with one row each, a flood would fill the table. The
+        rate limits bound the number of all other rows.
+
+        Redis counts these windows for all API copies. When Redis does not
+        answer, the database does it: a type and code that has a row from the
+        last minute gets no other one.
+
+        A batch that the server cannot read has no commands, so it has no row:
+        too many bytes or messages, an invalid message or an unknown command.
+        A phone that is not paired has no row either.
 
         Args:
             username: The account of the phone.
@@ -1686,28 +1736,24 @@ class Relay:
         Raises:
             DomainError: The code says why the batch was refused.
         """
-        store = self._require_store()
         messages = [read_message(text, from_phone=True) for text in texts]
-        phone = await run_in_threadpool(self._read, phone_access, username, computer, link_id)
-        if phone is None and not all(message.is_pairing for message in messages):
-            raise DomainError("remote.not_paired", status=403)
-        if any(_names_another(message, computer, phone) for message in messages):
-            raise DomainError("remote.wrong_device", status=400)
         commands = [message.command for message in messages if message.command]
+        phone: Phone | None = None
+        try:
+            phone = await run_in_threadpool(self._read, phone_access, username, computer, link_id)
+            store = await self._admit(username, link_id, computer, phone, messages)
+        except DomainError as refusal:
+            if commands:
+                # The refusal of a computer that is off or signed out does not name the phone.
+                phone = phone or await run_in_threadpool(self._read, _present_pairing, username, computer, link_id)
+            if commands and phone:
+                await self._audit_refusal(username, phone, computer, commands, refusal)
+            raise
 
-        def audit(result: str, names: Sequence[str] = commands) -> list[str]:
+        def audit(result: str) -> list[str]:
             """Write one row for each command."""
-            return self._read(_add_audit, username, phone and phone.pairing_id, computer, names, result)
+            return self._read(_add_audit, username, phone and phone.pairing_id, computer, commands, result)
 
-        limits = await self._limits(store, username, link_id, computer, messages)
-        if (refused := await store.take(limits)) is not None:
-            code, wait = refused
-            types = sorted(set(commands))
-            marks = [_box("refused", code, username, computer, link_id, command) for command in types]
-            is_new = await store.mark(marks, wait) if marks else []
-            if any(is_new):
-                await run_in_threadpool(audit, code, [name for name, new in zip(types, is_new, strict=True) if new])
-            raise DomainError(code, status=429, params={"retry_after": wait})
         if not AI_CONSENT_COMMANDS.isdisjoint(commands):
             try:
                 await run_in_threadpool(require_consent)
@@ -1735,43 +1781,96 @@ class Relay:
             await run_in_threadpool(self._read, _drop_audit, repeats)
         return sum(is_new)
 
-    async def _limits(
-        self, store: RelayStore, username: str, link_id: str, computer: str, messages: Sequence[WireMessage]
-    ) -> list[Limit]:
-        """Build all limits of one batch, so that one step can count them.
+    async def _admit(
+        self, username: str, link_id: str, computer: str, phone: Phone | None, messages: Sequence[WireMessage]
+    ) -> RelayStore:
+        """Check a batch before anything of it is stored, and count it against all limits in one step.
+
+        A batch that is refused later still counts, so the limits also bound
+        the audit rows of such batches.
 
         Args:
-            store: The message store.
             username: The account of the phone.
             link_id: The link of the phone session.
             computer: The computer id.
+            phone: The paired phone, if any.
             messages: The batch.
 
         Returns:
-            The limits that the batch counts against.
+            The message store.
 
         Raises:
-            DomainError: 409 ``remote.not_pairing`` for a pairing request when
-                the computer shows no offer now.
+            DomainError: 403 ``remote.not_paired``; 400 ``remote.wrong_device``;
+                413 ``remote.batch_too_large`` for a batch that no window can
+                hold, with the limit and its unit; 409 ``remote.not_pairing``
+                when the computer shows no offer now; 429 with the code of the
+                limit; 503 ``remote.unavailable``.
         """
+        if phone is None and not all(message.is_pairing for message in messages):
+            raise DomainError("remote.not_paired", status=403)
+        if any(_names_another(message, computer, phone) for message in messages):
+            raise DomainError("remote.wrong_device", status=400)
         tries = sum(message.is_pairing for message in messages)
         parts = sum(message.command in PART_COMMANDS for message in messages)
-        others = len(messages) - tries - parts
-        limits = []
+        tries_most = settings.remote_control_pairing_tries
+        part, command = "remote.part_rate", "remote.command_rate"
+        part_limit = Limit(part, _box(part, username, computer, link_id), parts, PARTS_PER_MINUTE, 60)
+        command_limit = Limit(
+            command,
+            _box(command, username, computer, link_id),
+            len(messages) - tries - parts,
+            settings.remote_control_commands_per_minute,
+            60,
+        )
+        for unit, cost, most in (
+            ("pairing_requests", tries, tries_most),
+            ("parts", parts, part_limit.most),
+            ("commands", command_limit.cost, command_limit.most),
+        ):
+            if cost > most:
+                raise DomainError("remote.batch_too_large", status=413, limit=most, unit=unit)
+        store = self._require_store()
+        limits = [limit for limit in (part_limit, command_limit) if limit.cost]
         if tries:
             # The tries belong to the offer, so a new secret starts a new count.
             offer = await store.recall(_box("offer", username, computer))
             if offer is None:
                 raise DomainError("remote.not_pairing", status=409)
-            key, most = _box("tries", username, computer, offer), settings.remote_control_pairing_tries
-            limits.append(Limit("remote.pairing_tries", key, tries, most, PAIRING_SECONDS))
-        for code, cost, most in (
-            ("remote.part_rate", parts, PARTS_PER_MINUTE),
-            ("remote.command_rate", others, settings.remote_control_commands_per_minute),
-        ):
-            if cost:
-                limits.append(Limit(code, _box(code, username, computer, link_id), cost, most, 60))
-        return limits
+            key = _box("tries", username, computer, offer)
+            limits.insert(0, Limit("remote.pairing_tries", key, tries, tries_most, PAIRING_SECONDS))
+        if (refused := await store.take(limits)) is not None:
+            code, wait = refused
+            raise DomainError(code, status=429, params={"retry_after": wait})
+        return store
+
+    async def _audit_refusal(
+        self, username: str, phone: Phone, computer: str, commands: Sequence[str], refusal: DomainError
+    ) -> None:
+        """Write the rows of a refused batch: one for each command type, code and window.
+
+        Args:
+            username: Owner of the computer.
+            phone: The paired phone.
+            computer: The computer id.
+            commands: The command types of the batch.
+            refusal: Why the batch was refused.
+        """
+        types = sorted(set(commands))
+        if refusal.status_code != 503 and self._store is not None:
+            marks = [_box("refused", refusal.code, username, computer, phone.link_id, name) for name in types]
+            try:
+                is_new = await self._store.mark(marks, refusal.params.get("retry_after", 60))
+            except DomainError:
+                # Redis failed only now.
+                pass
+            else:
+                types = [name for name, new in zip(types, is_new, strict=True) if new]
+                if types:
+                    args = (username, phone.pairing_id, computer, types, refusal.code)
+                    await run_in_threadpool(self._read, _add_audit, *args)
+                return
+        args = (username, phone.pairing_id, computer, types, refusal.code)
+        await run_in_threadpool(self._read, _add_audit_once_a_minute, *args)
 
     async def send_events(
         self, username: str, link_id: str, computer: str, batch: Sequence[tuple[str, str]]
@@ -1873,6 +1972,35 @@ def _add_audit(
     session.add_all(rows)
     session.commit()
     return ids
+
+
+def _add_audit_once_a_minute(
+    session: Session, username: str, pairing_id: str, computer: str, commands: Sequence[str], result: str
+) -> None:
+    """Write one audit row for each command type that has none with this result from the last minute.
+
+    Args:
+        session: Open session; committed here.
+        username: Owner of the computer.
+        pairing_id: The pairing of the phone.
+        computer: The computer id.
+        commands: The command types, each one time.
+        result: The result code.
+    """
+    # The lock makes two batches of one phone wait for each other, so they cannot both see no row.
+    session.execute(select(RemotePhoneModel.id).where(RemotePhoneModel.id == pairing_id).with_for_update())
+    known = set(
+        session.scalars(
+            select(RemoteAuditModel.command_type).where(
+                RemoteAuditModel.username == username,
+                RemoteAuditModel.actor == pairing_id,
+                RemoteAuditModel.computer_id == computer,
+                RemoteAuditModel.result == result,
+                RemoteAuditModel.created_at > datetime.now(UTC) - timedelta(minutes=1),
+            )
+        )
+    )
+    _add_audit(session, username, pairing_id, computer, [name for name in commands if name not in known], result)
 
 
 def _set_audit_result(session: Session, rows: Sequence[str], result: str) -> None:

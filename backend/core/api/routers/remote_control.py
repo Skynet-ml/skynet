@@ -311,11 +311,12 @@ async def _read_batch(request: Request, model: type[_Batch], texts: Callable[[_B
         The batch.
 
     Raises:
-        DomainError: 413 ``remote.batch_too_large`` or 400
-            ``remote.invalid_message``. Neither repeats a part of the body.
+        DomainError: 413 ``remote.batch_too_large`` with the limit and its
+            unit, or 400 ``remote.invalid_message``. Neither repeats a part of
+            the body.
     """
     limit = settings.remote_control_max_batch_bytes
-    too_large = DomainError("remote.batch_too_large", status=413, limit=limit)
+    too_large = DomainError("remote.batch_too_large", status=413, limit=limit, unit="bytes")
     body = bytearray()
     async for chunk in request.stream():
         body += chunk
@@ -327,8 +328,10 @@ async def _read_batch(request: Request, model: type[_Batch], texts: Callable[[_B
         size = sum(len(text.encode()) for text in messages)
     except (ValidationError, ValueError):
         raise DomainError("remote.invalid_message", status=400) from None
-    if size > limit or len(messages) > MAX_BATCH_MESSAGES:
+    if size > limit:
         raise too_large
+    if len(messages) > MAX_BATCH_MESSAGES:
+        raise DomainError("remote.batch_too_large", status=413, limit=MAX_BATCH_MESSAGES, unit="messages")
     return batch
 
 
@@ -626,6 +629,10 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
     )
     async def send_commands(computer_id: str, request: Request, user: UserDep) -> CommandsSent:
         """Pass a batch to a connected computer: all messages, or none.
+
+        `remote.batch_too_large` has `limit` and `unit` (`bytes`, `messages`,
+        `commands`, `parts` or `pairing_requests`): split the batch. A 429 has
+        `retry_after` in seconds, and then the same batch can pass.
 
         Args:
             computer_id: The computer.

@@ -1176,6 +1176,89 @@ async def test_a_batch_over_one_limit_takes_nothing_from_the_others(
 
 
 @needs_redis
+async def test_a_batch_that_can_never_fit_a_limit_names_the_limit(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A retry can never help, so the answer is 413 with what fits, and it counts nothing."""
+    monkeypatch.setattr(settings, "remote_control_commands_per_minute", 5)
+    monkeypatch.setattr(relay, "PARTS_PER_MINUTE", 8)
+    computer = await home.computer()
+    await computer.next("ready")
+    offer = pairing.ComputerPairing(pairing.public_key_bytes(home.key.private), ALICE).offer()
+    await home.answer(offer)
+
+    def commands(count: int, name: str = "chats.stop") -> list[str]:
+        """Seal new commands."""
+        return [home.channel.seal(name, "") for _ in range(count)]
+
+    def requests(count: int) -> list[str]:
+        """Make new pairing requests."""
+        return [pair_request(home.key.id) for _ in range(count)]
+
+    async def refusal(texts: list[str]) -> tuple[int, str, dict[str, Any]]:
+        """Return the complete refusal."""
+        url = f"{home.second}{home.path}/commands"
+        response = await home.client.post(url, headers=home.phone.headers, json={"messages": texts})
+        body = response.json()
+        return response.status_code, body["code"], body["params"]
+
+    code = "remote.batch_too_large"
+    size = settings.remote_control_max_batch_bytes
+    for _ in range(2):
+        assert await refusal(commands(6)) == (413, code, {"limit": 5, "unit": "commands"})
+        assert await refusal(commands(9, "attachments.part")) == (413, code, {"limit": 8, "unit": "parts"})
+        assert await refusal(requests(6)) == (413, code, {"limit": 5, "unit": "pairing_requests"})
+    assert await refusal(["x"] * 101) == (413, code, {"limit": 100, "unit": "messages"})
+    assert await refusal(["x" * (size + 1)]) == (413, code, {"limit": size, "unit": "bytes"})
+    assert sorted(home.audit()) == [("attachments.part", code), ("chats.stop", code)]
+    assert await home.command(*commands(5), *commands(8, "attachments.part"), *requests(5)) == (200, 18)
+
+
+@needs_redis
+async def test_each_refusal_of_a_paired_phone_has_an_audit_row(home: Home, redis_server: RedisServer) -> None:
+    """The row has the code, and a repeat in the same minute adds none, also with no Redis."""
+    expected: list[tuple[str, str]] = []
+
+    async def refused(status: int, code: str, *texts: str) -> None:
+        """Send a batch three times and expect one row for each command type."""
+        for _ in range(3):
+            assert await home.command(*texts) == (status, code)
+        expected.extend((name, code) for name in ("chats.deny", "chats.stop"))
+        assert sorted(home.audit()) == sorted(expected)
+
+    other = Channel(home.key.id)
+    await refused(400, "remote.wrong_device", *(other.seal(name, "") for name in ("chats.stop", "chats.deny")))
+    batch = [home.channel.seal(name, "") for name in ("chats.stop", "chats.deny", "chats.stop")]
+    await refused(409, "remote.not_pairing", pair_request(home.key.id), *batch)
+
+    def change(**values: Any) -> None:
+        """Change the computer in the database."""
+        with Session(home.engine) as session, session.begin():
+            session.execute(update(RemoteComputerModel).values(**values))
+
+    change(enabled=False)
+    await refused(409, "remote.phone_control_off", *batch)
+    change(enabled=True, link_id="")
+    await refused(409, "remote.offline", *batch)
+    change(link_id=home.mac.id)
+    redis_server.stop()
+    await refused(503, "remote.unavailable", *batch)
+
+
+async def test_a_hosted_server_with_no_redis_also_writes_the_refusal(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The database alone bounds the rows."""
+    monkeypatch.setattr(settings, "redis_url", None)
+    monkeypatch.setattr(settings, "local_mode", False)
+    copy = Copy(relay_app(engine, None))
+    async with http() as client:
+        home = Home(engine, client, copy.url, copy.url)
+        for _ in range(3):
+            assert await home.command(home.stop_command(), home.stop_command()) == (503, "remote.unavailable")
+        assert home.audit() == [("chats.stop", "remote.unavailable")]
+    copy.stop()
+
+
+@needs_redis
 async def test_a_full_batch_of_one_message_passes(home: Home, monkeypatch: pytest.MonkeyPatch) -> None:
     """The largest message of the contract fits: 190 KB before the encryption."""
     monkeypatch.setattr(settings, "remote_control_commands_per_minute", 1000)
@@ -1338,6 +1421,39 @@ async def test_many_streams_stay_open_with_a_slow_database_and_close_with_a_sile
         for call in calls:
             call.task.cancel()
         await asyncio.gather(*(call.task for call in calls), return_exceptions=True)
+
+
+async def test_an_older_answer_that_comes_late_changes_nothing(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The check of all streams reads first and answers last. The computer never sees the removal go away."""
+    monkeypatch.setattr(relay, "CHECK_SECONDS", 0.3)
+    has_read, real, is_first = threading.Event(), relay.check_streams, True
+
+    def late(session: Session, keys: Any) -> Any:
+        """Hold back the first answer of an open stream."""
+        nonlocal is_first
+        answer = real(session, keys)
+        if is_first and threading.current_thread().name.startswith("relay-check"):
+            is_first = False
+            has_read.set()
+            time.sleep(1)
+        return answer
+
+    home, store = Home(engine, httpx.AsyncClient(), "", ""), MemoryStore()
+    passes = relay.Relay(_Store(engine), store)
+    call = _Call(await passes.computer_stream(ALICE, home.mac.id, home.key.id, None))
+    monkeypatch.setattr(relay, "check_streams", late)
+    assert await asyncio.to_thread(has_read.wait, 5)
+    # The held answer still has the phone. Then the person removes it, and a waiting message asks again.
+    home.remove()
+    second = home.pair(_phone_link(engine))
+    for pairing_id in (second, home.pairing):
+        await store.put(relay.computer_box(ALICE, home.key.id), [Item({"pairing_id": pairing_id})], need_reader=True)
+    await asyncio.sleep(1.6)
+    lists = [text for text in call.sent if text.startswith("event: removed_phones")]
+    assert len(lists) == 1
+    assert home.pairing in lists[0]
+    call.task.cancel()
+    await asyncio.gather(call.task, return_exceptions=True)
 
 
 async def test_a_slow_answer_of_the_database_does_not_close_a_stream(
