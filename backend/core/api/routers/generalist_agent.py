@@ -5870,6 +5870,7 @@ def create_generalist_agent_router(
         send_id = req.client_turn_id
         if send_id is None or engine is None or not req.persist:
             return await _answer(req, current_user, authorization)
+        new_chat = req.conversation_id is None
         while True:
             # Before the balance check, so the answer to a repeated send does not depend on what is left.
             first = await asyncio.to_thread(_first_send, engine, req.conversation_id, send_id, current_user.username)
@@ -5883,7 +5884,7 @@ def create_generalist_agent_router(
                 req = req.model_copy(update={"conversation_id": first.conversation_id})
             # An equal send can store its message after the look. Then the next look finds it.
             with contextlib.suppress(_RepeatedSendError):
-                return await _answer(req, current_user, authorization)
+                return await _answer(req, current_user, authorization, new_chat=new_chat)
 
     async def _joined(engine: Engine, first: _FirstSend, client_turn_id: str, username: str) -> Response | _FirstSend:
         """Answer a repeated send with its first turn.
@@ -5913,7 +5914,11 @@ def create_generalist_agent_router(
         return JSONResponse({"conversation_id": first.conversation_id, "turn_id": first.turn_id, "state": state})
 
     async def _answer(
-        req: GeneralistAgentRequest, current_user: AuthenticatedUser, authorization: str | None
+        req: GeneralistAgentRequest,
+        current_user: AuthenticatedUser,
+        authorization: str | None,
+        *,
+        new_chat: bool = False,
     ) -> StreamingResponse:
         """Start a user's turn and stream it.
 
@@ -5921,6 +5926,7 @@ def create_generalist_agent_router(
             req: The request of :func:`generalist_agent`.
             current_user: The authenticated caller.
             authorization: The caller's bearer token.
+            new_chat: Whether the client sent a new chat, also when an earlier try already made it.
 
         Returns:
             The stream.
@@ -5958,7 +5964,7 @@ def create_generalist_agent_router(
                         _with_wake_replies, job_store, req.conversation_id, req.chat_history
                     )
                     req = req.model_copy(update={"chat_history": history})
-            response = await _start_turn(req, current_user, authorization, held)
+            response = await _start_turn(req, current_user, authorization, held, new_chat=new_chat)
             if held and not is_host_cli_model(req.model):
                 # Only a CLI can begin a turn by itself, so only a CLI turn holds the chat until it ends.
                 # The start forgets the CLI session, so the next CLI turn waits for it.
@@ -5983,6 +5989,7 @@ def create_generalist_agent_router(
         follow_up: FollowedPull | None = None,
         away: bool = False,
         chained: bool = False,
+        new_chat: bool = False,
     ) -> _TurnStreamingResponse:
         """Store a turn's user row and build the response that streams the turn.
 
@@ -5996,6 +6003,7 @@ def create_generalist_agent_router(
             follow_up: The pull request whose events started the turn, when no message did.
             away: Whether Skynet starts the turn by itself, for the results of late subagents.
             chained: Whether a turn that Skynet started by itself started all of these subagents.
+            new_chat: As in :func:`_answer`.
 
         Returns:
             The response. The turn runs while its body is read.
@@ -6640,7 +6648,9 @@ def create_generalist_agent_router(
         # wizard kickoff has no cut title and gets no model title either.
         title_task: asyncio.Future[str] | None = None
         cli_title = False
-        if conversation_id and title and not req.conversation_id and schedule is None:
+        # An earlier try can have made the chat. The user can have named it since then.
+        named = not (new_chat and title == _derive_title(req.user_message, media[0].filename if media else ""))
+        if conversation_id and title and (not req.conversation_id or not named) and schedule is None:
             # A message with only media files gives the model the file name to title.
             first_message = req.user_message if req.user_message.strip() else title
             if cli_settings is not None:
