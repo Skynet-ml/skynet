@@ -570,7 +570,8 @@ def create_remote_control_router(*, job_store, relay_store: RelayStore | None = 
         `ready` has the phones that the computer must delete, before the first
         message; `removed_phones` has them again after each change.
         `phone_connected` tells that a phone opened a new stream. The computer
-        must send a batch at least each 45 seconds, also an empty one.
+        must send a batch each 15 seconds, also an empty one. It is offline
+        after 45 seconds with no batch.
 
         Args:
             computer_id: The computer.

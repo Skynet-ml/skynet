@@ -22,8 +22,9 @@ id continues there. When Redis lost the data, the epoch is gone too, and the
 reader gets 410 ``remote.cursor_expired`` and starts a new session.
 
 **Offline.** Nothing waits for a computer that is not connected. The computer
-must send a ``POST`` at least each 45 seconds, also with no message, because
-an open TCP connection does not show that a computer still runs.
+must send a ``POST`` each 15 seconds, also with no message, because an open TCP
+connection does not show that a computer still runs. After 45 seconds with no
+``POST`` it is offline, and its next session starts new.
 
 **Revoke.** The database is the truth. :class:`StreamChecks` reads it every 3
 seconds for all open streams of the process, and holds no connection between two
