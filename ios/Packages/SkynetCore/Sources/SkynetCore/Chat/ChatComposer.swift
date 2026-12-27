@@ -709,9 +709,11 @@ public final class ChatComposer {
     }
 
     public func dismissApproval(_ id: String) {
-        state.approvals.removeAll { card in
-            if card.id == id, case .closed = card.phase { true } else { false }
-        }
+        guard let index = state.approvals.firstIndex(where: { $0.id == id }),
+            case .closed = state.approvals[index].phase
+        else { return }
+        // The chat can still list a question that the server forgot. It must not ask again.
+        if state.approvals.remove(at: index).isForgotten, outcomes[id] == nil { outcomes[id] = .turnEnded }
     }
 
     private func openCard(_ id: String) -> Int? {

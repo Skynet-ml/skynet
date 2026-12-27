@@ -515,6 +515,20 @@ struct ChatComposerRaceTests {
         composer.stop()
     }
 
+    @Test func aForgottenCardThatThePersonClosedDoesNotAskAgain() async {
+        let composer = await composer()
+        await write("Fix the test", composer)
+        server.routes[Self.confirm] = { _ in (404, .object(["code": .string("agent.approval.unknown_call_id")])) }
+        server.emit("pending_approval", #"{"id":"a-1","tool":"exec_command","arguments":{"cmd":"rm"}}"#)
+        await chatEventually("asks") { composer.state.approvals.count == 1 }
+        await composer.choose(.decline, approval: "a-1")
+        composer.dismissApproval("a-1")
+        server.emit("message_patch", #"{"chunk":"I go on."}"#)
+        await chatSettle()
+        #expect(composer.state.approvals.isEmpty)
+        composer.stop()
+    }
+
     // MARK: Compact
 
     @Test func compactKeepsANoticeOfTheMeantime() async {
