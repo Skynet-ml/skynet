@@ -169,7 +169,7 @@ def _csv_lower_set(raw: str) -> frozenset[str]:
 SECRETS_FILE_ENV = "APP_SECRETS_FILE"
 # The settings that the file may set. The Mac app's file also holds the web
 # app's AUTH_SECRET, which the backend does not read. Only a dev run adds SONIOX_API_KEY.
-SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "SONIOX_API_KEY")
+SECRETS_FILE_KEYS = ("REMOTE_DB_URL", "BACKEND_AUTH_SECRET", "REMOTE_CONSENT_SECRET", "SONIOX_API_KEY")
 
 
 def read_secrets_file(environ: Mapping[str, str] | None = None) -> dict[str, str]:
@@ -1660,6 +1660,14 @@ class Settings(BaseSettings):
     backend_auth_secret: SecretStr | None = Field(
         default=None,
         description="Shared HS256 secret used by the frontend to sign backend API tokens",
+    )
+    remote_consent_secret: SecretStr | None = Field(
+        default=None,
+        description=(
+            "Key (64 lower-case hex digits) with which the desktop main process proves the person's answer in a "
+            "phone control dialog. The desktop app writes it to APP_SECRETS_FILE. A value in the environment is "
+            "refused, because child processes get the environment. Unset refuses every such change."
+        ),
     )
     admin_usernames: str = Field(
         default="",
