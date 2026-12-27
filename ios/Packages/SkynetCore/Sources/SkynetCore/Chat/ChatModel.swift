@@ -100,10 +100,9 @@ public final class ChatModel {
     private var isStarted = false
     /// Work from an older epoch is out of date, and its answer is dropped.
     private var epoch = 0
-    private var loadTask: Task<Void, Never>?
+    /// True when its newest answer is in the chat.
+    private var loadTask: Task<Bool, Never>?
     private var wantsLoad = false
-    /// Why the newest load failed. Loaded content stays on the screen, so the state does not show it.
-    private(set) var loadFailure: ChatFailure?
     private var followTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
     private var checkTask: Task<Void, Never>?
@@ -119,6 +118,8 @@ public final class ChatModel {
     private var turnID: String?
     /// The last event of the turn that `chat` holds.
     private(set) var place: String?
+    /// The newest page as the server gave it. `chat` can keep a turn that is live here in its place.
+    private var stored: [ChatMessage] = []
     /// The chat before the turn's first event.
     private var beforeTurn = ChatTranscript()
     private var turnStart = Date.distantPast
@@ -181,8 +182,8 @@ public final class ChatModel {
         dropWork()
         requestLoad()
         let epoch = epoch
-        await loadTask?.value
-        return epoch == self.epoch && loadFailure == nil
+        let isLoaded = await loadTask?.value ?? false
+        return isLoaded && epoch == self.epoch
     }
 
     /// The view calls this when the feed's first row comes near.
@@ -215,7 +216,7 @@ public final class ChatModel {
 
     /// Whether the chat holds a message with this text and these files that came after the message `id`.
     func hasMessage(_ text: String, media: [String], after id: Int?) -> Bool {
-        (older + chat.messages).contains {
+        (older + stored + chat.messages).contains {
             $0.startsTurn && ($0.id ?? 0) > (id ?? 0) && $0.text == text
                 && Set($0.media.compactMap(\.id)) == Set(media)
         }
@@ -349,7 +350,8 @@ public final class ChatModel {
 
     private func dropWork() {
         epoch += 1
-        for task in [loadTask, followTask, pollTask, checkTask] { task?.cancel() }
+        loadTask?.cancel()
+        for task in [followTask, pollTask, checkTask] { task?.cancel() }
         (loadTask, followTask, pollTask, checkTask) = (nil, nil, nil, nil)
         wantsLoad = false
         state.isLoadingOlder = false
@@ -369,23 +371,26 @@ public final class ChatModel {
         loadTask = Task { await self.loadNewest(epoch) }
     }
 
-    private func loadNewest(_ epoch: Int) async {
-        while wantsLoad {
+    private func loadNewest(_ epoch: Int) async -> Bool {
+        var isLoaded = false
+        // A dropped load can begin after a newer one was asked for. It must not take the wish of that one.
+        while epoch == self.epoch, wantsLoad {
             wantsLoad = false
             do {
                 let page = try await newestPage()
-                guard epoch == self.epoch else { return }
+                guard epoch == self.epoch else { return false }
                 state.isOffline = false
-                loadFailure = nil
                 state.failure = nil
+                stored = page.messages
                 adopt(page)
+                isLoaded = true
             } catch {
-                guard epoch == self.epoch else { return }
+                guard epoch == self.epoch else { return false }
+                isLoaded = false
                 let failure = ChatFailure(error)
-                loadFailure = failure
                 if failure.isNotFound {
                     showNotFound()
-                    return
+                    return false
                 }
                 if failure == .unreachable { state.isOffline = true }
                 state.failure = failure
@@ -393,8 +398,10 @@ public final class ChatModel {
                 wantsLoad = false
             }
         }
+        guard epoch == self.epoch else { return false }
         loadTask = nil
         poll()
+        return isLoaded
     }
 
     /// The newest page, with the message that began the running turn: the turn's events begin after it.
@@ -412,7 +419,7 @@ public final class ChatModel {
 
     private func showNotFound() {
         dropWork()
-        (older, chat, turnID) = ([], ChatTranscript(), nil)
+        (older, stored, chat, turnID) = ([], [], ChatTranscript(), nil)
         state = State()
         state.phase = .notFound
     }

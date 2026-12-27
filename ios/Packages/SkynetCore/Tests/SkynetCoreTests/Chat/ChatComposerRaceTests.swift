@@ -354,7 +354,8 @@ struct ChatComposerRaceTests {
         let send = Task { await composer.tap() }
         await chatEventually("on its way") { stream.isReached }
         settle.open()
-        await chatSettle()
+        // The composer has the answer now, and holds the text until the send ends.
+        await chatEventually("answered") { composer.state.steers.isEmpty }
         stream.open()
         await send.value
         await chatEventually("back") { composer.state.text == "Also the docs" }
@@ -375,7 +376,8 @@ struct ChatComposerRaceTests {
         let send = Task { await composer.tap() }
         await chatEventually("on its way") { stream.isReached }
         settle.open()
-        await chatSettle()
+        // The composer has the answer now, and holds the text until the send ends.
+        await chatEventually("answered") { composer.state.steers.isEmpty }
         stream.open()
         await send.value
         #expect(composer.state.text == "Also the docs\n\nNext")
@@ -429,8 +431,11 @@ struct ChatComposerRaceTests {
         await chatEventually("asked") { server.bodies(Self.withdraw).count == 1 }
         await write("Next", composer)
         // The end of the turn and the send can each have asked one time.
-        await chatSettle()
-        let count = server.bodies(Self.withdraw).count
+        var count = 0
+        while count != server.bodies(Self.withdraw).count {
+            count = server.bodies(Self.withdraw).count
+            await chatSettle()
+        }
         for word in 0..<20 { server.emit("message_patch", #"{"chunk":"\#(word) "}"#) }
         await chatSettle()
         #expect(server.bodies(Self.withdraw).count == count)
