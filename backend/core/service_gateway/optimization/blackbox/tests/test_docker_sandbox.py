@@ -268,3 +268,29 @@ def test_hosted_settings_refuse_the_docker_runtime(monkeypatch: pytest.MonkeyPat
     assert runtime is None or (isinstance(runtime, AsyncBridgeRuntime) and runtime.provider == "vercel")
 
     assert native_runtime_unavailable_reason("docker", settings) is not None
+
+
+def test_a_late_docker_probe_does_not_replace_a_newer_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the new answer when a probe from before the forget ends last (SKY-1503)."""
+    newer: list[str | None] = []
+
+    def slow_probe(settings: Settings) -> str:
+        """Let another request forget the answers and ask again while this probe runs.
+
+        Args:
+            settings: The backend settings.
+
+        Returns:
+            The old refusal.
+        """
+        monkeypatch.setattr(sandbox_mod, "_probe_docker", lambda _settings: None)
+        sandbox_mod.forget_local_probes()
+        newer.append(sandbox_mod.docker_sandbox_unavailable_reason(settings))
+        return "not running"
+
+    monkeypatch.setattr(sandbox_mod, "_probe_docker", slow_probe)
+    settings = _settings(monkeypatch, local_mode=True)
+
+    assert sandbox_mod.docker_sandbox_unavailable_reason(settings) == "not running"
+    assert newer == [None]
+    assert sandbox_mod.docker_sandbox_unavailable_reason(settings) is None

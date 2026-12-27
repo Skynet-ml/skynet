@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { getOptimizerCatalog } from "@/shared/lib/api";
 import type { ApiSource } from "@/shared/lib/api-route";
@@ -16,8 +16,10 @@ export function useOptimizerCatalog(mode: DataMode | null, runSource: ApiSource)
   const [catalogFailedOn, setCatalogFailedOn] = useState<ApiSource | null>(null);
   const [catalogLoads, setCatalogLoads] = useState(0);
   const reloadCatalog = useCallback(() => setCatalogLoads((count) => count + 1), []);
+  const loadRunning = useRef(false);
   useEffect(() => {
     if (!mode) return;
+    loadRunning.current = true;
     const controller = new AbortController();
     setOptimizerCatalogLoading(true);
     setCatalogFailedOn(null);
@@ -30,7 +32,9 @@ export function useOptimizerCatalog(mode: DataMode | null, runSource: ApiSource)
         if (!controller.signal.aborted) setCatalogFailedOn(runSource);
       })
       .finally(() => {
-        if (!controller.signal.aborted) setOptimizerCatalogLoading(false);
+        if (controller.signal.aborted) return;
+        loadRunning.current = false;
+        setOptimizerCatalogLoading(false);
       });
     return () => controller.abort();
   }, [mode, runSource, catalogLoads]);
@@ -43,7 +47,10 @@ export function useOptimizerCatalog(mode: DataMode | null, runSource: ApiSource)
   useEffect(() => {
     if (!canChange) return;
     const onVisible = () => {
-      if (document.visibilityState === "visible") reloadCatalog();
+      // One return to the window can send both events, and the server finishes each check it starts.
+      if (document.visibilityState !== "visible" || loadRunning.current) return;
+      loadRunning.current = true;
+      reloadCatalog();
     };
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener("focus", onVisible);

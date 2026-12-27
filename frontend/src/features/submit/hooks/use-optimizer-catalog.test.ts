@@ -108,6 +108,21 @@ for (const [name, target, event] of [
   });
 }
 
+void it("one return to the window sends one request, and the next return sends another", async () => {
+  await open("local");
+  await React.act(async () => {
+    document.dispatchEvent(new dom.window.Event("visibilitychange"));
+    window.dispatchEvent(new dom.window.Event("focus"));
+  });
+  await settle();
+  await come(window, "focus");
+  assert.equal(requests, 2);
+
+  await reply();
+  await come(window, "focus");
+  assert.equal(requests, 3);
+});
+
 void it("nothing is read in a hidden page or on a timer", async () => {
   await open("local");
   await React.act(async () => mock.timers.tick(600_000));

@@ -281,3 +281,30 @@ def test_status_keeps_docker_for_the_docker_provider(
     assert body["sandbox_provider"] == "docker"
     assert body["docker"]["available"] is False
     assert "container" not in body
+
+
+def test_a_late_container_probe_does_not_replace_a_newer_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the new answer when a probe from before the forget ends last (SKY-1503)."""
+    monkeypatch.setattr(container_sandbox, "_probe_cache", {})
+    newer: list[str | None] = []
+
+    def slow_probe(settings: Settings) -> str:
+        """Let another request forget the answers and ask again while this probe runs.
+
+        Args:
+            settings: The backend settings.
+
+        Returns:
+            The old refusal.
+        """
+        monkeypatch.setattr(container_sandbox, "_probe_container", lambda _settings: None)
+        container_sandbox.forget_container_probe()
+        newer.append(container_sandbox_unavailable_reason(settings))
+        return "not running"
+
+    monkeypatch.setattr(container_sandbox, "_probe_container", slow_probe)
+    settings = _settings()
+
+    assert container_sandbox_unavailable_reason(settings) == "not running"
+    assert newer == [None]
+    assert container_sandbox_unavailable_reason(settings) is None

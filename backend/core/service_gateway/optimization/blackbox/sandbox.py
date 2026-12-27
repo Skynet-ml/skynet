@@ -246,12 +246,13 @@ def docker_sandbox_unavailable_reason(settings: Settings) -> str | None:
     key = (settings.docker_bin, settings.local_sandbox_image or "", settings.local_sandbox_image_dir)
     now = time.monotonic()
     with _probe_cache_lock:
-        cached = _probe_cache.get(key)
+        cache = _probe_cache
+        cached = cache.get(key)
     if cached is not None and now - cached[0] < _PROBE_CACHE_SECONDS:
         return cached[1]
     reason = _probe_docker(settings)
     with _probe_cache_lock:
-        _probe_cache[key] = (time.monotonic(), reason)
+        cache[key] = (time.monotonic(), reason)
     return reason
 
 
@@ -301,8 +302,10 @@ def _probe_docker(settings: Settings) -> str | None:
 
 def forget_local_probes() -> None:
     """Drop the kept answers, so the next availability check asks the local sandbox provider again."""
+    global _probe_cache
     with _probe_cache_lock:
-        _probe_cache.clear()
+        # A new dict, not clear: a probe that still runs then keeps its old answer in the old one.
+        _probe_cache = {}
     forget_container_probe()
 
 

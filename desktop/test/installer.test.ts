@@ -37,7 +37,9 @@ describe("Windows uninstall", () => {
 
   it("deletes the shared updater folder only when the other app is not there", () => {
     const whenAbsent = (scheme: string) =>
-      `ReadRegStr $R0 HKCU "Software\\Classes\\${scheme}\\shell\\open\\command" ""\n\${If} $R0 == ""\nRMDir /r "$LOCALAPPDATA\\skynet-desktop-updater"`;
+      `ReadRegStr $R0 HKCU "Software\\Classes\\${scheme}\\shell\\open\\command" ""\nStrCpy $R0 $R0 -6 1\n\${IfNot} \${FileExists} $R0\nRMDir /r "$LOCALAPPDATA\\skynet-desktop-updater"`;
+    // StrCpy with -6 and 1 drops the last 6 characters and the first one.
+    expect('"C:\\Apps\\Skynet.exe" "%1"'.slice(1, -6)).toBe("C:\\Apps\\Skynet.exe");
     expect(production).toContain(whenAbsent("skynet-staging"));
     expect(staging).toContain(whenAbsent("skynet"));
   });

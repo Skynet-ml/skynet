@@ -19,8 +19,10 @@
     ${EndIf}
     ; Each install keeps a copy of the whole installer here, for automatic updates.
     ; Production and staging share this folder, so delete it only when the other app is not there.
+    ; An old uninstaller can leave the key, so look for the program in its command: "<program>" "%1".
     ReadRegStr $R0 HKCU "Software\Classes\${OTHER_LINK_SCHEME}\shell\open\command" ""
-    ${If} $R0 == ""
+    StrCpy $R0 $R0 -6 1
+    ${IfNot} ${FileExists} $R0
       RMDir /r "$LOCALAPPDATA\skynet-desktop-updater"
     ${EndIf}
     ; A one-click uninstaller always sets silent mode, so look for the /S of the user.
