@@ -1141,6 +1141,8 @@ export interface NotificationPreferences {
   held_channels: NotificationHeldChannel[];
   stuck_fraction: number;
   budget_alert_fraction: number;
+  /** Whether the server can send to an iPhone; an older server does not say. */
+  ios_configured?: boolean;
 }
 
 export interface NotificationPreferencesPatch {

@@ -1207,6 +1207,8 @@
   "notifications.push.error": "تعذّر تفعيل إشعارات المتصفح",
   "notifications.slack.unavailable": "لم يُعدّ Slack على هذا الخادم بعد",
   "notifications.slack.local_grid": "التشغيلات على هذا الكمبيوتر لا ترسل إلى Slack. تأتي تنبيهات Slack من تشغيلات الويب.",
+  "notifications.ios.unavailable": "لم تُعدّ إشعارات iPhone على هذا الخادم بعد",
+  "notifications.ios.local_grid": "التشغيلات على هذا الكمبيوتر لا ترسل إلى iPhone. تأتي تنبيهات iPhone من تشغيلات الويب.",
   "notifications.slack.description": "تلقَّ التحديثات كرسائل من تطبيق {term.appName} في Slack",
   "notifications.slack.add": "إضافة إلى Slack",
   "notifications.slack.broken": "توقف Slack عن قبول الرسائل من {term.appName}. أعد الاتصال للمتابعة.",

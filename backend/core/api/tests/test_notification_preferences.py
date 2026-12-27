@@ -14,6 +14,7 @@ from sqlalchemy.pool import StaticPool
 from ...notifications.catalog import DEFAULT_GRID
 from ...storage.models import Base, NotificationPreferenceModel
 from ..auth import AuthenticatedUser, get_authenticated_user
+from ..routers import notification_preferences
 from ..routers.notification_preferences import create_notification_preferences_router
 
 _USER = "oauth-user@example.com"
@@ -23,6 +24,7 @@ _DEFAULTS = {
     "held_channels": ["email"],
     "stuck_fraction": 0.25,
     "budget_alert_fraction": 0.8,
+    "ios_configured": False,
 }
 
 
@@ -127,3 +129,13 @@ def test_patch_rejects_unknown_or_out_of_range_values(body: dict) -> None:
     assert response.status_code == 422
     with Session(engine) as session:
         assert session.get(NotificationPreferenceModel, _USER) is None
+
+
+def test_the_answer_says_whether_this_server_can_send_to_a_phone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The settings page locks the iPhone column while no APNs key is set."""
+    client, _ = _harness()
+    for configured in (False, True):
+        monkeypatch.setattr(notification_preferences, "apns_configured", lambda configured=configured: configured)
+        assert client.get("/account/notification-preferences").json()["ios_configured"] is configured
+        saved = client.patch("/account/notification-preferences", json={"hold_minutes": 3})
+        assert saved.json()["ios_configured"] is configured

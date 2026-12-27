@@ -1207,6 +1207,8 @@
   "notifications.push.error": "Impossibile attivare le notifiche del browser",
   "notifications.slack.unavailable": "Slack non è ancora configurato su questo server",
   "notifications.slack.local_grid": "Le esecuzioni su questo computer non pubblicano su Slack. Gli avvisi Slack arrivano dalle esecuzioni Web.",
+  "notifications.ios.unavailable": "Le notifiche su iPhone non sono ancora configurate su questo server",
+  "notifications.ios.local_grid": "Le esecuzioni su questo computer non inviano avvisi all'iPhone. Gli avvisi su iPhone arrivano dalle esecuzioni Web.",
   "notifications.slack.description": "Ricevi gli aggiornamenti come messaggi dall'app {term.appName} in Slack",
   "notifications.slack.add": "Aggiungi a Slack",
   "notifications.slack.broken": "Slack non accetta più messaggi da {term.appName}. Riconnettiti per riprendere.",

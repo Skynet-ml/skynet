@@ -1207,6 +1207,8 @@
   "notifications.push.error": "ब्राउज़र सूचनाएँ चालू नहीं हो सकीं",
   "notifications.slack.unavailable": "इस सर्वर पर Slack अभी सेट अप नहीं है",
   "notifications.slack.local_grid": "इस कंप्यूटर पर चलने वाले रन Slack पर संदेश नहीं भेजते। Slack अलर्ट वेब रन से आते हैं।",
+  "notifications.ios.unavailable": "इस सर्वर पर iPhone सूचनाएँ अभी सेट अप नहीं हैं",
+  "notifications.ios.local_grid": "इस कंप्यूटर पर चलने वाले रन iPhone पर सूचना नहीं भेजते। iPhone अलर्ट वेब रन से आते हैं।",
   "notifications.slack.description": "Slack में {term.appName} ऐप से संदेशों के रूप में अपडेट पाएँ",
   "notifications.slack.add": "Slack में जोड़ें",
   "notifications.slack.broken": "Slack ने {term.appName} के संदेश लेना बंद कर दिया है। जारी रखने के लिए फिर से जोड़ें।",

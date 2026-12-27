@@ -14,6 +14,7 @@ export {
   heldChannels,
   localOffReason,
   slackGridReady,
+  iosGridReady,
   type GridChannel,
 } from "./lib/catalog";
 export { useLocalNotificationChannels } from "./hooks/use-native-notifications";

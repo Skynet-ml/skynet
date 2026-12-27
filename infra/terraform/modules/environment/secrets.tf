@@ -19,7 +19,26 @@
 # The generated values live in the Terraform state too; the state bucket is
 # encrypted, versioned and private.
 
+variable "apns_enabled" {
+  description = <<-EOT
+    Whether the backend and worker tasks read the APNs key names (iPhone push,
+    SKY-1737). Off, the names are not referenced, so an apply before the keys
+    exist does not stop the tasks. First store the three keys in
+    skynet/<env>/app (scripts/secrets.sh shows how). Then set this to true in
+    environments/<env>/main.tf.
+  EOT
+  type        = bool
+  default     = false
+}
+
 locals {
+  # Names that backend and worker read only when var.apns_enabled is true.
+  apns_secret_keys = [
+    "APNS_KEY_ID",
+    "APNS_PRIVATE_KEY",
+    "APNS_TEAM_ID",
+  ]
+
   # Backend names that the worker does not read.
   backend_only_secret_keys = [
     "GITHUB_OAUTH_CLIENT_ID",
@@ -40,9 +59,6 @@ locals {
   shared_app_secret_keys = [
     "ALERT_EMAIL",
     "ALERT_ENVIRONMENT",
-    "APNS_KEY_ID",
-    "APNS_PRIVATE_KEY",
-    "APNS_TEAM_ID",
     "BACKEND_AUTH_SECRET",
     "BROWSERBASE_API_KEY",
     "BYOK_VAULT_KEY",
@@ -103,11 +119,13 @@ locals {
     local.shared_app_secret_keys,
     local.backend_only_secret_keys,
     var.app_secret_keys_extra,
+    var.apns_enabled ? local.apns_secret_keys : [],
   )))
 
   worker_secret_keys = sort(distinct(concat(
     local.shared_app_secret_keys,
     var.worker_secret_keys_extra,
+    var.apns_enabled ? local.apns_secret_keys : [],
   )))
 
   app_secret_keys = sort(distinct(concat(local.backend_secret_keys, local.worker_secret_keys)))

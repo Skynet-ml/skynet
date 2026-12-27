@@ -3334,6 +3334,8 @@ export type MessageKey =
   | "notifications.event.shared_tip"
   | "notifications.event.stuck"
   | "notifications.event.stuck_tip"
+  | "notifications.ios.local_grid"
+  | "notifications.ios.unavailable"
   | "notifications.item.budget_near"
   | "notifications.item.budget_near_plain"
   | "notifications.item.failed"
