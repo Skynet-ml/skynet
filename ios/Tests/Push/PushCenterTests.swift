@@ -160,6 +160,10 @@ extension Launch {
             push.appeared(Self.chat)
             push.disappeared(Self.run)
             #expect(!push.arrived(Self.chat))
+            // SwiftUI can replace the content of one screen: the new part appears before the old one goes.
+            push.appeared(Self.chat)
+            push.disappeared(Self.chat)
+            #expect(!push.arrived(Self.chat))
             push.disappeared(Self.chat)
             #expect(push.arrived(Self.chat))
         }

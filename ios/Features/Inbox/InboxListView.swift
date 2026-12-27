@@ -10,7 +10,9 @@ struct InboxListView: View {
     @State private var asksToClear = false
 
     var body: some View {
-        content
+        // One container for all states. A modifier on the states themselves can run again at each change of the state.
+        VStack(spacing: 0) { content }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(ColorTokens.background.color)
             .refreshable { await model.refresh() }
             .task { await model.refresh() }
@@ -46,7 +48,7 @@ struct InboxListView: View {
                     title: Localized.text("mobile.inbox.load_error"),
                     actionTitle: Localized.text("mobile.common.retry")
                 ) {
-                    Task { await model.refresh() }
+                    Task { await model.retry() }
                 }
             }
         case .empty:
@@ -104,9 +106,10 @@ struct InboxListView: View {
         }
     }
 
-    /// Loads by itself when it comes on the screen. The button stays for a retry after a failure.
-    @ViewBuilder private var moreRow: some View {
-        Group {
+    /// Loads by itself when it comes on the screen. After a failure only the button loads again.
+    private var moreRow: some View {
+        // Not a `Group`: it would give `onAppear` to each branch, and so to each change between them.
+        VStack(spacing: 0) {
             if model.snapshot.loadingMore {
                 LoadingView()
             } else {
@@ -114,7 +117,7 @@ struct InboxListView: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .onAppear { model.loadMore() }
+        .onAppear { model.loadMore(automatic: true) }
     }
 
     private func open(_ item: NotificationItem) {

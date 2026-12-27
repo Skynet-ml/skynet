@@ -30,8 +30,12 @@ import SkynetCore
         await inbox.close()
     }
 
-    func loadMore() {
-        Task { await inbox.loadMore() }
+    func retry() async {
+        await inbox.retry()
+    }
+
+    func loadMore(automatic: Bool = false) {
+        Task { await inbox.loadMore(automatic: automatic) }
     }
 
     /// Marks the item as read and returns the screen to open. The screen does not wait for the server.

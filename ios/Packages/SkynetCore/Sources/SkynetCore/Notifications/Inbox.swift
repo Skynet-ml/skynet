@@ -55,6 +55,7 @@ public actor Inbox {
     private var serverUnread: Int?
     private var reading: [String: Date] = [:]
     private var loadingMore = false
+    private var olderFailed = false
     private var clearing = false
     private var closed = false
 
@@ -82,17 +83,27 @@ public actor Inbox {
     }
 
     /// Reads the newest page and the unread count. Call it when the tab opens, when the app
-    /// comes to the front, when a push arrives, and for a retry.
+    /// comes to the front and when a push arrives. It shows no load after a failure: a view that
+    /// refreshes when its state changes would then refresh without an end.
     public func refresh() async {
+        _ = await calls.add { await self.readHead() }.result
+    }
+
+    /// The person asks for the list again after a failure.
+    public func retry() async {
         if status == .failed {
             status = .loading
             publish()
         }
-        _ = await calls.add { await self.readHead() }.result
+        await refresh()
     }
 
-    public func loadMore() async {
-        guard cursor != nil, !loadingMore else { return }
+    /// Reads the next older page.
+    ///
+    /// - Parameter automatic: The list asks, and not the person. After a failure this does nothing until
+    ///   a tap or a refresh works. Without a network the list would ask again and again.
+    public func loadMore(automatic: Bool = false) async {
+        guard cursor != nil, !loadingMore, !(automatic && olderFailed) else { return }
         loadingMore = true
         publish()
         _ = await calls.add { await self.readOlder() }.result
@@ -146,6 +157,7 @@ public actor Inbox {
             merge(page, replacing: replacing)
             serverUnread = unread
             status = .ready
+            olderFailed = false
         } catch {
             if status != .ready { status = .failed }
         }
@@ -171,7 +183,13 @@ public actor Inbox {
             loadingMore = false
             publish()
         }
-        guard !closed, let cursor, let page = try? await client.page(cursor: cursor) else { return }
+        // A refresh or a clear before this call can have removed the older pages.
+        guard !closed, let cursor else { return }
+        guard let page = try? await client.page(cursor: cursor) else {
+            olderFailed = true
+            return
+        }
+        olderFailed = false
         let ids = Set(items.map(\.id))
         items += page.items.filter { !ids.contains($0.id) }
         self.cursor = page.nextCursor

@@ -62,5 +62,7 @@ import Testing
         await model.load()
         #expect(model.status == .failed)
         #expect(model.permission == .canTurnOn)
+        await model.retry()
+        #expect(model.status == .failed)
     }
 }

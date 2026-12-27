@@ -20,9 +20,15 @@ import SkynetCore
         pushPermission = permission
     }
 
+    /// The person asks again after a failure.
+    func retry() async {
+        status = .loading
+        await load()
+    }
+
+    /// The view calls it when it appears. It shows no load after a failure, so it cannot start itself again.
     func load() async {
         await readPermission()
-        if status == .failed { status = .loading }
         do {
             try await preferences.load()
             rows = await preferences.rows

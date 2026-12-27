@@ -53,7 +53,7 @@ struct PushSettingsView: View {
                 Localized.text("mobile.push.load_error"),
                 kind: .error,
                 actionTitle: Localized.text("mobile.common.retry"),
-                action: { Task { await model.load() } }
+                action: { Task { await model.retry() } }
             )
         case .ready where model.rows.isEmpty:
             SkynetText(

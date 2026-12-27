@@ -13,6 +13,8 @@ import SkynetCore
     private weak var session: AppSession?
     private var pending = PendingPush()
     private var visible: PushTarget?
+    /// How many views of `visible` are on the screen.
+    private var visibleViews = 0
 
     init(environment: AppEnvironment) {
         transport = SignedInNotificationTransport(session: environment.session, transport: environment.transport)
@@ -75,13 +77,16 @@ import SkynetCore
 
     /// A chat or a run is on the screen.
     func appeared(_ target: PushTarget) {
+        visibleViews = visible == target ? visibleViews + 1 : 1
         visible = target
         Task { [session] in await session?.inbox.opened(target) }
     }
 
     func disappeared(_ target: PushTarget) {
-        // The next screen can appear before this one goes.
-        if visible == target { visible = nil }
+        // The next screen, or a new part of the same one, can appear before this one goes.
+        guard visible == target else { return }
+        visibleViews -= 1
+        if visibleViews == 0 { visible = nil }
     }
 
     // MARK: iOS

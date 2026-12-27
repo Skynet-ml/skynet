@@ -60,6 +60,66 @@ private func items(_ count: Int) -> [NotificationFakeServer.Item] {
         #expect(await ids() == ["07", "06", "05", "04", "03", "02"])
     }
 
+    @Test func aFailedOlderPageIsNotLoadedAgainByItself() async {
+        let older = "GET /notifications ann"
+        await server.set(items: items(7))
+        await inbox.refresh()
+        await server.fail("GET", 503)
+        for _ in 0..<50 { await inbox.loadMore(automatic: true) }
+        #expect(await server.count(older) == 2)
+        // The button is there: more pages, and nothing loads.
+        #expect(await inbox.snapshot.hasMore)
+        #expect(await !inbox.snapshot.loadingMore)
+
+        // Each tap is one request.
+        await inbox.loadMore()
+        #expect(await server.count(older) == 3)
+        await inbox.loadMore(automatic: true)
+        #expect(await server.count(older) == 3)
+
+        // A refresh that fails changes nothing. One that works, as after the network returns, starts it again.
+        await inbox.refresh()
+        await inbox.loadMore(automatic: true)
+        #expect(await server.count(older) == 4)
+        await server.fail("GET", nil)
+        await inbox.refresh()
+        await inbox.loadMore(automatic: true)
+        #expect(await server.count(older) == 6)
+        #expect(await ids() == ["07", "06", "05", "04", "03", "02"])
+    }
+
+    @Test func aTapThatWorksStartsTheAutomaticLoadsAgain() async {
+        await server.set(items: items(9))
+        await inbox.refresh()
+        await server.fail("GET", 503)
+        await inbox.loadMore(automatic: true)
+        await server.fail("GET", nil)
+        await inbox.loadMore()
+        await inbox.loadMore(automatic: true)
+        #expect(await ids().count == 9)
+    }
+
+    /// A view can load each time that its state changes. So a load that fails again must not change it.
+    @Test func aRefreshOfAFailedInboxChangesNothingAndARetryShowsTheLoad() async {
+        await server.fail("GET", 503)
+        await inbox.refresh()
+        let failed = await inbox.snapshot
+        await server.hold("GET")
+        async let refresh: Void = inbox.refresh()
+        await server.waitFor("GET", times: 2)
+        #expect(await inbox.snapshot == failed)
+        await server.release()
+        await refresh
+        #expect(await inbox.snapshot == failed)
+        await server.hold("GET")
+        async let retry: Void = inbox.retry()
+        await server.waitFor("GET", times: 3)
+        #expect(await inbox.snapshot.status == .loading)
+        await server.release()
+        await retry
+        #expect(await inbox.snapshot == failed)
+    }
+
     @Test func manyNewItemsLeaveNoGap() async {
         await server.set(items: items(6))
         await inbox.refresh()
