@@ -128,12 +128,6 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-# The remote control commands that send new content to a model, so a phone needs the person's consent to outside AI
-# for them (SKY-1700). All commands use one route, so the command type in the message header decides.
-AI_CONSENT_COMMANDS: frozenset[str] = frozenset(
-    {"chats.send", "chats.steer", "chats.answer", "chats.compact", "new_chat.start", "controls.answer_plan"}
-)
-
 # A line of the list opens only for these exact values of its path parameters.
 PHONE_FIXED_PARAMS: dict[tuple[str, str], dict[str, str]] = {
     ("POST", "/connectors/{provider}/oauth/start"): {"provider": "github"},

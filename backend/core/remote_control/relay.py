@@ -73,7 +73,6 @@ from starlette.types import Receive, Scope, Send
 
 from ..api.desktop_auth import REMOTE_SCOPE
 from ..api.errors import DomainError
-from ..api.phone_auth import AI_CONSENT_COMMANDS
 from ..config import settings
 from ..connectors.vault import vault_cipher
 from ..storage.models import DesktopLinkModel, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
@@ -94,6 +93,7 @@ from .pairing import (
     read_versions,
     to_base64,
 )
+from .protocol import COMMANDS, RATE_PARTS
 from .registry import RESULT_OK, _computer_linked, _live_link, pairing_ended
 from .session import _HEADER_READERS, MAX_MESSAGE_WIRE_BYTES, SESSION_ID_BYTES
 
@@ -141,63 +141,7 @@ _KEY_PREFIX = "skynet:remote:"
 _SEALED = "sealed"
 
 
-# SKY-1727 and SKY-1733 own the message format; only this part and AI_CONSENT_COMMANDS know it.
-
-# The commands of the contract that count as parts. All others count as commands.
-PART_COMMANDS = frozenset({"attachments.part", "files.read", "terminal.input"})
-# The closed list. ``COMMANDS`` in ``protocol.py`` (SKY-1733) has the same names; a test compares them.
-COMMANDS = PART_COMMANDS | frozenset(
-    [
-        "chats.list",
-        "chats.follow_list",
-        "chats.open",
-        "chats.follow",
-        "chats.send",
-        "chats.steer",
-        "chats.take_back",
-        "chats.stop",
-        "chats.approve",
-        "chats.deny",
-        "chats.answer",
-        "chats.compact",
-        "limits.read",
-        "new_chat.capabilities",
-        "new_chat.start",
-        "controls.read",
-        "controls.model",
-        "controls.effort",
-        "controls.fast",
-        "controls.permission_mode",
-        "controls.plan_mode",
-        "controls.answer_plan",
-        "controls.approve_session",
-        "changes.list",
-        "changes.diff",
-        "tasks.list",
-        "tasks.stop",
-        "attachments.begin",
-        "attachments.end",
-        "attachments.cancel",
-        "terminal.list",
-        "terminal.open",
-        "terminal.follow",
-        "terminal.resize",
-        "terminal.end",
-        "files.list",
-        "files.search",
-        "git.status",
-        "git.diff",
-        "git.branches",
-        "git.make_branch",
-        "git.switch",
-        "git.commit",
-        "git.pull",
-        "git.push",
-        "git.open_pull_request",
-        "git.read_pull_request",
-        "route.addresses",
-    ]
-)
+# ``COMMANDS`` of the message list says which commands exist, which rate counts them and which ones need the consent.
 _PAIR_REQUEST = "pair.request"
 _PAIR_OFFER = "pair.offer"
 _SESSION_MESSAGE = "session.message"
@@ -2172,7 +2116,7 @@ class Relay:
             """Write one row for each command."""
             return self._read(_add_audit, username, phone and phone.pairing_id, computer, commands, result)
 
-        if not AI_CONSENT_COMMANDS.isdisjoint(commands):
+        if any(COMMANDS[command].consent for command in commands):
             try:
                 await run_in_threadpool(require_consent)
             except DomainError as refusal:
@@ -2232,7 +2176,7 @@ class Relay:
         if any(_names_another(message, computer, phone) for message in messages):
             raise DomainError("remote.wrong_device", status=400)
         tries = sum(message.is_pairing for message in messages)
-        parts = sum(message.command in PART_COMMANDS for message in messages)
+        parts = sum(message.command != "" and COMMANDS[message.command].rate == RATE_PARTS for message in messages)
         tries_most = settings.remote_control_pairing_tries
         part, command = "remote.part_rate", "remote.command_rate"
         part_limit = Limit(part, _box(part, username, computer, link_id), parts, PARTS_PER_MINUTE, 60)

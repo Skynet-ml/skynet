@@ -40,7 +40,7 @@ from sqlalchemy.orm import Session
 
 from ...config import settings
 from ...error_reporting import configure_error_reporting
-from ...remote_control import pairing, registry, relay
+from ...remote_control import pairing, protocol, registry, relay, session
 from ...remote_control.relay import Cursor, Item, Limit, MemoryStore, RedisStore, RelayStore, StreamEndedError
 from ...remote_control.tests.test_pairing import vectors
 from ...storage.models import Base, DesktopLinkModel, RemoteAuditModel, RemoteComputerModel, RemotePhoneModel
@@ -734,19 +734,42 @@ def test_a_message_that_is_no_message_is_refused_without_its_text(case: str) -> 
     assert refused.value.__suppress_context__
 
 
-def test_the_command_list_is_closed_and_equal_to_the_contract() -> None:
-    """An unknown command is refused. When ``protocol.py`` of SKY-1733 is here, the lists are the same."""
-    with pytest.raises(DomainError) as refused:
-        relay.read_message(Channel().seal("chats.unknown", ""), from_phone=True)
-    assert refused.value.code == "remote.unknown_command"
-    with pytest.raises(DomainError) as refused:
-        relay.read_message(Channel().seal("chats.stop", ""), from_phone=False)
-    assert refused.value.code == "remote.unknown_command"
-    assert phone_auth.AI_CONSENT_COMMANDS < relay.COMMANDS
-    protocol = pytest.importorskip("core.remote_control.protocol")
-    assert set(protocol.COMMANDS) == relay.COMMANDS
-    assert {name for name, spec in protocol.COMMANDS.items() if spec.rate == "parts"} == relay.PART_COMMANDS
-    assert {name for name, spec in protocol.COMMANDS.items() if spec.consent} == phone_auth.AI_CONSENT_COMMANDS
+def test_only_a_command_of_the_message_list_passes() -> None:
+    """An unknown type is refused in each direction, also the type of the other side."""
+    for name, from_phone in (("chats.unknown", True), ("remote.events", True), ("chats.stop", False)):
+        with pytest.raises(DomainError) as refused:
+            relay.read_message(Channel().seal(name, ""), from_phone=from_phone)
+        assert refused.value.code == "remote.unknown_command"
+
+
+def test_a_real_session_message_of_each_type_passes_up_to_the_largest_size() -> None:
+    """The messages come from the session module, so their header and size are the real ones."""
+    computer_key, one_time_key = vectors.COMPUTER_KEY, vectors.make_test_key("relay one-time key")
+    keys = [pairing.public_key_bytes(vectors.make_test_key(f"relay {name}")) for name in ("device", "command", "phone")]
+    values = session.SessionValues(
+        computer_versions=pairing.SUPPORTED_VERSIONS,
+        phone_versions=pairing.SUPPORTED_VERSIONS,
+        computer_id=pairing.computer_id_for(pairing.public_key_bytes(computer_key)),
+        phone_id=pairing.phone_id_for(keys[0], keys[1]),
+        computer_key=pairing.public_key_bytes(computer_key),
+        device_key=keys[0],
+        command_key=keys[1],
+        session_id=b"s" * session.SESSION_ID_BYTES,
+        computer_one_time_key=pairing.public_key_bytes(one_time_key),
+        phone_one_time_key=keys[2],
+    )
+    for role, names in (("phone", protocol.COMMANDS), ("computer", relay._COMPUTER_MESSAGES)):
+        key = vectors.make_test_key("relay phone") if role == "phone" else one_time_key
+        opened = vectors.open_session(values, role, key)
+        for counter, name in enumerate(names, 1):
+            message = relay.read_message(opened.seal(name, b"{}"), from_phone=role == "phone")
+            assert message.command == (name if role == "phone" else "")
+            assert message.dedup_id.endswith(f":{counter}")
+            assert (message.computer_id, message.phone_id) == (values.computer_id, values.phone_id)
+        longest = max(names, key=len)
+        text = opened.seal(longest, b"x" * protocol.MAX_PLAINTEXT_BYTES)
+        assert len(text.encode()) <= protocol.MAX_WIRE_BYTES == settings.remote_control_max_batch_bytes
+        assert relay.read_message(text, from_phone=role == "phone").text == text
 
 
 def test_the_relay_reads_every_message_of_the_contract() -> None:
@@ -1245,24 +1268,29 @@ async def test_model_work_needs_consent_and_stop_does_not(home: Home, monkeypatc
     computer = await home.computer()
     await computer.next("ready")
     refusal = (403, "ai_consent.required")
-    assert {
+    # Written here too, so that a change of the message list needs a second look.
+    needed = {
         "chats.send",
+        "chats.queue",
+        "chats.edit_queued",
+        "chats.send_queued",
+        "chats.resume_queue",
         "chats.steer",
         "chats.answer",
         "chats.compact",
         "new_chat.start",
         "controls.answer_plan",
-    } == phone_auth.AI_CONSENT_COMMANDS
-    for name in sorted(phone_auth.AI_CONSENT_COMMANDS):
+    }
+    for name in sorted(needed):
         assert await home.command(home.channel.seal(name, "")) == refusal, name
     # The whole batch is refused, so that nothing runs out of order.
     assert await home.command(home.stop_command(), home.channel.seal("chats.send", "")) == refusal
-    free = sorted(relay.COMMANDS - phone_auth.AI_CONSENT_COMMANDS)
-    assert {"chats.stop", "chats.deny", "chats.follow"} <= set(free)
+    free = sorted(protocol.COMMANDS.keys() - needed)
+    assert {"chats.stop", "chats.deny", "chats.follow", "command.status"} <= set(free)
     assert await home.command(*(home.channel.seal(name, name) for name in free)) == (200, len(free))
     assert await home.got(computer, len(free)) == free
     results = Counter(result for _, result in home.audit())
-    assert results == {"ai_consent.required": len(phone_auth.AI_CONSENT_COMMANDS) + 2, "ok": len(free)}
+    assert results == {"ai_consent.required": len(needed) + 2, "ok": len(free)}
 
     asked: list[str] = []
     monkeypatch.setattr(phone_auth, "require_ai_consent", lambda _request, username: asked.append(username))

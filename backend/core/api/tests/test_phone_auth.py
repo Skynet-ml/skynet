@@ -390,11 +390,10 @@ def test_phone_control_opens_only_the_list_the_relay_and_the_removals(full_app: 
 
 
 def test_no_phone_has_ai_consent_before_the_consent_exists() -> None:
-    """The check refuses each phone until SKY-1740 replaces it, and it names the commands that need it (SKY-1700)."""
+    """The check refuses each phone until SKY-1740 replaces it (SKY-1700)."""
     with pytest.raises(DomainError) as refused:
         phone_auth.require_ai_consent(MagicMock(), ALICE)
     assert (refused.value.status_code, refused.value.code) == (403, "ai_consent.required")
-    assert {"chats.stop", "chats.deny", "chats.follow", "chats.approve"}.isdisjoint(phone_auth.AI_CONSENT_COMMANDS)
 
 
 def test_the_template_decides_and_not_the_url(walk: Any) -> None:
