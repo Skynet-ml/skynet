@@ -312,6 +312,7 @@
   "mobile.run_setup.branch.none": "هیچ شاخه‌ای مطابقت ندارد.",
   "mobile.run_setup.branch.typed": "استفاده از شاخهٔ {name}",
   "mobile.run_setup.goal.title": "هدف",
+  "mobile.run_setup.goal.request": "یک اجرای بهینه‌سازی برای این مخزن آماده کن. هر وقت به اطلاعات بیشتری نیاز داشتی از من بپرس.",
   "mobile.run_setup.goal.improve": "چه چیزی باید بهتر شود؟",
   "mobile.run_setup.goal.measure": "چگونه آن را می‌سنجید؟",
   "mobile.run_setup.review.title": "بازبینی",

@@ -312,6 +312,7 @@
   "mobile.run_setup.branch.none": "Nessun branch corrisponde.",
   "mobile.run_setup.branch.typed": "Usa il branch {name}",
   "mobile.run_setup.goal.title": "Obiettivo",
+  "mobile.run_setup.goal.request": "Prepara un’esecuzione di ottimizzazione per questo repository. Chiedimi quando ti serve sapere altro.",
   "mobile.run_setup.goal.improve": "Che cosa deve migliorare?",
   "mobile.run_setup.goal.measure": "Come si misura?",
   "mobile.run_setup.review.title": "Revisione",

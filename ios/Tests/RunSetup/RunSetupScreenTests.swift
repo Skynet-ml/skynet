@@ -20,8 +20,10 @@ private final class FakeConnection: RunSetupConnection, @unchecked Sendable {
     }
 }
 
-private struct FakeChat: RunSetupChat {
-    func begin(_ brief: RunSetupBrief) async throws -> String { "chat-1" }
+/// No answer at all.
+private struct SilentChat: ChatRequestSender, EventStreamConnection {
+    func send(_ request: URLRequest) async throws -> (status: Int, body: Data) { throw URLError(.timedOut) }
+    func open(_ request: URLRequest) async throws -> EventStream { throw URLError(.timedOut) }
 }
 
 @MainActor
@@ -39,10 +41,32 @@ private final class ClosedSheet: GitHubSignInSheet {
         "/billing/wallet": #"{"balance_cents":1000}"#,
     ])
 
-    private func model(_ store: RunSetupStore) throws -> RunSetupScreenModel {
-        RunSetupScreenModel(
-            connection: connection, callback: try #require(GitHubCallback(urlScheme: "skynet-ios")),
-            sheet: ClosedSheet(), chat: FakeChat(), store: store, conversationID: "chat-1")
+    private func model(
+        _ store: RunSetupStore, on server: (any RunSetupConnection)? = nil,
+        chat: any ChatRequestSender & EventStreamConnection = ChatFakeServer(), conversationID: String? = "chat-1"
+    ) throws -> RunSetupScreenModel {
+        let host = try #require(URL(string: "https://api.example.com"))
+        return RunSetupScreenModel(
+            connection: server ?? connection, callback: try #require(GitHubCallback(urlScheme: "skynet-ios")),
+            sheet: ClosedSheet(), chat: RunSetupChatStore { ChatPages(host: host, connection: chat) }, store: store,
+            conversationID: conversationID)
+    }
+
+    private func emptyStore() throws -> RunSetupStore {
+        let name = "run-setup-flow-tests"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defaults.removePersistentDomain(forName: name)
+        return RunSetupStore(defaults: defaults, account: "dana")
+    }
+
+    /// Goes to the chat of the goal step.
+    private func sendGoal(_ model: RunSetupScreenModel) async throws {
+        await model.flow.enterForeground()
+        await model.flow.picker.load()
+        await model.flow.picker.choose(try #require(model.picker.repositories.first))
+        model.flow.confirmRepository()
+        model.flow.setGoal(" A faster parser ", measure: "The time of the test")
+        await model.flow.sendGoal()
     }
 
     private func waitUntil(_ check: () -> Bool) async throws {
@@ -89,6 +113,55 @@ private final class ClosedSheet: GitHubSignInSheet {
         #expect(second.state.startedRunID == "run-1")
         #expect(second.review?.startedRunID == "run-1")
         #expect(store.pendingStarts.isEmpty)
+    }
+
+    /// With the fake servers of the smoke test.
+    @Test func aPersonGoesFromARepositoryToAStartedRun() async throws {
+        let server = RunSetupFakeServer()
+        let model = try model(emptyStore(), on: server, conversationID: nil)
+        try await sendGoal(model)
+        let page = try #require(model.chat.page)
+        #expect(page.input.state.place.repository == "octo/parser")
+        #expect(page.input.state.place.branch == "main")
+        #expect(model.state.conversationID == "chat")
+        #expect(page.input.state.text == "")
+        try await waitUntil { !page.input.state.approvals.isEmpty }
+        await page.composer.choose(.once, approval: try #require(page.input.state.approvals.first?.id))
+        try await waitUntil { !page.chat.page.isWorking && page.chat.page.turnID == nil }
+
+        model.flow.openReview()
+        try await waitUntil { model.review?.canStart == true }
+        model.flow.askForChange()
+        model.chat.open("chat")
+        #expect(model.state.step == .goal)
+        #expect(model.chat.page === page)
+        model.flow.openReview()
+        try await waitUntil { model.review?.canStart == true }
+        model.flow.goToStart()
+        await model.flow.review?.start()
+        #expect(model.state.startedRunID == "run-1")
+        #expect(await server.runs.count == 1)
+        page.composer.stop()
+    }
+
+    @Test func aGoalWithNoAnswerWaitsInTheChat() async throws {
+        let model = try model(emptyStore(), on: RunSetupFakeServer(), chat: SilentChat(), conversationID: nil)
+        try await sendGoal(model)
+        let page = try #require(model.chat.page)
+        #expect(model.state.hasChat)
+        #expect(model.state.conversationID == nil)
+        #expect(page.input.state.notice != nil)
+        #expect(page.input.state.text.contains("\nA faster parser\n\n"))
+        #expect(page.input.state.text.hasSuffix("\nThe time of the test"))
+
+        // Another repository starts with an empty chat.
+        model.flow.back()
+        await model.flow.picker.choose(try #require(model.picker.repositories.first))
+        model.flow.picker.chooseBranch("main")
+        model.flow.confirmRepository()
+        #expect(model.chat.page === page)
+        model.chat.leave()
+        #expect(model.chat.page == nil)
     }
 
     /// The keys that the views and SkynetCore use. A key with no text shows as the key.

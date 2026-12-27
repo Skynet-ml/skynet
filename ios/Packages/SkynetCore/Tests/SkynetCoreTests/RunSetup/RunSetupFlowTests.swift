@@ -6,14 +6,15 @@ import Testing
 @MainActor
 final class FakeSetupChat: RunSetupChat {
     private(set) var briefs: [RunSetupBrief] = []
-    var answer: @MainActor (RunSetupBrief) async throws -> String = { _ in "chat-1" }
+    private(set) var leaves = 0
+    var answer: @MainActor (RunSetupBrief) async -> String? = { _ in "chat-1" }
 
-    nonisolated func begin(_ brief: RunSetupBrief) async throws -> String { try await take(brief) }
-
-    private func take(_ brief: RunSetupBrief) async throws -> String {
+    func begin(_ brief: RunSetupBrief) async -> String? {
         briefs.append(brief)
-        return try await answer(brief)
+        return await answer(brief)
     }
+
+    func leave() { leaves += 1 }
 }
 
 @MainActor
@@ -88,19 +89,32 @@ struct RunSetupFlowTests {
         #expect(server.runs.count == 1)
     }
 
-    @Test func aLostGoalUsesTheSameTurn() async {
-        chat.answer = { _ in throw FakeSetupServer.Offline() }
+    @Test func aGoalWithNoAnswerStaysWithTheChat() async {
+        chat.answer = { _ in nil }
         let flow = await atGoal()
-        #expect(flow.state.chatProblem == .noConnection)
-        #expect(flow.state.goal == "Faster")
-        chat.answer = { _ in "chat-1" }
+        #expect(flow.state.hasChat)
+        #expect(flow.state.conversationID == nil)
+        // Only the chat sends again, so the form is closed and there is no review yet.
+        #expect(!flow.state.canSendGoal)
         await flow.sendGoal()
+        flow.openReview()
+        #expect(flow.state.step == .goal)
+        flow.back()
+        flow.confirmRepository()
+        #expect(flow.state.hasChat && chat.leaves == 0)
+
+        flow.chatBegan("chat-1")
+        flow.chatBegan("chat-2")
         #expect(flow.state.conversationID == "chat-1")
-        #expect(flow.state.chatProblem == nil)
-        #expect(chat.briefs.count == 2)
-        #expect(chat.briefs[0] == chat.briefs[1])
-        await flow.sendGoal()
-        #expect(chat.briefs.count == 2)
+        #expect(chat.briefs.count == 1)
+        flow.openReview()
+        #expect(flow.state.step == .review)
+    }
+
+    @Test func aChatOfNoSetupIsNotTaken() {
+        let flow = flow()
+        flow.chatBegan("chat-1")
+        #expect(flow.state.conversationID == nil)
     }
 
     @Test func anotherRepositoryGetsItsOwnChat() async {
@@ -112,8 +126,9 @@ struct RunSetupFlowTests {
         await pick(flow, 1)
         #expect(flow.state.conversationID == nil)
         #expect(flow.state.canSendGoal)
+        #expect(chat.leaves == 1)
         await flow.sendGoal()
-        #expect(chat.briefs[0].turnID != chat.briefs[1].turnID)
+        #expect(chat.briefs.map(\.pick.repository) == ["octo/parser", "octo/site"])
     }
 
     @Test func aLateChatOfTheOldRepositoryIsDropped() async {
@@ -135,7 +150,6 @@ struct RunSetupFlowTests {
         gate.open()
         await old.value
         #expect(flow.state.conversationID == "chat-new")
-        #expect(!flow.state.isStartingChat)
     }
 
     @Test func aChangeGoesBackToTheChatAndEndsTheLease() async {

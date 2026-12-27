@@ -102,7 +102,9 @@ struct ReviewStepView: View {
         }
         if state.busy == .change { SetupLoading() }
         VStack(alignment: .leading, spacing: SpacingTokens.sm) {
-            SkynetButton(Localized.setup("continue"), action: onContinue).disabled(!state.canStart)
+            SkynetButton(Localized.setup("continue"), action: onContinue)
+                .accessibilityIdentifier("setup-continue")
+                .disabled(!state.canStart)
             SkynetButton(Localized.setup("review.ask_change"), kind: .secondary, action: onAskForChange)
         }
     }

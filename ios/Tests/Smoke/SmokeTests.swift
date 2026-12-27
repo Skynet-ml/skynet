@@ -65,6 +65,51 @@ final class SmokeTests: XCTestCase {
         XCTAssertFalse(confirm.exists)
     }
 
+    /// The answers come from `Features/RunSetup/RunSetupFakeServer.swift` and from the fake chat server.
+    @MainActor func testAPersonGoesFromARepositoryToAStartedRun() {
+        let app = launch()
+        signIn(app)
+        XCTAssertTrue(app.buttons["new-run"].waitForExistence(timeout: Self.wait))
+        app.buttons["new-run"].tap()
+        let repository = app.element(saying: "octo/parser")
+        XCTAssertTrue(repository.waitForExistence(timeout: Self.wait))
+        repository.tap()
+        tapWhenEnabled("setup-continue", in: app)
+
+        for (field, text) in [("setup-goal", "A faster parser"), ("setup-measure", "The time of the test")] {
+            let field = app.descendants(matching: .any).matching(identifier: field).firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: Self.wait))
+            field.tap()
+            field.typeText(text)
+        }
+        tapWhenEnabled("setup-continue", in: app)
+        // The agent asks for an approval in the chat of the setup.
+        XCTAssertTrue(app.element(saying: "echo hello").waitForExistence(timeout: Self.wait))
+        tapWhenEnabled("Confirm", in: app)
+        XCTAssertTrue(app.element(saying: "The command ran.").waitForExistence(timeout: Self.wait))
+        tapWhenEnabled("setup-review", in: app)
+
+        XCTAssertTrue(app.element(saying: "Make the parser faster").waitForExistence(timeout: Self.wait))
+        tapWhenEnabled("setup-continue", in: app)
+        XCTAssertTrue(app.element(saying: "$3.00").waitForExistence(timeout: Self.wait))
+        let slide = app.descendants(matching: .any).matching(identifier: "setup-slide").firstMatch
+        XCTAssertTrue(slide.waitForExistence(timeout: Self.wait))
+        slide.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
+            .press(forDuration: 0.1, thenDragTo: slide.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5)))
+        XCTAssertTrue(app.element(saying: "The run started").waitForExistence(timeout: Self.wait))
+        app.buttons["Open the run"].tap()
+        XCTAssertTrue(app.tabBars.buttons["Runs"].waitForExistence(timeout: Self.wait))
+    }
+
+    @MainActor private func tapWhenEnabled(_ button: String, in app: XCUIApplication) {
+        let button = app.buttons[button]
+        XCTAssertTrue(button.waitForExistence(timeout: Self.wait))
+        let isEnabled = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: button)
+        wait(for: [isEnabled], timeout: Self.wait)
+        for _ in 0..<5 where !button.isHittable { app.swipeUp() }
+        button.tap()
+    }
+
     @MainActor func testAPersonDeletesTheAccount() {
         let app = launch()
         signIn(app)

@@ -206,9 +206,12 @@ private struct ChatRepositoryList: View {
     var body: some View {
         row(Localized.text("mobile.composer.repository.none"), nil)
         switch load {
-        // SKY-1744: the button that connects GitHub goes to these two banners.
-        case .notConnected: SkynetBanner(Localized.text("mobile.composer.github.not_connected"))
-        case .expired: SkynetBanner(Localized.text("mobile.composer.github.expired"), kind: .warning)
+        case .notConnected:
+            SkynetBanner(Localized.text("mobile.composer.github.not_connected"))
+            GitHubConnectButton { await find() }
+        case .expired:
+            SkynetBanner(Localized.text("mobile.composer.github.expired"), kind: .warning)
+            GitHubConnectButton { await find() }
         default: repositories
         }
     }

@@ -91,7 +91,9 @@ struct RepositoryStepView: View {
                     SkynetButton(Localized.setup("show_more"), kind: .plain) { model.showMoreBranches() }
                 }
             }
-            SkynetButton(Localized.setup("continue"), action: onContinue).disabled(state.pick == nil)
+            SkynetButton(Localized.setup("continue"), action: onContinue)
+                .accessibilityIdentifier("setup-continue")
+                .disabled(state.pick == nil)
         }
     }
 

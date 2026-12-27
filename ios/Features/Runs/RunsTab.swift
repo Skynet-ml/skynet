@@ -46,6 +46,7 @@ private struct RunsRoot: View {
                         Button { setup = RunSetupEntry(conversationID: nil) } label: {
                             Label(Localized.setup("new_run"), systemImage: "plus")
                         }
+                        .accessibilityIdentifier("new-run")
                     }
                 }
                 .navigationDestination(for: RunRoute.self) { route in
@@ -87,7 +88,7 @@ private struct RunPage: View {
         _store = State(initialValue: RunDetailStore(
             RunDetailModel(runID: runID, connection: connection, me: session.account.email)))
         _repeatStore = State(initialValue: RunRepeatStore(
-            RunRepeatModel(runID: runID, connection: SignedInRunSetupConnection(client: session.client))))
+            RunRepeatModel(runID: runID, connection: session.setupConnection)))
         self.onCopied = onCopied
     }
 

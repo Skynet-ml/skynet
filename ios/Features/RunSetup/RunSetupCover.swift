@@ -21,30 +21,35 @@ struct RunSetupCover: View {
         }
         self.session = session
         self.onClose = onClose
+        let host = AppConfiguration.current.apiBaseURL
+        let chat = RunSetupChatStore {
+            ChatPages(host: host, connection: ChatRoot.connection(session, host))
+        }
         _model = State(initialValue: RunSetupScreenModel(
-            connection: SignedInRunSetupConnection(client: session.client), callback: callback, sheet: GitHubSheet(),
-            chat: NoSetupChat(), store: RunSetupStore(account: session.account.email),
-            conversationID: conversationID))
+            connection: session.setupConnection, callback: callback, sheet: GitHubSheet(), chat: chat,
+            store: RunSetupStore(account: session.account.email), conversationID: conversationID))
     }
 
     var body: some View {
         RunSetupView(
-            model: model, onClose: onClose,
+            model: model, balance: session.balance, onClose: onClose,
             onOpenRun: { id in
                 onClose()
                 session.openRun(id)
             }
-        ) { _ in
-            // SKY-1713: the chat with this id goes here.
-            SkynetEmptyState(icon: .chatCircle, title: Localized.setup("goal.title"))
-        }
+        )
+        // The chat's list of repositories can connect GitHub too.
+        .environment(\.setupConnection, session.setupConnection)
     }
 }
 
-/// SKY-1713 replaces it with the sender of the chat. Until then, the goal step says that the send failed.
-private struct NoSetupChat: RunSetupChat {
-    func begin(_ brief: RunSetupBrief) async throws -> String {
-        throw RunSetupFailure.refused(status: 501, code: nil)
+extension AppSession {
+    /// The routes of the run setup, for this sign-in only.
+    var setupConnection: any RunSetupConnection {
+        #if DEVELOPMENT
+        if let fake = RunSetupFakeServer.launched { return fake }
+        #endif
+        return SignedInRunSetupConnection(client: client)
     }
 }
 

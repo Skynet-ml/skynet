@@ -5,15 +5,17 @@ public struct RunSetupBrief: Sendable, Equatable {
     public let pick: RunSetupPick
     public let goal: String
     public let measure: String
-    /// The `client_turn_id` of the first message. A repeat with the same text uses the same id.
-    public let turnID: String
 }
 
-/// The chat feature. It starts a chat about a repository and sends the first message.
-public protocol RunSetupChat: Sendable {
-    /// Returns the id of the chat. A repeat with the same `turnID` must return the same chat.
-    /// A refusal of the server throws `RunSetupFailure(status:body:)`; any other error reads as "no answer".
-    func begin(_ brief: RunSetupBrief) async throws -> String
+/// The chat of one setup. It shows its own failures, and it alone repeats a send that got no answer.
+@MainActor
+public protocol RunSetupChat: AnyObject {
+    /// Sends the first message of a new chat. Returns the id of the chat, or `nil` while the server did not
+    /// name it. The id can come later, by `RunSetupFlow.chatBegan`.
+    func begin(_ brief: RunSetupBrief) async -> String?
+
+    /// The person picked another repository, so the next setup needs another chat.
+    func leave()
 }
 
 /// The five steps from an idea to a run.
@@ -30,15 +32,15 @@ public final class RunSetupFlow {
         public var step: Step { needsGitHub ? .connect : place }
         public internal(set) var goal = ""
         public internal(set) var measure = ""
-        public internal(set) var isStartingChat = false
-        public internal(set) var chatProblem: RunSetupProblem?
-        /// The chat of this setup, once it exists. The goal step then shows the chat.
+        /// The goal step shows the chat, also while its first message is on its way or got no answer.
+        public internal(set) var hasChat = false
+        /// The chat of this setup, once the server has it.
         public internal(set) var conversationID: String?
         /// The app opens this run.
         public internal(set) var startedRunID: String?
 
         public var canSendGoal: Bool {
-            !isStartingChat && conversationID == nil && [goal, measure].allSatisfy { $0.contains { !$0.isWhitespace } }
+            !hasChat && [goal, measure].allSatisfy { $0.contains { !$0.isWhitespace } }
         }
     }
 
@@ -57,8 +59,6 @@ public final class RunSetupFlow {
 
     private let chat: any RunSetupChat
     private let makeReview: (String) -> RunSetupReviewModel
-    private let newID: () -> String
-    private var brief: RunSetupBrief?
     private var pick: RunSetupPick?
     private var chatNumber = 0
 
@@ -66,16 +66,15 @@ public final class RunSetupFlow {
     ///   with an open result. The flow then begins at the review.
     public init(
         gitHub: GitHubConnectModel, picker: RepositoryPickerModel, chat: any RunSetupChat,
-        conversationID: String? = nil, newID: @escaping () -> String = { UUID().uuidString },
-        makeReview: @escaping (String) -> RunSetupReviewModel
+        conversationID: String? = nil, makeReview: @escaping (String) -> RunSetupReviewModel
     ) {
         self.gitHub = gitHub
         self.picker = picker
         self.chat = chat
-        self.newID = newID
         self.makeReview = makeReview
         if let conversationID {
             state.conversationID = conversationID
+            state.hasChat = true
             state.place = .review
         }
         gitHub.onConnected = { [weak self] in self?.connected() }
@@ -106,26 +105,17 @@ public final class RunSetupFlow {
 
     public func sendGoal() async {
         guard state.step == .goal, state.canSendGoal, let pick else { return }
-        let isRepeat = brief?.pick == pick && brief?.goal == state.goal && brief?.measure == state.measure
-        let brief =
-            isRepeat ? self.brief! : RunSetupBrief(pick: pick, goal: state.goal, measure: state.measure, turnID: newID())
-        self.brief = brief
         chatNumber += 1
         let number = chatNumber
-        state.isStartingChat = true
-        state.chatProblem = nil
-        do {
-            let id = try await chat.begin(brief)
-            // The person can pick another repository during the send.
-            guard number == chatNumber else { return }
-            state.conversationID = id
-        } catch {
-            guard number == chatNumber else { return }
-            let problem = RunSetupProblem(RunSetupFailure(error))
-            state.chatProblem = problem
-            if problem == .gitHubNeeded { lostGitHub() }
-        }
-        state.isStartingChat = false
+        state.hasChat = true
+        let id = await chat.begin(RunSetupBrief(pick: pick, goal: state.goal, measure: state.measure))
+        // The person can pick another repository during the send.
+        if number == chatNumber, let id { chatBegan(id) }
+    }
+
+    /// The server has the chat now. After a lost answer, the chat finds this out by itself.
+    public func chatBegan(_ id: String) {
+        if state.hasChat, state.conversationID == nil { state.conversationID = id }
     }
 
     public func openReview() {
@@ -211,7 +201,7 @@ public final class RunSetupFlow {
         review?.close()
         review = nil
         state.conversationID = nil
-        state.isStartingChat = false
-        state.chatProblem = nil
+        if state.hasChat { chat.leave() }
+        state.hasChat = false
     }
 }

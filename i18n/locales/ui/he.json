@@ -312,6 +312,7 @@
   "mobile.run_setup.branch.none": "אין ענף תואם.",
   "mobile.run_setup.branch.typed": "שימוש בענף {name}",
   "mobile.run_setup.goal.title": "מטרה",
+  "mobile.run_setup.goal.request": "הכינו ריצת אופטימיזציה למאגר הזה. שאלו אותי כשצריך לדעת עוד.",
   "mobile.run_setup.goal.improve": "מה צריך להשתפר?",
   "mobile.run_setup.goal.measure": "איך מודדים את זה?",
   "mobile.run_setup.review.title": "סקירה",

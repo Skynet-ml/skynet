@@ -312,6 +312,7 @@
   "mobile.run_setup.branch.none": "لا يوجد فرع مطابق.",
   "mobile.run_setup.branch.typed": "استخدام الفرع {name}",
   "mobile.run_setup.goal.title": "الهدف",
+  "mobile.run_setup.goal.request": "جهّز تشغيل تحسين لهذا المستودع. اسألني عندما تحتاج إلى معرفة المزيد.",
   "mobile.run_setup.goal.improve": "ما الذي يجب أن يتحسّن؟",
   "mobile.run_setup.goal.measure": "كيف تقيس ذلك؟",
   "mobile.run_setup.review.title": "المراجعة",

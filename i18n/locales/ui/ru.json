@@ -312,6 +312,7 @@
   "mobile.run_setup.branch.none": "Подходящих веток нет.",
   "mobile.run_setup.branch.typed": "Использовать ветку {name}",
   "mobile.run_setup.goal.title": "Цель",
+  "mobile.run_setup.goal.request": "Настрой запуск оптимизации для этого репозитория. Спроси меня, если нужно узнать больше.",
   "mobile.run_setup.goal.improve": "Что нужно улучшить?",
   "mobile.run_setup.goal.measure": "Как это измерить?",
   "mobile.run_setup.review.title": "Проверка",

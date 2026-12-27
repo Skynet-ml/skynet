@@ -12,23 +12,18 @@ struct GoalStepView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: SpacingTokens.lg) {
-            if let problem = state.chatProblem {
-                SkynetBanner(Localized.setup(problem.text), kind: .error)
-            }
             SetupSection(title: Localized.setup("goal.improve")) {
                 SetupField(label: Localized.setup("goal.improve"), text: $goal, isSentence: true)
+                    .accessibilityIdentifier("setup-goal")
             }
             SetupSection(title: Localized.setup("goal.measure")) {
                 SetupField(label: Localized.setup("goal.measure"), text: $measure, isSentence: true)
+                    .accessibilityIdentifier("setup-measure")
             }
-            if state.isStartingChat {
-                SetupLoading()
-            } else {
-                SkynetButton(Localized.setup("continue")) { Task { await flow.sendGoal() } }
-                    .disabled(!state.canSendGoal)
-            }
+            SkynetButton(Localized.setup("continue")) { Task { await flow.sendGoal() } }
+                .accessibilityIdentifier("setup-continue")
+                .disabled(!state.canSendGoal)
         }
-        .disabled(state.isStartingChat)
         .onAppear {
             goal = state.goal
             measure = state.measure

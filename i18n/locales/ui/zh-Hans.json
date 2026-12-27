@@ -312,6 +312,7 @@
   "mobile.run_setup.branch.none": "没有匹配的分支。",
   "mobile.run_setup.branch.typed": "使用分支 {name}",
   "mobile.run_setup.goal.title": "目标",
+  "mobile.run_setup.goal.request": "为此仓库设置一个优化运行。需要了解更多信息时请问我。",
   "mobile.run_setup.goal.improve": "需要改进什么？",
   "mobile.run_setup.goal.measure": "如何衡量？",
   "mobile.run_setup.review.title": "检查",

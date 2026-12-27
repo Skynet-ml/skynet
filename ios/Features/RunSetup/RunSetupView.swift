@@ -4,35 +4,29 @@ import SkynetUI
 import SwiftUI
 
 /// The run setup, from the connection to the started run.
-///
-/// `chat` shows the chat of the goal step, in its own scroll view.
-struct RunSetupView<Chat: View>: View {
+struct RunSetupView: View {
     @State private var model: RunSetupScreenModel
+    private let balance: BalanceModel
     private let onClose: () -> Void
     private let onOpenRun: (String) -> Void
-    private let chat: (String) -> Chat
     @Environment(\.scenePhase) private var scenePhase
 
-    /// - Parameters:
-    ///   - onOpenRun: Opens the run with this id. The setup is done then.
-    ///   - chat: The chat with this id.
+    /// - Parameter onOpenRun: Opens the run with this id. The setup is done then.
     init(
-        model: RunSetupScreenModel, onClose: @escaping () -> Void, onOpenRun: @escaping (String) -> Void,
-        @ViewBuilder chat: @escaping (String) -> Chat
+        model: RunSetupScreenModel, balance: BalanceModel, onClose: @escaping () -> Void,
+        onOpenRun: @escaping (String) -> Void
     ) {
         _model = State(initialValue: model)
+        self.balance = balance
         self.onClose = onClose
         self.onOpenRun = onOpenRun
-        self.chat = chat
     }
 
     var body: some View {
         VStack(spacing: 0) {
             header
-            if model.state.step == .goal, let id = model.state.conversationID {
-                chat(id).frame(maxWidth: .infinity, maxHeight: .infinity)
-                SkynetButton(Localized.setup("review.title")) { model.flow.openReview() }
-                    .padding(SpacingTokens.lg)
+            if model.state.step == .goal, model.state.hasChat {
+                RunSetupChatView(store: model.chat, state: model.state, flow: model.flow, balance: balance)
             } else {
                 ScrollView {
                     step

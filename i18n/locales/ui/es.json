@@ -312,6 +312,7 @@
   "mobile.run_setup.branch.none": "Ninguna rama coincide.",
   "mobile.run_setup.branch.typed": "Usar la rama {name}",
   "mobile.run_setup.goal.title": "Objetivo",
+  "mobile.run_setup.goal.request": "Prepara una ejecución de optimización para este repositorio. Pregúntame cuando necesites saber más.",
   "mobile.run_setup.goal.improve": "¿Qué debe mejorar?",
   "mobile.run_setup.goal.measure": "¿Cómo se mide?",
   "mobile.run_setup.review.title": "Revisión",

@@ -312,6 +312,7 @@
   "mobile.run_setup.branch.none": "一致するブランチがありません。",
   "mobile.run_setup.branch.typed": "ブランチ {name} を使用",
   "mobile.run_setup.goal.title": "目標",
+  "mobile.run_setup.goal.request": "このリポジトリの最適化の実行を設定してください。わからないことがあれば聞いてください。",
   "mobile.run_setup.goal.improve": "何を改善しますか？",
   "mobile.run_setup.goal.measure": "どのように測りますか？",
   "mobile.run_setup.review.title": "確認",

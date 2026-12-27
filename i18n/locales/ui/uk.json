@@ -312,6 +312,7 @@
   "mobile.run_setup.branch.none": "Немає відповідних гілок.",
   "mobile.run_setup.branch.typed": "Використати гілку {name}",
   "mobile.run_setup.goal.title": "Мета",
+  "mobile.run_setup.goal.request": "Налаштуй запуск оптимізації для цього репозиторію. Запитай мене, якщо треба дізнатися більше.",
   "mobile.run_setup.goal.improve": "Що має стати кращим?",
   "mobile.run_setup.goal.measure": "Як це виміряти?",
   "mobile.run_setup.review.title": "Перевірка",

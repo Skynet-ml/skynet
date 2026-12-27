@@ -13,7 +13,7 @@ struct ChatTab: View {
     }
 }
 
-private struct ChatRoot: View {
+struct ChatRoot: View {
     private let session: AppSession
     @State private var list: ChatListStore
     @State private var pages: ChatPages
@@ -31,7 +31,7 @@ private struct ChatRoot: View {
         _pages = State(initialValue: ChatPages(host: host, connection: connection))
     }
 
-    private static func connection(
+    static func connection(
         _ session: AppSession, _ host: URL
     ) -> any ChatRequestSender & EventStreamConnection {
         #if DEVELOPMENT
@@ -57,6 +57,7 @@ private struct ChatRoot: View {
                         .id(page)
                 }
         }
+        .environment(\.setupConnection, session.setupConnection)
         .onChange(of: ChatOpener.shared.request, initial: true) {
             guard let id = ChatOpener.shared.take(for: session.account) else { return }
             path = [pages.chat(id)]
@@ -65,7 +66,7 @@ private struct ChatRoot: View {
 }
 
 /// One chat: its transcript, with the composer below it.
-private struct ChatPageView: View {
+struct ChatPageView: View {
     let page: ChatPageStore
     let balance: BalanceModel
 

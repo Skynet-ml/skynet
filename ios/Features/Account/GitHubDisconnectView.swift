@@ -15,7 +15,7 @@ struct GitHubDisconnectRow: View {
                 GitHubDisconnectView(
                     store: GitHubDisconnectStore(
                         GitHubDisconnectModel(
-                            connection: SignedInRunSetupConnection(client: session.client),
+                            connection: session.setupConnection,
                             me: session.account.email)))
             }
     }

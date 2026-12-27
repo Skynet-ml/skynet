@@ -7,6 +7,7 @@ import SkynetCore
 @Observable
 final class RunSetupScreenModel {
     let flow: RunSetupFlow
+    let chat: RunSetupChatStore
     private(set) var state: RunSetupFlow.State
     private(set) var gitHub: GitHubConnectModel.State
     private(set) var picker: RepositoryPickerModel.State
@@ -20,9 +21,10 @@ final class RunSetupScreenModel {
     ///   open result from `store.pendingStarts`.
     init(
         connection: any RunSetupConnection, callback: GitHubCallback, sheet: any GitHubSignInSheet,
-        chat: any RunSetupChat, store: RunSetupStore, conversationID: String? = nil
+        chat: RunSetupChatStore, store: RunSetupStore, conversationID: String? = nil
     ) {
         self.store = store
+        self.chat = chat
         let gitHub = GitHubConnectModel(connection: connection, callback: callback, sheet: sheet)
         let picker = RepositoryPickerModel(connection: connection, recent: store.recent)
         flow = RunSetupFlow(gitHub: gitHub, picker: picker, chat: chat, conversationID: conversationID) { id in

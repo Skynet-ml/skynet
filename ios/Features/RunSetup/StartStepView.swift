@@ -96,6 +96,7 @@ struct SlideToStart: View {
         .accessibilityLabel(Localized.setup("start.button"))
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { if isEnabled { action() } }
+        .accessibilityIdentifier("setup-slide")
     }
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: RadiusTokens.xl) }
