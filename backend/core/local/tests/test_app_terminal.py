@@ -562,6 +562,27 @@ def test_input_has_a_limit_in_bytes(phones: _Phones, tmp_path: Path, monkeypatch
     assert typed == [full]
 
 
+def test_input_that_no_program_reads_has_a_limit(phones: _Phones, tmp_path: Path) -> None:
+    """The waiting keys do not fill the memory, and refused input does not keep the terminal open."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    phones.input("phone-1", info.id, "stty raw -echo; echo re''ady; exec sleep 60\r")
+    assert _wait_until(lambda: "ready" in shell.output)
+    full = "x" * app_terminal.PHONE_INPUT_BYTES
+    sent = 0
+    with pytest.raises(app_terminal.PhoneTerminalError) as refused:
+        for _ in range(100):
+            phones.input("phone-1", info.id, full)
+            sent += 1
+    assert refused.value.code == "busy"
+    assert 15 <= sent < 40
+    assert len(shell.pending) <= app_terminal.PHONE_WAITING_BYTES
+    phones.now += 299
+    _phone_error("busy", lambda: phones.input("phone-1", info.id, full))
+    phones.now += 1
+    _phone_error("locked", lambda: phones.input("phone-1", info.id, "x"))
+
+
 @pytest.mark.parametrize("size", [(1, 24), (80, 1), (501, 24), (80, 301), (-1, 24)])
 def test_a_size_that_no_screen_has_is_refused(phones: _Phones, tmp_path: Path, size: tuple[int, int]) -> None:
     """The size also has the limits of the desk's route.
@@ -1226,6 +1247,17 @@ def test_windows_phone_terminal_uses_the_console(tmp_path: Path) -> None:
     _until(lambda: console.written == ["dir\r"])
     phones.resize("phone-1", info.id, 70, 20)
     assert console.size == (70, 20)
+    # The program does not read: the console takes the first keys and holds the thread.
+    reads = threading.Event()
+    write = console.write
+    console.write = lambda keys: (reads.wait(10), write(keys))
+    full = "ש" * (app_terminal.PHONE_INPUT_BYTES // 2)
+    for _ in range(app_terminal.PHONE_WAITING_BYTES // app_terminal.PHONE_INPUT_BYTES):
+        phones.input("phone-1", info.id, full)
+    _phone_error("busy", lambda: phones.input("phone-1", info.id, "x"))
+    reads.set()
+    _until(lambda: phones.shell(info.id).waiting_input() == 0)
+    phones.input("phone-1", info.id, "x")
     console.output.put("שלום\r\n")
     _until(lambda: phones.text("phone-1", info.id) == "שלום\r\n")
     console.end(0)

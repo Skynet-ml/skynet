@@ -21,7 +21,7 @@ from sqlalchemy.orm import Session
 
 from ...platform_compat import IS_WINDOWS
 from ...remote_control.pairing import canonical, to_base64
-from ...remote_control.protocol import Command
+from ...remote_control.protocol import Command, Result
 from ...storage.models import AgentConversationModel, Base, RemoteControlCommandModel, RemoteControlFolderModel
 from .. import app_terminal
 from ..remote import bridge as bridge_module
@@ -444,6 +444,46 @@ async def test_each_end_stops_the_shell_and_is_in_the_log(
             await desk.output(opened, "bye")
         assert (await desk.phone.event("terminal.ended"))["reason"] == reason
     assert desk.world.bridge.handlers["terminal"].terminals() == []
+
+
+async def test_a_shell_that_ends_before_its_start_is_in_the_log(desk: _Desk, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The end does not touch what the log is writing, and it comes into the row after it.
+
+    Args:
+        desk: The phone.
+        monkeypatch: Pytest monkeypatch.
+    """
+    real = command_log.StoredCommandLog.finish
+
+    def finish(
+        log: command_log.StoredCommandLog, phone_id: str, command_id: str, result: Result, detail: Any = None
+    ) -> None:
+        """End the shell after the log took the detail, and before it stores the row.
+
+        Args:
+            log: The log.
+            phone_id: The phone.
+            command_id: The command.
+            result: The result.
+            detail: The detail.
+        """
+        taken = dict(detail)
+        terminal_id = desk.phones.terminals()[0].id
+        desk.phones.end_from_desk(terminal_id)
+        assert desk.world.bridge.handlers["terminal"].terminals() == []
+        assert detail == taken
+        real(log, phone_id, command_id, result, detail)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(command_log.StoredCommandLog, "finish", finish)
+        opened = await desk.open()
+    await until(lambda: "ended" in (desk.row("open").detail or {}))
+    row = desk.row("open")
+    assert row.finished_at is not None
+    assert row.ids == {"terminal_id": opened["terminal_id"]}
+    detail = dict(row.detail or {})
+    assert detail.pop("ended_at")
+    assert detail == {"folder": str(desk.world.project.resolve()), "ended": "ended_by_desk"}
 
 
 async def test_the_stop_of_the_bridge_is_no_end_by_the_person(desk: _Desk) -> None:

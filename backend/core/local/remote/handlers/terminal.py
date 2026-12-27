@@ -12,9 +12,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -34,6 +36,9 @@ logger = logging.getLogger(__name__)
 # A follower looks this often whether its session is still open.
 _LOOK_SECONDS = 5.0
 _REASONS_KEPT = 50
+# How long the end of a terminal waits for the row of its start, and how often it looks.
+_LOG_SECONDS = 60.0
+_LOG_LOOK_SECONDS = 0.1
 
 
 @dataclass(frozen=True)
@@ -42,9 +47,8 @@ class _Opened:
 
     phone_name: str
     opened_at: str
+    # The command ``terminal.open``, whose row in the log also gets the end.
     command_id: str
-    # The detail of the row of ``terminal.open``. The end goes into the same row.
-    detail: dict[str, str] = field(repr=False)
 
 
 class Handler(GroupHandler):
@@ -208,7 +212,7 @@ class Handler(GroupHandler):
         with context.commit():
             info = self._phones.open(phone_id, folder, body["columns"], body["rows"])
             now = datetime.now(UTC).isoformat()
-            self._opened[info.id] = _Opened(context.device, now, context.command.command_id, context.detail)
+            self._opened[info.id] = _Opened(context.device, now, context.command.command_id)
         # A shell can end before it is in the list.
         for found in self._phones.terminals(phone_id):
             if found.id == info.id and found.ended is not None:
@@ -322,13 +326,45 @@ class Handler(GroupHandler):
         if len(self._reasons) > _REASONS_KEPT:
             self._reasons.popitem(last=False)
         end = {"ended": info.ended, "ended_at": datetime.now(UTC).isoformat()}
-        # The row of a command that still runs gets its detail at the end of the command.
-        opened.detail.update(end)
+        key = (self.services.user.username, info.phone_id, opened.command_id)
+        if not self._log_end(key, end):
+            threading.Thread(target=self._log_end_later, args=(key, end), daemon=True).start()
+
+    def _log_end(self, key: tuple[str, str, str], end: Mapping[str, str]) -> bool:
+        """Add the end to the row of a start.
+
+        Args:
+            key: The user, the phone and the command.
+            end: The reason and the time.
+
+        Returns:
+            False while the command runs: its result still replaces the whole detail of the row.
+        """
         with Session(self.services.engine) as session, session.begin():
-            key = (self.services.user.username, info.phone_id, opened.command_id)
             row = session.get(RemoteControlCommandModel, key)
-            if row is not None and row.finished_at is not None:
-                row.detail = {**(row.detail or {}), **end}
+            if row is None:
+                return True
+            if row.finished_at is None:
+                return False
+            row.detail = {**(row.detail or {}), **end}
+            return True
+
+    def _log_end_later(self, key: tuple[str, str, str], end: Mapping[str, str]) -> None:
+        """Wait for the result of a start, and then add the end.
+
+        Args:
+            key: The user, the phone and the command.
+            end: The reason and the time.
+        """
+        deadline = time.monotonic() + _LOG_SECONDS
+        while time.monotonic() < deadline:
+            time.sleep(_LOG_LOOK_SECONDS)
+            try:
+                if self._log_end(key, end):
+                    return
+            except Exception as error:
+                logger.warning("The end of a phone terminal was not stored yet (%s)", type(error).__name__)
+        logger.warning("The end of a phone terminal is not in the log")
 
     def _wake_soon(self, _phone_id: str, terminal_id: str) -> None:
         """Wake the followers of a terminal, from any thread.

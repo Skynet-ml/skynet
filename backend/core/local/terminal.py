@@ -173,6 +173,9 @@ class _Console:
         self.returncode: int | None = None
         # A write waits up to 10 seconds for a program that does not read its input, so a thread does it.
         self._keys: queue.SimpleQueue[str | None] = queue.SimpleQueue()
+        # The bytes that the program did not take yet.
+        self.waiting = 0
+        self._waiting_lock = threading.Lock()
         threading.Thread(target=self._send_keys, args=(self._pty,), daemon=True).start()
 
     def _send_keys(self, console: Any) -> None:
@@ -184,6 +187,17 @@ class _Console:
         while (keys := self._keys.get()) is not None:
             with contextlib.suppress(winpty.WinptyError, UnicodeError):
                 console.write(keys)
+            self._count(keys, -1)
+
+    def _count(self, keys: str, sign: int) -> None:
+        """Count keys in or out.
+
+        Args:
+            keys: The keys.
+            sign: 1 for in and -1 for out.
+        """
+        with self._waiting_lock:
+            self.waiting += sign * len(keys.encode(errors="replace"))
 
     def write(self, keys: str) -> None:
         """Queue keys for the program.
@@ -191,6 +205,7 @@ class _Console:
         Args:
             keys: The keys.
         """
+        self._count(keys, 1)
         self._keys.put(keys)
 
     def read(self) -> str | None:
@@ -397,6 +412,10 @@ class TerminalSession:
             with self.write_lock:
                 self.pending += data.encode()
                 self._flush()
+
+    def waiting_input(self) -> int:
+        """Return how many bytes of input the running program did not take yet."""
+        return self.proc.waiting if isinstance(self.proc, _Console) else len(self.pending)
 
     def _flush(self) -> None:
         """Send the waiting keys that the pty takes now, and keep the rest.

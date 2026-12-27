@@ -66,6 +66,8 @@ _DRAFT_IDLE_SECONDS = 3600.0
 # The limits of the shells that phones open.
 PHONE_TERMINALS_MAX = 2
 PHONE_INPUT_BYTES = 16 * 1024
+# Input that the program did not read yet. It is in the memory of the backend.
+PHONE_WAITING_BYTES = 256 * 1024
 PHONE_OUTPUT_BYTES_PER_SECOND = 256 * 1024
 PHONE_LOCK_SECONDS = 300.0
 PHONE_END_SECONDS = 1800.0
@@ -757,6 +759,7 @@ PHONE_MESSAGES = {
     "app_quits": "The app stops.",
     "bad_input": "This text cannot be typed.",
     "bad_size": "This terminal size is not allowed.",
+    "busy": "The program does not read its input. Try again later.",
     "ended": "This terminal ended.",
     "input_too_large": "This text is too long for one message.",
     "locked": "No input for 5 minutes. Open the terminal again.",
@@ -1151,7 +1154,8 @@ class PhoneTerminals:
             data: The keys. No log may have them, because they can be a password.
 
         Raises:
-            PhoneTerminalError: When the phone has no such terminal, it ended, it is locked, or the text is too long.
+            PhoneTerminalError: When the phone has no such terminal, it ended, it is locked, the text is too long,
+                or too much input waits.
         """
         try:
             size = len(data.encode())
@@ -1164,6 +1168,8 @@ class PhoneTerminals:
             terminal = self._running(phone_id, terminal_id)
             if self._locked(terminal):
                 raise PhoneTerminalError("locked")
+            if terminal.waiting_input() + size > PHONE_WAITING_BYTES:
+                raise PhoneTerminalError("busy")
             # The view answers a program's questions by itself. That does not show that a person is there.
             if _TERMINAL_REPLY.sub("", data):
                 terminal.last_input = self.clock()
