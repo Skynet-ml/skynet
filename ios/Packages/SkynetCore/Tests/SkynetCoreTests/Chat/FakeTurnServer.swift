@@ -15,9 +15,9 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
     /// What happens to the next send.
     enum Fault { case neverArrives, losesReply, status(Int) }
 
-    /// Whether a second send with one `client_turn_id` gives the first turn (SKY-1714).
-    var isIdempotent = true
     var fault: Fault?
+    /// The fault also hits each repeat of the send.
+    var faultStays = false
     var isOnline = true
     var routes: [String: Route] = [:]
     /// Runs when a send arrives, before its answer.
@@ -31,28 +31,37 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
     private(set) var requests: [(path: String, body: [String: ChatJSON])] = []
     private(set) var uploads: [Data] = []
     private var turns: [String: String] = [:]
+    /// The id of each send that did not arrive, by its text.
+    private var late: [String: String] = [:]
+    /// Nobody can follow the running turn, so a repeat of its send only names it.
+    var hasNoLog = false
     private var log: [ServerSentEvent] = []
     private var streams: [EventStream.Continuation] = []
 
     static let root = "/optimizations/generalist-agent"
     static let steerPath = "/optimizations/agent-steer"
 
+    /// Also the repeats of a send, which the client makes by itself.
     var sends: [[String: ChatJSON]] { bodies(Self.root) }
+    /// The ids of the sends with this text. The server runs one turn for each.
+    func ids(_ text: String) -> Set<String> {
+        Set(sends.filter { $0.text("user_message") == text }.compactMap { $0.text("client_turn_id") })
+    }
     func bodies(_ path: String) -> [[String: ChatJSON]] { requests.filter { $0.path == path }.map(\.body) }
     var userRows: [String] {
         rows.compactMap { $0.object?["role"] == .string("user") ? $0.object?["content"]?.string : nil }
     }
 
-    func client(repeatsSends: Bool) -> ChatClient {
+    func client() -> ChatClient {
         ChatClient(
-            host: URL(string: "https://api.example.com")!, streams: self, sender: self, repeatsSends: repeatsSends,
+            host: URL(string: "https://api.example.com")!, streams: self, sender: self,
             pause: { _ in })
     }
 
     func source(_ id: String) -> CloudChatSource {
         CloudChatSource(
             conversationID: id, history: ChatHistoryClient(host: URL(string: "https://api.example.com")!, sender: self),
-            client: client(repeatsSends: true))
+            client: client())
     }
 
     // MARK: Turn
@@ -85,10 +94,17 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
         begin(text)
     }
 
+    /// A send that seemed lost arrives now.
+    func arriveLate(_ text: String) {
+        begin(text)
+        turns[late[text]!] = turnID!
+    }
+
     private func begin(_ text: String) {
         charges += 1
         rows.append(FakeChatBackend.message(rows.count + 1, "user", text))
-        turnID = "t-\(charges)"
+        // As on the server, a turn has the id of its message.
+        turnID = "\(rows.count)"
         log = []
         emit(
             "conversation_meta",
@@ -121,14 +137,18 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
         }
         guard path == Self.root else { return follow(request.value(forHTTPHeaderField: "Last-Event-ID")) }
         let fault = fault
-        self.fault = nil
-        if case .neverArrives = fault { throw Lost() }
+        if !faultStays { self.fault = nil }
+        if case .neverArrives = fault {
+            late[body["user_message"]!.string!] = body["client_turn_id"]!.string!
+            throw Lost()
+        }
         if case let .status(status) = fault { throw EventStreamError.status(status) }
         let key = body["client_turn_id"]!.string!
-        if !isIdempotent || turns[key] == nil {
+        // The server runs one turn for one id in one chat, and a repeat costs nothing.
+        if turns[key] == nil {
             begin(body["user_message"]!.string!)
             turns[key] = turnID!
-        } else if turns[key] != turnID {
+        } else if turns[key] != turnID || hasNoLog {
             throw EventStreamError.contentType("application/json")
         }
         await beforeStream()
@@ -138,6 +158,7 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
 
     private func follow(_ after: String?) -> EventStream {
         let (events, stream) = EventStream.makeStream()
+        if after == nil { stream.yield(.init(name: "turn_replay", data: #"{"last":\#(log.count)}"#)) }
         for event in log.dropFirst(after.flatMap(Int.init) ?? 0) { stream.yield(event) }
         if turnID == nil { stream.finish() } else { streams.append(stream) }
         return events
@@ -158,6 +179,15 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
         guard isOnline else { throw Lost() }
         if let route = routes[path] { return try await route(body) }
         if request.httpMethod == "DELETE" { return (204, .null) }
+        if path == Self.root, let turn = body["client_turn_id"]?.string.flatMap({ turns[$0] }) {
+            return (
+                200,
+                .object([
+                    "conversation_id": .string("c-1"), "turn_id": .string(turn),
+                    "state": .string(turn == turnID ? "running" : "finished"),
+                ])
+            )
+        }
         if path == "/agent/conversations" { return (200, .array(list())) }
         if let other = otherChats.first(where: { path == "/agent/conversations/\($0.id)" }) {
             let message = FakeChatBackend.message(900, "user", other.text)

@@ -116,15 +116,20 @@ const { NotificationsTab } = await import("./NotificationsTab");
 const { SettingsModal } = await import("./SettingsModal");
 const { SettingsModalProvider } = await import("../hooks/use-settings-modal");
 const { EVENT_TYPES } = await import("@/features/notifications/lib/catalog");
+const { forgetResource } = await import("@/shared/hooks/use-cached-resource");
 const { HOSTED_LINK_CHANGED_EVENT } = await import("@/shared/lib/api");
 function prefs(hold: number): NotificationPreferences {
   return {
-    hold_minutes: hold, held_channels: [], stuck_fraction: 0.5, budget_alert_fraction: 0.8,
+    hold_minutes: hold, held_channels: [], ios_configured: hold === 20, stuck_fraction: 0.5, budget_alert_fraction: 0.8,
     grid: Object.fromEntries(EVENT_TYPES.map((event) => [event, {
-      inbox: true, email: hold === 11 || hold === 21 || hold === 99, chrome: false, slack: false,
+      inbox: true, email: hold === 11 || hold === 21 || hold === 99, chrome: false, slack: false, ios: true,
     }])) as NotificationPreferences["grid"],
   };
 }
+const phoneCells = (container: Element) =>
+  [...container.querySelectorAll<HTMLButtonElement>('[role="switch"][aria-label$=": iPhone"]')].map(
+    (cell) => `${cell.getAttribute("aria-checked")} ${cell.disabled ? "locked" : "open"}`,
+  );
 after(() => dom.window.close());
 void test("focus keeps the grid; late saves cannot replace a newly linked account", async () => {
   const container = document.createElement("div");
@@ -161,6 +166,7 @@ void test("focus keeps the grid; late saves cannot replace a newly linked accoun
       await React.act(async () => window.dispatchEvent(new Event(HOSTED_LINK_CHANGED_EVENT)));
       await React.act(async () => gets.at(-1)!.resolve(prefs(20)));
       assert.equal(hold().value, "20");
+      assert.deepEqual(phoneCells(container), Array(6).fill("false locked"), "a Mac's own grid never reaches a phone");
       const before: number = gets.length;
       await React.act(async () => pending.resolve(status === 200 ? prefs(99) : { detail: "invalid" }, status));
       assert.equal(hold().value, "20", "old account save must not replace current account hold");
@@ -205,7 +211,7 @@ void test("fast picks of the held channels build on each other, and a save start
       items()[0]!.click();
       items()[1]!.click();
     });
-    const both = [!start[0], !start[1], start[2]];
+    const both = [!start[0], !start[1], ...start.slice(2)];
     assert.deepEqual(held(), both);
     assert.equal(saves.length, first + 1, "the second save waits for the first");
     const picked = (patch: Partial<NotificationPreferences>) =>
@@ -226,6 +232,33 @@ void test("fast picks of the held channels build on each other, and a save start
   } finally {
     await React.act(async () => root.unmount());
     container.remove();
+  }
+});
+
+void test("the web grid opens the iPhone column only when the server can send to a phone", async () => {
+  env.localMode = false;
+  try {
+    // An older server does not send the flag.
+    for (const [ios_configured, cell] of [[true, "true open"], [false, "false locked"], [undefined, "false locked"]] as const) {
+      const container = document.createElement("div");
+      document.body.append(container);
+      const root = createRoot(container);
+      try {
+        await React.act(async () => root.render(
+          <SessionProvider session={{ user: { email: "phone@example.test" }, expires: "2099-01-01" }} refetchOnWindowFocus={false}>
+            <TooltipProvider><NotificationsTab /></TooltipProvider>
+          </SessionProvider>,
+        ));
+        await React.act(async () => gets.at(-1)!.resolve({ ...prefs(10), ios_configured }));
+        assert.deepEqual(phoneCells(container), Array(6).fill(cell));
+      } finally {
+        await React.act(async () => root.unmount());
+        container.remove();
+        forgetResource("settings:notifications");
+      }
+    }
+  } finally {
+    env.localMode = true;
   }
 });
 

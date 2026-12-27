@@ -88,7 +88,7 @@ public final class ChatModel {
     }
     public var onChange: ((State) -> Void)?
     /// For the composer of the same chat: each event before its state, and each state.
-    var onEvent: ((ChatEvent) -> Void)?
+    var onEvent: ((ChatFrame) -> Void)?
     var onState: (() -> Void)?
 
     static let pageSize = 40
@@ -100,8 +100,7 @@ public final class ChatModel {
     private var isStarted = false
     /// Work from an older epoch is out of date, and its answer is dropped.
     private var epoch = 0
-    /// True when its newest answer is in the chat.
-    private var loadTask: Task<Bool, Never>?
+    private var loadTask: Task<Void, Never>?
     private var wantsLoad = false
     private var followTask: Task<Void, Never>?
     private var pollTask: Task<Void, Never>?
@@ -118,8 +117,8 @@ public final class ChatModel {
     private var turnID: String?
     /// The last event of the turn that `chat` holds.
     private(set) var place: String?
-    /// The newest page as the server gave it. `chat` can keep a turn that is live here in its place.
-    private var stored: [ChatMessage] = []
+    /// The events of the turn up to this number are older than the join here.
+    private(set) var replayUntil = 0
     /// The chat before the turn's first event.
     private var beforeTurn = ChatTranscript()
     private var turnStart = Date.distantPast
@@ -130,6 +129,10 @@ public final class ChatModel {
     private var unseenTurn: String?
     /// The turn that the person stopped here. The server can name it for a short time after the stop.
     private var stoppedTurn: (id: String, isChecked: Bool)?
+    /// The turn that this chat joined one more time after 410. It does that once, so that no refusal gives a loop.
+    private var rejoinedTurn: String?
+    /// The next event is the turn's first one again. Until it comes, the text so far stays.
+    private var startsAgain = false
     /// The error of the turn that this message started. The stored chat does not hold it.
     private var failure: (userID: Int?, ending: ChatEnding)?
 
@@ -174,16 +177,9 @@ public final class ChatModel {
 
     /// Pull to refresh, and the retry of a failed first load. A turn that is live here goes on.
     public func refresh() async {
-        _ = await reload()
-    }
-
-    /// Load the stored chat again. False when it did not load, or when something newer took the place of this load.
-    func reload() async -> Bool {
         dropWork()
         requestLoad()
-        let epoch = epoch
-        let isLoaded = await loadTask?.value ?? false
-        return isLoaded && epoch == self.epoch
+        await loadTask?.value
     }
 
     /// The view calls this when the feed's first row comes near.
@@ -216,7 +212,7 @@ public final class ChatModel {
 
     /// Whether the chat holds a message with this text and these files that came after the message `id`.
     func hasMessage(_ text: String, media: [String], after id: Int?) -> Bool {
-        (older + stored + chat.messages).contains {
+        (older + chat.messages).contains {
             $0.startsTurn && ($0.id ?? 0) > (id ?? 0) && $0.text == text
                 && Set($0.media.compactMap(\.id)) == Set(media)
         }
@@ -231,11 +227,11 @@ public final class ChatModel {
     }
 
     /// Show and follow the turn that `updates` starts, and give its id. Until the server accepts it, nothing
-    /// changes here and a failure throws. Nil means that the server has the message already, and its turn is over.
+    /// changes here and a failure throws. When the server has the message already, the chat loads and shows it.
     /// With `replacesLast`, the turn takes the place of the newest one.
     func send(
         _ message: ChatMessage, replacesLast: Bool = false, _ updates: AsyncThrowingStream<ChatUpdate, any Error>
-    ) async throws -> String? {
+    ) async throws -> String {
         try await withCheckedThrowingContinuation { answer in
             let send = SendTask()
             send.replacesLast = replacesLast
@@ -251,7 +247,7 @@ public final class ChatModel {
 
     private func readSend(
         _ message: ChatMessage, _ updates: AsyncThrowingStream<ChatUpdate, any Error>,
-        _ answer: CheckedContinuation<String?, any Error>, _ send: SendTask
+        _ answer: CheckedContinuation<String, any Error>, _ send: SendTask
     ) async {
         var started: (id: String, epoch: Int)?
         do {
@@ -261,7 +257,7 @@ public final class ChatModel {
                     continue
                 }
                 switch update {
-                // The server has the message, but it ended the turn before its first event. `.gone` comes next.
+                // The server ended the turn before its first event. `.gone` comes next.
                 case let .frame(frame) where frame.event == .turnEnd:
                     break
                 case let .frame(frame):
@@ -270,9 +266,12 @@ public final class ChatModel {
                     }
                     let id = begin(message, frame, replacesLast: send.replacesLast)
                     if let id { started = (id, epoch) }
-                    // Without a new id, the chat follows this turn already.
-                    answer.resume(returning: id ?? turnID)
-                    guard let id else { return }
+                    guard let id else {
+                        // The chat follows this turn already.
+                        answer.resume(returning: turnID!)
+                        return
+                    }
+                    answer.resume(returning: id)
                     followTask = send.task
                     guard await take(update, id, epoch) else { return }
                     guard isStarted else {
@@ -280,10 +279,12 @@ public final class ChatModel {
                         dropWork()
                         return
                     }
-                case .gone:
-                    answer.resume(returning: nil)
+                case let .alreadySent(sent):
+                    open(sent, message)
+                    answer.resume(returning: sent.turnID)
                     return
-                case .lost:
+                // The same send again tells more.
+                case .gone, .lost:
                     throw ChatFailure.unreachable
                 case .reconnecting, .restarted:
                     break
@@ -303,7 +304,7 @@ public final class ChatModel {
     /// Put the accepted message and its turn at the end of the chat. Nil when the chat follows this turn already.
     private func begin(_ message: ChatMessage, _ first: ChatFrame, replacesLast: Bool) -> String? {
         var message = message
-        // A server without SKY-1699 names no turn.
+        // The server names no turn in a chat of another person.
         var id = "sent-\(UUID().uuidString)"
         if case let .conversationMeta(conversationID, _, turn, messageID) = first.event {
             message.id = messageID
@@ -328,12 +329,19 @@ public final class ChatModel {
         return id
     }
 
-    /// The server has the first message of this new chat already, so this page becomes that chat.
-    func openStored(_ page: ChatPage) {
-        guard !isStored, let open else { return }
-        source = open(page.id)
-        adopt(page)
-        poll()
+    /// The server has the message already, and nobody can follow its turn. The stored chat has the rest.
+    private func open(_ sent: ChatSentTurn, _ message: ChatMessage) {
+        dropWork()
+        if !isStored, let open {
+            source = open(sent.conversationID)
+            var message = message
+            // A turn has the id of its message.
+            message.id = Int(sent.turnID)
+            chat = ChatTranscript(conversationID: sent.conversationID, title: "", messages: [message])
+        }
+        if !sent.isFinished { unseenTurn = sent.turnID }
+        showAll()
+        requestLoad()
     }
 
     /// The server took the stop of the turn. The answer comes before the end of the turn, and a stop can still fail
@@ -354,8 +362,7 @@ public final class ChatModel {
 
     private func dropWork() {
         epoch += 1
-        loadTask?.cancel()
-        for task in [followTask, pollTask, checkTask] { task?.cancel() }
+        for task in [loadTask, followTask, pollTask, checkTask] { task?.cancel() }
         (loadTask, followTask, pollTask, checkTask) = (nil, nil, nil, nil)
         wantsLoad = false
         state.isLoadingOlder = false
@@ -375,26 +382,22 @@ public final class ChatModel {
         loadTask = Task { await self.loadNewest(epoch) }
     }
 
-    private func loadNewest(_ epoch: Int) async -> Bool {
-        var isLoaded = false
+    private func loadNewest(_ epoch: Int) async {
         // A dropped load can begin after a newer one was asked for. It must not take the wish of that one.
         while epoch == self.epoch, wantsLoad {
             wantsLoad = false
             do {
                 let page = try await newestPage()
-                guard epoch == self.epoch else { return false }
+                guard epoch == self.epoch else { return }
                 state.isOffline = false
                 state.failure = nil
-                stored = page.messages
                 adopt(page)
-                isLoaded = true
             } catch {
-                guard epoch == self.epoch else { return false }
-                isLoaded = false
+                guard epoch == self.epoch else { return }
                 let failure = ChatFailure(error)
                 if failure.isNotFound {
                     showNotFound()
-                    return false
+                    return
                 }
                 if failure == .unreachable { state.isOffline = true }
                 state.failure = failure
@@ -402,10 +405,9 @@ public final class ChatModel {
                 wantsLoad = false
             }
         }
-        guard epoch == self.epoch else { return false }
+        guard epoch == self.epoch else { return }
         loadTask = nil
         poll()
-        return isLoaded
     }
 
     /// The newest page, with the message that began the running turn: the turn's events begin after it.
@@ -423,7 +425,7 @@ public final class ChatModel {
 
     private func showNotFound() {
         dropWork()
-        (older, stored, chat, turnID) = ([], [], ChatTranscript(), nil)
+        (older, chat, turnID) = ([], ChatTranscript(), nil)
         state = State()
         state.phase = .notFound
     }
@@ -441,7 +443,7 @@ public final class ChatModel {
             }
             stoppedTurn = nil
         }
-        if let runs = page.turnID, runs == turnID, chat.state == .streaming, place != nil {
+        if let runs = page.turnID, runs == turnID, chat.state == .streaming, place != nil || startsAgain {
             // The live turn is newer than the stored chat, which gets the reply only at its end.
             if followTask == nil, runs != unseenTurn { follow() }
             return
@@ -450,7 +452,9 @@ public final class ChatModel {
         // The server can still name a turn that said here that it ended.
         let hasEnded = chat.state == .done || chat.state == .error
         let runs = page.turnID.flatMap { $0 == turnID && hasEnded ? nil : $0 }
-        if justEnded, hasEnded, runs == nil, userID != nil, userID == chat.messages.last(where: \.startsTurn)?.id {
+        if justEnded, hasEnded, runs == nil, userID != nil, userID == chat.messages.last(where: \.startsTurn)?.id,
+            holdsTurns(of: page)
+        {
             // The turn is whole on the screen. A second copy of it would only move the feed.
             state.phase = .ready
             return
@@ -458,7 +462,7 @@ public final class ChatModel {
         keepOlder(than: page)
         if let failure, failure.userID != userID || runs != nil { self.failure = nil }
         chat = ChatTranscript(conversationID: page.id, title: page.title, messages: page.messages)
-        (turnID, place, unknown) = (nil, nil, [])
+        (turnID, place, unknown, startsAgain) = (nil, nil, [], false)
         state.phase = .ready
         if let runs, runs != unseenTurn {
             unseenTurn = nil
@@ -469,6 +473,12 @@ public final class ChatModel {
             turnStart = began(page.messages.last(where: \.startsTurn))
         }
         showAll()
+    }
+
+    /// A message whose reply got lost can be stored before the turn that was live here.
+    private func holdsTurns(of page: ChatPage) -> Bool {
+        let held = Set((older + chat.messages).compactMap(\.id))
+        return page.messages.allSatisfy { !$0.startsTurn || $0.id.map(held.contains) ?? true }
     }
 
     /// Keep the older pages when the new page goes on from them. After a gap, they load again.
@@ -520,7 +530,7 @@ public final class ChatModel {
     private func restartTurn() {
         chat = beforeTurn
         chat.startTurn()
-        (place, unknown) = (nil, [])
+        (place, replayUntil, unknown, startsAgain) = (nil, 0, [], false)
     }
 
     private func follow() {
@@ -533,7 +543,7 @@ public final class ChatModel {
 
     private func readTurn(_ id: String, _ epoch: Int) async {
         do {
-            for try await update in source.follow(turnID: id, after: place) {
+            for try await update in source.follow(turnID: id, after: place, replayUntil: replayUntil) {
                 guard await take(update, id, epoch) else { return }
             }
         } catch {
@@ -560,8 +570,13 @@ public final class ChatModel {
             if attempt > 1 { checkTurn(id) }
         case .restarted:
             return await reloadTurn(id, epoch)
-        case .gone:
-            unseenTurn = id
+        // Only a send can be there already.
+        case .gone, .alreadySent:
+            if place != nil, rejoinedTurn != id {
+                (rejoinedTurn, startsAgain, place, replayUntil) = (id, true, nil, 0)
+            } else {
+                unseenTurn = id
+            }
         case .lost:
             chat.loseConnection()
         }
@@ -582,6 +597,7 @@ public final class ChatModel {
     private func apply(_ frame: ChatFrame) {
         if state.connection != .live { state.connection = .live }
         if state.isOffline { state.isOffline = false }
+        if startsAgain { restartTurn() }
         if case let .conversationMeta(_, _, _, userID?) = frame.event,
             chat.messages.last(where: \.startsTurn)?.id != userID, chat.messages.contains(where: { $0.id == userID }),
             let turnID
@@ -589,14 +605,14 @@ public final class ChatModel {
             // A newer message is stored already, but this turn answers an earlier one.
             beginTurn(turnID, userID: userID)
         }
-        place = frame.place ?? place
+        (place, replayUntil) = (frame.place ?? place, frame.replayUntil)
         if case let .unknown(name, _) = frame.event, chat.state == .streaming, let last = chat.messages.last {
             if !unknown.contains(where: { $0.name == name }) {
                 unknown.append(.init(name: name, message: chat.messages.count - 1, afterTools: last.tools.count))
             }
         }
         chat.apply(frame.event)
-        onEvent?(frame.event)
+        onEvent?(frame)
         switch frame.event {
         // These can change an earlier turn.
         case .conversationMeta, .backgroundEnd, .subagentWaiting, .compaction: showAll()

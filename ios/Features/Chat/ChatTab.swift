@@ -81,11 +81,6 @@ private struct ChatPageView: View {
                 ChatComposerView(page: page).layoutPriority(1)
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if page.id != nil { menu }
-            }
-        }
         .chatWhileOnScreen(start: { page.composer.start() }, stop: { page.composer.stop() })
         .onChange(of: connectivity.isOffline, initial: true) { _, isOffline in
             page.composer.chat.networkChanged(isOnline: !isOffline)
@@ -93,21 +88,6 @@ private struct ChatPageView: View {
         .onChange(of: page.input.state.notice) { _, notice in
             guard notice == .emptyBalance else { return }
             Task { await balance.load() }
-        }
-    }
-
-    private var menu: some View {
-        Menu {
-            Button {
-                Task { await page.composer.compact() }
-            } label: {
-                Text(verbatim: Localized.text("mobile.composer.compact.action"))
-            }
-            .disabled(!page.read(\.canCompact))
-        } label: {
-            SkynetIcon(.dotsThreeCircle, label: Localized.text("mobile.composer.more"))
-                .foregroundStyle(ColorTokens.text2.color)
-                .frame(minWidth: TouchTarget.minimum, minHeight: TouchTarget.minimum)
         }
     }
 }

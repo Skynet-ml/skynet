@@ -41,6 +41,7 @@ from core.storage.models import (
     DesktopLinkCodeModel,
     DesktopLinkModel,
     DesktopTokenModel,
+    MobileDeviceModel,
     UserIdentityModel,
     UserModel,
     WebAuthnChallengeModel,
@@ -149,7 +150,8 @@ def database() -> Iterator[Engine]:
     with admin.begin() as connection:
         connection.execute(text(f'CREATE SCHEMA "{schema}"'))
     engine = create_engine(TEST_DB_URL, connect_args={"options": f"-csearch_path={schema}"})
-    tables = [model.__table__ for model in (DesktopLinkModel, DesktopTokenModel, DesktopLinkCodeModel, UserModel)]
+    models = (DesktopLinkModel, DesktopTokenModel, DesktopLinkCodeModel, MobileDeviceModel, UserModel)
+    tables = [model.__table__ for model in models]
     try:
         Base.metadata.create_all(engine, tables=tables)
         _add_alice(engine)

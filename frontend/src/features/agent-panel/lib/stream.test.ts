@@ -26,7 +26,7 @@ registerHooks({
   },
 });
 
-const { MAX_RECONNECTS, reconnectDelayMs, streamGeneralistAgent } = await import("./stream.ts");
+const { MAX_RECONNECTS, MAX_REJOINS, reconnectDelayMs, rejoinDelayMs, stopTurn, streamGeneralistAgent } = await import("./stream.ts");
 
 type Fetch = (url: string, init: RequestInit) => Promise<Response>;
 const testGlobals = globalThis as { streamTestFetch?: Fetch; streamTestWallet?: number };
@@ -482,4 +482,315 @@ test("an account change during the reconnect wait does not send the turn as the 
     if (online) Object.defineProperty(globalThis, "navigator", online);
     else delete (globalThis as { navigator?: unknown }).navigator;
   }
+});
+
+// --- Detached turns (SKY-1714) ---
+
+const LOG = "a".repeat(16);
+const TURN = "41";
+const SEND = { user_message: "hi", detach: true, client_turn_id: "send-0123456789" };
+
+/** The events of a turn as the server writes them, each with its id. */
+function turnEvents(log = LOG): string[] {
+  const events: [string, object][] = [
+    ["conversation_meta", { conversation_id: "c1", title: "T", turn_id: TURN }],
+    ...["שלום ", "to ", "the ", "world"].map((chunk): [string, object] => ["message_patch", { chunk }]),
+    ["done", { assistant_message: "שלום to the world" }],
+    ["conversation_title", { conversation_id: "c1", title: "Named", cut_title: "T" }],
+    ["turn_end", {}],
+  ];
+  return events.map(([event, data], i) => `id: ${log}:${i + 1}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+/** A response with `text`, whose connection then breaks or closes. */
+function cut(text: Uint8Array | string, how: "break" | "close" = "break"): Response {
+  const bytes = typeof text === "string" ? new TextEncoder().encode(text) : text;
+  let sent = false;
+  return new Response(
+    new ReadableStream({
+      pull(controller) {
+        if (!sent && bytes.length) {
+          sent = true;
+          controller.enqueue(bytes);
+        } else if (how === "close") controller.close();
+        else controller.error(new TypeError("network error"));
+      },
+    }),
+  );
+}
+
+/** The server's side of the follow route: every event after the id in the URL. */
+function rest(url: string, events: string[]): Response {
+  const last = Number(/last_event_id=[0-9a-f]+:(\d+)$/.exec(url)?.[1] ?? 0);
+  return new Response(events.slice(last).join(""));
+}
+
+/** Handlers that note all that a turn shows, as one list. */
+function recorder(signal?: AbortSignal) {
+  const seen: string[] = [];
+  const note = (name: string) => (...args: unknown[]) => void seen.push(`${name} ${JSON.stringify(args)}`);
+  const handlers = {
+    onConversationMeta: note("meta"),
+    onMessagePatch: (chunk: string) => void seen.push(`text ${chunk}`),
+    onDone: note("done"),
+    onConversationTitle: note("title"),
+    onError: note("error"),
+    onFollow: note("follow"),
+    onReplay: note("replay"),
+    onGone: async (gone: unknown) => {
+      seen.push(`gone ${JSON.stringify(gone)}`);
+      return null;
+    },
+    ...(signal ? { signal } : {}),
+  };
+  return { seen, handlers: handlers as never };
+}
+
+async function follow(fetch: Fetch, req: object = SEND, signal?: AbortSignal): Promise<string[]> {
+  const { seen, handlers } = recorder(signal);
+  await withFetch(fetch, () => streamGeneralistAgent(req as never, handlers));
+  return seen;
+}
+
+test("a drop at any byte gives the same turn as no drop", async () => {
+  const events = turnEvents();
+  const whole = await follow(async () => new Response(events.join("")));
+  assert.equal(whole.filter((line) => line.startsWith("text")).join(""), "text שלום text to text the text world");
+  assert.equal(whole.length, 7);
+  const bytes = new TextEncoder().encode(events.join(""));
+  for (const how of ["break", "close"] as const) {
+    // From the first byte after the first event on, the client knows the turn.
+    for (let at = new TextEncoder().encode(events[0]).length; at < bytes.length; at += 7) {
+      const calls: string[] = [];
+      const seen = await follow(async (url, init) => {
+        calls.push(`${init.method} ${url}`);
+        return calls.length === 1 ? cut(bytes.slice(0, at), how) : rest(url, events);
+      });
+      assert.deepEqual(seen, whole, `${how} at ${at}`);
+      // Only the blank line after the last event is missing then, so the turn is whole.
+      if (how === "close" && at >= bytes.length - 2) continue;
+      assert.match(calls[1]!, new RegExp(`^GET .*/turns/${TURN}/events\\?last_event_id=${LOG}:\\d$`));
+      assert.equal(calls.length, 2);
+    }
+  }
+});
+
+test("repeated and older events change nothing", async () => {
+  const events = turnEvents();
+  const whole = await follow(async () => new Response(events.join("")));
+  const twice = await follow(async () => new Response(events.flatMap((e, i) => [e, e, ...events.slice(0, i)]).join("")));
+  assert.deepEqual(twice, whole);
+});
+
+test("a request whose answer is lost goes again unchanged, with growing delays", async () => {
+  const bodies: string[] = [];
+  const answers = [
+    async () => new Response("Bad gateway", { status: 502 }),
+    () => Promise.reject(new TypeError("Failed to fetch")),
+    async () => new Response("", { status: 504 }),
+    async () => cut(""),
+    async () => new Response(turnEvents().join("")),
+  ];
+  const progress: unknown[] = [];
+  const { seen, handlers } = recorder();
+  Object.assign(handlers as object, { onReconnect: (p: unknown) => progress.push(p) });
+  await withFetch(
+    async (_url, init) => {
+      assert.equal(init.method, "POST");
+      bodies.push(String(init.body));
+      return answers[bodies.length - 1]!();
+    },
+    () => streamGeneralistAgent(SEND as never, handlers),
+  );
+  assert.deepEqual([...new Set(bodies)], [JSON.stringify(SEND)]);
+  assert.equal(seen.filter((line) => line.startsWith("done")).length, 1);
+  const of = (attempt: number) => ({ attempt, maxAttempts: MAX_REJOINS });
+  assert.deepEqual(progress, [of(1), of(2), of(3), null, of(4), null]);
+  assert.deepEqual([1, 2, 5, 6, 7, 20].map(rejoinDelayMs), [500, 1000, 8000, 16000, 30000, 30000]);
+});
+
+test("a first request that fails goes again by itself only while the browser is offline", async () => {
+  for (const online of [true, false]) {
+    let calls = 0;
+    let seen: string[] = [];
+    await withOnline(online, async () => {
+      seen = await follow(async () => {
+        calls += 1;
+        if (calls === 1) throw new TypeError("Failed to fetch");
+        return new Response(turnEvents().join(""));
+      });
+    });
+    assert.equal(calls, online ? 1 : 2);
+    if (online) assert.deepEqual(seen, ['error ["auto.features.agent.panel.lib.stream.literal.1","connection_lost"]']);
+    else assert.match(seen.at(-1)!, /^title/);
+  }
+});
+
+test("a repeated request whose first turn cannot be followed loads the saved chat", async () => {
+  const first = { conversation_id: "c9", turn_id: TURN, state: "finished" };
+  assert.deepEqual(await follow(async () => Response.json(first)), ['gone {"hadEvents":false,"conversationId":"c9"}']);
+});
+
+test("a refusal by the server ends the request with its text", async () => {
+  for (const [status, body] of [[402, { detail: "No credit", code: "funds" }], [500, {}], [503, { detail: "Not saved" }]] as const) {
+    let calls = 0;
+    const seen = await follow(async () => (calls++, Response.json(body, { status })));
+    assert.equal(calls, 1);
+    assert.equal(seen.length, 1);
+    assert.match(seen[0]!, "detail" in body ? new RegExp(`^error \\["${body.detail}`) : /^error /);
+  }
+});
+
+test("410, 403 and 404 load the saved chat once, and a 401 shows the lost connection", async () => {
+  for (const [status, end] of [[410, "gone"], [404, "gone"], [403, "gone"], [401, "error"]] as const) {
+    let calls = 0;
+    const seen = await follow(async () => {
+      calls += 1;
+      return calls === 1 ? cut(turnEvents().slice(0, 2).join("")) : Response.json({ detail: "no" }, { status });
+    });
+    assert.equal(calls, 2);
+    assert.equal(seen.at(-1), end === "gone" ? 'gone {"hadEvents":true}' : 'error ["auto.features.agent.panel.lib.stream.literal.3","connection_lost"]');
+  }
+});
+
+for (const [reader, meta] of [["editor", '{"conversation_id":"c1"}'], ["owner", null]] as const) {
+  test(`a turn that the ${reader} cannot follow again loads the saved chat and is not sent again`, async () => {
+    const events = turnEvents();
+    // The server names the turn only to the owner, who gets a 404 when the message was edited or deleted.
+    if (meta) events[0] = events[0]!.replace(/data: .*/, `data: ${meta}`);
+    const calls: string[] = [];
+    const seen = await follow(
+      async (_url, init) => {
+        calls.push(String(init.method));
+        return init.method === "GET" ? new Response("", { status: 404 }) : cut(events.slice(0, 3).join(""));
+      },
+      { ...SEND, conversation_id: "c1" },
+    );
+    assert.equal(seen.at(-1), 'gone {"hadEvents":true}');
+    assert.deepEqual(calls, reader === "owner" ? ["POST", "GET"] : ["POST"]);
+  });
+}
+
+test("a new log loads the saved chat, and none of its events is added to the old ones", async () => {
+  const seen = await follow(async (url) =>
+    url.includes("/turns/") ? new Response(turnEvents("b".repeat(16)).join("")) : cut(turnEvents().slice(0, 2).join("")),
+  );
+  assert.deepEqual(seen.slice(1), ["text שלום ", 'gone {"hadEvents":true}']);
+});
+
+test("the turn shows an error when the server stays away, and a new event starts the count again", async () => {
+  let calls = 0;
+  const seen = await follow(async (url) => {
+    calls += 1;
+    if (calls === 1) return cut(turnEvents()[0]!);
+    if (calls === 10) return cut(turnEvents()[1]!);
+    if (calls % 2) throw new TypeError("Failed to fetch");
+    return new Response("", { status: url ? 502 : 500 });
+  });
+  // The first try after an event comes at once, and the others wait.
+  assert.equal(calls, 11 + MAX_REJOINS);
+  assert.match(seen.at(-1)!, /connection_lost/);
+  assert.equal(seen.filter((line) => line.startsWith("error")).length, 1);
+});
+
+test("a lost tail after the reply ends without an error", async () => {
+  const seen = await follow(async (url) => {
+    if (url.includes("/turns/")) return new Response("", { status: 410 });
+    return cut(turnEvents().slice(0, 6).join(""));
+  });
+  assert.match(seen.at(-1)!, /^done/);
+});
+
+test("a stop during the wait sends and shows nothing more", async () => {
+  const controller = new AbortController();
+  let calls = 0;
+  const { seen, handlers } = recorder(controller.signal);
+  Object.assign(handlers as object, { onReconnect: (p: unknown) => p && controller.abort() });
+  await withFetch(
+    async () => (calls++, cut(calls === 1 ? turnEvents().slice(0, 2).join("") : "")),
+    () => streamGeneralistAgent(SEND as never, handlers),
+  );
+  assert.equal(calls, 2);
+  assert.equal(seen.length, 2);
+});
+
+test("another account never takes over a turn", async () => {
+  const g = globalThis as { streamTestAccount?: string };
+  let calls = 0;
+  try {
+    const seen = await follow(async () => {
+      calls += 1;
+      g.streamTestAccount = "other";
+      throw new TypeError("Failed to fetch");
+    });
+    assert.equal(calls, 1);
+    assert.match(seen.at(-1)!, /^error/);
+  } finally {
+    delete g.streamTestAccount;
+  }
+});
+
+test("a connection that is silent for too long is given up, and a comment keeps it", async () => {
+  const events = turnEvents();
+  let calls = 0;
+  let waited = 0;
+  const seen = await follow(async (url, init) => {
+    calls += 1;
+    if (calls > 1) return rest(url, events);
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(events.slice(0, 2).join("")));
+          init.signal!.addEventListener("abort", () => controller.error(new DOMException("", "AbortError")));
+          const beat = () => {
+            waited += 1;
+            if (waited > 6) return;
+            controller.enqueue(new TextEncoder().encode(": keep-alive\n\n"));
+            setTimeout(beat, 15_000);
+          };
+          setTimeout(beat, 15_000);
+        },
+      }),
+    );
+  });
+  assert.deepEqual([calls, waited], [2, 7]);
+  assert.match(seen.at(-1)!, /^title/);
+});
+
+test("a server that does not know detached turns gets the message only once", async () => {
+  const plain = turnEvents().slice(0, 3).map((e) => e.replace(/^id: .*\n/, "").replace(`,"turn_id":"${TURN}"`, ""));
+  for (const how of ["break", "close"] as const) {
+    let calls = 0;
+    const seen = await follow(async () => (calls++, cut(plain.join(""), how)));
+    assert.equal(calls, 1);
+    assert.match(seen.at(-1)!, /connection_lost/);
+  }
+});
+
+test("a joined turn comes from its first event, and its old events are named", async () => {
+  const events = turnEvents();
+  const calls: string[] = [];
+  const seen = await follow(async (url, init) => {
+    calls.push(`${init.method} ${url}`);
+    if (calls.length === 1) throw new TypeError("Failed to fetch");
+    if (calls.length === 2) return cut(`event: turn_replay\ndata: {"last": 3}\n\n${events.slice(0, 4).join("")}`);
+    return rest(url, events);
+  }, { turnId: TURN });
+  assert.match(calls[1]!, new RegExp(`^GET .*/turns/${TURN}/events$`));
+  assert.deepEqual(
+    seen.map((line) => line.split(" ")[0]),
+    ["follow", "replay", "meta", "text", "text", "replay", "text", "text", "done", "title"],
+  );
+  assert.deepEqual(seen.filter((line) => line.startsWith("replay")), ["replay [true]", "replay [false]"]);
+});
+
+test("the stop of a detached turn goes again until the server has it", async () => {
+  let calls = 0;
+  const answers = [() => Promise.reject(new TypeError("offline")), async () => new Response("", { status: 502 }), async () => new Response(null, { status: 204 })];
+  const bodies = new Set<unknown>();
+  await withFetch(async (_url, init) => (bodies.add(init.body), answers[calls++]!()), () => stopTurn("k", "local", true));
+  assert.deepEqual([calls, [...bodies]], [3, ['{"steer_key":"k"}']]);
+  calls = 0;
+  await withFetch(async () => (calls++, new Response("", { status: 502 })), () => stopTurn("k"));
+  assert.equal(calls, 1);
 });

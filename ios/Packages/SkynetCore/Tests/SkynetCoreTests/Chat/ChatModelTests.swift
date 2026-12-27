@@ -269,7 +269,7 @@ struct ChatModelTests {
         #expect(texts(model).last == fixture.userMessage)
         clock.wake()
         await chatEventually("asks again") { clock.sleeps == [5, 5] }
-        // One join, and then only short questions.
+        // One join with no id, and then only short questions.
         #expect(server.requests.filter { $0.contains("/turns/") }.count == 1)
         #expect(server.requests.last == "GET /agent/conversations/c-1?limit=1")
         end(fixture)
@@ -297,6 +297,50 @@ struct ChatModelTests {
         model.start()
         await chatEventually("whole") { isQuiet(model) && clock.sleeping == [15] }
         #expect(texts(model) == wholeTexts(fixture))
+    }
+
+    /// After 410, the stored chat still names the turn, and a new join gives all its events.
+    @Test func aLogThatRefusesTheLastPlaceIsReadFromItsStart() async {
+        let fixture = ChatFixture.named("rejoin")
+        run(fixture)
+        server.log = Array(fixture.log.prefix(5))
+        let model = model()
+        model.start()
+        await chatEventually("live") { model.place == "5" }
+        server.refusesOldIDs = true
+        server.log = Array(fixture.log.prefix(6))
+        server.streams[0].drop()
+        await chatEventually("again") { model.place == "6" }
+        #expect(server.streams.map(\.after) == [nil, nil])
+        #expect(texts(model).last == "one, two, three, ")
+        #expect(model.state.isWorking)
+        // A second refusal of the same turn asks only the stored chat.
+        server.streams[1].drop()
+        await chatEventually("waits") { clock.sleeping == [5] }
+        #expect(server.streams.count == 2)
+        #expect(texts(model).last == "one, two, three, ")
+        #expect(model.state.isWorking)
+        end(fixture)
+        clock.wake()
+        await chatEventually("whole") { isQuiet(model) && clock.sleeping == [15] }
+        #expect(texts(model) == wholeTexts(fixture))
+        model.stop()
+    }
+
+    @Test func theEndOfTheOldEventsStaysOverAPause() async {
+        let fixture = ChatFixture.named("rejoin")
+        run(fixture)
+        server.log = Array(fixture.log.prefix(5))
+        let model = model()
+        model.start()
+        await chatEventually("live") { model.place == "5" }
+        #expect(model.replayUntil == 5)
+        model.stop()
+        server.log = Array(fixture.log.prefix(7))
+        model.start()
+        await chatEventually("more") { model.place == "7" }
+        #expect(model.replayUntil == 5)
+        model.stop()
     }
 
     @Test(arguments: [true, false])
@@ -469,13 +513,13 @@ struct ChatModelTests {
         server.rows = FakeChatBackend.turns(1)
         let model = model()
         model.start()
-        #expect(await model.reload())
+        await model.refresh()
         #expect(texts(model) == ["Question 0", "Answer 0"])
         model.stop()
         server.rows = FakeChatBackend.turns(2)
         server.version += 1
         model.start()
-        #expect(await model.reload())
+        await model.refresh()
         #expect(texts(model).count == 4)
         model.stop()
     }

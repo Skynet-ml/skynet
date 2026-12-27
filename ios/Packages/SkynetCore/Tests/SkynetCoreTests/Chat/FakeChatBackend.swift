@@ -55,6 +55,8 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
     /// The events that a new connection gets at once. With `endsStreams`, the end of the turn follows them.
     var log: [ServerSentEvent] = []
     var streamStatus = 200
+    /// The server has a new log of the turn, or lost the old one: a join after an id gets 410.
+    var refusesOldIDs = false
     var endsStreams = true
     private(set) var streams: [Stream] = []
 
@@ -157,10 +159,14 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
         requests.append("GET \(request.url!.path)" + (after.map { " after \($0)" } ?? ""))
         guard isOnline else { throw Offline() }
         guard streamStatus == 200 else { throw EventStreamError.status(streamStatus) }
+        if refusesOldIDs, after != nil { throw EventStreamError.status(410) }
         let (events, continuation) = EventStream.makeStream()
         let stream = Stream(request.url!.pathComponents.dropLast().last!, after, continuation)
         streams.append(stream)
         func number(_ id: String) -> Int { Int(id.split(separator: ":").last!)! }
+        if after == nil, let last = log.last?.number {
+            continuation.yield(.init(name: "turn_replay", data: #"{"last":\#(last)}"#, lastEventID: ""))
+        }
         let log = endsStreams ? log.withTurnEnd : log
         for event in log where after.map({ number(event.lastEventID) > number($0) }) ?? true { stream.send(event) }
         if endsStreams { stream.close() }
