@@ -19,7 +19,7 @@ from typing import Any
 import anyio
 import fakeredis
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ...service_gateway.agents import generalist
@@ -977,8 +977,9 @@ async def test_an_editors_turn_goes_on_and_names_no_id(chat: _RunningChat) -> No
     await client.leave()
     assert "event: conversation_meta" in client.text
     assert "turn_id" not in client.text
-    turn, _ = await _shown(chat)
-    assert turn is not None
+    assert await _shown(chat) == (None, None)
+    with Session(chat.engine) as session:
+        turn = str(session.scalar(select(func.max(AgentMessageModel.id)).where(AgentMessageModel.role == "user")))
     for name in (editor, "alice@example.com"):
         refused = _follow(chat, turn, name=name)
         await refused.end()
@@ -1216,10 +1217,7 @@ async def test_the_chat_names_the_older_turn_when_the_newer_one_ended(chat: _Run
     newer = _start(chat, text="hi", steer_key="key-2")
     await newer.end()
     await _until(lambda: len(agent_mod._DETACHED_TASKS) == 1)
-    with Session(chat.engine) as session:
-        row = session.get_one(AgentConversationModel, chat.conversation_id)
-        row.activity, row.activity_at = "working", datetime.now(UTC)
-        session.commit()
+    # Before the next heartbeat of the older one too: the chat holds the end state of the newer one until then.
     assert await _shown(chat) == (older.turn_id, older.turn_id)
     with Session(chat.engine) as session:
         session.get_one(AgentConversationModel, chat.conversation_id).activity_at = datetime(2026, 1, 1, tzinfo=UTC)
