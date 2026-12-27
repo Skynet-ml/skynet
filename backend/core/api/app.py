@@ -34,7 +34,7 @@ from pathlib import Path
 from types import FrameType
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
@@ -100,6 +100,7 @@ from ..worker.chat_schedule_runner import ChatScheduleRunner
 from ..worker.continuous import start_continuous_sweeper
 from ..worker.engine import BackgroundWorker, get_worker
 from ..worker.pull_request_follow_up import PullRequestFollowUpRunner
+from .auth import refuse_phone_off_list
 from .directory_client import build_directory_client
 from .errors import DomainError
 from .mcp_mount import mount_mcp_on_app
@@ -1177,6 +1178,7 @@ def create_app(
         docs_url=None,
         redoc_url=None,
         openapi_url=None,
+        dependencies=[Depends(refuse_phone_off_list)],
         description=(
             f"HTTP API for **{APP_NAME}**. Submit optimization runs for "
             "the code in a repository, poll "

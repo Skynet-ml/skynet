@@ -268,6 +268,7 @@
     "auth.missing_token": "Kimlik doğrulama belirteci gereklidir.",
     "auth.not_configured": "Arka uç kimlik doğrulaması yapılandırılmamış.",
     "auth.desktop_token_not_allowed": "Masaüstü uygulaması bağlantısı bu işlemi yapamaz. Bunu {term.appName} web sitesinde yapın.",
+    "auth.phone_route_not_allowed": "iPhone uygulaması bu işlemi yapamaz. Bunu {term.appName} web sitesinde yapın.",
     "desktop.scope_missing": "Masaüstü uygulaması bağlantısında {scope} izni yok. Masaüstü uygulamasını yeniden bağlayın.",
     "dataset.column_roles_invalid": "Geçersiz rol değerleri ('input', 'output' veya 'ignore' olmalıdır): {bad}",
     "dataset.column_roles_need_input": "En az bir sütunun rolü 'input' olmalıdır.",

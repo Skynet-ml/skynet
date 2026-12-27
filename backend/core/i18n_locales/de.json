@@ -268,6 +268,7 @@
     "auth.missing_token": "Ein Authentifizierungstoken ist erforderlich.",
     "auth.not_configured": "Die Backend-Authentifizierung ist nicht konfiguriert.",
     "auth.desktop_token_not_allowed": "Die Verknüpfung der Desktop-App kann diese Aktion nicht ausführen. Führen Sie sie auf der {term.appName}-Website aus.",
+    "auth.phone_route_not_allowed": "Die iPhone-App kann diese Aktion nicht ausführen. Führen Sie sie auf der {term.appName}-Website aus.",
     "desktop.scope_missing": "Der Verknüpfung der Desktop-App fehlt die Berechtigung {scope}. Verknüpfen Sie die Desktop-App erneut.",
     "dataset.column_roles_invalid": "Ungültige Rollenwerte (müssen 'input', 'output' oder 'ignore' sein): {bad}",
     "dataset.column_roles_need_input": "Mindestens eine Spalte muss die Rolle 'input' haben.",

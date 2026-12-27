@@ -268,6 +268,7 @@
     "auth.missing_token": "رمز المصادقة مطلوب.",
     "auth.not_configured": "لم تُهيّأ مصادقة الواجهة الخلفية.",
     "auth.desktop_token_not_allowed": "لا يمكن لرابط تطبيق سطح المكتب تنفيذ هذا الإجراء. نفّذه على موقع {term.appName}.",
+    "auth.phone_route_not_allowed": "لا يمكن لتطبيق iPhone تنفيذ هذا الإجراء. نفّذه على موقع {term.appName}.",
     "desktop.scope_missing": "لا يملك رابط تطبيق سطح المكتب الإذن {scope}. اربط تطبيق سطح المكتب مرة أخرى.",
     "dataset.column_roles_invalid": "قيم أدوار غير صالحة (يجب أن تكون 'input' أو 'output' أو 'ignore'): {bad}",
     "dataset.column_roles_need_input": "يجب أن يكون لعمود واحد على الأقل الدور 'input'.",

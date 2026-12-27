@@ -159,6 +159,7 @@
     "auth.missing_token": "Authentication token is required.",
     "auth.not_configured": "Backend authentication is not configured.",
     "auth.desktop_token_not_allowed": "The desktop app link cannot do this action. Do it on the {term.appName} website.",
+    "auth.phone_route_not_allowed": "The iPhone app cannot do this action. Do it on the {term.appName} website.",
     "desktop.scope_missing": "The desktop app link does not have the {scope} permission. Link the desktop app again.",
     "billing.byok_invalid_endpoint": "The custom provider endpoint is unsafe or invalid.",
     "billing.byok_key_rejected": "The provider rejected this key. Check it and try again.",
