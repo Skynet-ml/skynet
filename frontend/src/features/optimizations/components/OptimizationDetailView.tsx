@@ -1114,7 +1114,7 @@ export function OptimizationDetailView({
                     <Hash className="size-3.5" aria-hidden="true" />
                   )}
                 </IconSwap>
-                <code className="wrap-anywhere text-start font-mono text-xs" dir="ltr">
+                <code className="wrap-anywhere text-left font-mono text-xs rtl:text-right" dir="ltr">
                   {/* Inline padding grows the target to 24px without a taller row. */}
                   <span className="py-[5px]">
                     {/* A long id breaks between its groups, not inside one. */}
