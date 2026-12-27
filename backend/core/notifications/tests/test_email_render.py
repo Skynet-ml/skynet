@@ -11,6 +11,7 @@ import pytest
 from ...brand import APP_NAME
 from ...i18n import t_locale
 from .. import email_render
+from ..catalog import CHAT_EVENTS
 from ..email_render import (
     ACCOUNT_EMAIL_KINDS,
     COLORS,
@@ -72,7 +73,8 @@ def test_every_event_renders_html_and_text(event_type: str) -> None:
     reason = t_locale("en", f"{prefix}.reason")
     settings = t_locale("en", "email.settings_link")
 
-    assert "Support triage" in subject
+    # A chat event has a fixed text, so no title gets into it.
+    assert ("Support triage" in subject + html + text) == (event_type not in CHAT_EVENTS)
     assert html.startswith("<!doctype html>")
     assert html.count('class="sk-btn-a"') == 1
     assert button in html

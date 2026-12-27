@@ -13,7 +13,7 @@ from sqlalchemy.pool import StaticPool
 
 from ...storage.models import Base, NotificationModel, UserModel
 from .. import news as news_module
-from ..inbox import decode_cursor, list_page, mark_all_read, mark_read, remove, unread_counts
+from ..inbox import decode_cursor, list_page, mark_all_read, mark_chat_read, mark_read, remove, unread_counts
 from ..news import NEWS_DIR, NewsEntry, ensure_news, load_news, parse_news
 
 _USER = "alice@example.com"
@@ -162,6 +162,31 @@ def test_mark_read_is_owner_scoped_and_idempotent(session: Session) -> None:
     assert mark_read(session, _USER, notification_id, now=_T0) is True
     assert mark_read(session, _USER, notification_id, now=_T0 + timedelta(hours=1)) is True
     assert session.get(NotificationModel, notification_id).read_at.replace(tzinfo=UTC) == _T0
+
+
+def test_mark_chat_read_marks_one_call_or_the_whole_chat(session: Session) -> None:
+    """It leaves other chats, other users and the runs alone."""
+    ids = {}
+    for name, event, user, link, key in (
+        ("call", "approval_needed", _USER, "/chat?chat=1", "a"),
+        ("reply", "answer_ready", _USER, "/chat?chat=1", "b"),
+        ("chat", "question", _USER, "/chat?chat=2", "c"),
+        ("user", "question", "bob@example.com", "/chat?chat=1", "a"),
+        ("run", "finished", _USER, "/chat?chat=1", "d"),
+    ):
+        ids[name] = _add(session, event, 0, user=user)
+        row = session.get_one(NotificationModel, ids[name])
+        row.link, row.dedupe_key = link, key
+    session.commit()
+
+    def read() -> set[str]:
+        """Return the names of the read items."""
+        return {name for name, row_id in ids.items() if session.get_one(NotificationModel, row_id).read_at}
+
+    assert mark_chat_read(session, _USER, "/chat?chat=1", "a") == 1
+    assert read() == {"call"}
+    assert mark_chat_read(session, _USER, "/chat?chat=1") == 1
+    assert read() == {"call", "reply"}
 
 
 def test_mark_all_read_is_per_tab(session: Session) -> None:

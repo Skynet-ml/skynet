@@ -41,7 +41,9 @@ TOKEN_KIND_ACCESS = "access"
 TOKEN_KIND_REFRESH = "refresh"
 _TOKEN_SECRET_BYTES = 32
 
-DESKTOP_SCOPES: tuple[str, ...] = ("identity", "balance:read", "sync", "models", "connectors", "web")
+# Opens the computer routes of ``/remote-control``. Only a browser approval gives it (SKY-1736).
+REMOTE_SCOPE = "remote"
+DESKTOP_SCOPES: tuple[str, ...] = ("identity", "balance:read", "sync", "models", "connectors", "web", REMOTE_SCOPE)
 
 ACCESS_TOKEN_TTL = timedelta(hours=1)
 REFRESH_TOKEN_IDLE_TTL = timedelta(days=30)
