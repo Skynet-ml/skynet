@@ -81,7 +81,7 @@ MAX_HEADERS = 20
 MAX_UNAUTHENTICATED = 10
 TRIES_PER_MINUTE = 5
 MAX_TRACKED_ADDRESSES = 1024
-# About 12 of the largest messages. A phone that reads slower than this loses the connection.
+# 16 of the largest messages. A phone that reads slower than this loses the connection.
 MAX_UNSENT_BYTES = 4 * 1024 * 1024
 _READ_BYTES = 64 * 1024
 _GOODBYE_SECONDS = 1.0
@@ -130,8 +130,7 @@ class DirectHost(Protocol):
 
         Returns:
             ``True`` only when phone control and the group ``route`` are on, a
-            phone is paired, the computer is signed in, and the list of removed
-            phones is younger than 24 hours.
+            phone is paired and the computer is signed in.
         """
         ...
 

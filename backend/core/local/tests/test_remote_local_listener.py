@@ -1,6 +1,6 @@
 """Tests for the direct port of paired phones, with real TLS and a real WebSocket client on loopback.
 
-The filter for real adapters is tested with adapters that macOS, Windows and
+The last part runs the port with the real bridge, a relay in memory and a scripted phone. The filter for real adapters is tested with adapters that macOS, Windows and
 Linux report. The listener gets loopback addresses in place of that filter.
 """
 
@@ -19,19 +19,25 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from collections.abc import Callable, Coroutine, Generator
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 from websockets.asyncio.client import ClientConnection, connect
 from websockets.exceptions import ConnectionClosed
 
+from core.local import hosted_link
+from core.local.remote import bridge as bridge_module
 from core.local.remote import local_listener, network_addresses
+from core.local.remote.bridge import Bridge
 from core.local.remote.local_listener import (
     DirectConnection,
     LocalListener,
@@ -43,9 +49,14 @@ from core.local.remote.local_listener import (
     verify_answer,
 )
 from core.local.remote.network_addresses import Adapter, direct_addresses
+from core.local.remote.relay import RemovedPhones
+from core.local.remote.turns import live_turns
+from core.local.tests.fake_phone import FakePhone, base
+from core.local.tests.test_remote_bridge import CHAT, USER, World, desk_answers, on_thread, until, world  # noqa: F401
 from core.remote_control import pairing
 from core.remote_control.pairing import RemoteControlError
 from core.remote_control.session import MAX_MESSAGE_WIRE_BYTES
+from core.storage.models import RemoteControlCommandModel, RemoteControlPhoneModel
 
 CONTRACT = Path(__file__).resolve().parents[4] / "contracts" / "remote-control"
 sys.path.insert(0, str(CONTRACT))
@@ -56,6 +67,19 @@ finally:
 VECTORS = json.loads((CONTRACT / "vectors" / "direct.json").read_text(encoding="utf-8"))
 
 LOOPBACK = "127.0.0.1"
+
+
+@pytest.fixture(autouse=True)
+def no_thread_stays() -> Generator[None]:
+    """Fail a test that leaves the thread of a listener.
+
+    Yields:
+        Nothing.
+    """
+    yield
+    assert [thread for thread in threading.enumerate() if thread.name == "remote-direct"] == []
+
+
 FAST = Timing(handshake=2.0, ping=5.0, check=0.05, check_when_off=0.05, addresses=0.05)
 only_linux = pytest.mark.skipif(sys.platform != "linux", reason="only Linux has all of 127.0.0.0/8")
 
@@ -414,6 +438,27 @@ def wait_for(condition: Callable[[], object], seconds: float = 5.0) -> None:
         time.sleep(0.005)
 
 
+def on_loopback(host: local_listener.DirectHost, **options: Any) -> LocalListener:
+    """Make a listener on loopback that does not run yet.
+
+    Args:
+        host: The app.
+        **options: Other arguments of the listener.
+
+    Returns:
+        The listener.
+    """
+    # Each look at this clock is a minute later, so the limit for tries acts only in its own test.
+    minutes = itertools.count()
+    defaults: dict[str, Any] = {
+        "addresses": lambda: [LOOPBACK],
+        "first_port": random.randrange(20000, 28000),
+        "timing": FAST,
+        "clock": lambda: next(minutes) * 61.0,
+    }
+    return LocalListener(host, **{**defaults, **options})
+
+
 @contextmanager
 def running(host: FakeHost, **options: Any) -> Generator[LocalListener]:
     """Run a listener on loopback.
@@ -425,15 +470,7 @@ def running(host: FakeHost, **options: Any) -> Generator[LocalListener]:
     Yields:
         The listener.
     """
-    # Each look at this clock is a minute later, so the limit for tries acts only in its own test.
-    minutes = itertools.count()
-    defaults: dict[str, Any] = {
-        "addresses": lambda: [LOOPBACK],
-        "first_port": random.randrange(20000, 28000),
-        "timing": FAST,
-        "clock": lambda: next(minutes) * 61.0,
-    }
-    listener = LocalListener(host, **{**defaults, **options})
+    listener = on_loopback(host, **options)
     listener.start()
     try:
         yield listener
@@ -1038,3 +1075,304 @@ def test_listener_does_not_load_the_app() -> None:
     backend = Path(__file__).resolve().parents[3]
     done = subprocess.run([sys.executable, "-c", code], cwd=backend, capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "[]"
+
+
+class DirectPhone(FakePhone):
+    """The scripted phone on the direct route, over real TLS and a real WebSocket."""
+
+    client: ClientConnection
+
+    async def dial(self, bridge: Bridge) -> DirectPhone:
+        """Connect to the open port, prove the key and open a session.
+
+        Args:
+            bridge: The computer.
+
+        Returns:
+            This phone.
+        """
+        listener = await until(lambda: bridge._listener)
+        await until(lambda: listener.route)
+        self.client = await dial(listener)
+        await prove(self.client, tls_key_hash=listener.route.tls_key_hash)
+        self.outgoing: asyncio.Queue[str] = asyncio.Queue()
+        self.sender = asyncio.create_task(self.send_all())
+        handshake = base.PhoneHandshake(ec.generate_private_key(ec.SECP256R1()))
+        self.push(handshake.answer(await self.text()))
+        self.session = handshake.finish(await self.text())
+        self.counter = self.sequence = 0
+        await self.read()
+        return self
+
+    async def send_all(self) -> None:
+        """Send the texts in their order."""
+        with suppress(ConnectionClosed):
+            while True:
+                await self.client.send(await self.outgoing.get())
+
+    def push(self, text: str) -> None:
+        """Send a text over the direct connection.
+
+        Args:
+            text: The text.
+        """
+        self.outgoing.put_nowait(text)
+
+    async def text(self) -> str:
+        """Wait for the next text of the direct connection."""
+        return await asyncio.wait_for(self.client.recv(decode=True), 10)
+
+    async def closed_after(self, start: float) -> float:
+        """Wait until the computer ends the connection.
+
+        Args:
+            start: The start on the monotonic clock.
+
+        Returns:
+            The seconds since the start.
+        """
+        await asyncio.wait_for(self.client.wait_closed(), 10)
+        self.sender.cancel()
+        return time.monotonic() - start
+
+
+with_port = pytest.mark.parametrize("world", [on_loopback], indirect=True, ids=["port"])
+
+
+async def paired_on_both(computer: World) -> tuple[FakePhone, DirectPhone]:
+    """Pair a phone, and connect it on both routes.
+
+    Args:
+        computer: The computer.
+
+    Returns:
+        The phone on the server route and on the direct route.
+    """
+    relayed = await computer.phone()
+    await computer.change(route=True)
+    return relayed, await DirectPhone(computer.relay).dial(computer.bridge)
+
+
+def is_open(port: int) -> bool:
+    """Tell whether anything listens on a port of loopback.
+
+    Args:
+        port: The port.
+
+    Returns:
+        Whether a connection opens.
+    """
+    with socket.socket() as caller:
+        return caller.connect_ex((LOOPBACK, port)) == 0
+
+
+@with_port
+async def test_phone_reads_the_route_and_uses_it(world: World) -> None:  # noqa: F811
+    """The addresses need the switch, and the pin is the key that the phone then sees."""
+    relayed = await world.phone()
+    assert world.bridge.supported_groups == ["route"]
+    assert (await relayed.ask("route.addresses"))["code"] == "not_allowed"
+    assert world.bridge._listener is None
+    await world.change(route=True)
+    listener = await until(lambda: world.bridge._listener)
+    await until(lambda: listener.route)
+    answer = await relayed.ask("route.addresses")
+    assert answer["code"] == "ok"
+    assert answer["body"] == {
+        "addresses": [{"host": LOOPBACK, "port": listener.route.port}],
+        "certificate_pin": pairing.to_base64(listener.route.tls_key_hash),
+    }
+    phone = await DirectPhone(world.relay).dial(world.bridge)
+    assert (await phone.ask("chats.list"))["code"] == "ok"
+    # The server route goes on beside it.
+    assert (await relayed.ask("chats.list"))["code"] == "ok"
+    listener._addresses = list
+    await until(lambda: listener.route is None)
+    gone = await relayed.ask("route.addresses")
+    assert (gone["code"], gone["reason"]) == ("failed", "no_address")
+
+
+@with_port
+@pytest.mark.parametrize("way", ["phone control", "group", "no phone", "sign-out", "app stops"])
+async def test_port_closes_in_each_off_state(world: World, way: str) -> None:  # noqa: F811
+    """The port is open only while phone control and the group are on, a phone is paired and the computer signed in."""
+    _relayed, phone = await paired_on_both(world)
+    listener = world.bridge._listener
+    assert listener is not None
+    port = open_route(listener).port
+    assert await on_thread(is_open, port)
+    start = time.monotonic()
+    if way == "phone control":
+        await world.change(enabled=False)
+    elif way == "group":
+        await world.change(route=False)
+    elif way == "no phone":
+        await desk_answers(world.app, f"/local/remote-control/phones/{phone.id}", method="DELETE")
+    elif way == "sign-out":
+        await on_thread(hosted_link.clear_link, world.engine, USER)
+    else:
+        await world.bridge.stop()
+    assert await phone.closed_after(start) < 1
+    await until(lambda: world.bridge._listener is None and not listener._thread.is_alive())
+    assert not await on_thread(is_open, port)
+
+
+@with_port
+async def test_no_port_without_a_phone(world: World) -> None:  # noqa: F811
+    """The switches alone open nothing."""
+    await world.change(route=True)
+    assert world.bridge._listener is None
+
+
+@with_port
+async def test_command_id_over_both_routes_runs_one_time(world: World) -> None:  # noqa: F811
+    """The second route gets the first result, in both directions, also when both come at one time."""
+    relayed, phone = await paired_on_both(world)
+    routes: list[FakePhone] = [relayed, phone]
+    for number, (first, second) in enumerate((routes, routes[::-1]), 1):
+        body = {"client_turn_id": f"t{number}", "text": f"text {number}"}
+        command_id = bytes([number]) * 16
+        done = await first.ask("chats.send", body, command_id=command_id, chat=CHAT)
+        again = await second.ask("chats.send", body, command_id=command_id, chat=CHAT)
+        assert (done["code"], again["code"], again["repeated"]) == ("ok", "ok", True)
+        await until(lambda sent=number: len(world.messages()) == 2 * sent and not live_turns.running(CHAT))
+    body = {"client_turn_id": "t3", "text": "text 3"}
+    asked = [route.command("chats.send", body, command_id=b"3" * 16, chat=CHAT) for route in routes]
+    answers = [await route.result(command_id) for route, command_id in zip(routes, asked, strict=True)]
+    assert sorted(answer["repeated"] for answer in answers) == [False, True] or "in_progress" in [
+        answer["code"] for answer in answers
+    ]
+    await until(lambda: len(world.messages()) == 6)
+    assert len(world.calls) == 3
+    assert len(world.rows(RemoteControlCommandModel)) == 3
+
+
+@with_port
+async def test_removal_at_the_computer_works_without_internet(world: World) -> None:  # noqa: F811
+    """The socket closes within one second, and the phone cannot come back."""
+    _relayed, phone = await paired_on_both(world)
+    listener = world.bridge._listener
+    assert listener is not None
+    other = vectors.make_phone(vectors.OTHER_KEY, vectors.COMMAND_KEY)
+    second = FakePhone(world.relay, "Second phone", vectors.OTHER_KEY)
+    assert second.id == other.phone_id
+    world.pair(second)
+    world.relay.is_down = True
+    world.relay.frames_in.put_nowait(None)
+    await until(lambda: world.bridge.connection != "online")
+    start = time.monotonic()
+    status, _body = await desk_answers(world.app, f"/local/remote-control/phones/{phone.id}", method="DELETE")
+    assert status == 200
+    assert await phone.closed_after(start) < 1
+    # The port stays open for the other phone.
+    client = await dial(listener)
+    await prove(client)
+    await asyncio.wait_for(client.wait_closed(), 5)
+    assert (client.close_code, world.bridge._listener) == (1006, listener)
+
+
+@with_port
+async def test_removal_on_the_web_closes_the_socket(world: World) -> None:  # noqa: F811
+    """A list of the server that names the phone ends its direct connection within five seconds."""
+    _relayed, phone = await paired_on_both(world)
+    start = time.monotonic()
+    world.relay.frames_in.put_nowait(RemovedPhones((phone.id,)))
+    assert await phone.closed_after(start) < 5
+    assert world.rows(RemoteControlPhoneModel) == []
+    await until(lambda: world.relay.confirmed == [phone.id])
+
+
+@with_port
+@pytest.mark.parametrize("clock", ["monotonic", "time"])
+async def test_old_list_of_removed_phones_stops_the_direct_route(
+    world: World,  # noqa: F811
+    clock: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After 24 hours on either clock the phone gets an answer, nothing runs, and the next list brings it back."""
+    clocks = {"monotonic": time.monotonic, "time": time.time}
+    monkeypatch.setattr(pairing, "time", SimpleNamespace(**clocks))
+    _relayed, phone = await paired_on_both(world)
+    assert (await phone.ask("chats.list"))["code"] == "ok"
+    world.relay.is_down = True
+    world.relay.frames_in.put_nowait(None)
+    await until(lambda: world.bridge.connection != "online")
+    late = {**clocks, clock: lambda: clocks[clock]() + bridge_module.REMOVED_LIST_SECONDS}
+    monkeypatch.setattr(pairing, "time", SimpleNamespace(**late))
+    # The session is as old as the list, so the phone opens a new one.
+    phone.client.transport.abort()
+    phone = await DirectPhone(world.relay).dial(world.bridge)
+    body = {"client_turn_id": "t", "text": "late"}
+    before = len(world.rows(RemoteControlCommandModel))
+    for command, value, ids in (("chats.send", body, {"chat": CHAT}), ("chats.list", {}, {}), ("limits.read", {}, {})):
+        answer = await phone.ask(command, value, command_id=command.encode().ljust(16), **ids)
+        assert (answer["code"], answer["body"]) == ("server_needed", {})
+    assert (world.calls, len(world.rows(RemoteControlCommandModel))) == ([], before)
+    world.relay.is_down = False
+    await until(lambda: world.bridge.connection == "online")
+    sent = await phone.ask("chats.send", body, command_id=b"chats.send".ljust(16), chat=CHAT)
+    assert (sent["code"], sent["repeated"]) == ("ok", False)
+    await until(lambda: len(world.messages()) == 2)
+
+
+@with_port
+async def test_restart_without_the_server_runs_no_command(world: World) -> None:  # noqa: F811
+    """The age of the list is not stored, so after a start the first list must come."""
+    _relayed, phone = await paired_on_both(world)
+    await world.bridge.stop()
+    await phone.closed_after(0)
+    world.relay.is_down = True
+    second = Bridge(world.engine, world.store, world.relay, first_delay=0.01, make_listener=on_loopback)
+    second.attach_agent(world.bridge._agent_routes())
+    await second.start()
+    world.bridge = second
+    phone = await DirectPhone(world.relay).dial(second)
+    assert (await phone.ask("chats.list"))["code"] == "server_needed"
+    world.relay.is_down = False
+    await until(lambda: second.connection == "online")
+    assert (await phone.ask("chats.list"))["code"] == "ok"
+    await second.stop()
+
+
+async def until_chat_event(phone: FakePhone) -> None:
+    """Read until something of the followed chat is here.
+
+    Args:
+        phone: The phone.
+    """
+    while not any(event["type"] in ("chat.event", "chat.snapshot") for event in phone.events):
+        await phone.read()
+
+
+@with_port
+async def test_old_list_stops_the_events_too(world: World) -> None:  # noqa: F811
+    """A phone that follows a chat reads nothing new, and connects again after the next list."""
+    relayed, phone = await paired_on_both(world)
+    for route in (relayed, phone):
+        opened = (await route.ask("chats.open", chat=CHAT))["body"]
+        await route.ask("chats.follow", {"log_id": opened["log_id"]}, chat=CHAT)
+        await route.ask("chats.follow_list", {"after": "none"})
+    fresh = world.bridge._list_deadline
+    window = world.desk(text="while the list is new")
+    await window.task
+    for route in (relayed, phone):
+        await until_chat_event(route)
+    world.bridge._list_deadline = None
+    session = world.bridge._phones[phone.id].sessions["direct"]
+    # The bridge does this every 5 seconds.
+    world.bridge._end_old()
+    assert (session.chat_id, session.follows_list) == (None, False)
+    # What was on its way before the list got old.
+    await phone.ask("limits.read")
+    phone.events.clear()
+    await relayed.ask("limits.read")
+    relayed.events.clear()
+    window = world.desk()
+    await window.task
+    await until_chat_event(relayed)
+    world.bridge.emit(phone.id, [{"type": "list.removed", "event_id": "e", "chat_id": CHAT}])
+    assert (await phone.ask("limits.read"))["code"] == "server_needed"
+    assert phone.events == []
+    world.bridge._list_deadline = fresh
+    world.bridge._end_old()
+    assert await phone.closed_after(time.monotonic()) < 1

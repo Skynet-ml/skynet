@@ -175,8 +175,9 @@ A paired phone can connect straight to the computer over a private network. The 
 This step only proves who is there. After it, the session above runs in the same way as through the server: the
 computer sends `session.hello` as the next message.
 
-The phone gets the addresses, the port and the TLS key hash from the computer through an open session. So the first
-pairing needs the server.
+The phone gets the addresses, the port and the TLS key hash (`certificate_pin`) from the computer through an open
+session, with the command `route.addresses`. So the first pairing needs the server. The answer is `failed` with the
+reason `no_address` while no port is open.
 
 | # | Step | From | The receiver checks |
 | --- | --- | --- | --- |
@@ -209,7 +210,7 @@ route then.
 | Connections that did not answer yet | 10 |
 | Tries for each address | 5 a minute. A correct answer does not count. |
 | Message before the answer is correct | 4 KB |
-| Message after it | 352 KB of text, which is a body of 256 KB |
+| Message after it | 256 KB (262,144 bytes) of text, which is a body of 190 KB |
 | Silent phone | a ping after 20 seconds, the end after 20 more |
 | Messages that the phone does not read | 4 MB, then the end |
 | Connections of one phone | 1. A new one ends the old one. |
@@ -217,6 +218,14 @@ route then.
 **Address and port.** Only a private IPv4 address (RFC 1918) of a real Ethernet or Wi-Fi adapter, and an address in
 `100.64.0.0/10` of the Tailscale adapter. Never all addresses at one time. The first port is 28417. If it is taken on one
 address, all addresses use the next free port. When the addresses change, connections on the other addresses stay.
+
+**List of removed phones.** The computer gets the full list from the server at each connection to it. If the last list
+is 24 hours old, or if none came since the app started, the computer runs no command on this route. Each one gets
+`server_needed`, and is not in the log, so the same command id works later or on the other route. The connection stays
+open for these answers, but it sends no more events. After the next list the computer ends a connection that missed
+events, and the phone connects again.
+
+**Two routes.** The log of command ids is the same for both routes. One command id runs one time.
 
 **Key and certificate.** P-256. The private key is in the encrypted vault. The certificate has the name `localhost`,
 fixed dates and serial number 1 on each computer.
@@ -228,10 +237,13 @@ fixed dates and serial number 1 on each computer.
 | A web page or a changed DNS name uses the port | `Origin` and another `Host` are refused | `test_other_request_is_refused` |
 | A caller tries to use up the computer | The limits above | `test_slow_caller_is_closed`, `test_ten_unknown_callers_at_most`, `test_sixth_try_in_a_minute_is_dropped` |
 | Someone has a lost phone | A removal closes the connection in 1 second, and waiting messages are not read | `test_removal_closes_the_socket_within_a_second`, `test_message_that_waits_is_lost_after_a_removal` |
+| A phone that was removed on the web while the computer had no internet | After 24 hours the computer runs no command on this route | `test_old_list_of_removed_phones_stops_the_direct_route` |
 | The port is open in a wrong network | The choice of adapters is an allow list | `test_only_private_addresses_of_real_adapters` |
 
 What these controls do not stop:
 
+* A phone that was removed on the web can use the direct route until the computer gets the list, for 24 hours at most.
+  A removal on the computer works at once.
 * The port is open on each private network that the computer joins, also in a hotel or a café.
 * A caller who knows this contract can see that the port is this listener. The TLS key stays the same, so such a caller
   can also recognize the same computer in another network.
