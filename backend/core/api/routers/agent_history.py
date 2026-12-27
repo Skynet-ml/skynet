@@ -32,7 +32,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, ValidationError, model_validator
 from sqlalchemy import ColumnElement, func, or_, select, text, tuple_
 from sqlalchemy.engine import Engine
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, defer, load_only
 
 from ...config import settings
 from ...constants import WAKE_MARK
@@ -91,6 +91,7 @@ from ...worker.chat_schedules import delete_chat_schedules, lock_chats, schedule
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..chat_access import may_continue
 from ..errors import DomainError
+from ..model_router import is_hosted_key_pick
 from ._chat_window import WITHOUT_TRAINING
 from ._helpers import enforce_storage_quota
 from .chat_environments import usable_environment
@@ -256,6 +257,10 @@ class ConversationDetail(BaseModel):
         "Only a read with ``limit`` has it, and only while a turn or its subagents work.",
     )
     turn_id: str | None = Field(default=None, description=TURN_ID_TEXT)
+    own_key_model: str | None = Field(
+        default=None,
+        description="The saved-key model of the chat's last reply, when the reader sent that turn.",
+    )
 
 
 class ConversationMessage(BaseModel):
@@ -1547,6 +1552,7 @@ def conversation_detail(
         has_more=has_more,
         turn_id=turn_id,
         open_from=open_from,
+        own_key_model=_own_key_pick(session, row, msgs if limit is None else _last_reply(session, shown), reader),
     )
     return _for_reader(detail, row, reader)
 
@@ -1699,6 +1705,67 @@ def unanswered_helpers(rows: Sequence[Any]) -> dict[int, list[dict[str, Any]]]:
     if calls:
         found[len(rows)] = calls
     return found
+
+
+def _last_reply(session: Session, shown: Sequence[ColumnElement[bool]]) -> list[AgentMessageModel]:
+    """Read the rows of a chat that :func:`_own_key_pick` needs, as a page can miss them.
+
+    Args:
+        session: Active SQLAlchemy session.
+        shown: The conditions of the chat's rows.
+
+    Returns:
+        The last reply that names a model, after the message that it answers.
+    """
+    place = tuple_(AgentMessageModel.created_at, AgentMessageModel.id)
+    # A reply can hold megabytes of tool results.
+    newest = (
+        select(AgentMessageModel)
+        .options(load_only(AgentMessageModel.role, AgentMessageModel.model, AgentMessageModel.router_metadata))
+        .where(*shown)
+        .order_by(AgentMessageModel.created_at.desc(), AgentMessageModel.id.desc())
+        .limit(1)
+    )
+    # An empty name counts as none, as in :func:`_own_key_pick`.
+    reply = session.scalar(newest.where(AgentMessageModel.role == "assistant", AgentMessageModel.model != ""))
+    if reply is None or not is_hosted_key_pick(reply.model):
+        return []
+    asked = session.scalar(newest.where(_starts_turn(), place < (reply.created_at, reply.id)))
+    return [row for row in (asked, reply) if row is not None]
+
+
+def _own_key_pick(
+    session: Session, row: AgentConversationModel, msgs: Sequence[AgentMessageModel], reader: str | None
+) -> str | None:
+    """Return the saved-key model that the reader's composer starts with in a chat.
+
+    A key pick names a key of the person who sent the turn. In another
+    person's composer it would fail, or bill that person's own key.
+
+    Args:
+        session: Active SQLAlchemy session.
+        row: The conversation.
+        msgs: Its stored rows, in order.
+        reader: Who gets the answer, or None for a view that nobody owns.
+
+    Returns:
+        The pick of the last reply, or None when it ran on credit or when the
+        reader is not known to be its sender.
+    """
+    last = next((i for i in reversed(range(len(msgs))) if msgs[i].role == "assistant" and msgs[i].model), None)
+    if reader is None or last is None or not is_hosted_key_pick(msgs[last].model):
+        return None
+    sent = next((m for m in reversed(msgs[:last]) if m.role == "user" and not is_steer(m)), None)
+    for message in (msgs[last], sent):
+        meta = message.router_metadata if message is not None else None
+        if isinstance(meta, dict) and AUTHOR_KEY in meta:
+            # A late reply to an unsigned message carries an empty signature.
+            if meta[AUTHOR_KEY] is None:
+                break
+            return msgs[last].model if meta[AUTHOR_KEY] == author_mark(reader) else None
+    if _owns(row, reader) and not others_could_write(session, row.id):
+        return msgs[last].model
+    return None
 
 
 def is_steer(message: AgentMessageModel) -> bool:

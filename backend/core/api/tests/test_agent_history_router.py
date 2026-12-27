@@ -2613,6 +2613,7 @@ def test_a_read_with_no_limit_has_the_same_fields_as_before_pages() -> None:
         "tool_names",
         "owned",
         "turn_id",
+        "own_key_model",
     ]
     assert len(body["messages"]) == 210
     page = client.get("/agent/conversations/c-1", params={"limit": 200}).json()
