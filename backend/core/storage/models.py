@@ -469,6 +469,29 @@ class PushSubscriptionModel(Base):
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class MobileDeviceModel(Base):
+    """One iPhone that gets push notifications, owned by one phone link (SKY-1737).
+
+    Each registration makes a new row, so ``created_at`` is the time when the
+    phone last registered its token. ``token`` addresses the phone at Apple;
+    never log or export it.
+    """
+
+    __tablename__ = "mobile_devices"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
+    username: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    token: Mapped[str] = mapped_column(String(255), nullable=False, unique=True)
+    environment: Mapped[str] = mapped_column(String(16), nullable=False)
+    locale: Mapped[str] = mapped_column(String(35), nullable=False)
+    app_version: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    link_id: Mapped[str] = mapped_column(String(40), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC)
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ImageBuildModel(Base):
     """One build of a user's box image from a Dockerfile (SKY-737).
 
@@ -2358,11 +2381,24 @@ class AgentMessageModel(Base):
     allowed_tools: Mapped[list[str] | None] = mapped_column(JSON_STORE, nullable=True)
     tool_schema_hashes: Mapped[dict[str, str] | None] = mapped_column(JSON_STORE, nullable=True)
     router_metadata: Mapped[dict[str, Any] | None] = mapped_column(JSON_STORE, nullable=True)
+    # On a user row, the id that the client gave the send. The index below makes a repeated send find this row,
+    # so it never starts a second turn. A copied row does not keep it.
+    client_turn_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(UTC), index=True
     )
 
-    __table_args__ = (Index("ix_agent_messages_conv_created", "conversation_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_agent_messages_conv_created", "conversation_id", "created_at"),
+        Index(
+            "uq_agent_messages_conv_client_turn",
+            "conversation_id",
+            "client_turn_id",
+            unique=True,
+            postgresql_where=text("client_turn_id IS NOT NULL"),
+            sqlite_where=text("client_turn_id IS NOT NULL"),
+        ),
+    )
 
 
 class ConversationEmbeddingModel(Base):
