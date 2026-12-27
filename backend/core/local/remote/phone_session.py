@@ -91,6 +91,7 @@ class PhoneSession:
         self._pushed: deque[tuple[dict[str, Any], int]] = deque()
         self._pushed_chars = 0
         self._news = asyncio.Event()
+        self._ended = asyncio.Event()
         self.is_open = True
         topics.followers.add(self)
         self._pump = asyncio.get_running_loop().create_task(self._send_events())
@@ -114,6 +115,7 @@ class PhoneSession:
         if not self.is_open:
             return
         self.is_open = False
+        self._ended.set()
         self._session.close()
         self._topics.followers.discard(self)
         if self._pump is not asyncio.current_task():
@@ -183,6 +185,15 @@ class PhoneSession:
         if len(self._pushed) > MAX_PUSHED or self._pushed_chars > MAX_PUSHED_CHARS:
             self.end()
         self.wake()
+
+    async def has_room(self) -> None:
+        """Wait until the phone read most of what was sent, or until the session ended."""
+        waits = {asyncio.create_task(self.link.has_room()), asyncio.create_task(self._ended.wait())}
+        try:
+            await asyncio.wait(waits, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for wait in waits:
+                wait.cancel()
 
     def wake(self) -> None:
         """Look for new events."""

@@ -79,6 +79,7 @@ from ...local.chat_providers.registry import is_host_cli_model
 from ...local.cli_catalog import RetiredEffort
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.remote.handlers.base import AgentRoutes
+from ...local.remote.policy import LimitError, allow_started_chat
 from ...local.remote.turns import (
     DEVICE_KEY,
     SETTINGS_KEY,
@@ -1805,7 +1806,8 @@ def _ensure_conversation(
         environment_id: The caller's environment for a new conversation.
         extra_repositories: The repositories added to a new conversation's own one.
         by_user: False for a follow-up turn, which the user did not read.
-        new_id: The id for a new conversation that a paired phone starts. It never comes from a request.
+        new_id: The id for a new conversation that a paired phone starts, which the phone may then see. It never
+            comes from a request.
 
     Returns:
         ``(conversation_id, title)`` — the id is freshly generated when input
@@ -1830,6 +1832,7 @@ def _ensure_conversation(
                 # The owner's own message: they read the chat to write it.
                 row.last_seen_at = cast(Any, now)
             return cast(str, row.id), cast(str, row.title)
+        by_phone = new_id is not None
         new_id = new_id or str(uuid4())
         title = schedule_title or _derive_title(user_message, media_name)
         row = AgentConversationModel(
@@ -1847,6 +1850,8 @@ def _ensure_conversation(
         if environment_id is not None:
             row.environment_id = usable_environment(session, username, environment_id).id
         session.add(row)
+        if by_phone:
+            allow_started_chat(session, row)
         return new_id, title
 
 
@@ -2781,6 +2786,26 @@ def _delete_message(job_store, message_id: int) -> None:
     with Session(job_store.engine) as session:
         session.execute(delete(AgentMessageModel).where(AgentMessageModel.id == message_id))
         session.commit()
+
+
+def _take_back_message(job_store, conversation_id: str, message_id: int, is_new: bool) -> None:
+    """Delete the message of a paired phone whose turn never runs, and the chat that it made.
+
+    Args:
+        job_store: Job-store instance whose engine backs the DB session.
+        conversation_id: The chat.
+        message_id: The message.
+        is_new: Whether the message made the chat.
+    """
+    _delete_message(job_store, message_id)
+    if not is_new:
+        return
+    with Session(job_store.engine) as session:
+        row = session.get(AgentConversationModel, conversation_id)
+        used = select(AgentMessageModel.id).where(AgentMessageModel.conversation_id == conversation_id).limit(1)
+        if row is not None and session.scalar(used) is None:
+            session.delete(row)
+            session.commit()
 
 
 def _delete_unanswered_wake(job_store, conversation_id: str) -> None:
@@ -5354,7 +5379,7 @@ def _remote_metadata(req: GeneralistAgentRequest, username: str, remote: RemoteT
     Returns:
         The phone and the settings of the turn, or ``None`` while phone control is off.
     """
-    if not settings.local_mode or not live_turns.is_on(username):
+    if not settings.local_mode or not (live_turns.is_on(username) or remote is not None):
         return None
     device = {DEVICE_KEY: remote.device} if remote is not None else {}
     return {SETTINGS_KEY: TurnSettings.of_request(req).stored(), **device}
@@ -5640,6 +5665,8 @@ def create_generalist_agent_router(
         """
         by_person = schedule is None and follow_up is None and req.user_message != _WAKE_MARK
         live: LiveTurn | None = None
+        # Takes the stored message of a phone back when its turn cannot start.
+        take_back: Callable[[], None] | None = None
 
         def _wake_starter(conversation_id: str) -> Callable[[], asyncio.Task[None]]:
             """Bind the start of the turn that streams what the chat's kept CLI began by itself.
@@ -6138,6 +6165,9 @@ def create_generalist_agent_router(
             )
             async with store_lock:
                 conversation_id, title, user_message_id, held_media, keep = await asyncio.to_thread(_setup_turn)
+            if remote is not None and conversation_id and user_message_id is not None:
+                is_new = req.conversation_id is None
+                take_back = partial(_take_back_message, job_store, conversation_id, user_message_id, is_new)
             if (
                 settings.local_mode
                 and conversation_id
@@ -6237,6 +6267,8 @@ def create_generalist_agent_router(
             if not conversation_id:
                 await asyncio.to_thread(_release_turn_claim, job_store, req.conversation_id, claim)
         except BaseException:
+            if take_back is not None:
+                await _finish_in_thread(take_back)
             if claim.beat is not None:
                 await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
             raise
@@ -6713,10 +6745,13 @@ def create_generalist_agent_router(
                 by_desk=by_person and remote is None,
             )
         except BaseException:
+            if take_back is not None:
+                await _finish_in_thread(take_back)
             if claim.beat is not None:
                 await _finish_in_thread(_release_turn_claim, job_store, req.conversation_id, claim)
             raise
         if live is not None:
+            live.take_back = take_back
             wrapped = live_turns.tap(live, wrapped)
         body: AsyncIterator[Any]
         if schedule is not None:
@@ -6758,7 +6793,7 @@ def create_generalist_agent_router(
             The turn, after its message is stored.
 
         Raises:
-            RuntimeError: Phone control went off during the start. The turn does not run then.
+            LimitError: The person removed the phone during the start. The turn does not run then.
         """
 
         def read_chat() -> tuple[list[dict[str, Any]], str | None, dict[str, str]]:
@@ -6789,10 +6824,14 @@ def create_generalist_agent_router(
         req = GeneralistAgentRequest.model_validate({**fields, "steer_key": uuid4().hex, "subagent_accounts": picks})
         user = AuthenticatedUser(turn.username, "user", ())
         response = await _run_message(req, user, _wake_authorization(turn.username, None), turn)
-        if isinstance(response, DetachedResponse):
-            return response.live
-        await cast(_TurnStreamingResponse, response).close()
-        raise RuntimeError("Phone control is off.")
+        if not isinstance(response, DetachedResponse):
+            raise TypeError("The turn of a phone must be followed.")
+        # The phone follows the turn over its own session.
+        response.leave()
+        if response.live.stop_wanted:
+            # The person removed the phone after the store. The task of the turn takes the message back.
+            raise LimitError("phone")
+        return response.live
 
     async def _compact_for_phone(username: str, conversation_id: str, chat: TurnSettings) -> str:
         """Compact a chat for a paired phone, as ``/compact`` in the window does.

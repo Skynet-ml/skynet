@@ -172,10 +172,6 @@ class Handler(GroupHandler):
         waiting = self.topics.queued.setdefault(chat_id, [])
         if len(waiting) >= MAX_QUEUED:
             return failed("queue_full", "Too many messages wait in this chat.")
-        # On the event loop, as each change of the limits is applied. So a removed phone leaves nothing here.
-        await asyncio.to_thread(_admit, context)
-        if not context.session.is_open:
-            return failed("cancelled")
         queued = QueuedText(context.phone_id, start, body["text"])
         waiting.append(queued)
         self.topics.refresh_chat(chat_id)
@@ -358,8 +354,15 @@ class Handler(GroupHandler):
                 The id of the text.
             """
             with context.commit():
+                before = turn.steers.get(text)
+                # Before the post, because the turn can read the text at once.
                 turn.steers[text] = context.device
-                return get_steer_store().post(turn.username, steer_key, text)
+                try:
+                    return get_steer_store().post(turn.username, steer_key, text)
+                except BaseException:
+                    if before is None:
+                        del turn.steers[text]
+                    raise
 
         try:
             message_id = await asyncio.to_thread(post)
@@ -416,7 +419,6 @@ class Handler(GroupHandler):
             return failed("not_for_cli", "This CLI compacts its own chat.")
         self._busy.add(chat_id)
         try:
-            await asyncio.to_thread(_admit, context)
             code = await self.services.agent().compact(context.username, chat_id, context.settings)
         finally:
             self._busy.discard(chat_id)
@@ -522,13 +524,3 @@ class Handler(GroupHandler):
             if len(kept) != len(waiting):
                 self.topics.queued[chat_id] = kept
                 self.topics.refresh_chat(chat_id)
-
-
-def _admit(context: CommandContext) -> None:
-    """Ask the limits again.
-
-    Args:
-        context: The command.
-    """
-    with context.commit():
-        pass

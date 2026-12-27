@@ -32,6 +32,7 @@ class FakeRelay:
         self.removed: tuple[str, ...] = ()
         self.confirmed: list[str] = []
         self.kept: list[list[str]] = []
+        self.signals: list[dict[str, Any]] = []
         self.offers: dict[str, str] = {}
         self.closed_pairings: list[str] = []
         self.added: list[PairedPhone] = []
@@ -77,6 +78,10 @@ class FakeRelay:
     async def confirm_removed(self, phone_ids: Sequence[str]) -> None:
         """Note the confirmation."""
         self.confirmed.extend(phone_ids)
+
+    async def signal(self, signal: Mapping[str, Any]) -> None:
+        """Keep a push signal."""
+        self.signals.append(dict(signal))
 
     async def keep_phones(self, phone_ids: Sequence[str]) -> None:
         """Note the list of the computer."""

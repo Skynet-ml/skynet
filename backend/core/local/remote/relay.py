@@ -12,10 +12,10 @@ import logging
 import random
 import time
 from collections import OrderedDict, deque
-from collections.abc import AsyncGenerator, AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
-from typing import Literal, Protocol, cast
+from typing import Any, Literal, Protocol, cast
 from uuid import uuid4
 
 from ...remote_control.pairing import PairedPhone
@@ -55,7 +55,11 @@ class RelayError(Exception):
 
 @dataclass(frozen=True)
 class RemovedPhones:
-    """Phones that a person removed on the web. The first frame of each connection is the full list."""
+    """Phones that a person removed on the web. The first frame of each connection is the full list.
+
+    The server sends the full list again at least each hour, also when it is empty: a connection can live for days, and
+    the direct route refuses all commands without a list of the last 24 hours.
+    """
 
     phone_ids: tuple[str, ...]
 
@@ -105,7 +109,7 @@ class Transport(Protocol):
         """Prove the key of this computer, open the stream and read it until it ends.
 
         Yields:
-            The frames. The first one is the full :class:`RemovedPhones`.
+            The frames. The first one is the full :class:`RemovedPhones`, which comes again at least each hour.
         """
         ...
 
@@ -158,6 +162,14 @@ class Transport(Protocol):
 
         Args:
             phone_ids: All phones.
+        """
+        ...
+
+    async def signal(self, signal: Mapping[str, Any]) -> None:
+        """Ask the server for a push.
+
+        Args:
+            signal: A value of ``SIGNAL`` from the protocol module. It has no content of the chat.
         """
         ...
 
