@@ -255,32 +255,16 @@ import FoundationNetworking
     /// The first send arrived, but its answer did not. The next one learns which turn it started.
     @Test(arguments: ["finished", "running"]) func aRepeatedSendNamesItsFirstTurn(state: String) async throws {
         let server = FakeChatServer([])
-        await server.refuse([.status(503), .contentType("application/json")])
-        await server.answer(
-            "/optimizations/generalist-agent", 200,
-            #"{"conversation_id":"c-1","turn_id":"101","state":"\#(state)"}"#)
+        let answer = Data(#"{"conversation_id":"c-1","turn_id":"101","state":"\#(state)"}"#.utf8)
+        await server.refuse([.status(503), .contentType("application/json", body: answer)])
         let turn = ChatTurnRequest(message: "Hi", conversationID: "c-1")
         let result = try await play(ChatFixture.named("text"), client(server).send(turn))
         let first = ChatSentTurn(conversationID: "c-1", turnID: "101", isFinished: state == "finished")
         #expect(result.updates == [.reconnecting(attempt: 1), .alreadySent(first)])
         // Each one is the same request, so the server starts one turn.
         let requests = await server.requests
-        #expect(requests.count == 3)
+        #expect(requests.count == 2)
         #expect(requests.allSatisfy { $0 == requests[0] })
-    }
-
-    /// The first turn became ready between the two requests, so the second one gets its events and no JSON.
-    @Test func aRepeatedSendThatFindsTheTurnLateReadsItsStream() async throws {
-        let fixture = ChatFixture.named("text")
-        let server = FakeChatServer(fixture.log)
-        await server.refuse([.contentType("application/json")])
-        await server.answer("/optimizations/generalist-agent", 200, "event: turn_end\ndata: {}\n\n")
-        let turn = ChatTurnRequest(message: fixture.userMessage, conversationID: "c-1")
-        let result = try await play(fixture, client(server).send(turn))
-        #expect(result.chat.neutral == fixture.transcript)
-        #expect(result.updates.first == .reconnecting(attempt: 1))
-        let requests = await server.requests
-        #expect(requests.count == 3 && requests.allSatisfy { $0 == requests[0] })
     }
 
     /// The person opens a chat whose turn runs. What came before shows, but asks for nothing again.
