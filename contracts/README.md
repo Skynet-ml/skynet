@@ -57,7 +57,11 @@ and detail also have the `turn_id` while the turn runs.
 - A stream of a detached turn that closes without `turn_end` lost only its connection, also after `done`.
   The client joins again: it sends the whole id of its last event as `Last-Event-ID` to the turn events
   route. With no such header, the route sends the turn from its first event. Another form of the id gives 422.
-- 410 means that the server cannot give every event after that id. Load the stored chat.
+  A browser sends it as `?last_event_id=`, because the API does not allow that header there.
+- A join with no id starts with `turn_replay`, which has no id. Its `last` is the number of the newest event at
+  that moment. The events up to it are old. A client shows them, but it does not act on them again.
+- 410 means that the server cannot give every event after that id. Load the stored chat. When it still names the
+  turn, join once more with no id.
 - 404 means that the turn is not one that this person sent in a chat of their own.
 - When the log id changes, a client loads the stored chat and starts again from the first event of the turn.
 - The server gives each number to one frame of a connection. A new connection can repeat older frames.
@@ -67,14 +71,36 @@ and detail also have the `turn_id` while the turn runs.
 - `done` and `error` end the reply. After them, only `turn_stats`, `conversation_title`, `turn_billed` and
   `turn_end` still count. A stream that closes with neither did not say how the turn ended.
 
-The stream `detached` holds both connections of a client that left a turn and joined it again. A server test
-writes it with the real log, so change the file only together with that test.
+### A send that repeats
+
+A client gives each message a random `client_turn_id`: 16 to 64 of the characters `A-Z a-z 0-9 _ -`. When it
+does not know if a send arrived, it sends the same request again. One id starts and charges one turn. A client
+that got an event of the turn never sends the request again. The answer to a repeat is:
+
+- the stream of the first turn, from its first event, when that turn runs and has ids.
+- else a JSON object with `conversation_id`, `turn_id` and `state` (`RepeatedSend` in `schema.json`).
+  `finished`: the stored chat holds the reply. `running`: nobody can follow the turn, so load the chat later.
+
+`Content-Type` tells the two apart. When the first send failed before its turn ran, the repeat starts the turn.
+
+`history: "stored"` makes the server build the history from the stored chat. Together with `chat_history`,
+`compaction_summary` or `persist: false` the answer is 422.
+
+Stop, a message into the turn, and its withdrawal take `turn:<turn_id>` in place of the `steer_key`, from the
+person who sent the turn in their own chat. An approval needs only its `call_id`.
+
+### The recorded turns with ids
+
+`detached` holds both connections of a client that left a turn and joined it again. `joined` is the stream of a
+client that opened the chat while the turn ran. A server test writes both with the real log, so change these
+files only together with that test.
 
 ### The expected file
 
 | Field | Meaning |
 | --- | --- |
 | `user_message` | What the user sent. The chat was empty before it. |
+| `joined_turn` | The user did not send the message here, but opened the chat while this turn ran. |
 | `stop_after` | The user stops the turn after this many events. Later events change nothing. |
 | `checkpoints` | What the chat shows after `after_events` events, while the stream is still open. |
 | `transcript` | What the chat shows after the stream closed. |
@@ -111,4 +137,4 @@ A message has a `role`, a `text` and an `id` when the server gave one. A user me
 - `plan`, `start_steps`, `notices`, `model`, `served_model` and `stats`.
 
 These events do not change the transcript: `tool_names`, `media_notice`, `user_input_undelivered`,
-`turn_billed` and `turn_end`. A client can still act on them.
+`turn_billed`, `turn_replay` and `turn_end`. A client can still act on them.

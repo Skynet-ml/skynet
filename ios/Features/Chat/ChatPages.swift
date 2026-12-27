@@ -65,10 +65,6 @@ final class ChatPageStore: Hashable {
 /// Opens chats. A chat whose draft or running turn only this phone knows stays here when its page closes.
 @MainActor
 final class ChatPages {
-    /// SKY-1714: set it to true when the live server starts one turn for one `client_turn_id`, and not before.
-    /// Until then, a repeated send can start a second paid turn.
-    private static let serverKnowsRepeatedSends = false
-
     private let history: ChatHistoryClient
     private let client: ChatClient
     private let onTurnAccepted: () -> Void
@@ -80,8 +76,7 @@ final class ChatPages {
     ) {
         self.onTurnAccepted = onTurnAccepted
         history = ChatHistoryClient(host: host, sender: connection)
-        client = ChatClient(
-            host: host, streams: connection, sender: connection, repeatsSends: Self.serverKnowsRepeatedSends)
+        client = ChatClient(host: host, streams: connection, sender: connection)
     }
 
     func chat(_ id: String) -> ChatPageStore {

@@ -14,16 +14,15 @@ struct ChatComposerRaceTests {
     private static let withdraw = FakeTurnServer.steerPath + "/withdraw"
     private static let confirm = FakeTurnServer.root + "/confirm"
     private static let chatPath = "/agent/conversations/c-1"
-    private static let listPath = "/agent/conversations"
 
-    private func composer(isNew: Bool = false, repeatsSends: Bool = true) async -> ChatComposer {
+    private func composer(isNew: Bool = false) async -> ChatComposer {
         if !isNew, server.rows.isEmpty { server.rows = FakeChatBackend.turns(1) }
         let chat =
             isNew
             ? ChatModel(newChat: { server.source($0) }, pace: clock.pace)
             : ChatModel(source: server.source("c-1"), pace: clock.pace)
         let composer = ChatComposer(
-            chat: chat, client: server.client(repeatsSends: repeatsSends), locale: { "en" }, timeZone: { "UTC" })
+            chat: chat, client: server.client(), locale: { "en" }, timeZone: { "UTC" })
         composer.start()
         await chatEventually("loaded") { chat.state.phase == .ready }
         return composer
@@ -62,13 +61,13 @@ struct ChatComposerRaceTests {
 
     // MARK: Send
 
-    @Test func textOfTheLookBeforeANewChatStays() async {
-        let composer = await composer(isNew: true, repeatsSends: false)
+    @Test func textOfTheMeantimeStays() async {
+        let composer = await composer(isNew: true)
         let gate = ChatGate()
-        hold(Self.listPath, gate) { _ in (200, .array([])) }
+        server.beforeStream = { await gate.pass() }
         composer.setText("hello")
         let send = Task { await composer.tap() }
-        await chatEventually("looks") { gate.isReached }
+        await chatEventually("on its way") { gate.isReached }
         composer.setText("hello world")
         gate.open()
         await send.value
@@ -79,13 +78,13 @@ struct ChatComposerRaceTests {
 
     /// The person picks other options after the tap. They are for the next message.
     @Test func aSendKeepsTheOptionsAndThePlaceOfItsTap() async {
-        let composer = await composer(isNew: true, repeatsSends: false)
+        let composer = await composer(isNew: true)
         composer.setRepository("acme/app")
         let gate = ChatGate()
-        hold(Self.listPath, gate) { _ in (200, .array([])) }
+        server.beforeStream = { await gate.pass() }
         composer.setText("hello")
         let send = Task { await composer.tap() }
-        await chatEventually("looks") { gate.isReached }
+        await chatEventually("on its way") { gate.isReached }
         composer.setTrustMode(.fullAccess)
         composer.setRepository("acme/other")
         composer.setEnvironment("env-1")
@@ -125,7 +124,6 @@ struct ChatComposerRaceTests {
         composer.pick("A", question: 0)
         let gate = ChatGate()
         server.beforeStream = { await gate.pass() }
-        server.fault = .losesReply
         let send = Task { await composer.tap() }
         await chatEventually("on its way") { gate.isReached }
         // The page would lose these words with the accepted message.
@@ -137,60 +135,6 @@ struct ChatComposerRaceTests {
         composer.stop()
     }
 
-    /// The app goes to the background while an old server's chat is read before a second send.
-    @Test func aReadThatIsCutShortIsNoProofThatAMessageIsMissing() async {
-        server.isIdempotent = false
-        let composer = await composer(repeatsSends: false)
-        server.fault = .losesReply
-        await write("Fix the test", composer)
-        let gate = ChatGate()
-        let rows = server.rows
-        hold(Self.chatPath, gate) { _ in
-            (200, .object(["id": .string("c-1"), "messages": .array(rows), "has_more": .bool(false)]))
-        }
-        let send = Task { await composer.tap() }
-        await chatEventually("reads") { gate.isReached }
-        composer.stop()
-        gate.open()
-        await send.value
-        #expect(server.sends.count == 1)
-        #expect(server.charges == 1)
-        #expect(composer.state.notice == .notConfirmed)
-        #expect(composer.state.text == "Fix the test")
-    }
-
-    /// Another device wrote in the chat, and the read before the second send shows it.
-    @Test func aSecondSendDoesNotGoIntoAChatThatChanged() async {
-        server.isIdempotent = false
-        let composer = await composer(repeatsSends: false)
-        server.fault = .neverArrives
-        await write("Fix the test", composer)
-        server.startElsewhere("From the web")
-        await composer.tap()
-        #expect(server.sends.count == 1)
-        #expect(server.charges == 1)
-        #expect(composer.state.notice == .newerMessages)
-        #expect(composer.state.text == "Fix the test")
-        #expect(composer.action == .none(.turnOfAnotherDevice))
-        composer.stop()
-    }
-
-    /// The lost message arrived, and then another device started a newer turn. The key here is not for that turn.
-    @Test func theKeyOfAnOldMessageIsNotForANewerTurn() async {
-        server.isIdempotent = false
-        let composer = await composer(repeatsSends: false)
-        server.fault = .losesReply
-        await write("Fix the test", composer)
-        server.finish("I fixed it.")
-        server.startElsewhere("From the web")
-        await composer.tap()
-        #expect(server.sends.count == 1)
-        #expect(composer.state.text == "")
-        #expect(composer.chat.state.isWorking)
-        #expect(!composer.canStop)
-        composer.stop()
-    }
-
     /// The turn ends before the composer hears that it began, and the chat shows a newer turn already.
     @Test func aSendKnowsItsOwnTurn() async throws {
         let model = ChatModel(source: server.source("c-1"), pace: clock.pace)
@@ -199,32 +143,29 @@ struct ChatComposerRaceTests {
         await chatEventually("loaded") { model.state.phase == .ready }
         let request = ChatTurnRequest(message: "Fix the test", conversationID: "c-1")
         let message = ChatMessage(role: .user, text: "Fix the test")
-        let turn = try await model.send(message, server.client(repeatsSends: true).send(request))
-        #expect(turn == "t-1")
+        let turn = try await model.send(message, server.client().send(request))
+        #expect(turn == "3")
         model.stop()
     }
 
-    /// The person closes the page while the app looks for a lost new chat.
-    @Test func aChatThatIsFoundInTheBackgroundIsNotFollowed() async {
-        server.isIdempotent = false
-        let composer = await composer(isNew: true, repeatsSends: false)
+    /// The app goes to the background, and the repeated send finds a turn that ended.
+    @Test(arguments: [true, false]) func aSendThatWasThereAlreadyLoadsAtTheNextStart(isNew: Bool) async {
+        let composer = await composer(isNew: isNew)
         server.fault = .losesReply
-        await write("Hello", composer)
-        let gate = ChatGate()
-        let list = ChatJSON.array([
-            .object(["id": .string("c-1"), "created_at": .string("2026-12-27T10:05:00Z")])
-        ])
-        hold(Self.listPath, gate) { _ in (200, list) }
-        let look = Task { await composer.tap() }
-        await chatEventually("looks") { gate.isReached }
+        server.faultStays = true
+        await write("Fix the test", composer)
+        server.finish("I fixed it.")
+        server.fault = nil
+        composer.setText("Fix the test")
         composer.stop()
-        gate.open()
-        await look.value
-        await chatSettle()
+        await composer.tap()
+        #expect(composer.state.text == "")
         #expect(composer.chat.state.conversationID == "c-1")
-        #expect(!server.requests.contains { $0.path.contains("/turns/") })
         composer.start()
-        await chatEventually("live") { composer.chat.state.connection == .live && composer.canStop }
+        await chatEventually("whole") {
+            composer.chat.state.rows.contains { $0.content == .answer("I fixed it.") }
+        }
+        #expect(server.charges == 1)
         composer.stop()
     }
 
@@ -477,7 +418,7 @@ struct ChatComposerRaceTests {
                 200,
                 .object([
                     "id": .string("c-1"), "messages": .array(rows), "has_more": .bool(false),
-                    "turn_id": .string("t-1"),
+                    "turn_id": .string("3"),
                 ])
             )
         }
@@ -530,20 +471,4 @@ struct ChatComposerRaceTests {
     }
 
     // MARK: Compact
-
-    @Test func compactKeepsANoticeOfTheMeantime() async {
-        let composer = await composer()
-        let gate = ChatGate()
-        let path = FakeTurnServer.root + "/compact"
-        hold(path, gate) { _ in
-            (200, .array([.object(["event": .string("compaction"), "data": .object(["summary": .string("All")])])]))
-        }
-        let run = Task { await composer.compact() }
-        await chatEventually("runs") { gate.isReached }
-        composer.add(Array(repeating: ChatFile(name: "a", kind: .image, data: Data()), count: 21))
-        gate.open()
-        await run.value
-        #expect(composer.state.notice == .tooManyFiles(limit: 20))
-        composer.stop()
-    }
 }

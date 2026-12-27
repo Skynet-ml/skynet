@@ -7,7 +7,9 @@ public protocol ChatSource: Sendable {
 
     /// Join a turn that runs, from its first event or after the `place` of a frame.
     /// The end of the reader ends only the connection, not the turn.
-    func follow(turnID: String, after place: String?) -> AsyncThrowingStream<ChatUpdate, any Error>
+    func follow(
+        turnID: String, after place: String?, replayUntil: Int
+    ) -> AsyncThrowingStream<ChatUpdate, any Error>
 }
 
 /// A chat of the Skynet account.
@@ -26,15 +28,19 @@ public struct CloudChatSource: ChatSource {
         try await history.page(id, limit: limit, before: before)
     }
 
-    public func follow(turnID: String, after place: String?) -> AsyncThrowingStream<ChatUpdate, any Error> {
-        client.follow(turnID: turnID, after: place)
+    public func follow(
+        turnID: String, after place: String?, replayUntil: Int
+    ) -> AsyncThrowingStream<ChatUpdate, any Error> {
+        client.follow(turnID: turnID, after: place, replayUntil: replayUntil)
     }
 }
 
 /// Stands in for the source of a new chat, which the server does not have yet.
 struct NoChatSource: ChatSource {
     func load(limit: Int, before: Int?) async throws -> ChatPage { ChatPage(id: "") }
-    func follow(turnID: String, after place: String?) -> AsyncThrowingStream<ChatUpdate, any Error> {
+    func follow(
+        turnID: String, after place: String?, replayUntil: Int
+    ) -> AsyncThrowingStream<ChatUpdate, any Error> {
         AsyncThrowingStream { $0.finish() }
     }
 }

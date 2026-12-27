@@ -47,6 +47,8 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
     var title = "Fix the test"
     var version = 1
     var turnID: String?
+    /// The messages from this one on can still change.
+    var openFrom: Int?
     var detailStatus = 200
     /// Holds an answer of the detail route back, or changes something before it.
     var beforeDetail: @MainActor (_ query: [String: String]) async -> Void = { _ in }
@@ -55,6 +57,8 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
     /// The events that a new connection gets at once. With `endsStreams`, the end of the turn follows them.
     var log: [ServerSentEvent] = []
     var streamStatus = 200
+    /// The server has a new log of the turn, or lost the old one: a join after an id gets 410.
+    var refusesOldIDs = false
     var endsStreams = true
     private(set) var streams: [Stream] = []
 
@@ -137,7 +141,12 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
     /// The paged detail route (SKY-1717): the newest messages before `before_id`, oldest first.
     private func detail(_ query: [String: String]) -> (Int, ChatJSON) {
         guard detailStatus == 200 else { return (detailStatus, .object(["code": .string("x")])) }
-        let end = query["before_id"].flatMap { before in rows.firstIndex { "\($0.object!["id"]!.int!)" == before } }
+        let end = query["before_id"].flatMap { before in
+            rows.firstIndex { $0.object!["id"]?.int.map(String.init) == before }
+        }
+        if query["before_id"] != nil, end == nil {
+            return (404, .object(["code": .string("agent.conversation.message_not_found")]))
+        }
         let earlier = rows[..<(end ?? rows.count)]
         let page = earlier.suffix(Int(query["limit"]!)!)
         return (
@@ -145,7 +154,7 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
             .object([
                 "id": .string("c-1"), "title": .string(title), "updated_at": .string("v\(version)"),
                 "messages": .array(Array(page)), "has_more": .bool(page.count < earlier.count),
-                "turn_id": .text(turnID),
+                "turn_id": .text(turnID), "open_from": .count(openFrom),
             ])
         )
     }
@@ -157,10 +166,14 @@ final class FakeChatBackend: ChatRequestSender, EventStreamConnection {
         requests.append("GET \(request.url!.path)" + (after.map { " after \($0)" } ?? ""))
         guard isOnline else { throw Offline() }
         guard streamStatus == 200 else { throw EventStreamError.status(streamStatus) }
+        if refusesOldIDs, after != nil { throw EventStreamError.status(410) }
         let (events, continuation) = EventStream.makeStream()
         let stream = Stream(request.url!.pathComponents.dropLast().last!, after, continuation)
         streams.append(stream)
         func number(_ id: String) -> Int { Int(id.split(separator: ":").last!)! }
+        if after == nil, let last = log.last?.number {
+            continuation.yield(.init(name: "turn_replay", data: #"{"last":\#(last)}"#, lastEventID: ""))
+        }
         let log = endsStreams ? log.withTurnEnd : log
         for event in log where after.map({ number(event.lastEventID) > number($0) }) ?? true { stream.send(event) }
         if endsStreams { stream.close() }

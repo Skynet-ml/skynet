@@ -40,7 +40,7 @@ struct ChatApprovalView: View {
             answers
         }
         .chatCard()
-        .onAppear { AccessibilityNotification.Announcement(title).post() }
+        .onAppear { if !card.isOld { AccessibilityNotification.Announcement(title).post() } }
         .task(id: Step(phase: card.phase, note: noteChoice)) {
             isReady = false
             try? await Task.sleep(for: .milliseconds(600))

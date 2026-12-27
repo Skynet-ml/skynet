@@ -20,7 +20,6 @@ extension ChatComposer.Action {
     public var textKey: String {
         switch self {
         case .send, .none: "\(prefix)send"
-        case .check: "\(prefix)check"
         case .steer: "\(prefix)steer"
         case .stop: "\(prefix)stop"
         case .busy: "mobile.common.loading"
@@ -36,8 +35,6 @@ extension ChatComposer.Reason {
         case .uploading: ChatPhrase("\(prefix)reason.uploading")
         case .failedFile: ChatPhrase("\(prefix)reason.failed_file")
         case .filesDuringTurn: ChatPhrase("\(prefix)reason.files_during_turn")
-        case .compacting: ChatPhrase("\(prefix)reason.compacting")
-        case .turnOfAnotherDevice: ChatPhrase("\(prefix)reason.other_device")
         case let .tooLong(limit): ChatPhrase("\(prefix)reason.too_long", limit)
         }
     }
@@ -47,12 +44,9 @@ extension ChatComposer.Notice {
     public var phrase: ChatPhrase {
         switch self {
         case .notConfirmed: ChatPhrase("\(prefix)notice.not_confirmed")
-        case .notFound: ChatPhrase("\(prefix)notice.not_found")
-        case .notSent: ChatPhrase("\(prefix)notice.not_sent")
         case .emptyBalance: ChatPhrase(MoneyNotice.balanceTooLow.rawValue)
         case .newerMessages: ChatPhrase("\(prefix)notice.newer")
         case let .refused(failure): ChatPhrase(failure.textKey)
-        case .sentBefore: ChatPhrase("\(prefix)notice.sent_before")
         case .stopFailed: ChatPhrase("\(prefix)notice.stop_failed")
         case .takeBackFailed: ChatPhrase("\(prefix)notice.take_back_failed")
         case .takeBackNotSure: ChatPhrase("\(prefix)notice.take_back_unsure")
@@ -61,8 +55,6 @@ extension ChatComposer.Notice {
         case .messagesReturned(false): ChatPhrase("\(prefix)notice.returned_unsure")
         case let .tooManyFiles(limit): ChatPhrase("\(prefix)notice.too_many_files", limit)
         case .filesNotSeen: ChatPhrase("\(prefix)notice.files_not_seen")
-        case .nothingToCompact: ChatPhrase("\(prefix)notice.nothing_to_compact")
-        case .compactFailed: ChatPhrase("\(prefix)notice.compact_failed")
         case let .noteTooLong(limit): ChatPhrase("\(prefix)notice.note_too_long", limit)
         }
     }
@@ -70,18 +62,10 @@ extension ChatComposer.Notice {
 
 extension ChatComposer {
     /// What "send again" can cause. The view shows it beside the control, and only while the control is there.
-    public var sendAgainTextKey: String? {
-        guard canSendAgain else { return nil }
-        return action == .check ? "\(prefix)again.new_chat" : "\(prefix)again.steer"
-    }
+    public var sendAgainTextKey: String? { canSendAgain ? "\(prefix)again.steer" : nil }
 
-    /// The notice to show. The words beside "send again" say the same as these two and more.
-    public var shownNotice: Notice? {
-        switch state.notice {
-        case .notConfirmed, .notFound: canSendAgain ? nil : state.notice
-        default: state.notice
-        }
-    }
+    /// The notice to show. The words beside "send again" say the same as this one and more.
+    public var shownNotice: Notice? { canSendAgain && state.notice == .notConfirmed ? nil : state.notice }
 }
 
 extension ChatDraftFile {
