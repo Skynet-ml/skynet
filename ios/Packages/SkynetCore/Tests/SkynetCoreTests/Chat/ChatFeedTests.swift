@@ -175,11 +175,13 @@ import Testing
         #expect(state.content == .loading)
         (state.phase, state.isLoading) = (.failed(.unreachable), false)
         #expect(state.content == .failed(.unreachable))
-        #expect(state.notUpToDate == nil)
+        #expect(state.staleTextKey == nil)
         (state.phase, state.failure) = (.ready, .refused(status: 500, code: nil))
-        #expect(state.notUpToDate?.textKey == "errors.server")
-        #expect(state.notUpToDate?.offersRetry == true)
+        #expect(state.staleTextKey == "errors.server")
         state.isOffline = true
-        #expect(state.notUpToDate?.offersRetry == false)
+        #expect(state.staleTextKey == "errors.network")
+        // The shell's banner says it already.
+        state.hasNetwork = false
+        #expect(state.staleTextKey == nil)
     }
 }

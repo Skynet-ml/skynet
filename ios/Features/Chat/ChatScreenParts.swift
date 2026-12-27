@@ -5,21 +5,17 @@ import SwiftUI
 
 /// The messages above the content: old content, and a change that did not work.
 struct ChatMessages: View {
-    let notUpToDate: ChatNotUpToDate?
+    let staleTextKey: String?
     var noticeKey: String?
     let onRetry: () -> Void
     var onCloseNotice: () -> Void = {}
 
     var body: some View {
         VStack(spacing: SpacingTokens.sm) {
-            if let notUpToDate {
-                let text = Localized.text(notUpToDate.textKey)
-                if notUpToDate.offersRetry {
-                    SkynetBanner(
-                        text, kind: .warning, actionTitle: Localized.text("mobile.common.retry"), action: onRetry)
-                } else {
-                    SkynetBanner(text, kind: .warning)
-                }
+            if let staleTextKey {
+                SkynetBanner(
+                    Localized.text(staleTextKey), kind: .warning,
+                    actionTitle: Localized.text("mobile.common.retry"), action: onRetry)
             }
             if let noticeKey {
                 SkynetBanner(Localized.text(noticeKey), kind: .warning, onClose: onCloseNotice)
@@ -36,6 +32,13 @@ extension View {
     /// Runs `start` while the screen is on top and the app is open, and `stop` when one of them ends.
     func chatWhileOnScreen(start: @escaping () -> Void, stop: @escaping () -> Void) -> some View {
         modifier(ChatWhileOnScreen(start: start, stop: stop))
+    }
+
+    /// Tells a model each change of the phone's network while the screen is on top.
+    func onChatNetworkChange(_ action: @escaping @MainActor (_ isOnline: Bool) -> Void) -> some View {
+        task {
+            for await isOnline in Connectivity.changes() { action(isOnline) }
+        }
     }
 
     /// The look of each row in a chat list.
