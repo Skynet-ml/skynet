@@ -41,6 +41,8 @@ public enum ChatEvent: Sendable, Equatable {
     case turnStats(ChatStats)
     case turnBilled
     case failure(code: String?, message: String?, parameters: [String: ChatJSON])
+    /// The first frame of a join from the turn's start. `ChatFrame.isReplay` tells which frames are old.
+    case turnReplay(last: Int)
     /// The last event of a turn that goes on without its client. The reply is saved and charged.
     case turnEnd
     /// An event of a newer server, or one without a field that it must have.
@@ -54,6 +56,9 @@ public struct ChatFrame: Sendable, Equatable {
     public var event: ChatEvent
     /// The fields of a known event that this version does not know.
     public var unknownFields: [String: ChatJSON]
+    /// The event is older than this client's join of the turn. Show it, but do not act on it again: an approval can
+    /// have its answer already, and a notice was given.
+    public var isReplay = false
 
     /// Read one server-sent event; nil when its data is no JSON object.
     public init?(id: Int?, event name: String, data: String) {
@@ -493,6 +498,8 @@ extension ChatEvent {
             return fields.json("stats")?.object.map { .turnStats(ChatStats($0)) }
         case "turn_billed":
             return .turnBilled
+        case "turn_replay":
+            return fields.int("last").map { .turnReplay(last: $0) }
         case "turn_end":
             return .turnEnd
         case "error":
