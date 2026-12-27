@@ -10,6 +10,7 @@ import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import Depends
@@ -23,7 +24,7 @@ from core.api.errors import DomainError
 from core.api.mcp_mount import _fastmcp_openapi_components, mount_mcp_on_app
 from core.api.model_catalog import CatalogModel
 from core.api.phone_setup import WIZARD_SCREEN_KEY, WIZARD_SESSION_KEY
-from core.api.phone_turn import apply_wizard_patch
+from core.api.phone_turn import PhoneTurn, apply_wizard_patch
 from core.api.routers import desktop_link, models, setup_draft
 from core.api.routers import generalist_agent as agent_mod
 from core.api.routers.agent_tabs import create_agent_tabs_router
@@ -36,13 +37,19 @@ from core.api.routers.saved_secrets import create_saved_secrets_router
 from core.api.routers.wizard import create_wizard_router
 from core.config import settings
 from core.connectors.saved_secrets import SavedSecretStore
-from core.service_gateway.agents.generalist import GITHUB_CREATE_REPO_TOOL
+from core.service_gateway.agents.generalist import (
+    GITHUB_CREATE_REPO_TOOL,
+    ApprovalRegistry,
+    _ApprovalGatedTool,
+    _TurnAuthoringFlag,
+)
 from core.storage.dataset_library import DatasetLibraryStore, PostgresDatasetBlobStore
 from core.storage.models import (
     AgentConversationModel,
     BillingCustomerModel,
     DatasetShareGrantModel,
     JobModel,
+    SetupDraftModel,
     UserModel,
 )
 from core.storage.usage import StorageUsage
@@ -652,37 +659,74 @@ def test_a_restored_draft_counts_its_whole_size(phone: _Phone, monkeypatch: pyte
     assert phone.save(seen).status_code == 413
 
 
+_ROLES_TOOL = "set_column_roles_datasets_column_roles_post"
+
+
 async def _turn(
-    phone: _Phone, *patches: Any, phone_owner: str | None = ALICE, tool: str = "update_wizard_state"
+    phone: _Phone, *patches: Any, phone_owner: str | None = ALICE, tool: str = _ROLES_TOOL
 ) -> list[dict[str, Any]]:
     """Run a chat turn whose tools return wizard patches, and collect the tool results that the client gets.
+
+    Each tool runs in the agent's own wrapper. The model must read the same ``setup_draft`` as the client, with
+    a note for each field that was not saved; the note is left out here.
 
     Args:
         phone: The phone whose chat runs.
         *patches: Each a patch, or a function to call between two tools.
         phone_owner: The account of a phone turn, or ``None`` for a web turn.
-        tool: The first tool's name; each later one is ``update_wizard_state``.
+        tool: The first tool's name; each later one is the tool that sets column roles.
 
     Returns:
         The results.
     """
+    store, chat = phone.setup.api.store, _CHAT["conversation_id"]
+    turn = PhoneTurn(store, phone_owner, chat) if phone_owner else None
+    flag = _TurnAuthoringFlag()
+    flag.save_setup = turn.save if turn else None
+    events: list[dict[str, Any]] = []
+    read: list[dict[str, Any]] = []
 
     async def source() -> Any:
-        """Yield one write tool for each patch."""
+        """Run one write tool for each patch and yield its events."""
         for number, patch in enumerate(patches):
             if callable(patch):
                 await asyncio.to_thread(patch)
                 continue
-            data = {"id": f"t{number}", "tool": "update_wizard_state" if number else tool}
-            yield {"event": "tool_start", "data": {**data, "arguments": {}}}
-            yield {"event": "tool_end", "data": {**data, "status": "ok", "result": {"wizard_state": patch}}}
+            func = AsyncMock(return_value=json.dumps({"wizard_state": patch}))
+            name = _ROLES_TOOL if number else tool
+            wrapped_tool = _ApprovalGatedTool(
+                func, name, "full_access", ApprovalRegistry(), events.append, asyncio.get_running_loop(), None, {}, flag
+            )
+            call = asyncio.create_task(wrapped_tool._async_body())
+            try:
+                while not call.done() or events:
+                    while events:
+                        yield events.pop(0)
+                    await asyncio.sleep(0.001)
+                read.append(json.loads(await call))
+            finally:
+                call.cancel()
         yield {"event": "done", "data": {"assistant_message": "ok"}}
 
-    store, chat = phone.setup.api.store, _CHAT["conversation_id"]
     wrapped = agent_mod._wrap_with_persistence(
-        source(), job_store=store, title="t", phone_owner=phone_owner, conversation_id=chat
+        source(), job_store=store, title="t", phone_turn=turn, conversation_id=chat
     )
-    return [event["data"]["result"] async for event in wrapped if event["event"] == "tool_end"]
+    shown = [event["data"]["result"] async for event in wrapped if event["event"] == "tool_end"]
+    for result in shown:
+        # Only the chat's card shows the old values.
+        result.pop("previous", None)
+    assert read == shown
+    for result in shown:
+        saved = result.get("setup_draft", {})
+        assert ("skipped" in saved) is ("note" in saved)
+        saved.pop("note", None)
+    return shown
+
+
+def _unsaved(patch: dict[str, Any], reason: str, revision: int, **more: str) -> list[dict[str, Any]]:
+    """Give the result of a turn whose one patch was not saved."""
+    saved = {"revision": revision, "fields": [], "skipped": list(patch), "reason": reason, **more}
+    return [{"wizard_state": patch, "setup_draft": saved}]
 
 
 @pytest.fixture
@@ -751,8 +795,7 @@ async def test_an_open_page_keeps_its_setup_during_a_phone_turn(phone: _Phone) -
     revision = phone.store(_web_state())
     page = {**_CHAT, "writer": "page-1"}
     assert phone.client.post(f"{_DRAFT}/lock", json=page, headers=phone.other).json()["held"] is True
-    results = await _turn(phone, _PATCH)
-    assert results == [{"wizard_state": _PATCH}]
+    assert await _turn(phone, _PATCH) == _unsaved(_PATCH, "locked", revision)
     row = phone.setup.row_of("phone-chat", ALICE)
     assert (row.revision, row.lock_client_id) == (revision, "page-1")
 
@@ -829,7 +872,7 @@ async def test_a_phone_turn_saves_nothing_beside_a_web_turn(phone: _Phone) -> No
     """The agent's save of a phone turn also waits for the web turn's page, and neither turn frees the other's lease."""
     revision = phone.store(_state())
     setup_draft.hold_agent_setup_lock(phone.setup.engine, "phone-chat", 60)
-    assert await _turn(phone, _PATCH) == [{"wizard_state": _PATCH}]
+    assert await _turn(phone, _PATCH) == _unsaved(_PATCH, "locked", revision)
     row = phone.setup.row_of("phone-chat", ALICE)
     assert (row.revision, row.lock_client_id) == (revision, setup_draft.AGENT_CLIENT_ID)
     setup_draft.release_agent_setup_lock(phone.setup.engine, "phone-chat")
@@ -845,7 +888,8 @@ async def test_a_web_turn_saves_nothing_on_the_server(phone: _Phone) -> None:
     """The page of a web or Mac turn applies the patch itself, so its answer and draft stay as before."""
     assert await _turn(phone, _PATCH, phone_owner=None) == [{"wizard_state": _PATCH}]
     # A guest's turn in another person's chat writes no draft of the owner.
-    assert await _turn(phone, _PATCH, phone_owner="bob") == [{"wizard_state": _PATCH}]
+    refused = _unsaved(_PATCH, "refused", 0, code="agent.conversation.not_found")
+    assert await _turn(phone, _PATCH, phone_owner="bob") == refused
     assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
 
 
@@ -881,7 +925,7 @@ async def test_a_submit_during_the_turn_is_not_undone_by_a_later_write(phone: _P
         )
 
     results = await _turn(phone, *before, delete, {"task_background": "Later."})
-    assert "setup_draft" not in results[-1]
+    assert results[-1]["setup_draft"]["reason"] == "submitted"
     assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
 
 
@@ -906,7 +950,7 @@ async def test_a_phone_submits_during_its_turn(phone: _Phone) -> None:
     results = await _turn(phone, _PATCH, {"metric_code": code}, files, submit, {"task_background": "Later."})
     assert (answers[0].status_code, _code(answers[0])) == (409, "wizard.setup_draft.changed")
     assert answers[1].status_code == 201, answers[1].text
-    assert "setup_draft" not in results[-1]
+    assert results[-1]["setup_draft"]["reason"] == "submitted"
     assert phone.call("GET", _DRAFT, params=_CHAT).json()["draft"] is None
 
 
@@ -923,14 +967,14 @@ def test_a_phone_cannot_name_itself_as_a_page(phone: _Phone) -> None:
 
 @pytest.mark.usefixtures("no_embed")
 async def test_a_failed_save_does_not_stop_the_turn(phone: _Phone, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The phone still gets the patch, with no mark that the server saved it."""
+    """The model and the phone still get the patch, with the mark that nothing was saved."""
 
     def fail(*_args: Any, **_kwargs: Any) -> None:
         """Lose the database."""
         raise RuntimeError("database gone")
 
-    monkeypatch.setattr(agent_mod, "save_turn_patch", fail)
-    assert await _turn(phone, _PATCH) == [{"wizard_state": _PATCH}]
+    monkeypatch.setattr(phone_turn, "save_turn_patch", fail)
+    assert await _turn(phone, _PATCH) == _unsaved(_PATCH, "failed", 0)
 
 
 def test_a_new_source_drops_the_files_of_the_old_one() -> None:
@@ -1073,6 +1117,8 @@ async def test_a_refused_save_names_each_field(phone: _Phone, monkeypatch: pytes
         "revision": 1,
         "fields": [],
         "skipped": ["task_background", "input_fields"],
+        "reason": "refused",
+        "code": "wizard.setup_draft.too_large",
     }
     assert _stored(phone)["task"]["background"] == "first"
 
@@ -1141,7 +1187,8 @@ async def test_a_run_start_in_a_phone_turn_leaves_an_open_page_alone(phone: _Pho
     revision = phone.store(_web_state()) if stored else 0
     page = {**_CHAT, "writer": "page-1"}
     assert phone.client.post(f"{_DRAFT}/lock", json=page, headers=phone.other).json()["held"] is True
-    assert await _turn(phone, {}, _PATCH, tool="start_optimization") == [{"wizard_state": {}}, {"wizard_state": _PATCH}]
+    results = await _turn(phone, {}, _PATCH, tool="start_optimization")
+    assert results == [{"wizard_state": {}}, *_unsaved(_PATCH, "locked", revision)]
     row = phone.setup.row_of("phone-chat", ALICE)
     assert (row.revision, row.lock_client_id) == (revision, "page-1")
     saved = phone.client.put(
@@ -1212,10 +1259,61 @@ async def test_the_end_of_one_phone_turn_does_not_stop_another(phone: _Phone) ->
         ["task_background"],
     ]
     assert seen["page"]["held"] is True
-    assert "setup_draft" not in results[2]
+    assert results[2]["setup_draft"]["reason"] == "locked"
     state = _stored(phone)
     assert (state["task"]["background"], state["meta"]["description"]) == ("First.", "Second.")
     assert phone.setup.row_of("phone-chat", ALICE).lock_client_id == "page-1"
+
+
+@pytest.mark.usefixtures("no_embed")
+async def test_a_running_submit_is_the_reason_of_an_unsaved_patch(phone: _Phone) -> None:
+    """The agent learns that the setup starts a run, not that a window is open."""
+    revision = phone.store(_state())
+    with Session(phone.setup.engine) as session:
+        setup_draft._take_lease(session, ALICE, "phone-chat", "submit:1", 60, take_over=False)
+        session.commit()
+    assert await _turn(phone, _PATCH) == _unsaved(_PATCH, "submitting", revision)
+
+
+async def test_a_turn_with_no_own_chat_saves_nothing(phone: _Phone) -> None:
+    """A guest's turn names no chat, so its agent learns that nothing was saved, and no lease is taken."""
+    turn = PhoneTurn(phone.setup.api.store, ALICE, None)
+    turn.start()
+    turn.hold()
+    saved = await turn.save(_PATCH)
+    turn.release()
+    assert saved is not None
+    assert (saved["reason"], saved["code"]) == ("refused", "agent.conversation.not_found")
+    assert await turn.save({"screen_notes": []}) is None
+    with Session(phone.setup.engine) as session:
+        assert session.get(SetupDraftModel, (ALICE, "phone-chat")) is None
+
+
+async def test_the_agent_can_write_an_unsaved_field_again(phone: _Phone) -> None:
+    """A field that the setup does not hold is no "no change", and a saved one still is."""
+    phone.store(_state())
+    lock = {**_CHAT, "writer": "page-1"}
+    phone.client.post(f"{_DRAFT}/lock", json=lock, headers=phone.other)
+    flag = _TurnAuthoringFlag()
+    flag.save_setup = PhoneTurn(phone.setup.api.store, ALICE, "phone-chat").save
+    patch = {"task_objective": "Faster.", "repository": "example/other", "job_name": "Run"}
+    func = AsyncMock(return_value=json.dumps({"wizard_state": patch}))
+    loop = asyncio.get_running_loop()
+    tool = _ApprovalGatedTool(
+        func, "update_wizard_state", "full_access", ApprovalRegistry(), lambda _event: None, loop, None, {}, flag
+    )
+    first = json.loads(await tool._async_body(**patch))
+    assert (first["setup_draft"]["reason"], flag.wizard_patch) == ("locked", {})
+    assert (flag.source_changed, flag.job_named) == (False, False)
+    with Session(phone.setup.engine) as session:
+        row = session.get(SetupDraftModel, (ALICE, "phone-chat"))
+        assert row is not None
+        row.lock_client_id = None
+        session.commit()
+    second = json.loads(await tool._async_body(**patch))
+    assert second["setup_draft"]["fields"] == list(patch)
+    assert (flag.wizard_patch, flag.source_changed, flag.job_named) == (patch, True, True)
+    assert "No change" in await tool._async_body(**patch)
 
 
 @pytest.mark.usefixtures("no_embed")
@@ -1227,7 +1325,7 @@ async def test_a_turn_that_is_cancelled_in_a_save_leaves_no_agent_lease(
     if holder:
         phone.call("POST", f"{_DRAFT}/lock", json={**_CHAT, "writer": holder})
     running, go_on, ended = threading.Event(), threading.Event(), threading.Event()
-    real = agent_mod.save_turn_patch
+    real = phone_turn.save_turn_patch
 
     def slow(*args: Any, **kwargs: Any) -> Any:
         """Save only after the turn was cancelled."""
@@ -1238,7 +1336,7 @@ async def test_a_turn_that_is_cancelled_in_a_save_leaves_no_agent_lease(
         finally:
             ended.set()
 
-    monkeypatch.setattr(agent_mod, "save_turn_patch", slow)
+    monkeypatch.setattr(phone_turn, "save_turn_patch", slow)
     task = asyncio.create_task(_turn(phone, _PATCH))
     assert await asyncio.to_thread(running.wait, 10)
     task.cancel()

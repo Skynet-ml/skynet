@@ -26,10 +26,10 @@ calls a tool in ``SETUP_DRAFT_WRITE_TOOLS`` holds the lease under
 ``AGENT_CLIENT_ID`` until the turn ends, and a page cannot take it over. A
 phone's turn, which saves its setup on the server, holds it under
 ``PHONE_TURN_CLIENT_ID``, and only then may the phone save beside the turn, or
-a client submit the revision that the person reviewed. It takes only a free lease, so an open page keeps its unsaved edits. A
-submit on the server (``setup_draft_request``) holds the lease while it starts
-the run, and no other client takes it over. The revision check stays as the
-backstop.
+a client submit the revision that the person reviewed. It takes only a free
+lease, so an open page keeps its unsaved edits. A submit on the server
+(``setup_draft_request``) holds the lease while it starts the run, and no other
+client takes it over. The revision check stays as the backstop.
 """
 
 from __future__ import annotations

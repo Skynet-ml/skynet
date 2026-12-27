@@ -25,12 +25,24 @@ Readers:
 
 The agent's tools return a `wizard_state` patch. In a web or Mac chat, the open
 page applies the patch and saves the draft. In a phone chat, the server applies
-it to the stored draft (`backend/core/api/phone_turn.py`). The tool result then
-has `setup_draft` with the new `revision` and the saved `fields`. `skipped` names
-each setup field that the server did not save. The result has
-no `setup_draft` when an open page or a web or Mac turn holds the edit lease,
-because that page keeps its own setup. A phone turn never takes the lease from
-such a page. Its `start_optimization` then answers
+it to the stored draft (`backend/core/api/phone_turn.py`) before the agent reads
+the tool result. The agent and the app get the same `setup_draft`:
+
+- `revision`: the draft's revision, or 0 when the server could not read it.
+- `fields`: the saved fields.
+- `skipped`: each setup field that the server did not save. Absent when it saved
+  all of them.
+- `reason`: only when the server saved no field, for one of these reasons.
+  - `locked`: an open page or a web or Mac turn holds the edit lease. That page
+    keeps its own setup.
+  - `submitting`: a submit starts the run now.
+  - `submitted`: the setup became a run during this turn.
+  - `refused`: the server refused the save. `code` has the error code.
+  - `failed`: the save failed.
+- `note`: English text for the agent, with `skipped`. An app does not show it.
+
+A result with no setup field has no `setup_draft`. A phone turn never takes the
+lease from a page. While such a page has the lease, `start_optimization` answers
 `wizard.setup_draft.locked` (409) in place of a new or cloned setup.
 
 - A phone can also save the patch itself. A save from an old revision changes

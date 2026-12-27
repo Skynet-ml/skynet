@@ -2,8 +2,9 @@
 
 ``update_wizard_state`` and the file tools only return a ``wizard_state``
 patch. The open wizard page of a web or Mac turn applies it and saves the
-draft. A phone chat can run with no page open, so the server applies the patch
-to the chat's draft when the tool ends.
+draft. A phone chat can run with no page open, so the turn's tool wrapper calls
+:meth:`PhoneTurn.save` before the model reads the result. The model and the app
+then get the same ``setup_draft``, which names what the draft does not hold.
 
 Each save is one locked read, change and write of the current draft. It leaves
 the setup to an open page that holds the edit lease, to a web or Mac turn, whose
@@ -18,8 +19,10 @@ see that folder, and a run of the Mac app acts on it.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -42,9 +45,12 @@ from .routers.agent_tabs import _OPTIMIZER_CHOICES, draft_wizard_state, initial_
 from .routers.setup_draft import (
     AGENT_SETUP_LEASE_SECONDS,
     PHONE_TURN_CLIENT_ID,
+    SUBMIT_CLIENT_PREFIX,
     _holder,
+    hold_agent_setup_lock,
     keeps_own_setup,
     load_chat_setup_draft,
+    release_agent_setup_lock,
     save_chat_setup_draft,
 )
 
@@ -102,6 +108,44 @@ _NOT_SETUP = frozenset(
 )
 
 
+# What ``setup_draft`` tells the agent, by its ``reason``. The app shows its own text.
+_SKIPPED_NOTE = "The setup does not hold the fields in `skipped`. Tell the person, and do not say that they are saved."
+_REASON_NOTES = {
+    "locked": "Another open window or turn edits this setup, so nothing was saved. ",
+    "submitting": "This setup is starting a run now, so nothing was saved. ",
+    "submitted": "This setup became a run during this turn, so nothing was saved. ",
+    "refused": "The server refused the save, so nothing was saved. ",
+    "failed": "The save failed, so nothing was saved. ",
+}
+
+
+def _answer(
+    revision: int, fields: list[str], skipped: list[str], reason: str | None = None, code: str | None = None
+) -> dict[str, Any]:
+    """Build the ``setup_draft`` of a tool result.
+
+    Args:
+        revision: The draft's revision, or 0 when the server could not read it.
+        fields: The saved patch keys.
+        skipped: The setup keys that were not saved.
+        reason: A key of ``_REASON_NOTES`` when nothing was saved for that reason.
+        code: The error code of a refusal.
+
+    Returns:
+        ``revision`` and ``fields``, with ``skipped`` and ``note`` when a key
+        was not saved, and ``reason`` and ``code`` when the save has them.
+    """
+    answer: dict[str, Any] = {"revision": revision, "fields": fields}
+    if skipped:
+        answer |= {"skipped": skipped, "note": _REASON_NOTES.get(reason or "", "") + _SKIPPED_NOTE}
+    return answer | {name: value for name, value in (("reason", reason), ("code", code)) if value}
+
+
+def _setup_keys(patch: Mapping[str, Any]) -> list[str]:
+    """Name the keys of a patch that belong in the setup."""
+    return [key for key in patch if key not in _NOT_SETUP]
+
+
 def _patch_source(state: dict[str, Any], *, repository: str | None = None, branch: str | None = None) -> bool:
     """Apply a repository or a branch, as the web form's ``withRepository``, ``withBranch`` and ``withTaskPatch`` do.
 
@@ -150,7 +194,6 @@ def _write_file(workspace: dict[str, Any], path: str, text: str) -> None:
         workspace[_FIXED_FILES[path]] = text
         return
     workspace["files"] = {**(workspace.get("files") or {}), path: text}
-    # A written file is no longer deleted.
     if path in (workspace.get("deleted") or []):
         workspace["deleted"] = [other for other in workspace["deleted"] if other != path]
 
@@ -265,27 +308,23 @@ def deleted_setup_revision(job_store: Any, username: str, conversation_id: str) 
 
 def save_turn_patch(
     job_store: Any, username: str, conversation_id: str, patch: Mapping[str, Any], *, deleted_before: int, lease: bool
-) -> tuple[dict[str, Any] | None, bool]:
+) -> tuple[dict[str, Any], bool]:
     """Apply one tool's patch to the chat's stored draft.
 
     Args:
         job_store: The store that holds the drafts and the storage budget.
         username: The person whose phone runs the turn.
         conversation_id: The chat.
-        patch: The ``wizard_state`` patch of the tool's result.
+        patch: The ``wizard_state`` patch of the tool's result, with at least one setup key.
         deleted_before: :func:`deleted_setup_revision` at the turn's start.
         lease: Whether the turn may take a free edit lease.
 
     Returns:
-        ``{"revision", "fields"}`` of the draft, with ``skipped`` for the setup
-        keys that the server did not save; or ``None`` when an open page, a
-        web or Mac turn or a submit has the setup, the setup became a run in
-        this turn, or the patch has no setup key. Then whether the turn holds
-        the agent's lease.
+        The answer of :func:`_answer`. Then whether this save took or renewed
+        the turn's lease.
 
     Raises:
-        DomainError: 404 when the person does not own the chat. Any other
-            refusal of the save names all setup keys in ``skipped``.
+        DomainError: 404 when the person does not own the chat.
     """
     with Session(job_store.engine) as session:
         lock_setup_draft_row(session, username, conversation_id)
@@ -294,15 +333,15 @@ def save_turn_patch(
         now = datetime.now(UTC)
         holder = _holder(row, now)
         if keeps_own_setup(holder):
-            return None, False
+            reason = "submitting" if (holder or "").startswith(SUBMIT_CLIENT_PREFIX) else "locked"
+            return _answer(row.revision, [], _setup_keys(patch), reason), False
         if row.deleted and (row.deleted_revision or 0) > deleted_before:
-            return None, False
+            return _answer(row.revision, [], _setup_keys(patch), "submitted"), False
         previous = load_chat_setup_draft(session, username, conversation_id)
         stored = (previous or {}).get("values") or {}
         state, fields, skipped = apply_wizard_patch(draft_wizard_state(previous) or initial_wizard_state(), patch)
-        unsaved = {"skipped": skipped} if skipped else {}
         if not fields:
-            return ({"revision": row.revision, "fields": [], **unsaved} if skipped else None), False
+            return _answer(row.revision, [], skipped), False
         kept = json.dumps({"account": username.strip().lower(), "state": state}, separators=(",", ":"))
         values = phone_draft_values({WIZARD_SCREEN_KEY: "task", **stored, WIZARD_SESSION_KEY: kept})
         draft = {
@@ -316,14 +355,109 @@ def save_turn_patch(
             check_phone_draft(values, stored, agent_save=True)
             revision = save_chat_setup_draft(session, username, conversation_id, draft, job_store=job_store)
         except DomainError as error:
-            if error.status_code == 404:
-                raise
             logger.info("The setup patch of a phone turn was not saved: %s", error.code)
             session.rollback()
-            return {"revision": current, "fields": [], "skipped": [*fields, *skipped]}, False
+            return _answer(current, [], [*fields, *skipped], "refused", error.code), False
         held = lease and holder in (None, PHONE_TURN_CLIENT_ID)
         if held:
             row.lock_client_id = PHONE_TURN_CLIENT_ID
             row.lock_expires_at = now + timedelta(seconds=AGENT_SETUP_LEASE_SECONDS)
         session.commit()
-    return {"revision": revision, "fields": fields, **unsaved}, held
+    return _answer(revision, fields, skipped), held
+
+
+class PhoneTurn:
+    """The setup of one turn from a phone: its saves and its edit lease.
+
+    The tools save from the agent's task while the event stream renews and
+    frees the lease. A cancel does not stop their threads, so one lock orders
+    them, and a save after :meth:`release` takes no lease.
+    """
+
+    def __init__(self, job_store: Any, username: str, conversation_id: str | None) -> None:
+        """Bind the turn to its chat.
+
+        Args:
+            job_store: The store that holds the drafts, or ``None``.
+            username: The person whose phone runs the turn.
+            conversation_id: The person's own chat, or ``None`` when the turn has none.
+        """
+        self._job_store = job_store
+        self._username = username
+        self._conversation_id = conversation_id if job_store is not None else None
+        self._lock = threading.Lock()
+        self._closed = False
+        # After a failed read in ``start``, 0 makes a draft that is deleted stay deleted.
+        self._deleted_before = 0
+        self.held = False
+        # Set before a save's thread starts, so a turn that ends then still frees the lease.
+        self.used = False
+
+    def start(self) -> None:
+        """Read the draft's last delete, so no save brings back a setup submitted since; never raise."""
+        if self._conversation_id is None:
+            return
+        try:
+            self._deleted_before = deleted_setup_revision(self._job_store, self._username, self._conversation_id)
+        except Exception:
+            logger.exception("Failed to read the setup draft of a phone turn")
+
+    def hold(self) -> None:
+        """Take a free lease or renew the turn's own, unless the turn released it."""
+        with self._lock:
+            if not self._closed and self._conversation_id is not None:
+                hold_agent_setup_lock(
+                    self._job_store.engine, self._conversation_id, AGENT_SETUP_LEASE_SECONDS, PHONE_TURN_CLIENT_ID
+                )
+
+    def release(self) -> None:
+        """Free the turn's lease; another client's lease stays."""
+        with self._lock:
+            self._closed = True
+            if self._conversation_id is not None:
+                release_agent_setup_lock(self._job_store.engine, self._conversation_id, PHONE_TURN_CLIENT_ID)
+
+    async def save(self, patch: dict[str, Any]) -> dict[str, Any] | None:
+        """Save a tool's patch in the chat's draft, off the event loop; a failed save does not raise.
+
+        Args:
+            patch: The ``wizard_state`` patch.
+
+        Returns:
+            The ``setup_draft`` for the tool's result, or ``None`` for a patch
+            with no setup key.
+        """
+        if not _setup_keys(patch):
+            return None
+        self.used = True
+        return await asyncio.to_thread(self._save, patch)
+
+    def _save(self, patch: dict[str, Any]) -> dict[str, Any]:
+        """Save a patch and keep whether the turn holds the lease.
+
+        Args:
+            patch: The ``wizard_state`` patch.
+
+        Returns:
+            The answer of :func:`_answer`.
+        """
+        try:
+            if self._conversation_id is None:
+                raise DomainError("agent.conversation.not_found", status=404)
+            with self._lock:
+                saved, held = save_turn_patch(
+                    self._job_store,
+                    self._username,
+                    self._conversation_id,
+                    patch,
+                    deleted_before=self._deleted_before,
+                    lease=not self._closed,
+                )
+                self.held = self.held or held
+            return saved
+        except DomainError as error:
+            logger.info("The setup patch of a phone turn was not saved: %s", error.code)
+            return _answer(0, [], _setup_keys(patch), "refused", error.code)
+        except Exception:
+            logger.exception("Failed to save the setup patch of a phone turn")
+            return _answer(0, [], _setup_keys(patch), "failed")

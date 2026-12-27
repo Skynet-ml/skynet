@@ -1830,20 +1830,23 @@ async def test_a_phone_turn_cannot_make_a_schedule(world: _World, monkeypatch: p
 async def test_only_a_phone_turn_saves_the_agents_setup(
     world: _World, monkeypatch: pytest.MonkeyPatch, phone: bool
 ) -> None:
-    """The chat route saves a tool's patch for a phone; the page of any other turn saves it itself (SKY-1718)."""
+    """The chat route gives a phone's tools the save; the page of any other turn saves itself (SKY-1718)."""
 
-    async def turn(**_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+    async def turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         """Write one setup field.
 
         Args:
-            **_kwargs: The agent's arguments.
+            **kwargs: The agent's arguments.
 
         Yields:
             The tool call and the reply's end.
         """
         tool = {"id": "t1", "tool": "update_wizard_state"}
         yield {"event": "tool_start", "data": {**tool, "arguments": {}}}
-        result = {"wizard_state": {"task_objective": "Make it faster."}}
+        result: dict[str, Any] = {"wizard_state": {"task_objective": "Make it faster."}}
+        assert (kwargs["save_setup"] is not None) is phone
+        if phone:
+            result["setup_draft"] = await kwargs["save_setup"](result["wizard_state"])
         yield {"event": "tool_end", "data": {**tool, "status": "ok", "result": result}}
         yield {"event": "done", "data": {"assistant_message": "Hi.", "model": "m"}}
 

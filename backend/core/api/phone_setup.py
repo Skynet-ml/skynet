@@ -357,7 +357,8 @@ def check_phone_patch(patch: Mapping[str, Any]) -> None:
     """Refuse a wizard patch from a phone turn that holds a credential, an endpoint or a staged dataset.
 
     The server cannot save a staged dataset, because the open page reads its
-    rows and columns; the refusal tells the agent. The other parts that a phone may not add have no field in a patch.
+    rows and columns. The other parts that a phone may not add have no field in
+    a patch.
 
     Args:
         patch: The ``wizard_state`` patch of ``POST /wizard/update``.
