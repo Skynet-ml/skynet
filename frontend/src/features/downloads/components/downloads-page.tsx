@@ -111,15 +111,18 @@ function DownloadsContent({ headingId }: { headingId: string }) {
           >
             {msg("downloads.hero")}
           </h1>
-          {release && (
-            <a
-              href={release.url}
-              dir="ltr"
-              className="mt-4 inline-block rounded text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-            >
-              {`v${release.version}`}
-            </a>
-          )}
+          {/* Keeps its height while GitHub answers, so the cards below do not move. */}
+          <div className="mt-4 min-h-5 text-sm">
+            {release && (
+              <a
+                href={release.url}
+                dir="ltr"
+                className="inline-block rounded text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+              >
+                {`v${release.version}`}
+              </a>
+            )}
+          </div>
         </div>
       </section>
       <section id="platforms" className="scroll-mt-20 pb-12 sm:pb-16">
