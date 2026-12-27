@@ -301,6 +301,23 @@ async def test_the_output_goes_on_after_a_reconnect(desk: _Desk) -> None:
     assert (await desk.ask("follow", {"terminal_id": "gone", "position": 0}))["code"] == "not_found"
 
 
+async def test_a_replay_asks_the_view_nothing(desk: _Desk) -> None:
+    """A follow and an open with the id load old output. New output still reaches the view as it is."""
+    opened = await desk.open()
+    terminal_id = opened["terminal_id"]
+    shell = desk.phones._table[terminal_id]
+    shell.feed(b"old\x1b[6n")
+    await desk.output(opened, "old\x1b[6n")
+    again = await desk.ask("follow", {"terminal_id": terminal_id, "position": 0})
+    assert "old" in again["body"]["data"]
+    assert "\x1b[6n" not in again["body"]["data"]
+    size = {"columns": 90, "rows": 24}
+    again = await desk.ask("open", {"terminal_id": terminal_id, "position": 0, **size})
+    assert "\x1b[6n" not in again["body"]["data"]
+    shell.feed(b"new\x1b[c")
+    await desk.output({**again["body"], "data": ""}, "new\x1b[c")
+
+
 async def test_a_quiet_terminal_needs_the_command_key(desk: _Desk) -> None:
     """After 5 minutes ``terminal.follow`` and a new size allow no input. ``terminal.open`` with the id does."""
     opened = await desk.open()
@@ -563,12 +580,13 @@ async def test_the_input_is_in_no_log_table_or_error(
     await desk.type(terminal_id, f"echo {marker}\r")
     await desk.output(opened, marker)
 
-    def broken(_phone: str, _terminal: str, data: str) -> None:
+    def broken(_phone: str, _terminal: str, _shell: str, data: str) -> None:
         """Fail with the input in the error.
 
         Args:
             _phone: The phone.
             _terminal: The terminal.
+            _shell: The shell process.
             data: The input.
 
         Raises:

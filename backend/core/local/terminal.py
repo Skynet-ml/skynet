@@ -417,6 +417,20 @@ class TerminalSession:
         """Return how many bytes of input the running program did not take yet."""
         return self.proc.waiting if isinstance(self.proc, _Console) else len(self.pending)
 
+    def reads_lines(self) -> bool:
+        """Tell whether the kernel collects whole lines now, because no program reads single keys.
+
+        Returns:
+            Always false on Windows and for a terminal that ended.
+        """
+        with self.write_lock:
+            if IS_WINDOWS or self.master is None:
+                return False
+            try:
+                return bool(termios.tcgetattr(self.master)[3] & termios.ICANON)
+            except (OSError, termios.error):
+                return False
+
     def _flush(self) -> None:
         """Send the waiting keys that the pty takes now, and keep the rest.
 

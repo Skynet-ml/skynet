@@ -206,7 +206,7 @@ class Handler(GroupHandler):
                 info = self._phones.unlock(phone_id, terminal_id)
                 self._phones.resize(phone_id, terminal_id, body["columns"], body["rows"])
             context.detail["folder"] = str(info.folder)
-            return self._read(context, terminal_id, body.get("position", 0))
+            return self._read(context, terminal_id, body.get("position", 0), replay=True)
         folder = self._start_folder(context)
         context.detail["folder"] = str(folder)
         with context.commit():
@@ -217,7 +217,7 @@ class Handler(GroupHandler):
         for found in self._phones.terminals(phone_id):
             if found.id == info.id and found.ended is not None:
                 self._ended(found)
-        return self._read(context, info.id, 0)
+        return self._read(context, info.id, 0, replay=False)
 
     def _start_folder(self, context: CommandContext) -> Path:
         """Find the start folder of a new shell.
@@ -253,20 +253,21 @@ class Handler(GroupHandler):
         Returns:
             The result with the output, which goes on in events.
         """
-        return self._read(context, context.body["terminal_id"], context.body["position"])
+        return self._read(context, context.body["terminal_id"], context.body["position"], replay=True)
 
-    def _read(self, context: CommandContext, terminal_id: str, position: int) -> Result:
+    def _read(self, context: CommandContext, terminal_id: str, position: int, *, replay: bool) -> Result:
         """Read the output after a position, and send the later output to this session.
 
         Args:
             context: The command.
             terminal_id: The terminal.
             position: The position that the phone has.
+            replay: Whether the output until now is old for the phone.
 
         Returns:
             The result.
         """
-        out = self._phones.read(context.phone_id, terminal_id, position)
+        out = self._phones.read(context.phone_id, terminal_id, position, replay=replay)
         context.then(partial(self._start_follower, context.session, context.phone_id, terminal_id, out.position))
         return Result(Code.OK, _output(out))
 
@@ -279,9 +280,24 @@ class Handler(GroupHandler):
         Returns:
             The result.
         """
+        body = context.body
         with context.commit():
-            self._phones.input(context.phone_id, context.body["terminal_id"], context.body["data"])
+            self._phones.input(context.phone_id, body["terminal_id"], self._shell(body), body["data"])
         return Result(Code.OK)
+
+    def _shell(self, body: Mapping[str, Any]) -> str:
+        """Name the shell process that the input is for.
+
+        Args:
+            body: The command. Its schema has no ``shell_id`` before the messages of SKY-1733 are here.
+
+        Returns:
+            The id that the phone sent, or else the shell of the terminal.
+        """
+        if "shell_id" in body:
+            return body["shell_id"]
+        found = (info.shell_id for info in self._phones.terminals() if info.id == body["terminal_id"])
+        return next(found, "")
 
     def _resize(self, context: CommandContext) -> Result:
         """Give a terminal a new size.

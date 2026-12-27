@@ -383,6 +383,17 @@ class _Phones(app_terminal.PhoneTerminals):
         """
         return self._table[terminal_id]
 
+    def type(self, phone: str, terminal_id: str, data: str) -> None:
+        """Type into the shell that runs now, as a phone with a new view does.
+
+        Args:
+            phone: The phone.
+            terminal_id: The terminal.
+            data: The keys.
+        """
+        found = self._table.get(terminal_id)
+        self.input(phone, terminal_id, found.shell_id if found else "none", data)
+
     def text(self, phone: str, terminal_id: str) -> str:
         """Return the output that is kept, without a count against the rate limit.
 
@@ -430,7 +441,7 @@ def test_a_phone_types_reads_and_resizes_in_its_folder(phones: _Phones, tmp_path
     """The shell starts in the given folder, and a read goes on from its position with no gap."""
     info = phones.open("phone-1", tmp_path, 91, 31)
     assert (info.folder, info.ended, info.locked) == (tmp_path, None, False)
-    phones.input("phone-1", info.id, "pwd -P; stty size\r")
+    phones.type("phone-1", info.id, "pwd -P; stty size\r")
     assert _wait_until(lambda: "31 91" in phones.text("phone-1", info.id))
     assert str(tmp_path.resolve()) in phones.text("phone-1", info.id).replace("\r\n", "")
     assert ("phone-1", info.id) in phones.signals
@@ -438,7 +449,7 @@ def test_a_phone_types_reads_and_resizes_in_its_folder(phones: _Phones, tmp_path
     first = phones.read("phone-1", info.id)
     assert (first.skipped, first.retry_after, first.position) == (0, 0.0, len(first.data))
     phones.resize("phone-1", info.id, 70, 20)
-    phones.input("phone-1", info.id, "stty size\r")
+    phones.type("phone-1", info.id, "stty size\r")
     assert _wait_until(lambda: "20 70" in phones.text("phone-1", info.id))
     more = phones.read("phone-1", info.id, first.position)
     assert more.skipped == 0
@@ -447,13 +458,81 @@ def test_a_phone_types_reads_and_resizes_in_its_folder(phones: _Phones, tmp_path
     assert first.data not in repr(first)
 
 
+_READ_RAW = """
+import sys, termios, time, tty
+time.sleep(1)
+tty.setraw(0, termios.TCSANOW)
+print("raw", flush=True)
+got = b""
+while not got.endswith(b"!"):
+    got += sys.stdin.buffer.raw.read(65536)
+print(len(got), got[:2], got[-9:], flush=True)
+time.sleep(60)
+"""
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The console of Windows has no such limit")
+def test_a_long_first_line_arrives_whole(phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before the shell reads single keys, the kernel cuts a long line. So it waits, with all input after it.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        monkeypatch: The patcher.
+    """
+    monkeypatch.setattr(app_terminal, "launch", lambda *_a, **_k: ([sys.executable, "-c", _READ_RAW], {}, None))
+    monkeypatch.setattr(app_terminal, "_LINE_BYTES", 1023)
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    phones.type("phone-1", info.id, "ab")
+    # The limit is for the line, not for one message.
+    for _ in range(6):
+        phones.type("phone-1", info.id, "x" * 1000)
+    phones.type("phone-1", info.id, "\r")
+    phones.type("phone-1", info.id, "second")
+    assert _wait_until(lambda: "raw" in shell.output)
+    # A program that reads single keys gets each one, also an interrupt and what is before it.
+    assert _wait_until(lambda: shell.waiting_input() == 0)
+    phones.type("phone-1", info.id, "z\x03!")
+    assert _wait_until(lambda: "6012" in shell.output.partition("raw")[2])
+    assert "6012 b'ab' b'secondz\\x03!'" in shell.output
+    assert shell.waiting_input() == 0
+
+
+@pytest.mark.skipif(IS_WINDOWS, reason="The console of Windows has no such limit")
+def test_an_interrupt_drops_a_line_that_waits(phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ctrl+C works at once, as it does in a terminal, and the held line never runs.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        monkeypatch: The patcher.
+    """
+    monkeypatch.setattr(app_terminal, "launch", lambda *_a, **_k: (["/bin/sh"], {}, None))
+    monkeypatch.setattr(app_terminal, "_LINE_BYTES", 1023)
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    phones.type("phone-1", info.id, "stty icanon isig; cat\r")
+    assert _wait_until(lambda: "cat" in shell.output)
+    time.sleep(0.5)
+    phones.type("phone-1", info.id, "echo he''ld " + "x" * 2000 + "\r")
+    assert shell.waiting_input() > 2000
+    phones.type("phone-1", info.id, "y\x03")
+    assert _wait_until(lambda: "\n" in shell.output.partition("^C")[2])
+    time.sleep(0.3)
+    phones.type("phone-1", info.id, "echo af''ter\r")
+    assert _wait_until(lambda: "after" in shell.output)
+    assert shell.waiting_input() == 0
+    assert "held" not in shell.output
+
+
 def test_a_phone_reaches_only_its_own_terminals(phones: _Phones, chat: str, tmp_path: Path) -> None:
     """Another phone's terminal, a desk shell and a missing one all give the same answer."""
     desk = app_terminal.ensure(chat)
     mine = phones.open("phone-1", tmp_path, 80, 24)
     for terminal_id in (mine.id, desk.id, chat, "gone"):
         _phone_error("not_found", lambda id=terminal_id: phones.read("phone-2", id))
-        _phone_error("not_found", lambda id=terminal_id: phones.input("phone-2", id, "x"))
+        _phone_error("not_found", lambda id=terminal_id: phones.type("phone-2", id, "x"))
         _phone_error("not_found", lambda id=terminal_id: phones.resize("phone-2", id, 80, 24))
         _phone_error("not_found", lambda id=terminal_id: phones.unlock("phone-2", id))
         _phone_error("not_found", lambda id=terminal_id: phones.end("phone-2", id))
@@ -494,7 +573,7 @@ def test_no_route_of_the_agent_or_the_desk_reaches_a_phone_terminal(
         monkeypatch: The patcher.
     """
     info = phones.open("phone-1", tmp_path, 80, 24)
-    phones.input("phone-1", info.id, "echo pho''ne-secret\r")
+    phones.type("phone-1", info.id, "echo pho''ne-secret\r")
     assert _wait_until(lambda: "phone-secret" in phones.text("phone-1", info.id))
     before = phones.text("phone-1", info.id)
     # The worst case: a user who owns a chat with this id.
@@ -556,9 +635,9 @@ def test_input_has_a_limit_in_bytes(phones: _Phones, tmp_path: Path, monkeypatch
     typed: list[str] = []
     monkeypatch.setattr(phones.shell(info.id), "write", typed.append)
     full = "ש" * (8 * 1024)
-    phones.input("phone-1", info.id, full)
-    _phone_error("input_too_large", lambda: phones.input("phone-1", info.id, full + "x"))
-    _phone_error("bad_input", lambda: phones.input("phone-1", info.id, "\ud800"))
+    phones.type("phone-1", info.id, full)
+    _phone_error("input_too_large", lambda: phones.type("phone-1", info.id, full + "x"))
+    _phone_error("bad_input", lambda: phones.type("phone-1", info.id, "\ud800"))
     assert typed == [full]
 
 
@@ -566,21 +645,21 @@ def test_input_that_no_program_reads_has_a_limit(phones: _Phones, tmp_path: Path
     """The waiting keys do not fill the memory, and refused input does not keep the terminal open."""
     info = phones.open("phone-1", tmp_path, 80, 24)
     shell = phones.shell(info.id)
-    phones.input("phone-1", info.id, "stty raw -echo; echo re''ady; exec sleep 60\r")
+    phones.type("phone-1", info.id, "stty raw -echo; echo re''ady; exec sleep 60\r")
     assert _wait_until(lambda: "ready" in shell.output)
     full = "x" * app_terminal.PHONE_INPUT_BYTES
     sent = 0
     with pytest.raises(app_terminal.PhoneTerminalError) as refused:
         for _ in range(100):
-            phones.input("phone-1", info.id, full)
+            phones.type("phone-1", info.id, full)
             sent += 1
     assert refused.value.code == "busy"
     assert 15 <= sent < 40
     assert len(shell.pending) <= app_terminal.PHONE_WAITING_BYTES
     phones.now += 299
-    _phone_error("busy", lambda: phones.input("phone-1", info.id, full))
+    _phone_error("busy", lambda: phones.type("phone-1", info.id, full))
     phones.now += 1
-    _phone_error("locked", lambda: phones.input("phone-1", info.id, "x"))
+    _phone_error("locked", lambda: phones.type("phone-1", info.id, "x"))
 
 
 @pytest.mark.parametrize("size", [(1, 24), (80, 1), (501, 24), (80, 301), (-1, 24)])
@@ -617,6 +696,191 @@ def test_a_flood_is_skipped_with_a_count_and_the_last_output_arrives(phones: _Ph
         again = phones.read("phone-1", info.id, since)
         assert (again.data, again.position) == (out.data, out.position)
         assert again.skipped == out.position - 40_000
+
+
+def test_input_for_an_older_shell_is_refused(phones: _Phones, tmp_path: Path) -> None:
+    """The state and the output name the shell process, and the input must name the same one."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    assert phones.read("phone-1", info.id).terminal.shell_id == info.shell_id
+    other = phones.open("phone-1", tmp_path, 80, 24)
+    assert len({info.id, info.shell_id, other.id, other.shell_id}) == 4
+    for shell_id in (other.shell_id, info.id, ""):
+        _phone_error("other_shell", lambda old=shell_id: phones.input("phone-1", info.id, old, "echo ol''d\r"))
+    phones.input("phone-1", info.id, info.shell_id, "echo ne''w\r")
+    assert _wait_until(lambda: "new" in phones.text("phone-1", info.id))
+    assert "old" not in phones.text("phone-1", info.id)
+
+
+_QUERIES = [
+    "\x1b[6n",
+    "\x1b[?6n",
+    "\x9b5n",
+    "\x1b[?996n",
+    "\x1b[c",
+    "\x1b[0c",
+    "\x1b[>c",
+    "\x1b[=0c",
+    "\x1bZ",
+    "\x1b[?2026$p",
+    "\x1b[4$p",
+    "\x1b[>q",
+    "\x1b[>0q",
+    "\x1b[?u",
+    "\x1b[14t",
+    "\x1b[14;2t",
+    "\x1b[18t",
+    "\x1b[21t",
+    "\x1b[x",
+    "\x1b[1;1;1;1;1;1*y",
+    "\x1b[1$w",
+    "\x1b[?1;1;0S",
+    "\x1bP$qm\x1b\\",
+    "\x1bP+q544e\x1b\\",
+    "\x90$qr\x9c",
+    "\x1b]10;?\x07",
+    "\x1b]11;?\x1b\\",
+    "\x9d12;?\x9c",
+    "\x1b]4;1;?;2;?\x07",
+    "\x1b]52;c;?\x07",
+    "\x1b]21;foreground=?\x07",
+    "\x1b]1337;ReportCellSize\x07",
+    "\x1b_Gi=1,a=q;AAAA\x1b\\",
+    "\x05",
+    # Ended by the start of another sequence, and with a control character in it.
+    "\x1b]10;?\x1b[0m",
+    "\x1b[6\x00n",
+]
+
+
+@pytest.mark.parametrize("query", _QUERIES)
+def test_a_replay_has_no_question_to_the_view(phones: _Phones, tmp_path: Path, query: str) -> None:
+    """The view would type its answer into the shell. The program that asked got its answer long ago, or it ended.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        query: A sequence that a terminal answers.
+    """
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    shell.feed(f"a{query}\x1b[31mb".encode())
+    phones.now += 1
+
+    live = phones.read("phone-1", info.id, since)
+    again = phones.read("phone-1", info.id, since, replay=True)
+
+    assert live.data == f"a{query}\x1b[31mb"
+    text = again.data.replace("\x00", "")
+    assert text in ("a\x1b[31mb", "a\x1b[0m\x1b[31mb")
+    # The phone can still count the position from the length.
+    assert (again.position, len(again.data)) == (live.position, len(live.data))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\x1b[1;31mred\x1b[0m",
+        "\x1b[2 q\x1b[?25l\x1b[?1049h\x1b[22;0;0t\x1b[!p",
+        "\x1b[>1u\x1b[<u\x1b[>4;1m\x1b[>4n",
+        "\x1b]0;what is this?\x07",
+        "\x1b]8;;https://x.test/?a=1\x1b\\link\x1b]8;;\x1b\\",
+        "\x1b]11;#ffffff\x07\x1b]52;c;aGk=\x07",
+        "\x1bPq#0;2;0;0;0\x1b\\",
+        "[6n 5c ?u",
+    ],
+)
+def test_a_replay_keeps_what_is_no_question(phones: _Phones, tmp_path: Path, text: str) -> None:
+    """Colors, titles, links, images and modes stay.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        text: The output.
+    """
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    shell.feed(text.encode())
+    assert phones.read("phone-1", info.id, since, replay=True).data == text
+
+
+def test_a_hostile_output_costs_little_time() -> None:
+    """No output makes the search for questions, or for the end of a sequence, slow."""
+    for text in ("\x1b[\x00", "\x1b[1;", "\x9d", "\x9d;?", "\x9fG", "\x9fa=", "\x90$q", "\x1b\x00", "\x1b[?6"):
+        for full in (text * (40_000 // len(text)), text[:2] + text[-1] * 40_000):
+            started = time.monotonic()
+            app_terminal._QUERY.sub("", full)
+            app_terminal._Modes().advance(full, to_end=True)
+            assert time.monotonic() - started < 1, repr(text)
+
+
+def test_the_rest_of_a_replay_has_no_question(phones: _Phones, tmp_path: Path) -> None:
+    """The rate limit cuts a replay, and a slow phone reads late. Only new output is live."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    since = phones.read("phone-1", info.id).position
+    phones.now += 1
+    shell.sent = 256 * 1024 - 3
+    shell.window = phones.now
+    shell.feed(b"abcdef\x1b[6nold")
+    first = phones.read("phone-1", info.id, since, replay=True)
+    assert (first.data, first.retry_after > 0) == ("abc", True)
+    shell.feed(b"\x1b[6nnew")
+    phones.now += 1
+    rest = phones.read("phone-1", info.id, first.position)
+    assert rest.data.replace("\x00", "") == "defold\x1b[6nnew"
+    # After a gap, nobody knows which program still waits.
+    shell.feed(b"x" * 40_000 + b"\x1b[6nend")
+    gap = phones.read("phone-1", info.id, rest.position)
+    assert gap.skipped > 0
+    assert gap.data.replace("\x00", "").endswith("xend")
+
+
+@pytest.mark.parametrize(
+    "sequence",
+    [
+        "\x1b[38;5;200m",
+        "\x1b]0;a title\x07",
+        "\x1b]8;;http://x\x1b\\",
+        "\x1bPq#0\x1b\\",
+        "\x1b(B",
+        "\x9b31m",
+        "\x1b]0;a\x1b[31m",
+    ],
+)
+def test_the_data_never_ends_in_an_escape_sequence(phones: _Phones, tmp_path: Path, sequence: str) -> None:
+    """The rate limit and a late write of the program can cut anywhere. The sequence comes whole in the next part.
+
+    Args:
+        phones: The phone terminals.
+        tmp_path: The start folder.
+        sequence: The sequence at the cut.
+    """
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    shell = phones.shell(info.id)
+    assert _wait_until(lambda: bool(shell.output))
+    for cut in range(1, len(sequence)):
+        since = phones.read("phone-1", info.id, 0).position
+        phones.now += 1
+        shell.feed(f"a{sequence[:cut]}".encode())
+        part = phones.read("phone-1", info.id, since)
+        assert (part.data, part.position, part.retry_after) == ("a", since + 1, 0)
+        assert phones.read("phone-1", info.id, part.position).data == ""
+        shell.feed(f"{sequence[cut:]}b".encode())
+        assert phones.read("phone-1", info.id, part.position).data == f"{sequence}b"
+
+        since = phones.read("phone-1", info.id, 0).position
+        phones.now += 1
+        shell.window, shell.sent = phones.now, 256 * 1024 - 1 - len(sequence[:cut].encode())
+        shell.feed(f"a{sequence}b".encode())
+        part = phones.read("phone-1", info.id, since)
+        assert (part.data, part.position, part.retry_after > 0) == ("a", since + 1, True)
+        phones.now += 1
+        assert phones.read("phone-1", info.id, part.position).data == f"{sequence}b"
 
 
 def _gap(phones: _Phones, tmp_path: Path, *parts: str, tail: str = "end") -> app_terminal.PhoneOutput:
@@ -803,7 +1067,7 @@ def test_new_output_gives_one_signal_until_the_next_read(phones: _Phones, tmp_pa
 
     phones.on_output = broken
     phones.read("phone-1", info.id)
-    phones.input("phone-1", info.id, "echo go''es-on\r")
+    phones.type("phone-1", info.id, "echo go''es-on\r")
     assert _wait_until(lambda: "goes-on" in shell.output)
 
 
@@ -811,23 +1075,23 @@ def test_input_after_five_quiet_minutes_needs_an_unlock(phones: _Phones, tmp_pat
     """A read, a new size and an automatic reply of the view do not keep the terminal open."""
     info = phones.open("phone-1", tmp_path, 80, 24)
     phones.now += 299
-    phones.input("phone-1", info.id, "true\r")
+    phones.type("phone-1", info.id, "true\r")
     phones.now += 299
-    phones.input("phone-1", info.id, "\x1b[12;40R")
+    phones.type("phone-1", info.id, "\x1b[12;40R")
     phones.read("phone-1", info.id)
     phones.resize("phone-1", info.id, 90, 24)
     phones.now += 1
     assert phones.terminals("phone-1")[0].locked
     for data in ("x", "\x1b[12;40R"):
-        _phone_error("locked", lambda data=data: phones.input("phone-1", info.id, data))
+        _phone_error("locked", lambda data=data: phones.type("phone-1", info.id, data))
     # ``terminal.follow`` is this read, and it needs only the device key.
     followed = phones.read("phone-1", info.id, 1)
     assert (followed.terminal.ended, followed.terminal.locked) == (None, True)
-    _phone_error("locked", lambda: phones.input("phone-1", info.id, "x"))
+    _phone_error("locked", lambda: phones.type("phone-1", info.id, "x"))
 
     assert not phones.unlock("phone-1", info.id).locked
     # Ctrl+U takes the reply out of the line.
-    phones.input("phone-1", info.id, "\x15echo ba''ck\r")
+    phones.type("phone-1", info.id, "\x15echo ba''ck\r")
     assert _wait_until(lambda: "back" in phones.text("phone-1", info.id))
 
 
@@ -845,7 +1109,7 @@ def test_a_terminal_ends_after_thirty_minutes_with_no_input(phones: _Phones, tmp
     assert shell.proc is not None
     assert shell.proc.wait(5) is not None
     assert phones.read("phone-1", info.id).terminal.ended == "idle"
-    _phone_error("ended", lambda: phones.input("phone-1", info.id, "x"))
+    _phone_error("ended", lambda: phones.type("phone-1", info.id, "x"))
     phones.now += 300
     phones.sweep()
     _phone_error("not_found", lambda: phones.read("phone-1", info.id))
@@ -897,7 +1161,7 @@ def test_the_sweep_runs_by_itself(phones: _Phones, tmp_path: Path, monkeypatch: 
 @pytest.mark.parametrize(
     ("reason", "readable", "action"),
     [
-        ("shell_ended", True, lambda phones, id: phones.input("phone-1", id, "echo by''e; exit 3\r")),
+        ("shell_ended", True, lambda phones, id: phones.type("phone-1", id, "echo by''e; exit 3\r")),
         ("ended_by_phone", True, lambda phones, id: phones.end("phone-1", id)),
         ("ended_by_desk", True, lambda phones, id: phones.end_from_desk(id)),
         ("phone_removed", False, lambda phones, id: phones.remove_phone("phone-1")),
@@ -974,13 +1238,13 @@ def test_no_log_has_the_input_or_the_output(phones: _Phones, tmp_path: Path, cap
         raise RuntimeError(secret)
 
     phones.on_output = broken
-    phones.input("phone-1", info.id, f"echo {secret}\r")
+    phones.type("phone-1", info.id, f"echo {secret}\r")
     assert _wait_until(lambda: secret in phones.text("phone-1", info.id))
     phones.now += 300
     with pytest.raises(app_terminal.PhoneTerminalError) as locked:
-        phones.input("phone-1", info.id, secret)
+        phones.type("phone-1", info.id, secret)
     with pytest.raises(app_terminal.PhoneTerminalError) as bad:
-        phones.input("phone-1", info.id, secret + "\ud800")
+        phones.type("phone-1", info.id, secret + "\ud800")
     phones.end("phone-1", info.id)
 
     assert "was not reported" in caplog.text
@@ -1243,7 +1507,7 @@ def test_windows_phone_terminal_uses_the_console(tmp_path: Path) -> None:
     console = _FakePty.last
     assert console.started[2] == str(tmp_path)
     assert console.size == (91, 31)
-    phones.input("phone-1", info.id, "dir\r")
+    phones.type("phone-1", info.id, "dir\r")
     _until(lambda: console.written == ["dir\r"])
     phones.resize("phone-1", info.id, 70, 20)
     assert console.size == (70, 20)
@@ -1253,11 +1517,11 @@ def test_windows_phone_terminal_uses_the_console(tmp_path: Path) -> None:
     console.write = lambda keys: (reads.wait(10), write(keys))
     full = "ש" * (app_terminal.PHONE_INPUT_BYTES // 2)
     for _ in range(app_terminal.PHONE_WAITING_BYTES // app_terminal.PHONE_INPUT_BYTES):
-        phones.input("phone-1", info.id, full)
-    _phone_error("busy", lambda: phones.input("phone-1", info.id, "x"))
+        phones.type("phone-1", info.id, full)
+    _phone_error("busy", lambda: phones.type("phone-1", info.id, "x"))
     reads.set()
     _until(lambda: phones.shell(info.id).waiting_input() == 0)
-    phones.input("phone-1", info.id, "x")
+    phones.type("phone-1", info.id, "x")
     console.output.put("שלום\r\n")
     _until(lambda: phones.text("phone-1", info.id) == "שלום\r\n")
     console.end(0)
