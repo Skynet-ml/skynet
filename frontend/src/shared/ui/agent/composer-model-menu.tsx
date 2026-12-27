@@ -506,9 +506,9 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
     },
     all: twoPayers
       ? {
-          label: msg("agent.model_menu.tab_credit"),
+          label: msg(MENU_GROUP_LABELS.credits),
           icon: <Coins aria-hidden className="size-4 shrink-0" />,
-          tip: msg("agent.model_menu.tab_credit_tip"),
+          tip: msg("agent.model_menu.source_managed_tip"),
         }
       : {
           label: msg("agent.model_menu.tab_all"),
@@ -523,7 +523,7 @@ export const ComposerModelMenu = React.memo(function ComposerModelMenu({
     byok: {
       label: msg(twoPayers ? "agent.model_menu.tab_own_keys" : MENU_GROUP_LABELS.byok),
       icon: <Key aria-hidden className="size-4 shrink-0" />,
-      tip: msg(twoPayers ? "agent.model_menu.tab_own_keys_tip" : "agent.model_menu.source_byok_tip"),
+      tip: msg("agent.model_menu.source_byok_tip"),
     },
     free: {
       label: msg("agent.model_menu.tab_free"),
