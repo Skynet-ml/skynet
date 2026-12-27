@@ -75,15 +75,12 @@ targets:
             CFBundleURLSchemes: [$(APP_URL_SCHEME)]
         SkynetAPIHost: $(APP_API_HOST)
         SkynetURLScheme: $(APP_URL_SCHEME)
-<<<<<<< HEAD
         NSLocalNetworkUsageDescription: Skynet connects straight to your computer when both are on the same network.
-=======
         SkynetEnvironment: $(APP_ENVIRONMENT)
         SkynetSentryDSN: $(APP_SENTRY_DSN)
         # The app uses only HTTPS now. The owner must confirm this answer before the first upload,
         # and again before the first build with remote control: that adds end-to-end encryption.
         ITSAppUsesNonExemptEncryption: false
->>>>>>> feat/sky-1723-computer-chat
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
