@@ -1039,7 +1039,7 @@ struct ChatComposerTests {
         composer.add([ChatFile(name: "photo.jpg", kind: .image, data: Self.jpeg)])
         #expect(composer.action == .none(.uploading))
         await chatEventually("stored") { composer.action == .send }
-        composer.add([ChatFile(name: "no\"tes.md", kind: .document, data: Data("# Hi".utf8))])
+        composer.add([ChatFile(name: "no<tes\".md", kind: .document, data: Data("# Hi".utf8))])
         await chatEventually("both") { composer.action == .send }
         await write("Read it", composer)
         let sent = server.sends[0]
@@ -1051,8 +1051,8 @@ struct ChatComposerTests {
                 + "</attached_file>")
         #expect(composer.state.files.isEmpty)
         let upload = String(decoding: server.uploads[1], as: UTF8.self)
-        #expect(upload.contains("name=\"name\"\r\n\r\nno\"tes.md\r\n"))
-        #expect(upload.contains("filename=\"no_tes.md\""))
+        #expect(upload.contains("name=\"name\"\r\n\r\nno<tes.md\r\n"))
+        #expect(upload.contains("filename=\"no<tes.md\""))
         guard case let .user(row)? = composer.chat.state.turnRows.first?.content else {
             Issue.record("no message")
             return
@@ -1182,6 +1182,10 @@ struct ChatComposerTests {
         ([("photo-1", .image), ("photo-1.png", .image)], ["photo-1.jpg", "photo-1-2.jpg"]),
         ([("notes.md", .document), ("Notes.md", .document)], ["notes.md", "Notes-2.md"]),
         ([("Makefile", .document), ("Makefile", .document)], ["Makefile", "Makefile-2"]),
+        // Equal after the cleaning.
+        ([("a\"b.md", .document), ("ab.md", .document), ("x/a\u{7F}b.md", .document)],
+         ["ab.md", "ab-2.md", "ab-3.md"]),
+        ([("\"\"", .document), ("/", .document), ("\n", .image)], ["file", "file-2", "file.jpg"]),
         // The server cuts a name after 200 bytes. A Hebrew letter has two.
         ([(String(repeating: "\u{05D0}", count: 120) + ".md", .document),
           (String(repeating: "\u{05D0}", count: 120) + ".md", .document)],
