@@ -89,7 +89,7 @@ class Box:
         self.sh(f"git add -A && git commit -qm '{message}'")
 
     def origin(self):
-        """Commit all files and push them to a local `origin` with `staging` and `main`, and add a `gh` that logs."""
+        """Commit all files and push them to a local `origin` with `staging` and `main`, and add a fake `gh`."""
         self.commit()
         self.sh(f"git init -q --bare -b staging {self.path / 'origin.git'}")
         self.sh(f"git config url.{self.path / 'origin.git'}.insteadOf {REMOTE}")
