@@ -198,7 +198,9 @@ final class ChatWorkMemo {
         _ message: ChatMessage, _ unknown: [ChatUnknownEvent], _ approvals: Set<String>, _ make: () -> [ChatWork.Item]
     ) -> [ChatWork.Item] {
         let parts = [message.thinking, message.narration]
-        if let items, tools == message.tools, self.parts == parts, self.unknown == unknown, self.approvals == approvals {
+        if let items, tools == message.tools, self.parts == parts, self.unknown == unknown,
+            self.approvals == approvals
+        {
             return items
         }
         let new = make()

@@ -57,26 +57,37 @@ import Testing
         #expect(feed.olderAnchor == "b")
     }
 
-    /// The numbers of a real chat: 100 high on the screen.
     @Test func onlyAMoveUpLeavesTheEnd() {
         var end = ChatEndTracker()
-        end.move(.init(offset: 900, distance: 0))
+        func move(_ offset: Double, content: Double, screen: Double = 100) -> Bool {
+            end.move(.init(offset: offset, screen: screen, content: content))
+        }
+        // The list begins at its top, below the bar, and then goes to its end.
+        #expect(!move(-90, content: 1000))
+        #expect(end.isAtEnd)
+        #expect(!move(900, content: 1000))
         // The answer grows, and then the list follows it.
-        end.move(.init(offset: 900, distance: 300))
+        #expect(!move(900, content: 1300))
+        #expect(!move(1200, content: 1300))
         #expect(end.isAtEnd)
-        end.move(.init(offset: 1200, distance: 0))
+        // The keyboard takes a part of the screen.
+        #expect(move(1200, content: 1300, screen: 40) == false)
+        #expect(move(1100, content: 1300, screen: 80))
         #expect(end.isAtEnd)
-        end.move(.init(offset: 1190, distance: 10))
+        _ = move(1200, content: 1300)
+        // A small move is still at the end.
+        #expect(!move(1190, content: 1300))
         #expect(end.isAtEnd)
-        end.move(.init(offset: 1000, distance: 200))
+        #expect(!move(1000, content: 1300))
         #expect(!end.isAtEnd)
-        // More text, and a move down that does not reach the end.
-        end.move(.init(offset: 1000, distance: 500))
-        end.move(.init(offset: 1300, distance: 200))
+        // More text, the keyboard, and a move down that does not reach the end.
+        #expect(!move(1000, content: 1600))
+        #expect(!move(1000, content: 1600, screen: 60))
+        #expect(!move(1300, content: 1600, screen: 60))
         #expect(!end.isAtEnd)
-        end.move(.init(offset: 1490, distance: 10))
+        _ = move(1490, content: 1600)
         #expect(end.isAtEnd)
-        end.move(.init(offset: 0, distance: 1500))
+        _ = move(0, content: 1600)
         #expect(!end.isAtEnd)
         end.showEnd()
         #expect(end.isAtEnd)
@@ -111,7 +122,7 @@ import Testing
         #expect(call("x_new").kind == nil)
         #expect(call("sh", ["cmd": .string("npm test\nmore")]).target == "npm test")
         #expect(call("sh", ["budget": .integer(1)]).target == nil)
-        #expect(call("sh", ["path": .string(String(repeating: "a", count: 300))]).target?.count == 201)
+        #expect(call("sh", ["path": .string(String(repeating: "a", count: 300))]).target?.count == 81)
     }
 
     @Test func theStartOfTheSandboxIsOneLine() {

@@ -222,7 +222,7 @@ extension ChatToolRow {
     public var target: String? {
         for name in ["path", "file_path", "cmd", "command", "query", "pattern", "url", "task", "title", "name"] {
             guard let line = call.arguments[name]?.string?.split(whereSeparator: \.isNewline).first else { continue }
-            return line.count > 200 ? "\(line.prefix(200))…" : String(line)
+            return line.count > 80 ? "\(line.prefix(80))…" : String(line)
         }
         return nil
     }

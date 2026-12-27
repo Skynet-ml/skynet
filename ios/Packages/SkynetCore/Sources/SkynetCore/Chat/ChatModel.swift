@@ -61,6 +61,13 @@ public final class ChatModel {
         public internal(set) var end = ChatEndFollow()
 
         public var rows: [ChatRow] { earlierRows + turnRows }
+
+        /// For a view that follows the rows on their own, because they change much more often.
+        public var withoutRows: State {
+            var state = self
+            (state.earlierRows, state.turnRows) = ([], [])
+            return state
+        }
     }
 
     public private(set) var state = State() {

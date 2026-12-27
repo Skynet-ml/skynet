@@ -89,17 +89,19 @@ extension ChatRow {
 
 /// Tells whether the feed shows its end, from the numbers of the scroll view.
 ///
-/// New text makes the content higher than the screen for a moment. The person did not move then, so the
-/// feed still counts as at its end. Only a move up leaves the end.
+/// New text makes the content higher than the screen for a moment, and the keyboard makes the screen smaller.
+/// The person did not move then, so the feed still counts as at its end. Only a move up leaves the end.
 public struct ChatEndTracker: Sendable, Equatable {
     public struct Place: Sendable, Equatable {
         /// How far the content is scrolled.
         public var offset: Double
-        /// What lies below the screen.
-        public var distance: Double
+        /// The height of the visible part.
+        public var screen: Double
+        /// The height of the content.
+        public var content: Double
 
-        public init(offset: Double, distance: Double) {
-            (self.offset, self.distance) = (offset, distance)
+        public init(offset: Double, screen: Double, content: Double) {
+            (self.offset, self.screen, self.content) = (offset, screen, content)
         }
     }
 
@@ -107,19 +109,23 @@ public struct ChatEndTracker: Sendable, Equatable {
     static let slack: Double = 60
 
     public private(set) var isAtEnd = true
-    private var offset = 0.0
+    private var last: Place?
 
     public init() {}
 
-    /// The end was put on the screen by the app.
+    /// The app put the end on the screen.
     public mutating func showEnd() { isAtEnd = true }
 
-    public mutating func move(_ place: Place) {
-        if place.distance <= Self.slack {
+    /// Take the new place. True when the app must put the end back on the screen.
+    public mutating func move(_ place: Place) -> Bool {
+        defer { last = place }
+        if place.content - place.offset - place.screen <= Self.slack {
             isAtEnd = true
-        } else if place.offset < offset - 1 {
-            isAtEnd = false
+            return false
         }
-        offset = place.offset
+        guard let last else { return false }
+        let sameSize = abs(place.screen - last.screen) < 1 && abs(place.content - last.content) < 1
+        if sameSize, place.offset < last.offset - 1 { isAtEnd = false }
+        return isAtEnd && abs(place.screen - last.screen) >= 1
     }
 }
