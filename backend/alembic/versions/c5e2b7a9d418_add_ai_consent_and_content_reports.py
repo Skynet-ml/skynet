@@ -1,7 +1,7 @@
 """add ai consent and content reports
 
 Revision ID: c5e2b7a9d418
-Revises: a8c3f1e7d264
+Revises: c2e7b9d4f1a6
 Create Date: 2026-12-27 12:00:00.000000
 
 SKY-1740: ``ai_consent`` holds the consent of an account to send its content
@@ -18,7 +18,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "c5e2b7a9d418"
-down_revision: str | None = "a8c3f1e7d264"
+down_revision: str | None = "c2e7b9d4f1a6"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

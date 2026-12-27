@@ -13,7 +13,9 @@ A leaf module: :mod:`core.api.desktop_auth` and :mod:`core.api.auth` import it.
 from __future__ import annotations
 
 from fastapi import Request
+from sqlalchemy.orm import Session
 
+from ..storage.models import AiConsentModel
 from .errors import DomainError
 
 CLIENT_KIND_DESKTOP = "desktop"
@@ -83,6 +85,31 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         # Account. The delete also needs a fresh email code and the second factor.
         ("GET", "/account/export"),
         ("POST", "/account/delete"),
+        # The consent to outside AI, and the report of a bad answer (SKY-1740).
+        ("GET", "/ai-consent"),
+        ("PUT", "/ai-consent"),
+        ("DELETE", "/ai-consent"),
+        ("POST", "/content-reports"),
+    }
+)
+
+# The version of the consent text that the app must show (SKY-1740). Raise it when the text gets a new meaning, for
+# example a new kind of data or a new receiver; each person is then asked again.
+AI_CONSENT_TEXT_VERSION = 1
+
+# The calls that start or continue model work, so a phone needs the person's consent to outside AI for them. A test
+# in ``tests/test_phone_auth.py`` fails for an open route that is neither here nor among the routes with no model work.
+AI_CONSENT_ROUTES: frozenset[tuple[str, str]] = frozenset(
+    {
+        ("POST", "/optimizations/generalist-agent"),
+        ("POST", "/optimizations/generalist-agent/compact"),
+        ("POST", "/optimizations/generalist-agent/input"),
+        ("POST", "/optimizations/agent-steer"),
+        ("POST", "/optimizations/{optimization_id}/resume"),
+        # Not open to a phone yet: SKY-1718 opens them.
+        ("POST", "/agent/optimization/start"),
+        ("POST", "/optimizations/{optimization_id}/restart"),
+        ("POST", "/wizard/setup-draft/submit"),
     }
 )
 
@@ -124,3 +151,37 @@ def require_phone_route(request: Request) -> None:
     """
     if not phone_route_allowed(request):
         raise DomainError("auth.phone_route_not_allowed", status=403)
+
+
+def require_ai_consent(request: Request, username: str) -> None:
+    """Refuse a phone whose person did not accept the present consent text.
+
+    Args:
+        request: Incoming request, used to reach ``app.state.job_store``.
+        username: The account of the phone.
+
+    Raises:
+        DomainError: 403 ``ai_consent.required`` without the consent.
+    """
+    with Session(request.app.state.job_store.engine) as session:
+        consent = session.get(AiConsentModel, username)
+    if consent is None or consent.text_version != AI_CONSENT_TEXT_VERSION:
+        raise DomainError("ai_consent.required", status=403)
+
+
+def require_route_consent(request: Request, username: str) -> None:
+    """Refuse a phone on a route of :data:`AI_CONSENT_ROUTES` without the consent.
+
+    The token check calls it, so a refused request makes no model call, no hold
+    and no charge.
+
+    Args:
+        request: Incoming request, after the route matched.
+        username: The account of the phone.
+
+    Raises:
+        DomainError: 403 ``ai_consent.required`` without the consent.
+    """
+    path = getattr(request.scope.get("route"), "path", None)
+    if (request.scope.get("method"), path) in AI_CONSENT_ROUTES:
+        require_ai_consent(request, username)

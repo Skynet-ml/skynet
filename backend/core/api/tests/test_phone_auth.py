@@ -33,6 +33,9 @@ from ...billing.byok_vault import ProviderKeyVault, SyncedKey
 from ...config import settings
 from ...registry.core import ServiceRegistry
 from ...storage.models import (
+    AgentConversationModel,
+    AgentMessageModel,
+    AiConsentModel,
     Base,
     DesktopLinkCodeModel,
     DesktopLinkModel,
@@ -47,7 +50,7 @@ from ..desktop_auth import link_client_kind
 from ..errors import DomainError
 from ..mcp_mount import AGENT_TAG, _fastmcp_openapi_components, mount_mcp_on_app
 from ..passwords import hash_password
-from ..phone_auth import PHONE_ROUTES, PHONE_SCOPES, is_phone
+from ..phone_auth import AI_CONSENT_ROUTES, AI_CONSENT_TEXT_VERSION, PHONE_ROUTES, PHONE_SCOPES, is_phone
 from ..remote_mcp_routes import session_token
 from ..routers import account_data, desktop_link
 from ..routers.account_data import create_account_data_router
@@ -70,6 +73,51 @@ _ALWAYS_REFUSED = re.compile(
     r"^/(desktop/v1/byok-keys|desktop/v1/connectors|desktop/link/authorize|admin|auth/security"
     r"|settings/api-token|settings/desktop-links|billing/(checkout|embedded-checkout|portal|payment-methods|webhook)"
     r"|account/byok-routing|secrets|oauth|v1/mcp)(/|$)"
+)
+
+# Each open route that writes and starts no model work, so a phone needs no consent to outside AI for it (SKY-1740).
+# Read the route's code before you add a line: a route that calls a model, or that gives a turn or a run something to
+# go on with, belongs in ``AI_CONSENT_ROUTES``.
+_NO_MODEL_WORK = frozenset(
+    {
+        ("POST", "/desktop/link/email/start"),
+        ("POST", "/desktop/link/email/verify"),
+        ("POST", "/desktop/link/token"),
+        ("POST", "/desktop/link/revoke"),
+        # A decline must work without the consent, and the route is the same. The handler asks for it on an approval.
+        ("POST", "/optimizations/generalist-agent/confirm"),
+        ("POST", "/optimizations/generalist-agent/stop"),
+        ("POST", "/optimizations/generalist-agent/subagent-stop"),
+        # Takes back messages that the turn did not read.
+        ("POST", "/optimizations/agent-steer/withdraw"),
+        ("POST", "/optimizations/{optimization_id}/cancel"),
+        ("POST", "/optimizations/{optimization_id}/pause"),
+        # Title, pin, workspace and tabs. No model writes the title here.
+        ("PATCH", "/agent/conversations/{conversation_id}"),
+        ("DELETE", "/agent/conversations/{conversation_id}"),
+        ("POST", "/agent/conversations/{conversation_id}/seen"),
+        ("DELETE", "/agent/conversations/{conversation_id}/seen"),
+        # Only stores the file. A model gets it with the next message, which needs the consent.
+        ("POST", "/agent/media"),
+        ("DELETE", "/agent/media/{media_id}"),
+        ("POST", "/notifications/read-all"),
+        ("POST", "/notifications/{notification_id}/read"),
+        ("DELETE", "/notifications/{notification_id}"),
+        ("DELETE", "/notifications"),
+        ("PATCH", "/account/notification-preferences"),
+        ("POST", "/account/delete"),
+        ("PUT", "/ai-consent"),
+        ("DELETE", "/ai-consent"),
+        ("POST", "/content-reports"),
+    }
+)
+# The routes of the consent list that no phone can call yet. Remove a line when its route joins ``PHONE_ROUTES``.
+_CONSENT_BEFORE_OPEN = frozenset(
+    {
+        ("POST", "/agent/optimization/start"),
+        ("POST", "/optimizations/{optimization_id}/restart"),
+        ("POST", "/wizard/setup-draft/submit"),
+    }
 )
 
 _UserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
@@ -348,6 +396,17 @@ def test_the_list_holds_only_live_routes_and_no_closed_one(full_app: FastAPI) ->
     assert [call for call in PHONE_ROUTES if "byok" in call[1]] == []
 
 
+def test_each_open_route_that_writes_needs_the_consent_or_is_named_as_no_model_work(full_app: FastAPI) -> None:
+    """A new phone route fails here until someone decides if it starts model work (SKY-1740)."""
+    writes = {call for call in PHONE_ROUTES if call[0] != "GET"}
+    assert set() == AI_CONSENT_ROUTES & _NO_MODEL_WORK
+    assert writes - AI_CONSENT_ROUTES == _NO_MODEL_WORK
+    assert AI_CONSENT_ROUTES - writes == _CONSENT_BEFORE_OPEN
+    live = {(method, path) for method, path, _ in _calls(full_app)}
+    # SKY-1718 adds the submit route.
+    assert AI_CONSENT_ROUTES - live <= {("POST", "/wizard/setup-draft/submit")}
+
+
 def test_the_template_decides_and_not_the_url(walk: Any) -> None:
     """A URL that looks like an open route does not open a closed one."""
     client, pair = walk
@@ -385,6 +444,8 @@ def test_each_line_of_the_list_opens_its_route(harness: Any, monkeypatch: pytest
     client, engine = harness
     headers = _headers(form, _phone(client, engine))
     monkeypatch.setattr(settings, "admin_usernames", ALICE)
+    with Session(engine) as session, session.begin():
+        session.add(AiConsentModel(username=ALICE, text_version=AI_CONSENT_TEXT_VERSION, accepted_at=datetime.now(UTC)))
     stubs = TestClient(_stub_app(engine))
     for method, path in PHONE_ROUTES:
         response = stubs.request(method, _url(path), headers=headers)
@@ -520,6 +581,19 @@ def test_no_allowed_answer_holds_a_raw_provider_key(walk: Any, monkeypatch: pyte
         answered += response.status_code == 200
         assert _PROVIDER_SECRET not in response.text, path
     assert answered >= 5
+    with Session(engine) as session, session.begin():
+        chat = AgentConversationModel(id="reported", username=ALICE, title="t")
+        answer = AgentMessageModel(conversation_id="reported", role="assistant", content="wrong")
+        session.add_all([chat, answer])
+        session.flush()
+        message_id = answer.id
+    for method, path, body, status in (
+        ("PUT", "/ai-consent", {"text_version": AI_CONSENT_TEXT_VERSION}, 200),
+        ("DELETE", "/ai-consent", None, 200),
+        ("POST", "/content-reports", {"message_id": message_id, "reason": "other"}, 204),
+    ):
+        response = client.request(method, path, json=body, headers=headers)
+        assert (response.status_code, _PROVIDER_SECRET in response.text) == (status, False), path
 
 
 # --- Sign-in ---

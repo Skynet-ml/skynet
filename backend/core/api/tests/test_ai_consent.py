@@ -1,7 +1,7 @@
 """Tests for the consent to outside AI providers and the check of phone requests (SKY-1740).
 
-The routes run over an in-memory database. A small app stands in for the phone
-gate, which SKY-1709 adds: it runs the shared check before the route.
+The consent routes run over an in-memory database. The check runs in the
+production app, with the real tokens of a phone, a Mac and the web.
 """
 
 from __future__ import annotations
@@ -13,41 +13,64 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from fastapi import Depends, FastAPI, Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, delete, func, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+from ...config import settings
 from ...provider_registry import BYOK_PROVIDER_SLUGS
-from ...storage.models import AiConsentModel, Base
+from ...storage.models import (
+    AgentConversationModel,
+    AiConsentModel,
+    Base,
+    BillingCustomerModel,
+    ExecutionBudgetModel,
+    ExecutionOperationModel,
+    WalletLedgerModel,
+)
+from .. import phone_auth
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..desktop_auth import desktop_sync_route_allowed
 from ..errors import DomainError
 from ..model_catalog import _PROVIDER_META
-from ..routers import ai_consent
-from ..routers.ai_consent import create_ai_consent_router, require_ai_consent
+from ..phone_auth import AI_CONSENT_ROUTES, PHONE_ROUTES
+from ..remote_mcp_routes import session_token
+from ..routers import generalist_agent as agent_mod
+from ..routers.ai_consent import create_ai_consent_router
+from ..routers.local_runtime import require_local_mode
+from .test_phone_auth import ALICE, FORMS, _headers, _mac, _url, full_app, mailbox, walk
+
+__all__ = ["full_app", "mailbox", "walk"]
 
 _USER = "person@example.com"
 _OTHER = "other@example.com"
-_ROUTES = {("POST", "/chat"), ("POST", "/runs/{run_id}/resume")}
+_REFUSED = (403, "ai_consent.required")
+# A body that each route accepts, so only the consent can refuse the call.
+_BODIES: dict[str, dict[str, Any]] = {
+    "/optimizations/generalist-agent": {"user_message": "hi", "chat_history": [], "wizard_state": {}},
+    "/optimizations/generalist-agent/compact": {"chat_history": [{"role": "user", "content": "hi"}]},
+    "/optimizations/generalist-agent/input": {"call_id": "call", "answers": {"q": ["a"]}},
+    "/optimizations/agent-steer": {"steer_key": "turn", "text": "faster"},
+    "/optimizations/{optimization_id}/resume": {},
+}
+_OPEN = sorted(path for method, path in AI_CONSENT_ROUTES & PHONE_ROUTES)
 
 
 @pytest.fixture
 def harness() -> SimpleNamespace:
-    """Mount the consent routes and four routes behind the check.
+    """Mount the consent routes.
 
     Returns:
-        ``client``, ``engine``, ``worked`` (the calls that reached a route) and ``caller``,
-        whose ``username`` and ``channel`` a test can change.
+        ``client``, ``engine`` and ``caller``, whose ``username`` and ``channel`` a test can change.
     """
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Base.metadata.create_all(engine)
     app = FastAPI()
     app.state.job_store = SimpleNamespace(engine=engine)
     caller = SimpleNamespace(username=_USER, channel=None)
-    worked: list[str] = []
 
     @app.exception_handler(DomainError)
     async def _domain_error(request: Request, exc: DomainError) -> JSONResponse:
@@ -74,27 +97,9 @@ def harness() -> SimpleNamespace:
         request.state.auth_channel = caller.channel
         return AuthenticatedUser(username=caller.username, role="user", groups=())
 
-    def phone_gate(request: Request) -> None:
-        """Run the shared check as the phone gate does.
-
-        Args:
-            request: The request.
-        """
-        require_ai_consent(request, user(request).username, _ROUTES)
-
-    def work(request: Request) -> None:
-        """Record that the route ran.
-
-        Args:
-            request: The request.
-        """
-        worked.append(f"{request.method} {request.url.path}")
-
-    for method, path in (*_ROUTES, ("GET", "/chat"), ("POST", "/runs/{run_id}/cancel")):
-        app.add_api_route(path, work, methods=[method], dependencies=[Depends(phone_gate)])
     app.include_router(create_ai_consent_router(job_store=app.state.job_store))
     app.dependency_overrides[get_authenticated_user] = user
-    return SimpleNamespace(client=TestClient(app), engine=engine, worked=worked, caller=caller)
+    return SimpleNamespace(client=TestClient(app), engine=engine, caller=caller)
 
 
 def _accept(client: TestClient, version: int | None = None) -> Any:
@@ -107,7 +112,7 @@ def _accept(client: TestClient, version: int | None = None) -> Any:
     Returns:
         The response.
     """
-    return client.put("/ai-consent", json={"text_version": version or ai_consent.AI_CONSENT_TEXT_VERSION})
+    return client.put("/ai-consent", json={"text_version": version or phone_auth.AI_CONSENT_TEXT_VERSION})
 
 
 def test_a_new_account_has_no_consent(harness: SimpleNamespace) -> None:
@@ -117,7 +122,7 @@ def test_a_new_account_has_no_consent(harness: SimpleNamespace) -> None:
         harness: The test client and its engine.
     """
     assert harness.client.get("/ai-consent").json() == {
-        "text_version": ai_consent.AI_CONSENT_TEXT_VERSION,
+        "text_version": phone_auth.AI_CONSENT_TEXT_VERSION,
         "accepted": False,
         "accepted_version": None,
         "accepted_at": None,
@@ -138,7 +143,7 @@ def test_the_consent_keeps_the_version_the_time_and_the_account(harness: SimpleN
 
     with Session(harness.engine) as session:
         [row] = session.scalars(select(AiConsentModel)).all()
-    assert (row.username, row.text_version) == (_USER, ai_consent.AI_CONSENT_TEXT_VERSION)
+    assert (row.username, row.text_version) == (_USER, phone_auth.AI_CONSENT_TEXT_VERSION)
     assert before <= row.accepted_at.replace(tzinfo=UTC) <= datetime.now(UTC)
     harness.caller.username = _OTHER
     assert harness.client.get("/ai-consent").json()["accepted"] is False
@@ -151,17 +156,15 @@ def test_a_newer_text_asks_again(harness: SimpleNamespace, monkeypatch: pytest.M
         harness: The test client and its engine.
         monkeypatch: Raises the text version.
     """
-    old = ai_consent.AI_CONSENT_TEXT_VERSION
+    old = phone_auth.AI_CONSENT_TEXT_VERSION
     _accept(harness.client)
-    monkeypatch.setattr(ai_consent, "AI_CONSENT_TEXT_VERSION", old + 1)
+    monkeypatch.setattr(phone_auth, "AI_CONSENT_TEXT_VERSION", old + 1)
 
     status = harness.client.get("/ai-consent").json()
     assert (status["text_version"], status["accepted"], status["accepted_version"]) == (old + 1, False, old)
-    assert harness.client.post("/chat").json() == {"code": "ai_consent.required"}
     refused = _accept(harness.client, old)
     assert (refused.status_code, refused.json()["code"]) == (409, "ai_consent.text_outdated")
     assert _accept(harness.client).json()["accepted_version"] == old + 1
-    assert harness.client.post("/chat").status_code == 200
 
 
 def test_an_api_token_cannot_consent_for_the_person(harness: SimpleNamespace) -> None:
@@ -177,36 +180,15 @@ def test_an_api_token_cannot_consent_for_the_person(harness: SimpleNamespace) ->
     assert harness.client.get("/ai-consent").json()["accepted"] is False
 
 
-@pytest.mark.parametrize("path", ["/chat", "/runs/r1/resume"])
-def test_a_listed_route_runs_only_with_the_consent(harness: SimpleNamespace, path: str) -> None:
-    """Without the consent the route does no work; a consent taken back stops the next request.
+def test_a_repeated_withdrawal_does_nothing(harness: SimpleNamespace) -> None:
+    """Taking the consent back is safe to repeat.
 
     Args:
         harness: The test client and its engine.
-        path: A route that starts or continues model work.
     """
-    refused = harness.client.post(path)
-    assert (refused.status_code, refused.json()) == (403, {"code": "ai_consent.required"})
-    assert harness.worked == []
-
     _accept(harness.client)
-    assert harness.client.post(path).status_code == 200
-    assert harness.worked == [f"POST {path}"]
-
     for _ in range(2):
         assert harness.client.delete("/ai-consent").json()["accepted"] is False
-    assert harness.client.post(path).status_code == 403
-    assert harness.worked == [f"POST {path}"]
-
-
-def test_other_routes_need_no_consent(harness: SimpleNamespace) -> None:
-    """Reading and stopping work without the consent, also the same path with another method.
-
-    Args:
-        harness: The test client and its engine.
-    """
-    assert harness.client.get("/chat").status_code == 200
-    assert harness.client.post("/runs/r1/cancel").status_code == 200
 
 
 def test_a_mac_link_token_cannot_change_the_consent() -> None:
@@ -225,4 +207,182 @@ def test_the_phone_app_holds_the_present_text_and_names_every_own_key_provider()
 
     assert re.findall(r'"([^"]+)"', names) == [_PROVIDER_META[prefix][0] for _, prefix in BYOK_PROVIDER_SLUGS]
     assert version is not None
-    assert int(version[1]) == ai_consent.AI_CONSENT_TEXT_VERSION
+    assert int(version[1]) == phone_auth.AI_CONSENT_TEXT_VERSION
+
+
+# --- The check, in the production app ---
+
+
+@pytest.fixture
+def work(walk: Any, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """Serve the production app to a phone with a funded wallet, and record each start of model work.
+
+    Args:
+        walk: The app's client and the token pair of a phone.
+        monkeypatch: Records the work instead of doing it.
+
+    Returns:
+        ``client``, ``pair``, ``engine`` and ``started``, the names of the work that began.
+    """
+    client, pair = walk
+    store = client.app.state.job_store
+    with Session(store.engine) as session, session.begin():
+        for model in (AiConsentModel, BillingCustomerModel, ExecutionOperationModel, ExecutionBudgetModel):
+            session.execute(delete(model))
+        session.add(BillingCustomerModel(username=ALICE, stripe_customer_id="cus_alice", balance_cents=10_000))
+    client.app.dependency_overrides[require_local_mode] = lambda: None
+    started: list[str] = []
+    names = ("run_generalist_agent", "_compaction_events", "enforce_llm_balance")
+    for name in names:
+        monkeypatch.setattr(agent_mod, name, lambda *_, _name=name, **__: started.append(_name))
+    steers = SimpleNamespace(post=lambda *_: started.append("steer") or "id")
+    monkeypatch.setattr(agent_mod, "get_steer_store", lambda: steers)
+    answers = SimpleNamespace(resolve=lambda *_: started.append("input") or "resolved")
+    monkeypatch.setattr(agent_mod, "get_user_input_registry", lambda: answers)
+    store.requeue_for_resume.reset_mock()
+    return SimpleNamespace(client=client, pair=pair, engine=store.engine, store=store, started=started)
+
+
+def _outcome(response: Any) -> tuple[int, str | None]:
+    """Read the status and the code of an answer.
+
+    Args:
+        response: The answer.
+
+    Returns:
+        Both; the code is ``None`` when the answer has none.
+    """
+    try:
+        return response.status_code, response.json().get("code")
+    except ValueError:
+        return response.status_code, None
+
+
+def _spent(engine: Any) -> list[int]:
+    """Read what a refused call must not change.
+
+    Args:
+        engine: The app's engine.
+
+    Returns:
+        The balance, and the counts of budgets, holds, ledger rows and chats.
+    """
+    tables = (ExecutionBudgetModel, ExecutionOperationModel, WalletLedgerModel, AgentConversationModel)
+    with Session(engine) as session:
+        balance = session.scalar(
+            select(BillingCustomerModel.balance_cents).where(BillingCustomerModel.username == ALICE)
+        )
+        return [balance or 0, *(session.scalar(select(func.count()).select_from(table)) or 0 for table in tables)]
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("path", _OPEN)
+def test_a_phone_starts_model_work_only_with_the_consent(work: SimpleNamespace, path: str, form: str) -> None:
+    """A refused call does no work and moves no money; a consent opens the route until it is taken back.
+
+    Args:
+        work: The production app and its phone.
+        path: A route of the consent list.
+        form: The token form.
+    """
+    headers = _headers(form, work.pair)
+    before = _spent(work.engine)
+
+    def call() -> tuple[int, str | None]:
+        """Call the route.
+
+        Returns:
+            The status and the code.
+        """
+        return _outcome(work.client.post(_url(path), json=_BODIES[path], headers=headers))
+
+    assert call() == _REFUSED
+    assert work.started == []
+    assert not work.store.requeue_for_resume.called
+    assert _spent(work.engine) == before
+
+    version = {"text_version": phone_auth.AI_CONSENT_TEXT_VERSION}
+    assert work.client.put("/ai-consent", json=version, headers=headers).status_code == 200
+    assert call()[1] != _REFUSED[1]
+    started = list(work.started)
+    assert started or path.endswith("/resume")
+
+    assert work.client.delete("/ai-consent", headers=headers).status_code == 200
+    assert call() == _REFUSED
+    assert work.started == started
+
+
+def test_a_newer_text_closes_the_routes_again(work: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The consent to an old text does not count.
+
+    Args:
+        work: The production app and its phone.
+        monkeypatch: Raises the text version.
+    """
+    headers = _headers("link", work.pair)
+    work.client.put("/ai-consent", json={"text_version": phone_auth.AI_CONSENT_TEXT_VERSION}, headers=headers)
+    monkeypatch.setattr(phone_auth, "AI_CONSENT_TEXT_VERSION", phone_auth.AI_CONSENT_TEXT_VERSION + 1)
+
+    response = work.client.post(
+        "/optimizations/agent-steer", json=_BODIES["/optimizations/agent-steer"], headers=headers
+    )
+
+    assert _outcome(response) == _REFUSED
+
+
+@pytest.mark.parametrize("path", _OPEN)
+def test_the_web_and_the_mac_need_no_consent(work: SimpleNamespace, path: str) -> None:
+    """No other caller meets the check.
+
+    Args:
+        work: The production app and its phone.
+        path: A route of the consent list.
+    """
+    assert settings.backend_auth_secret is not None
+    secret = settings.backend_auth_secret.get_secret_value()
+    mac = _mac(work.client, work.engine)
+    callers = [{"Authorization": f"Bearer {session_token(ALICE, secret)}"}, *(_headers(form, mac) for form in FORMS)]
+    for headers in callers:
+        response = work.client.post(_url(path), json=_BODIES[path], headers=headers)
+        assert _outcome(response)[1] != _REFUSED[1]
+    assert len(work.started) >= len(callers) or path.endswith("/resume")
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_declines_without_the_consent_and_approves_only_with_it(
+    work: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """A refused approval stores no decision, so the person can still decline the call.
+
+    Args:
+        work: The production app and its phone.
+        monkeypatch: Records the decisions.
+        form: The token form.
+    """
+    decisions: list[bool] = []
+    registry = SimpleNamespace(resolve_or_persist=lambda _key, approved: decisions.append(approved) or True)
+    monkeypatch.setattr(agent_mod, "get_approval_registry", lambda: registry)
+    choices: list[Any] = []
+    monkeypatch.setattr(agent_mod, "post_approval_choice", lambda *choice: choices.append(choice))
+    headers = _headers(form, work.pair)
+
+    def decide(approved: bool, bearer: dict[str, str]) -> tuple[int, str | None]:
+        """Answer an approval card.
+
+        Args:
+            approved: The answer.
+            bearer: The caller.
+
+        Returns:
+            The status and the code.
+        """
+        body = {"call_id": "call", "approved": approved}
+        return _outcome(work.client.post("/optimizations/generalist-agent/confirm", json=body, headers=bearer))
+
+    assert decide(True, headers) == _REFUSED
+    assert decisions == choices == []
+    assert decide(False, headers) == (200, None)
+    assert decide(True, _headers("link", _mac(work.client, work.engine))) == (200, None)
+    work.client.put("/ai-consent", json={"text_version": phone_auth.AI_CONSENT_TEXT_VERSION}, headers=headers)
+    assert decide(True, headers) == (200, None)
+    assert decisions == [False, True, True]

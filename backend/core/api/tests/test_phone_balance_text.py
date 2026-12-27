@@ -12,12 +12,18 @@ import json
 import re
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
 import dspy
 import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+from sqlalchemy.orm import Session
 
+from ...config import settings
 from ...i18n_en import ENGLISH_MESSAGES
 from ...service_gateway import agents as agents_package
 from ...service_gateway.agents import attachment_sandbox, chat_box_hold, pi_react, subagents
@@ -26,12 +32,18 @@ from ...service_gateway.agents.chat_box_hold import PHONE_BALANCE_RULE, BoxUnpai
 from ...service_gateway.agents.generalist import ApprovalRegistry, WizardState, chat_instructions
 from ...service_gateway.tests.test_generalist_agent import _FakeSession, _ScriptedLM
 from ...service_gateway.tests.test_pi_react import _simulated_pi
-from ..auth import AuthenticatedUser
+from ...storage.models import BillingCustomerModel
+from ..auth import AuthenticatedUser, refuse_phone_off_list
+from ..errors import DomainError
+from ..remote_mcp_routes import session_token
 from ..routers import generalist_agent as agent_mod
-from ..routers.ai_consent import is_phone_session
-from .test_generalist_persistence import _fund, _post_turn, _session_token, persistence_client
+from ..routers.ai_consent import create_ai_consent_router
+from ..routers.desktop_link import create_desktop_link_router
+from .test_desktop_link import _domain_error_json
+from .test_generalist_persistence import _fund, _post_turn, _session_token, _StubStore, persistence_client
+from .test_phone_auth import ALICE, FORMS, _engine, _headers, _phone, mailbox
 
-__all__ = ["persistence_client"]
+__all__ = ["mailbox", "persistence_client"]
 
 _ADVICE = re.compile(r"\b(add|buy)\s+(more\s+)?(credits?|funds)\b|top[ -]up", re.IGNORECASE)
 _FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
@@ -47,12 +59,6 @@ _TEXTS = {
     "last sandbox closed": f"{attachment_sandbox._UNPAID_NOTE}Tell the user to add credit.\n\n",
     "run refused": json.dumps({"detail": ENGLISH_MESSAGES["billing.insufficient_funds"]}),
 }
-
-
-class _PhoneUser(AuthenticatedUser):
-    """A caller with the field that SKY-1709 gives a phone session."""
-
-    client_kind = "phone"
 
 
 @pytest.fixture(autouse=True)
@@ -272,10 +278,93 @@ def test_only_a_phone_caller_starts_a_phone_turn(persistence_client: Any, monkey
 
     monkeypatch.setattr(agent_mod, "run_generalist_agent", record)
     assert _post_turn(client, "hi", _session_token()).status_code == 200
-    client.app.dependency_overrides[agent_mod.get_authenticated_user] = lambda: _PhoneUser(
-        username="alice@example.com", role="user", groups=()
+    client.app.dependency_overrides[agent_mod.get_authenticated_user] = lambda: AuthenticatedUser(
+        username="alice@example.com", role="user", groups=(), desktop=True, link_id="l", phone=True
     )
     assert _post_turn(client, "hi", _session_token()).status_code == 200
 
     assert seen == [False, True]
-    assert not is_phone_session(AuthenticatedUser(username="a", role="user", groups=(), desktop=True, link_id="l"))
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_real_phone_turn_reads_and_shows_no_advice(
+    monkeypatch: pytest.MonkeyPatch, mailbox: list[Any], form: str
+) -> None:
+    """From the token to the model: only the phone's turn changes, and a consent taken back stops the next one.
+
+    Args:
+        monkeypatch: Gives the turn a scripted model and one tool.
+        mailbox: Catches the sign-in mail.
+        form: The token form of the phone.
+    """
+    monkeypatch.setattr(settings, "backend_auth_secret", SecretStr("s" * 32))
+    engine = _engine()
+    store = _StubStore(engine)
+    app = FastAPI(dependencies=[Depends(refuse_phone_off_list)])
+    app.state.job_store = store
+    app.add_exception_handler(DomainError, _domain_error_json)
+    for create in (create_desktop_link_router, create_ai_consent_router, agent_mod.create_generalist_agent_router):
+        app.include_router(create(job_store=store))
+    client = TestClient(app)
+    with Session(engine) as session, session.begin():
+        session.add(BillingCustomerModel(username=ALICE, stripe_customer_id="cus_alice", balance_cents=10_000))
+    models: list[_ScriptedLM] = []
+
+    def build(_config: Any) -> _ScriptedLM:
+        """Give each turn a model that calls the tool one time.
+
+        Args:
+            _config: Ignored.
+
+        Returns:
+            The model.
+        """
+        models.append(_ScriptedLM([("read_note", {}), ("submit", {"assistant_message": "The balance is too low."})]))
+        return models[-1]
+
+    async def read_note() -> str:
+        """Answer as a sandbox that the wallet cannot pay.
+
+        Returns:
+            The text.
+        """
+        return chat_box_hold.UNPAID_TEXT
+
+    monkeypatch.setattr(generalist_module, "build_turn_lm", build)
+    monkeypatch.setattr(agent_mod, "queue_conversation_embed", lambda *_, **__: None)
+    tool = partial(dspy.Tool, read_note, name="read_note", desc="Read a note.", args={})
+    monkeypatch.setattr(generalist_module, "build_docs_tools", lambda: [tool()])
+
+    def turn(headers: dict[str, str]) -> Any:
+        """Send one message.
+
+        Args:
+            headers: The caller.
+
+        Returns:
+            The answer.
+        """
+        body = {"user_message": "Run it.", "chat_history": [], "wizard_state": {}, "trust_mode": "full_access"}
+        return client.post("/optimizations/generalist-agent", json=body, headers=headers)
+
+    phone = _headers(form, _phone(client, engine))
+    assert turn(phone).status_code == 403
+    assert models == []
+
+    assert client.put("/ai-consent", json={"text_version": 1}, headers=phone).status_code == 200
+    answer = turn(phone)
+    assert (answer.status_code, "The balance is too low." in answer.text) == (200, True), answer.text
+    assert not _ADVICE.search(answer.text)
+    sent = json.dumps(models[0].requests[-1]["messages"])
+    assert sent.count(PHONE_BALANCE_RULE) == 1
+    assert not _ADVICE.search(sent.replace(PHONE_BALANCE_RULE, ""))
+    assert "Tell the user that the balance is too low" in _tool_result(models[0])
+
+    assert client.delete("/ai-consent", headers=phone).status_code == 200
+    assert turn(phone).status_code == 403
+    assert len(models) == 1
+
+    web = turn({"Authorization": f"Bearer {session_token(ALICE, 's' * 32)}"})
+    assert web.status_code == 200
+    assert _tool_result(models[1]) == chat_box_hold.UNPAID_TEXT
+    assert PHONE_BALANCE_RULE not in json.dumps(models[1].requests)

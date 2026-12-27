@@ -2,21 +2,20 @@
 
 The phone app shows one consent text before the first prompt (SKY-1740). The
 account's row keeps the version of the text that the person accepted. A newer
-:data:`AI_CONSENT_TEXT_VERSION` makes the old consent count no more, so the app
+``AI_CONSENT_TEXT_VERSION`` makes the old consent count no more, so the app
 asks again. Taking the consent back deletes the row. Work that runs already
 continues, because only the start of a request reads the consent.
 
-The web app and the Mac app ask for no consent, so only a phone session comes
-to :func:`require_ai_consent`.
+:mod:`core.api.phone_auth` holds the version and the check. The web app and the
+Mac app ask for no consent.
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 from sqlalchemy import delete
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
@@ -24,12 +23,9 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from ...storage.models import AiConsentModel
+from .. import phone_auth
 from ..auth import AuthenticatedUser, get_authenticated_user, require_session_user
 from ..errors import DomainError
-
-# The version of the text that the app must show. Raise it when the text gets a new meaning, for example a new
-# kind of data or a new receiver; each person is then asked again.
-AI_CONSENT_TEXT_VERSION = 1
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 SessionUserDep = Annotated[AuthenticatedUser, Depends(require_session_user)]
@@ -47,19 +43,6 @@ class AiConsentRequest(BaseModel):
     text_version: int = Field(description="Version of the consent text that the person saw and accepted.")
 
 
-def is_phone_session(user: AuthenticatedUser) -> bool:
-    """Tell whether a phone session made the request.
-
-    Args:
-        user: The authenticated caller.
-
-    Returns:
-        False for the web app, the Mac app and an API token.
-    """
-    # SKY-1709 gives a linked device its ``client_kind``. No session has one before that.
-    return getattr(user, "client_kind", None) == "phone"
-
-
 def _status(engine: Any, username: str) -> AiConsentStatus:
     """Read an account's consent.
 
@@ -73,34 +56,13 @@ def _status(engine: Any, username: str) -> AiConsentStatus:
     with Session(engine) as session:
         row = session.get(AiConsentModel, username)
         if row is None:
-            return AiConsentStatus(text_version=AI_CONSENT_TEXT_VERSION, accepted=False)
+            return AiConsentStatus(text_version=phone_auth.AI_CONSENT_TEXT_VERSION, accepted=False)
         return AiConsentStatus(
-            text_version=AI_CONSENT_TEXT_VERSION,
-            accepted=row.text_version == AI_CONSENT_TEXT_VERSION,
+            text_version=phone_auth.AI_CONSENT_TEXT_VERSION,
+            accepted=row.text_version == phone_auth.AI_CONSENT_TEXT_VERSION,
             accepted_version=row.text_version,
             accepted_at=row.accepted_at,
         )
-
-
-def require_ai_consent(request: Request, username: str, routes: Collection[tuple[str, str]]) -> None:
-    """Refuse a phone request that starts or continues model work without a consent.
-
-    Call it for a phone session only, before the route runs, so a refused
-    request makes no model call, no hold and no charge.
-
-    Args:
-        request: The incoming request; its method and matched route template select the policy.
-        username: The account of the phone session.
-        routes: The ``(method, route template)`` pairs that need the consent.
-
-    Raises:
-        DomainError: 403 ``ai_consent.required`` when the route needs the consent and the
-            account did not accept the present text version.
-    """
-    if (request.method, getattr(request.scope.get("route"), "path", None)) not in routes:
-        return
-    if not _status(request.app.state.job_store.engine, username).accepted:
-        raise DomainError("ai_consent.required", status=403)
 
 
 def create_ai_consent_router(*, job_store: Any) -> APIRouter:
@@ -143,10 +105,10 @@ def create_ai_consent_router(*, job_store: Any) -> APIRouter:
         Raises:
             DomainError: 409 ``ai_consent.text_outdated`` when the person saw another version than the present one.
         """
-        if body.text_version != AI_CONSENT_TEXT_VERSION:
+        if body.text_version != phone_auth.AI_CONSENT_TEXT_VERSION:
             raise DomainError("ai_consent.text_outdated", status=409)
         insert = postgresql_insert if job_store.engine.dialect.name == "postgresql" else sqlite_insert
-        values = {"text_version": AI_CONSENT_TEXT_VERSION, "accepted_at": datetime.now(UTC)}
+        values = {"text_version": phone_auth.AI_CONSENT_TEXT_VERSION, "accepted_at": datetime.now(UTC)}
         with Session(job_store.engine) as session:
             session.execute(
                 insert(AiConsentModel)
@@ -154,7 +116,7 @@ def create_ai_consent_router(*, job_store: Any) -> APIRouter:
                 .on_conflict_do_update(
                     index_elements=[AiConsentModel.username],
                     set_=values,
-                    where=AiConsentModel.text_version != AI_CONSENT_TEXT_VERSION,
+                    where=AiConsentModel.text_version != phone_auth.AI_CONSENT_TEXT_VERSION,
                 )
             )
             session.commit()
