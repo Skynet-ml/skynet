@@ -724,9 +724,20 @@ def turn_profile(
     if main is not None and home.is_relative_to(os.path.realpath(main)):
         raise CliSandboxError("The CLI's settings folder holds your home folder, so Skynet cannot protect this step.")
     folders = [*([main] if main else []), *(home / name for name in state.folders[1:])]
-    # With its folder moved, the chats in the usual folder are still the user's own.
     moved = main is not None and bool(state.variable and env.get(state.variable))
-    usual = _private_filters(state, [home / state.folders[0]]) if moved else ""
+    usual = ""
+    if main is not None and moved and os.path.realpath(main) != os.path.realpath(home / state.folders[0]):
+        # The usual folder then belongs to another account, so its sign-in and chats stay closed, also when the CLI's
+        # program or a folder of PATH is in it. A folder around it would open it.
+        first = home / state.folders[0]
+        folders = [main, *(folder for folder in folders[1:] if not first.is_relative_to(folder))]
+        # A user can link one sign-in into both folders; then it is the sign-in of this account too.
+        sign_in = [
+            first / name
+            for name in state.writes
+            if not name.endswith("/") and os.path.realpath(main / name) != os.path.realpath(first / name)
+        ]
+        usual = " ".join([_private_filters(state, [first]), _filters("prefix", sign_in)])
     mine = [main / "projects" / transcript] if main and transcript else []
     mine += [main / "session-env" / session] if main and session else []
     program = _install_folder(Path(os.path.realpath(binary)))
