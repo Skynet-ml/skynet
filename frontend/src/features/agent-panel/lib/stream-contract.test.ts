@@ -253,16 +253,21 @@ function transcriptOf(agent: Agent, titles: Map<string, string>): Json {
 }
 
 /**
- * The frames of a recorded stream that a client applies: a frame whose id is not newer than the
- * last one is a repeat of a rejoin. The web app never rejoins yet (SKY-1714), so the rule is here.
+ * The frames of a recorded stream that a client applies, by the id rules of `contracts/README.md`:
+ * a frame whose number is not newer than the last one is a repeat of a rejoin. A frame with no id goes
+ * with the frame before it. The web app never rejoins yet (SKY-1714), so the rules are here.
  */
 function framesOnce(stream: string): string[] {
   let last = 0;
+  let fresh = true;
   return stream.split(/(?<=\n\n)/).filter((frame) => {
-    const id = Number(/^id: (\d+)$/m.exec(frame)?.[1] ?? NaN);
-    if (id <= last) return false;
-    if (!Number.isNaN(id)) last = id;
-    return true;
+    const id = /^id: (?:.*:)?(\d+)$/m.exec(frame);
+    if (id) {
+      const number = Number(id[1]);
+      fresh = number > last;
+      last = Math.max(last, number);
+    }
+    return fresh;
   });
 }
 

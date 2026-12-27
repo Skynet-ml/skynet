@@ -42,7 +42,7 @@ import FoundationNetworking
         return (chat, seen)
     }
 
-    @Test(arguments: ChatFixture.all, [0, 2])
+    @Test(arguments: ChatFixture.all.filter(\.hasIDs), [0, 2])
     func aDropAtEachEventThenARejoinGivesTheSameTranscript(_ fixture: ChatFixture, repeats: Int) async throws {
         for cut in 0...fixture.log.count {
             let server = FakeChatServer(fixture.log, cuts: [cut], repeats: repeats)
@@ -87,12 +87,84 @@ import FoundationNetworking
             fixture.log.map { .init(name: $0.name, data: $0.data, lastEventID: "\(name):\($0.lastEventID)") }
         }
         let server = FakeChatServer(log("a"), cuts: [9])
-        await server.replaceLog(log("b"))
+        await server.replaceLogs([log("b")])
         let result = try await play(fixture, client(server).follow(turnID: "t-1"))
         #expect(result.chat.neutral == fixture.transcript)
         #expect(result.updates.filter { $0 == .restarted }.count == 1)
         let lastIDs = await server.requests.map { $0.value(forHTTPHeaderField: "Last-Event-ID") }
         #expect(lastIDs == [nil, "a:9", nil])
+    }
+
+    /// The connection that shows a new log can stay open for as long as the turn runs.
+    @Test(.timeLimit(.minutes(1))) func onlyOneConnectionIsOpenOverMoreThanOneNewLog() async throws {
+        let fixture = ChatFixture.named("tools")
+        func log(_ name: String) -> [ServerSentEvent] {
+            fixture.log.map { .init(name: $0.name, data: $0.data, lastEventID: "\(name):\($0.lastEventID)") }
+        }
+        let all = fixture.log.count
+        // Connections 1 and 3 show a new log and stay open. The others break, or end with the turn.
+        let server = FakeChatServer(log("a"), cuts: [9, all, 5, all], staysOpen: [1, 3])
+        await server.replaceLogs([log("b"), log("b"), log("c"), log("c")])
+        let result = try await play(fixture, client(server).follow(turnID: "t-1"))
+        #expect(result.chat.neutral == fixture.transcript)
+        #expect(result.updates.filter { $0 == .restarted }.count == 2)
+        #expect(await server.requests.count == 5)
+        #expect(server.connections.most == 1)
+        #expect(server.connections.now == 0)
+    }
+
+    /// One connection can change its log more than once before the client gets a whole one.
+    @Test(.timeLimit(.minutes(1))) func aLogThatChangesInsideAConnectionClosesIt() async throws {
+        let fixture = ChatFixture.named("tools")
+        func log(_ name: String) -> [ServerSentEvent] {
+            fixture.log.map { .init(name: $0.name, data: $0.data, lastEventID: "\(name):\($0.lastEventID)") }
+        }
+        let server = FakeChatServer(log("a").prefix(3) + log("b"), staysOpen: [0, 1, 2])
+        await server.replaceLogs([log("b").prefix(3) + log("c"), log("c").prefix(3) + log("d"), log("d")])
+        let result = try await play(fixture, client(server).follow(turnID: "t-1"))
+        #expect(result.chat.neutral == fixture.transcript)
+        #expect(server.connections.most == 1)
+        #expect(server.connections.now == 0)
+    }
+
+    @Test(arguments: [[], [2], [2, 0, 3]]) func aDropLeavesNoConnectionOpen(_ cuts: [Int]) async throws {
+        let fixture = ChatFixture.named("tools")
+        let server = FakeChatServer(fixture.log, cuts: cuts)
+        _ = try await play(fixture, client(server).follow(turnID: "t-1"))
+        #expect(server.connections.most == 1)
+        #expect(server.connections.now == 0)
+    }
+
+    @Test func aGoneTurnLeavesNoConnectionOpen() async throws {
+        let fixture = ChatFixture.named("text")
+        let server = FakeChatServer(fixture.log, cuts: [4])
+        await server.refuse([nil, .status(410)])
+        _ = try await play(fixture, client(server).follow(turnID: "t-1"))
+        #expect(server.connections.most == 1)
+        #expect(server.connections.now == 0)
+    }
+
+    /// A caller leaves after its stop, or its screen goes away: both end the loop over a live connection.
+    @Test(.timeLimit(.minutes(1)), arguments: [true, false])
+    func aCallerThatLeavesClosesTheConnection(cancels: Bool) async throws {
+        let server = FakeChatServer(ChatFixture.named("cut").log, staysOpen: [0])
+        let client = client(server)
+        let caller = Task {
+            var count = 0
+            for try await _ in client.follow(turnID: "t-1") {
+                count += 1
+                if !cancels, count == 2 { break }
+            }
+        }
+        if cancels {
+            while server.connections.now == 0 { try await Task.sleep(for: .milliseconds(1)) }
+            caller.cancel()
+        }
+        _ = await caller.result
+        for _ in 0..<1000 where server.connections.now > 0 { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(server.connections.now == 0)
+        #expect(server.connections.most == 1)
+        #expect(await server.requests.count == 1)
     }
 
     /// The parser gives an event without an id the id before it. That is no repeat.

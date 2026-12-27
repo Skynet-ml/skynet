@@ -1,0 +1,105 @@
+{
+  "user_message": "Count to four",
+  "checkpoints": [
+    {
+      "after_events": 5,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-no-ids",
+          "title": "Count to four"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Count to four"
+          },
+          {
+            "role": "assistant",
+            "text": "one, two, ",
+            "tools": [
+              {
+                "id": "i1",
+                "tool": "read_file",
+                "status": "done",
+                "arguments": {
+                  "path": "n.txt"
+                },
+                "result": "4"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "after_events": 7,
+      "transcript": {
+        "state": "streaming",
+        "conversation": {
+          "id": "c-no-ids",
+          "title": "Count to four"
+        },
+        "messages": [
+          {
+            "role": "user",
+            "id": 101,
+            "text": "Count to four"
+          },
+          {
+            "role": "assistant",
+            "text": "one, two, three, four.",
+            "tools": [
+              {
+                "id": "i1",
+                "tool": "read_file",
+                "status": "done",
+                "arguments": {
+                  "path": "n.txt"
+                },
+                "result": "4"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "transcript": {
+    "state": "done",
+    "conversation": {
+      "id": "c-no-ids",
+      "title": "Count to four"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Count to four"
+      },
+      {
+        "role": "assistant",
+        "text": "two, three, four.",
+        "tools": [
+          {
+            "id": "i1",
+            "tool": "read_file",
+            "status": "done",
+            "arguments": {
+              "path": "n.txt"
+            },
+            "result": "4"
+          }
+        ],
+        "model": "acme/large",
+        "stats": {
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cents": 0.4,
+          "duration_ms": 4200
+        }
+      }
+    ]
+  }
+}

@@ -89,6 +89,11 @@ type ModuleTypes {
             .withCheck
         )
         .withFunction(
+          function("ios_core", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
+            .withDescription("Run the tests of the iPhone app's core package. The app itself builds only on a Mac: ``just ios-check``.")
+            .withCheck
+        )
+        .withFunction(
           function("locale_drift", typeDef.withOptional(true).withKind(TypeDefKind.VOID_KIND))
             .withDescription("Verify that the generated i18n artefacts match the catalog.")
             .withCheck

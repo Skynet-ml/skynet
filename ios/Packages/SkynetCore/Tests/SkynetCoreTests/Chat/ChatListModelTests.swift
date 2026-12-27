@@ -69,6 +69,43 @@ struct ChatListModelTests {
         #expect(server.requests.count == 2)
     }
 
+    /// "e" and its accent are one character for Swift, and two for the server.
+    @Test(arguments: [String(repeating: "x", count: 201), String(repeating: "e\u{301}", count: 101)])
+    func aLongSearchStaysInsideTheServersLimit(_ text: String) async throws {
+        server.chats = ["a", "b"]
+        await model.refresh()
+        model.setSearch(" \(text)")
+        await chatEventually("waits") { !clock.sleeps.isEmpty }
+        clock.wake()
+        await chatEventually("load ends") { !model.state.isLoading }
+        let query = try #require(URLComponents(string: String(server.requests.last!.dropFirst(4)))?.queryItems)
+        let sent = try #require(query.first { $0.name == "q" }?.value)
+        #expect(Array(sent.unicodeScalars) == Array(text.unicodeScalars.prefix(200)))
+        #expect(model.state.phase == .ready)
+        #expect(ids.isEmpty)
+    }
+
+    @Test func aFailedSearchDoesNotShowTheRowsOfTheOldOne() async {
+        server.chats = ["a", "b"]
+        await model.refresh()
+        server.isOnline = false
+        model.setSearch("Chat b")
+        await chatEventually("waits") { !clock.sleeps.isEmpty }
+        clock.wake()
+        await chatEventually("failed") { !model.state.isLoading }
+        #expect(ids.isEmpty)
+        #expect(model.state.phase == .failed(.unreachable))
+        server.isOnline = true
+        await model.refresh()
+        #expect(ids == ["b"])
+        #expect(model.state.phase == .ready)
+        // These rows are the result of this search, so a later failure keeps them.
+        server.isOnline = false
+        await model.refresh()
+        #expect(ids == ["b"])
+        #expect(model.state.phase == .ready)
+    }
+
     @Test func aLateAnswerOfAnOldSearchIsDropped() async {
         server.chats = ["a", "b"]
         let gate = ChatGate()

@@ -45,20 +45,35 @@ struct ChatFixture: Sendable, CustomTestStringConvertible {
         transcript = expected["transcript"]!
     }
 
-    /// The events with each id once, as the server's log has them.
+    /// The events that a client applies, by the id rules of `contracts/README.md`: each number once, and an
+    /// event with no id goes with the event before it.
     var log: [ServerSentEvent] {
         var last = 0
+        var previous = ""
+        var isNew = true
         return events.filter { event in
-            guard let id = Int(event.lastEventID), id > last else { return false }
-            last = id
-            return true
+            // The parser repeats the last id for an event that has none.
+            if event.lastEventID != previous, let number = event.number {
+                isNew = number > last
+                last = max(last, number)
+            }
+            previous = event.lastEventID
+            return isNew
         }
     }
+
+    /// Without ids, a client cannot join the turn again.
+    var hasIDs: Bool { events.allSatisfy { $0.number != nil } }
+}
+
+extension ServerSentEvent {
+    /// The number of an id `<number>` or `<log id>:<number>`.
+    var number: Int? { lastEventID.split(separator: ":").last.flatMap { Int($0) } }
 }
 
 extension ChatFrame {
     init?(_ event: ServerSentEvent) {
-        self.init(id: Int(event.lastEventID), event: event.name, data: event.data)
+        self.init(id: event.number, event: event.name, data: event.data)
     }
 }
 
