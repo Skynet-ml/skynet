@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "هیچ مخزنی مطابقت ندارد.",
   "mobile.run_setup.repository.private": "خصوصی",
   "mobile.run_setup.repository.capped": "این فهرست فقط مخزن‌هایی را نشان می‌دهد که اخیراً تغییر کرده‌اند. برای یافتن مخزن دیگر owner/name بنویسید.",
-  "mobile.run_setup.repository.empty": "این مخزن خالی است. مخزن دیگری انتخاب کنید.",
   "mobile.run_setup.branch.title": "شاخه",
   "mobile.run_setup.branch.search": "جستجوی شاخه‌ها",
   "mobile.run_setup.branch.none": "هیچ شاخه‌ای مطابقت ندارد.",

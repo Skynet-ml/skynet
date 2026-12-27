@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "Подходящих репозиториев нет.",
   "mobile.run_setup.repository.private": "Приватный",
   "mobile.run_setup.repository.capped": "В этом списке только недавно изменённые репозитории. Чтобы найти другой, введите owner/name.",
-  "mobile.run_setup.repository.empty": "Этот репозиторий пуст. Выберите другой.",
   "mobile.run_setup.branch.title": "Ветка",
   "mobile.run_setup.branch.search": "Поиск веток",
   "mobile.run_setup.branch.none": "Подходящих веток нет.",

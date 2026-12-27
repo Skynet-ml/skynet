@@ -78,8 +78,6 @@ public final class RepositoryPickerModel {
             let name = branchSearch.trimmingCharacters(in: .whitespacesAndNewlines)
             return areBranchesCapped && !name.isEmpty && allBranches?.contains(name) == false ? name : nil
         }
-        /// A repository with no commit has no branch, and no run can start from it.
-        public var isRepositoryEmpty: Bool { allBranches?.isEmpty == true }
 
         public var pick: RunSetupPick? {
             guard let repository, let branch else { return nil }

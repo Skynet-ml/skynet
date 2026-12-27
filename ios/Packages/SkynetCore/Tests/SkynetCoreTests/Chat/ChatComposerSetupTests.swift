@@ -23,14 +23,15 @@ struct ChatComposerSetupTests {
     let clock = FakeChatClock()
     let setup = Setup()
 
-    private func composer(isNew: Bool = false) async -> ChatComposer {
+    private func composer(isNew: Bool = false, keys: @escaping @MainActor () -> [ProviderKey]? = { nil }) async -> ChatComposer {
         let chat =
             isNew
             ? ChatModel(newChat: { server.source($0) }, pace: clock.pace)
             : ChatModel(source: server.source("c-1"), pace: clock.pace)
         if !isNew { server.rows = FakeChatBackend.turns(1) }
         let composer = ChatComposer(
-            chat: chat, client: server.client(), locale: { "en" }, timeZone: { "UTC" })
+            chat: chat, client: server.client(), locale: { "en" }, timeZone: { "UTC" },
+            keys: keys)
         composer.setup = setup.read
         composer.start()
         await chatEventually("loaded") { chat.state.phase == .ready }
@@ -162,6 +163,41 @@ struct ChatComposerSetupTests {
         #expect(server.sends.count == 2)
         #expect(server.sends[0] == server.sends[1])
         #expect(server.charges == 1)
+        composer.stop()
+    }
+
+    /// The key of the person can stop to work while the phone reads the setup.
+    @Test func aKeyThatFailsDuringTheReadStopsOnlyANewMessage() async throws {
+        final class Saved { var keys: [ProviderKey] = [] }
+        let key = try JSONDecoder().decode(
+            ProviderKey.self, from: Data(ProviderKeysServer.Saved(id: "a").json.utf8))
+        let saved = Saved()
+        saved.keys = [key]
+        let composer = await composer(keys: { saved.keys })
+        composer.setModel(
+            ChatModelChoice(
+                .object([
+                    "value": .string("openai/gpt-x"), "label": .string("Name"), "available": .bool(true),
+                    "byok_provider": .string("openai"),
+                ]), onKey: true))
+        (server.fault, server.faultStays) = (.losesReply, true)
+        await write("Hello", composer)
+        (server.fault, server.faultStays) = (nil, false)
+        composer.setup = { _ in
+            saved.keys = []
+            return [:]
+        }
+        await composer.tap()
+        #expect(server.ids("Hello").count == 1 && server.charges == 1)
+        #expect(composer.state.text == "")
+        server.finish()
+        await ended(composer)
+
+        saved.keys = [key]
+        await write("Next", composer)
+        #expect(server.ids("Next").isEmpty)
+        #expect(composer.state.text == "Next")
+        #expect(composer.action == .none(.keyDeleted("OpenAI")))
         composer.stop()
     }
 

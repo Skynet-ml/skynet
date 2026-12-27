@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "Ningún repositorio coincide.",
   "mobile.run_setup.repository.private": "Privado",
   "mobile.run_setup.repository.capped": "Esta lista solo muestra los repositorios que cambiaron hace poco. Escribe owner/name para encontrar otro.",
-  "mobile.run_setup.repository.empty": "Este repositorio está vacío. Elige otro.",
   "mobile.run_setup.branch.title": "Rama",
   "mobile.run_setup.branch.search": "Buscar ramas",
   "mobile.run_setup.branch.none": "Ninguna rama coincide.",

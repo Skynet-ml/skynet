@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "没有匹配的仓库。",
   "mobile.run_setup.repository.private": "私有",
   "mobile.run_setup.repository.capped": "此列表仅显示最近更改的仓库。输入 owner/name 可查找其他仓库。",
-  "mobile.run_setup.repository.empty": "此仓库为空。请选择另一个。",
   "mobile.run_setup.branch.title": "分支",
   "mobile.run_setup.branch.search": "搜索分支",
   "mobile.run_setup.branch.none": "没有匹配的分支。",

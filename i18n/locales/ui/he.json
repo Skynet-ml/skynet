@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "אין מאגר תואם.",
   "mobile.run_setup.repository.private": "פרטי",
   "mobile.run_setup.repository.capped": "הרשימה מציגה רק את המאגרים שהשתנו לאחרונה. כתבו owner/name כדי למצוא מאגר אחר.",
-  "mobile.run_setup.repository.empty": "המאגר הזה ריק. בחרו מאגר אחר.",
   "mobile.run_setup.branch.title": "ענף",
   "mobile.run_setup.branch.search": "חיפוש ענפים",
   "mobile.run_setup.branch.none": "אין ענף תואם.",

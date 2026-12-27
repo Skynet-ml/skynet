@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "Kein Repository passt.",
   "mobile.run_setup.repository.private": "Privat",
   "mobile.run_setup.repository.capped": "Diese Liste zeigt nur die zuletzt geänderten Repositorys. Gib owner/name ein, um ein anderes zu finden.",
-  "mobile.run_setup.repository.empty": "Dieses Repository ist leer. Wähle ein anderes.",
   "mobile.run_setup.branch.title": "Branch",
   "mobile.run_setup.branch.search": "Branches suchen",
   "mobile.run_setup.branch.none": "Kein Branch passt.",

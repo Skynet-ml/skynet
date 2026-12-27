@@ -220,7 +220,7 @@ private final class ClosedSheet: GitHubSignInSheet {
         ]
         let prompts: [RunRepeatModel.Prompt] = [.restart, .replaceSetup]
         let repeatProblems: [RunRepeatModel.Problem] = [
-            .stateChanged, .restartNeedsCopy, .cannotRestart, .cannotCopy, .needsChat, .unconfirmed,
+            .stateChanged, .restartNeedsCopy, .cannotRestart, .cannotCopy, .needsComputer, .needsChat, .unconfirmed,
         ]
         let texts =
             prompts.flatMap { [$0.title, $0.explanation, $0.action] } + repeatProblems.map(\.text) +

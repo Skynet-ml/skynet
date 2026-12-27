@@ -94,6 +94,21 @@ struct RunRepeatTests {
         #expect(!model.state.isBusy)
     }
 
+    /// The run uses a part of the Mac app. The person owns it, so it is no question of access.
+    @Test func aCopyOfARunOfTheMacAppPointsToTheComputer() async {
+        answer([
+            "GET /optimizations/run%2F1/chat": .ok(["id": "chat-1"]),
+            "POST /agent/optimization/start": .error(403, "auth.phone_route_not_allowed"),
+        ])
+        await model.copy()
+        #expect(model.state.problem?.text == RunSetupText("computer.title"))
+        #expect(model.state.outcome == nil)
+        // The refusal of another call says nothing about the run.
+        answer(["GET /optimizations/run%2F1/chat": .error(403, "auth.phone_route_not_allowed")])
+        await model.copy()
+        #expect(model.state.problem == .other(.other(status: 403)))
+    }
+
     @Test(arguments: [
         ("clone_not_found", RunRepeatModel.Problem.cannotCopy), ("chat_not_found", .needsChat),
         ("storage_full", .other(.storageFull)), ("setup_too_large", .other(.storageFull)),

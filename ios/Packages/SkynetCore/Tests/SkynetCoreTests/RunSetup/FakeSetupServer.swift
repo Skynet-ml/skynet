@@ -20,7 +20,7 @@ final class FakeSetupServer: RunSetupConnection {
     var gitHubState = "state-1"
     var repositories = ["octo/parser", "octo/site"]
     var branches = ["dev", "main"]
-    var defaultBranch: String? = "main"
+    var defaultBranch = "main"
 
     var revision = 3
     var hasSetup = true
@@ -70,7 +70,9 @@ final class FakeSetupServer: RunSetupConnection {
         case "GET /connectors/github/repos":
             return .ok(["repositories": repositories.map { ["full_name": $0, "private": false] }])
         case "GET /connectors/github/branches":
-            return .ok(["default_branch": defaultBranch ?? NSNull(), "branches": branches])
+            // The server adds the default branch to the list, also for a repository with no commit.
+            let first = branches.contains(defaultBranch) ? [] : [defaultBranch]
+            return .ok(["default_branch": defaultBranch, "branches": first + branches])
         case "POST /wizard/setup-draft/lock":
             let writer = body["writer"].string!
             if holder == nil { holder = writer }

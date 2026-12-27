@@ -23,6 +23,8 @@ public final class RunRepeatModel {
         case restartNeedsCopy
         case cannotRestart
         case cannotCopy
+        /// The run uses a part of the Mac app, which a phone may not put into a setup.
+        case needsComputer
         /// The run has no chat of the person. A copy needs one, and only a paid message makes a chat for a phone.
         case needsChat
         /// No answer arrived, so the restart may have worked. Only the reloaded run tells.
@@ -127,7 +129,15 @@ public final class RunRepeatModel {
                 }
                 conversationID = id
             }
-            switch try await client.copy(runID, into: id, replace: replace) {
+            let code: String?
+            do {
+                code = try await client.copy(runID, into: id, replace: replace)
+            } catch RunSetupFailure.refused(status: 403, code: "auth.phone_route_not_allowed") {
+                state.isBusy = false
+                state.problem = .needsComputer
+                return
+            }
+            switch code {
             case nil: state.outcome = .copied(conversationID: id)
             case "setup_in_progress": state.prompt = .replaceSetup
             case "chat_not_found": state.problem = .needsChat

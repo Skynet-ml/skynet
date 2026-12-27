@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "Немає відповідних репозиторіїв.",
   "mobile.run_setup.repository.private": "Приватний",
   "mobile.run_setup.repository.capped": "У цьому списку лише нещодавно змінені репозиторії. Щоб знайти інший, введіть owner/name.",
-  "mobile.run_setup.repository.empty": "Цей репозиторій порожній. Виберіть інший.",
   "mobile.run_setup.branch.title": "Гілка",
   "mobile.run_setup.branch.search": "Пошук гілок",
   "mobile.run_setup.branch.none": "Немає відповідних гілок.",

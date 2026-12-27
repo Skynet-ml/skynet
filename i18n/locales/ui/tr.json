@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "Eşleşen depo yok.",
   "mobile.run_setup.repository.private": "Özel",
   "mobile.run_setup.repository.capped": "Bu liste yalnızca son değişen depoları gösterir. Başka bir depo bulmak için owner/name yazın.",
-  "mobile.run_setup.repository.empty": "Bu depo boş. Başka bir depo seçin.",
   "mobile.run_setup.branch.title": "Dal",
   "mobile.run_setup.branch.search": "Dal ara",
   "mobile.run_setup.branch.none": "Eşleşen dal yok.",

@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "لا يوجد مستودع مطابق.",
   "mobile.run_setup.repository.private": "خاص",
   "mobile.run_setup.repository.capped": "تعرض هذه القائمة المستودعات التي تغيّرت مؤخرًا فقط. اكتب owner/name للعثور على مستودع آخر.",
-  "mobile.run_setup.repository.empty": "هذا المستودع فارغ. اختر مستودعًا آخر.",
   "mobile.run_setup.branch.title": "الفرع",
   "mobile.run_setup.branch.search": "البحث في الفروع",
   "mobile.run_setup.branch.none": "لا يوجد فرع مطابق.",

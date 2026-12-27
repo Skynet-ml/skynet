@@ -67,8 +67,6 @@ struct RepositoryStepView: View {
             problemBanner(problem) { await model.choose(repository) }
         } else if state.isLoadingBranches {
             SetupLoading()
-        } else if state.isRepositoryEmpty {
-            SkynetBanner(Localized.setup("repository.empty"), kind: .warning)
         } else {
             SetupSection(title: Localized.setup("branch.title")) {
                 SetupField(label: Localized.setup("branch.search"), text: $branchSearch)

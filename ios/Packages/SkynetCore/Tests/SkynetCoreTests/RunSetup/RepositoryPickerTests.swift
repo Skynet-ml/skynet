@@ -108,16 +108,6 @@ struct RepositoryPickerTests {
         #expect(model.state.branch == "dev")
     }
 
-    @Test func anEmptyRepositoryHasNoPick() async {
-        server.branches = []
-        server.defaultBranch = nil
-        let model = model()
-        await model.load()
-        await model.choose(model.state.repositories[0])
-        #expect(model.state.isRepositoryEmpty)
-        #expect(model.state.pick == nil)
-    }
-
     @Test func lateBranchesOfAnotherRepositoryAreDropped() async {
         let model = model()
         await model.load()

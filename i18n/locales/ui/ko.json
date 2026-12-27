@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "일치하는 저장소가 없습니다.",
   "mobile.run_setup.repository.private": "비공개",
   "mobile.run_setup.repository.capped": "이 목록에는 최근 변경된 저장소만 표시됩니다. 다른 저장소를 찾으려면 owner/name을 입력하세요.",
-  "mobile.run_setup.repository.empty": "이 저장소는 비어 있습니다. 다른 저장소를 선택하세요.",
   "mobile.run_setup.branch.title": "브랜치",
   "mobile.run_setup.branch.search": "브랜치 검색",
   "mobile.run_setup.branch.none": "일치하는 브랜치가 없습니다.",

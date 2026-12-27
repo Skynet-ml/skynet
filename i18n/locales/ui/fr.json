@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "Aucun dépôt ne correspond.",
   "mobile.run_setup.repository.private": "Privé",
   "mobile.run_setup.repository.capped": "Cette liste montre seulement les dépôts modifiés récemment. Saisissez owner/name pour en trouver un autre.",
-  "mobile.run_setup.repository.empty": "Ce dépôt est vide. Choisissez-en un autre.",
   "mobile.run_setup.branch.title": "Branche",
   "mobile.run_setup.branch.search": "Rechercher des branches",
   "mobile.run_setup.branch.none": "Aucune branche ne correspond.",

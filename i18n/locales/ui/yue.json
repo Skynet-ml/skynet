@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "冇符合嘅儲存庫。",
   "mobile.run_setup.repository.private": "私人",
   "mobile.run_setup.repository.capped": "呢個清單淨係顯示最近改過嘅儲存庫。輸入 owner/name 搵其他儲存庫。",
-  "mobile.run_setup.repository.empty": "呢個儲存庫係空嘅。請揀另一個。",
   "mobile.run_setup.branch.title": "分支",
   "mobile.run_setup.branch.search": "搜尋分支",
   "mobile.run_setup.branch.none": "冇符合嘅分支。",

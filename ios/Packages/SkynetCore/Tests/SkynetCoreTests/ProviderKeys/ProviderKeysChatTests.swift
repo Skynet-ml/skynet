@@ -360,29 +360,6 @@ struct ProviderKeysChatTests {
         composer.stop()
     }
 
-    /// A setup chat reads its setup before each send, and the key can fail during that wait.
-    @Test func aKeyThatFailsDuringTheReadOfTheSetupStopsOnlyANewMessage() async {
-        let composer = await lost(onKey, .losesReply)
-        composer.setup = { [saved] _ in
-            saved.keys = []
-            return [:]
-        }
-        await composer.tap()
-        #expect(server.ids("Hello").count == 1 && server.charges == 1)
-        #expect(composer.state.text == "")
-        server.finish()
-        await chatEventually("ended") { composer.chat.state.turnID == nil }
-
-        saved.keys = [Self.key("a")]
-        composer.setText("Next")
-        #expect(composer.action == .send)
-        await composer.tap()
-        #expect(server.ids("Next").isEmpty)
-        #expect(composer.state.text == "Next")
-        #expect(composer.action == .none(.keyDeleted("OpenAI")))
-        composer.stop()
-    }
-
     /// Only the lost message can go on a broken key, because the server can have its turn.
     @Test func anotherTextDoesNotGoOnABrokenKey() async {
         let composer = await lost(onKey)

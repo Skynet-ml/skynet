@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "कोई रिपॉज़िटरी मेल नहीं खाती।",
   "mobile.run_setup.repository.private": "निजी",
   "mobile.run_setup.repository.capped": "यह सूची सिर्फ़ हाल में बदली रिपॉज़िटरी दिखाती है। दूसरी खोजने के लिए owner/name लिखें।",
-  "mobile.run_setup.repository.empty": "यह रिपॉज़िटरी खाली है। कोई दूसरी चुनें।",
   "mobile.run_setup.branch.title": "ब्रांच",
   "mobile.run_setup.branch.search": "ब्रांच खोजें",
   "mobile.run_setup.branch.none": "कोई ब्रांच मेल नहीं खाती।",

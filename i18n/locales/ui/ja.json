@@ -342,7 +342,6 @@
   "mobile.run_setup.repository.none": "一致するリポジトリがありません。",
   "mobile.run_setup.repository.private": "非公開",
   "mobile.run_setup.repository.capped": "この一覧には最近変更されたリポジトリだけが表示されます。ほかのリポジトリは owner/name を入力して探してください。",
-  "mobile.run_setup.repository.empty": "このリポジトリは空です。別のものを選んでください。",
   "mobile.run_setup.branch.title": "ブランチ",
   "mobile.run_setup.branch.search": "ブランチを検索",
   "mobile.run_setup.branch.none": "一致するブランチがありません。",

@@ -216,6 +216,7 @@ extension RunRepeatModel.Problem {
         case .restartNeedsCopy: RunSetupText("repeat.needs_copy")
         case .cannotRestart: RunSetupText("repeat.cannot_restart")
         case .cannotCopy: RunSetupText("repeat.cannot_copy")
+        case .needsComputer: RunSetupText("computer.title")
         case .needsChat: RunSetupText("repeat.needs_chat")
         case .unconfirmed: RunSetupText(shared: RunControlProblem.unconfirmed.textKey)
         case .other(let problem): problem.text
