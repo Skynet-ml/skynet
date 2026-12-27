@@ -8,7 +8,7 @@ import type { CatalogModel } from "@/shared/types/api";
 const stubs: Record<string, string> = {
   "@/shared/lib/messages": "export const msg = (key) => key;",
   "@/shared/lib/api":
-    "export const getByokModels = async (source) => globalThis.__byokReplies?.[source ?? 'local']?.shift() ?? { providers: [], models: [] }; export const getHostedModels = getByokModels; export const fetchWithAuthRetry = (url, init) => fetch(url, init); export const hostedRunsAvailable = () => true;",
+    "export const getByokModels = async (source, chat) => globalThis.__byokReplies?.[chat ? 'chat' : (source ?? 'local')]?.shift() ?? { providers: [], models: [] }; export const getHostedModels = getByokModels; export const fetchWithAuthRetry = (url, init) => fetch(url, init); export const hostedRunsAvailable = () => true;",
   "@/shared/lib/runtime-env": "export const getRuntimeEnv = () => ({ apiUrl: '' });",
 };
 
@@ -27,10 +27,15 @@ registerHooks({
 
 const {
   getByokModelCatalog,
+  getChatKeyCatalog,
   getHostedByokModelCatalog,
   invalidateByokModelCatalog,
+  isSavedKeyPick,
   onByokModelCatalogChange,
+  openedChatPick,
   rankModels,
+  savedKeyRows,
+  storedKeyPick,
 } = await import("./model-catalog.ts");
 
 function model(value: string, fields: Partial<CatalogModel> = {}): CatalogModel {
@@ -230,4 +235,60 @@ test("a key change drops the cached BYOK catalog and tells each listener until i
     Reflect.deleteProperty(globalThis, "window");
     Reflect.deleteProperty(globalThis, "__byokReplies");
   }
+});
+
+test("each saved key's row names its key once, and never becomes the default model", () => {
+  const rows = savedKeyRows({
+    providers: [],
+    models: [
+      model("openai/gpt-4o", { byok_provider: "openai", is_default: true, featured: true }),
+      model("openrouter/openai/gpt-4o", { byok_provider: "openrouter" }),
+      model("home::openai/local", { byok_provider: "home" }),
+      model("openai/off", { byok_provider: "openai", available: false }),
+      model("openrouter/acme/credit"),
+    ],
+  });
+  assert.deepEqual(values(rows), [
+    "openai::openai/gpt-4o",
+    "openrouter::openrouter/openai/gpt-4o",
+    "home::openai/local",
+  ]);
+  assert.ok(rows.every((row) => !row.is_default && !row.featured && isSavedKeyPick(row.value)));
+  assert.equal(isSavedKeyPick("openrouter/acme/credit"), false);
+  assert.equal(isSavedKeyPick(null), false);
+});
+
+test("the chat asks for the custom endpoints' models, and a bad answer is an error", async () => {
+  const replies = globalThis as typeof globalThis & { __byokReplies?: Record<string, unknown[]> };
+  const listed = { providers: [], models: [model("home::openai/local", { byok_provider: "home" })] };
+  replies.__byokReplies = { chat: [listed, "no"], local: [] };
+  assert.deepEqual(await getChatKeyCatalog(), listed);
+  await assert.rejects(getChatKeyCatalog());
+  delete replies.__byokReplies;
+});
+
+test("a stored chat gives back the key pick of its last reply that names a model", () => {
+  const key = { role: "assistant", model: "openai::openai/gpt-4o" };
+  const credit = { role: "assistant", model: "openrouter/acme/credit" };
+  assert.equal(storedKeyPick([credit, { role: "user" }, key]), key.model);
+  // A stopped reply names no model.
+  assert.equal(storedKeyPick([key, { role: "user" }, { role: "assistant" }]), key.model);
+  assert.equal(storedKeyPick([key, credit]), null);
+  assert.equal(storedKeyPick([]), null);
+});
+
+test("a chat opens with its stored key pick one time, and a pick made meanwhile stays", () => {
+  const stored = "openai::openai/gpt-4o";
+  const messages = [{ role: "user" }, { role: "assistant", model: stored }];
+  const loading = openedChatPick(null, "a", null, []);
+  assert.equal(loading.pick, null);
+  const loaded = openedChatPick(loading.opened, "a", null, messages);
+  assert.equal(loaded.pick, stored);
+  // The user moves the open chat to credit; new messages do not bring the key back.
+  assert.equal(openedChatPick(loaded.opened, "a", "openrouter/acme/credit", messages).pick, null);
+  // The messages arrive after the user picked a model.
+  assert.equal(openedChatPick(loading.opened, "a", "openrouter/acme/credit", messages).pick, null);
+  // The first chat's late state never decides for the next chat.
+  assert.equal(openedChatPick(loaded.opened, "b", null, messages).pick, stored);
+  assert.equal(openedChatPick(null, "a", stored, messages).pick, null);
 });

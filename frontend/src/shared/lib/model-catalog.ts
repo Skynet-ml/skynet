@@ -200,6 +200,80 @@ export function getByokModelCatalog(): Promise<ModelCatalogResponse> {
   return _byokReady;
 }
 
+/**
+ * Whether a hosted chat's pick runs on a saved key of the person who sends the
+ * message: a `<provider>::<model>` id. The server never runs one on credit.
+ */
+export function isSavedKeyPick(pick: string | null | undefined): pick is string {
+  return !!pick && pick.includes("::");
+}
+
+/**
+ * The rows of the saved keys for a hosted chat. A key can list a model that
+ * credit also runs, so each row's id names its key, as the desktop app's do. A
+ * custom endpoint's row has such an id already.
+ */
+export function savedKeyRows(catalog: ModelCatalogResponse): CatalogModel[] {
+  return catalog.models
+    .filter((m) => m.available && !!m.byok_provider)
+    .map((m) => ({
+      ...m,
+      value: m.value.startsWith(`${m.byok_provider}::`) ? m.value : `${m.byok_provider}::${m.value}`,
+      featured: false,
+      is_default: false,
+    }));
+}
+
+/** Load the saved keys' catalog for a hosted chat, with the models of custom endpoints. */
+export async function getChatKeyCatalog(): Promise<ModelCatalogResponse> {
+  const data: unknown = await getByokModels(undefined, true);
+  if (!isModelCatalogResponse(data)) throw new Error("Invalid BYOK catalog response");
+  return data;
+}
+
+/**
+ * The saved-key pick of a stored chat: the model of its last reply that names
+ * one, when that is a key's model; else null.
+ */
+export function storedKeyPick(
+  messages: ReadonlyArray<{ role: string; model?: string | null }>,
+): string | null {
+  const last = [...messages].reverse().find((m) => m.role === "assistant" && m.model)?.model;
+  return isSavedKeyPick(last) ? last : null;
+}
+
+/** The chat on screen, the pick it opened with, and whether its stored pick was read. */
+export interface OpenedChat {
+  id: string;
+  model: string | null;
+  settled: boolean;
+}
+
+/**
+ * Read a chat's stored key pick once each time the chat opens.
+ *
+ * Args:
+ *   opened: The result of the call before, or null.
+ *   id: The chat on screen.
+ *   model: The pick on screen.
+ *   messages: The chat's messages; empty while they load.
+ *
+ * Returns:
+ *   The chat to pass to the next call, and the pick to put on screen, or null
+ *   to keep the one there. A pick that the user made while the messages loaded stays.
+ */
+export function openedChatPick(
+  opened: OpenedChat | null,
+  id: string,
+  model: string | null,
+  messages: ReadonlyArray<{ role: string; model?: string | null }>,
+): { opened: OpenedChat; pick: string | null } {
+  const chat = opened?.id === id ? opened : { id, model, settled: false };
+  if (chat.settled || !messages.length) return { opened: chat, pick: null };
+  const stored = model === chat.model ? storedKeyPick(messages) : null;
+  return { opened: { ...chat, settled: true }, pick: stored === model ? null : stored };
+}
+
 const _byokListeners = new Set<() => void>();
 
 /** Call `listener` after each provider connection change; returns the unsubscribe. */
