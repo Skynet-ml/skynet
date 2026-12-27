@@ -37,7 +37,8 @@ class Feed:
     def __init__(self) -> None:
         """Start an empty feed with a new name."""
         self.log_id = uuid4().hex
-        self._events: deque[tuple[dict[str, Any], int]] = deque()
+        # Each event with its memory and the moment when it came. ``None`` is an event that nobody may read any more.
+        self._events: deque[tuple[dict[str, Any] | None, int, float]] = deque()
         # The memory of the events, in bytes.
         self.size = 0
         # When a phone last used the feed, on the monotonic clock.
@@ -65,7 +66,7 @@ class Feed:
         """
         self.position += 1
         size = _EVENT_BYTES + sum(map(held_bytes, texts))
-        self._events.append(({**event, "event_id": self.event_id()}, size))
+        self._events.append(({**event, "event_id": self.event_id()}, size, time.monotonic()))
         self.size += size
         while len(self._events) > MAX_EVENTS:
             self.forget_oldest()
@@ -80,6 +81,21 @@ class Feed:
             return False
         self.size -= self._events.popleft()[1]
         return True
+
+    def chat_ids(self) -> set[str]:
+        """Return the chats whose cards are in the events of the list."""
+        return {event["chat"]["chat_id"] for event, _, _ in self._events if event is not None and "chat" in event}
+
+    def forget_chat(self, chat_id: str) -> None:
+        """Forget each card of a chat in the events of the list. The numbers of the other events stay.
+
+        Args:
+            chat_id: The chat.
+        """
+        for index, (event, size, came_at) in enumerate(self._events):
+            if event is not None and "chat" in event and event["chat"]["chat_id"] == chat_id:
+                self._events[index] = (None, 0, came_at)
+                self.size -= size
 
     def find(self, event_id: str) -> int | None:
         """Read an id that a phone sends back.
@@ -96,24 +112,27 @@ class Feed:
         position = int(number)
         return position if self.position - len(self._events) <= position <= self.position else None
 
-    def read(self, position: int) -> tuple[list[dict[str, Any]], int] | None:
+    def read(self, position: int, since: float) -> tuple[list[dict[str, Any]], int] | None:
         """Return the next events after a number, as many as fit into one batch.
 
         Args:
             position: The number of the last event that the reader has.
+            since: When the reader was paired, on the monotonic clock. No older event is for it.
 
         Returns:
-            The events and the number of the last one, or ``None`` when some of them are gone.
+            The events and the number of the last one, or ``None`` when the reader cannot have all of them.
         """
         first = self.position - len(self._events)
-        if position < first:
+        if position < first or (position < self.position and self._events[position - first][2] <= since):
             return None
         batch: list[dict[str, Any]] = []
         size = 0
         for index in range(position - first, len(self._events)):
-            event, needed = self._events[index]
+            event, needed, _ = self._events[index]
             if batch and (len(batch) >= BATCH_EVENTS or size + needed > BATCH_BYTES):
                 break
-            batch.append(event)
-            size += needed
-        return batch, position + len(batch)
+            position += 1
+            if event is not None:
+                batch.append(event)
+                size += needed
+        return batch, position
