@@ -77,7 +77,7 @@ from ..notifications import configure_notification_preferences, start_notificati
 from ..registry import ServiceRegistry
 from ..service_gateway.agents.attachment_sandbox import close_all_chat_boxes
 from ..service_gateway.agents.background_calls import clear_crash_records
-from ..service_gateway.agents.chat_stop import lose_turns
+from ..service_gateway.agents.chat_stop import allow_detached_turns, end_detached_turns, lose_turns
 from ..service_gateway.agents.command_groups import sweep_crashed
 from ..service_gateway.agents.folder_workspace import sweep_stale_copies
 from ..service_gateway.agents.local_command_runner import allow_commands, quit_commands
@@ -193,6 +193,7 @@ from .routers.submissions import create_submissions_router
 from .routers.telemetry import create_telemetry_router
 from .routers.transcription import close_http_client as close_transcription_http_client
 from .routers.transcription import create_transcription_router
+from .routers.turn_events import create_turn_events_router
 from .routers.usage import create_usage_router
 from .routers.user_preferences import create_user_preferences_router
 from .routers.wizard import create_wizard_router
@@ -578,6 +579,17 @@ _OPENAPI_TAGS = [
 ]
 
 
+def _end_turns_first(then: Callable[[], object] | None) -> None:
+    """End the turns that run without their client, then start the server's own stop, which waits for followers.
+
+    Args:
+        then: Starts the server's stop, or ``None`` when something else does.
+    """
+    end_detached_turns()
+    if then is not None:
+        then()
+
+
 def _graceful_shutdown_handler(
     worker: BackgroundWorker | None,
     loop: asyncio.AbstractEventLoop,
@@ -590,8 +602,9 @@ def _graceful_shutdown_handler(
 
     Uvicorn's handler closes the server at once, and with it the tools of every running
     turn. So it waits until the scheduled chats ended or their time is over. Without a
-    running scheduled chat it follows immediately. The time counts from here, also while
-    the worker's stop blocks the event loop.
+    running scheduled chat it follows immediately. The turns that run without their client
+    end just before it. The time counts from here, also while the worker's stop blocks the
+    event loop.
 
     Any prior handler that is neither ``SIG_DFL`` nor ``SIG_IGN`` is invoked
     so an outer process supervisor can still respond.
@@ -608,7 +621,7 @@ def _graceful_shutdown_handler(
     logger.info("SIGTERM received, stopping worker gracefully")
     chained = callable(original_handler) and original_handler not in (signal.SIG_DFL, signal.SIG_IGN)
     then = partial(original_handler, signum, None) if chained else None
-    loop.call_soon_threadsafe(partial(close_schedules, then=then, since=time.monotonic()))
+    loop.call_soon_threadsafe(partial(close_schedules, then=partial(_end_turns_first, then), since=time.monotonic()))
     if worker:
         worker.stop()
 
@@ -979,6 +992,7 @@ def create_app(
             worker
         app_terminal.reopen()
         allow_commands()
+        allow_detached_turns()
         # Reclaim jobs whose worker lease has expired. Under multi-pod scaling
         # this only fails rows whose ``lease_expires_at`` is in the past — a
         # peer pod's in-flight job is not orphaned and is left alone. The
@@ -1118,6 +1132,8 @@ def create_app(
             for sig, original_handler in original_handlers.items():
                 if original_handler is not None:
                     signal.signal(sig, original_handler)
+            # Also here, for a server that stops without the signal.
+            end_detached_turns()
             stop_at = loop.time() + _STOP_SECONDS - schedule_runner.seconds_closed
             with contextlib.suppress(TimeoutError):
                 async with asyncio.timeout_at(stop_at):
@@ -1674,6 +1690,7 @@ def create_app(
         tags=["Optimizations"],
     )
     app.include_router(create_chat_schedules_router(job_store=job_store), tags=["Optimizations"])
+    app.include_router(create_turn_events_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_agent_history_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifacts_router(job_store=job_store), tags=["Optimizations"])
     app.include_router(create_artifact_bridge_router(job_store=job_store), tags=["Optimizations"])
