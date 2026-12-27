@@ -39,7 +39,7 @@ from .pairing import (
     to_base64,
     verify_signature,
 )
-from .session import MAX_BODY_BYTES, Session
+from .session import Session
 
 COMMAND_ID_BYTES = 16
 COMMAND_MILLISECONDS = 60_000
@@ -47,14 +47,22 @@ COMMAND_MILLISECONDS = 60_000
 _CLOCK_SLACK_MILLISECONDS = 5_000
 MAX_APPROVAL_CHARACTERS = 20_000
 MAX_SNAPSHOT_MESSAGES = 50
-# Its base64 and the other fields still fit into one message.
-ATTACHMENT_PART_BYTES = 180 * 1024
+# The relay and the direct port take at most 256 KB for one encrypted text.
+MAX_WIRE_BYTES = 256 * 1024
+# What fits into it before the encryption: base64 adds a third, and the readable header needs up to 1 KB.
+MAX_PLAINTEXT_BYTES = 190 * 1024
+# The real limit of a command. The limits of single texts in the table do not add up to it.
+MAX_COMMAND_BODY_BYTES = 188 * 1024
+FILE_PART_BYTES = 128 * 1024
 MAX_PARTS = 64
 _PART_HEADER_BYTES = 8
-_MAX_LONG_TEXT = MAX_PARTS * MAX_BODY_BYTES
+_MAX_LONG_TEXT = MAX_PARTS * MAX_PLAINTEXT_BYTES
 
 DEVICE_KEY = "device"
 COMMAND_KEY = "command"
+# How the relay counts a command: parts of a file and terminal input come many at a time.
+RATE_COMMANDS = "commands"
+RATE_PARTS = "parts"
 
 
 class Code(StrEnum):
@@ -206,6 +214,18 @@ PROJECT_PATH: Schema = {
     **_pattern(r"(?!~)(?!([^/]*/)*\.{1,2}(/|$))[^/\\:\x00-\x1f\x7f]+(/[^/\\:\x00-\x1f\x7f]+)*"),
     "maxLength": 1024,
 }
+# A name for a new file, which is safe on each system: no separator, colon, control, format or blank character, no
+# space or dot at the end, and no device name of Windows.
+FILE_NAME: Schema = {
+    **_pattern(
+        r"(?! )(?!(?:[Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|[Cc][Oo][Nn][Ii][Nn]\$|[Cc][Oo][Nn][Oo][Uu][Tt]\$"
+        r"|(?:[Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\u00b9\u00b2\u00b3]) *(?:\.|$))"
+        r"[^/\\:*?\"<>|\x00-\x1f\x7f-\xa0\xad\u034f\u061c\u115f\u1160\u1680\u17b4\u17b5\u180b-\u180f\u2000-\u200f"
+        r"\u2028-\u202f\u205f-\u206f\u2800\u3000\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff9-\ufffb\U000e0000-\U000e01ef]+"
+        r"(?<![ .])"
+    ),
+    "maxLength": 255,
+}
 BRANCH = _pattern(r"(?![-/])(?!.*(\.\.|//|@\{))[^\x00-\x20\x7f~^:?*\[\\]{1,255}")
 MODEL = _pattern(r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,199}")
 # A short code, such as why a file is blocked or why a terminal ended.
@@ -215,6 +235,9 @@ LANGUAGE = _pattern(r"[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*")
 TIME_ZONE = _pattern(r"[A-Za-z][A-Za-z0-9_+-]*(/[A-Za-z0-9_+-]+)*")
 MEDIA_TYPE = _pattern(r"[a-z0-9.+-]{1,64}/[a-z0-9.+-]{1,64}")
 BASE64 = _pattern(r"[A-Za-z0-9_-]*")
+FILE_PART = {**BASE64, "maxLength": (FILE_PART_BYTES * 4 + 2) // 3}
+# A place in a long list, as the computer made it.
+PAGE_MARK = {**BASE64, "minLength": 1, "maxLength": 1024}
 MODE = _one_of("supervised", "auto_accept_edits", "auto", "full_access")
 NAME = _text(256)
 SHOWN = _text(4096)
@@ -258,6 +281,7 @@ CHAT = _object(
     },
     {"folder_name": NAME, "model": MODEL, "model_label": NAME},
 )
+_SUBAGENT: dict[str, Schema] = {"subagent": _object({"id": ID, "name": NAME})}
 APPROVAL = _object(
     {
         "turn_id": ID,
@@ -274,7 +298,8 @@ APPROVAL = _object(
         "choices": _list(CHOICE, 4, 1),
         "session_warning": SHOWN,
         "complete": BOOL,
-    }
+    },
+    _SUBAGENT,
 )
 QUESTIONS = _object(
     {
@@ -297,7 +322,8 @@ QUESTIONS = _object(
             50,
             1,
         ),
-    }
+    },
+    _SUBAGENT,
 )
 SNAPSHOT = _object(
     {
@@ -319,25 +345,36 @@ SNAPSHOT = _object(
         "effort": EFFORT,
     },
 )
+CHAT_LIST = _object({"chats": _list(CHAT, 200), "last_event_id": ID}, {"next_cursor": ID})
 TERMINAL_STATE = _object(
-    {"terminal_id": ID, "folder_name": NAME, "columns": COUNT, "rows": COUNT, "opened_at": COUNT, "locked": BOOL}
+    {"terminal_id": ID, "folder_name": NAME, "columns": COUNT, "rows": COUNT, "locked": BOOL},
+    {"ended": WORD, "exit_code": _integer(2**32, -(2**31))},
 )
-# ``position`` counts code points from the start of the terminal. ``skipped`` were not sent before ``text``.
+# ``position`` counts code points from the start of the terminal to the end of ``data``. ``skipped`` code points
+# before ``data`` are gone.
 TERMINAL_OUTPUT: dict[str, Schema] = {
     "terminal_id": ID,
     "position": COUNT,
+    "data": _text(_MAX_LONG_TEXT),
     "skipped": COUNT,
-    "text": _text(_MAX_LONG_TEXT),
 }
 GIT_STATUS = _object(
     {
-        "remote_key": _pattern(r"[A-Za-z0-9_-]{0,64}"),
+        "folder_id": OPAQUE_ID,
+        "folder_name": NAME,
         "on_default_branch": BOOL,
-        "agent_working": BOOL,
+        "remote_key": OPAQUE_ID,
+        "on_github": BOOL,
+        "agent_works": BOOL,
         "files": _list(
             _object(
-                {"path": SHOWN, "change": _one_of("added", "modified", "deleted"), "staged": BOOL},
-                {"size": COUNT, "hash": HEX_HASH, "blocked": WORD},
+                {
+                    "path": SHOWN,
+                    "change": _one_of("added", "modified", "deleted", "renamed"),
+                    "private": BOOL,
+                    "staged": BOOL,
+                },
+                {"old_path": SHOWN, "hash": HEX_HASH, "size": COUNT, "blocked": WORD},
             ),
             500,
         ),
@@ -345,14 +382,12 @@ GIT_STATUS = _object(
     },
     {
         "branch": SHOWN,
-        "commit": COMMIT,
-        "remote_name": NAME,
-        "push_address": SHOWN,
-        "pull_address": SHOWN,
         "default_branch": SHOWN,
-        "problem": WORD,
+        "commit": COMMIT,
         "ahead": COUNT,
         "behind": COUNT,
+        "remote_address": SHOWN,
+        "problem": WORD,
     },
 )
 PULL_REQUEST: dict[str, Schema] = {"number": COUNT, "url": SHOWN, "draft": BOOL}
@@ -448,20 +483,25 @@ class CommandSpec:
     work: bool
     # Sends new content to a model, so the server first checks the AI consent.
     consent: bool
+    rate: str = RATE_COMMANDS
 
 
-def _device(ids: str = "", body: Schema = EMPTY, result: Schema = EMPTY) -> CommandSpec:
+def _device(
+    ids: str = "", body: Schema = EMPTY, result: Schema = EMPTY, *, may: str = "", rate: str = RATE_COMMANDS
+) -> CommandSpec:
     """Describe a command that the device key signs with no question.
 
     Args:
         ids: The ids that it needs.
         body: The schema of its body.
         result: The schema of a good result.
+        may: The ids that it can have.
+        rate: How the relay counts it.
 
     Returns:
         The entry. The table sets its group.
     """
-    return CommandSpec("", DEVICE_KEY, tuple(ids.split()), (), body, result, False, False)
+    return CommandSpec("", DEVICE_KEY, tuple(ids.split()), tuple(may.split()), body, result, False, False, rate)
 
 
 def _person(
@@ -472,6 +512,7 @@ def _person(
     may: str = "",
     work: bool = False,
     consent: bool = False,
+    rate: str = RATE_COMMANDS,
 ) -> CommandSpec:
     """Describe a command that needs the command key, which asks the person.
 
@@ -482,43 +523,42 @@ def _person(
         may: The ids that it can have.
         work: If it starts or continues work.
         consent: If it sends new content to a model.
+        rate: How the relay counts it.
 
     Returns:
         The entry. The table sets its group.
     """
-    return CommandSpec("", COMMAND_KEY, tuple(ids.split()), tuple(may.split()), body, result, work, consent)
+    return CommandSpec("", COMMAND_KEY, tuple(ids.split()), tuple(may.split()), body, result, work, consent, rate)
 
 
 _MESSAGE: dict[str, Schema] = {"text": MESSAGE_TEXT}
-_ATTACHMENTS: dict[str, Schema] = {"attachment_ids": _list(ID, 20)}
+_MEDIA: dict[str, Schema] = {"media_ids": _list(ID, 10)}
+_TRANSFER: dict[str, Schema] = {"transfer_id": ID}
 _FOLDER: dict[str, Schema] = {"folder_id": OPAQUE_ID}
 # What the person saw in the status. The computer refuses a write when one of these changed.
 _BOUND: dict[str, Schema] = {**_FOLDER, "branch": BRANCH, "commit": COMMIT, "remote_key": OPAQUE_ID}
 _TERMINAL: dict[str, Schema] = {"terminal_id": ID}
-_SIZE: dict[str, Schema] = {"columns": _integer(1000, 1), "rows": _integer(1000, 1)}
+_SIZE: dict[str, Schema] = {"columns": _integer(500, 2), "rows": _integer(300, 2)}
 _GIT_DONE = _object({"branch": SHOWN, "commit": COMMIT, "changed": BOOL})
 _APPROVE = _object({"request_hash": HASH})
 
 COMMANDS: dict[str, CommandSpec] = {
-    "chats.list": _device(
-        body=_object({}, {"cursor": ID}), result=_object({"chats": _list(CHAT, 200)}, {"next_cursor": ID})
-    ),
+    "chats.list": _device(body=_object({}, {"cursor": ID}), result=CHAT_LIST),
+    "chats.follow_list": _device(body=_object({"after": ID}), result=_object({}, {"snapshot": CHAT_LIST})),
     "chats.open": _device("chat", result=SNAPSHOT),
-    "chats.follow": _device(
-        "chat", _object({"log_id": ID}, {"last_event_id": ID}), _object({}, {"snapshot": SNAPSHOT})
-    ),
+    "chats.follow": _device("chat", _object({"log_id": ID}, {"after": ID}), _object({}, {"snapshot": SNAPSHOT})),
     "chats.send": _person(
         "chat",
-        _object({"client_turn_id": ID, **_MESSAGE}, {**_ATTACHMENTS, "language": LANGUAGE, "time_zone": TIME_ZONE}),
+        _object({"client_turn_id": ID, **_MESSAGE}, {**_MEDIA, "language": LANGUAGE, "time_zone": TIME_ZONE}),
         _object({}, {"turn_id": ID, "queued_message_id": ID}),
         work=True,
         consent=True,
     ),
-    "chats.steer": _person("chat turn", _object(_MESSAGE, _ATTACHMENTS), work=True, consent=True),
+    "chats.steer": _person("chat turn", _object(_MESSAGE, _MEDIA), work=True, consent=True),
     "chats.take_back": _person("chat", _object({"queued_message_id": ID}), _object(_MESSAGE)),
     "chats.stop": _device("chat turn"),
     "chats.approve": _person("chat turn call", _APPROVE, work=True),
-    "chats.deny": _device("chat turn call", _object({}, {"note": _text(500), "stop_turn": BOOL})),
+    "chats.deny": _device("chat turn call", _object({}, {"stop_turn": BOOL})),
     "chats.answer": _person(
         "chat turn call",
         _object(
@@ -550,6 +590,7 @@ COMMANDS: dict[str, CommandSpec] = {
                     "time_zone": TIME_ZONE,
                 },
                 {
+                    **_MEDIA,
                     "effort": EFFORT,
                     "account_id": OPAQUE_ID,
                     **_FOLDER,
@@ -625,15 +666,15 @@ COMMANDS: dict[str, CommandSpec] = {
     ),
     "tasks.stop": _person("chat", _object({"task_id": ID}), _object({"state": _one_of("done", "failed", "stopped")})),
     "attachments.begin": _person(
-        "chat",
-        _object({"name": _text(255, 1), "media_type": MEDIA_TYPE, "size": COUNT, "sha256": HASH}),
-        _object({"attachment_id": ID}),
+        body=_object({"name": FILE_NAME, "media_type": MEDIA_TYPE, "size": COUNT, "sha256": HASH}),
+        result=_object(_TRANSFER),
+        may="chat",
     ),
     "attachments.part": _person(
-        "chat",
-        _object({"attachment_id": ID, "index": COUNT, "data": BASE64 | {"maxLength": ATTACHMENT_PART_BYTES * 4 // 3}}),
+        body=_object({**_TRANSFER, "index": COUNT, "data": FILE_PART}), may="chat", rate=RATE_PARTS
     ),
-    "attachments.end": _person("chat", _object({"attachment_id": ID})),
+    "attachments.end": _person(body=_object(_TRANSFER), result=_object({"media_id": ID}), may="chat"),
+    "attachments.cancel": _device(body=_object(_TRANSFER), may="chat"),
     "terminal.list": _person(result=_object({"terminals": _list(TERMINAL_STATE, 10)})),
     "terminal.open": _person(
         body={
@@ -643,18 +684,18 @@ COMMANDS: dict[str, CommandSpec] = {
         result=_object(TERMINAL_OUTPUT),
         may="chat",
     ),
-    "terminal.input": _device(body=_object({**_TERMINAL, "text": _text(16 * 1024, 1)})),
+    "terminal.input": _device(body=_object({**_TERMINAL, "data": _text(16 * 1024, 1)}), rate=RATE_PARTS),
     "terminal.resize": _device(body=_object({**_TERMINAL, **_SIZE})),
     "terminal.end": _person(body=_object(_TERMINAL)),
     "files.list": _person(
-        body=_object(_FOLDER, {"path": PROJECT_PATH}),
+        body=_object(_FOLDER, {"path": PROJECT_PATH, "after": PAGE_MARK}),
         result=_object(
             {
                 "entries": _list(
-                    _object({"name": SHOWN, "kind": _one_of("file", "folder"), "hidden": BOOL}, {"size": COUNT}), 5000
-                ),
-                "truncated": BOOL,
-            }
+                    _object({"name": SHOWN, "kind": _one_of("file", "folder"), "private": BOOL}, {"size": COUNT}), 1000
+                )
+            },
+            {"next": PAGE_MARK},
         ),
         may="chat",
     ),
@@ -664,14 +705,26 @@ COMMANDS: dict[str, CommandSpec] = {
         may="chat",
     ),
     "files.read": _person(
-        body=_object({**_FOLDER, "path": PROJECT_PATH}),
+        body=_object({**_FOLDER, "path": PROJECT_PATH}, {"offset": COUNT, "version": OPAQUE_ID}),
         result=_object(
-            {"kind": _one_of("text", "image", "other"), "size": COUNT, "truncated": BOOL},
-            {"text": _text(_MAX_LONG_TEXT), "data": BASE64, "media_type": MEDIA_TYPE},
+            {
+                "kind": _one_of("text", "image", "other"),
+                "size": COUNT,
+                "version": OPAQUE_ID,
+                "data": FILE_PART,
+                "cut": BOOL,
+            },
+            {"next": COUNT, "media_type": MEDIA_TYPE},
         ),
         may="chat",
+        rate=RATE_PARTS,
     ),
     "git.status": _person(body=_object(_FOLDER), result=GIT_STATUS, may="chat"),
+    "git.diff": _person(
+        body=_object({**_FOLDER, "path": PROJECT_PATH, "hash": HEX_HASH}),
+        result=_object({"diff": _text(_MAX_LONG_TEXT), "cut": BOOL}),
+        may="chat",
+    ),
     "git.branches": _person(
         body=_object(_FOLDER),
         result=_object(
@@ -754,8 +807,9 @@ EVENTS: dict[str, Schema] = {
     "chat.answered": _object(
         {"chat_id": ID, "turn_id": ID, "call_id": ID, "device": NAME, "expired": BOOL},
     ),
-    "chat.changed": _object({"chat": CHAT}),
-    "chat.gone": _object({"chat_id": ID}),
+    "list.changed": _object({"event_id": ID, "chat": CHAT}),
+    "list.removed": _object({"event_id": ID, "chat_id": ID}),
+    "list.snapshot": _object({"snapshot": CHAT_LIST}),
     "chat.snapshot": _object({"snapshot": SNAPSHOT}),
     "limits.changed": _object({"limits": LIMITS}),
     "terminal.output": _object(TERMINAL_OUTPUT),
@@ -954,8 +1008,16 @@ def approval_hash(approval: Mapping[str, Any]) -> str:
         The hash in base64url.
     """
     texts = ("kind", "tool", "title", "detail", "reason", "arguments", "folder_id", "folder_name", "session_warning")
+    subagent = approval.get("subagent", {"id": "", "name": ""})
     choices = approval["choices"]
-    data = canonical("skynet-remote/message/approval", *(approval[name] for name in texts), len(choices), *choices)
+    data = canonical(
+        "skynet-remote/message/approval",
+        *(approval[name] for name in texts),
+        subagent["id"],
+        subagent["name"],
+        len(choices),
+        *choices,
+    )
     return to_base64(hashlib.sha256(data).digest())
 
 
@@ -1307,6 +1369,8 @@ class ComputerChannel:
             raise RemoteControlError(Code.EXPIRED)
         if left > COMMAND_MILLISECONDS + _CLOCK_SLACK_MILLISECONDS:
             raise RemoteControlError(Code.BAD_EXPIRY)
+        if len(body) > MAX_COMMAND_BODY_BYTES:
+            raise RemoteControlError(Code.TOO_LARGE)
         given = {name for name, value in ids.items() if value}
         if not {*spec.ids, *spec.optional_ids} >= given >= set(spec.ids):
             _malformed()
@@ -1430,7 +1494,7 @@ def to_parts(data: bytes) -> list[bytes]:
     Raises:
         RemoteControlError: ``too_large`` above ``MAX_PARTS`` parts.
     """
-    room = MAX_BODY_BYTES - _PART_HEADER_BYTES
+    room = MAX_PLAINTEXT_BYTES - _PART_HEADER_BYTES
     pieces = [data[start : start + room] for start in range(0, len(data), room)]
     if len(pieces) > MAX_PARTS:
         raise RemoteControlError(Code.TOO_LARGE)

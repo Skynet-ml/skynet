@@ -43,10 +43,48 @@ APPROVAL = {
     "arguments": '{"command": "rm -r build", "timeout": 1.0, "limit": 1e2, "name": "Cafe\u0301 \U0001f4f1"}',
     "folder_id": "folder-1",
     "folder_name": "My project",
+    "subagent": {"id": "subagent-1", "name": "Reviewer"},
     "choices": ["accept", "accept_for_session", "decline"],
     "session_warning": "",
     "complete": True,
 }
+# Names that a computer must never use for a new file.
+FILE_NAMES = (
+    "",
+    ".",
+    "..",
+    "a/b",
+    "../a",
+    "a\\b",
+    "C:a",
+    "a:b",
+    "a\u0000b",
+    "a\nb",
+    "a\u0085b",
+    "a ",
+    " a",
+    "a.",
+    "a\u200bb",
+    "a\u202eb",
+    "a\u00a0b",
+    "a\u3164",
+    "a\ufe0f",
+    "a\U000e0020",
+    "CON",
+    "nul",
+    "Aux.txt",
+    "com1",
+    "LPT9.tar.gz",
+    "con .txt",
+    "COM\u00b9",
+    "CONIN$",
+    "a?",
+    "a*",
+    'a"b',
+    "a|b",
+    "a<b",
+    "a" * 256,
+)
 # A value for each strict form of text in the table.
 EXAMPLES = {
     protocol.ID["pattern"]: "id-1",
@@ -55,6 +93,7 @@ EXAMPLES = {
     protocol.HEX_HASH["pattern"]: "0" * 64,
     protocol.COMMIT["pattern"]: "1" * 40,
     protocol.PROJECT_PATH["pattern"]: "src/שלום app.py",
+    protocol.FILE_NAME["pattern"]: "צילום מסך 1.png",
     protocol.BRANCH["pattern"]: "feat/new-page",
     protocol.MODEL["pattern"]: "provider/model-1",
     protocol.WORD["pattern"]: "conflict",
@@ -296,7 +335,7 @@ def general_invalid() -> list[dict[str, str]]:
     add("no chat", "chats.send", "malformed", command("chats.send", text, ids={}))
     add("no call", "chats.approve", "malformed", command("chats.approve", ids={"chat": "chat-1", "turn": "turn-1"}))
     add("a turn that is not used", "chats.send", "malformed", command("chats.send", text, ids=IDS))
-    for name in ("key", "password", "sign_in_command", "folder", "sandbox", "command_sandbox"):
+    for name in ("key", "note", "password", "sign_in_command", "folder", "sandbox", "command_sandbox"):
         add(f"field {name}", "chats.send", "malformed", command("chats.send", {**text, name: "x"}))
     add("key twice in the body", "chats.compact", "malformed", command("chats.compact", b'{"a":1,"a":1}'))
     add("null", "controls.fast", "malformed", command("controls.fast", b'{"fast":null}'))
@@ -305,7 +344,7 @@ def general_invalid() -> list[dict[str, str]]:
         "switch for a number",
         "attachments.part",
         "malformed",
-        command("attachments.part", {"attachment_id": "a", "index": True, "data": ""}),
+        command("attachments.part", {"transfer_id": "a", "index": True, "data": ""}),
     )
     add("lone surrogate", "chats.steer", "malformed", command("chats.steer", b'{"text":"\\ud800"}'))
     add("no body", "chats.list", "malformed", command("chats.list", b""))
@@ -330,6 +369,16 @@ def general_invalid() -> list[dict[str, str]]:
     )
     for folder in ("/home/me", "C:", "C:\\Users", "..", "~", "a/b", "", "me@example.com"):
         add(f"folder {folder!r}", "git.status", "malformed", command("git.status", {"folder_id": folder}))
+    file = sample(protocol.COMMANDS["attachments.begin"].body)
+    for name in FILE_NAMES:
+        add(
+            f"file name {name!r}",
+            "attachments.begin",
+            "malformed",
+            command("attachments.begin", {**file, "name": name}),
+        )
+    add("note in a denial", "chats.deny", "malformed", command("chats.deny", {"note": "Run this instead"}))
+    add("11 files", "chats.send", "malformed", command("chats.send", {**text, "media_ids": ["m"] * 11}))
     for path in (
         "/etc/passwd",
         "../a",
@@ -395,6 +444,7 @@ def command_vectors() -> list[dict[str, Any]]:
                 "key": spec.key,
                 "ids": list(spec.ids),
                 "optional_ids": list(spec.optional_ids),
+                "rate": spec.rate,
                 "work": spec.work,
                 "consent": spec.consent,
                 "body": data,
@@ -425,6 +475,7 @@ def approval_vector() -> dict[str, Any]:
         "arguments": APPROVAL["arguments"].replace("1.0", "1"),
         "folder_id": "folder-2",
         "folder_name": "Other",
+        "subagent": {"id": "subagent-2", "name": "Reviewer"},
         "session_warning": "x",
         "choices": ["accept"],
     }
@@ -546,6 +597,7 @@ def build() -> dict[str, Any]:
             "warning": "TEST KEYS ONLY. Everybody can make these private keys again.",
             "now": NOW,
             "session_id": base.SESSION_ID.hex(),
+            "max_command_body_bytes": protocol.MAX_COMMAND_BODY_BYTES,
             "codes": [str(code) for code in protocol.Code],
             "commands": command_vectors(),
             "invalid": general_invalid(),
@@ -563,6 +615,7 @@ def build_schema() -> dict[str, Any]:
     return {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "Remote control: bodies of commands, results and events",
+        "maxCommandBodyBytes": protocol.MAX_COMMAND_BODY_BYTES,
         "description": "Made by generate_protocol_vectors.py from backend/core/remote_control/protocol.py. Do not edit.",
         "commands": {name: {"body": spec.body, "result": spec.result} for name, spec in protocol.COMMANDS.items()},
         "failure": protocol.FAILURE,

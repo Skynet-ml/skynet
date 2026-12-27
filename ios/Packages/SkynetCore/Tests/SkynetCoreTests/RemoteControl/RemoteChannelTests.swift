@@ -26,6 +26,7 @@ private struct ProtocolVectors: Decodable, Sendable {
     }
 
     let now: Int
+    let max_command_body_bytes: Int
     let codes: [String]
     let commands: [Command]
     let approval: Approval
@@ -133,6 +134,20 @@ private struct SwiftCommands: Codable {
         #expect(try RemoteCommand(.chatsList).id != RemoteCommand(.chatsList).id)
     }
 
+    @Test func aBodyThatIsTooLargeIsRefusedBeforeTheSignature() throws {
+        #expect(RemoteCommand.maxBodyBytes == messages.max_command_body_bytes)
+        let empty = try RemoteCommand(.chatsSteer, chatID: "c", turnID: "t", body: ["text": ""])
+        let room = RemoteCommand.maxBodyBytes - empty.body.count
+        // Each of these characters has 3 bytes.
+        let text = String(repeating: "\u{4e2d}", count: room / 3) + String(repeating: "a", count: room % 3)
+        _ = try RemoteCommand(.chatsSteer, chatID: "c", turnID: "t", body: ["text": text])
+        #expect(throws: RemoteControlError.tooLarge) {
+            try RemoteCommand(.chatsSteer, chatID: "c", turnID: "t", body: ["text": text + "a"])
+        }
+        let part = Data(count: RemoteCommand.maxFilePartBytes).base64URL
+        _ = try RemoteCommand(.attachmentsPart, body: ["transfer_id": "t", "data": part])
+    }
+
     @Test func anApprovalIsMadeOnlyFromTheRequestOnTheScreen() throws {
         let approval = messages.approval.request
         #expect(approval.hash == messages.approval.hash)
@@ -153,6 +168,7 @@ private struct SwiftCommands: Codable {
                 "detail": old.detail, "reason": old.reason, "folder_id": old.folderID, "folder_name": old.folderName,
                 "arguments": String(repeating: "\u{1f4f1}", count: repeats), "choices": old.choices,
                 "session_warning": old.sessionWarning, "complete": complete,
+                "subagent": ["id": old.subagent?.id, "name": old.subagent?.name],
             ]
             return try JSONDecoder().decode(
                 RemoteApproval.self, from: JSONSerialization.data(withJSONObject: fields))
@@ -208,7 +224,9 @@ private struct SwiftCommands: Codable {
         #expect(refused.reason == "branch_exists")
         #expect(events.first?.type == "chat.event")
         #expect(events.first { $0.type == "chat.answered" }?.device == "text")
-        #expect(events.first { $0.type == "terminal.output" }?.skipped == 1)
+        let output = events.first { $0.type == "terminal.output" }
+        #expect(output?.skipped == 1)
+        #expect(output?.data == "text")
     }
 
     @Test func noCommandBeforeTheTimeOfTheComputer() async throws {

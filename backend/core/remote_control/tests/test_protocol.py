@@ -48,6 +48,7 @@ DEVICE_KEY_COMMANDS = {
     "chats.list",
     "chats.open",
     "chats.follow",
+    "chats.follow_list",
     "limits.read",
     "new_chat.capabilities",
     "route.addresses",
@@ -55,11 +56,13 @@ DEVICE_KEY_COMMANDS = {
     "chats.deny",
     "terminal.input",
     "terminal.resize",
+    "attachments.cancel",
 }
 ALL_COMMANDS = {
     "chats.list",
     "chats.open",
     "chats.follow",
+    "chats.follow_list",
     "chats.send",
     "chats.steer",
     "chats.take_back",
@@ -85,6 +88,7 @@ ALL_COMMANDS = {
     "attachments.begin",
     "attachments.part",
     "attachments.end",
+    "attachments.cancel",
     "terminal.list",
     "terminal.open",
     "terminal.input",
@@ -94,6 +98,7 @@ ALL_COMMANDS = {
     "files.search",
     "files.read",
     "git.status",
+    "git.diff",
     "git.branches",
     "git.make_branch",
     "git.switch",
@@ -223,6 +228,12 @@ def test_work_and_consent_lists() -> None:
     assert work == consent | {"chats.approve", "controls.approve_session"}
 
 
+def test_parts_have_their_own_rate() -> None:
+    """A picture in many parts and quick typing do not use the rate of the commands."""
+    parts = {name for name, spec in COMMANDS.items() if spec.rate == protocol.RATE_PARTS}
+    assert parts == {"attachments.part", "files.read", "terminal.input"}
+
+
 def test_words_of_the_app_are_the_words_of_the_contract() -> None:
     """A new permission mode or approval answer needs a change of the contract."""
     assert protocol.MODE["enum"] == [str(mode) for mode in ChatMode]
@@ -280,6 +291,29 @@ def test_no_command_has_a_field_for_a_secret_or_a_raw_path() -> None:
             if re.search(r"folder|account|key|repository_id", name) and name != "repository":
                 assert schema == protocol.OPAQUE_ID, name
     assert found == set(allowed)
+
+
+def test_every_free_text_of_a_command_is_for_people_or_models() -> None:
+    """Every other text of a command has a strict form, whatever its name is."""
+    free = {
+        (command, name)
+        for command, spec in COMMANDS.items()
+        for name, schema in walk(spec.body)
+        if schema["type"] == "string" and not schema.keys() & {"pattern", "enum"}
+    }
+    assert free == {
+        ("chats.send", "text"),
+        ("chats.steer", "text"),
+        ("chats.answer", "question_id"),  # the text of the question for one CLI
+        ("chats.answer", "values"),
+        ("new_chat.start", "text"),
+        ("controls.answer_plan", "text"),
+        ("terminal.input", "data"),
+        ("files.search", "query"),
+        ("git.commit", "message"),
+        ("git.open_pull_request", "title"),
+        ("git.open_pull_request", "body"),
+    }
 
 
 def test_no_answer_has_a_secret() -> None:
@@ -485,6 +519,7 @@ def test_approval_hash_covers_everything_that_the_person_reads() -> None:
     vector = VECTORS["approval"]
     assert vector["hash"] == approval_hash(APPROVAL)
     not_in_the_hash = {"turn_id", "call_id", "complete"}
+    assert approval_hash({name: value for name, value in APPROVAL.items() if name != "subagent"}) != vector["hash"]
     assert {case["field"] for case in vector["changed"]} == set(protocol.APPROVAL["properties"]) - not_in_the_hash
     assert len({case["hash"] for case in vector["changed"]} | {vector["hash"]}) == 1 + len(vector["changed"])
     for case in vector["changed"]:
@@ -531,13 +566,13 @@ def test_computer_refuses_to_send_what_the_contract_does_not_allow() -> None:
     """A handler cannot send an unknown event, field or result by mistake."""
     channel = phone.channel()
     refused("malformed", channel.events, [{"type": "chat.secret"}])
-    refused("malformed", channel.events, [{"type": "chat.gone", "chat_id": "c", "text": "x"}])
+    refused("malformed", channel.events, [{"type": "list.removed", "event_id": "e", "chat_id": "c", "text": "x"}])
     refused("malformed", channel.result, "id", "chats.stop", Result(Code.OK, {"text": "x"}))
     refused("malformed", channel.result, "id", "chats.take_back", Result(Code.OK))
     refused("malformed", channel.result, "id", "chats.stop", Result(Code.FAILED, {"text": "x"}))
     assert channel.result("id", "chats.take_back", Result(Code.OK, repeated=True))
     assert channel.result("id", "chats.delete", Result(Code.UNKNOWN_COMMAND))
-    assert channel.events([{"type": "chat.gone", "chat_id": "c"}])
+    assert channel.events([{"type": "list.removed", "event_id": "e", "chat_id": "c"}])
 
 
 def test_push_signal_has_no_content() -> None:
@@ -555,25 +590,74 @@ def test_snapshot_of_50_long_messages_goes_in_parts() -> None:
     snapshot = {**phone.sample(protocol.SNAPSHOT), "messages": messages}
     computer_session, phone_session = phone.sessions()
     texts = phone.channel(computer_session).result("id", "chats.open", Result(Code.OK, snapshot))
-    assert len(texts) == 7
+    assert len(texts) == 10
     receiver = phone.PhoneChannel(phone_session)
     received = [receiver.receive(text) for text in texts]
-    assert received[:-1] == [None] * 6
+    assert received[:-1] == [None] * 9
     assert received[-1] is not None
     assert received[-1][2] == snapshot
-    over = {**snapshot, "messages": [{"message_id": "m", "data": "x" * (protocol.MAX_PARTS * 256 * 1024)}]}
+    over = {
+        **snapshot,
+        "messages": [{"message_id": "m", "data": "x" * (protocol.MAX_PARTS * protocol.MAX_PLAINTEXT_BYTES)}],
+    }
     refused("too_large", phone.channel().result, "id", "chats.open", Result(Code.OK, over))
 
 
-def test_one_attachment_part_fits_into_a_message() -> None:
+def test_the_largest_messages_fit_through_the_relay() -> None:
+    """The limit holds for the encrypted text, with the longest header that a session can have."""
+    computer_session, phone_session = phone.sessions()
+    longest_command = max(COMMANDS, key=len)
+    longest_header = len("65535,") * pairing.MAX_VERSIONS + len(str(pairing.MAX_JSON_INTEGER)) + 64
+    for sender, kind in ((computer_session, "remote.events"), (phone_session, longest_command)):
+        text = sender.seal(kind, bytes(protocol.MAX_PLAINTEXT_BYTES))
+        assert len(text) + longest_header < protocol.MAX_WIRE_BYTES
+    ids = dict.fromkeys(phone.IDS, "i" * 200)
+    head = phone.command("chats.deny", {}, ids=ids, counter=pairing.MAX_JSON_INTEGER).partition(b"\n")[0]
+    assert len(head) + 1 + protocol.MAX_COMMAND_BODY_BYTES < protocol.MAX_PLAINTEXT_BYTES
+    parts = protocol.to_parts(bytes(3 * protocol.MAX_PLAINTEXT_BYTES))
+    assert max(map(len, parts)) == protocol.MAX_PLAINTEXT_BYTES
+
+
+def test_the_bytes_of_a_body_are_the_real_limit() -> None:
+    """A text inside its own limit is still refused when the body has too many bytes."""
+    body = {"client_turn_id": "t", "text": "中" * 100_000}
+    protocol._check(body, COMMANDS["chats.send"].body)
+    read_refused("too_large", "chats.send", phone.command("chats.send", body))
+    room = protocol.MAX_COMMAND_BODY_BYTES - len(b'{"client_turn_id":"t","text":""}')
+    fits = {**body, "text": "中" * (room // 3) + "a" * (room % 3)}
+    assert read("chats.send", phone.command("chats.send", fits)).body == fits
+    read_refused("too_large", "chats.send", phone.command("chats.send", {**fits, "text": fits["text"] + "a"}))
+
+
+def test_one_file_part_fits_into_a_message() -> None:
     """The largest part of a file is one session message."""
-    data = pairing.to_base64(bytes(protocol.ATTACHMENT_PART_BYTES))
-    body = {"attachment_id": "a" * 200, "index": 9_999, "data": data}
+    data = pairing.to_base64(bytes(protocol.FILE_PART_BYTES))
+    body = {"transfer_id": "a" * 200, "index": 9_999, "data": data}
     computer_session, phone_session = phone.sessions()
     text = phone_session.seal("attachments.part", phone.command("attachments.part", body))
     assert phone.channel(computer_session).read(text).body == body
-    more = {**body, "data": data + "A"}
+    more = {**body, "data": pairing.to_base64(bytes(protocol.FILE_PART_BYTES + 1))}
     read_refused("malformed", "attachments.part", phone.command("attachments.part", more))
+    file = {"kind": "image", "size": 1, "version": "v", "data": data, "cut": False}
+    assert len(phone.channel().result("id", "files.read", Result(Code.OK, file))) == 1
+
+
+def test_normal_file_names_are_accepted() -> None:
+    """The strict form of a file name does not refuse what people have."""
+    body = phone.sample(COMMANDS["attachments.begin"].body)
+    for name in ("IMG_0001.HEIC", ".env.example", "דוח (סופי) v1.2.pdf", "console.log", "com10.txt", "a" * 255):
+        read("attachments.begin", phone.command("attachments.begin", {**body, "name": name}))
+
+
+def test_refusal_of_a_stale_git_command_has_the_new_status() -> None:
+    """The phone can show the new state with no second command."""
+    computer_session, phone_session = phone.sessions()
+    status = phone.sample(protocol.GIT_STATUS)
+    failed = Result(Code.FAILED, {"status": status}, "state_changed", "The branch changed.")
+    text = phone.channel(computer_session).result("id", "git.commit", failed)[0]
+    received = phone.PhoneChannel(phone_session).receive(text)
+    assert received is not None
+    assert (received[1]["reason"], received[2]) == ("state_changed", {"status": status})
 
 
 def test_python_reads_the_commands_of_swift() -> None:

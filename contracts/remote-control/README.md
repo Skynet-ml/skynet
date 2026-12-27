@@ -194,6 +194,7 @@ test compares the Swift list with it.
 | `key` | `device` signs with no question. `command` needs Face ID or the passcode. The computer refuses the other key with `wrong_key`, in both directions. |
 | `work` | The command starts or continues work, so the mode limit holds for it. |
 | `consent` | The command sends new content to a model, so the server first checks the AI consent. |
+| `rate` | How the relay counts the command. `parts` is for `attachments.part`, `files.read` and `terminal.input`, which come many at a time. All others are `commands`. |
 
 **Form.** The plaintext in a session message is a head line in JSON, one line feed, and the body in JSON. The type is in
 the readable header of the session. It must be the same as the type in the head, which the signature covers. The
@@ -208,7 +209,20 @@ event that it does not know, so that a newer computer can add one.
 | `remote.events` | computer | `sequence`, `signature` |
 
 **Parts.** Each message from the computer goes in 1 to 64 parts. A part is its number (4 bytes, big-endian, from 1), the
-count (4 bytes), and the bytes. The parts of two messages never mix. A command has no parts and must fit into 256 KB.
+count (4 bytes), and the bytes. The parts of two messages never mix. A command has no parts.
+
+**Sizes.** The relay and the direct port take at most 256 KB (262,144 bytes) for one encrypted text. Base64 adds a
+third, so the limits before the encryption are lower:
+
+| What | Limit |
+| --- | --- |
+| Plaintext of one session message in this list, also one part | 190 KB (194,560 bytes). Its encrypted text is below 256 KB with the longest header. |
+| Body of a command, in bytes of its JSON | 188 KB (192,512 bytes) |
+| Raw bytes of a file in one `attachments.part` or one answer of `files.read` | 128 KB (131,072 bytes), as base64url in `data` |
+
+The limit in bytes is the real limit of a command. The limit of a single text in the schema counts code points, and a
+body can be too large while each text is inside its own limit. Then `RemoteCommand` in Swift throws `tooLarge` when the
+screen makes it, before anything is signed. The computer answers `too_large`.
 
 **Signed bytes.** These labels follow the rules of the canonical bytes above:
 
@@ -216,16 +230,20 @@ count (4 bytes), and the bytes. The parts of two messages never mix. A command h
 | --- | --- | --- |
 | `message/command` | version, computer id, phone id, session id, counter, expiry, command id, type, chat id, turn id, call id, SHA-256 of the body | ECDSA of the phone |
 | `message/events` | version, computer id, phone id, session id, sequence, SHA-256 of the body | ECDSA of the computer |
-| `message/approval` | kind, tool, title, detail, reason, arguments, folder id, folder name, session warning, count of choices, each choice | SHA-256, the request hash |
+| `message/approval` | kind, tool, title, detail, reason, arguments, folder id, folder name, session warning, subagent id, subagent name (both empty with no subagent), count of choices, each choice | SHA-256, the request hash |
 | `message/content` | type, chat id, turn id, call id, SHA-256 of the body | SHA-256. It tells if a repeat has the same content. |
 
 The two hashes of the body cover its exact bytes. Nobody writes the JSON again, so number forms and Unicode cannot
 change a hash.
 
 **Refused fields.** No command has a field for a provider key, password, token, sign-in command, raw folder path or
-sandbox switch. A test walks all schemas and fails for such a name. A folder, account and saved key is an opaque id. It
+sandbox switch. A test walks all schemas and fails for such a name. A second test lists each free text of a command. All
+of them are for people, models, a search or the terminal. Each other text has a strict form. A folder, account and saved key is an opaque id. It
 cannot have `/`, `\`, `.`, `:` or `@`. A `path` is a place inside the project: no start at a root, drive or home folder,
-no `.` or `..` step, no backslash and no colon. The handler must still check links.
+no `.` or `..` step, no backslash and no colon. The handler must still check links. The name of a file to send has no
+separator, colon, control, format or blank character, no space or dot at its end, and is no device name of Windows.
+
+**No null.** An optional field that has no value is absent. It is never `null`.
 
 ### Time and repeats
 
@@ -253,7 +271,7 @@ makes control and direction characters visible. The signature binds the chat, tu
 
 A request can have 20,000 code points in title, detail, reason and arguments together. A larger one arrives cut, with
 `complete` false. Then the Swift type refuses to make an approval, and the screen says "Approve this on your computer".
-The computer refuses it too. Deny always works. Swift makes an approval only from the request, never from a free hash.
+The computer refuses it too. Deny always works. It carries no text, because a text for the model needs the command key. Swift makes an approval only from the request, never from a free hash.
 
 `check_approval` runs under the lock of the waiting requests, together with the answer. So the first answer wins. The
 others get `not_waiting`, and the event `chat.answered` with the name of the device that answered.
@@ -262,16 +280,21 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
 
 * The number of a batch goes up by 1 in the session, over all chats. A changed batch is `bad_signature`. A repeated one
   is `replayed`. After a gap or a wrong order, all is `events_missing`: the phone shows an error and opens a new session.
-* `chats.open` returns a snapshot, and live events of that chat follow. A phone follows one chat at a time. The events
-  `chat.changed` and `chat.gone` come for each chat that it may see.
-* `chats.follow` continues after `last_event_id` in the log `log_id`. When the id is gone or the log is new, the result
-  has a new `snapshot`.
+* A chat and the chat list work in the same way: first the state with the id of its last event, then the events after it.
+
+| | State | Live events after an id | Events |
+| --- | --- | --- | --- |
+| Chat | `chats.open` | `chats.follow` with `log_id` and `after` | `chat.*` |
+| Chat list | `chats.list` | `chats.follow_list` with `after` | `list.changed` (also for a new chat), `list.removed` |
+
+* When the id is gone or the log is new, the result of the follow command has a new `snapshot`, and the events continue
+  from it. If this happens later, the event `chat.snapshot` or `list.snapshot` has it. Event ids must not repeat after a
+  restart of the app.
+* A phone follows one chat at a time, and the list. A new `chats.follow` ends the one before it.
 * **Seam to the chat stream contract.** `data` in `chat.event`, in a message and in `turn` is the JSON text of the chat
   stream contract. This module carries it as text and never reads it. The app gives `data` of `chat.event` to the
   reducer of that contract. For the approval and question cards it uses `chat.approval` and `chat.question`, and not the
   matching events inside `data`.
-* `terminal.output` has the position of its text in code points from the start of the terminal. `skipped` counts the
-  code points that were left out before it: the screen shows "output skipped".
 * The push signal goes to our server and is not encrypted. It has a type, the opaque chat id and the event id only.
 
 **Size of a snapshot**, measured with 50 messages of one length:
@@ -279,17 +302,37 @@ others get `not_waiting`, and the event `chat.answered` with the name of the dev
 | Characters in each message | English | Hebrew |
 | --- | --- | --- |
 | 1,000 | 53 KB, 1 part | 92 KB, 1 part |
-| 4,000 | 199 KB, 1 part | 356 KB, 2 parts |
-| 20,000 | 981 KB, 4 parts | 1,762 KB, 7 parts |
+| 4,000 | 200 KB, 2 parts | 356 KB, 2 parts |
+| 20,000 | 981 KB, 6 parts | 1,762 KB, 10 parts |
 
 The encrypted text is about one third larger.
+
+### Meaning of some commands
+
+* **`chats.send` and `chats.steer`.** `send` during a running turn puts the text in the queue. The result has
+  `queued_message_id`, and `chats.take_back` can take it out. `steer` puts the text into the running turn.
+* **Files to send.** `attachments.begin` gives a `transfer_id`. `attachments.end` gives a `media_id`. `chats.send`,
+  `chats.steer` and `new_chat.start` name at most 10 `media_ids`. `attachments.cancel` stops a transfer. The chat is
+  optional in this group, because a file for a new chat comes before the chat.
+* **Files to read.** `files.list` gives `next` when more entries exist. The phone sends it back as `after`.
+  `files.read` starts at `offset` in raw bytes and gives `next` when more bytes exist. The phone sends the `version` of
+  the first answer with each later part. `cut` is true when the computer does not give the rest of a large file.
+* **Terminal.** `terminal.open` with a `folder_id` starts a terminal. With a `terminal_id` it opens one again, also after
+  5 minutes with no input: the command key shows that the person is there. `position` counts code points from the start
+  of the terminal to the end of `data`, and the phone sends the last one back to continue. `skipped` is the number of
+  code points before `data` that are gone. If it is not 0, the screen shows "output skipped".
+* **Git.** Each command that writes has the folder, branch, commit and `remote_key` from the status. `git.commit` also
+  has the hash of each file. `git.make_branch` makes the branch and switches to it. `git.commit` gives the id of the new
+  commit. `git.open_pull_request` gives the pull request. `git.diff` gives the change of one file with the hash from
+  the status. If something changed since the status, the refusal has the new `status` in its body.
 
 ## Error codes
 
 `Code` in `protocol.py` and `RemoteControlError` in Swift have the same list. A test compares them. With no common
 version, the code names the older side: `update_phone` ("Update Skynet on your phone") or `update_computer` ("Update
 Skynet on your computer"). A handler puts its own short code, such as `branch_exists`, in `reason` with the code
-`failed`, and its plain text in `message`.
+`failed`, and its plain text in `message`. The reasons of the `files` group are `private`, `not_found`, `unreadable`,
+`changed` (the file has another version now) and `invalid`. A limit of the computer is the code `not_allowed`.
 
 ## What the caller must do
 
