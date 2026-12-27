@@ -10,6 +10,7 @@ starts no program, so a link that changes later cannot lead it to another file.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -40,10 +41,13 @@ class ChangeRefusedError(Exception):
 
 @dataclass
 class _File:
-    """One file that the chat changed, with its edits in order."""
+    """One file that the chat changed, with its edits in order.
 
-    change: str
-    old_path: str | None = None
+    ``origin`` is its path before the chat, or ``None`` for a file that the chat made. ``gone`` says that it is deleted.
+    """
+
+    origin: str | None
+    gone: bool = False
     hunks: list[str] = field(default_factory=list)
     added: int = 0
     removed: int = 0
@@ -77,6 +81,17 @@ class _File:
                 continue
             self.hunks.append(line)
 
+    def add_earlier(self, other: _File) -> None:
+        """Put the edits of a file that this one replaced before its own edits.
+
+        Args:
+            other: The replaced file.
+        """
+        self.hunks = other.hunks + self.hunks
+        self.added += other.added
+        self.removed += other.removed
+        self.binary = self.binary or other.binary
+
     def summary(self, path: str) -> dict[str, Any]:
         """Describe the file for the phone.
 
@@ -86,11 +101,13 @@ class _File:
         Returns:
             The path, the old path, the change, the line counts, and a note when there are no lines to show.
         """
+        old_path = self.origin if self.origin != path else None
+        change = "deleted" if self.gone else "added" if self.origin is None else "renamed" if old_path else "edited"
         note = "binary" if self.binary else None if self.hunks else "no_diff"
         return {
             "path": path,
-            "old_path": self.old_path,
-            "change": self.change,
+            "old_path": old_path,
+            "change": change,
             "added": self.added,
             "removed": self.removed,
             "note": note,
@@ -110,31 +127,45 @@ class _Changes:
         self._folder = folder
         self._root = folder.resolve()
         self.files: dict[str, _File] = {}
+        # The changed files that the phone may not see, each one under its last name.
         self.hidden: set[str] = set()
+        # Every name that a private text had. Such a name stays refused, also after the file moves on.
+        self._private: set[str] = set()
         for call in calls:
             if call.get("status") == "done":
                 for change in (call.get("payload") or {}).get("changes") or []:
                     self._add(change)
 
-    def place(self, path: str) -> str | None:
-        """Return a path below the chat's folder.
+    def visible(self, path: str) -> str | None:
+        """Return the name of a file that the phone may see.
 
         Args:
             path: A full path, or a path in the folder.
 
         Returns:
-            The path with ``/`` between the parts, or ``None`` when the phone may not see the file.
+            The path below the folder, with ``/`` between the parts, or ``None``.
         """
-        full = self._folder / path
-        base = next((base for base in (self._folder, self._root) if full.is_relative_to(base)), None)
-        if base is None or full == base or ".." in PurePath(path).parts:
+        name = self._name(path)
+        if ".." in PurePath(path).parts or PurePath(name).is_absolute() or name == "." or name in self._private:
             return None
-        name = full.relative_to(base).as_posix()
         try:
             inside = not is_private_file(self._root, name) and (self._root / name).resolve().is_relative_to(self._root)
         except (OSError, RuntimeError, ValueError):
             return None
         return name if inside else None
+
+    def _name(self, path: str) -> str:
+        """Give one name to a file, whatever form of its path the CLI reported.
+
+        Args:
+            path: A full path, or a path in the folder.
+
+        Returns:
+            The path below the folder, or the full path of a file outside.
+        """
+        full = Path(os.path.normpath(self._folder / path))
+        base = next((base for base in (self._folder, self._root) if full.is_relative_to(base)), None)
+        return (full.relative_to(base) if base else full).as_posix()
 
     def _add(self, change: dict[str, Any]) -> None:
         """Add one change of a call.
@@ -142,32 +173,64 @@ class _Changes:
         Args:
             change: The stored change: ``path``, ``change``, ``diff`` and, for a move or a copy, ``oldPath``.
         """
-        path = self.place(change["path"])
+        kind, name = change["change"], self._name(change["path"])
         source = change.get("oldPath")
-        old_path = self.place(source) if source else None
-        # The text of a private file goes with it to its new name, so the new name stays private too.
-        if path is None or path in self.hidden or (source and (old_path is None or old_path in self.hidden)):
-            self.hidden.add(path or change["path"])
-            self.files.pop(path or "", None)
-            return
-        kind = change["change"]
-        file = self.files.get(path)
+        old_name = self._name(source) if source else None
         # Codex reports a rename as an edit with an old path.
-        if old_path and old_path != path and kind != "copy":
-            file = self.files.pop(old_path, None) or _File("edited")
-            if file.change != "added":
-                file.old_path = file.old_path or old_path
-                file.change = "edited" if file.old_path == path else "renamed"
-                file.old_path = None if file.old_path == path else file.old_path
-        elif kind == "delete":
-            file = file or _File("deleted")
-            file.change = "deleted"
-        elif file is None:
-            file = _File("added" if kind in ("add", "copy") else "edited")
-        elif file.change == "deleted":
-            file.change = "edited"
-        self.files[path] = file
+        moves = old_name is not None and old_name != name and kind != "copy"
+        # The text of a private file goes with it to its new name, so the new name stays private too.
+        if self.visible(change["path"]) is None or (source and self.visible(source) is None):
+            if moves:
+                self.files.pop(old_name or "", None)
+                self.hidden.discard(old_name or "")
+            target = self.files.get(name)
+            if target is not None and target.origin and target.origin != name:
+                self._release(name)
+            self.files.pop(name, None)
+            self._private.add(name)
+            self.hidden.add(name)
+            return
+        if moves and old_name:
+            file = self.files.pop(old_name, None) or _File(old_name)
+            self._replace(name, file)
+        else:
+            file = self.files.setdefault(name, _File(None if kind in ("add", "copy") else name))
+        file.gone = kind == "delete"
         file.add(change["diff"])
+        if file.gone and file.origin and file.origin != name:
+            # A renamed file that goes away leaves only its old name, and a later file here is a new one.
+            self._release(name)
+
+    def _replace(self, name: str, file: _File) -> None:
+        """Put a moved file at a name, and keep the edits of the file that had the name.
+
+        Args:
+            name: The new name.
+            file: The moved file.
+        """
+        target = self.files.get(name)
+        if target is not None and target.origin and target.origin != name:
+            self._release(name)
+        elif target is not None:
+            file.add_earlier(target)
+            file.origin = file.origin or target.origin
+        self.files[name] = file
+
+    def _release(self, name: str) -> None:
+        """Move the entry of a renamed file that is gone back to its name before the chat.
+
+        Args:
+            name: The name that the file had last.
+        """
+        file = self.files.pop(name)
+        origin = file.origin or name
+        later = self.files.get(origin)
+        if later is None:
+            file.gone = True
+            self.files[origin] = file
+        else:
+            later.add_earlier(file)
+            later.origin = later.origin or origin
 
 
 def list_changes(calls: Iterable[dict[str, Any]], folder: Path) -> dict[str, Any]:
@@ -202,7 +265,7 @@ def read_diff(calls: Iterable[dict[str, Any]], folder: Path, path: str) -> dict[
         ChangeRefusedError: ``not_allowed`` or ``not_found``.
     """
     changes = _Changes(calls, folder)
-    if (name := changes.place(path)) is None or name in changes.hidden:
+    if (name := changes.visible(path)) is None:
         raise ChangeRefusedError("not_allowed")
     file = changes.files.get(name)
     if file is None:

@@ -206,10 +206,109 @@ def test_a_new_name_does_not_show_a_private_file(folder: Path, change: str) -> N
 
     listed = list_changes(calls, folder)
     assert listed["files"] == []
-    assert listed["hidden"] == 2
+    assert listed["hidden"] == 1
     for path in ("notes.txt", "b.txt"):
         with pytest.raises(ChangeRefusedError, match="not_allowed"):
             read_diff(calls, folder, path)
+
+
+def _shown(calls: list[dict[str, Any]], folder: Path) -> tuple[dict[str, tuple[str, str | None, int]], int]:
+    """Read the list in a short form, and check that each diff has the lines of its entry.
+
+    Args:
+        calls: The calls.
+        folder: The chat's folder.
+
+    Returns:
+        The change, old path and added lines by path, and the number of hidden files.
+    """
+    listed = list_changes(calls, folder)
+    for file in listed["files"]:
+        assert read_diff(calls, folder, file["path"])["diff"].count("\n+") == file["added"]
+    files = {file["path"]: (file["change"], file["old_path"], file["added"]) for file in listed["files"]}
+    return files, listed["hidden"]
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        # A move over a file that the chat edited, made or deleted keeps the lines of both.
+        ([("b", "modify"), ("a", "modify"), ("b", "move", "a")], {"b": ("renamed", "a", 6)}),
+        ([("b", "add"), ("a", "modify"), ("b", "move", "a")], {"b": ("renamed", "a", 6)}),
+        ([("b", "delete"), ("b", "move", "a")], {"b": ("renamed", "a", 4)}),
+        # A new file that replaces a present one is an edit of that one.
+        ([("b", "modify"), ("tmp", "add"), ("b", "move", "tmp")], {"b": ("edited", None, 6)}),
+        ([("b", "add"), ("tmp", "add"), ("b", "move", "tmp")], {"b": ("added", None, 6)}),
+        # The file that had the name before is gone, under its own old name.
+        ([("b", "move", "c"), ("b", "move", "a")], {"c": ("deleted", None, 2), "b": ("renamed", "a", 2)}),
+        ([("b", "move", "c"), ("c", "add"), ("b", "move", "a")], {"c": ("edited", None, 4), "b": ("renamed", "a", 2)}),
+        # Repeated moves, also back over a new file.
+        ([("b", "move", "a"), ("c", "move", "b")], {"c": ("renamed", "a", 4)}),
+        ([("b", "move", "a"), ("a", "add"), ("a", "move", "b")], {"a": ("edited", None, 6)}),
+        ([("a", "move", "a")], {"a": ("edited", None, 2)}),
+        # A deletion, and a new file after it.
+        ([("b", "move", "a"), ("b", "delete")], {"a": ("deleted", None, 4)}),
+        ([("b", "move", "a"), ("b", "delete"), ("b", "add")], {"a": ("deleted", None, 4), "b": ("added", None, 2)}),
+        ([("a", "add"), ("a", "delete"), ("a", "add")], {"a": ("added", None, 6)}),
+        ([("a", "delete"), ("a", "add")], {"a": ("edited", None, 4)}),
+        ([("b", "move", "a"), ("a", "add")], {"b": ("renamed", "a", 2), "a": ("added", None, 2)}),
+        ([("a", "modify"), ("b", "copy", "a")], {"a": ("edited", None, 2), "b": ("added", None, 2)}),
+    ],
+)
+@pytest.mark.parametrize("full", [False, True])
+def test_moves_and_deletions_lose_no_lines(
+    folder: Path, changes: list[tuple[str, ...]], expected: dict[str, tuple[str, str | None, int]], full: bool
+) -> None:
+    """Follow each file from its name before the chat, with one or both forms of the paths."""
+
+    def form(index: int, path: str) -> str:
+        """Use the full path for every second change when ``full`` is set.
+
+        Args:
+            index: The place of the change.
+            path: The path in the folder.
+
+        Returns:
+            The path as a CLI reports it.
+        """
+        return str(folder / path) if full and index % 2 else path
+
+    calls = _edits(
+        *(
+            _change(form(index, path), kind, old_path=form(index + 1, old[0]) if old else "")
+            for index, (path, kind, *old) in enumerate(changes)
+        )
+    )
+
+    assert _shown(calls, folder) == (expected, 0)
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected", "hidden"),
+    [
+        # A public file that becomes private leaves its old name.
+        ([("a", "modify"), (".env", "move", "a")], {}, 1),
+        ([("a", "modify"), (".env", "move", "a"), ("a", "add")], {"a": ("added", None, 2)}, 1),
+        ([("a", "modify"), (".env", "copy", "a")], {"a": ("edited", None, 2)}, 1),
+        # A private file stays one hidden file under each new name, also over a public one.
+        ([(".env", "modify"), ("a", "move", ".env"), ("b", "move", "a")], {}, 1),
+        ([("a", "modify"), ("a", "move", ".env"), ("a", "modify")], {}, 1),
+        ([("a", "copy", ".env")], {}, 1),
+        ([("b", "move", "c"), ("b", "move", ".env")], {"c": ("deleted", None, 2)}, 1),
+        ([("a", "move", ".env"), ("a", "delete"), ("a", "add")], {}, 1),
+        # Both forms of a path name one file.
+        ([(".env", "modify"), ("{folder}/.env", "modify")], {}, 1),
+        ([("../x", "modify"), ("{folder}/../x", "modify")], {}, 1),
+        ([("a", "modify"), ("src/../a", "modify")], {}, 1),
+    ],
+)
+def test_a_private_file_counts_once(
+    folder: Path, changes: list[tuple[str, ...]], expected: dict[str, tuple[str, str | None, int]], hidden: int
+) -> None:
+    """Keep the list and the count right when a file becomes private or was private before."""
+    calls = _edits(*(_change(path.format(folder=folder), kind, old_path="".join(old)) for path, kind, *old in changes))
+
+    assert _shown(calls, folder) == (expected, hidden)
 
 
 def test_a_file_that_the_chat_did_not_change_is_not_found(folder: Path) -> None:
