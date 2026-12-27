@@ -5,6 +5,11 @@ import Observation
 @MainActor
 @Observable
 final class ComputerTasks {
+    enum ListFailure: Equatable {
+        case offline
+        case other
+    }
+
     enum StopFailure: Equatable {
         case cannotStop
         case notConfirmed
@@ -25,27 +30,32 @@ final class ComputerTasks {
         }
     }
 
-    /// `nil` until the first list is here. A failed load keeps the last list.
+    /// `nil` until the first list is here, and after a refusal. Offline keeps the last list.
     private(set) var list: ComputerTaskList?
-    private(set) var isListOld = false
+    private(set) var listFailure: ListFailure?
     /// The task that the person must confirm to stop.
     private(set) var toConfirm: ComputerTask?
     private(set) var stopping: Set<String> = []
     private(set) var stopFailures: [String: StopFailure] = [:]
-    private var failedTask: ComputerTask?
+    private var failedTasks: [String: ComputerTask] = [:]
 
-    /// The task of the last failed stop, when the computer no longer lists it. It has no row for the reason.
-    var unlistedTask: ComputerTask? {
-        guard let failedTask, stopFailures[failedTask.id] != nil, listed(failedTask.id) == nil else { return nil }
-        return failedTask
+    /// The tasks whose stop failed and that the computer no longer lists. They have no row for the reason.
+    var unlistedTasks: [ComputerTask] {
+        failedTasks.values
+            .filter { stopFailures[$0.id] != nil && listed($0.id) == nil }
+            .sorted { $0.id < $1.id }
     }
 
     /// The count on the panel button.
     var runningCount: Int { list?.tasks.count { $0.state == .running } ?? 0 }
 
     @ObservationIgnored private let computer: any ComputerTasksControlling
-    /// Only the answer to the newest request counts.
+    /// The numbers of the last request and of the last answer that counts. A chat can change faster than the
+    /// computer answers, so each answer shows until a newer one is here.
     @ObservationIgnored private var request = 0
+    @ObservationIgnored private var answer = 0
+    /// The confirmed ends. A list can still say for a moment that such a task runs.
+    @ObservationIgnored private var ends: [String: ComputerTask.State] = [:]
 
     init(computer: any ComputerTasksControlling) {
         self.computer = computer
@@ -57,12 +67,21 @@ final class ComputerTasks {
         let request = request
         do {
             let list = try await computer.list()
-            guard request == self.request else { return }
+            guard request > answer else { return }
+            answer = request
             self.list = list
-            isListOld = false
+            showEnds()
+            listFailure = nil
         } catch {
-            guard request == self.request else { return }
-            isListOld = true
+            guard request > answer else { return }
+            answer = request
+            if error as? ComputerTasksError == .connectionLost {
+                listFailure = .offline
+            } else {
+                listFailure = .other
+                list = nil
+                toConfirm = nil
+            }
             return
         }
         if let id = toConfirm?.id, !canStop(id) { toConfirm = nil }
@@ -87,17 +106,22 @@ final class ComputerTasks {
         stopping.insert(task.id)
         stopFailures[task.id] = nil
         do {
-            let state = try await computer.stop(task.id)
-            if let index = list?.tasks.firstIndex(where: { $0.id == task.id }) {
-                list?.tasks[index].state = state
-                list?.tasks[index].canStop = false
-            }
+            ends[task.id] = try await computer.stop(task.id)
+            showEnds()
         } catch {
             stopFailures[task.id] = StopFailure(error)
-            failedTask = task
+            failedTasks[task.id] = task
         }
         stopping.remove(task.id)
         await load()
+    }
+
+    private func showEnds() {
+        for (index, task) in (list?.tasks ?? []).enumerated() where task.state == .running {
+            guard let end = ends[task.id], end != .running else { continue }
+            list?.tasks[index].state = end
+            list?.tasks[index].canStop = false
+        }
     }
 
     private func listed(_ id: String) -> ComputerTask? {

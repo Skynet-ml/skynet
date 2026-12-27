@@ -11,7 +11,8 @@ struct ComputerChangesPanel<DiffBlock: View>: View {
     var body: some View {
         List {
             if let failure = changes.listFailure {
-                ComputerChangesFailureRow(failure: failure) { await changes.load() }
+                // The texts for a refused file do not fit the list.
+                ComputerChangesFailureRow(failure: failure == .offline ? .offline : .other) { await changes.load() }
             }
             if let list = changes.list {
                 Section {

@@ -7,6 +7,8 @@ import Testing
 @MainActor
 private final class FakeComputer: ComputerChangesReading {
     var files: [ComputerChangedFile] = []
+    /// Files after the end of a cut list. The computer still gives their diffs.
+    var unlisted: [ComputerChangedFile] = []
     var fileCount: Int?
     var hidden = 0
     var texts: [String: String] = [:]
@@ -14,30 +16,41 @@ private final class FakeComputer: ComputerChangesReading {
     var error: ComputerChangesError?
     /// The paths whose diff waits for `release`.
     var held: Set<String> = []
+    /// Each list waits for `releaseList`, with the files of its start.
+    var holdsLists = false
+    private var lists: [CheckedContinuation<Void, Never>] = []
     private(set) var diffRequests: [String] = []
-    private var waiting: [String: CheckedContinuation<Void, Never>] = [:]
+    private var waiting: [String: [CheckedContinuation<Void, Never>]] = [:]
 
     func list() async throws -> ComputerChangeList {
+        let answer = ComputerChangeList(files: files, fileCount: fileCount ?? files.count, hidden: hidden)
+        if holdsLists { await withCheckedContinuation { lists.append($0) } }
         if let error { throw error }
-        return ComputerChangeList(files: files, fileCount: fileCount ?? files.count, hidden: hidden)
+        return answer
     }
+
+    func waitForLists(_ count: Int) async {
+        while lists.count < count { await Task.yield() }
+    }
+
+    func releaseList(_ index: Int) { lists[index].resume() }
 
     func diff(_ path: String) async throws -> ComputerFileDiff {
         diffRequests.append(path)
-        let file = files.first { $0.path == path }
-        if held.contains(path) { await withCheckedContinuation { waiting[path] = $0 } }
+        let file = (files + unlisted).first { $0.path == path }
+        if held.contains(path) { await withCheckedContinuation { waiting[path, default: []].append($0) } }
         if let error { throw error }
         guard let file else { throw ComputerChangesError.refused("not_found") }
         return ComputerFileDiff(file: file, text: texts[path] ?? "", isCut: cutPaths.contains(path))
     }
 
-    func waitUntilHeld(_ path: String) async {
-        while waiting[path] == nil { await Task.yield() }
+    func waitUntilHeld(_ path: String, times: Int = 1) async {
+        while waiting[path, default: []].count < times { await Task.yield() }
     }
 
+    /// Answers the oldest diff that waits.
     func release(_ path: String) {
-        held.remove(path)
-        waiting.removeValue(forKey: path)?.resume()
+        waiting[path]?.removeFirst().resume()
     }
 }
 
@@ -154,6 +167,63 @@ private func file(
         #expect(changes.diff?.text == "new" && changes.diff?.file.added == 7)
     }
 
+    @Test func anOpenFileIsFollowedToItsNewName() async {
+        computer.files = [file("a.py"), file("z.py")]
+        await changes.load()
+        await changes.open("a.py")
+        computer.files = [file("z.py"), file("b.py", .renamed, oldPath: "a.py")]
+        await changes.load()
+        #expect(changes.openPath == "b.py" && changes.diff?.file.path == "b.py")
+        #expect(changes.previousPath == "z.py")
+
+        // The computer names the path before the chat, also after a second rename and after a deletion.
+        computer.files = [file("c.py", .renamed, oldPath: "a.py")]
+        await changes.load()
+        #expect(changes.openPath == "c.py")
+        computer.files = [file("a.py", .deleted)]
+        await changes.load()
+        #expect(changes.openPath == "a.py" && changes.diff?.file.change == .deleted)
+    }
+
+    @Test(arguments: [
+        // Renamed to a private name, or deleted from the list.
+        ([file("a.py")], [file("z.py")]),
+        // The name that is open belongs to another file now, or did before.
+        ([file("a.py", .added)], [file("d.py", .renamed, oldPath: "a.py")]),
+        ([file("a.py", .renamed, oldPath: "x.py")], [file("d.py", .renamed, oldPath: "a.py")]),
+        ([file("a.py", .renamed, oldPath: "x.py")], [file("x.py", .added)]),
+    ])
+    func anOpenFileThatLeavesTheListGoesAway(before: [ComputerChangedFile], after: [ComputerChangedFile]) async {
+        computer.files = before
+        await changes.load()
+        await changes.open("a.py")
+        #expect(changes.diff != nil)
+        computer.files = after
+        await changes.load()
+        #expect(changes.diff == nil && changes.diffFailure == .notFound && changes.openPath == "a.py")
+        await changes.load()
+        #expect(changes.diffFailure == .notFound)
+
+        computer.files = [file("a.py", added: 9)]
+        await changes.load()
+        #expect(changes.diffFailure == nil && changes.diff?.file.added == 9)
+    }
+
+    @Test func anOpenFileAfterTheEndOfACutListComesFromTheComputer() async {
+        computer.files = [file("a.py")]
+        await changes.load()
+        await changes.open("a.py")
+        computer.unlisted = [file("a.py", added: 4)]
+        computer.files = [file("z.py")]
+        computer.fileCount = 301
+        await changes.load()
+        #expect(changes.diff?.file.added == 4 && changes.diffFailure == nil)
+
+        computer.unlisted = []
+        await changes.load()
+        #expect(changes.diff == nil && changes.diffFailure == .notFound)
+    }
+
     @Test func offlineKeepsWhatIsOnTheScreen() async {
         computer.files = [file("a.py"), file("b.py")]
         await changes.load()
@@ -170,6 +240,61 @@ private func file(
         await changes.load()
         #expect(changes.listFailure == nil && changes.diffFailure == nil)
         #expect(changes.diff?.file.path == "b.py")
+    }
+
+    @Test func aSlowListShowsAndNeverReplacesANewerOne() async {
+        computer.holdsLists = true
+        computer.files = [file("one.py")]
+        let first = Task { await changes.load() }
+        await computer.waitForLists(1)
+        computer.files = [file("two.py")]
+        let second = Task { await changes.load() }
+        await computer.waitForLists(2)
+        computer.files = [file("three.py")]
+        let third = Task { await changes.load() }
+        await computer.waitForLists(3)
+
+        // A chat that changes all the time asks for a new list before the last one is here.
+        computer.releaseList(0)
+        await first.value
+        #expect(changes.list?.files.map(\.path) == ["one.py"])
+        computer.releaseList(2)
+        await third.value
+        computer.releaseList(1)
+        await second.value
+        #expect(changes.list?.files.map(\.path) == ["three.py"])
+    }
+
+    @Test func aSlowDiffShowsBeforeTheNextOne() async {
+        computer.files = [file("a.py")]
+        await changes.load()
+        computer.held = ["a.py"]
+        let first = Task { await changes.open("a.py") }
+        await computer.waitUntilHeld("a.py")
+        computer.files = [file("a.py", added: 2)]
+        let second = Task { await changes.load() }
+        await computer.waitUntilHeld("a.py", times: 2)
+
+        computer.release("a.py")
+        await first.value
+        #expect(changes.diff?.file.added == 1)
+        computer.release("a.py")
+        await second.value
+        #expect(changes.diff?.file.added == 2)
+    }
+
+    @Test func aRefusedListTakesTheFilesAway() async {
+        computer.files = [file("a.py")]
+        await changes.load()
+        await changes.open("a.py")
+        computer.error = .refused("not_allowed")
+        await changes.load()
+        #expect(changes.list == nil && changes.listFailure == .notAllowed)
+        #expect(changes.diff == nil && changes.diffFailure == .notAllowed)
+
+        computer.error = nil
+        await changes.load()
+        #expect(changes.listFailure == nil && changes.diffFailure == nil && changes.diff != nil)
     }
 
     @Test(arguments: [

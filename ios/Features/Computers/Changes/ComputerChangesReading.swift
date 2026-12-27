@@ -26,7 +26,7 @@ struct ComputerChangeList: Equatable, Sendable {
     var files: [ComputerChangedFile]
     /// All changed files that the phone may see.
     var fileCount: Int
-    /// The changed files that the computer keeps private.
+    /// The number of changed files that the phone may not see: private files, and files outside the folder.
     var hidden: Int
 
     var isCut: Bool { files.count < fileCount }

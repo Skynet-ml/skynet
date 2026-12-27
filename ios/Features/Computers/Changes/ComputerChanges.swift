@@ -22,7 +22,7 @@ final class ComputerChanges {
         }
     }
 
-    /// `nil` until the first list is here. A failed load keeps the last list.
+    /// `nil` until the first list is here, and after a refusal. Offline keeps the last list.
     private(set) var list: ComputerChangeList?
     private(set) var listFailure: Failure?
     private(set) var openPath: String?
@@ -34,9 +34,12 @@ final class ComputerChanges {
     var previousPath: String? { neighbor(-1) }
 
     @ObservationIgnored private let reader: any ComputerChangesReading
-    /// Only the answer to the newest request counts.
+    /// The numbers of the last request and of the last answer that counts. A chat can change faster than the
+    /// computer answers, so each answer shows until a newer one is here.
     @ObservationIgnored private var listRequest = 0
+    @ObservationIgnored private var listAnswer = 0
     @ObservationIgnored private var diffRequest = 0
+    @ObservationIgnored private var diffAnswer = 0
 
     init(reader: any ComputerChangesReading) {
         self.reader = reader
@@ -46,24 +49,31 @@ final class ComputerChanges {
     func load() async {
         listRequest += 1
         let request = listRequest
+        let known: ComputerChangedFile?
         do {
             let list = try await reader.list()
-            guard request == listRequest else { return }
+            guard request > listAnswer else { return }
+            listAnswer = request
+            known = self.list?.files.first { $0.path == openPath } ?? diff?.file
             self.list = list
             listFailure = nil
         } catch {
-            guard request == listRequest else { return }
-            listFailure = Failure(error)
+            guard request > listAnswer else { return }
+            listAnswer = request
+            let failure = Failure(error)
+            listFailure = failure
+            if failure != .offline {
+                list = nil
+                if openPath != nil { dropDiff(failure) }
+            }
             return
         }
-        if let openPath, let file = list?.files.first(where: { $0.path == openPath }), file != diff?.file {
-            await read(openPath)
-        }
+        await follow(known)
     }
 
     func open(_ path: String) async {
         openPath = path
-        diff = nil
+        dropDiff(nil)
         await read(path)
     }
 
@@ -81,9 +91,36 @@ final class ComputerChanges {
 
     func close() {
         openPath = nil
+        dropDiff(nil)
+    }
+
+    /// Brings the open diff to the state of a new list.
+    private func follow(_ known: ComputerChangedFile?) async {
+        guard let openPath, let list else { return }
+        if let file = list.files.first(where: { $0.path == openPath }) {
+            if file != diff?.file { await read(openPath) }
+        } else if let known, let path = newPath(of: known, in: list) {
+            await open(path)
+        } else if list.isCut {
+            // The file can be after the end of the list.
+            await read(openPath)
+        } else {
+            dropDiff(.notFound)
+        }
+    }
+
+    /// Finds a file that left its path. The computer names each file by its path before the chat.
+    private func newPath(of file: ComputerChangedFile, in list: ComputerChangeList) -> String? {
+        guard file.change != .added else { return nil }
+        let origin = file.oldPath ?? file.path
+        return list.files.first { ($0.oldPath ?? $0.path) == origin && $0.change != .added }?.path
+    }
+
+    /// Takes the diff away. An answer that is still on its way no longer counts.
+    private func dropDiff(_ failure: Failure?) {
         diff = nil
-        diffFailure = nil
-        diffRequest += 1
+        diffFailure = failure
+        diffAnswer = diffRequest
     }
 
     private func read(_ path: String) async {
@@ -92,10 +129,13 @@ final class ComputerChanges {
         diffFailure = nil
         do {
             let diff = try await reader.diff(path)
-            guard request == diffRequest else { return }
+            guard request > diffAnswer else { return }
+            diffAnswer = request
             self.diff = diff
+            diffFailure = nil
         } catch {
-            guard request == diffRequest else { return }
+            guard request > diffAnswer else { return }
+            diffAnswer = request
             diffFailure = Failure(error)
             // The computer no longer shows this file, so the phone does not show it from memory.
             if diffFailure != .offline { diff = nil }

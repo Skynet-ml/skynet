@@ -7,18 +7,20 @@ struct ComputerTasksPanel: View {
 
     var body: some View {
         List {
-            if tasks.isListOld {
+            if let failure = tasks.listFailure {
                 VStack(alignment: .leading) {
-                    Text("mobile.computer_tasks.error.offline")
+                    Text(failure.text)
                     Button("mobile.computer_tasks.try_again") { Task { await tasks.load() } }
                         .buttonStyle(.borderless)
                         .frame(minHeight: 44)
                 }
             }
-            if let task = tasks.unlistedTask, let failure = tasks.stopFailures[task.id] {
+            ForEach(tasks.unlistedTasks) { task in
                 VStack(alignment: .leading) {
                     ComputerTaskName(task: task).lineLimit(2)
-                    Text(failure.text).font(.footnote).foregroundStyle(.red)
+                    if let failure = tasks.stopFailures[task.id] {
+                        Text(failure.text).font(.footnote).foregroundStyle(.red)
+                    }
                 }
             }
             if let list = tasks.list {
@@ -36,7 +38,7 @@ struct ComputerTasksPanel: View {
                 } footer: {
                     if list.isCut { Text("mobile.computer_tasks.cut") }
                 }
-            } else if !tasks.isListOld {
+            } else if tasks.listFailure == nil {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
@@ -127,6 +129,15 @@ private struct ComputerTaskRow: View {
         case .failed: "mobile.computer_tasks.state.failed"
         case .stopped: "mobile.computer_tasks.state.stopped"
         case .lost: "mobile.computer_tasks.state.lost"
+        }
+    }
+}
+
+extension ComputerTasks.ListFailure {
+    fileprivate var text: LocalizedStringKey {
+        switch self {
+        case .offline: "mobile.computer_tasks.error.offline"
+        case .other: "mobile.computer_tasks.error.list"
         }
     }
 }

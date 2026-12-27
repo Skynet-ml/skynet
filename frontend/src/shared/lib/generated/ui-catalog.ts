@@ -3325,6 +3325,7 @@ export type MessageKey =
   | "mobile.computer_tasks.cut"
   | "mobile.computer_tasks.empty"
   | "mobile.computer_tasks.error.cannot_stop"
+  | "mobile.computer_tasks.error.list"
   | "mobile.computer_tasks.error.not_found"
   | "mobile.computer_tasks.error.not_known"
   | "mobile.computer_tasks.error.offline"

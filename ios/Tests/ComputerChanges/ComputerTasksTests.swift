@@ -11,13 +11,26 @@ private final class FakeComputer: ComputerTasksControlling {
     /// The list after a failed stop.
     var nextTasks: [ComputerTask]?
     var holdsStop = false
+    /// The computer stops a task, but its next lists still say that it runs.
+    var tellsEndLate = false
+    /// Each list waits for `releaseList`, with the tasks of its start.
+    var holdsLists = false
+    private var lists: [CheckedContinuation<Void, Never>] = []
     private(set) var stopped: [String] = []
     private var waiting: CheckedContinuation<Void, Never>?
 
     func list() async throws -> ComputerTaskList {
+        let answer = ComputerTaskList(tasks: tasks, isCut: false)
+        if holdsLists { await withCheckedContinuation { lists.append($0) } }
         if let listError { throw listError }
-        return ComputerTaskList(tasks: tasks, isCut: false)
+        return answer
     }
+
+    func waitForLists(_ count: Int) async {
+        while lists.count < count { await Task.yield() }
+    }
+
+    func releaseList(_ index: Int) { lists[index].resume() }
 
     func stop(_ id: String) async throws -> ComputerTask.State {
         stopped.append(id)
@@ -26,7 +39,7 @@ private final class FakeComputer: ComputerTasksControlling {
             nextTasks.map { tasks = $0 }
             throw stopError
         }
-        end(id, .stopped)
+        if !tellsEndLate { end(id, .stopped) }
         return .stopped
     }
 
@@ -164,12 +177,12 @@ private func task(
         computer.stopError = error
         computer.nextTasks = [task("sub", .subagent)]
         await tasks.stop(task("dev"))
-        #expect(tasks.stopFailures == ["dev": failure] && tasks.unlistedTask?.id == "dev")
+        #expect(tasks.stopFailures == ["dev": failure] && tasks.unlistedTasks.map(\.id) == ["dev"])
         await tasks.load()
-        #expect(tasks.unlistedTask?.id == "dev")
+        #expect(tasks.unlistedTasks.map(\.id) == ["dev"])
 
         tasks.askToStop(task("sub"))
-        #expect(tasks.stopFailures.isEmpty && tasks.unlistedTask == nil)
+        #expect(tasks.stopFailures.isEmpty && tasks.unlistedTasks.isEmpty)
     }
 
     @Test(arguments: ["not_found", "not_confirmed", "cannot_stop"])
@@ -180,16 +193,68 @@ private func task(
         await tasks.stop(task("dev"))
 
         #expect(tasks.list?.tasks.map(\.state) == [.failed])
-        #expect(tasks.stopFailures.isEmpty && tasks.unlistedTask == nil)
+        #expect(tasks.stopFailures.isEmpty && tasks.unlistedTasks.isEmpty)
     }
 
     @Test func offlineKeepsTheLastList() async {
         await tasks.load()
         computer.listError = .connectionLost
         await tasks.load()
-        #expect(tasks.isListOld && tasks.list?.tasks.count == 4)
+        #expect(tasks.listFailure == .offline && tasks.list?.tasks.count == 4)
         computer.listError = nil
         await tasks.load()
-        #expect(!tasks.isListOld)
+        #expect(tasks.listFailure == nil)
+    }
+
+    @Test func aRefusedListTakesTheTasksAway() async {
+        await tasks.load()
+        tasks.askToStop(task("dev"))
+        computer.listError = .refused("not_allowed")
+        await tasks.load()
+        #expect(tasks.listFailure == .other && tasks.list == nil)
+        #expect(tasks.runningCount == 0 && tasks.toConfirm == nil)
+    }
+
+    @Test func eachFailedStopKeepsItsReason() async {
+        await tasks.load()
+        computer.stopError = .refused("not_found")
+        await tasks.stop(task("sub", .subagent))
+        computer.nextTasks = []
+        await tasks.stop(task("dev"))
+        #expect(tasks.unlistedTasks.map(\.id) == ["dev", "sub"])
+    }
+
+    @Test func aStoppedTaskNeverRunsAgainInALateList() async {
+        await tasks.load()
+        computer.tellsEndLate = true
+        await tasks.stop(task("dev"))
+        #expect(tasks.runningCount == 2)
+        tasks.askToStop(task("dev"))
+        #expect(tasks.toConfirm == nil)
+
+        computer.end("dev", .failed)
+        await tasks.load()
+        #expect(tasks.list?.tasks[1].state == .failed)
+    }
+
+    @Test func aSlowListShowsAndNeverReplacesANewerOne() async {
+        computer.holdsLists = true
+        let first = Task { await tasks.load() }
+        await computer.waitForLists(1)
+        computer.end("sub", .done)
+        let second = Task { await tasks.load() }
+        await computer.waitForLists(2)
+        computer.end("dev", .done)
+        let third = Task { await tasks.load() }
+        await computer.waitForLists(3)
+
+        computer.releaseList(0)
+        await first.value
+        #expect(tasks.runningCount == 3)
+        computer.releaseList(2)
+        await third.value
+        computer.releaseList(1)
+        await second.value
+        #expect(tasks.runningCount == 1)
     }
 }
