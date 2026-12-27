@@ -273,7 +273,7 @@ def _words(key: str, value: str) -> set[str]:
                 found.add(word)
             # After ``-c`` comes a command, not a file.
             waits = is_interpreter or (waits and (is_run or re.fullmatch(r"-(?!\w*c$).*", word) is not None))
-            runs = _RUNNERS.fullmatch(name) is not None
+            runs = _RUNNERS.fullmatch(name) is not None or (runs and word.startswith("-"))
     return found
 
 

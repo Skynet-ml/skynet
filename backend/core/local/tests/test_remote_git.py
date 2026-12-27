@@ -1765,6 +1765,8 @@ def test_common_settings_of_other_tools_stop_no_step(
         ("filter.x.clean", 'bash -ec "ruby tools"', True),
         ("filter.x.clean", "deno run -A tools", True),
         ("filter.x.clean", "uv run tools", True),
+        ("filter.x.clean", "uv -q run tools", True),
+        ("filter.x.clean", "bun --bun run tools", True),
         ("filter.x.clean", "java -jar tools", True),
         ("filter.x.clean", "lua tools", True),
         ("filter.x.clean", "awk -f tools", True),
