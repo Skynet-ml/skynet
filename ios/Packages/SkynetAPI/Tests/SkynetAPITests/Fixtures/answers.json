@@ -2189,7 +2189,18 @@
     "last_seen_at": "2026-12-27T10:00:00.123456Z"
    }
   ],
-  []
+  [
+   {
+    "name": "name שלום",
+    "removal_id": "removal_id שלום",
+    "paired": false,
+    "id": null,
+    "pairing_id": null,
+    "platform": null,
+    "enabled": null,
+    "last_seen_at": null
+   }
+  ]
  ],
  "GET /wizard/setup-draft": [
   {

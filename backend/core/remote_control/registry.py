@@ -60,7 +60,7 @@ ACTOR_WEB = "web"
 RESULT_OK = "ok"
 
 _CHALLENGE_BYTES = 32
-# The link of a computer whose own link proved another key. No link has this id.
+# The link of a computer that a person removed, or whose link proved another key. No link has this id.
 _NO_LINK = ""
 
 
@@ -734,8 +734,8 @@ def account_devices(
     """List each computer of an account with its phones, for the web.
 
     A computer that a person removed or that a key change detached comes only
-    with the phones that it did not delete yet, and only while they can still
-    have a direct connection to it. The rows stay unconfirmed after that: if
+    with the phones whose removal it did not confirm, and only while they can
+    still have a direct connection to it. The rows stay unconfirmed after that: if
     the key comes back, that computer still learns which phones it must delete.
 
     Args:
