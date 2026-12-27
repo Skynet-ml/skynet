@@ -36,6 +36,8 @@ class FakeRelay:
         self.offers: dict[str, str] = {}
         self.closed_pairings: list[str] = []
         self.added: list[PairedPhone] = []
+        self.added_links: list[str] = []
+        self.times_off = 0
         self.refuses_phones = False
         self.is_down = False
         self.frames_in: asyncio.Queue[Frame | None] = asyncio.Queue()
@@ -69,11 +71,16 @@ class FakeRelay:
         """Note the end of a pairing."""
         self.closed_pairings.append(pairing_id)
 
-    async def add_phone(self, phone: PairedPhone) -> None:
+    async def add_phone(self, phone: PairedPhone, phone_link_id: str) -> None:
         """Keep a new phone, or refuse the sixth one."""
         if self.refuses_phones:
             raise RelayError("remote.too_many_phones", final=True)
         self.added.append(phone)
+        self.added_links.append(phone_link_id)
+
+    async def turn_off(self) -> None:
+        """Count a turn-off."""
+        self.times_off += 1
 
     async def confirm_removed(self, phone_ids: Sequence[str]) -> None:
         """Note the confirmation."""
