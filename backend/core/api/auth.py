@@ -336,6 +336,45 @@ def _authenticate_desktop_token(request: Request, token: str) -> AuthenticatedUs
     )
 
 
+def _bearer_link(request: Request) -> dict[str, str] | None:
+    """Name the link of the caller's bearer, as :func:`link_client_kind` takes it.
+
+    Args:
+        request: Incoming request.
+
+    Returns:
+        ``token`` for a link token, ``link_id`` for a session token of a link,
+        or ``None`` for any other caller.
+    """
+    authorization = request.headers.get("authorization", "")
+    if not authorization.startswith("Bearer "):
+        return None
+    token = authorization.removeprefix("Bearer ").strip()
+    if token.startswith(DESKTOP_TOKEN_PREFIX):
+        return {"token": token}
+    if settings.backend_auth_secret is None:
+        return None
+    try:
+        link_id = _verify_hs256(token, settings.backend_auth_secret.get_secret_value()).get("link")
+    except (DomainError, ValueError):
+        # No session token of this server, so no phone. A route with sign-in refuses it itself.
+        return None
+    return {"link_id": link_id} if isinstance(link_id, str) and link_id else None
+
+
+def caller_is_phone(request: Request) -> bool:
+    """Tell a route without sign-in whether a phone calls it.
+
+    Args:
+        request: Incoming request.
+
+    Returns:
+        True for both token forms of a phone link.
+    """
+    link = _bearer_link(request)
+    return link is not None and is_phone(link_client_kind(request, **link))
+
+
 async def refuse_phone_off_list(request: Request) -> None:
     """Refuse both phone token forms on each route of the app that the phone list does not hold.
 
@@ -349,24 +388,9 @@ async def refuse_phone_off_list(request: Request) -> None:
     Raises:
         DomainError: 403 ``auth.phone_route_not_allowed`` for a phone off the list.
     """
-    authorization = request.headers.get("authorization", "")
-    if not authorization.startswith("Bearer ") or phone_route_allowed(request):
+    if phone_route_allowed(request) or (link := _bearer_link(request)) is None:
         return
-    token = authorization.removeprefix("Bearer ").strip()
-    if token.startswith(DESKTOP_TOKEN_PREFIX):
-        kind = await run_in_threadpool(link_client_kind, request, token=token)
-    elif settings.backend_auth_secret is None:
-        return
-    else:
-        try:
-            link_id = _verify_hs256(token, settings.backend_auth_secret.get_secret_value()).get("link")
-        except (DomainError, ValueError):
-            # No session token of this server, so no phone. A route with sign-in refuses it itself.
-            return
-        if not isinstance(link_id, str) or not link_id:
-            return
-        kind = await run_in_threadpool(link_client_kind, request, link_id=link_id)
-    if is_phone(kind):
+    if is_phone(await run_in_threadpool(link_client_kind, request, **link)):
         require_phone_route(request)
 
 

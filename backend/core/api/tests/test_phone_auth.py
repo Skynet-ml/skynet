@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from unittest.mock import MagicMock, patch
+from urllib.parse import parse_qs, urlparse
 
 import pyotp
 import pytest
@@ -31,12 +32,16 @@ from sqlalchemy.pool import StaticPool
 
 from ...billing.byok_vault import ProviderKeyVault, SyncedKey
 from ...config import settings
+from ...connectors import github
+from ...connectors import oauth as provider_oauth
+from ...connectors.vault import ConnectorVault, vault_cipher
 from ...registry.core import ServiceRegistry
 from ...storage.models import (
     AgentConversationModel,
     AgentMessageModel,
     AiConsentModel,
     Base,
+    ChatEnvironmentModel,
     DesktopLinkCodeModel,
     DesktopLinkModel,
     DesktopTokenModel,
@@ -50,7 +55,14 @@ from ..desktop_auth import link_client_kind
 from ..errors import DomainError
 from ..mcp_mount import AGENT_TAG, _fastmcp_openapi_components, mount_mcp_on_app
 from ..passwords import hash_password
-from ..phone_auth import AI_CONSENT_ROUTES, AI_CONSENT_TEXT_VERSION, PHONE_ROUTES, PHONE_SCOPES, is_phone
+from ..phone_auth import (
+    AI_CONSENT_ROUTES,
+    AI_CONSENT_TEXT_VERSION,
+    PHONE_FIXED_PARAMS,
+    PHONE_ROUTES,
+    PHONE_SCOPES,
+    is_phone,
+)
 from ..remote_mcp_routes import session_token
 from ..routers import account_data, desktop_link
 from ..routers.account_data import create_account_data_router
@@ -106,20 +118,19 @@ _NO_MODEL_WORK = frozenset(
         ("DELETE", "/notifications"),
         ("PATCH", "/account/notification-preferences"),
         ("POST", "/account/delete"),
+        # Store the setup and its edit lease. The update tool only checks fields and gives them back.
+        ("PUT", "/wizard/setup-draft"),
+        ("POST", "/wizard/setup-draft/lock"),
+        ("POST", "/wizard/update"),
+        # The sign-in to GitHub.
+        ("POST", "/connectors/{provider}/oauth/start"),
+        ("POST", "/connectors/{provider}/oauth/finish"),
+        ("DELETE", "/connectors/{provider}"),
         ("PUT", "/ai-consent"),
         ("DELETE", "/ai-consent"),
         ("POST", "/content-reports"),
     }
 )
-# The routes of the consent list that no phone can call yet. Remove a line when its route joins ``PHONE_ROUTES``.
-_CONSENT_BEFORE_OPEN = frozenset(
-    {
-        ("POST", "/agent/optimization/start"),
-        ("POST", "/optimizations/{optimization_id}/restart"),
-        ("POST", "/wizard/setup-draft/submit"),
-    }
-)
-
 _UserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
 
 
@@ -300,9 +311,10 @@ def _dependencies(dependant: Any) -> Iterator[Callable[..., Any] | None]:
         yield from _dependencies(child)
 
 
-def _url(template: str) -> str:
-    """Fill each path parameter of a route template."""
-    return re.sub(r"\{[^}]+\}", "x", template)
+def _url(template: str, method: str = "") -> str:
+    """Fill each path parameter of a route template, with the fixed value of a phone line if it has one."""
+    fixed = PHONE_FIXED_PARAMS.get((method, template), {})
+    return re.sub(r"\{([^}:]+)[^}]*\}", lambda match: fixed.get(match[1], "x"), template)
 
 
 @pytest.mark.parametrize("form", FORMS)
@@ -392,19 +404,17 @@ def test_the_list_holds_only_live_routes_and_no_closed_one(full_app: FastAPI) ->
     live = {(method, path) for method, path, _ in _calls(full_app)}
     assert live >= PHONE_ROUTES
     assert [call for call in PHONE_ROUTES if _ALWAYS_REFUSED.match(call[1])] == []
+    assert {call for call in PHONE_ROUTES if "{provider}" in call[1]} == set(PHONE_FIXED_PARAMS)
     # A later issue opens a small part of the provider key routes; none is open now.
     assert [call for call in PHONE_ROUTES if "byok" in call[1]] == []
 
 
-def test_each_open_route_that_writes_needs_the_consent_or_is_named_as_no_model_work(full_app: FastAPI) -> None:
+def test_each_open_route_that_writes_needs_the_consent_or_is_named_as_no_model_work() -> None:
     """A new phone route fails here until someone decides if it starts model work (SKY-1740)."""
     writes = {call for call in PHONE_ROUTES if call[0] != "GET"}
     assert set() == AI_CONSENT_ROUTES & _NO_MODEL_WORK
     assert writes - AI_CONSENT_ROUTES == _NO_MODEL_WORK
-    assert AI_CONSENT_ROUTES - writes == _CONSENT_BEFORE_OPEN
-    live = {(method, path) for method, path, _ in _calls(full_app)}
-    # SKY-1718 adds the submit route.
-    assert AI_CONSENT_ROUTES - live <= {("POST", "/wizard/setup-draft/submit")}
+    assert writes >= AI_CONSENT_ROUTES
 
 
 def test_the_template_decides_and_not_the_url(walk: Any) -> None:
@@ -448,7 +458,7 @@ def test_each_line_of_the_list_opens_its_route(harness: Any, monkeypatch: pytest
         session.add(AiConsentModel(username=ALICE, text_version=AI_CONSENT_TEXT_VERSION, accepted_at=datetime.now(UTC)))
     stubs = TestClient(_stub_app(engine))
     for method, path in PHONE_ROUTES:
-        response = stubs.request(method, _url(path), headers=headers)
+        response = stubs.request(method, _url(path, method), headers=headers)
         assert (response.status_code, response.json()) == (
             200,
             {"username": ALICE, "phone": True, "admin": False},
@@ -484,11 +494,11 @@ def _kind_reads(engine: Engine, call: Callable[[], Any]) -> tuple[Any, int]:
     [
         # The principal check reads the link row one time. The app guard adds one read off the phone list.
         ("desktop", "/optimizations", 200, 1),
-        ("desktop", "/datasets/library", 200, 2),
+        ("desktop", "/datasets/samples", 200, 2),
         ("desktop", "/admin/quotas", 401, 1),
         ("phone", "/optimizations", 200, 1),
         ("phone", "/account/export", 200, 2),
-        ("phone", "/datasets/library", 403, 1),
+        ("phone", "/datasets/samples", 403, 1),
     ],
 )
 def test_a_request_adds_at_most_one_read_of_the_kind(
@@ -499,7 +509,7 @@ def test_a_request_adds_at_most_one_read_of_the_kind(
     pair = (_phone if kind == "phone" else _mac)(client, engine)
     app = _stub_app(engine)
 
-    @app.get("/datasets/library")
+    @app.get("/datasets/samples")
     @app.get("/admin/quotas")
     def off_the_list(user: _UserDep) -> dict[str, str]:
         """Stand in for a session route that the phone list does not hold."""
@@ -971,3 +981,146 @@ def test_a_mac_token_still_cannot_delete(harness: Any) -> None:
     web = _bearer(session_token(ALICE, settings.backend_auth_secret.get_secret_value()))
     assert _delete(client, web).status_code == 200
     assert not _account_exists(engine)
+
+
+# --- GitHub and chat environments (SKY-1704) ---
+
+_MARKER = "never-to-a-phone"
+
+
+@pytest.fixture
+def github_app(walk: Any, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[TestClient, dict[str, Any], Engine]]:
+    """Serve the production app as staging with a GitHub OAuth app, and link other providers and another person."""
+    client, pair = walk
+    engine = client.app.state.job_store.engine
+    monkeypatch.setattr(settings, "byok_vault_key", SecretStr(Fernet.generate_key().decode()))
+    monkeypatch.setattr(settings, "app_environment", "staging")
+    monkeypatch.setattr(settings, "github_app_client_id", None)
+    monkeypatch.setattr(settings, "github_oauth_client_id", "gh-client")
+    monkeypatch.setattr(settings, "github_oauth_client_secret", SecretStr(_MARKER))
+    vault = ConnectorVault(engine)
+    for owner, provider in ((ALICE, "notion"), ("bob@example.test", "github")):
+        vault.save(owner, provider, access_token=_MARKER, auth_method="oauth", account_label=f"label-{provider}")
+    yield client, pair, engine
+    for owner, provider in ((ALICE, "notion"), (ALICE, "github"), ("bob@example.test", "github")):
+        vault.remove(owner, provider)
+
+
+@pytest.mark.parametrize("form", FORMS)
+@pytest.mark.parametrize("app_guard", [True, False])
+def test_a_phone_opens_no_provider_but_github(github_app: Any, form: str, app_guard: bool) -> None:
+    """Each ``{provider}`` line refuses another value before the handler, in the app guard and in the token check."""
+    client, pair, engine = github_app
+    if not app_guard:
+        client.app.dependency_overrides[refuse_phone_off_list] = lambda: None
+    for method, path in PHONE_FIXED_PARAMS:
+        for provider in ("notion", "gitlab", "huggingface", "langfuse", "GitHub", "github%20", "x"):
+            response = client.request(
+                method, path.replace("{provider}", provider), headers=_headers(form, pair), json={}
+            )
+            assert (response.status_code, _code(response)) == REFUSED, (method, path, provider)
+    assert ConnectorVault(engine).get(ALICE, "notion") is not None
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_connects_lists_and_disconnects_its_own_github(
+    github_app: Any, monkeypatch: pytest.MonkeyPatch, form: str
+) -> None:
+    """The whole flow works with a phone token, shows GitHub only, and gives no token."""
+    client, pair, engine = github_app
+    headers = _headers(form, pair)
+    tokens = provider_oauth.TokenSet(_MARKER, _MARKER, datetime.now(UTC) + timedelta(hours=8), "repo")
+    monkeypatch.setattr(provider_oauth, "exchange_code", lambda *_args: tokens)
+    monkeypatch.setattr(github, "fetch_account_label", lambda _token: "octo")
+    repo = {"full_name": "octo/app", "private": True, "clone_url": _MARKER, "temp_clone_token": _MARKER}
+    monkeypatch.setattr(github, "get_json", lambda *_args, **_kwargs: [repo])
+    monkeypatch.setattr(github, "list_branches", lambda *_args: {"default_branch": "main", "branches": ["main"]})
+
+    start = client.post("/connectors/github/oauth/start", headers=headers, json={"client": "ios-staging"})
+    assert start.status_code == 200, start.text
+    state = parse_qs(urlparse(start.json()["authorize_url"]).query)["state"][0]
+    body = {"state": state, "code": "c-1"}
+    finish = client.post("/connectors/github/oauth/finish", headers=headers, json=body)
+    again = client.post("/connectors/github/oauth/finish", headers=headers, json=body)
+    listed = client.get("/connectors", headers=headers)
+    repos = client.get("/connectors/github/repos", headers=headers)
+    branches = client.get("/connectors/github/branches", headers=headers, params={"repo": "octo/app"})
+    removed = client.delete("/connectors/github", headers=headers)
+
+    answers = (start, finish, again, listed, repos, branches, removed)
+    assert [answer.status_code for answer in answers] == [200, 200, 400, 200, 200, 200, 200]
+    for answer in answers:
+        assert _MARKER not in answer.text
+        assert "label-" not in answer.text
+    for answer, connected in ((finish, True), (listed, True), (removed, False)):
+        assert [(e["provider"], e["connected"]) for e in answer.json()["connectors"]] == [("github", connected)]
+    assert repos.json()["repositories"][0]["full_name"] == "octo/app"
+    vault = ConnectorVault(engine)
+    assert vault.get(ALICE, "github") is None
+    assert vault.get("bob@example.test", "github") is not None
+
+    web = client.get("/connectors", headers=_headers("link", _mac(client, engine)))
+    assert len(web.json()["connectors"]) > 1
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_must_name_its_app(github_app: Any, form: str) -> None:
+    """A phone cannot start a sign-in that ends in the web app, and cannot finish one."""
+    client, pair, _ = github_app
+    headers = _headers(form, pair)
+    for sent in ({}, {"json": {}}, {"json": {"client": None}}, {"json": {"client": "ios"}}):
+        start = client.post("/connectors/github/oauth/start", headers=headers, **sent)
+        assert (start.status_code, _code(start)) == (400, "connectors.phone_client_refused")
+    url = provider_oauth.build_authorize_url(github.oauth_app(), ALICE, "https://api.example/callback")
+    web_state = parse_qs(urlparse(url).query)["state"][0]
+    finish = client.post("/connectors/github/oauth/finish", headers=headers, json={"state": web_state, "code": "c-1"})
+    assert (finish.status_code, _code(finish)) == (400, "connectors.oauth_state_invalid")
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_phone_sees_no_secret_of_a_chat_environment(github_app: Any, form: str) -> None:
+    """A phone gets a short view of an environment; the web app still gets each value."""
+    client, pair, engine = github_app
+    key = settings.backend_auth_secret
+    assert key is not None
+    now = datetime.now(UTC)
+    row_id = secrets.token_hex(16)
+    with Session(engine) as session, session.begin():
+        session.add(
+            ChatEnvironmentModel(
+                id=row_id,
+                username=ALICE,
+                name="Work",
+                setup_script=f"echo {_MARKER}",
+                variables=vault_cipher().encrypt(f"KEY={_MARKER}".encode()).decode(),
+                allowed_hosts=[f"{_MARKER}.example"],
+                network_level="limited",
+                allow_package_managers=True,
+                image=f"registry.example/{_MARKER}",
+                dockerfile=f"ENV KEY={_MARKER}",
+                saved_copy={"created_at": now.isoformat(), "image": _MARKER},
+                setup={"state": "failed", "reason": _MARKER, "output": _MARKER, "at": now.isoformat()},
+                repository_config={"hooks": True},
+            )
+        )
+    try:
+        phone = client.get("/agent/environments", headers=_headers(form, pair))
+        web = client.get("/agent/environments", headers=_bearer(session_token(ALICE, key.get_secret_value())))
+    finally:
+        with Session(engine) as session, session.begin():
+            session.delete(session.get_one(ChatEnvironmentModel, row_id))
+
+    assert phone.status_code == 200, phone.text
+    assert _MARKER not in phone.text
+    seen = next(entry for entry in phone.json()["environments"] if entry["id"] == row_id)
+    full = next(entry for entry in web.json()["environments"] if entry["id"] == row_id)
+    assert {name: value for name, value in seen.items() if value not in (None, "", [])} == {
+        "id": row_id,
+        "name": "Work",
+        "is_default": False,
+        "network_level": "limited",
+        "saved_at": full["saved_at"],
+        "setup": {"state": "failed", "reason": None, "output": "", "at": full["setup"]["at"]},
+    }
+    assert (full["variables"], full["setup"]["output"]) == (f"KEY={_MARKER}", _MARKER)
+    assert full["repository_config"]["hooks"] is True

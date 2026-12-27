@@ -23,8 +23,10 @@ lease and renews it while it is open; a save or delete from any other client
 fails while the lease is live, so a second page stays read-only until the
 user takes over. A page's lease id is its ``writer`` id. An agent turn that
 calls a tool in ``SETUP_DRAFT_WRITE_TOOLS`` holds the lease under
-``AGENT_CLIENT_ID`` until the turn ends, and a page cannot take it over. The
-revision check stays as the backstop.
+``AGENT_CLIENT_ID`` until the turn ends, and a page cannot take it over. A
+submit on the server (``setup_draft_request``) holds the lease while it starts
+the run, and no other client takes it over. The revision check stays as the
+backstop.
 """
 
 from __future__ import annotations
@@ -37,7 +39,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import update
+from sqlalchemy import or_, update
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.engine import Engine
@@ -48,6 +50,7 @@ from ...storage.models import AgentConversationModel, SetupDraftModel
 from ...storage.usage import json_byte_size
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
+from ..phone_setup import check_phone_draft, phone_draft_values
 from ._helpers import enforce_storage_quota
 from .agent_history import ACTIVITY_BEAT_SECONDS
 
@@ -64,6 +67,10 @@ SETUP_DRAFT_LOCK_SECONDS = 30
 AGENT_CLIENT_ID = "agent:turn"
 CLIENT_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
 CLIENT_ID_MAX_LENGTH = 64
+# The client ids of server submits start with this; the ':' keeps pages from posing as one.
+SUBMIT_CLIENT_PREFIX = "submit:"
+# A submit renews its lease while its setup check runs, so a crash frees the setup this soon.
+SUBMIT_LEASE_SECONDS = 60
 # The agent tools that write the chat's setup draft on the server. A turn that
 # calls one holds the edit lease, so no page writes over the agent's setup. A
 # tool that only returns a wizard_state patch does not: the page saves that patch.
@@ -274,6 +281,23 @@ def _slot(row: SetupDraftModel | None, *, changed: bool) -> SetupDraftSlot:
     )
 
 
+def _slot_for(user: AuthenticatedUser, row: SetupDraftModel | None, *, changed: bool) -> SetupDraftSlot:
+    """Render the caller's slot, without credentials for a phone.
+
+    Args:
+        user: The caller.
+        row: The stored row, or ``None``.
+        changed: Whether this call wrote the row.
+
+    Returns:
+        The slot that this caller may read.
+    """
+    slot = _slot(row, changed=changed)
+    if user.phone and slot.draft is not None:
+        slot.draft.values = phone_draft_values(slot.draft.values)
+    return slot
+
+
 def _aware(moment: datetime) -> datetime:
     """Read a naive timestamp as UTC, so SQLite and Postgres rows compare alike.
 
@@ -404,7 +428,8 @@ def _take_lease(
     """Give ``client_id`` the chat's edit lease when it is free, its own, or may be taken over.
 
     The row lock holds to the commit, so two pages cannot both take a free lease.
-    No client takes over an agent turn's lease; only the agent renews it.
+    No client takes over an agent turn's lease; only the agent renews it. No
+    client, also not the agent, takes over the lease of a submit.
 
     Args:
         session: Open ORM session.
@@ -432,7 +457,8 @@ def _take_lease(
     assert row is not None
     now = datetime.now(UTC)
     holder = _holder(row, now)
-    if holder is not None and holder != client_id and (not take_over or holder == AGENT_CLIENT_ID):
+    fixed = holder is not None and (holder == AGENT_CLIENT_ID or holder.startswith(SUBMIT_CLIENT_PREFIX))
+    if holder is not None and holder != client_id and (not take_over or fixed):
         return row, False
     row.lock_client_id = client_id
     row.lock_expires_at = now + timedelta(seconds=seconds)
@@ -466,6 +492,21 @@ def _revision(row: SetupDraftModel | None) -> int:
         The revision.
     """
     return 0 if row is None else row.revision
+
+
+def _mark_deleted(row: SetupDraftModel) -> None:
+    """Turn a row into a deleted mark with the next revision, so an older save cannot bring the setup back.
+
+    Args:
+        row: The locked row, changed in place.
+    """
+    row.revision += 1
+    row.draft_values = {}
+    row.chat = None
+    row.staged_dataset_id = None
+    row.deleted = True
+    row.deleted_revision = row.revision
+    row.updated_at = datetime.now(UTC)
 
 
 def _copy_is_stale(row: SetupDraftModel | None, writer: str | None, seq: int | None, copy_base: int) -> bool:
@@ -547,7 +588,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
         """
         with Session(job_store.engine) as session:
             _own_chat(session, user.username, conversation_id)
-            return _slot(session.get(SetupDraftModel, (user.username, conversation_id)), changed=False)
+            return _slot_for(user, session.get(SetupDraftModel, (user.username, conversation_id)), changed=False)
 
     @router.put(
         "/wizard/setup-draft",
@@ -589,7 +630,9 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             DomainError: ``user.storage.quota_exceeded`` (409) when a larger
                 draft would push the caller past their storage budget,
                 ``wizard.setup_draft.locked`` (409) when another client holds
-                the edit lease, and 404 when the caller does not own the chat.
+                the edit lease, 403 ``auth.phone_route_not_allowed`` when a
+                phone adds a part that a phone may not use, and 404 when the
+                caller does not own the chat.
         """
         chat = _fit_chat(body.values, body.chat)
         new_size = _stored_size(body.values, chat)
@@ -614,6 +657,8 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
                 return row, False
             if copy_base is not None and _copy_is_stale(row, writer, seq, copy_base):
                 return row, False
+            if user.phone:
+                check_phone_draft(body.values, {} if row is None or row.deleted else row.draft_values)
             old_size = 0 if row is None or row.deleted else _stored_size(row.draft_values, row.chat)
             if new_size > old_size:
                 enforce_storage_quota(job_store, user.username, incoming_bytes=new_size - old_size)
@@ -632,7 +677,7 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             row.updated_at = datetime.now(UTC)
             return row, True
 
-        return _commit(job_store.engine, write)
+        return _commit(job_store.engine, write, lambda row, changed: _slot_for(user, row, changed=changed))
 
     @router.delete(
         "/wizard/setup-draft",
@@ -684,13 +729,8 @@ def create_setup_draft_router(*, job_store) -> APIRouter:
             if row is None:
                 row = SetupDraftModel(username=user.username, conversation_id=conversation_id, left_at=0)
                 session.add(row)
-            row.revision = revision + 1
-            row.draft_values = {}
-            row.chat = None
-            row.staged_dataset_id = None
-            row.deleted = True
-            row.deleted_revision = row.revision
-            row.updated_at = datetime.now(UTC)
+            row.revision = revision
+            _mark_deleted(row)
             return row, True
 
         return _commit(job_store.engine, write)
@@ -889,4 +929,118 @@ def release_agent_setup_lock(engine: Engine, conversation_id: str) -> None:
             )
             .values(lock_client_id=None, lock_expires_at=None)
         )
+        session.commit()
+
+
+def claim_setup_submit(
+    engine: Engine, username: str, conversation_id: str, *, revision: int, writer: str | None, client_id: str
+) -> dict[str, Any]:
+    """Take the edit lease for a submit only while the draft is still at the reviewed revision.
+
+    One conditional update checks the revision and the lease and takes the
+    lease, so two submits cannot both claim one draft, and no page saves over
+    the setup while its run starts.
+
+    Args:
+        engine: The ORM engine that keeps the drafts.
+        username: The caller.
+        conversation_id: The caller's chat.
+        revision: The revision the person reviewed.
+        writer: The caller's own edit lease id, or ``None``.
+        client_id: The submit's lease id, which starts with ``SUBMIT_CLIENT_PREFIX``.
+
+    Returns:
+        The draft at that revision, as ``load_chat_setup_draft`` gives it.
+
+    Raises:
+        DomainError: 404 when the caller does not own the chat; 409
+            ``wizard.setup_draft.changed`` when the draft is gone or has another
+            revision, ``wizard.setup_draft.submitting`` when another submit
+            holds it, and ``wizard.setup_draft.locked`` when another client edits it.
+    """
+    now = datetime.now(UTC)
+    with Session(engine) as session:
+        _own_chat(session, username, conversation_id)
+        free = or_(
+            SetupDraftModel.lock_client_id.is_(None),
+            SetupDraftModel.lock_expires_at.is_(None),
+            SetupDraftModel.lock_expires_at <= now,
+            SetupDraftModel.lock_client_id == writer,
+        )
+        claimed = session.execute(
+            update(SetupDraftModel)
+            .where(
+                SetupDraftModel.username == username,
+                SetupDraftModel.conversation_id == conversation_id,
+                SetupDraftModel.revision == revision,
+                SetupDraftModel.deleted.is_(False),
+                free,
+            )
+            .values(lock_client_id=client_id, lock_expires_at=now + timedelta(seconds=SUBMIT_LEASE_SECONDS))
+            .returning(SetupDraftModel.revision),
+            execution_options={"synchronize_session": False},
+        ).first()
+        if claimed is not None:
+            draft = load_chat_setup_draft(session, username, conversation_id)
+            assert draft is not None
+            session.commit()
+            return draft
+        row = session.get(SetupDraftModel, (username, conversation_id))
+        if row is None or row.deleted or row.revision != revision:
+            raise DomainError("wizard.setup_draft.changed", status=409)
+        holder = _holder(row, now)
+        # A lease that ended since the update belonged to a submit or a page that is done; a retry gets through.
+        if holder is None or holder.startswith(SUBMIT_CLIENT_PREFIX):
+            raise DomainError("wizard.setup_draft.submitting", status=409)
+        raise DomainError("wizard.setup_draft.locked", status=409)
+
+
+def renew_setup_submit(engine: Engine, username: str, conversation_id: str, client_id: str) -> None:
+    """Extend a submit's lease while its run starts.
+
+    Args:
+        engine: The ORM engine that keeps the drafts.
+        username: The chat's owner.
+        conversation_id: The chat.
+        client_id: The submit's lease id; another holder's lease stays as it is.
+    """
+    with Session(engine) as session:
+        session.execute(
+            update(SetupDraftModel)
+            .where(
+                SetupDraftModel.username == username,
+                SetupDraftModel.conversation_id == conversation_id,
+                SetupDraftModel.lock_client_id == client_id,
+            )
+            .values(lock_expires_at=datetime.now(UTC) + timedelta(seconds=SUBMIT_LEASE_SECONDS))
+        )
+        session.commit()
+
+
+def finish_setup_submit(
+    engine: Engine, username: str, conversation_id: str, *, revision: int, client_id: str | None, submitted: bool
+) -> None:
+    """Free a submit's lease, and delete the draft that became a run.
+
+    A draft that changed after the submit read it stays: the run does not hold
+    that change. A replay calls this with no lease, to finish a delete that the
+    first submit could not.
+
+    Args:
+        engine: The ORM engine that keeps the drafts.
+        username: The chat's owner.
+        conversation_id: The chat.
+        revision: The revision the run was built from.
+        client_id: The submit's lease id, or ``None`` when it holds none.
+        submitted: Whether the run started.
+    """
+    with Session(engine) as session:
+        row = session.get(SetupDraftModel, (username, conversation_id), with_for_update=True)
+        if row is None:
+            return
+        if submitted and not row.deleted and row.revision == revision:
+            _mark_deleted(row)
+        if client_id is not None and row.lock_client_id == client_id:
+            row.lock_client_id = None
+            row.lock_expires_at = None
         session.commit()
