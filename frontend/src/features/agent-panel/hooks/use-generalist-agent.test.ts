@@ -5098,6 +5098,26 @@ test("a retry after a lost connection takes the first turn and pays for no secon
   }
 });
 
+test("a turn that another tab stopped does not stay running here", async () => {
+  const { agent, calls, act, texts, done: end } = await mountHosted();
+  try {
+    await act(() => agent().send("now"));
+    await act(() => {
+      calls[0]!.handlers.onConversationMeta!(metaOf());
+      calls[0]!.handlers.onMessagePatch!("half");
+    });
+    assert.equal(agent().status, "streaming");
+    hosted.savedDetail = saved([{ role: "user", content: "now", id: 7 }, { role: "assistant", content: "half", id: 8 }]);
+    await act(async () => assert.equal(await calls[0]!.handlers.onGone!({ hadEvents: true }), null));
+    assert.equal(agent().status, "idle");
+    assert.equal(agent().error, null);
+    assert.deepEqual(texts(), ["user: now", "assistant: half"]);
+    assert.equal(calls.length, 1);
+  } finally {
+    await end();
+  }
+});
+
 test("a retry that cannot read the lost turn's chat says why", async () => {
   const { agent, calls, act, done: end } = await mountHosted();
   const g = globalThis as { toastErrors?: string[] };
