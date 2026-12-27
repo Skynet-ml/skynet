@@ -54,6 +54,10 @@ _BASE64URL = re.compile(r"[A-Za-z0-9_-]*")
 _DEVICE_ID = re.compile(r"[a-z2-7]{32}")
 # Cn (unassigned) is allowed: the phone can know a newer Unicode version.
 _REFUSED_NAME_CATEGORIES = frozenset({"Cc", "Cf", "Cs", "Co", "Zl", "Zp"})
+# Letters, marks and symbols that show as nothing, so a name of them would look empty. ``PairingCode.swift`` has a copy.
+_BLANK_IN_NAME = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180d\u180f\u2800\u3164\ufe00-\ufe0f\uffa0\U000e0100-\U000e01ef]"
+)
 
 # Module names, so that the vector generator can make them repeatable.
 _random_bytes = secrets.token_bytes
@@ -425,11 +429,15 @@ def _is_refused_in_name(character: str) -> bool:
         character: One code point.
 
     Returns:
-        ``True`` for control, format and private characters and for every
-        space but U+0020.
+        ``True`` for control, format, private and blank characters and for
+        every space but U+0020.
     """
     category = unicodedata.category(character)
-    return category in _REFUSED_NAME_CATEGORIES or (category == "Zs" and character != " ")
+    return (
+        category in _REFUSED_NAME_CATEGORIES
+        or (category == "Zs" and character != " ")
+        or _BLANK_IN_NAME.fullmatch(character) is not None
+    )
 
 
 # --- Keys ---
