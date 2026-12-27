@@ -311,14 +311,17 @@ struct MarkdownSource {
         _ = brackets.popLast()
     }
 
-    /// The `)` that belongs to the `(` at `start`. A longer address than the limit is no link.
+    /// The `)` that belongs to the `(` at `start`. An address over the limits is no link: 2048 bytes, and 32
+    /// brackets one in the other, as in CommonMark.
     private func addressEnd(from start: Int) -> Int? {
         var depth = 0
         var position = start
         while position < min(paragraphEnd, start + 2048) {
             switch input[position] {
             case UInt8(ascii: "\\"): position += 1
-            case UInt8(ascii: "("): depth += 1
+            case UInt8(ascii: "("):
+                depth += 1
+                if depth > 32 { return nil }
             case UInt8(ascii: ")"):
                 depth -= 1
                 if depth == 0 { return position }
