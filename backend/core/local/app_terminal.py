@@ -736,6 +736,7 @@ PHONE_MESSAGES = {
     "input_too_large": "This text is too long for one message.",
     "locked": "No input for 5 minutes. Open the terminal again.",
     "not_found": "This terminal is not there.",
+    "not_allowed": "Terminals are off for this phone.",
     "not_started": "The shell did not start.",
     "too_many": "Two phone terminals are open. End one first.",
 }
@@ -820,6 +821,7 @@ class PhoneTerminal(TerminalSession):
         self.phone_id = phone_id
         self.folder = folder
         self.last_input = now
+        self.unlocked_at = now
         self.ended: PhoneEnd | None = None
         self.ended_at = 0.0
         self.signal = signal
@@ -898,6 +900,9 @@ class PhoneTerminals:
         self.on_output: Callable[[str, str], None] = lambda _phone, _terminal: None
         # A shell ended; it is called one time for each shell, for the log.
         self.on_end: Callable[[PhoneTerminalInfo], None] = lambda _terminal: None
+        # Tells if a phone may open a terminal now. ``open`` asks it under the lock that ``switch_off`` and
+        # ``remove_phone`` take, so save the change first and then call them: no shell starts after that.
+        self.is_allowed: Callable[[str], bool] = lambda _phone: False
         self._table: dict[str, PhoneTerminal] = {}
         self._lock = threading.Lock()
         self._closed = False
@@ -916,13 +921,16 @@ class PhoneTerminals:
             The new terminal.
 
         Raises:
-            PhoneTerminalError: When the size is not allowed, two terminals run, or the shell does not start.
+            PhoneTerminalError: When the phone or the size is not allowed, two terminals run, or the shell does not
+                start.
         """
         _check_size(columns, rows)
         self.sweep()
         with self._lock:
             if self._closed:
                 raise PhoneTerminalError("app_quits")
+            if not self.is_allowed(phone_id):
+                raise PhoneTerminalError("not_allowed")
             if sum(found.ended is None for found in self._table.values()) >= PHONE_TERMINALS_MAX:
                 raise PhoneTerminalError("too_many")
             terminal = PhoneTerminal(phone_id, folder, columns, rows, self.clock(), self._signal)
@@ -957,7 +965,8 @@ class PhoneTerminals:
         self.sweep()
         with self._lock:
             terminal = self._running(phone_id, terminal_id)
-            terminal.last_input = self.clock()
+            # Not input: the terminal still ends 30 minutes after the last input.
+            terminal.unlocked_at = self.clock()
             return self._info(terminal)
 
     def input(self, phone_id: str, terminal_id: str, data: str) -> None:
@@ -1155,7 +1164,7 @@ class PhoneTerminals:
         Returns:
             True until :meth:`unlock`, because a refused input does not count.
         """
-        return self.clock() - terminal.last_input >= PHONE_LOCK_SECONDS
+        return self.clock() - max(terminal.last_input, terminal.unlocked_at) >= PHONE_LOCK_SECONDS
 
     def _info(self, terminal: PhoneTerminal) -> PhoneTerminalInfo:
         """Describe a terminal.

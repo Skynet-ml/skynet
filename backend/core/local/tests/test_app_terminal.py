@@ -369,6 +369,8 @@ class _Phones(app_terminal.PhoneTerminals):
         self.ends: list[app_terminal.PhoneTerminalInfo] = []
         self.on_output = lambda phone, terminal: self.signals.append((phone, terminal))
         self.on_end = self.ends.append
+        self.allowed = {"phone-1", "phone-2", "phone-3"}
+        self.is_allowed = lambda phone: phone in self.allowed
 
     def shell(self, terminal_id: str) -> app_terminal.PhoneTerminal:
         """Return the shell itself.
@@ -687,6 +689,38 @@ def test_a_terminal_ends_after_thirty_minutes_with_no_input(phones: _Phones, tmp
     phones.now += 300
     phones.sweep()
     _phone_error("not_found", lambda: phones.read("phone-1", info.id))
+
+
+def test_an_unlock_is_not_input(phones: _Phones, tmp_path: Path) -> None:
+    """The terminal ends 30 minutes after the last input, also when the phone unlocks it again and again."""
+    info = phones.open("phone-1", tmp_path, 80, 24)
+    for _ in range(5):
+        phones.now += 350
+        phones.unlock("phone-1", info.id)
+    phones.now += 50
+    phones.sweep()
+    assert phones.read("phone-1", info.id).terminal.ended == "idle"
+
+
+@pytest.mark.parametrize("way", ["switch_off", "remove_phone"])
+def test_no_terminal_starts_after_the_permission_ends(
+    phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, way: str
+) -> None:
+    """An ``open`` that is on its way when the person says no starts no shell."""
+
+    def change_during_the_sweep() -> None:
+        """Take the permission away after the caller of ``open`` checked it."""
+        phones.allowed.clear()
+        phones.switch_off() if way == "switch_off" else phones.remove_phone("phone-1")
+
+    monkeypatch.setattr(phones, "sweep", change_during_the_sweep)
+    _phone_error("not_allowed", lambda: phones.open("phone-1", tmp_path, 80, 24))
+    assert phones.terminals() == []
+
+
+def test_the_shared_table_starts_with_no_permission(tmp_path: Path) -> None:
+    """Until the owner sets the check, no phone can open a terminal."""
+    _phone_error("not_allowed", lambda: app_terminal.PhoneTerminals().open("phone-1", tmp_path, 80, 24))
 
 
 def test_the_sweep_runs_by_itself(phones: _Phones, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
