@@ -1,12 +1,13 @@
 #if canImport(SwiftUI)
+import SkynetUI
 import SwiftUI
 
 /// The Git panel of a computer chat. Show it only while `git.isAllowed` is true.
 ///
-/// `diff` shows the diff of one file. The app passes the diff view of the changes panel.
-struct ComputerGitPanel<Diff: View>: View {
+/// `openFile` shows a file in the files panel; it is `nil` while that panel is off.
+struct ComputerGitPanel: View {
     let git: ComputerGit
-    @ViewBuilder let diff: (String) -> Diff
+    let openFile: ((String) -> Void)?
 
     @State private var sheet: Sheet?
 
@@ -17,6 +18,57 @@ struct ComputerGitPanel<Diff: View>: View {
     }
 
     var body: some View {
+        Group {
+            if git.isLocked {
+                ContentUnavailableView {
+                    Label("mobile.computers.locked.title", systemImage: "lock")
+                } description: {
+                    Text(
+                        git.statusProblem == .noPasscode
+                            ? "mobile.computers.locked.no_passcode" : "mobile.computers.locked.text")
+                } actions: {
+                    Button("mobile.computers.locked.unlock") { Task { await git.load() } }
+                }
+            } else {
+                folder
+            }
+        }
+        .navigationTitle("mobile.computer_git.title")
+        .task(id: git.isAllowed) { await git.load() }
+        // A question must not come back later with an old state of the folder.
+        .onDisappear { git.cancel() }
+        .onChange(of: git.isAllowed) { _, isAllowed in if !isAllowed { sheet = nil } }
+        // The open sheet shows the question itself, because this view can show one sheet at a time.
+        .computerGitQuestion(git, isActive: sheet == nil)
+        .sheet(item: $sheet) { sheet in
+            NavigationStack {
+                Group {
+                    switch sheet {
+                    case .commit: ComputerGitCommitSheet(git: git, openFile: openFileFromSheet)
+                    case .branches: ComputerGitBranchesSheet(git: git)
+                    case .pullRequest: ComputerGitPullRequestSheet(git: git)
+                    }
+                }
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("mobile.computer_git.close") { self.sheet = nil }
+                    }
+                }
+            }
+            .computerGitQuestion(git, isActive: true)
+        }
+    }
+
+    private var openFileFromSheet: ((String) -> Void)? {
+        guard let openFile else { return nil }
+        return { path in
+            sheet = nil
+            openFile(path)
+        }
+    }
+
+    private var folder: some View {
         List {
             if !git.isAllowed {
                 ComputerGitProblemText(problem: .notAllowed)
@@ -33,32 +85,7 @@ struct ComputerGitPanel<Diff: View>: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
-        .navigationTitle("mobile.computer_git.title")
-        .task(id: git.isAllowed) { await git.load() }
         .refreshable { await git.load() }
-        // A question must not come back later with an old state of the folder.
-        .onDisappear { git.cancel() }
-        .onChange(of: git.isAllowed) { _, isAllowed in if !isAllowed { sheet = nil } }
-        // The open sheet shows the question itself, because this view can show one sheet at a time.
-        .computerGitQuestion(git, isActive: sheet == nil)
-        .sheet(item: $sheet) { sheet in
-            NavigationStack {
-                Group {
-                    switch sheet {
-                    case .commit: ComputerGitCommitSheet(git: git, diff: diff)
-                    case .branches: ComputerGitBranchesSheet(git: git)
-                    case .pullRequest: ComputerGitPullRequestSheet(git: git)
-                    }
-                }
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) {
-                        Button("mobile.computer_git.close") { self.sheet = nil }
-                    }
-                }
-            }
-            .computerGitQuestion(git, isActive: true)
-        }
     }
 
     private func statusSection(_ status: ComputerGitStatus) -> some View {
@@ -67,12 +94,14 @@ struct ComputerGitPanel<Diff: View>: View {
                 LabeledContent("mobile.computer_git.branch") { ComputerGitBranchText(branch: status.branch) }
             }
             if let ahead = status.ahead, let behind = status.behind {
-                LabeledContent("mobile.computer_git.ahead", value: ahead, format: .number)
-                LabeledContent("mobile.computer_git.behind", value: behind, format: .number)
+                LabeledContent("mobile.computer_git.ahead", value: ahead.formatted(.number.locale(Localized.locale)))
+                LabeledContent("mobile.computer_git.behind", value: behind.formatted(.number.locale(Localized.locale)))
             } else if status.branch != nil {
                 Text("mobile.computer_git.not_on_remote").foregroundStyle(.secondary)
             }
-            LabeledContent("mobile.computer_git.changed_files", value: status.files.count, format: .number)
+            LabeledContent(
+                "mobile.computer_git.changed_files",
+                value: status.files.count.formatted(.number.locale(Localized.locale)))
         }
     }
 
@@ -115,9 +144,9 @@ struct ComputerGitPullRequestRows: View {
 
     var body: some View {
         VStack(alignment: .leading) {
-            Text(verbatim: ComputerGitText.name(pullRequest.title))
+            Text(verbatim: ComputerText.name(pullRequest.title))
             HStack {
-                Text(verbatim: ComputerGitText.code("#\(pullRequest.number)"))
+                Text(verbatim: ComputerText.path("#\(pullRequest.number)"))
                 Text(LocalizedStringKey(pullRequest.state.textKey))
                 if pullRequest.isDraft { Text("mobile.computer_git.pull_request.draft") }
             }
@@ -135,7 +164,7 @@ struct ComputerGitPullRequestRows: View {
                 Text(LocalizedStringKey(check.state.textKey))
                     .foregroundStyle(check.state == .failed ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
             } label: {
-                Text(verbatim: ComputerGitText.name(check.name))
+                Text(verbatim: ComputerText.name(check.name))
             }
         }
     }

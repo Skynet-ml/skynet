@@ -16,6 +16,10 @@ final class FakeGitComputer: ComputerGitCommanding {
     var statusError: (any Error)?
     var branchesError: (any Error)?
     var pullRequestError: (any Error)?
+    var diffs: [String: ComputerGitDiff] = [:]
+    var diffError: (any Error)?
+    /// Runs when a diff is read.
+    var onDiff: ((String) async -> Void)?
     /// The error for the write with this number, from 0. The work is not done.
     var writeErrors: [Int: any Error] = [:]
     /// The answer to the write with this number does not come, but the work is done.
@@ -49,6 +53,12 @@ final class FakeGitComputer: ComputerGitCommanding {
         holdsStatus = false
         for continuation in heldStatus { continuation.resume() }
         heldStatus = []
+    }
+
+    func diff(of path: String) async throws -> ComputerGitDiff {
+        await onDiff?(path)
+        if let diffError { throw diffError }
+        return diffs[path] ?? ComputerGitDiff(text: "", isCut: false)
     }
 
     func branches() async throws -> [String] {

@@ -1,9 +1,9 @@
 #if canImport(SwiftUI)
 import SwiftUI
 
-struct ComputerGitCommitSheet<Diff: View>: View {
+struct ComputerGitCommitSheet: View {
     @Bindable var git: ComputerGit
-    @ViewBuilder let diff: (String) -> Diff
+    let openFile: ((String) -> Void)?
 
     @State private var openPath: String?
 
@@ -32,7 +32,7 @@ struct ComputerGitCommitSheet<Diff: View>: View {
             }
         }
         .navigationTitle("mobile.computer_git.action.commit")
-        .navigationDestination(item: $openPath) { diff($0) }
+        .navigationDestination(item: $openPath) { ComputerGitDiffView(git: git, path: $0, openFile: openFile) }
         .task { await git.loadBranches() }
     }
 
@@ -52,7 +52,7 @@ struct ComputerGitCommitSheet<Diff: View>: View {
                 .buttonStyle(.borderless)
                 .accessibilityHint(Text("mobile.computer_git.show_diff"))
                 Toggle(isOn: Binding(get: { git.isChosen(file) }, set: { git.choose(file, $0) })) {
-                    Text(verbatim: ComputerGitText.code(file.path))
+                    Text(verbatim: ComputerText.path(file.path))
                 }
                 .labelsHidden()
                 .disabled(git.isWriting)

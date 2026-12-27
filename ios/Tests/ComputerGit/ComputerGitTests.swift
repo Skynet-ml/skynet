@@ -72,6 +72,47 @@ import Testing
         #expect(computer.pullRequestReads == ["fix/login"])
     }
 
+    @Test(arguments: [
+        (UnlockFailure.cancelled, ComputerGitProblem.notConfirmed), (.noPasscode, .noPasscode),
+    ])
+    func aClosedKeyLocksThePanel(reason: UnlockFailure, problem: ComputerGitProblem) async {
+        await git.load()
+        computer.statusError = ComputerGitError.locked(reason)
+        await git.load()
+        #expect(git.isLocked && git.statusProblem == problem && git.writeProblem == .oldStatus)
+        computer.statusError = nil
+        await git.load()
+        #expect(!git.isLocked && git.writeProblem == nil)
+    }
+
+    @Test func showsTheDiffOfTheLastFile() async {
+        computer.diffs = ["a.py": .init(text: "@@ a", isCut: false), "b.py": .init(text: "@@ b", isCut: true)]
+        await git.load()
+        // The person opens another file before the first answer.
+        computer.onDiff = { [git, computer] path in
+            guard path == "a.py" else { return }
+            computer.onDiff = nil
+            await git.showDiff(of: "b.py")
+        }
+        await git.showDiff(of: "a.py")
+        #expect(git.openDiff == .init(path: "b.py", diff: .init(text: "@@ b", isCut: true)))
+        git.closeDiff()
+        #expect(git.openDiff == nil)
+    }
+
+    @Test func aDiffThatDoesNotLoadSaysWhy() async {
+        await git.load()
+        computer.diffError = ComputerGitError.locked(.cancelled)
+        await git.showDiff(of: "a.py")
+        #expect(git.openDiff?.problem == .notConfirmed && git.openDiff?.diff == nil && !git.isLocked)
+        computer.diffError = nil
+        await git.showDiff(of: "a.py")
+        #expect(git.openDiff?.problem == nil && git.openDiff?.diff != nil)
+        computer.diffError = ComputerGitError.refused(.notAllowed)
+        await git.showDiff(of: "a.py")
+        #expect(git.openDiff == nil && !git.isAllowed)
+    }
+
     @Test func aFailedLoadKeepsTheStatusAndClosesTheWrites() async {
         await git.load()
         git.message = "Fix"

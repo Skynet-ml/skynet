@@ -38,6 +38,14 @@ struct ComputerGitStatus: Equatable, Sendable {
     var isAgentWorking: Bool
 }
 
+/// The uncommitted changes of one file.
+struct ComputerGitDiff: Equatable, Sendable {
+    /// The hunks of a unified diff. Empty when there are no lines to show, as for a picture.
+    var text: String
+    /// The diff goes on after `text`.
+    var isCut: Bool
+}
+
 struct ComputerGitPullRequest: Equatable, Sendable {
     enum State: CaseIterable, Sendable { case open, merged, closed }
 
@@ -126,6 +134,8 @@ enum ComputerGitError: Error, Equatable {
     /// The command left the phone and no answer came. The computer may have done the work.
     case answerLost
     case refused(Refusal)
+    /// The person did not open the command key for a read, so nothing was sent.
+    case locked(UnlockFailure)
 }
 
 /// The `git` commands of one chat. Each error is a `ComputerGitError`.
@@ -133,6 +143,8 @@ enum ComputerGitError: Error, Equatable {
 /// `run` sends the command one time. It never repeats it, also not after a new connection.
 protocol ComputerGitCommanding: Sendable {
     func status() async throws -> ComputerGitStatus
+    /// The diff of a file in the status.
+    func diff(of path: String) async throws -> ComputerGitDiff
     func branches() async throws -> [String]
     /// The pull request of a branch, or `nil` when it has none.
     func pullRequest(of branch: String) async throws -> ComputerGitPullRequest?

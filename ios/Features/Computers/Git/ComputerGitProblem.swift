@@ -28,6 +28,8 @@ enum ComputerGitProblem: CaseIterable, Equatable {
             switch error as? ComputerGitError {
             case .notSent: .notSent
             case .answerLost, nil: .answerLost
+            case .locked(.cancelled): .notConfirmed
+            case .locked(.noPasscode): .noPasscode
             case .refused(.notAllowed): .notAllowed
             case .refused(.changed): .changed
             case .refused(.defaultBranch): .defaultBranch

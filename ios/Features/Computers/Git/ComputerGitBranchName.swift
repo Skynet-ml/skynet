@@ -6,7 +6,7 @@ enum ComputerGitBranchName {
         guard !name.isEmpty, name != "@", name != "HEAD", !name.hasPrefix("-"), !name.hasSuffix("."),
             !name.contains(".."), !name.contains("@{"),
             // A mark in the shown name means that the person cannot see the whole name.
-            !ComputerGitText.code(name).contains("\u{FFFD}"),
+            !ComputerText.path(name).contains("⟨U+"),
             !name.contains(where: { " ~^:?*[\\".contains($0) })
         else { return false }
         return name.split(separator: "/", omittingEmptySubsequences: false).allSatisfy {

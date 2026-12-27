@@ -37,6 +37,12 @@ final class ComputerGit {
         var isDraft = true
     }
 
+    struct OpenDiff: Equatable {
+        let path: String
+        fileprivate(set) var diff: ComputerGitDiff?
+        fileprivate(set) var problem: ComputerGitProblem?
+    }
+
     /// The panel and its button show only when this is true.
     private(set) var isAllowed: Bool
     /// `nil` until the first status is here. A failed load keeps the last one.
@@ -46,6 +52,8 @@ final class ComputerGit {
     private(set) var pullRequestProblem: ComputerGitProblem?
     private(set) var branches: [String]?
     private(set) var branchesProblem: ComputerGitProblem?
+    /// The file whose changes are on the screen.
+    private(set) var openDiff: OpenDiff?
 
     private(set) var question: Question?
     /// The steps of the last write. They stay until the person closes them or starts another write.
@@ -68,6 +76,7 @@ final class ComputerGit {
     @ObservationIgnored private var statusAnswer = 0
     @ObservationIgnored private var branchesRead = 0
     @ObservationIgnored private var branchesAnswer = 0
+    @ObservationIgnored private var diffRead = 0
     /// The folder with the commit that the last write made.
     @ObservationIgnored private var newCommit: ComputerGitSeen?
     /// The folder of the last status, also after the limits went off.
@@ -99,8 +108,12 @@ final class ComputerGit {
         pullRequestProblem = nil
         branches = nil
         branchesProblem = nil
+        closeDiff()
         question = nil
     }
+
+    /// The person did not open the command key, so the panel shows nothing of the folder.
+    var isLocked: Bool { statusProblem == .notConfirmed || statusProblem == .noPasscode }
 
     /// Reads the status and the pull request. Call it again when a turn of the agent starts or ends.
     func load() async {
@@ -137,6 +150,27 @@ final class ComputerGit {
             branchesAnswer = read
             branchesProblem = readProblem(error)
         }
+    }
+
+    func showDiff(of path: String) async {
+        guard isAllowed else { return }
+        diffRead += 1
+        let read = diffRead
+        openDiff = OpenDiff(path: path)
+        do {
+            let diff = try await commands.diff(of: path)
+            if read == diffRead { openDiff?.diff = diff }
+        } catch {
+            guard read == diffRead, !Task.isCancelled else { return }
+            // First the problem: it can close the diff.
+            let problem = readProblem(error)
+            openDiff?.problem = problem
+        }
+    }
+
+    func closeDiff() {
+        diffRead += 1
+        openDiff = nil
     }
 
     private func loadPullRequest(_ read: Int) async {

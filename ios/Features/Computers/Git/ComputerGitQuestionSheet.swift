@@ -25,7 +25,7 @@ private struct ComputerGitQuestionSheet: View {
                 }
                 Section {
                     LabeledContent("mobile.computer_git.computer") {
-                        Text(verbatim: ComputerGitText.name(question.computerName))
+                        Text(verbatim: ComputerText.name(question.computerName))
                     }
                     LabeledContent("mobile.computer_git.folder") { ComputerGitCodeText(question.folderName) }
                     LabeledContent("mobile.computer_git.branch") {
@@ -143,7 +143,7 @@ struct ComputerGitCodeText: View {
 
     init(_ text: String) { self.text = text }
 
-    var body: some View { Text(verbatim: ComputerGitText.code(text)).font(.body.monospaced()) }
+    var body: some View { Text(verbatim: ComputerText.path(text)).font(.body.monospaced()) }
 }
 
 struct ComputerGitBranchText: View {
