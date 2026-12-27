@@ -5,7 +5,7 @@ import SwiftUI
 
 /// One row of the transcript. It knows nothing about the list around it.
 struct ChatFeedRow: View {
-    let item: ChatFeedItem
+    let item: ChatItem
     /// Whether the row belongs to the newest turn. Only that turn can run again.
     let isNewest: Bool
     let store: ChatStore
@@ -26,7 +26,7 @@ struct ChatFeedRow: View {
             case .work(let work): ChatWorkRow(work: work, isOpen: isOpen) { store.toggle(row.id) }
             case .todos(let todos): ChatTodosRow(todos: todos)
             case .notice(let notice): ChatNoticeRow(notice: notice)
-            // Each of these comes as `.text`.
+            // They come as `.text` and `.markdown`.
             case .user, .plan, .answer: EmptyView()
             case .working(let since): ChatWorkingRow(since: since)
             case .ending(let ending): ChatEndingRow(ending: ending, onRetry: retry(ending))
@@ -36,12 +36,15 @@ struct ChatFeedRow: View {
                 .padding(.leading, indent(depth))
         case .text(_, let part, let depth):
             switch part.kind {
-            case .answer(let openFence): ChatAnswerText(text: part.text, openFence: openFence)
-            case .plan(let openFence): ChatPlanRow(part: part, openFence: openFence)
             case .user(let files): ChatUserRow(part: part, files: files)
             case .narration:
                 SkynetText(part.text, style: TypeTokens.secondary, color: ColorTokens.text2)
                     .padding(.leading, indent(depth))
+            }
+        case .markdown(_, let part):
+            switch part.text {
+            case .answer: MarkdownBlockView(part.block)
+            case .plan: ChatPlanRow(block: part.block, isFirst: part.isFirst)
             }
         }
     }
@@ -55,18 +58,6 @@ struct ChatFeedRow: View {
         case .send: return store.onSendAgain
         case nil: return nil
         }
-    }
-}
-
-/// One part of an answer or a plan. SKY-1743 puts its Markdown block here, and nowhere else: until then it is
-/// plain text.
-struct ChatAnswerText: View {
-    let text: String
-    /// The first line of a code block that began in the part before. SKY-1743 puts it before `text`.
-    let openFence: String?
-
-    var body: some View {
-        SkynetText(text)
     }
 }
 
@@ -189,19 +180,23 @@ struct ChatStepText {
     }
 }
 
+/// One block of a plan. The title and the line beside the blocks keep the plan apart from the answer.
 private struct ChatPlanRow: View {
-    let part: ChatTextPart
-    let openFence: String?
+    let block: MarkdownBlock
+    let isFirst: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: SpacingTokens.sm) {
-            if part.isFirst {
+            if isFirst {
                 SkynetText(Localized.text("mobile.chat.plan"), style: TypeTokens.heading)
                     .accessibilityAddTraits(.isHeader)
             }
-            ChatAnswerText(text: part.text, openFence: openFence)
+            MarkdownBlockView(block)
         }
-        .chatCard()
+        .padding(.leading, SpacingTokens.md)
+        .overlay(alignment: .leading) {
+            Rectangle().fill(ColorTokens.border.color).frame(width: 3).accessibilityHidden(true)
+        }
     }
 }
 

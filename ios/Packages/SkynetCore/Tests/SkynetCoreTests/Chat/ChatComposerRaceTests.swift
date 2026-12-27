@@ -486,7 +486,7 @@ struct ChatComposerRaceTests {
         await composer.stopTurn()
         gate.open()
         await refresh.value
-        await chatEventually("waits") { clock.sleeps.last == 5 }
+        await chatEventually("waits") { clock.sleeping == [5] }
         #expect(!composer.chat.state.isWorking)
         composer.stop()
     }

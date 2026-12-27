@@ -1,5 +1,6 @@
 import Foundation
 import SkynetCore
+import SkynetUI
 import Testing
 @testable import Skynet
 
@@ -64,6 +65,20 @@ import Testing
         #expect(!store.model.state.end.isAtEnd)
         store.showEnd()
         #expect(store.model.state.end.isAtEnd)
+        store.model.stop()
+    }
+
+    @Test func anAnswerHasARowForEachMarkdownBlock() async {
+        var answer = ChatMessage(role: .assistant, text: "# Plan\n\n- one\n- two\n\n```swift\nlet a = 1\n```", id: 2)
+        answer.model = "m"
+        let page = ChatPage(id: "c1", messages: [ChatMessage(role: .user, text: "Hi", id: 1), answer])
+        let store = ChatStore(ChatModel(source: FixedSource(page: page)))
+        await store.model.refresh()
+        let blocks = store.turn.compactMap { if case .markdown(_, let part) = $0 { part.block } else { nil } }
+        #expect(blocks == MarkdownDocument(answer.text).blocks)
+        #expect(blocks.count == 4)
+        #expect(store.turn.map(\.isContinuation) == [false, false, true, true, true])
+        #expect(Set(store.turn.map(\.id)).count == 5)
         store.model.stop()
     }
 

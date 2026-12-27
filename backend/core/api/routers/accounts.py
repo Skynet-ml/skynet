@@ -231,6 +231,136 @@ def _enforce_signup_cap(job_store) -> None:
         raise DomainError("accounts.signups_closed", status=503)
 
 
+def _check_email_code(
+    session: Session, *, email: str, code: str, source: str, now: datetime, invalid_code: str
+) -> EmailVerificationCodeModel:
+    """Lock the emailed code of an address and check it. A wrong code counts as a guess.
+
+    Args:
+        session: Open ORM session.
+        email: Normalized account email.
+        code: The emailed one-time code.
+        source: Client address of the request, already cut to its column width.
+        now: Current UTC time.
+        invalid_code: Error code for a missing, wrong, expired or spent code, or
+            when the address or the email used up its guesses.
+
+    Returns:
+        The locked code row. The caller deletes it when the whole action succeeds.
+
+    Raises:
+        DomainError: 400 ``invalid_code``.
+    """
+    # The lock stops two requests from using one code twice.
+    pending = session.get(EmailVerificationCodeModel, email, with_for_update=True)
+    if pending is None:
+        raise DomainError(invalid_code, status=400)
+    if as_utc(pending.expires_at) < now:
+        session.delete(pending)
+        clear_failed_guesses(session, email)
+        session.commit()
+        raise DomainError(invalid_code, status=400)
+    # A lock keeps the code row until it expires: deleting the row would let
+    # a resend start a fresh count (SKY-1195).
+    if int(pending.attempts) >= VERIFY_CODE_MAX_EMAIL_ATTEMPTS or source_locked(session, email, source, now):
+        raise DomainError(invalid_code, status=400)
+    if not verify_password(code.strip(), str(pending.code_hash)):
+        record_failed_guess(session, pending, source, now)
+        session.commit()
+        raise DomainError(invalid_code, status=400)
+    return pending
+
+
+def _check_second_factor(
+    session: Session,
+    pending: EmailVerificationCodeModel,
+    account: UserModel,
+    *,
+    totp_code: str,
+    recovery_code: str,
+    source: str,
+    now: datetime,
+    two_factor_required: str,
+) -> None:
+    """Check the second factor of an account that has one. A wrong one counts as a guess.
+
+    Args:
+        session: Open ORM session.
+        pending: The locked code row, which holds the guess count.
+        account: The account row. A recovery code is removed from it.
+        totp_code: Authenticator code ("" when absent).
+        recovery_code: Recovery code ("" when absent).
+        source: Client address of the request, already cut to its column width.
+        now: Current UTC time.
+        two_factor_required: Error code when the account needs a second factor.
+
+    Raises:
+        DomainError: 401 ``two_factor_required`` (with a ``methods`` param) or
+            ``accounts.invalid_second_factor``.
+    """
+    methods = second_factor_methods(account)
+    if not methods:
+        return
+    if not totp_code.strip() and not recovery_code.strip():
+        raise DomainError(two_factor_required, status=401, methods=" ".join(methods))
+    if totp_code.strip():
+        passed = verify_totp(str(account.totp_secret), totp_code)
+    else:
+        passed = consume_recovery_code(account, recovery_code)
+    if not passed:
+        record_failed_guess(session, pending, source, now)
+        session.commit()
+        raise DomainError("accounts.invalid_second_factor", status=401)
+
+
+def prove_account_owner(
+    session: Session, *, email: str, code: str, totp_code: str, recovery_code: str, source: str, now: datetime
+) -> None:
+    """Prove the account owner with a fresh email code and any second factor, before an account deletion.
+
+    The code row stays locked and is deleted in the caller's transaction, so
+    the code works one time. A deletion that rolls back keeps the code and
+    the recovery code. The user row is read without a lock and never written:
+    the deletion must lock the jobs and the wallet before it (SKY-1455).
+
+    Args:
+        session: Open ORM session. The caller commits the deletion.
+        email: The account's identity, its normalized email.
+        code: The emailed one-time code ("" when absent).
+        totp_code: Authenticator code ("" when absent).
+        recovery_code: Recovery code ("" when absent).
+        source: Client address of the request.
+        now: Current UTC time.
+
+    Raises:
+        DomainError: 400 ``accounts.invalid_verification_code``; 401
+            ``accounts.two_factor_required`` or
+            ``accounts.invalid_second_factor``; 401
+            ``auth.account_not_found`` when the account is gone.
+    """
+    invalid_code = "accounts.invalid_verification_code"
+    if not code.strip():
+        # No code is a client that did not ask the person yet, not a guess.
+        raise DomainError(invalid_code, status=400)
+    source = source[:64]
+    pending = _check_email_code(session, email=email, code=code, source=source, now=now, invalid_code=invalid_code)
+    account = session.get(UserModel, email)
+    if account is None:
+        raise DomainError("auth.account_not_found", status=401)
+    session.expunge(account)
+    _check_second_factor(
+        session,
+        pending,
+        account,
+        totp_code=totp_code,
+        recovery_code=recovery_code,
+        source=source,
+        now=now,
+        two_factor_required="accounts.two_factor_required",
+    )
+    session.delete(pending)
+
+
 def complete_email_sign_in(
     session: Session,
     job_store,
@@ -274,37 +404,20 @@ def complete_email_sign_in(
             ``methods`` param) or ``accounts.invalid_second_factor``; 503 when
             sign-ups or monthly users are at their cap.
     """
-    # The lock stops two requests from using one code twice.
-    pending = session.get(EmailVerificationCodeModel, email, with_for_update=True)
-    if pending is None:
-        raise DomainError(invalid_code, status=400)
-    if as_utc(pending.expires_at) < now:
-        session.delete(pending)
-        clear_failed_guesses(session, email)
-        session.commit()
-        raise DomainError(invalid_code, status=400)
     source = source[:64]
-    # A lock keeps the code row until it expires: deleting the row would let
-    # a resend start a fresh count (SKY-1195).
-    if int(pending.attempts) >= VERIFY_CODE_MAX_EMAIL_ATTEMPTS or source_locked(session, email, source, now):
-        raise DomainError(invalid_code, status=400)
-    if not verify_password(code.strip(), str(pending.code_hash)):
-        record_failed_guess(session, pending, source, now)
-        session.commit()
-        raise DomainError(invalid_code, status=400)
+    pending = _check_email_code(session, email=email, code=code, source=source, now=now, invalid_code=invalid_code)
     account = session.get(UserModel, email, with_for_update=True)
-    methods = second_factor_methods(account) if account is not None else []
-    if account is not None and methods:
-        if not totp_code.strip() and not recovery_code.strip():
-            raise DomainError(two_factor_required, status=401, methods=" ".join(methods))
-        if totp_code.strip():
-            passed = verify_totp(str(account.totp_secret), totp_code)
-        else:
-            passed = consume_recovery_code(account, recovery_code)
-        if not passed:
-            record_failed_guess(session, pending, source, now)
-            session.commit()
-            raise DomainError("accounts.invalid_second_factor", status=401)
+    if account is not None:
+        _check_second_factor(
+            session,
+            pending,
+            account,
+            totp_code=totp_code,
+            recovery_code=recovery_code,
+            source=source,
+            now=now,
+            two_factor_required=two_factor_required,
+        )
     if account is None:
         _enforce_signup_cap(job_store)
         account = UserModel(

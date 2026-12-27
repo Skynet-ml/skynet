@@ -456,11 +456,11 @@ struct ChatComposerTests {
         #expect(!composer.chat.state.isWorking)
         #expect(composer.action == .none(.empty))
         // The server still ends it, and the chat does not start it again.
-        await chatEventually("waits") { clock.sleeps.last == 5 }
+        await chatEventually("waits") { clock.sleeping == [5] }
         #expect(!composer.chat.state.isWorking)
         server.finish("I start", isStop: true)
         clock.wake()
-        await chatEventually("quiet") { clock.sleeps.last == 15 }
+        await chatEventually("quiet") { clock.sleeping == [15] }
         #expect(texts(composer).suffix(2) == ["Fix the test", "I start"])
         composer.stop()
     }
@@ -469,7 +469,7 @@ struct ChatComposerTests {
         let composer = await running()
         server.routes[FakeTurnServer.root + "/stop"] = { _ in (204, .null) }
         await composer.stopTurn()
-        await chatEventually("waits") { clock.sleeps.last == 5 }
+        await chatEventually("waits") { clock.sleeping == [5] }
         clock.wake()
         await chatEventually("again") { composer.chat.state.isWorking }
         // The person can stop it again.

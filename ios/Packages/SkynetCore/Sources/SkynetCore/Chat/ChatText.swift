@@ -59,9 +59,10 @@ extension ChatListModel.State {
         case .ready, .notFound: break
         }
         if !chats.isEmpty { return .chats(chats) }
-        // The empty answer can belong to the search before this one.
-        if isLoading { return .loading }
-        return search.allSatisfy(\.isWhitespace) ? .empty : .noMatch
+        // The empty answer can belong to the search before this one. A quiet read of the same search keeps it.
+        let query = ChatListModel.trimmed(search, to: ChatListModel.longestSearch)
+        if isLoading, query != answeredSearch { return .loading }
+        return query.isEmpty ? .empty : .noMatch
     }
 
     /// As in a chat.
@@ -212,11 +213,83 @@ extension ChatToolRow {
 
     /// What the call works on, in one line: a path, a command or a question to a search.
     public var target: String? {
+        wholeTarget.map { $0.count > 80 ? "\($0.prefix(80))…" : $0 }
+    }
+
+    private var wholeTarget: String? {
         for name in ["path", "file_path", "cmd", "command", "query", "pattern", "url", "task", "title", "name"] {
             guard let line = call.arguments[name]?.string?.split(whereSeparator: \.isNewline).first else { continue }
-            return line.count > 80 ? "\(line.prefix(80))…" : String(line)
+            return String(line)
         }
         return nil
+    }
+}
+
+extension ChatToolRow {
+    /// The language for the colors of `result`: a word that a code block takes, or empty.
+    public var resultLanguage: String {
+        if call.result.string == nil, call.result != .null { return "json" }
+        // Only the result of a read is the text of the file that the call names.
+        guard kind == .read, let target = wholeTarget else { return "" }
+        return Self.language(ofFile: target)
+    }
+
+    /// The endings of files that a code block has colors for. It shows any other word as its title, so
+    /// `example.com` or `v1.2` must not give one.
+    static let languageEndings: Set<String> = [
+        "py", "js", "jsx", "mjs", "cjs", "ts", "tsx", "swift", "json", "jsonc", "json5", "yaml", "yml", "toml", "ini",
+        "sh", "bash", "zsh", "sql", "go", "rs", "c", "h", "cc", "cpp", "hpp", "java", "cs", "kt", "css", "scss",
+        "less", "html", "xml", "svg", "vue", "diff", "patch",
+    ]
+
+    private static func language(ofFile target: String) -> String {
+        var path = target[...]
+        if let scheme = path.range(of: "://") {
+            let address = path[scheme.upperBound...].prefix { $0 != "?" && $0 != "#" }
+            // The host is no file.
+            guard let host = address.firstIndex(of: "/") else { return "" }
+            path = address[host...]
+        }
+        let name = path.split(omittingEmptySubsequences: false) { $0 == "/" || $0 == "\\" }.last ?? ""
+        // A name that begins with its only dot, such as ".env", has no ending.
+        guard let dot = name.lastIndex(of: "."), dot > name.startIndex else { return "" }
+        let ending = name[name.index(after: dot)...].lowercased()
+        return languageEndings.contains(ending) ? ending : ""
+    }
+}
+
+/// The change of one file as a view of a unified diff takes it. The programs behind the chat write the change in
+/// more than one form, and some give no text at all.
+public struct ChatPatch: Equatable, Sendable {
+    /// A unified diff that always names the file. Without hunks it says only what happened to the file.
+    public let unified: String
+    /// The change as written, when it is no unified diff.
+    public let raw: String?
+
+    public init(_ change: ChatFileChange) {
+        let diff = change.diff
+        let lines = diff.split(separator: "\n", omittingEmptySubsequences: false).lazy
+        let hasHunk = lines.contains { $0.hasPrefix("@@ ") }
+        // The file that a header names comes first in each form that has one.
+        let start = lines.first { !$0.isEmpty } ?? ""
+        if start.hasPrefix("diff --git ") || (start.hasPrefix("--- ") && lines.contains { $0.hasPrefix("+++ ") }) {
+            (unified, raw) = (diff, nil)
+        } else if hasHunk {
+            (unified, raw) = (Self.header(change) + diff, nil)
+        } else {
+            (unified, raw) = (Self.header(change), diff.allSatisfy(\.isWhitespace) ? nil : diff)
+        }
+    }
+
+    private static func header(_ change: ChatFileChange) -> String {
+        let (path, old) = (change.path, change.oldPath ?? change.path)
+        return switch change.change {
+        case "add": "diff --git \nnew file mode 100644\n--- /dev/null\n+++ b/\(path)\n"
+        case "delete": "diff --git \ndeleted file mode 100644\n--- a/\(path)\n+++ /dev/null\n"
+        case "copy": "diff --git \ncopy from \(old)\ncopy to \(path)\n"
+        case _ where old != path: "diff --git \nrename from \(old)\nrename to \(path)\n"
+        default: "--- a/\(path)\n+++ b/\(path)\n"
+        }
     }
 }
 

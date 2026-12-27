@@ -38,6 +38,8 @@ public final class ChatListModel {
         /// The last older page failed. The list then asks for it only after a tap, a refresh or a network return.
         public internal(set) var olderFailed = false
         var notices: [ChatListNotice] = []
+        /// The search that gave `chats`, as the server got it.
+        var answeredSearch = ""
     }
 
     public private(set) var state = State() {
@@ -51,7 +53,7 @@ public final class ChatListModel {
     /// The longest title that the server takes.
     static let longestTitle = 200
     /// The longest search that the server takes.
-    static let longestSearch = 200
+    nonisolated static let longestSearch = 200
 
     private let client: ChatHistoryClient
     private let pace: ChatPace
@@ -247,7 +249,7 @@ public final class ChatListModel {
                 // A quiet reload is not the person's refresh, so it allows no new automatic page.
                 if reloads, isRefresh { (state.olderFailed, isRefresh) = (false, false) }
                 (pager, pagerQuery) = (next, query)
-                state.chats = next.chats
+                (state.chats, state.answeredSearch) = (next.chats, query)
                 state.hasAllChats = next.reachedEnd
                 state.phase = .ready
                 state.isOffline = false
@@ -274,7 +276,7 @@ public final class ChatListModel {
     }
 
     /// The text as the server gets it. The server counts code points, not characters.
-    private static func trimmed(_ text: String, to longest: Int) -> String {
+    nonisolated static func trimmed(_ text: String, to longest: Int) -> String {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         return String(String.UnicodeScalarView(text.unicodeScalars.prefix(longest)))
     }

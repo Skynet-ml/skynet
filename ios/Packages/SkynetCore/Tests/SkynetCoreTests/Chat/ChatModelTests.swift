@@ -175,7 +175,7 @@ struct ChatModelTests {
             server.log = fixture.log
             server.endsStreams = true
             model.start()
-            await chatEventually("whole after \(cut)") { test.isQuiet(model) && test.clock.sleeps.contains(15) }
+            await chatEventually("whole after \(cut)") { test.isQuiet(model) && test.clock.sleeping == [15] }
             // With no event yet, or after the last one, the stored chat has it all.
             let rejoins = cut > 0 && cut <= end
             #expect(server.streams.map(\.after) == (rejoins ? [nil, last] : [nil]))
@@ -234,7 +234,7 @@ struct ChatModelTests {
         await chatEventually("done") { !model.state.isWorking }
         #expect(texts(model).last == "two, three, four.")
         server.streams.last?.close()
-        await chatEventually("quiet") { clock.sleeps.last == 15 }
+        await chatEventually("quiet") { clock.sleeping == [15] }
         #expect(ending(model) == nil)
     }
 
@@ -252,7 +252,7 @@ struct ChatModelTests {
         end(fixture)
         server.streamStatus = 410
         model.start()
-        await chatEventually("stored") { isQuiet(model) }
+        await chatEventually("stored") { isQuiet(model) && clock.sleeping == [15] }
         #expect(texts(model) == wholeTexts(fixture))
         #expect(model.state.rows.map(\.id) == live.filter { !$0.hasSuffix("/working") })
     }
@@ -288,14 +288,14 @@ struct ChatModelTests {
         await chatEventually("live") { model.place == "5" }
         server.streamStatus = 410
         server.streams[0].drop()
-        await chatEventually("waits") { clock.sleeps.last == 5 }
+        await chatEventually("waits") { clock.sleeping == [5] }
         #expect(texts(model).last == "one, two, ")
         #expect(model.state.isWorking)
         #expect(model.state.connection == .idle)
         model.stop()
         end(fixture)
         model.start()
-        await chatEventually("whole") { isQuiet(model) }
+        await chatEventually("whole") { isQuiet(model) && clock.sleeping == [15] }
         #expect(texts(model) == wholeTexts(fixture))
     }
 
@@ -331,7 +331,8 @@ struct ChatModelTests {
         end(fixture)
         server.endsStreams = true
         server.streams[0].close()
-        await chatEventually("ended") { isQuiet(model) }
+        // First the connection counts as lost. Then the stored chat says that the turn is over.
+        await chatEventually("ended") { isQuiet(model) && clock.sleeping == [15] }
         #expect(ending(model) == .cut)
         #expect(texts(model).last == "I found one ")
     }
@@ -345,7 +346,7 @@ struct ChatModelTests {
         await chatEventually("live") { model.place == "4" }
         server.isOnline = false
         server.streams[0].drop()
-        await chatEventually("lost") { clock.sleeps.last == 15 }
+        await chatEventually("lost") { clock.sleeping == [15] }
         #expect(ending(model) == .lost)
         #expect(model.state.isOffline)
         server.isOnline = true
@@ -385,7 +386,7 @@ struct ChatModelTests {
         server.endsStreams = true
         let model = model()
         model.start()
-        await chatEventually("failed") { clock.sleeps.last == 15 && isQuiet(model) }
+        await chatEventually("failed") { clock.sleeping == [15] && isQuiet(model) }
         let code = fixture.transcript.object?["error_code"]?.string
         #expect(ending(model) == .failed(code: code))
         end(fixture)
@@ -420,7 +421,7 @@ struct ChatModelTests {
         server.endsStreams = true
         let model = model()
         model.start()
-        await chatEventually("done") { isQuiet(model) }
+        await chatEventually("done") { isQuiet(model) && clock.sleeping == [15] }
         let items = model.state.turnRows.flatMap { row -> [ChatWork.Item] in
             if case let .work(work) = row.content { work.items } else { [] }
         }

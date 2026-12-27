@@ -2,37 +2,53 @@ import Foundation
 
 /// One row on the screen. The work of an answer is one row, and each of its steps is one more while it is open,
 /// so that a turn with hundreds of steps stays a list and never becomes one very high row.
-public enum ChatFeedItem: Sendable, Equatable, Identifiable {
-    case row(ChatRow, isOpen: Bool)
+public enum ChatFeedItem<Block: Equatable & Sendable>: Sendable, Equatable, Identifiable {
+    // The two large values are `indirect`, because a long answer copies thousands of items for each piece.
+    indirect case row(ChatRow, isOpen: Bool)
     /// `depth` is 1 for a call that another call made.
-    case step(id: String, ChatWork.Item, depth: Int)
-    /// A text: an answer, a plan, a message of the person, or what the agent said in its work. A long one has
-    /// several of them. The first one has the id of its row or step.
+    indirect case step(id: String, ChatWork.Item, depth: Int)
+    /// Plain text: a message of the person, or what the agent said in its work. A long one has several of them.
+    /// The first one has the id of its row or step.
     case text(id: String, ChatTextPart, depth: Int)
+    /// One block of an answer or a plan. The first one has the id of its row.
+    case markdown(id: String, ChatMarkdownBlock<Block>)
 
     public var id: String {
         switch self {
         case let .row(row, _): row.id
         case let .step(id, _, _): id
         case let .text(id, _, _): id
+        case let .markdown(id, _): id
         }
+    }
+
+    /// The row goes on with the text of the row before it, so it needs less space above.
+    public var isContinuation: Bool {
+        if case let .markdown(_, block) = self { !block.isFirst } else { false }
     }
 }
 
 /// The rows of a chat with the open and the folded work. It does nothing again for rows that did not change:
 /// the rows before the newest turn cost nothing while the turn streams.
-public struct ChatFeed: Sendable {
-    public private(set) var earlier: [ChatFeedItem] = []
-    public private(set) var turn: [ChatFeedItem] = []
+public struct ChatFeed<Document: ChatMarkdownDocument> {
+    public typealias Item = ChatFeedItem<Document.Section.Block>
+
+    public private(set) var earlier: [Item] = []
+    public private(set) var turn: [Item] = []
     /// The row that was the first one before older messages came. The list puts it back at its place.
     public private(set) var olderAnchor: String?
 
     private var earlierRows: [ChatRow] = []
     private var turnRows: [ChatRow] = []
+    private var isWorking = false
     private var anchorRow: String?
     private var open: Set<String> = []
-    /// The cuts of the long texts in the newest turn. Without them, each piece of an answer reads it from the start.
-    private var cutters: [String: ChatTextCutter] = [:]
+    // What each text gave the last time, by the id of its row or step. Without it, each piece of an answer
+    // reads it from the start, and each older page reads all answers again.
+    private var plain: [String: ChatTextCutter] = [:]
+    private var markdown: [String: ChatMarkdownRows<Document>] = [:]
+    private var earlierTexts: Set<String> = []
+    private var turnTexts: Set<String> = []
 
     public init() {}
 
@@ -42,59 +58,59 @@ public struct ChatFeed: Sendable {
             // Not every row of the chat has a row on the screen, so the anchor comes from the screen.
             olderAnchor = anchorRow == nil ? nil : (earlier.first ?? turn.first)?.id
         }
-        if earlierRows != state.earlierRows {
-            earlierRows = state.earlierRows
-            earlier = items(earlierRows)
-        }
-        if turnRows != state.turnRows {
-            turnRows = state.turnRows
-            takeTurn()
-        }
+        let changesEarlier = earlierRows != state.earlierRows
+        let changesTurn = turnRows != state.turnRows || isWorking != state.isWorking
+        (earlierRows, turnRows, isWorking) = (state.earlierRows, state.turnRows, state.isWorking)
+        if changesEarlier { (earlier, earlierTexts) = items(earlierRows, isWorking: false) }
+        if changesTurn { (turn, turnTexts) = items(turnRows, isWorking: isWorking) }
+        forgetOldTexts()
     }
 
     /// Open or fold the work of an answer.
     public mutating func toggle(_ id: String) {
         if open.remove(id) == nil { open.insert(id) }
-        earlier = items(earlierRows)
-        takeTurn()
+        (earlier, earlierTexts) = items(earlierRows, isWorking: false)
+        (turn, turnTexts) = items(turnRows, isWorking: isWorking)
+        forgetOldTexts()
     }
 
-    public func item(_ id: String) -> ChatFeedItem? {
+    public func item(_ id: String) -> Item? {
         turn.first { $0.id == id } ?? earlier.first { $0.id == id }
     }
 
-    private mutating func takeTurn() {
-        let old = cutters
-        var used: [String: ChatTextCutter] = [:]
-        turn = items(turnRows) { id, text in
-            var cutter = old[id] ?? ChatTextCutter()
-            defer { used[id] = cutter }
-            return cutter.parts(text)
-        }
-        cutters = used
+    /// After both lists: a turn that ended goes to the earlier rows, and it keeps what its texts gave.
+    private mutating func forgetOldTexts() {
+        guard plain.count + markdown.count != earlierTexts.count + turnTexts.count else { return }
+        plain = plain.filter { earlierTexts.contains($0.key) || turnTexts.contains($0.key) }
+        markdown = markdown.filter { earlierTexts.contains($0.key) || turnTexts.contains($0.key) }
     }
 
-    private func items(
-        _ rows: [ChatRow],
-        cut: (_ id: String, _ text: String) -> [ChatTextCutter.Part] = { _, text in
-            var cutter = ChatTextCutter()
-            return cutter.parts(text)
+    /// The items, and the ids of the texts in them.
+    private mutating func items(_ rows: [ChatRow], isWorking: Bool) -> ([Item], Set<String>) {
+        var items: [Item] = []
+        var texts: Set<String> = []
+        // The other answers of a turn ended at a message of the person.
+        let streamed = isWorking ? rows.last { if case .answer = $0.content { true } else { false } }?.id : nil
+
+        func add(_ text: String, _ row: ChatRow, _ kind: ChatMarkdownBlock<Document.Section.Block>.Text) {
+            // In place: a second copy would make each piece copy the whole document.
+            markdown[row.id, default: ChatMarkdownRows(id: row.id, kind)]
+                .update(text, isStreaming: row.id == streamed)
+            items += markdown[row.id]?.items ?? []
+            texts.insert(row.id)
         }
-    ) -> [ChatFeedItem] {
-        var items: [ChatFeedItem] = []
         func add(
-            _ text: String, _ id: String, depth: Int = 0,
-            _ kind: (_ part: ChatTextCutter.Part, _ isLast: Bool) -> ChatTextPart.Kind
+            _ text: String, _ id: String, depth: Int = 0, _ kind: (_ isLast: Bool) -> ChatTextPart.Kind
         ) {
-            var parts = cut(id, text)
+            var parts = plain[id, default: ChatTextCutter()].parts(text)
+            texts.insert(id)
             // A message can have only files.
-            if parts.isEmpty { parts = [.init(text: "", openFence: nil)] }
+            if parts.isEmpty { parts = [""] }
             for (index, part) in parts.enumerated() {
                 items.append(
                     .text(
                         id: index == 0 ? id : "\(id)#\(index)",
-                        ChatTextPart(
-                            kind: kind(part, index == parts.count - 1), text: part.text, isFirst: index == 0),
+                        ChatTextPart(kind: kind(index == parts.count - 1), text: part, isFirst: index == 0),
                         depth: depth))
             }
         }
@@ -102,7 +118,7 @@ public struct ChatFeed: Sendable {
             let id = "\(parent)/\(step.id)"
             if case let .narration(_, part) = step {
                 guard !part.text.allSatisfy(\.isWhitespace) else { return }
-                add(part.text, id, depth: min(depth, 1)) { _, _ in .narration }
+                add(part.text, id, depth: min(depth, 1)) { _ in .narration }
                 return
             }
             items.append(.step(id: id, step, depth: min(depth, 1)))
@@ -111,10 +127,9 @@ public struct ChatFeed: Sendable {
         }
         for row in rows where row.isShown {
             switch row.content {
-            case let .answer(text): add(text, row.id) { part, _ in .answer(openFence: part.openFence) }
-            case let .plan(text): add(text, row.id) { part, _ in .plan(openFence: part.openFence) }
-            case let .user(message):
-                add(message.shownText, row.id) { _, isLast in .user(files: isLast ? message.shownFiles : []) }
+            case let .answer(text): add(text, row, .answer)
+            case let .plan(text): add(text, row, .plan)
+            case let .user(message): add(message.shownText, row.id) { .user(files: $0 ? message.shownFiles : []) }
             default:
                 let isOpen = open.contains(row.id)
                 items.append(.row(row, isOpen: isOpen))
@@ -122,7 +137,7 @@ public struct ChatFeed: Sendable {
                 for step in work.items { add(step, in: row.id, depth: 0) }
             }
         }
-        return items
+        return (items, texts)
     }
 }
 
