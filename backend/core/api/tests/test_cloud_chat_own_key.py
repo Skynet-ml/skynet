@@ -780,17 +780,30 @@ def test_a_key_pick_starts_only_its_senders_composer(world: _World) -> None:
 
 def test_each_page_names_the_pick_of_the_whole_chat(world: _World) -> None:
     """The last reply and its message can be on another page."""
-    fund(world.engine, 5_000)
-    assert world.send("openrouter/acme/small").status_code == 200
+
+    def on_credit() -> int:
+        """Store an exchange that ran on credit.
+
+        Returns:
+            The id of its reply.
+        """
+        with Session(world.engine) as session:
+            asked = AgentMessageModel(conversation_id="chat-1", role="user", content="a")
+            reply = AgentMessageModel(conversation_id="chat-1", role="assistant", content="b", model="openrouter/x")
+            session.add(asked)
+            session.flush()
+            session.add(reply)
+            session.commit()
+            return reply.id
+
+    first = on_credit()
     assert world.send().status_code == 200
-    with Session(world.engine) as session:
-        ids = session.scalars(select(AgentMessageModel.id).order_by(AgentMessageModel.id)).all()
-    for page in ({"limit": 1}, {"limit": 1, "before_id": ids[1]}, {"limit": 200}):
-        chat = world.client.get("/agent/conversations/chat-1", params=page).json()
-        assert chat["own_key_model"] == _PICK
-    assert world.send("openrouter/acme/small").status_code == 200
-    page = world.client.get("/agent/conversations/chat-1", params={"limit": 1, "before_id": ids[3] + 1}).json()
-    assert page["own_key_model"] is None
+    pages = ({"limit": 1}, {"limit": 1, "before_id": first}, {"limit": 200})
+    for expected in (_PICK, None):
+        for page in pages:
+            chat = world.client.get("/agent/conversations/chat-1", params=page).json()
+            assert chat["own_key_model"] == expected
+        on_credit()
 
 
 def test_an_unsigned_key_pick_starts_the_owners_composer_in_a_private_chat_only(world: _World) -> None:
