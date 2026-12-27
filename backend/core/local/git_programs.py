@@ -47,8 +47,12 @@ _PROGRAM_SETTINGS = re.compile(
 # These start nothing, but the file that they name can hold each other setting.
 _INCLUDE_SETTINGS = re.compile(r"include\.path|includeif\..*\.path", re.DOTALL)
 _INTERPRETER = re.compile(
-    r"(?:python|pypy|py|node|nodejs|sh|bash|zsh|dash|ksh|ruby|perl|php|deno|bun)[\d.]*(?:\.exe)?", re.IGNORECASE
+    r"(?:python|pypy|py|node|nodejs|sh|bash|zsh|dash|ksh|fish|ruby|perl|php|deno|bun|java|lua|luajit|awk|gawk|mawk|sed"
+    r"|pwsh|powershell|rscript|tclsh|tsx|ts-node|uv|julia|groovy|osascript|cmd)[\d.]*(?:\.exe)?",
+    re.IGNORECASE,
 )
+# ``deno run tool.ts``: the script comes after this word.
+_RUNNERS = re.compile(r"(?:deno|bun|uv)[\d.]*(?:\.exe)?", re.IGNORECASE)
 _WORD_ENDS = re.compile(r"[\s;|&()<>=,'\"`$]+")
 # Where common hook managers keep the commands. Their hook is only a small runner.
 _MANAGER_FILES = (
@@ -260,13 +264,16 @@ def _words(key: str, value: str) -> set[str]:
     found = set()
     # The second way also finds the words of a command in quotes.
     for words in (whole, _WORD_ENDS.split(command)):
-        waits = False
+        waits, runs = False, False
         for word in words:
-            is_interpreter = _INTERPRETER.fullmatch(re.split(r"[\\/]", word)[-1]) is not None
-            if "/" in word or (waits and word and not is_interpreter and not word.startswith("-") and word != "run"):
+            name = re.split(r"[\\/]", word)[-1]
+            is_interpreter = _INTERPRETER.fullmatch(name) is not None
+            is_run = runs and word == "run"
+            if "/" in word or (waits and word and not is_interpreter and not word.startswith("-") and not is_run):
                 found.add(word)
             # After ``-c`` comes a command, not a file.
-            waits = is_interpreter or (waits and (word == "run" or re.fullmatch(r"-(?!\w*c$).*", word) is not None))
+            waits = is_interpreter or (waits and (is_run or re.fullmatch(r"-(?!\w*c$).*", word) is not None))
+            runs = _RUNNERS.fullmatch(name) is not None
     return found
 
 

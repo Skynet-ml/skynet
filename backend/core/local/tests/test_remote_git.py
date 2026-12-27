@@ -1764,7 +1764,15 @@ def test_common_settings_of_other_tools_stop_no_step(
         ("filter.x.clean", "sh -c 'cd x && node tools'", True),
         ("filter.x.clean", 'bash -ec "ruby tools"', True),
         ("filter.x.clean", "deno run -A tools", True),
+        ("filter.x.clean", "uv run tools", True),
+        ("filter.x.clean", "java -jar tools", True),
+        ("filter.x.clean", "lua tools", True),
+        ("filter.x.clean", "awk -f tools", True),
+        ("filter.x.clean", "pwsh -File tools", True),
+        # Only some interpreters have the word ``run``; for the others it is the script.
+        ("filter.x.clean", "sh run tools", False),
         ("filter.x.clean", "other ./tools", True),
+        ("filter.x.clean", "sh run", True),
         ("filter.x.clean", "sh 'my tools'", True),
         ("lfs.customtransfer.x.args", "tools", True),
         ("filter.x.clean", "other tools", False),
@@ -1784,6 +1792,7 @@ def test_a_plain_word_counts_only_after_an_interpreter(repo: _Folder, key: str, 
     """
     repo.run("config", key, value)
     path = "my tools/a" if "my tools" in value else "tools/a"
+    path = "run/a" if value == "sh run" else path
     repo.write(path, "1\n")
     before = git_actions.read_programs(repo.path)
     repo.write(path, "2\n")
