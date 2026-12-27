@@ -12,7 +12,7 @@ import Testing
         #expect(series.points.map(\.score) == [nil, 0.5, 0.4, nil, 0.75, 0.75])
         #expect(series.points.map(\.best) == [nil, 0.5, 0.5, 0.5, 0.75, 0.75])
         #expect(series.summary == ScoreSeries.Summary(
-            versionCount: 6, scoredCount: 4, baseline: 0.25, best: 0.75, bestVersion: 5, latest: 0.75, latestVersion: 6, gain: 0.5
+            versionCount: 6, scoredCount: 4, baseline: 0.25, best: 0.75, bestVersion: 5, latest: 0.75, latestVersion: 6, change: 0.5
         ))
         #expect(series.decimals == 2)
     }
@@ -22,7 +22,7 @@ import Testing
                                  baseline: 10, isLowerBetter: true)
         #expect(series.points.map(\.best) == [9, 7, 7])
         #expect(series.summary?.bestVersion == 2)
-        #expect(series.summary?.gain == 3)
+        #expect(series.summary?.change == -3)
     }
 
     @Test func noScoreGivesNoSummary() {

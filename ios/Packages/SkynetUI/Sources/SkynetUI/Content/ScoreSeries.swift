@@ -31,8 +31,8 @@ public struct ScoreSeries: Equatable, Sendable {
         public let bestVersion: Int
         public let latest: Double
         public let latestVersion: Int
-        /// Positive when the best version is better than the baseline, also when a lower score is better.
-        public let gain: Double?
+        /// The best score minus the baseline.
+        public let change: Double?
     }
 
     public let points: [Point]
@@ -59,19 +59,19 @@ public struct ScoreSeries: Equatable, Sendable {
             }
             points.append(Point(version: version, score: score, best: best?.score))
         }
-        let gain = best.flatMap { best in baseline.map { isLowerBetter ? $0 - best.score : best.score - $0 } }
+        let change = best.flatMap { best in baseline.map { best.score - $0 } }
         self.points = points
         self.baseline = baseline
         self.isLowerBetter = isLowerBetter
         if let best, let latest {
             summary = Summary(
                 versionCount: points.count, scoredCount: scoredCount, baseline: baseline,
-                best: best.score, bestVersion: best.version, latest: latest.score, latestVersion: latest.version, gain: gain
+                best: best.score, bestVersion: best.version, latest: latest.score, latestVersion: latest.version, change: change
             )
         } else {
             summary = nil
         }
-        decimals = Self.decimals(for: points.compactMap(\.score) + [baseline, gain].compactMap { $0 })
+        decimals = Self.decimals(for: points.compactMap(\.score) + [baseline, change].compactMap { $0 })
     }
 
     /// The version that a touch on the chart means.

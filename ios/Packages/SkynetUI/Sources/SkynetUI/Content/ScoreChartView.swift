@@ -104,14 +104,18 @@ public struct ScoreChartView: View {
             Localized.text("mobile.content.chart.best_summary", text(summary.best), String(summary.bestVersion)),
             Localized.text("mobile.content.chart.latest_summary", text(summary.latest), String(summary.latestVersion)),
         ]
-        if let baseline = summary.baseline, let gain = summary.gain {
-            sentences.append(Localized.text("mobile.content.chart.baseline_summary", text(baseline), text(gain)))
+        if let baseline = summary.baseline, let change = summary.change {
+            sentences.append(Localized.text(
+                "mobile.content.chart.baseline_summary", text(baseline), text(change, sign: .always(includingZero: false))
+            ))
         }
         return sentences.joined(separator: ". ")
     }
 
-    private func text(_ score: Double) -> String {
-        score.formatted(.number.precision(.fractionLength(series.decimals)).locale(Localized.locale))
+    private func text(
+        _ score: Double, sign: FloatingPointFormatStyle<Double>.Configuration.SignDisplayStrategy = .automatic
+    ) -> String {
+        score.formatted(.number.precision(.fractionLength(series.decimals)).sign(strategy: sign).locale(Localized.locale))
     }
 }
 #endif
