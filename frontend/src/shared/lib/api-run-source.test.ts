@@ -133,3 +133,18 @@ test("sandbox providers come from the server the run goes to", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("the optimizer list asks for its reasons in the language of the screen", async () => {
+  const languages: (string | null)[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    languages.push(new Headers(init?.headers).get("Accept-Language"));
+    return Response.json({ options: [] });
+  };
+  try {
+    await api.getOptimizerCatalog("pairs");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+  assert.deepEqual(languages, ["en"]);
+});

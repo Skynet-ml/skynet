@@ -37,7 +37,7 @@ import shutil
 import socket
 import tempfile
 import threading
-from collections.abc import AsyncIterator, Callable, Coroutine, Generator, Iterable, Mapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, Coroutine, Generator, Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
@@ -45,6 +45,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any, Protocol
 
+import anyio
 import uvicorn
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -53,6 +54,8 @@ from starlette.routing import Route
 
 from ...async_tasks import cancel_and_wait, log_failure
 from ...billing.signals import BudgetReached
+from ...connectors.github_repo import remove_tree
+from ...platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
 from ...storage.artifacts import make_well_formed
 from .code import _NativeSubmitArgExtractor
 from .tool_pending import TOOL_PENDING_CLEAR_EVENT, TOOL_PENDING_EVENT
@@ -89,6 +92,14 @@ _KEEPALIVE_SECONDS = 15.0
 # A model call that ignores its cancel must not hold the dropped stream's cleanup open.
 _CANCEL_WAIT_SECONDS = 5.0
 _STOP_GRACE_SECONDS = 3.0
+# Windows can hold the files of a killed process for a moment after its end.
+_FOLDER_REMOVE_SECONDS = 5.0
+_FOLDER_RETRY_SECONDS = 0.1
+# The launcher of the Windows app is a cmd.exe script, and Node cannot start without SYSTEMROOT. The lists of the
+# coding CLIs also hold the user's own folders, which this turn must not see.
+_WINDOWS_SYSTEM_VARIABLES = frozenset({"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT"})
+# Windows programs take their home and temporary folders from these, not from HOME.
+_WINDOWS_FOLDER_VARIABLES = ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP")
 # The stop signals of the turn whose tool runs the current code and of the
 # turns above it: a coding-agent hand-off runs a nested turn in a tool thread.
 _TURN_STOP: ContextVar[tuple[threading.Event, ...]] = ContextVar("pi_turn_stop", default=())
@@ -328,7 +339,12 @@ def _pi_env(root: Path, agent_dir: Path, base_url: str, token: str) -> dict[str,
     Returns:
         The environment for the Pi process.
     """
+    windows: dict[str, str] = {}
+    if IS_WINDOWS:
+        windows = {name: value for name, value in os.environ.items() if name.upper() in _WINDOWS_SYSTEM_VARIABLES}
+        windows |= dict.fromkeys(_WINDOWS_FOLDER_VARIABLES, str(root))
     return {
+        **windows,
         "PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": str(root),
         "PI_CODING_AGENT_DIR": str(agent_dir),
@@ -876,6 +892,7 @@ class _PiProcess:
         Returns:
             The running process.
         """
+        group: dict[str, Any] = new_group_kwargs() if IS_WINDOWS else {}
         proc = await asyncio.create_subprocess_exec(
             *argv,
             stdin=asyncio.subprocess.PIPE,
@@ -884,6 +901,7 @@ class _PiProcess:
             env=env,
             cwd=str(cwd),
             limit=_STDOUT_LIMIT,
+            **group,
         )
         return cls(proc)
 
@@ -937,7 +955,9 @@ class _PiProcess:
     async def stop(self) -> None:
         """Ask Pi to stop, then kill it if it does not."""
         proc = self._proc
-        if proc.returncode is None:
+        if IS_WINDOWS:
+            await self._stop_tree()
+        elif proc.returncode is None:
             with contextlib.suppress(ProcessLookupError):
                 proc.terminate()
             try:
@@ -949,6 +969,44 @@ class _PiProcess:
         self._stderr_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await self._stderr_task
+
+    async def _stop_tree(self) -> None:
+        """End the Windows launcher with the Pi process below it, and wait for their end."""
+        proc = self._proc
+        if proc.returncode is not None:
+            return
+        # A client that leaves cancels each wait. Without the kill, Pi goes on and holds the turn's folder.
+        with anyio.CancelScope(shield=True):
+            # Not terminate: it ends only the launcher, and then nothing leads to Pi any more.
+            await asyncio.to_thread(kill_tree, proc)
+            try:
+                await asyncio.wait_for(proc.wait(), _STOP_GRACE_SECONDS)
+            except TimeoutError:
+                logger.warning("The Pi process %s did not end after the kill", proc.pid)
+
+
+@contextlib.asynccontextmanager
+async def _turn_folder() -> AsyncGenerator[Path]:
+    """Make the turn's private folder and delete it after the block.
+
+    A folder that stays goes to the log: it must not fail a turn that ended.
+
+    Yields:
+        The folder.
+    """
+    root = Path(tempfile.mkdtemp(prefix="skynet-pi-"))
+    try:
+        yield root
+    finally:
+        remove_tree(root)
+        if IS_WINDOWS:
+            deadline = monotonic() + _FOLDER_REMOVE_SECONDS
+            with anyio.CancelScope(shield=True):
+                while root.exists() and monotonic() < deadline:  # noqa: ASYNC240 - one stat of a local folder
+                    await asyncio.sleep(_FOLDER_RETRY_SECONDS)
+                    remove_tree(root)
+        if root.exists():  # noqa: ASYNC240 - one stat of a local folder
+            logger.warning("Could not delete the folder of a Pi turn: %s", root)
 
 
 @contextlib.asynccontextmanager
@@ -1024,17 +1082,15 @@ async def run_pi_turn(
     token = secrets.token_urlsafe(32)
     app = _BridgeApp(handlers, token)
     try:
-        with tempfile.TemporaryDirectory(prefix="skynet-pi-") as tmp:
-            root = Path(tmp)
-            async with _serve(app) as base_url:
-                agent_dir = _write_agent_dir(root, f"{base_url}/v1", PI_CONTEXT_WINDOW.get(), image_input=image_input)
-                pi = await _PiProcess.start(argv, _pi_env(root, agent_dir, base_url, token), root)
-                try:
-                    await _drive(pi, app, translator, prompt)
-                finally:
-                    # Pi gets a grace period to exit, and a script must not call more tools in it.
-                    app.stop.set()
-                    await pi.stop()
+        async with _turn_folder() as root, _serve(app) as base_url:
+            agent_dir = _write_agent_dir(root, f"{base_url}/v1", PI_CONTEXT_WINDOW.get(), image_input=image_input)
+            pi = await _PiProcess.start(argv, _pi_env(root, agent_dir, base_url, token), root)
+            try:
+                await _drive(pi, app, translator, prompt)
+            finally:
+                # Pi gets a grace period to exit, and a script must not call more tools in it.
+                app.stop.set()
+                await pi.stop()
     except Exception as error:
         # Pi can end while a stopped tool still finishes, and the caller must hear the stop.
         if isinstance(app.failure, BudgetReached):

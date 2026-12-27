@@ -12,6 +12,7 @@ import pytest
 
 from core.config import Settings
 from core.i18n import t
+from core.local.cli_probe import DOCKER_NOT_INSTALLED, DOCKER_NOT_RUNNING, DOCKER_WINDOWS_CONTAINERS
 from core.worker import engine
 
 from .. import sandbox as sandbox_mod
@@ -149,7 +150,37 @@ def test_worker_start_removes_idle_sandbox_networks_only_in_local_mode(
 def test_unavailable_reason_explains_a_missing_cli(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Name Docker as the missing piece when its CLI is not installed."""
     settings = _settings(monkeypatch, docker_bin=str(tmp_path / "missing"), local_sandbox_image=_IMAGE)
-    assert docker_sandbox_unavailable_reason(settings) == t("sandbox.docker_unavailable")
+    assert docker_sandbox_unavailable_reason(settings) == t("sandbox.docker_not_installed")
+
+
+@pytest.mark.parametrize(
+    ("reason", "code"),
+    [
+        (DOCKER_NOT_INSTALLED, "sandbox.docker_not_installed_windows"),
+        (DOCKER_NOT_RUNNING, "sandbox.docker_unavailable_windows"),
+        (DOCKER_WINDOWS_CONTAINERS, "sandbox.docker_windows_containers"),
+    ],
+)
+def test_unavailable_reason_names_the_docker_step_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, reason: str, code: str
+) -> None:
+    """Give the Windows step, and word it in the language of the screen."""
+    monkeypatch.setattr(sandbox_mod, "IS_WINDOWS", True)
+    monkeypatch.setattr(sandbox_mod, "docker_status", lambda _settings: (False, reason))
+    settings = _settings(monkeypatch, docker_bin=str(tmp_path / code), local_sandbox_image=_IMAGE)
+    found = docker_sandbox_unavailable_reason(settings)
+    assert found == reason
+    assert sandbox_mod.localized_sandbox_reason(found, "en") == reason
+    assert sandbox_mod.localized_sandbox_reason(found, "he") == t(code) != code
+
+
+def test_only_known_reasons_get_another_wording() -> None:
+    """Word a known text in the locale and leave any other text as it is."""
+    assert "Install Docker Desktop or OrbStack" in str(
+        sandbox_mod.localized_sandbox_reason(t("sandbox.docker_not_installed"), "en")
+    )
+    assert sandbox_mod.localized_sandbox_reason("other", "en") == "other"
+    assert sandbox_mod.localized_sandbox_reason(None, "en") is None
 
 
 @pytest.mark.parametrize(

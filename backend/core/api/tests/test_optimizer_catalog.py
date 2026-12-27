@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from ...i18n import t, t_locale
 from ...service_gateway.optimization.blackbox import service as _bb_service
 from .test_submissions_router import _FakeJobStore, make_client
 
@@ -94,6 +95,36 @@ def test_missing_sandbox_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert body["sandbox_available"] is False
     assert body["sandbox_reason"] == "no sandbox here"
+
+
+@pytest.mark.parametrize("locale", ["en", "he"])
+def test_a_local_run_without_docker_blocks_every_engine_in_the_screen_language(
+    monkeypatch: pytest.MonkeyPatch, locale: str
+) -> None:
+    """Each engine opens a local box, so each one shows the Docker step in the language of the screen.
+
+    Args:
+        monkeypatch: Pytest monkeypatch fixture.
+        locale: The language of the screen.
+    """
+    reason = t("sandbox.docker_not_installed")
+    client = make_client(_FakeJobStore(), monkeypatch=monkeypatch)
+    monkeypatch.setattr(_bb_service.settings, "local_mode", True)
+    monkeypatch.setattr(_bb_service, "agent_target_unavailable_reason", lambda _settings: reason)
+    monkeypatch.setattr(_bb_service, "native_runtime_unavailable_reason", lambda _runtime, _settings: reason)
+
+    body = client.get("/optimizers", params={"data_mode": "pairs"}, headers={"Accept-Language": locale}).json()
+
+    expected = t_locale(locale, "sandbox.docker_not_installed")
+    assert body["sandbox_reason"] == expected
+    assert {option["id"] for option in body["options"]} == {
+        "auto",
+        "gepa",
+        "best_of_n",
+        "autoresearch",
+        "shinka_evolve",
+    }
+    assert {(option["available"], option["unavailable_reason"]) for option in body["options"]} == {(False, expected)}
 
 
 @pytest.mark.parametrize(

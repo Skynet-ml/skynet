@@ -22,6 +22,7 @@ from starlette.requests import Request
 from core.api.routers.artifacts import ArtifactCreateRequest, ArtifactRewriteRequest, ArtifactUpdateRequest
 from core.api.tests.turn_ends import quiet_background
 from core.billing.signals import TRAFFIC_USED, BudgetReached
+from core.platform_compat import IS_WINDOWS, lock_file
 from core.service_gateway.agents import code, generalist, pi_bridge
 from core.service_gateway.agents.pi_bridge import (
     ALLOWED_EXTENSIONS,
@@ -158,6 +159,23 @@ def test_pi_environment_carries_no_backend_secrets(tmp_path: Path, monkeypatch: 
     pi_settings = json.loads((agent_dir / "settings.json").read_text())
     assert pi_settings["retry"]["enabled"] is False
     assert pi_settings["compaction"]["enabled"] is False
+
+
+def test_pi_environment_on_windows_has_the_system_and_only_private_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Node does not start without SYSTEMROOT, and Windows programs do not look at HOME."""
+    user = {"USERPROFILE": "me", "APPDATA": "me", "LOCALAPPDATA": "me", "TEMP": "me", "TMP": "me", "USERNAME": "me"}
+    system = {"SystemRoot": "win", "WINDIR": "win", "SYSTEMDRIVE": "C:", "ComSpec": "cmd.exe", "PATHEXT": ".EXE"}
+    ours = {"PATH": "bin", "OPENAI_API_KEY": "sk-should-not-leak", "DATABASE_URL": "should-not-leak"}
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi_bridge, "os", SimpleNamespace(environ=user | system | ours))
+
+    env = _pi_env(tmp_path, tmp_path / "agent", "http://127.0.0.1:1", _TOKEN)
+
+    folders = dict.fromkeys(["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"], str(tmp_path))
+    bridge = {name for name in env if name.startswith(("PI_", "SKYNET_BRIDGE_"))}
+    assert {name: value for name, value in env.items() if name not in bridge} == system | folders | {"PATH": "bin"}
 
 
 async def test_endpoints_refuse_a_wrong_token() -> None:
@@ -1136,6 +1154,151 @@ async def test_run_turn_drives_pi_and_stops_it(tmp_path: Path) -> None:
     assert events == [{"event": "tool_pending_clear", "data": {}}]
     # The private agent directory is removed with the turn.
     assert not await anyio.Path(seen["env"]["HOME"]).exists()
+
+
+# The lock shows whether this process still runs, and Windows does not delete a folder that a process works in.
+_HOLD_A_LOCK = """
+import sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, __BACKEND__)
+from core.platform_compat import lock_file
+held = open(__LOCK__, "a")
+lock_file(held)
+"""
+
+
+def _launched_pi(tmp_path: Path) -> tuple[str, Path, Path]:
+    """Write a launcher that starts the scripted Pi as its child, as ``pi.cmd`` of the Windows app does.
+
+    Args:
+        tmp_path: Directory for the scripts.
+
+    Returns:
+        The launcher, the file that Pi records its env in, and the file that Pi locks while it runs.
+    """
+    script, record = _fake_pi(tmp_path)
+    lock = tmp_path / "lock"
+    hold = _HOLD_A_LOCK.replace("__BACKEND__", repr(str(Path(__file__).parents[3]))).replace(
+        "__LOCK__", repr(str(lock))
+    )
+    child = tmp_path / "child.py"
+    # Pi on Windows does not end with its launcher, so this one does not end with its input.
+    child.write_text(hold + Path(script).read_text().replace("sys.stdin.read()", "import time; time.sleep(60)"))
+    if IS_WINDOWS:
+        launcher = tmp_path / "launcher.cmd"
+        chcp = r"%SystemRoot%\System32\chcp.com"
+        launcher.write_text(f'@echo off\n"{chcp}" 65001 >nul\n"{sys.executable}" "{child}" %*\nexit /b %errorlevel%\n')
+    else:
+        launcher = tmp_path / "launcher"
+        launcher.write_text(f'#!/bin/sh\n"{sys.executable}" "{child}" "$@"\nexit $?\n')
+        launcher.chmod(0o755)
+    return str(launcher), record, lock
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(
+            "windows", marks=[pytest.mark.windows, pytest.mark.skipif(not IS_WINDOWS, reason="needs real Windows")]
+        ),
+        pytest.param("patched", marks=pytest.mark.skipif(IS_WINDOWS, reason="needs real Unix")),
+    ]
+)
+def windows_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Take the Windows path of the bridge, on real Windows and on Unix.
+
+    Args:
+        monkeypatch: Sets the platform flag.
+    """
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+
+
+@pytest.mark.usefixtures("windows_bridge")
+@pytest.mark.parametrize("end", ["settled", "error", "client left", "task cancelled"])
+async def test_a_windows_turn_ends_the_launcher_and_pi(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, end: str
+) -> None:
+    """No process and no folder stays after a turn, whatever ends it, and the turn's own result reaches the caller."""
+    binary, record, lock = _launched_pi(tmp_path)
+    in_tool = asyncio.Event()
+
+    class _Waiting(_Handlers):
+        """Handlers whose tool runs until the turn stops."""
+
+        async def call_tool(self, name: str, args: dict[str, Any]) -> ToolOutcome:
+            """Wait for the stop.
+
+            Args:
+                name: The tool name.
+                args: The call's arguments.
+
+            Returns:
+                Never.
+            """
+            in_tool.set()
+            await anyio.sleep(60)
+            raise AssertionError("the turn did not stop")
+
+    stop = _BudgetStopError("budget reached")
+    handlers = _Handlers(fail=stop if end == "error" else None) if end in {"settled", "error"} else _Waiting()
+    turn = run_pi_turn(binary=binary, handlers=handlers, translator=_translator([]), prompt="q")
+    if end == "settled":
+        await turn
+    elif end == "error":
+        with pytest.raises(_BudgetStopError):
+            await turn
+    elif end == "client left":
+        async with anyio.create_task_group() as group:
+            group.start_soon(lambda: turn)
+            await in_tool.wait()
+            group.cancel_scope.cancel()
+    else:
+        task = asyncio.ensure_future(turn)
+        await in_tool.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with lock.open("a") as file:
+        lock_file(file, blocking=False)
+    folder = Path(json.loads(record.read_text())["env"]["HOME"])
+    assert not folder.exists()  # noqa: ASYNC240 - one stat of a local folder
+    assert "Pi" not in caplog.text
+
+
+async def test_a_folder_that_windows_still_holds_is_deleted_a_moment_later(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A killed process can hold its files for a moment."""
+    tries: list[Path] = []
+
+    def held_twice(folder: Path) -> None:
+        """Delete the folder on the third try only.
+
+        Args:
+            folder: The folder.
+        """
+        tries.append(folder)
+        if len(tries) == 3:
+            shutil.rmtree(folder)
+
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", True)
+    monkeypatch.setattr(pi_bridge, "remove_tree", held_twice)
+    async with pi_bridge._turn_folder() as root:
+        pass
+    assert not root.exists()
+    assert tries == [root] * 3
+
+
+@pytest.mark.parametrize("windows", [True, False])
+async def test_a_folder_that_stays_goes_to_the_log_and_not_to_the_chat(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, windows: bool
+) -> None:
+    """The turn ended well, so a cleanup failure must not turn it into an error."""
+    monkeypatch.setattr(pi_bridge, "IS_WINDOWS", windows)
+    monkeypatch.setattr(pi_bridge, "_FOLDER_REMOVE_SECONDS", 0.2)
+    monkeypatch.setattr(pi_bridge, "remove_tree", lambda _folder: None)
+    async with pi_bridge._turn_folder() as root:
+        pass
+    shutil.rmtree(root)
+    assert str(root) in caplog.text
 
 
 async def test_run_turn_re_raises_a_relay_failure_as_itself(tmp_path: Path) -> None:

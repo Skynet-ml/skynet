@@ -750,7 +750,8 @@ async function openSignInPage(): Promise<void> {
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     log(`could not open the browser: ${detail}`);
-    if (state.kind === "sign_in") setState({ ...state, signIn: "failed", error: detail });
+    // Without an error text the card shows its own message, and not the system's.
+    if (state.kind === "sign_in") setState({ ...state, signIn: "failed", error: undefined });
   }
 }
 

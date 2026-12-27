@@ -146,3 +146,26 @@ describe("setup to welcome transition trigger", () => {
     expect(load(true).movesToWelcome(starting, welcome, false)).toBe(false);
   });
 });
+
+describe("a browser that does not open", () => {
+  const source = fs.readFileSync(path.join(__dirname, "..", "src", "main", "index.ts"), "utf8");
+  const body = /\nasync function openSignInPage\([\s\S]*?\n}\n/.exec(source)?.[0] ?? "";
+
+  it("shows the normal sign-in message, and the system error only in the log", async () => {
+    const states: { signIn?: string; error?: string }[] = [];
+    const logged: string[] = [];
+    const open = new Function(
+      "signInUrl", "shell", "log", "state", "setState",
+      `${transformSync(body, { loader: "ts" }).code}; return openSignInPage;`,
+    )(
+      "https://skynetml.com/link",
+      { openExternal: () => Promise.reject(new Error("Failed to open: 0x483")) },
+      (line: string) => logged.push(line),
+      { kind: "sign_in", signIn: "waiting" },
+      (next: object) => states.push(next),
+    ) as () => Promise<void>;
+    await open();
+    expect(states).toEqual([{ kind: "sign_in", signIn: "failed", error: undefined }]);
+    expect(logged.join()).toContain("0x483");
+  });
+});

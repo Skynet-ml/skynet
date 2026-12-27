@@ -60,6 +60,7 @@ from ...constants import (
     TOKEN_SOURCE_BYOK,
 )
 from ...exceptions import ServiceError
+from ...i18n import request_locale
 from ...i18n_keys import I18nKey
 from ...local.picked_folders import is_picked
 from ...models import (
@@ -369,6 +370,7 @@ def _execution_overview(payload) -> dict:
 
 
 AuthenticatedUserDep = Annotated[AuthenticatedUser, Depends(get_authenticated_user)]
+AcceptLanguageDep = Annotated[str | None, Header(include_in_schema=False)]
 IdempotencyKeyHeader = Annotated[
     str | None,
     Header(
@@ -1143,6 +1145,7 @@ def create_submissions_router(*, job_store) -> APIRouter:
     def optimizer_catalog(
         current_user: AuthenticatedUserDep,
         data_mode: DataMode,
+        accept_language: AcceptLanguageDep = None,
     ) -> OptimizerCatalogResponse:
         """Describe the optimizers the wizard may offer for a repository run.
 
@@ -1152,12 +1155,13 @@ def create_submissions_router(*, job_store) -> APIRouter:
         Args:
             current_user: Authenticated caller resolved from the bearer token.
             data_mode: Whether the run has one input or input/output pairs.
+            accept_language: The language of the screen, for the reasons.
 
         Returns:
             The relevant options, with what Auto resolves to.
         """
         del current_user
-        catalog = engine_catalog()
+        catalog = engine_catalog(request_locale(None, accept_language))
         options = [_optimizer_option(option, catalog) for option in optimizers_for(data_mode)]
         auto_resolves_to = ["auto"] if any(option.id == "auto" for option in options) else []
         return OptimizerCatalogResponse(
