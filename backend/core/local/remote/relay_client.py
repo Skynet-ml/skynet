@@ -99,8 +99,6 @@ class HostedRelay:
         self._last_event_id: str | None = None
         self._key: ec.EllipticCurvePrivateKey | None = None
 
-    # --- Calls ---
-
     async def _signing_key(self) -> ec.EllipticCurvePrivateKey:
         """Return the key of this computer."""
         if self._key is None:
@@ -202,8 +200,6 @@ class HostedRelay:
         }
         await self._call("POST", self._routes.computers, body)
 
-    # --- What comes ---
-
     async def frames(self) -> AsyncIterator[Frame]:
         """Prove the key, open the stream and read it until it ends.
 
@@ -232,8 +228,6 @@ class HostedRelay:
                         yield frame
         except httpx.HTTPError:
             raise RelayError("unreachable") from None
-
-    # --- What goes ---
 
     async def post(self, batch_id: str, kind: Receiver, to: str, texts: Sequence[str]) -> None:
         """Send texts to one receiver.

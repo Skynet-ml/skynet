@@ -73,8 +73,6 @@ class Handler(GroupHandler):
             "limits.read": self._limits,
         }
 
-    # --- Read ---
-
     async def _list(self, context: CommandContext) -> Result:
         """Return one page of the chats.
 
@@ -145,8 +143,6 @@ class Handler(GroupHandler):
             The result.
         """
         return Result(Code.OK, context.session.shown_limits(context.limits))
-
-    # --- Texts ---
 
     async def _send(self, context: CommandContext) -> Result:
         """Start a turn with a text, or put the text in the queue while a turn runs.
@@ -427,8 +423,6 @@ class Handler(GroupHandler):
             self.topics.refresh_chat(chat_id)
             self._start_next(chat_id)
         return failed(code) if code else Result(Code.OK)
-
-    # --- Stop and answers ---
 
     async def _stop(self, context: CommandContext) -> Result:
         """Stop the running turn.

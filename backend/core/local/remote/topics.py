@@ -31,7 +31,7 @@ from ...remote_control.pairing import RemoteControlError
 from ...remote_control.protocol import CHAT, EFFORT, MAX_SNAPSHOT_MESSAGES, MODEL, _check, approval_to_show
 from ...storage.models import AgentConversationModel, AgentMessageModel
 from .feed import Feed
-from .policy import ChatMissingError, Limits, chat_folders
+from .policy import ChatMissingError, Folder, Limits, _holds, chat_folders
 from .turns import DESK, SETTINGS_KEY, LiveTurn, LiveTurns, TurnSettings
 
 logger = logging.getLogger(__name__)
@@ -98,10 +98,9 @@ class Topics:
         self.queued: dict[str, list[QueuedText]] = {}
         # Set by the bridge.
         self.settings_of: Callable[[str], TurnSettings] = self.stored_settings
+        self.limits_now: Callable[[], Limits | None] = lambda: None
         self.snapshot_fields: Callable[[str, Sequence[Any], bool], Mapping[str, Any]] = lambda *_: {}
         self.after_turn: Callable[[LiveTurn], None] = lambda _turn: None
-
-    # --- Feeds ---
 
     @property
     def list_feed(self) -> Feed:
@@ -158,8 +157,6 @@ class Topics:
     def refresh_list(self) -> None:
         """Let the followers of the list see what changed."""
         self._list_dirty.set()
-
-    # --- Turns ---
 
     def turn_started(self, turn: LiveTurn) -> None:
         """Give the followers the new message and the turn.
@@ -221,8 +218,6 @@ class Topics:
         """
         self.refresh_chat(turn.chat_id)
         self.after_turn(turn)
-
-    # --- The list ---
 
     async def chat_list(self, limits: Limits, cursor: str | None = None) -> dict[str, Any]:
         """Read one page of the chats that a phone may know, newest first.
@@ -322,7 +317,7 @@ class Topics:
                     continue
                 if len(chats) == LIST_PAGE and last is not None:
                     return chats, f"{_micros(last.updated_at)}:{last.id}"
-                chats.append(self.describe(row))
+                chats.append(self.describe(row, limits))
                 last = row
         return chats, None
 
@@ -344,11 +339,12 @@ class Topics:
                 if row is None or row.archived_at is not None or not limits.allows_chat(row)
             ]
 
-    def describe(self, row: AgentConversationModel) -> dict[str, Any]:
+    def describe(self, row: AgentConversationModel, limits: Limits | None) -> dict[str, Any]:
         """Describe a chat for the list.
 
         Args:
             row: The chat.
+            limits: The limits now, whose folder ids the phone knows.
 
         Returns:
             A value of ``CHAT``.
@@ -370,10 +366,11 @@ class Topics:
         folders = chat_folders(row)
         if folders:
             chat["folder_name"] = _plain(Path(folders[0]).name)[:_NAME_CHARS]
+            folder = approved_folder(limits, folders[0]) if limits is not None else None
+            if folder is not None:
+                chat["folder_id"] = folder.id
         _check(chat, CHAT)
         return chat
-
-    # --- One chat ---
 
     def stored_settings(self, chat_id: str) -> TurnSettings:
         """Read the settings of the last message that a person sent in a chat.
@@ -453,7 +450,7 @@ class Topics:
         try:
             messages = self._read_chat(chat_id, self._user).messages
             with Session(self._engine) as session:
-                chat = self.describe(session.get_one(AgentConversationModel, chat_id))
+                chat = self.describe(session.get_one(AgentConversationModel, chat_id), self.limits_now())
         except (DomainError, NoResultFound):
             raise ChatMissingError from None
         settings = turns[-1].settings if turns else self.settings_of(chat_id)
@@ -478,6 +475,19 @@ class Topics:
             **effort,
             **self.snapshot_fields(chat_id, messages, bool(turns)),
         }
+
+
+def approved_folder(limits: Limits, path: str) -> Folder | None:
+    """Find the approved folder that is or holds a folder now.
+
+    Args:
+        limits: The limits.
+        path: The folder of a chat.
+
+    Returns:
+        The approved folder, or ``None``.
+    """
+    return next((folder for folder in limits.folders if _holds(folder.path, path)), None)
 
 
 def _message(index: int, message: Any, most: int) -> dict[str, Any]:

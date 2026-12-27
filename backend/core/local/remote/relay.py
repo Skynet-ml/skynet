@@ -53,9 +53,6 @@ class RelayError(Exception):
         self.final = final
 
 
-# --- What comes from the relay ---
-
-
 @dataclass(frozen=True)
 class RemovedPhones:
     """Phones that a person removed on the web. The first frame of each connection is the full list."""
@@ -96,8 +93,6 @@ class PairingText:
 
 Frame = RemovedPhones | SessionWanted | PhonePresence | PhoneText | PairingText
 
-
-# --- What goes to the relay ---
 
 # What a receiver id names.
 Receiver = Literal["phone", "pairing"]
@@ -298,8 +293,6 @@ class RelayConnection:
                     self._host.relay_frame(frame)
                     # A stream with many frames at once must not hold the event loop.
                     await asyncio.sleep(0)
-
-    # --- Send ---
 
     def send(self, kind: Receiver, to: str, texts: Sequence[str]) -> None:
         """Put texts in the queue of a receiver.

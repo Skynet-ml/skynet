@@ -485,9 +485,6 @@ async def desk_answers(app: FastAPI, path: str, body: Any = None, method: str = 
     return sent[0]["status"], json.loads(text) if text else None
 
 
-# --- Phone control off ---
-
-
 async def test_off_opens_no_connection_and_keeps_local_mode(world: World) -> None:
     """With phone control off nothing connects, nothing is kept, and a closed window ends the turn as before."""
     await until(lambda: world.bridge.connection == "online")
@@ -526,15 +523,13 @@ async def test_a_new_computer_stores_nothing(world: World, tmp_path: Path) -> No
     assert world.bridge.connection != "off"
 
 
-# --- Limits ---
-
-
 async def test_a_hidden_chat_is_not_listed_and_gets_no_command(world: World) -> None:
     """A chat that is taken out, or outside the folders, is not in the list, and each command to it is refused."""
     phone = await world.phone()
     listed = await phone.ask("chats.list")
     assert [chat["chat_id"] for chat in listed["body"]["chats"]] == [CHAT]
-    assert listed["body"]["chats"][0]["folder_name"] == "project"
+    folder = listed["body"]["chats"][0]
+    assert (folder["folder_name"], folder["folder_id"]) == ("project", phone.ready["limits"]["folders"][0]["folder_id"])
     hashed = {"request_hash": "A" * 43}
     for chat in (OUTSIDE, TAKEN, "no-such-chat"):
         for command, body, ids in (
@@ -683,9 +678,6 @@ async def test_each_unbuilt_group_answers_not_supported(world: World) -> None:
     for name in ("controls.fast", "changes.list", "tasks.list"):
         answer = await phone.ask(name, {"fast": True} if name == "controls.fast" else {}, chat=CHAT)
         assert answer["code"] == "not_supported"
-
-
-# --- Texts and turns ---
 
 
 async def test_a_text_keeps_the_model_and_the_mode_of_the_chat(world: World) -> None:
@@ -914,9 +906,6 @@ async def test_compact_is_only_for_a_waiting_chat_on_a_skynet_model(world: World
     assert (await phone.ask("chats.compact", chat=CHAT))["code"] == "ok"
     assert (await phone.ask("chats.compact", chat=CHAT))["reason"] == "nothing_to_compact"
     assert calls[0] == (USER, CHAT, "skynet-model")
-
-
-# --- Approvals and questions ---
 
 
 async def waiting_approval(world: World, phone: FakePhone) -> dict[str, Any]:
@@ -1206,9 +1195,6 @@ async def test_the_subagent_of_a_request_reaches_the_phone(world: World) -> None
     assert events[-1]["approval"]["subagent"]["name"] == "Tester"
 
 
-# --- The log ---
-
-
 async def test_a_repeat_does_not_run_again_after_a_restart(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     """The first result comes again, a changed text is refused, and after a restart in the middle nothing runs."""
     phone = await world.phone()
@@ -1254,9 +1240,6 @@ async def test_the_log_ends_also_after_an_error(world: World, caplog: pytest.Log
     assert (row.result, row.reason) == ("failed", "error")
     assert MARKER not in caplog.text
     assert MARKER not in repr([vars(item) for item in world.rows(RemoteControlCommandModel)])
-
-
-# --- Removal and sign-out ---
 
 
 async def test_a_removed_phone_loses_everything_at_once(world: World) -> None:
@@ -1353,9 +1336,6 @@ async def test_disconnect_now_holds_the_phone_off(world: World) -> None:
     await asyncio.sleep(0.1)
     assert world.relay.posted[phone.id].empty()
     assert len(world.rows(RemoteControlPhoneModel)) == 1
-
-
-# --- A relay that is not trusted, and a network that breaks ---
 
 
 async def test_a_short_break_keeps_the_session(world: World) -> None:
@@ -1461,9 +1441,6 @@ async def test_a_bad_answer_of_a_handler_is_a_failure(world: World) -> None:
     assert (await phone.ask("chats.list"))["code"] == "ok"
 
 
-# --- Follow ---
-
-
 async def test_a_phone_continues_after_an_event(world: World) -> None:
     """After a new session the events continue after the last id. An id of an older start gives a snapshot."""
     phone = await world.phone()
@@ -1564,9 +1541,6 @@ def test_a_card_hides_nothing() -> None:
     assert requests.approval_of("t", ("", ""), {**card, "id": "a b"}) is None
     huge = {"request_id": "q", "questions": [{"id": "1", "question": "x" * 19_000, "options": []}] * 20}
     assert requests.questions_of("t", huge) is None
-
-
-# --- Pairing ---
 
 
 async def start_pairing(world: World) -> tuple[dict[str, Any], str]:
@@ -1721,9 +1695,6 @@ async def test_a_pairing_needs_phone_control(world: World) -> None:
     assert world.rows(RemoteControlPhoneModel) == []
 
 
-# --- The direct connection ---
-
-
 class FakeConnection:
     """The part of ``DirectConnection`` that the bridge uses."""
 
@@ -1782,6 +1753,12 @@ async def test_one_command_id_over_both_routes_runs_one_time(world: World) -> No
     connection, serving = await direct(world, phone)
     again = await phone.ask("chats.send", body, command_id=command_id, chat=CHAT)
     assert (again["repeated"], again["body"], len(world.calls)) == (True, first["body"], 1)
+    # With an old list of removed phones, no command runs on this route.
+    fresh, world.bridge.relay.list_at = world.bridge.relay.list_at, None
+    old = await phone.ask("limits.read", command_id=b"e" * 16)
+    assert old["code"] == "server_needed"
+    world.bridge.relay.list_at = fresh
+    assert (await phone.ask("limits.read", command_id=b"e" * 16))["code"] == "ok"
     await on_thread(policy.remove_phone, world.engine, USER, phone.id)
     await on_thread(world.bridge.limits_changed)
     assert connection.is_closed

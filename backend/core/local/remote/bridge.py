@@ -58,7 +58,7 @@ from .relay import (
     SessionWanted,
     Transport,
 )
-from .topics import Topics
+from .topics import Topics, approved_folder
 from .turns import LiveTurn, LiveTurns, TurnSettings, live_turns
 
 logger = logging.getLogger(__name__)
@@ -209,10 +209,9 @@ class Bridge:
         self._chats.topics = self._topics
         self._commands = {name: run for handler in self.handlers.values() for name, run in handler.commands().items()}
         self._topics.settings_of = self._settings_of
+        self._topics.limits_now = lambda: self._limits
         self._topics.snapshot_fields = self._snapshot_fields
         self._topics.after_turn = self._after_turn
-
-    # --- Start and stop ---
 
     def attach_agent(self, routes: AgentRoutes) -> None:
         """Get the functions of the chat routes.
@@ -467,8 +466,6 @@ class Bridge:
         task.add_done_callback(self._tasks.discard)
         return task
 
-    # --- Facts from memory ---
-
     def _paired(self, phone_id: str) -> PairedPhone | None:
         """Return a phone that is paired now.
 
@@ -577,8 +574,6 @@ class Bridge:
             "session_approval": limits.session_approval,
         }
 
-    # --- The turns ---
-
     def _find_folder(self, chat_id: str) -> tuple[str, str]:
         """Find the approved folder that holds the folder of a chat. It runs in a worker thread.
 
@@ -592,12 +587,8 @@ class Bridge:
         with Session(self._engine) as session:
             row = session.get(AgentConversationModel, chat_id)
             folders = chat_folders(row) if row is not None else []
-        if limits is None or not folders:
-            return "", ""
-        for folder in limits.folders:
-            if policy._holds(folder.path, folders[0]):
-                return folder.id, _folder_name(folder)
-        return "", ""
+        folder = approved_folder(limits, folders[0]) if limits is not None and folders else None
+        return (folder.id, _folder_name(folder)) if folder is not None else ("", "")
 
     def _name_card(self, turn: LiveTurn, event: dict[str, Any]) -> dict[str, Any]:
         """Let the handler of the tasks name the subagent of a request.
@@ -657,8 +648,6 @@ class Bridge:
         for handler in self.handlers.values():
             found.update(handler.snapshot_fields(chat_id, messages, running))
         return found
-
-    # --- Sessions ---
 
     def _open_link(self, phone_id: str, link: PhoneLink) -> None:
         """Send the hello of a new session. The session that is open stays until the phone signed.
@@ -724,6 +713,10 @@ class Bridge:
             if error.code in (Code.CLOSED, Code.EXPIRED, Code.REMOVED):
                 session.end()
         else:
+            if route_name == "direct" and not self._has_fresh_list():
+                # Not in the log, so the same command works after the next list.
+                session.send_result(command.command_id, command.type, Result(Code.SERVER_NEEDED))
+                return
             self._take_command(phone, session, command)
 
     def _finish_handshake(self, phone_id: str, phone: _Phone, route_name: Route, text: str) -> None:
@@ -861,8 +854,6 @@ class Bridge:
 
         if self._loop is not None:
             self._loop.call_soon_threadsafe(push)
-
-    # --- Commands ---
 
     def _take_command(self, phone: _Phone, session: PhoneSession, command: Command) -> None:
         """Start the work of a command in its own task.
@@ -1096,8 +1087,6 @@ class Bridge:
             self._recheck(context, mode)
             yield
 
-    # --- RelayHost ---
-
     async def phones_removed(self, phone_ids: Sequence[str]) -> None:
         """Remove phones that a person removed on the web.
 
@@ -1152,8 +1141,6 @@ class Bridge:
         """Offer an open pairing again after a new connection."""
         if self.relay.state == "online":
             self.pairings.reopen()
-
-    # --- Pairing ---
 
     def on_loop(self, call: Callable[..., Any], *arguments: Any) -> Any:
         """Run a function on the event loop of the bridge, from the thread of a route.
@@ -1215,8 +1202,6 @@ class Bridge:
 
         self._run(refresh())
 
-    # --- DirectHost (SKY-1742) ---
-
     def is_allowed(self) -> bool:
         """Tell if a direct connection may exist now. It answers from memory.
 
@@ -1228,9 +1213,12 @@ class Bridge:
         limits = self._limits
         if self._loop is None or limits is None or not limits.enabled or "route" not in limits.groups:
             return False
+        return self._has_fresh_list() and bool(limits.phones) and bool(self._account)
+
+    def _has_fresh_list(self) -> bool:
+        """Tell whether the last list of removed phones is younger than 24 hours."""
         listed = self.relay.list_at
-        fresh = listed is not None and time.monotonic() - listed < REMOVED_LIST_SECONDS
-        return fresh and bool(limits.phones) and bool(self._account)
+        return listed is not None and time.monotonic() - listed < REMOVED_LIST_SECONDS
 
     def paired_phones(self) -> list[PairedPhone]:
         """Return the phones that are paired now. It answers from memory, and is empty while phone control is off."""
