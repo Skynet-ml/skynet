@@ -85,6 +85,8 @@ from ...local.chat_providers.registry import is_host_cli_model
 from ...local.chat_providers.registry import resolve as resolve_host_cli
 from ...local.cli_accounts import AccountError, account_env
 from ...local.cli_busy import CliUpdatingError
+from ...local.installed_plugins import CLAUDE as CLAUDE_PLUGINS
+from ...local.installed_plugins import installed_plugins
 from ...local.managed_models import HOSTED_INFERENCE_KEY
 from ...local.picked_folders import folder_refusal, is_picked, record_picked
 from ...models import ModelConfig
@@ -2237,6 +2239,30 @@ class _ApprovalGatedTool:
         # The snapshot's ``repo_branch`` is the pinned commit when there is one, and a branch write clears it.
         if branch is not None and str(branch).strip() != str(current.get("repo_branch") or ""):
             self._authoring_flag.source_changed = True
+
+
+def _with_plugin_skills(skills: list[Skill]) -> list[Skill]:
+    """Add the skills of the plugins that are on in the user's other CLIs.
+
+    Args:
+        skills: The skills of Claude Code, its plugins included.
+
+    Returns:
+        The skills, each name once; Claude Code's own win. A failed read adds nothing.
+    """
+    try:
+        plugins = installed_plugins()
+    except Exception as error:
+        logger.warning("The skills of the plugins cannot be read: %s", type(error).__name__)
+        return skills
+    by_name = {skill.name: skill for skill in skills}
+    for plugin in plugins:
+        for copy in plugin.copies:
+            if copy.enabled and copy.slug != CLAUDE_PLUGINS[0]:
+                for file in copy.skills:
+                    if file.skill.model_invocable:
+                        by_name.setdefault(file.skill.name, file.skill)
+    return list(by_name.values())
 
 
 def _never_ask(tool_name: str, trust_mode: TrustMode) -> bool:
@@ -7385,7 +7411,11 @@ async def _drive_generalist_agent(
         # Every screen of a stored chat gets the account's MCP connectors, as runs do (SKY-1242).
         account_connectors = (
             await account_connector_tools(
-                feedback_target.engine, feedback_target.username, feedback_target.conversation_id
+                feedback_target.engine,
+                feedback_target.username,
+                feedback_target.conversation_id,
+                # A CLI loads the MCP servers of its plugins itself, so they must not come twice.
+                **({"plugins": False} if cli_model else {}),
             )
             if feedback_target is not None
             else ConnectorToolset()
@@ -7524,6 +7554,9 @@ async def _drive_generalist_agent(
             if settings.local_mode and screen is None
             else web_skills
         )
+        if settings.local_mode and screen is None and not cli_model:
+            # A CLI loads the skills of its own plugins; Skynet's own agent takes them from every CLI.
+            found_skills = await asyncio.to_thread(_with_plugin_skills, found_skills)
         skills = listed_skills(found_skills)
         if skills:
             dspy_tools.append(

@@ -359,7 +359,7 @@ def raise_gateway_stop(route: Mapping[str, Any]) -> None:
 
 
 class AccountConnector(NamedTuple):
-    """One of the account's MCP connections, as the run sees it: no token, no URL."""
+    """One of the account's MCP connections, as the run sees it: no token."""
 
     id: str
     enabled: bool
@@ -368,6 +368,8 @@ class AccountConnector(NamedTuple):
     title: str = ""
     kind: str = KIND_REMOTE
     preset: str | None = None
+    # Only tells which server of this Mac is the same one; the run never gets it.
+    server_url: str = ""
 
 
 # The hosted MCP proxy's reasons for a connection the user must sign in to again.
@@ -1804,6 +1806,7 @@ class ModelGateway:
                     title=str(row.get("title") or ""),
                     kind=str(row.get("kind") or KIND_REMOTE),
                     preset=row["preset"] if isinstance(row.get("preset"), str) else None,
+                    server_url=str(row.get("server_url") or ""),
                 )
                 for row in rows
                 if isinstance(row.get("name"), str)
@@ -1837,8 +1840,10 @@ class ModelGateway:
             if record.enabled and record.status in (STATUS_CONNECTED, STATUS_NEEDS_AUTH)
         ]
         if settings.local_mode:
-            # An account connection keeps its name; a local server with the same name stays out.
-            names += [name for name in local_mcp.get_manager().run_server_names() if name not in account]
+            # An account connection wins over a local server with the same name or, once connected, the same URL.
+            urls = [record.server_url for record in account.values() if record.status == STATUS_CONNECTED]
+            local_names = local_mcp.get_manager().run_server_names(account_urls=urls)
+            names += [name for name in local_names if name not in account]
         return names
 
     def _approval_gate(

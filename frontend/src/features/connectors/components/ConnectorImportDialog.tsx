@@ -52,6 +52,7 @@ import { useSettingsActions } from "@/features/settings";
 import { DatasetPreviewPanel } from "@/features/datasets";
 import { BROWSE_CARET_CLASS, BROWSE_LIST_CLASS, BROWSE_ROW_CLASS } from "./browse-list";
 import { providerMeta } from "./providers";
+import { ReconnectIcon } from "@/shared/ui/reconnect-icon";
 import { SearchInput } from "@/shared/ui/search-input";
 import { TOUCH_FIELD } from "@/shared/ui/touch";
 import { TooltipButton } from "@/shared/ui/tooltip-button";
@@ -141,6 +142,7 @@ export function ImportFailureNotice({
       <span className="min-w-0 flex-1">{failure.message}</span>
       {failure.reconnect && (
         <Button size="sm" variant="outline" onClick={onReconnect}>
+          <ReconnectIcon />
           {msg("connector_import.reconnect")}
         </Button>
       )}
@@ -555,6 +557,7 @@ export function ConnectorImportDialog({
             </div>
 
             <SearchInput
+              onClear={() => setQuery("")}
               dir="ltr"
               autoFocus
               placeholder={msg("connector_import.search_placeholder")}

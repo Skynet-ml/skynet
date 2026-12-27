@@ -1,3 +1,5 @@
+import type { LocalMcpApproval } from "@/shared/lib/api";
+
 /** Stands for a value that is not shown. It has no quotes, so a real "•••" argument looks different. */
 const HIDDEN = "•••";
 
@@ -101,6 +103,20 @@ function shownWord(word: string): Shown {
   if (!word.startsWith("-") || /^(--?|-[a-z]|--[a-z][a-z-]{0,31})$/i.test(word)) return plain(word);
   // A short flag can have its value attached, as in "-pVALUE".
   return DOCKER_FLAGS.has(word) ? plain(word) : masked(/^-[a-z]/i.exec(word)?.[0]);
+}
+
+/**
+ * What the user approves for a plugin's server, one text for each part, with no value of a variable.
+ *
+ * Nothing else is hidden: a script or a flag's value must not hide behind dots as in the list.
+ */
+export function shownApproval(approval: LocalMcpApproval): Array<[keyof LocalMcpApproval, string]> {
+  return (Object.entries(approval) as Array<[keyof LocalMcpApproval, string[]]>).map(
+    ([part, words]) => [
+      part,
+      words.map((word) => quote(word) + (part === "values" ? `=${HIDDEN}` : "")).join(" "),
+    ],
+  );
 }
 
 /**

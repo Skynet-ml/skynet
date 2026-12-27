@@ -14,6 +14,7 @@ import type {
 } from "@/shared/types/api";
 import type { DataMode, OptimizerCatalogResponse } from "@/shared/types/unified-run";
 import { formatMsg, msg } from "@/shared/lib/messages";
+import { queueLogo } from "@/shared/lib/logo-queue";
 import { forgetOAuthReturn } from "@/shared/lib/oauth-return";
 import { I18N_KEY, tI18n } from "@/shared/lib/i18n";
 import { reportHandledError } from "@/shared/lib/report-error";
@@ -1330,6 +1331,174 @@ export function restoreLocalSkillCopy(id: string, approved?: string) {
     `/local/skills-sync/copies/${encodeURIComponent(id)}/restore`,
     { method: "POST", body: JSON.stringify({ approved }) },
   );
+}
+
+/** A skill of one or more CLIs on this Mac; each source is a `ProviderLogo` slug and the CLI's name. */
+export interface InstalledSkill {
+  id: string;
+  name: string;
+  description: string;
+  path: string;
+  sources: Array<{ slug: string; name: string }>;
+  enabled: boolean;
+  /** False for a skill that the user cannot turn off, such as one from a company policy. */
+  editable: boolean;
+  /** False for a skill that belongs to a plugin or a CLI, not to the user. */
+  deletable: boolean;
+}
+
+/** List the skills of every CLI on this Mac. */
+export function getInstalledSkills() {
+  return request<{ skills: InstalledSkill[] }>("/local/skills/installed").then((r) => r.skills);
+}
+
+/** List the files of one skill, its own Markdown file first. */
+export function getInstalledSkillFiles(id: string) {
+  return request<{ files: string[] }>(`/local/skills/installed/${id}`).then((r) => r.files);
+}
+
+/** Read one file of a skill; null when it is not text or is too large to show. `raw` keeps the whole file text. */
+export function getInstalledSkillFile(id: string, path: string, raw = false) {
+  return request<{ text: string | null }>(
+    `/local/skills/installed/${id}/file?path=${encodeURIComponent(path)}&raw=${raw}`,
+  ).then((r) => r.text);
+}
+
+/** Turn a skill on or off in every CLI that has it. */
+export function setInstalledSkillEnabled(id: string, value: boolean) {
+  return request<{ enabled: boolean }>(`/local/skills/installed/${id}/enabled?value=${value}`, {
+    method: "PUT",
+  });
+}
+
+/** Move a skill to the Trash. */
+export function deleteInstalledSkill(id: string) {
+  return request<{ deleted: boolean }>(`/local/skills/installed/${id}`, { method: "DELETE" });
+}
+
+/** Open a skill in the user's editor, or show it in Finder. */
+export function openInstalledSkill(id: string, reveal: boolean) {
+  return request<{ opened: boolean }>(`/local/skills/installed/${id}/open?reveal=${reveal}`, {
+    method: "POST",
+  }).then((r) => r.opened);
+}
+
+/** One copy of a plugin: the CLI that has it (`slug` is a `ProviderLogo` slug) and what the user can do with it. */
+export interface PluginCopy {
+  id: string;
+  slug: string;
+  cli: string;
+  marketplace: string | null;
+  version: string | null;
+  enabled: boolean;
+  can_switch: boolean;
+  can_uninstall: boolean;
+}
+
+/** A skill of a plugin; the installed-skill file and open routes take its id. */
+export type PluginSkill = Pick<InstalledSkill, "id" | "name" | "description" | "sources">;
+
+/** An MCP server that a plugin brings, with the name that the plugin gives it. */
+export interface PluginServer {
+  name: string;
+  type: "http" | "stdio";
+  address: string | null;
+}
+
+/** A plugin of one or more CLIs on this Mac; it is on when one of its copies is on. */
+export interface InstalledPlugin {
+  id: string;
+  name: string;
+  description: string;
+  author: string | null;
+  has_logo: boolean;
+  enabled: boolean;
+  copies: PluginCopy[];
+  skills: PluginSkill[];
+  servers: PluginServer[];
+}
+
+/** One place that a directory plugin can come from, and the CLI that it installs in. */
+export interface PluginOffer {
+  id: string;
+  slug: string;
+  cli: string;
+  marketplace: string;
+}
+
+/** A plugin of the user's marketplaces that is not on this Mac yet. */
+export interface PluginDirectoryEntry {
+  id: string;
+  name: string;
+  description: string;
+  author: string | null;
+  category: string | null;
+  homepage: string | null;
+  has_logo: boolean;
+  offers: PluginOffer[];
+}
+
+const pluginPath = (id: string) => `/local/plugins/${encodeURIComponent(id)}`;
+const copyParam = (copy?: string) => (copy ? `copy=${encodeURIComponent(copy)}` : "");
+
+/** List the plugins of every CLI on this Mac. */
+export function getInstalledPlugins() {
+  return request<{ plugins: InstalledPlugin[] }>("/local/plugins").then((r) => r.plugins);
+}
+
+/** Turn a plugin on or off in every CLI that has it, or in the CLI of one copy. */
+export function setInstalledPluginEnabled(id: string, value: boolean, copy?: string) {
+  return request<InstalledPlugin>(`${pluginPath(id)}/enabled?value=${value}&${copyParam(copy)}`, {
+    method: "PUT",
+  });
+}
+
+/** Uninstall every copy of a plugin, or one copy. Null when no copy is left. */
+export function uninstallPlugin(id: string, copy?: string) {
+  return request<{ plugin: InstalledPlugin | null }>(`${pluginPath(id)}?${copyParam(copy)}`, {
+    method: "DELETE",
+  }).then((r) => r.plugin);
+}
+
+/** List the plugins that the CLIs on this Mac can install from their marketplaces. */
+export function getPluginDirectory() {
+  return request<{ plugins: PluginDirectoryEntry[] }>("/local/plugins/directory").then(
+    (r) => r.plugins,
+  );
+}
+
+/** Install a directory plugin from each of the named offers. */
+export function installPlugin(id: string, offers: string[]) {
+  return request<InstalledPlugin>(`/local/plugins/directory/${encodeURIComponent(id)}/install`, {
+    method: "POST",
+    body: JSON.stringify({ offers }),
+  });
+}
+
+/** Add a plugin marketplace to one CLI, and get the new directory. */
+export function addPluginMarketplace(source: string, slug: "claude-code" | "codex") {
+  return request<{ plugins: PluginDirectoryEntry[] }>("/local/plugins/marketplaces", {
+    method: "POST",
+    body: JSON.stringify({ source, slug }),
+  }).then((r) => r.plugins);
+}
+
+const pluginLogos = new Map<string, Promise<string | null>>();
+
+/** Read a plugin's logo as an object URL, one time per theme; null when it has none. An `<img>` cannot send the sign-in. */
+export function getPluginLogo(id: string, dark: boolean, directory: boolean) {
+  const path = `/local/plugins/${directory ? "directory/" : ""}${encodeURIComponent(id)}/logo?dark=${dark}`;
+  const started = pluginLogos.get(path);
+  if (started) return started;
+  const load = queueLogo(() => fetchWithAuthRetry(apiUrl(path), {}))
+    .then(async (res) => (res.ok ? URL.createObjectURL(await res.blob()) : null))
+    .catch(() => null)
+    .then((url) => {
+      if (!url) pluginLogos.delete(path);
+      return url;
+    });
+  pluginLogos.set(path, load);
+  return load;
 }
 
 /**
@@ -4170,6 +4339,11 @@ export function deleteMcpConnection(id: string, source?: ApiSource) {
   return request<void>(`/mcp/connections/${encodeURIComponent(id)}`, { method: "DELETE" }, source);
 }
 
+/** What a plugin's server runs and which values go where; a part that it does not have is left out. */
+export type LocalMcpApproval = Partial<
+  Record<"command" | "headers_helper" | "cwd" | "url" | "environment" | "values", string[]>
+>;
+
 /** One MCP server that the Mac app runs itself (``GET /local/mcp/servers``); never a secret. */
 export interface LocalMcpServer {
   name: string;
@@ -4182,6 +4356,15 @@ export interface LocalMcpServer {
   enabled: boolean;
   /** The CLI on this Mac that the server came from, or null for one the user added. */
   source?: string | null;
+  /** The plugin that brings the server, and the server's name in it; null for the user's own. */
+  plugin?: string | null;
+  plugin_server?: string | null;
+  /** Names what a plugin's server runs now; "turn on" sends it, so it is for the command that the user saw. */
+  plugin_revision?: string | null;
+  /** The user did not approve yet what the plugin's server runs, so it is off until the user turns it on. */
+  waits_for_user?: boolean;
+  /** What the user approves with "turn on"; only for a server that waits. */
+  approval?: LocalMcpApproval | null;
   /** The variables or headers whose values the Keychain holds. */
   secret_names?: string[];
   bearer_token_env_var?: string | null;
@@ -4280,7 +4463,11 @@ export function addLocalMcpServer(body: LocalMcpServerInput) {
 /** Replace some fields of one local server; ``tool_approvals`` replaces the whole map. */
 export function updateLocalMcpServer(
   name: string,
-  patch: { enabled?: boolean; tool_approvals?: Record<string, McpToolApproval> },
+  patch: {
+    enabled?: boolean;
+    plugin_revision?: string | null;
+    tool_approvals?: Record<string, McpToolApproval>;
+  },
 ) {
   return request<LocalMcpServer>(localMcpPath(name), {
     method: "PATCH",
