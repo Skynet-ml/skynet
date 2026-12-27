@@ -83,6 +83,7 @@ from ...storage.models import (
     JobModel,
     LogEntryModel,
     McpCallApprovalModel,
+    MobileDeviceModel,
     NotificationModel,
     NotificationPreferenceModel,
     ProgressEventModel,
@@ -174,6 +175,14 @@ def _seed_user_data(engine: Any, username: str, stripe_id: str) -> None:
                     endpoint=f"https://fcm.googleapis.com/fcm/send/secret-{username}",
                     p256dh="p256dh-key",
                     auth="auth-secret",
+                ),
+                MobileDeviceModel(
+                    username=username,
+                    token=f"feed{username.encode().hex()}",
+                    environment="production",
+                    locale="de",
+                    app_version="1.0.0",
+                    link_id=f"dl_{username[:30]}",
                 ),
                 SlackConnectionModel(
                     username=username,
@@ -1646,9 +1655,19 @@ def test_export_includes_channels_and_connectors_without_secrets(harness: Simple
     assert body["export_format"] == "skynet-account-export/v2"
     assert [item["title"] for item in body["notifications"]] == ["Run finished"]
     assert body["push_subscriptions"][0]["push_service"] == "fcm.googleapis.com"
+    device = body["mobile_devices"][0]
+    assert (len(body["mobile_devices"]), device["locale"], device["environment"]) == (1, "de", "production")
+    assert "token" not in device
     assert body["slack"]["team_name"] == "NOVA"
     assert body["connectors"][0]["account_label"] == "octocat"
-    for secret in ("secret-", "auth-secret", "p256dh-key", "encrypted-bot-token", "encrypted-token"):
+    for secret in (
+        "secret-",
+        "auth-secret",
+        "p256dh-key",
+        f"feed{_EMAIL.encode().hex()}",
+        "encrypted-bot-token",
+        "encrypted-token",
+    ):
         assert secret not in raw
 
 
@@ -1708,7 +1727,13 @@ def test_delete_removes_channels_and_connectors(harness: SimpleNamespace) -> Non
     """
     assert harness.client.post("/account/delete").status_code == 200
     with Session(harness.engine) as session:
-        for model in (NotificationModel, PushSubscriptionModel, SlackConnectionModel, UserConnectorModel):
+        for model in (
+            NotificationModel,
+            PushSubscriptionModel,
+            MobileDeviceModel,
+            SlackConnectionModel,
+            UserConnectorModel,
+        ):
             owners = set(session.scalars(select(model.username)))
             assert _EMAIL not in owners
             assert _OTHER in owners

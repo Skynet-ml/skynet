@@ -375,7 +375,7 @@ def create_wizard_router() -> APIRouter:
                 (blank text, bad split sum, malformed model dict, an
                 optimizer that does not fit the data mode,
                 blank workspace code, etc.); 403 when a phone sends a model
-                key or endpoint.
+                key, an endpoint or a staged dataset.
         """
         supplied = req.model_dump(by_alias=True, exclude_unset=True)
         patch: dict[str, Any] = {}

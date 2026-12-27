@@ -38,6 +38,7 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/billing/wallet"),
         # Cloud chat.
         ("POST", "/optimizations/generalist-agent"),
+        ("GET", "/optimizations/generalist-agent/turns/{turn_id}/events"),
         ("POST", "/optimizations/generalist-agent/compact"),
         ("POST", "/optimizations/generalist-agent/confirm"),
         ("POST", "/optimizations/generalist-agent/input"),
@@ -67,7 +68,7 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("GET", "/wizard/setup-draft/review"),
         ("POST", "/wizard/setup-draft/submit"),
         ("POST", "/agent/optimization/start"),
-        # The setup agent's write tool. It stores nothing: the phone saves the patch with the draft.
+        # The setup agent's write tool. The chat's turn saves its patch in the draft (``phone_turn``).
         ("POST", "/wizard/update"),
         # A phone gets only the person's own datasets.
         ("GET", "/datasets/library"),
@@ -99,6 +100,9 @@ PHONE_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/notifications/{notification_id}/read"),
         ("DELETE", "/notifications/{notification_id}"),
         ("DELETE", "/notifications"),
+        # The phone registers itself for push (SKY-1737).
+        ("PUT", "/notifications/push/devices"),
+        ("DELETE", "/notifications/push/devices"),
         ("GET", "/account/notification-preferences"),
         ("PATCH", "/account/notification-preferences"),
         # Account. The delete also needs a fresh email code and the second factor.
