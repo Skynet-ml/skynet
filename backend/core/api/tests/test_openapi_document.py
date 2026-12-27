@@ -45,3 +45,19 @@ async def test_the_full_document_is_built_one_time_and_not_on_the_event_loop(app
     assert on_loop == [False]
     assert full.json() == again.json() == app.openapi()
     assert [public.status_code, head.status_code] == [200, 200]
+
+
+def test_the_setup_submit_takes_no_user_and_needs_a_key(app_client) -> None:
+    """The document shows clients that the run's owner is the session and that a submit has a dedup key.
+
+    Args:
+        app_client: The real app with patched dependencies.
+    """
+    document = app_client[0].app.openapi()
+    assert "get" in document["paths"]["/wizard/setup-draft/review"]
+    submit = document["paths"]["/wizard/setup-draft/submit"]["post"]
+    keys = [item["required"] for item in submit["parameters"] if item["name"] == "Idempotency-Key"]
+    assert keys == [True]
+    body = document["components"]["schemas"]["SetupSubmitRequest"]
+    assert "username" not in body["properties"]
+    assert body["additionalProperties"] is False
