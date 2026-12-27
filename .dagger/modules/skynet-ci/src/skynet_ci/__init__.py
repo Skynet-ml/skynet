@@ -844,15 +844,28 @@ class SkynetCi:
     @function
     @check
     async def ios_core(self) -> None:
-        """Run the tests of the iPhone app's core package. The app itself builds only on a Mac: ``just ios-check``."""
-        await (
+        """Run the package tests of the iPhone app that need no Mac. The app itself builds only on a Mac: ``just ios-check``."""
+        # Git ignores the generated constants, and the Swift image has no Python.
+        tokens = (
+            core()
+            .container()
+            .from_(PYTHON_IMAGE)
+            .with_workdir("/src")
+            .with_directory("/src", self.source, include=["design", "scripts", "frontend/src/app/globals.css"])
+            .with_exec(["python", "scripts/generate_design_tokens.py"])
+            .directory("/src/ios/Packages/SkynetUI/Sources/SkynetUI/Generated")
+        )
+        # The SkynetUI tests look for the fonts in ios/App.
+        packages = (
             core()
             .container()
             .from_(SWIFT_IMAGE)
-            .with_workdir("/src/SkynetCore")
-            .with_directory("/src", self.source.directory("ios/Packages"))
-            .with_exec(["swift", "test"])
-            .sync()
+            .with_directory("/src/ios", self.source.directory("ios"))
+            .with_directory("/src/ios/Packages/SkynetUI/Sources/SkynetUI/Generated", tokens)
+        )
+        await _sync_all(
+            packages.with_workdir("/src/ios/Packages/SkynetCore").with_exec(["swift", "test"]),
+            packages.with_workdir("/src/ios/Packages/SkynetUI").with_exec(["swift", "test"]),
         )
 
     @function
@@ -943,7 +956,7 @@ class SkynetCi:
     @function
     @check
     async def locale_drift(self) -> None:
-        """Verify that the generated i18n artefacts match the catalog."""
+        """Verify that the i18n artefacts match the catalog and the design tokens match the web CSS."""
         await (
             core()
             .container()
@@ -953,5 +966,6 @@ class SkynetCi:
             .with_workdir("/src")
             .with_directory("/src", self.source)
             .with_exec(["python", "scripts/generate_i18n.py", "--check"])
+            .with_exec(["python", "scripts/generate_design_tokens.py", "--check"])
             .sync()
         )
