@@ -6,8 +6,11 @@ enum ComputerText {
     /// A path, always left to right.
     static func path(_ text: String) -> String { leftToRight(marked(text)) }
 
-    /// A name, with the direction of its own first letter.
-    static func name(_ text: String) -> String { "\u{2068}" + marked(text) + "\u{2069}" }
+    /// A name or a sentence, with the direction of its own first letter. The joiners and the
+    /// variation selectors stay, because Persian words and emoji need them.
+    static func name(_ text: String) -> String {
+        "\u{2068}" + marked(text) { isHidden($0) && !isJoiner($0) } + "\u{2069}"
+    }
 
     /// A command, always left to right. Each line has its own mark at the end, so that a wrapped
     /// line does not look like a second command.
@@ -26,10 +29,12 @@ enum ComputerText {
         command.unicodeScalars.contains { $0 != "\n" && $0 != "\t" && isHidden($0) }
     }
 
-    private static func marked(_ text: String) -> String {
+    private static func marked(
+        _ text: String, isMarked: (Unicode.Scalar) -> Bool = isHidden
+    ) -> String {
         var result = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {
-            if isHidden(scalar) {
+            if isMarked(scalar) {
                 let code = String(scalar.value, radix: 16, uppercase: true)
                 let zeros = String(repeating: "0", count: max(0, 4 - code.count))
                 result.append(contentsOf: "⟨U+\(zeros)\(code)⟩".unicodeScalars)
@@ -50,6 +55,13 @@ enum ComputerText {
         default:
             // The braille blank looks like a space, but it is a symbol.
             return properties.isDefaultIgnorableCodePoint || properties.isVariationSelector || scalar.value == 0x2800
+        }
+    }
+
+    private static func isJoiner(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x200C, 0x200D, 0xFE00...0xFE0F: true
+        default: false
         }
     }
 

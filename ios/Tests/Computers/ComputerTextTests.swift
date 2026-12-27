@@ -29,7 +29,8 @@ struct ComputerTextTests {
         let mark = "⟨U+" + String(repeating: "0", count: max(0, 4 - code.count)) + code + "⟩"
         #expect(ComputerText.command(command) == "\u{2066}rm \(mark)x\u{2069}")
         #expect(ComputerText.path(command) == "\u{2066}rm \(mark)x\u{2069}")
-        #expect(ComputerText.name(command) == "\u{2068}rm \(mark)x\u{2069}")
+        let isJoiner = [0x200C, 0x200D, 0xFE00, 0xFE0F].contains(value)
+        #expect(ComputerText.name(command) == "\u{2068}" + (isJoiner ? command : "rm \(mark)x") + "\u{2069}")
         #expect(ComputerText.hasMarks(command))
         #expect(approval(command).shownCommand?.contains(mark) == true)
     }
