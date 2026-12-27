@@ -16,6 +16,7 @@ struct RunSetupEntry: Identifiable {
 /// The run setup of the signed-in person, over the tabs. A started run opens in the Runs tab.
 struct RunSetupCover: View {
     @State private var model: RunSetupScreenModel
+    @State private var sheet: GitHubSheet
     private let session: AppSession
     private let onClose: () -> Void
 
@@ -27,20 +28,23 @@ struct RunSetupCover: View {
         }
         self.session = session
         self.onClose = onClose
+        let sheet = GitHubSheet()
+        _sheet = State(initialValue: sheet)
         _model = State(initialValue: RunSetupScreenModel(
-            connection: session.setupConnection, callback: callback, sheet: GitHubSheet(),
+            connection: session.setupConnection, callback: callback, sheet: sheet,
             chat: RunSetupChatStore(pages: ChatPages.of(session)), starts: starts,
             conversationID: entry.conversationID, opensChat: entry.opensChat))
     }
 
     var body: some View {
         RunSetupView(
-            model: model, balance: session.balance, keys: session.keys, onClose: onClose,
+            model: model, session: session, onClose: onClose,
             onOpenRun: { id in
                 onClose()
                 session.openRun(id)
             }
         )
+        .closesForNewScreen(sheet.isOpen)
         // The chat's list of repositories can connect GitHub too.
         .environment(\.setupConnection, session.setupConnection)
     }

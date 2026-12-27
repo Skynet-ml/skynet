@@ -21,6 +21,7 @@ struct GitHubConnectButton: View {
     let onConnected: () async -> Void
     @Environment(\.setupConnection) private var connection
     @State private var store: GitHubConnectStore?
+    @State private var sheet = GitHubSheet()
 
     var body: some View {
         VStack(alignment: .leading, spacing: SpacingTokens.sm) {
@@ -36,13 +37,14 @@ struct GitHubConnectButton: View {
                 }
             }
         }
+        .closesForNewScreen(sheet.isOpen)
     }
 
     private func run(_ work: @escaping @MainActor (GitHubConnectModel) async -> Void) {
         guard let connection, let callback = GitHubCallback(urlScheme: AppConfiguration.current.urlScheme)
         else { return }
         let store = store ?? GitHubConnectStore(
-            GitHubConnectModel(connection: connection, callback: callback, sheet: GitHubSheet()))
+            GitHubConnectModel(connection: connection, callback: callback, sheet: sheet))
         self.store = store
         Task {
             await work(store.model)

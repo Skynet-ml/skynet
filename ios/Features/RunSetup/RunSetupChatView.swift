@@ -8,12 +8,12 @@ struct RunSetupChatView: View {
     let store: RunSetupChatStore
     let state: RunSetupFlow.State
     let flow: RunSetupFlow
-    let balance: BalanceModel
+    let session: AppSession
 
     var body: some View {
         VStack(spacing: 0) {
             if let page = store.page {
-                ChatPageView(page: page, balance: balance)
+                ChatPageView(page: page, session: session)
                     // Another chat at the same place starts its own work.
                     .id(page)
                     .onChange(of: page.chat.page, initial: true) { follow(page) }

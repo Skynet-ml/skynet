@@ -74,6 +74,7 @@ final class ChatPages {
     private let client: ChatClient
     private let keys: ProviderKeysModel?
     private let account: SessionAccount?
+    private let onTurnAccepted: () -> Void
     private var pages: [ChatPageStore] = []
     /// The new chats of run setups. The Chat tab does not offer them as its own new chat.
     private var setupPages: Set<ChatPageStore> = []
@@ -84,10 +85,11 @@ final class ChatPages {
 
     init(
         host: URL, connection: any ChatRequestSender & EventStreamConnection, keys: ProviderKeysModel? = nil,
-        account: SessionAccount? = nil
+        account: SessionAccount? = nil, onTurnAccepted: @escaping () -> Void = {}
     ) {
         self.keys = keys
         self.account = account
+        self.onTurnAccepted = onTurnAccepted
         history = ChatHistoryClient(host: host, sender: connection)
         client = ChatClient(host: host, streams: connection, sender: connection)
     }
@@ -104,6 +106,7 @@ final class ChatPages {
     /// A new chat for a run setup. It never takes over a draft of the Chat tab.
     func newSetupChat() -> ChatPageStore {
         let page = ChatPageStore(id: nil, ChatModel(newChat: source), client: client, history: history, keys: keys)
+        page.composer.onTurnAccepted = onTurnAccepted
         pages.append(page)
         setupPages.insert(page)
         openSetup = page
@@ -134,6 +137,7 @@ final class ChatPages {
         if let page = pages.first(where: { $0.id == id && (id != nil || !setupPages.contains($0)) }) { return page }
         let page = ChatPageStore(id: id, make(), client: client, history: history, keys: keys)
         if let pick = id.flatMap({ picks[$0] }) { page.composer.restore(pick) }
+        page.composer.onTurnAccepted = onTurnAccepted
         pages.append(page)
         return page
     }
@@ -154,7 +158,8 @@ extension ChatPages {
         if let shared, shared.account == session.account { return shared }
         let host = AppConfiguration.current.apiBaseURL
         let pages = ChatPages(
-            host: host, connection: ChatRoot.connection(session, host), keys: session.keys, account: session.account)
+            host: host, connection: ChatRoot.connection(session, host), keys: session.keys, account: session.account,
+            onTurnAccepted: { [weak session] in session?.chatTurnStarted() })
         shared = pages
         return pages
     }

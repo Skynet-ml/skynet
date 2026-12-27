@@ -24,6 +24,10 @@ struct RootView: View {
             .onChange(of: scenePhase, initial: true) {
                 guard scenePhase == .active else { return }
                 Task { await model.appBecameActive() }
+                Task { await model.push.refresh() }
+            }
+            .onChange(of: connectivity.isOffline) {
+                if !connectivity.isOffline { Task { await model.push.refresh() } }
             }
     }
 
@@ -55,6 +59,8 @@ struct RootView: View {
                 TabsView(session: session, signOut: model.signOut)
                     // A new sign-in starts with new screens.
                     .id(session.account)
+                    .pushPrompt(model.push.prompt, isHeld: session.isRunSetupOpen)
+                    .closesCovers(session.openedTargets)
             }
         }
     }

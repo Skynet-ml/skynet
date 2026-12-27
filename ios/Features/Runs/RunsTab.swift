@@ -74,17 +74,21 @@ private struct RunsRoot: View {
                         .id(route)
                 }
         }
-        .fullScreenCover(item: $setup) { entry in
-            RunSetupCover(session: session, starts: starts.model, entry: entry) {
-                // Before the screen goes: what ends later is news.
-                starts.model.screenClosed()
-                setup = nil
-            }
+        .fullScreenCover(item: $setup, onDismiss: { session.isRunSetupOpen = false }) { entry in
+            RunSetupCover(session: session, starts: starts.model, entry: entry, onClose: closeSetup)
         }
+        .closesForNewScreen(Binding(get: { setup != nil }, set: { if !$0 { closeSetup() } }))
+        .onChange(of: setup?.id) { if setup != nil { session.isRunSetupOpen = true } }
         .onChange(of: RunOpener.shared.request, initial: true) {
             guard let id = RunOpener.shared.take(for: session.account) else { return }
             path = [RunRoute(id: id)]
         }
+    }
+
+    private func closeSetup() {
+        // Before the screen goes: what ends later is news.
+        starts.model.screenClosed()
+        setup = nil
     }
 }
 
@@ -96,11 +100,13 @@ private struct RunRoute: Hashable {
 private struct RunPage: View {
     @State private var store: RunDetailStore
     @State private var repeatStore: RunRepeatStore
+    private let session: AppSession
     private let onCopied: (String) -> Void
 
     init(
         runID: String, connection: SignedInRunsConnection, session: AppSession, onCopied: @escaping (String) -> Void
     ) {
+        self.session = session
         _store = State(initialValue: RunDetailStore(
             RunDetailModel(runID: runID, connection: connection, me: session.account.email)))
         _repeatStore = State(initialValue: RunRepeatStore(
@@ -108,5 +114,11 @@ private struct RunPage: View {
         self.onCopied = onCopied
     }
 
-    var body: some View { RunDetailScreen(store: store, repeatStore: repeatStore, onCopied: onCopied) }
+    var body: some View {
+        RunDetailScreen(store: store, repeatStore: repeatStore, onCopied: onCopied)
+            .notificationTarget(.run(store.model.runID), in: session)
+            .onChange(of: store.state.run?.status.isActive == true, initial: true) { _, isActive in
+                if isActive { session.activeRunOpened() }
+            }
+    }
 }

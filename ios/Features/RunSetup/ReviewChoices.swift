@@ -90,6 +90,7 @@ struct PaymentChoices: View {
         }
         SkynetButton(Localized.text("mobile.provider_keys.add"), icon: .key, kind: .secondary) { addsKey = true }
             .sheet(isPresented: $addsKey) { ProviderKeyAddView(model: keys) }
+            .closesForNewScreen($addsKey)
             .onDisappear { if tested != nil { keys.flow.closeNotice() } }
     }
 

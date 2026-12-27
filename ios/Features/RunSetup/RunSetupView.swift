@@ -6,21 +6,19 @@ import SwiftUI
 /// The run setup, from the connection to the started run.
 struct RunSetupView: View {
     @State private var model: RunSetupScreenModel
-    private let balance: BalanceModel
-    private let keys: ProviderKeysModel
+    private let session: AppSession
     private let onClose: () -> Void
     private let onOpenRun: (String) -> Void
     @Environment(\.scenePhase) private var scenePhase
 
     /// - Parameter onOpenRun: Opens the run with this id. The setup is done then.
     init(
-        model: RunSetupScreenModel, balance: BalanceModel, keys: ProviderKeysModel,
+        model: RunSetupScreenModel, session: AppSession,
         onClose: @escaping () -> Void,
         onOpenRun: @escaping (String) -> Void
     ) {
         _model = State(initialValue: model)
-        self.balance = balance
-        self.keys = keys
+        self.session = session
         self.onClose = onClose
         self.onOpenRun = onOpenRun
     }
@@ -29,7 +27,7 @@ struct RunSetupView: View {
         VStack(spacing: 0) {
             header
             if model.state.step == .goal, model.state.hasChat {
-                RunSetupChatView(store: model.chat, state: model.state, flow: model.flow, balance: balance)
+                RunSetupChatView(store: model.chat, state: model.state, flow: model.flow, session: session)
             } else {
                 ScrollView {
                     step
@@ -92,7 +90,7 @@ struct RunSetupView: View {
         case .review:
             if let state = model.review, let review = flow.review {
                 ReviewStepView(
-                    state: state, model: review, keys: keys, onAskForChange: { flow.askForChange() },
+                    state: state, model: review, keys: session.keys, onAskForChange: { flow.askForChange() },
                     onContinue: { flow.goToStart() })
             }
         case .start:

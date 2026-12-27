@@ -74,6 +74,7 @@ struct RunRepeatPart: View {
         } message: { prompt in
             Text(verbatim: Localized.setup(prompt.explanation))
         }
+        .closesForNewScreen(isAsking)
     }
 
     private var isAsking: Binding<Bool> {

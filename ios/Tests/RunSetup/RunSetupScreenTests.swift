@@ -173,6 +173,20 @@ private final class ClosedSheet: GitHubSignInSheet {
         #expect(page.composer.setup == nil)
     }
 
+    /// The app asks for notifications after the first turn. One message counts one time.
+    @Test func theFirstMessageOfASetupTellsThatATurnStarted() async throws {
+        var count = 0
+        let host = try #require(URL(string: "https://api.example.com"))
+        let pages = ChatPages(host: host, connection: ChatFakeServer(), onTurnAccepted: { count += 1 })
+        let model = try model(emptyStore(), on: RunSetupFakeServer(), pages: pages, conversationID: nil)
+        try await sendGoal(model)
+        #expect(model.state.conversationID == "chat")
+        #expect(count == 1)
+        model.chat.open("chat")
+        #expect(count == 1)
+        model.chat.leave()
+    }
+
     @Test func theChatTabCanStopTheTurnOfAClosedSetup() async throws {
         let host = try #require(URL(string: "https://api.example.com"))
         let pages = ChatPages(host: host, connection: ChatFakeServer())

@@ -112,6 +112,8 @@ public final class ChatComposer {
     /// Gives the setup of a setup chat, just before each message that starts a turn. When it throws, the message
     /// does not go: without the setup, the agent would work as if nothing was set.
     public var setup: (@MainActor (ChatModel.State) async throws -> [String: ChatJSON]?)?
+    /// The server took a turn that the person sent. Not for a message into a running turn.
+    public var onTurnAccepted: (() -> Void)?
 
     private let client: ChatClient
     private let locale: @MainActor () -> String
@@ -166,6 +168,8 @@ public final class ChatComposer {
         let turnID = UUID().uuidString.lowercased()
         let steerKey = UUID().uuidString.lowercased()
         var canHaveArrived = false
+        /// `onTurnAccepted` told about a message with the same words, which the chat then shows.
+        var isTold = false
         /// What the draft held.
         var draft: String?
         /// What it went out with. A repeat of a message that can have arrived keeps both.
@@ -457,15 +461,26 @@ public final class ChatComposer {
         where sent.conversationID != nil
             && chat.hasMessage(sent.message.text, media: sent.mediaIDs, after: sent.after)
         {
+            let isTold = unsent.contains { $0.turnID == sent.turnID && $0.isTold }
             unsent.removeAll { $0.turnID == sent.turnID }
             // A turn has the id of its message. The chat can show the message before it names the turn.
             if let found = chat.newestTurnMessage, found.text == sent.message.text, let id = found.id {
                 turnPayers["\(id)"] = sent.model?.keyName
             }
+            if !isTold { tellAccepted(sent) }
             guard sent.draft == state.text, state.files.map({ $0.stored?.id }) == sent.mediaIDs else { continue }
             emptyDraft(sent)
             if state.notice == .notConfirmed || state.notice == .newerMessages { state.notice = nil }
         }
+    }
+
+    /// One message in the chat can end several lost ones with its words, and it counts one time.
+    private func tellAccepted(_ sent: Unsent) {
+        for index in unsent.indices
+        where unsent[index].message == sent.message && unsent[index].mediaIDs == sent.mediaIDs {
+            unsent[index].isTold = true
+        }
+        onTurnAccepted?()
     }
 
     private func emptyDraft(_ sent: Unsent) {
@@ -533,6 +548,7 @@ public final class ChatComposer {
         state.approvals = []
         state.question = nil
         emptyDraft(sent)
+        tellAccepted(sent)
     }
 
     private func refuse(_ failure: ChatFailure, _ sent: Unsent) async {
