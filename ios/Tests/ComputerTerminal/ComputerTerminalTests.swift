@@ -1,0 +1,685 @@
+import Foundation
+import SkynetCore
+import Testing
+
+@testable import Skynet
+
+@MainActor
+@Suite struct ComputerTerminalTests {
+    private let computer = FakeTerminalComputer()
+    private let confirming = FakeTerminalConfirming()
+    private let screen = FakeTerminalScreen()
+    private let time = FakeTerminalTime()
+    private let terminal: ComputerTerminal
+
+    init() {
+        terminal = ComputerTerminal(
+            target: .folder(.init(id: "folder-1", name: "app")), screen: screen, commands: computer,
+            confirming: confirming, now: { [time] in time.now })
+    }
+
+    /// Opens the terminal and shows a prompt. The position is then 2.
+    private func open() async {
+        await terminal.open()
+        await waitUntil { computer.reads.count == 1 }
+        computer.reload("$ ")
+        await waitUntil { screen.text == "$ " }
+    }
+
+    private func type(_ text: String) { terminal.received(Array(text.utf8)) }
+
+    private func isSend(_ command: FakeTerminalComputer.Command) -> Bool { if case .send = command { true } else { false } }
+    private func isResize(_ command: FakeTerminalComputer.Command) -> Bool {
+        if case .resize = command { true } else { false }
+    }
+    private func isStart(_ command: FakeTerminalComputer.Command) -> Bool { if case .start = command { true } else { false } }
+    private func isOpen(_ command: FakeTerminalComputer.Command) -> Bool { if case .open = command { true } else { false } }
+    private func isEnd(_ command: FakeTerminalComputer.Command) -> Bool { if case .end = command { true } else { false } }
+
+    // MARK: - Open
+
+    @Test func opensWithFaceIDAndTheSizeOfTheView() async {
+        terminal.sizeChanged(.init(columns: 48, rows: 20))
+        #expect(terminal.state == .closed && computer.commands.isEmpty)
+        await open()
+        #expect(confirming.asked == [.open] && terminal.state == .running && terminal.canType)
+        #expect(computer.commands == [.start(folder: "folder-1", .init(columns: 48, rows: 20))])
+        #expect(computer.reads == [nil])
+    }
+
+    @Test func showsConnectingWhileTheComputerAnswers() async {
+        computer.holds = isStart
+        let opening = Task { await terminal.open() }
+        await waitUntil { !computer.heldCommands.isEmpty }
+        #expect(terminal.state == .connecting && !terminal.canType && !terminal.canOpen)
+        type("a")
+        computer.answer()
+        await opening.value
+        #expect(terminal.state == .running && computer.sent.isEmpty)
+    }
+
+    @Test(arguments: [UnlockFailure.cancelled, .noPasscode])
+    func noFaceIDSendsNothing(failure: UnlockFailure) async {
+        confirming.error = failure
+        await terminal.open()
+        #expect(computer.commands.isEmpty)
+        #expect(terminal.state == .failed(failure == .noPasscode ? .noPasscode : .notConfirmed) && terminal.canOpen)
+    }
+
+    @Test func aSecondOpenAtTheSameTimeDoesNothing() async {
+        computer.holds = isStart
+        let opening = Task { await terminal.open() }
+        await waitUntil { !computer.heldCommands.isEmpty }
+        await terminal.open()
+        computer.answer()
+        await opening.value
+        #expect(computer.commands.count == 1 && confirming.asked.count == 1)
+    }
+
+    @Test func aLostAnswerToAStartDoesNotStartASecondTerminal() async {
+        computer.fail(ComputerTerminalError.answerLost, isStart)
+        await terminal.open()
+        #expect(terminal.state == .failed(.answerLost) && !terminal.canOpen)
+        await terminal.open()
+        #expect(computer.commands.count == 1)
+    }
+
+    @Test(arguments: [
+        (ComputerTerminalError.Refusal.tooMany, ComputerTerminal.State.failed(.tooMany)), (.other, .failed(.other)),
+        (.notAllowed, .ended(.switchedOff)), (.gone, .ended(.other)),
+    ])
+    func showsARefusedOpen(refusal: ComputerTerminalError.Refusal, state: ComputerTerminal.State) async {
+        computer.fail(ComputerTerminalError.refused(refusal), isStart)
+        await terminal.open()
+        #expect(terminal.state == state)
+    }
+
+    @Test func theUnlockAsksAgainAtEachOpenOnly() async throws {
+        let key = FakeKeyForTerminal()
+        let unlock = ComputerTerminalUnlock(computerID: "mac", unlock: ComputerUnlock(key: key))
+        try await unlock.confirm(.list)
+        try await unlock.confirm(.end)
+        #expect(key.asked == 1)
+        try await unlock.confirm(.open)
+        #expect(key.asked == 2)
+    }
+
+    // MARK: - Input
+
+    @Test func keysGoOutInOrderAndOnePartAtATime() async {
+        await open()
+        computer.holds = isSend
+        type("a")
+        await waitUntil { !computer.heldCommands.isEmpty }
+        type("b")
+        terminal.press(.escape)
+        type("c")
+        await settleTasks()
+        #expect(computer.sent == [Array("a".utf8)])
+        computer.answer()
+        await waitUntil { computer.sent.count == 2 }
+        #expect(computer.sentText == "ab\u{1B}c")
+        computer.answer()
+        await settleTasks()
+        type("d")
+        await waitUntil { computer.sent.count == 3 }
+        #expect(computer.sentText == "ab\u{1B}cd")
+        computer.answer()
+    }
+
+    @Test func longInputGoesOutInPartsOf16KBWithWholeCharacters() async {
+        await open()
+        let text = "a" + String(repeating: "ש", count: 20_000)
+        terminal.paste(text)
+        await waitUntil { computer.sent.joined().count == text.utf8.count }
+        #expect(computer.sentText == text)
+        #expect(computer.sent.count == 3 && computer.sent.allSatisfy { $0.count <= 16 * 1024 })
+        #expect(computer.sent.allSatisfy { String(validating: $0, as: UTF8.self) != nil })
+    }
+
+    @Test func inputThatIsNotTextStillGoesOut() async {
+        await open()
+        let bytes = [UInt8](repeating: 0x80, count: 40_000)
+        terminal.received(bytes)
+        await waitUntil { computer.sent.joined().count == bytes.count }
+        #expect(Array(computer.sent.joined()) == bytes && computer.sent.allSatisfy { $0.count <= 16 * 1024 })
+    }
+
+    @Test func controlIsOnForOneKey() async {
+        await open()
+        terminal.press(.control)
+        #expect(terminal.isControlOn)
+        type("c")
+        type("c")
+        #expect(!terminal.isControlOn)
+        terminal.press(.control)
+        terminal.press(.left)
+        terminal.press(.left)
+        terminal.press(.control)
+        terminal.press(.control)
+        type("d")
+        await waitUntil { computer.sentText.hasSuffix("d") }
+        #expect(computer.sentText == "\u{03}c\u{1B}[1;5D\u{1B}[Dd")
+    }
+
+    @Test func arrowsUseTheModeOfTheProgram() async {
+        await open()
+        screen.usesApplicationCursor = true
+        terminal.press(.up)
+        await waitUntil { !computer.sent.isEmpty }
+        #expect(computer.sentText == "\u{1B}OA")
+    }
+
+    @Test func aLostAnswerDropsTheRestAndSaysSo() async {
+        await open()
+        computer.holds = isSend
+        type("rm ")
+        await waitUntil { !computer.heldCommands.isEmpty }
+        type("-rf")
+        computer.answer(ComputerTerminalError.answerLost)
+        await waitUntil { terminal.notice != nil }
+        await settleTasks()
+        #expect(terminal.notice == .answerLost && computer.sentText == "rm ")
+        computer.holds = { _ in false }
+        type("x")
+        await waitUntil { computer.sent.count == 2 }
+        #expect(computer.sentText == "rm x" && terminal.notice == nil)
+    }
+
+    @Test(arguments: [
+        (ComputerTerminalError.Refusal.gone, ComputerTerminalEnd.other), (.notAllowed, .switchedOff),
+    ])
+    func refusedInputCanEndTheTerminal(refusal: ComputerTerminalError.Refusal, reason: ComputerTerminalEnd) async {
+        await open()
+        computer.fail(ComputerTerminalError.refused(refusal), isSend)
+        type("a")
+        await waitUntil { terminal.isEnded }
+        #expect(terminal.state == .ended(reason))
+    }
+
+    // MARK: - Paste
+
+    @Test func oneLinePastesAtOnce() async {
+        await open()
+        terminal.press(.control)
+        terminal.paste("ls")
+        await waitUntil { !computer.sent.isEmpty }
+        #expect(computer.sentText == "ls" && terminal.pasteQuestion == nil && !terminal.isControlOn)
+    }
+
+    @Test func moreThanOneLineAsksFirst() async {
+        await open()
+        terminal.paste("ls\nrm a\u{200B}")
+        await settleTasks()
+        #expect(computer.sent.isEmpty && terminal.pasteQuestion?.shownText.contains("⟨U+200B⟩") == true)
+        terminal.cancelPaste()
+        #expect(terminal.pasteQuestion == nil)
+        terminal.confirmPaste()
+        await settleTasks()
+        #expect(computer.sent.isEmpty)
+
+        terminal.paste("ls\npwd")
+        // The program can change the mode while the question is open.
+        screen.usesBracketedPaste = true
+        terminal.confirmPaste()
+        await waitUntil { !computer.sent.isEmpty }
+        #expect(computer.sentText == "\u{1B}[200~ls\rpwd\u{1B}[201~" && terminal.pasteQuestion == nil)
+    }
+
+    @Test func aPasteThatWaitsDoesNotGoOutAfterTheConnectionIsLost() async {
+        await open()
+        terminal.paste("ls\npwd")
+        computer.emit(.reconnecting)
+        await waitUntil { terminal.state == .reconnecting }
+        terminal.confirmPaste()
+        await settleTasks()
+        #expect(computer.sent.isEmpty && terminal.notice == .notSent)
+    }
+
+    // MARK: - Output
+
+    @Test func showsOutputInOrderAndOnlyOnce() async {
+        await open()
+        computer.output("one", at: 2)
+        computer.output("one", at: 2)
+        computer.output("two", at: 5)
+        await waitUntil { screen.text.hasSuffix("two") }
+        #expect(screen.text == "$ onetwo" && computer.reads.count == 1 && !terminal.isOutputSkipped)
+    }
+
+    @Test func aCharacterThatIsCutArrivesWhole() async {
+        await open()
+        let bytes = Array("ש👩‍👩‍👦".utf8)
+        for (index, byte) in bytes.enumerated() {
+            computer.emit(.output(.init(start: 2 + index, end: 3 + index, bytes: [byte])))
+        }
+        await waitUntil { screen.bytes.count == 2 + bytes.count }
+        #expect(screen.text == "$ ש👩‍👩‍👦" && screen.parts.allSatisfy { String(validating: $0, as: UTF8.self) != nil })
+    }
+
+    @Test func bytesThatAreNotTextStillShow() async {
+        await open()
+        computer.emit(.output(.init(start: 2, end: 8, bytes: [0x80, 0x80, 0x80, 0x80, 0xFF, 0x41])))
+        await waitUntil { screen.bytes.last == 0x41 }
+        #expect(screen.bytes.suffix(6) == [0x80, 0x80, 0x80, 0x80, 0xFF, 0x41])
+    }
+
+    @Test(arguments: [7, 3])
+    func aGapOrAPartialRepeatLoadsTheLastOutputAgain(start: Int) async {
+        await open()
+        computer.output("abc", at: 2)
+        computer.output("xyz", at: start)
+        await waitUntil { computer.reads.count == 2 }
+        #expect(computer.reads == [nil, nil] && screen.text == "$ abc")
+        computer.emit(.output(.init(start: 5, end: 6, bytes: [0x21])), stream: 0)
+        computer.reload("$ abcde")
+        computer.output("f", at: 7)
+        await waitUntil { screen.text.hasSuffix("f") }
+        #expect(screen.text == "$ abcdef" && !terminal.isOutputSkipped && screen.resets == 2)
+    }
+
+    @Test func aComputerThatNeverFitsStopsTheOutput() async {
+        await open()
+        computer.output("x", at: 9)
+        await waitUntil { computer.reads.count == 2 }
+        computer.reload("$ ")
+        computer.output("x", at: 9)
+        await waitUntil { terminal.state == .failed(.badOutput) }
+        #expect(terminal.state == .failed(.badOutput) && computer.reads.count == 2 && terminal.canOpen)
+    }
+
+    @Test func aReloadThatStartsLaterSaysThatOutputIsMissing() async {
+        await open()
+        computer.reload("new", at: 50_000)
+        computer.output("er", at: 50_003)
+        await waitUntil { screen.text == "newer" }
+        #expect(screen.text == "newer" && terminal.isOutputSkipped)
+        terminal.hideSkipped()
+        #expect(!terminal.isOutputSkipped)
+    }
+
+    @Test func skippedOutputShowsItsMarkAndEndsTheCutSequence() async {
+        await open()
+        computer.emit(.output(.init(start: 2, end: 4, bytes: [0xF0, 0x9F])))
+        computer.emit(.skipped(to: 900))
+        computer.output("ok", at: 900)
+        await waitUntil { screen.text.hasSuffix("ok") }
+        #expect(terminal.isOutputSkipped && screen.bytes == Array("$ ".utf8) + [0x1B, 0x5C] + Array("ok".utf8))
+        #expect(computer.reads.count == 1)
+        terminal.hideSkipped()
+        computer.emit(.skipped(to: 900))
+        await settleTasks()
+        #expect(!terminal.isOutputSkipped)
+    }
+
+    @Test func theLibraryAnswersNewOutputOnly() async {
+        await terminal.open()
+        await waitUntil { computer.reads.count == 1 }
+        screen.onShow = { $0?.received(Array("\u{1B}[1;1R".utf8)) }
+        terminal.press(.control)
+        computer.reload("$ \u{1B}[6n")
+        await waitUntil { screen.resets == 1 }
+        await settleTasks()
+        #expect(computer.sent.isEmpty)
+        computer.output("\u{1B}[6n", at: 6)
+        await waitUntil { !computer.sent.isEmpty }
+        #expect(computer.sentText == "\u{1B}[1;1R" && terminal.isControlOn)
+    }
+
+    // MARK: - Connection
+
+    @Test func aReconnectKeepsTheOldOutputAndTakesNoInput() async {
+        await open()
+        computer.emit(.reconnecting)
+        await waitUntil { terminal.state == .reconnecting }
+        #expect(screen.text == "$ " && !terminal.canType && terminal.notice == nil)
+        type("a")
+        terminal.press(.tab)
+        terminal.paste("b")
+        computer.emit(.connected)
+        computer.output("more", at: 2)
+        await waitUntil { screen.text == "$ more" }
+        #expect(terminal.state == .running && computer.sent.isEmpty && confirming.asked == [.open])
+    }
+
+    @Test func aLostConnectionDropsInputAndALateAnswerDoesNothing() async {
+        await open()
+        computer.holds = isSend
+        type("a")
+        await waitUntil { !computer.heldCommands.isEmpty }
+        type("b")
+        computer.emit(.reconnecting)
+        computer.emit(.connected)
+        await waitUntil { terminal.notice == .answerLost && terminal.state == .running }
+        computer.holds = { _ in false }
+        type("c")
+        await waitUntil { computer.sent.count == 2 }
+        computer.answer(ComputerTerminalError.refused(.needsOpen))
+        await settleTasks()
+        #expect(computer.sentText == "ac" && terminal.lock == nil && terminal.notice == nil && terminal.canType)
+    }
+
+    @Test func aStreamThatStopsCanOpenAgainFromItsPosition() async {
+        await open()
+        computer.closeStream(ComputerTerminalError.notSent)
+        await waitUntil { terminal.state == .failed(.notSent) }
+        #expect(screen.text == "$ " && terminal.canOpen)
+        await terminal.open()
+        await waitUntil { computer.reads.count == 2 }
+        #expect(computer.reads == [nil, 2] && terminal.state == .running && confirming.asked == [.open, .open])
+        computer.output("more", at: 2)
+        await waitUntil { screen.text == "$ more" }
+        #expect(screen.text == "$ more")
+    }
+
+    @Test(arguments: ComputerTerminalEnd.allCases)
+    func showsWhyItEnded(reason: ComputerTerminalEnd) async {
+        await open()
+        terminal.paste("a\nb")
+        computer.emit(.ended(reason))
+        await waitUntil { terminal.isEnded }
+        #expect(terminal.state == .ended(reason) && screen.text == "$ " && terminal.pasteQuestion == nil)
+        #expect(!terminal.canType && !terminal.canOpen)
+        await terminal.open()
+        await terminal.end()
+        #expect(computer.commands.count == 1 && terminal.state == .ended(reason))
+    }
+
+    // MARK: - Size
+
+    @Test func sendsOnlyTheNewestSizeAndNotTheSameTwice() async {
+        await open()
+        computer.holds = isResize
+        terminal.sizeChanged(.init(columns: 80, rows: 24))
+        await settleTasks()
+        #expect(computer.sizes.isEmpty)
+        for columns in 81...90 { terminal.sizeChanged(.init(columns: columns, rows: 24)) }
+        terminal.sizeChanged(.init(columns: 0, rows: 0))
+        await waitUntil { !computer.heldCommands.isEmpty }
+        computer.answer()
+        await waitUntil { !computer.heldCommands.isEmpty }
+        computer.answer()
+        await settleTasks()
+        #expect(computer.sizes == [.init(columns: 81, rows: 24), .init(columns: 90, rows: 24)])
+    }
+
+    @Test func aSizeThatChangesDuringTheStartGoesOutAfterIt() async {
+        computer.holds = isStart
+        let opening = Task { await terminal.open() }
+        await waitUntil { !computer.heldCommands.isEmpty }
+        terminal.sizeChanged(.init(columns: 50, rows: 30))
+        computer.answer()
+        await opening.value
+        await waitUntil { !computer.sizes.isEmpty }
+        #expect(computer.sizes == [.init(columns: 50, rows: 30)])
+    }
+
+    @Test func aSizeThatDidNotArriveGoesOutAfterTheReconnect() async {
+        await open()
+        computer.fail(ComputerTerminalError.answerLost, isResize)
+        terminal.sizeChanged(.init(columns: 50, rows: 30))
+        await waitUntil { !computer.sizes.isEmpty }
+        await settleTasks()
+        #expect(computer.sizes.count == 1)
+        computer.emit(.reconnecting)
+        computer.emit(.connected)
+        await waitUntil { computer.sizes.count == 2 }
+        #expect(computer.sizes.last == .init(columns: 50, rows: 30))
+    }
+
+    @Test func pinchStaysInItsLimits() {
+        terminal.zoom(by: 1.5)
+        #expect(terminal.fontSize == 19.5)
+        terminal.zoom(by: 100)
+        #expect(terminal.fontSize == 32)
+        terminal.zoom(by: 0.001)
+        terminal.zoom(by: .nan)
+        terminal.zoom(by: 0)
+        #expect(terminal.fontSize == 8)
+    }
+
+    // MARK: - 5 minutes with no input
+
+    @Test func aRefusalAfter5MinutesAsksForFaceIDAndDropsTheInput() async {
+        await open()
+        computer.fail(ComputerTerminalError.refused(.needsOpen), isSend)
+        computer.holds = isOpen
+        type("a")
+        await waitUntil { !computer.heldCommands.isEmpty }
+        #expect(terminal.lock == .noInput && terminal.notice == .inputRefused && confirming.asked == [.open, .open])
+        type("b")
+        computer.answer()
+        await waitUntil { terminal.lock == nil }
+        type("c")
+        await waitUntil { computer.sent.count == 2 }
+        #expect(computer.sentText == "ac" && computer.reads.count == 1)
+    }
+
+    @Test func thePhoneAlsoCounts5MinutesAndAnswersOfTheLibraryDoNotCount() async {
+        await open()
+        screen.onShow = { $0?.received([0x1B]) }
+        time.now += .seconds(200)
+        computer.output("x", at: 2)
+        await waitUntil { computer.sent.count == 1 }
+        time.now += .seconds(100)
+        computer.output("y", at: 3)
+        await waitUntil { screen.text == "$ xy" }
+        await settleTasks()
+        #expect(computer.sent.count == 1 && terminal.lock == nil)
+
+        confirming.error = .cancelled
+        type("a")
+        await waitUntil { terminal.notice == .notConfirmed }
+        #expect(terminal.lock == .noInput && computer.sent.count == 1 && !terminal.canType)
+
+        confirming.error = nil
+        await terminal.open()
+        type("b")
+        await waitUntil { computer.sent.count == 2 }
+        #expect(terminal.lock == nil && computer.sent.last == Array("b".utf8))
+    }
+
+    // MARK: - Phone lock
+
+    @Test func aLockedPhoneStopsInputUntilFaceID() async {
+        await open()
+        terminal.press(.control)
+        terminal.paste("a\nb")
+        terminal.press(.control)
+        terminal.tappedLink("https://example.com")
+        terminal.phoneLocked()
+        #expect(terminal.lock == .phoneLocked && terminal.pasteQuestion == nil && terminal.linkQuestion == nil)
+        #expect(!terminal.isControlOn && !terminal.canType)
+        type("a")
+        terminal.confirmPaste()
+        terminal.tappedLink("https://example.com")
+        await settleTasks()
+        #expect(computer.sent.isEmpty && terminal.linkQuestion == nil)
+        await terminal.open()
+        #expect(terminal.lock == nil && terminal.canType && computer.commands.last == .open("t1", .init(columns: 80, rows: 24)))
+    }
+
+    @Test func aLockDuringFaceIDSendsNothing() async {
+        confirming.onConfirm = { [terminal] in terminal.phoneLocked() }
+        await terminal.open()
+        #expect(computer.commands.isEmpty && terminal.state == .closed && terminal.lock == .phoneLocked)
+        confirming.onConfirm = nil
+        await terminal.open()
+        #expect(terminal.state == .running && terminal.lock == nil)
+    }
+
+    @Test func aLockWhileTheComputerAnswersStaysLocked() async {
+        computer.holds = isStart
+        let opening = Task { await terminal.open() }
+        await waitUntil { !computer.heldCommands.isEmpty }
+        terminal.phoneLocked()
+        computer.answer()
+        await opening.value
+        #expect(terminal.lock == .phoneLocked && !terminal.canType && terminal.info?.id == "t1")
+        await terminal.open()
+        #expect(terminal.canType && computer.commands.last == .open("t1", .init(columns: 80, rows: 24)))
+    }
+
+    @Test func aLockStopsInputThatWaits() async {
+        await open()
+        computer.holds = isSend
+        type("a")
+        await waitUntil { !computer.heldCommands.isEmpty }
+        type("b")
+        terminal.phoneLocked()
+        computer.answer()
+        await settleTasks()
+        #expect(computer.sentText == "a")
+    }
+
+    @Test func aTerminalThatEndsOnALockedPhoneShowsNoOutput() async {
+        await open()
+        terminal.phoneLocked()
+        computer.emit(.ended(.noInput))
+        await waitUntil { terminal.isEnded }
+        #expect(screen.text.isEmpty && terminal.state == .ended(.noInput))
+    }
+
+    @Test func anEndedTerminalLosesItsOutputWhenThePhoneLocks() async {
+        await open()
+        computer.emit(.ended(.shellExited))
+        await waitUntil { terminal.isEnded }
+        terminal.phoneLocked()
+        #expect(screen.text.isEmpty && terminal.lock == nil)
+    }
+
+    // MARK: - Close
+
+    @Test func endAsksForTheKeyAndEndsIt() async {
+        await open()
+        await terminal.end()
+        #expect(confirming.asked == [.open, .end] && computer.commands.last == .end("t1"))
+        #expect(terminal.state == .ended(.endedOnPhone))
+    }
+
+    @Test func keepRunningSendsNothingAndIgnoresLaterEvents() async {
+        await open()
+        terminal.keepRunning()
+        computer.output("late", at: 2)
+        await settleTasks()
+        #expect(computer.commands.count == 1 && terminal.state == .closed && screen.text == "$ ")
+        await terminal.open()
+        #expect(computer.commands.count == 1)
+    }
+
+    @Test func anEndWithNoFaceIDOrALostAnswerKeepsTheTerminal() async {
+        await open()
+        confirming.error = .cancelled
+        await terminal.end()
+        #expect(terminal.notice == .notConfirmed && computer.commands.count == 1 && terminal.canType)
+        confirming.error = nil
+        computer.fail(ComputerTerminalError.answerLost, isEnd)
+        await terminal.end()
+        #expect(terminal.notice == .answerLost && terminal.state == .running)
+        computer.emit(.ended(.endedOnPhone))
+        await waitUntil { terminal.isEnded }
+        #expect(terminal.state == .ended(.endedOnPhone))
+    }
+
+    @Test func anEndEventBeforeTheAnswerKeepsItsReason() async {
+        await open()
+        computer.holds = isEnd
+        let ending = Task { await terminal.end() }
+        await waitUntil { !computer.heldCommands.isEmpty }
+        type("a")
+        computer.emit(.ended(.endedOnComputer))
+        await waitUntil { terminal.isEnded }
+        computer.answer(ComputerTerminalError.refused(.gone))
+        await ending.value
+        #expect(terminal.state == .ended(.endedOnComputer) && terminal.notice == nil && computer.sent.isEmpty)
+    }
+
+    @Test func aLockDuringFaceIDForEndSendsNothing() async {
+        await open()
+        confirming.onConfirm = { [terminal] in terminal.phoneLocked() }
+        await terminal.end()
+        #expect(computer.commands.count == 1 && terminal.lock == .phoneLocked)
+    }
+
+    @Test func anEndDuringTheStartEndsTheNewTerminal() async {
+        computer.holds = isStart
+        let opening = Task { await terminal.open() }
+        await waitUntil { !computer.heldCommands.isEmpty }
+        await terminal.end()
+        computer.answer()
+        await opening.value
+        #expect(computer.commands.last == .end("t1") && terminal.state == .ended(.endedOnPhone) && computer.reads.isEmpty)
+    }
+
+    @Test func anEndDuringFaceIDStartsNothing() async {
+        confirming.onConfirm = { [terminal] in await terminal.end() }
+        await terminal.open()
+        #expect(computer.commands.isEmpty && terminal.state == .ended(.endedOnPhone))
+    }
+
+    @Test func keepRunningDuringTheStartReadsNothing() async {
+        computer.holds = isStart
+        let opening = Task { await terminal.open() }
+        await waitUntil { !computer.heldCommands.isEmpty }
+        terminal.keepRunning()
+        computer.answer()
+        await opening.value
+        #expect(terminal.state == .closed && computer.reads.isEmpty && computer.commands.count == 1)
+    }
+
+    @Test func theSwitchGoesOffDuringAnOpen() async {
+        await open()
+        terminal.phoneLocked()
+        computer.holds = isOpen
+        let opening = Task { await terminal.open() }
+        await waitUntil { !computer.heldCommands.isEmpty }
+        terminal.notAllowed()
+        computer.answer()
+        await opening.value
+        #expect(terminal.state == .ended(.switchedOff) && screen.text.isEmpty && !terminal.canType)
+    }
+
+    // MARK: - What a program asks for
+
+    @Test func aProgramThatSetsTheClipboardGetsOnlyANotice() async {
+        await terminal.open()
+        await waitUntil { computer.reads.count == 1 }
+        screen.onShow = { $0?.programTriedToCopy() }
+        computer.reload("old")
+        await waitUntil { screen.text == "old" }
+        #expect(terminal.notice == nil)
+        computer.output("new", at: 3)
+        await waitUntil { screen.text == "oldnew" }
+        #expect(terminal.notice == .copyRefused && computer.sent.isEmpty)
+        terminal.hideNotice()
+        #expect(terminal.notice == nil)
+    }
+
+    @Test func aLinkOpensOnlyAfterASecondTapOnItsRealAddress() async {
+        await open()
+        computer.output("\u{1B}]8;;https://example.com\u{07}click\u{1B}]8;;\u{07}", at: 2)
+        await settleTasks()
+        #expect(terminal.linkQuestion == nil)
+        terminal.tappedLink("https://example.com/a?b=c")
+        #expect(terminal.linkQuestion?.absoluteString == "https://example.com/a?b=c")
+        terminal.closeLink()
+        #expect(terminal.linkQuestion == nil)
+    }
+
+    @Test(arguments: [
+        "file:///etc/passwd", "tel:123", "skynet-ios://pair", "javascript:alert(1)", "https://", "example.com",
+        "https://github.com@evil.example", "",
+    ])
+    func otherLinksAreRefused(link: String) async {
+        await open()
+        terminal.tappedLink(link)
+        #expect(terminal.linkQuestion == nil && terminal.notice == .linkRefused)
+    }
+}
+
+@MainActor
+private final class FakeKeyForTerminal: ComputerKeyUnlocking {
+    private(set) var asked = 0
+    func unlock(_ computerID: String) async throws { asked += 1 }
+    func lock() {}
+}

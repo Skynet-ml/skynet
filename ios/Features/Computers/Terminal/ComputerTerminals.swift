@@ -1,0 +1,115 @@
+import Foundation
+import Observation
+import SkynetCore
+
+/// The terminals of this phone on one computer. A chat and the row of a computer can both show it.
+@MainActor
+@Observable
+final class ComputerTerminals {
+    /// The computer allows two terminals at a time.
+    static let limit = 2
+
+    let computerName: String
+    /// The panel and its entry show only when this is true.
+    private(set) var isAllowed = false
+    /// The folders that the person approved for the phone.
+    private(set) var folders: [ComputerPolicy.Folder] = []
+    /// `nil` until the first list is here. A failed load keeps the last one.
+    private(set) var running: [ComputerTerminalInfo]?
+    private(set) var problem: ComputerTerminalProblem?
+    /// The terminal on the screen.
+    private(set) var current: ComputerTerminal?
+
+    @ObservationIgnored private let commands: any ComputerTerminalCommanding
+    @ObservationIgnored private let confirming: any ComputerTerminalConfirming
+    @ObservationIgnored private let makeScreen: () -> any ComputerTerminalScreen
+    @ObservationIgnored private let now: () -> ContinuousClock.Instant
+    /// The number of the last load. An older answer does not count.
+    @ObservationIgnored private var loads = 0
+
+    init(
+        computerName: String, commands: any ComputerTerminalCommanding, confirming: any ComputerTerminalConfirming,
+        now: @escaping () -> ContinuousClock.Instant = { .now }, makeScreen: @escaping () -> any ComputerTerminalScreen
+    ) {
+        self.computerName = computerName
+        self.commands = commands
+        self.confirming = confirming
+        self.now = now
+        self.makeScreen = makeScreen
+    }
+
+    /// Call it at the start and when the computer sends new limits. No policy means that the
+    /// computer did not send one.
+    func limitsChanged(_ policy: ComputerPolicy?) {
+        isAllowed = policy.map { $0.supportedGroups.contains(.terminal) && $0.allowedGroups.contains(.terminal) } ?? false
+        folders = isAllowed ? policy?.folders ?? [] : []
+        guard !isAllowed else { return }
+        loads += 1
+        running = nil
+        problem = nil
+        current?.notAllowed()
+    }
+
+    func load() async {
+        guard isAllowed else { return }
+        loads += 1
+        let load = loads
+        do {
+            try await confirming.confirm(.list)
+            guard load == loads else { return }
+            let list = try await commands.list()
+            guard load == loads else { return }
+            running = list
+            problem = nil
+        } catch {
+            // A screen that closes cancels its load. That says nothing about the computer.
+            guard load == loads, !Task.isCancelled else { return }
+            problem = ComputerTerminalProblem(error)
+        }
+    }
+
+    var canStart: Bool { isAllowed && current == nil && (running?.count ?? 0) < Self.limit }
+
+    func start(in folder: ComputerPolicy.Folder) async {
+        if canStart { await open(.folder(folder)) }
+    }
+
+    func resume(_ terminal: ComputerTerminalInfo) async {
+        if isAllowed, current == nil { await open(.running(terminal)) }
+    }
+
+    private func open(_ target: ComputerTerminal.Target) async {
+        let terminal = ComputerTerminal(
+            target: target, screen: makeScreen(), commands: commands, confirming: confirming, now: now)
+        current = terminal
+        await terminal.open()
+        // The person left while the computer started it, so the list does not have it yet.
+        if current !== terminal { await load() }
+    }
+
+    /// Ends the terminal on the screen. It stays on the screen when the computer did not end it.
+    func endCurrent() async {
+        guard let terminal = current else { return }
+        await terminal.end()
+        if terminal.isEnded { await close(terminal) }
+    }
+
+    /// Leaves the terminal on the screen. It runs on the computer until 30 minutes pass with no input.
+    func leaveCurrent() async {
+        guard let terminal = current else { return }
+        terminal.keepRunning()
+        await close(terminal)
+    }
+
+    private func close(_ terminal: ComputerTerminal) async {
+        guard current === terminal else { return }
+        current = nil
+        await load()
+    }
+
+    /// Call it when the phone locks.
+    func phoneLocked() {
+        loads += 1
+        current?.phoneLocked()
+    }
+}

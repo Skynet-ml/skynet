@@ -42,6 +42,10 @@ packages:
     path: Packages/SkynetUI
   SkynetAPI:
     path: Packages/SkynetAPI
+  # The terminal view (MIT). 1.21.0 is the last release of the 1.x API; the 1.99.x tags are for the new 2.0 API.
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.21.0
 targets:
   Skynet:
     type: application
@@ -56,6 +60,7 @@ targets:
       - package: SkynetCore
       - package: SkynetUI
       - package: SkynetAPI
+      - package: SwiftTerm
     info:
       path: App/Generated/Info.plist
       properties:
