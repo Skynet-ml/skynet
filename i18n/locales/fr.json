@@ -239,6 +239,7 @@
     "agent.environment.setup_empty": "Cet environnement n’a pas de script de configuration.",
     "agent.skill.not_found": "Cette compétence n’existe pas.",
     "agent.skill.changed": "Cette compétence a changé en même temps. Réessayez.",
+    "agent.skill.busy": "Une autre compétence est en cours d’envoi. Réessayez.",
     "agent.skill.sync_off": "La synchronisation des compétences est désactivée. Rien n’a changé.",
     "agent.skill.folder_blocked": "Votre dossier de compétences sur cet ordinateur contient un élément nommé « {name} » que la synchronisation ne peut pas remplacer, par exemple un lien. Déplacez-le d’abord, puis réessayez.",
     "agent.skill.too_large": "Cette compétence est trop volumineuse. La taille maximale est de {limit} Mo.",

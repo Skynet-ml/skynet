@@ -7,6 +7,7 @@ import json
 import tarfile
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -16,8 +17,8 @@ from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 from httpx import Response
 from sqlalchemy import create_engine, select
-from sqlalchemy.orm import Session
-from sqlalchemy.pool import StaticPool
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import QueuePool, StaticPool
 
 from ...service_gateway.agents import web_skills
 from ...service_gateway.agents.web_skills import (
@@ -28,6 +29,7 @@ from ...service_gateway.agents.web_skills import (
     skill_archives,
 )
 from ...storage.models import AccountSkillModel, Base, UserModel
+from ...storage.remote import RemoteDBJobStore
 from .. import rate_limit
 from ..auth import AuthenticatedUser, get_authenticated_user
 from ..errors import DomainError
@@ -71,8 +73,8 @@ def app(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
 
     store = SimpleNamespace(
         engine=engine,
-        get_effective_user_storage_quota=lambda _username: state.quota,
-        compute_user_storage=lambda _username: SimpleNamespace(total=0),
+        get_effective_user_storage_quota=lambda _username, connection: state.quota,
+        compute_user_storage=lambda _username, connection: SimpleNamespace(total=0),
     )
     server.include_router(create_skills_router(job_store=store))
     server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
@@ -114,6 +116,53 @@ def _add(app: SimpleNamespace, name: str = "greet", text: bytes = _TEXT) -> dict
     response = _upload(app, (f"{name}/SKILL.md", text), (f"{name}/scripts/run.sh", b"#!/bin/sh\necho hi\n"))
     assert response.status_code == 201, response.text
     return response.json()
+
+
+class _OneConnectionStore(RemoteDBJobStore):
+    """The real quota queries on a pool that has only one connection."""
+
+    def __init__(self, path: Path) -> None:
+        """Create the tables in a database file.
+
+        Args:
+            path: The file.
+        """
+        self._engine = create_engine(
+            f"sqlite:///{path}",
+            connect_args={"check_same_thread": False},
+            poolclass=QueuePool,
+            pool_size=1,
+            max_overflow=0,
+            pool_timeout=0.2,
+        )
+        Base.metadata.create_all(self._engine)
+        self._session_factory = sessionmaker(bind=self._engine)
+
+
+def test_an_upload_checks_the_quota_on_its_own_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An upload that holds the lock needs no second connection, which the waiting uploads could keep."""
+    monkeypatch.setattr(rate_limit.RateLimiter, "enforce", lambda *_args, **_kwargs: None)
+    store = _OneConnectionStore(tmp_path / "db.sqlite")
+    store.set_user_storage_quota_override(_ALICE, 10_000)
+    server = FastAPI()
+    server.include_router(create_skills_router(job_store=store))
+    server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
+        username=_ALICE, role="user", groups=()
+    )
+    app = SimpleNamespace(client=TestClient(server))
+    added = _upload(app, ("greet/SKILL.md", _TEXT))
+    assert added.status_code == 201, added.text
+    digest = web_skills.read_upload([("greet/SKILL.md", _TEXT)]).digest
+    changed = app.client.put(
+        f"{_PATH}/{added.json()['id']}?digest={digest}",
+        data={"paths": json.dumps(["greet/SKILL.md"])},
+        files=[("files", ("file", _TEXT + b"More text. " * 90))],
+    )
+    assert changed.status_code == 200, changed.text
+    store.set_user_storage_quota_override(_ALICE, 1)
+    refused = _upload(app, ("other/SKILL.md", _TEXT))
+    assert refused.status_code == 409, refused.text
+    store.engine.dispose()
 
 
 def test_a_folder_upload_is_listed_switched_and_deleted(app: SimpleNamespace) -> None:

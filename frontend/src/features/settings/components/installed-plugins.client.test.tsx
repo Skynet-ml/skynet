@@ -101,6 +101,7 @@ const { AddMarketplaceDialog } = await import("./AddMarketplaceDialog");
 const { InstalledPlugins } = await import("./InstalledPlugins");
 const { directoryGroups, PluginDirectory } = await import("./PluginDirectory");
 const { PluginLogo } = await import("./PluginLogo");
+const { msg } = await import("@/shared/lib/messages");
 
 const settle = () => React.act(() => new Promise<void>((done) => setTimeout(done, 0)));
 /** Wait until a check passes: a dialog mounts and leaves over some frames. */
@@ -342,7 +343,10 @@ for (const enabled of [true, false]) {
     const started = { ...waiting, enabled: true, waits_for_user: false, status: "connected" };
     answers["GET /local/plugins"] = {
       plugins: [
-        plugin("notes", { enabled, servers: [{ name: "db", type: "stdio", address: null }] }),
+        plugin("notes", {
+          enabled,
+          servers: [{ name: "db", type: "stdio", address: null, can_sync: false }],
+        }),
       ],
     };
     answers["GET /local/mcp/servers"] = { servers: [waiting] };
@@ -499,7 +503,7 @@ void test("a plugin shows its own logo, and its CLI's logo when it has none", as
 
 void test("the sync button of each plugin shows its own state", async () => {
   const server = { name: "docs", url: "https://docs.example/mcp" };
-  const skills = [{ id: "helper", name: "helper", description: "", sources: [], command: false }];
+  const skills = [{ id: "helper", name: "helper", description: "", sources: [], can_sync: true }];
   const names = ["whole", "partial", "no-server", "asks", "off"];
   answers["GET /local/plugins"] = {
     plugins: [...names.map((name) => plugin(name, { skills })), plugin("empty")],
@@ -528,7 +532,7 @@ void test("the sync button of each plugin shows its own state", async () => {
 
 void test("one plugin goes with its servers, and a server that fails does not stop the next one", async () => {
   const servers = ["one", "two"].map((name) => ({ name, url: `https://${name}.example/path-key` }));
-  const skills = [{ id: "helper", name: "helper", description: "", sources: [], command: false }];
+  const skills = [{ id: "helper", name: "helper", description: "", sources: [], can_sync: true }];
   const row = { total: 1, synced: 1, waiting: 0, servers: [] };
   const held: unknown[] = [];
   answers["GET /local/plugins"] = {
@@ -592,9 +596,9 @@ void test("one plugin goes with its servers, and a server that fails does not st
 });
 
 const row = { total: 1, synced: 1, waiting: 0, servers: [] as unknown[] };
-const helper = { id: "helper", name: "helper", description: "", sources: [], command: false };
+const helper = { id: "helper", name: "helper", description: "", sources: [], can_sync: true };
 const docs = { name: "docs", url: "https://docs.example/mcp" };
-const onMac = { name: "Docs", type: "http" as const, address: "docs.example" };
+const onMac = { name: "Docs", type: "http" as const, address: "docs.example", can_sync: true };
 const part = (name: string) => `Only a part of \u2068${name}\u2069 syncs. Click to stop.`;
 const whole = (name: string) => `\u2068${name}\u2069 syncs with the web. Click to stop.`;
 const HOSTED = "/local/hosted";
@@ -612,7 +616,10 @@ void test("a plugin with a web server that must stay on this Mac syncs only in p
     plugins: [
       plugin("keyed", { servers: [onMac] }),
       plugin("plain", { servers: [onMac] }),
-      plugin("program", { skills: [helper], servers: [{ ...onMac, type: "stdio" }] }),
+      plugin("program", {
+        skills: [helper],
+        servers: [{ ...onMac, type: "stdio", can_sync: false }],
+      }),
     ],
   };
   answers["GET /local/skills-sync"] = syncState({
@@ -700,7 +707,7 @@ void test("an account that cannot be read gives an unknown state, not a guess", 
 });
 
 void test("a plugin that has only commands has no sync button", async () => {
-  const command = { ...helper, id: "run", name: "run", command: true };
+  const command = { ...helper, id: "run", name: "run", can_sync: false };
   answers["GET /local/plugins"] = {
     plugins: [
       plugin("commands", { skills: [command] }),
@@ -714,4 +721,33 @@ void test("a plugin that has only commands has no sync button", async () => {
   await mount(<InstalledPlugins />);
   await until("the mixed plugin", () => button(whole("mixed")));
   assert.ok(!button(whole("commands")));
+});
+
+void test("a first run that fails shows its error, and the button does not say that the plugin syncs", async () => {
+  answers["GET /local/plugins"] = { plugins: [plugin("notes", { skills: [helper] })] };
+  answers["GET /local/skills-sync"] = {
+    ...syncState({ notes: row }),
+    plugins: {},
+    error: "folder",
+  };
+  const container = await mount(<InstalledPlugins />);
+  await until("the unknown state", () => button(unknown("notes")));
+  assert.ok(container.textContent!.includes(msg("settings.skills.sync.folder")));
+});
+
+void test("what only a copy that is off has does not count for the sync", async () => {
+  const off = { ...helper, id: "old", name: "old", can_sync: false };
+  answers["GET /local/plugins"] = {
+    plugins: [
+      plugin("server-off", { skills: [helper], servers: [{ ...onMac, can_sync: false }] }),
+      plugin("skill-off", { skills: [off] }),
+    ],
+  };
+  answers["GET /local/skills-sync"] = syncState({
+    "server-off": row,
+    "skill-off": { ...row, total: 0, synced: 0 },
+  });
+  await mount(<InstalledPlugins />);
+  await until("the whole plugin", () => button(whole("server-off")));
+  assert.ok(!button(whole("skill-off")));
 });

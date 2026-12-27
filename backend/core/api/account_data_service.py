@@ -51,10 +51,11 @@ import json
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import Engine, case, delete, func, or_, select, update
+from sqlalchemy import Connection, Engine, case, delete, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
@@ -141,6 +142,7 @@ from ..storage.models import (
     WebAuthnCredentialModel,
 )
 from ..worker.chat_schedules import delete_chat_schedules, lock_chats
+from .account_export_formats import StreamedSkills
 from .routers.constants import TERMINAL_STATUSES
 
 EXPORT_FORMAT = "skynet-account-export/v2"
@@ -182,6 +184,30 @@ def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value is not None else None
 
 
+def _skill_files(bind: Engine | Connection, username: str, skill_ids: list[str], index: int) -> list[dict[str, str]]:
+    """Read the files of one skill for the account export.
+
+    The connection goes back to the pool before the files are sent, so a slow
+    download holds none.
+
+    Args:
+        bind: The store's engine.
+        username: The caller's lowercased-email identity.
+        skill_ids: The skills of the export.
+        index: The skill's place in ``skill_ids``.
+
+    Returns:
+        The files that the skill has now, or an empty list when the user deleted it during the export.
+    """
+    with Session(bind) as session:
+        archive = session.scalar(
+            select(AccountSkillModel.archive).where(
+                AccountSkillModel.username == username, AccountSkillModel.id == skill_ids[index]
+            )
+        )
+    return [] if archive is None else exported_files(archive)
+
+
 def export_account(session: Session, username: str) -> dict[str, Any]:
     """Collect every record owned by ``username`` into a JSON-safe bundle.
 
@@ -197,7 +223,8 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         username: The caller's lowercased-email identity.
 
     Returns:
-        A JSON-serializable dict describing the account and all data it owns.
+        A JSON-serializable dict describing the account and all data it owns. Only its ``skills`` are not a
+        list: they read their files from the database when the export is written.
     """
     user = session.get(UserModel, username)
     account: dict[str, Any] | None = None
@@ -233,9 +260,18 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
         .where(ChatEnvironmentModel.username == username)
         .order_by(ChatEnvironmentModel.created_at)
     )
-    skill_rows = session.scalars(
-        select(AccountSkillModel).where(AccountSkillModel.username == username).order_by(AccountSkillModel.name_key)
-    )
+    skill_rows = session.execute(
+        select(
+            AccountSkillModel.id,
+            AccountSkillModel.name,
+            AccountSkillModel.description,
+            AccountSkillModel.enabled,
+            AccountSkillModel.created_at,
+            AccountSkillModel.updated_at,
+        )
+        .where(AccountSkillModel.username == username)
+        .order_by(AccountSkillModel.name_key)
+    ).all()
     skill_deletion_rows = session.scalars(
         select(AccountSkillDeletionModel)
         .where(AccountSkillDeletionModel.username == username)
@@ -722,17 +758,20 @@ def export_account(session: Session, username: str) -> dict[str, Any]:
             }
             for row in environment_rows
         ],
-        "skills": [
-            {
-                "name": row.name,
-                "description": row.description,
-                "enabled": row.enabled,
-                "files": exported_files(row.archive),
-                "created_at": _iso(row.created_at),
-                "updated_at": _iso(row.updated_at),
-            }
-            for row in skill_rows
-        ],
+        "skills": StreamedSkills(
+            rows=[
+                {
+                    "name": row.name,
+                    "description": row.description,
+                    "enabled": row.enabled,
+                    "files": [],
+                    "created_at": _iso(row.created_at),
+                    "updated_at": _iso(row.updated_at),
+                }
+                for row in skill_rows
+            ],
+            files=partial(_skill_files, session.get_bind(), username, [row.id for row in skill_rows]),
+        ),
         "skill_deletions": [
             {"skill_id": row.skill_id, "deleted_at": _iso(row.deleted_at)} for row in skill_deletion_rows
         ],

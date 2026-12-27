@@ -119,8 +119,8 @@ class Web:
 
         store = SimpleNamespace(
             engine=self.engine,
-            get_effective_user_storage_quota=lambda _username: self.quota,
-            compute_user_storage=lambda _username: SimpleNamespace(total=self.stored()),
+            get_effective_user_storage_quota=lambda _username, connection: self.quota,
+            compute_user_storage=lambda _username, connection: SimpleNamespace(total=self.stored()),
         )
         server.include_router(create_skills_router(job_store=store))
         server.dependency_overrides[get_authenticated_user] = lambda: AuthenticatedUser(
@@ -3102,6 +3102,7 @@ class Plugins:
         self.folder = folder
         self.enabled: dict[str, bool] = {}
         self.servers: dict[str, tuple[PluginServer, ...]] = {}
+        self.versions: dict[str, Path] = {}
 
     def write(self, plugin: str, skill: str, body: str, extra: dict[str, bytes] | None = None) -> None:
         """Write a skill of a plugin, as its CLI does.
@@ -3117,6 +3118,19 @@ class Plugins:
         folder.mkdir(parents=True, exist_ok=True)
         for path, data in {"SKILL.md": _text(body), **(extra or {})}.items():
             (folder / path).write_bytes(data)
+
+    def write_root(self, plugin: str, version: str, body: str) -> None:
+        """Install a version of a plugin that is itself one skill, as its CLI does.
+
+        Args:
+            plugin: The plugin.
+            version: The version, which is the folder's name.
+            body: The instructions.
+        """
+        self.enabled.setdefault(plugin, True)
+        self.versions[plugin] = self.folder / "cache" / plugin / version
+        self.versions[plugin].mkdir(parents=True)
+        (self.versions[plugin] / "SKILL.md").write_bytes(_text(body))
 
     def write_command(self, plugin: str, name: str) -> None:
         """Write a command of a plugin, as its CLI does.
@@ -3153,6 +3167,8 @@ class Plugins:
         """
         files = [(file.parent.name, file) for file in sorted((self.folder / plugin / "skills").glob("*/SKILL.md"))]
         files += [(file.stem, file) for file in sorted((self.folder / plugin / "commands").glob("*.md"))]
+        if plugin in self.versions:
+            files.append((plugin, self.versions[plugin] / "SKILL.md"))
         skills = tuple(SimpleNamespace(name=name, skill=SimpleNamespace(path=file)) for name, file in files)
         return SimpleNamespace(enabled=enabled, skills=skills, servers=self.servers.get(plugin, ()))
 
@@ -3433,6 +3449,171 @@ def test_a_switch_during_an_upload_keeps_the_record_of_the_plugin(
     assert web.skills()["lint"]["SKILL.md"] == _text("update")
 
 
+@pytest.mark.parametrize("version", ["2.0", "1.0+b1"])
+def test_a_plugin_that_is_one_skill_keeps_its_name_in_each_version(
+    mac: Mac, web: Web, plugins: Plugins, version: str
+) -> None:
+    """An update changes the skill in place, and two plugins of one version both arrive."""
+    plugins.write_root("acme", "1.0", "old")
+    plugins.write_root("other", "1.0", "o")
+    assert _set(mac, "plugins")["skipped"] == []
+    plugins.write_root("acme", version, "new")
+    status = mac.approve_all(mac.sync())
+    assert status["skipped"] == []
+    assert {name: files["SKILL.md"] for name, files in web.skills().items()} == {
+        "acme": _text("new"),
+        "other": _text("o"),
+    }
+
+
+@pytest.mark.parametrize("side", ["mac", "web"])
+def test_a_plugin_that_is_one_skill_never_replaces_an_own_skill(
+    mac: Mac, web: Web, plugins: Plugins, side: str
+) -> None:
+    """The user's own skill with the plugin's name stays."""
+    if side == "mac":
+        mac.write("acme", "own")
+        mac.on()
+    else:
+        web.put("acme", "own")
+    plugins.write_root("acme", "1.0", "plugin")
+    status = _set(mac, "plugin", "acme")
+    assert [(row["name"], row["reason"]) for row in status["skipped"]] == [("acme", "taken")]
+    assert web.skills()["acme"]["SKILL.md"] == _text("own")
+
+
+def _lose_answer(web: Web, method: str, *, arrives: bool = True) -> None:
+    """Break the connection of the next upload of the skill ``lint``.
+
+    Args:
+        web: The account.
+        method: The verb of the upload.
+        arrives: True when the server stores the skill, so that only its answer is lost.
+    """
+    handle = web.handle
+
+    def handle_once(request: httpx.Request) -> httpx.Response:
+        """Answer all requests except the upload.
+
+        Args:
+            request: The request.
+
+        Returns:
+            The answer.
+
+        Raises:
+            httpx.ReadTimeout: For the upload.
+        """
+        if request.method != method:
+            return handle(request)
+        web.handle = handle
+        if arrives:
+            assert handle(request).status_code < 300
+        raise httpx.ReadTimeout("lost", request=request)
+
+    web.handle = handle_once
+
+
+def _pending(mac: Mac) -> dict[str, Any]:
+    """Read which uploads got no answer.
+
+    Args:
+        mac: The Mac.
+
+    Returns:
+        The entries of the state.
+    """
+    return json.loads((mac.state_dir / "skills-sync" / "state.json").read_text())["sending"]
+
+
+@pytest.mark.parametrize(("method", "arrives"), [("POST", True), ("PUT", True), ("PUT", False)])
+def test_a_lost_answer_does_not_stop_the_updates_of_a_plugin(
+    mac: Mac, web: Web, plugins: Plugins, method: str, arrives: bool
+) -> None:
+    """The next run finds what the account has, also when the plugin changed again before it."""
+    plugins.write("tools", "lint", "1")
+    if method == "PUT":
+        _set(mac, "plugin", "tools")
+        plugins.write("tools", "lint", "2")
+    _lose_answer(web, method, arrives=arrives)
+    assert _set(mac, "plugin", "tools")["error"] == "offline"
+    assert set(_pending(mac)) == {"lint"}
+    plugins.write("tools", "lint", "3")
+    status = mac.approve_all(mac.sync())
+    assert (status["skipped"], _pending(mac)) == ([], {})
+    assert web.skills()["lint"]["SKILL.md"] == _text("3")
+
+
+@pytest.mark.parametrize("body", ["l", "other"])
+@pytest.mark.parametrize("source", ["web", "mac", "sent"])
+def test_an_upload_that_never_arrived_claims_no_own_skill(
+    mac: Mac, web: Web, plugins: Plugins, source: str, body: str
+) -> None:
+    """A skill that the user adds later stays the user's, also with the plugin's files."""
+    plugins.write("tools", "lint", "l")
+    mac.on()
+    _lose_answer(web, "POST", arrives=False)
+    assert _set(mac, "plugin", "tools")["error"] == "offline"
+    if source == "web":
+        web.put("lint", body)
+    else:
+        mac.write("lint", body)
+    if source == "sent":
+        mac.sync()
+        _set(mac, "skill", "lint", on=False)
+        mac.remove("lint")
+    mac.sync()
+    plugins.write("tools", "lint", "update")
+    status = _set(mac, "plugin", "tools")
+    assert [row["reason"] for row in status["skipped"] if row.get("plugin")] == ["taken"]
+    assert web.skills()["lint"]["SKILL.md"] == _text(body)
+
+
+@pytest.mark.parametrize("sent", [{"digest": "0" * 64}, {"id": "another"}])
+def test_an_upload_without_an_answer_claims_only_what_it_sent(
+    mac: Mac, web: Web, plugins: Plugins, sent: dict[str, str]
+) -> None:
+    """Another version or another skill of this Mac in the account is not the plugin's."""
+    plugins.write("tools", "lint", "l")
+    _lose_answer(web, "POST")
+    _set(mac, "plugin", "tools")
+    file = mac.state_dir / "skills-sync" / "state.json"
+    state = json.loads(file.read_text())
+    state["sending"]["lint"].update(sent)
+    file.write_text(json.dumps(state))
+    assert [row["reason"] for row in mac.sync()["skipped"]] == ["taken"]
+
+
+def test_an_own_skill_on_the_mac_wins_over_an_upload_without_an_answer(mac: Mac, web: Web, plugins: Plugins) -> None:
+    """The user made the same skill before the next run, so the skill of the account belongs to it."""
+    plugins.write("tools", "lint", "l")
+    _lose_answer(web, "POST")
+    _set(mac, "all")
+    mac.write("lint", "l")
+    mac.sync()
+    mac.write("lint", "own")
+    mac.sync()
+    _same(mac, web, lint="own")
+
+
+@pytest.mark.parametrize("code", ["agent.skill.busy", "user.storage.quota_exceeded"])
+def test_a_refused_upload_of_a_plugin_leaves_nothing_to_claim(
+    mac: Mac, web: Web, plugins: Plugins, monkeypatch: pytest.MonkeyPatch, code: str
+) -> None:
+    """The server said that nothing arrived, so an equal skill of a later moment is not the plugin's."""
+
+    def refuse(_session: Session, _username: str) -> None:
+        """Refuse each upload."""
+        raise DomainError(code, status=409)
+
+    monkeypatch.setattr(web_skills, "_lock_uploads", refuse)
+    monkeypatch.setattr(skills_sync.time, "sleep", lambda _seconds: None)
+    plugins.write("tools", "lint", "l")
+    assert _set(mac, "plugin", "tools")["error"] is None
+    assert ("POST", "/agent/skills") in web.calls
+    assert _pending(mac) == {}
+
+
 def test_a_command_of_a_plugin_is_no_skill_that_must_sync(mac: Mac, web: Web, plugins: Plugins) -> None:
     """A plugin with commands is complete when its skills are in the account."""
     plugins.write("tools", "lint", "l")
@@ -3464,6 +3645,33 @@ def test_a_new_version_needs_room_only_for_its_growth(mac: Mac, web: Web) -> Non
     assert web.skills()["one"]["SKILL.md"] == _text("2")
     mac.write("one", "3", extra={"d.txt": b"a" * 6000})
     assert mac.sync()["skipped"] == [{"name": "one", "reason": "full"}]
+
+
+@pytest.mark.parametrize("busy", [2, 4])
+def test_a_busy_account_delays_an_upload_and_loses_no_skill(
+    mac: Mac, web: Web, monkeypatch: pytest.MonkeyPatch, busy: int
+) -> None:
+    """The run waits for the other upload. After its last try, the next run sends the skill."""
+    mac.write("one", "1")
+    mac.write("two", "1")
+    mac.on()
+    mac.write("one", "2")
+    waits: list[float] = []
+    answers = iter([True] * busy)
+
+    def lock(_session: Session, _username: str) -> None:
+        """Answer as the server does while another upload runs."""
+        if next(answers, False):
+            raise DomainError("agent.skill.busy", status=409)
+
+    monkeypatch.setattr(web_skills, "_lock_uploads", lock)
+    monkeypatch.setattr(skills_sync.time, "sleep", waits.append)
+    report = mac.sync()
+    assert (report["error"], report["skipped"]) == (None, [])
+    assert waits == list(skills_sync._BUSY_WAITS[:busy])
+    assert web.skills()["one"]["SKILL.md"] == _text("2" if busy == 2 else "1")
+    mac.sync()
+    _same(mac, web, one="2", two="1")
 
 
 def test_a_plugin_skill_with_a_secret_needs_its_own_approval(mac: Mac, web: Web, plugins: Plugins) -> None:

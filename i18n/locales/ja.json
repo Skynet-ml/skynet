@@ -239,6 +239,7 @@
     "agent.environment.setup_empty": "この環境には実行するセットアップスクリプトがありません。",
     "agent.skill.not_found": "このスキルは存在しません。",
     "agent.skill.changed": "このスキルは同時に変更されました。もう一度お試しください。",
+    "agent.skill.busy": "別のスキルをアップロード中です。もう一度お試しください。",
     "agent.skill.sync_off": "スキルの同期はオフです。何も変更されていません。",
     "agent.skill.folder_blocked": "このコンピューターのスキルフォルダに、同期で置き換えられない「{name}」という項目（リンクなど）があります。先にその項目を移動してから、もう一度お試しください。",
     "agent.skill.too_large": "このスキルは大きすぎます。上限は{limit}MBです。",

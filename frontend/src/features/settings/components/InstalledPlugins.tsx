@@ -160,11 +160,12 @@ function pluginSync(
 ): SyncState {
   if (!sync.on || !(sync.choice.plugins[id] ?? sync.choice.all_plugins)) return "off";
   const parts = sync.plugins[id];
-  if (!parts) return "on";
+  // No run ended yet, or the last one failed before it came to the plugins.
+  if (!parts) return "unknown";
   if (parts.waiting > 0) return "waiting";
   // The sync leaves out a server that needs a key, and it writes the names in lower case.
   const sent = new Set(parts.servers.map(({ name }) => name));
-  const kept = servers.some(({ name, type }) => type === "http" && !sent.has(name.toLowerCase()));
+  const kept = servers.some(({ name, can_sync: can }) => can && !sent.has(name.toLowerCase()));
   if (parts.synced < parts.total || kept) return "part";
   if (parts.servers.length === 0) return "on";
   if (urls === null) return "unknown";
@@ -706,8 +707,7 @@ export function InstalledPlugins() {
   const syncButton = (plugin: InstalledPlugin) =>
     sync.data &&
     plugin.enabled &&
-    (plugin.skills.some(({ command }) => !command) ||
-      plugin.servers.some(({ type }) => type === "http")) && (
+    [...plugin.skills, ...plugin.servers].some(({ can_sync: can }) => can) && (
       <SyncButton
         name={plugin.name}
         state={pluginSync(sync.data, plugin, urls)}
@@ -720,6 +720,8 @@ export function InstalledPlugins() {
     view?.kind === "installed"
       ? (data?.find(({ id }) => id === view.plugin.id) ?? view.plugin)
       : null;
+  const choice = sync.sync?.choice;
+  const chosen = !!choice && (choice.all_plugins || Object.values(choice.plugins).includes(true));
   const noMatch = !!needle && !!data?.length && shown.length === 0;
   const showBand = band.length > 0 || (!directory && directoryLoading);
 
@@ -746,14 +748,14 @@ export function InstalledPlugins() {
             description={msg("settings.plugins.sync.description")}
           >
             <Switch
-              checked={!!sync.sync?.choice.all_plugins}
+              checked={!!choice?.all_plugins}
               disabled={sync.busy}
               onCheckedChange={(on) => sync.toggle({ kind: "plugins" }, on)}
               aria-label={msg("settings.plugins.sync.label")}
             />
           </SettingsRow>
         )}
-        {!!data?.length && sync.sync && Object.keys(sync.sync.plugins).length > 0 && (
+        {!!data?.length && sync.sync && chosen && (
           <SyncStatus
             sync={sync.sync}
             unsent={unsent}

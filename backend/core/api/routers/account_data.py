@@ -16,7 +16,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -87,12 +87,14 @@ def create_account_data_router(*, job_store) -> APIRouter:
                 "with one file per table; xlsx for one workbook with a sheet per table.",
             ),
         ] = "json",
-    ) -> Response:
+    ) -> StreamingResponse:
         """Gather every record the caller owns into a downloadable file.
 
         Secrets (password hash, 2FA secrets, encrypted provider keys, token
         hashes) are never included — only the non-sensitive fact that each
-        exists. The response is served as a file attachment.
+        exists. The response is served as a file attachment, in parts: the
+        account's skills can be larger than the memory of the API. An error
+        after the first part breaks the connection, so the download fails.
 
         Args:
             user: Authenticated caller; only their own data is gathered.
@@ -104,8 +106,8 @@ def create_account_data_router(*, job_store) -> APIRouter:
         with Session(job_store.engine) as session:
             bundle = export_account(session, user.username)
         rendered = render_export(bundle, export_format, datetime.now(UTC).date().isoformat())
-        return Response(
-            content=rendered.content,
+        return StreamingResponse(
+            rendered.content,
             media_type=rendered.media_type,
             headers={"Content-Disposition": f'attachment; filename="{rendered.filename}"'},
         )

@@ -13,7 +13,7 @@ from typing import Any
 import pytest
 
 from .. import installed_plugins
-from .plugin_home import PluginHome, make_plugin_home, read, write
+from .plugin_home import SKILL, PluginHome, make_plugin_home, read, write
 
 _RUN = installed_plugins._run
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -57,7 +57,7 @@ def test_one_plugin_in_three_clis_is_one_row(fake: PluginHome) -> None:
     ]
     assert [skill["name"] for skill in row["skills"]] == ["tidy"]
     assert len(row["skills"][0]["sources"]) == 3
-    assert row["servers"] == [{"name": "files", "type": "stdio", "address": "npx"}]
+    assert row["servers"] == [{"name": "files", "type": "stdio", "address": "npx", "can_sync": False}]
 
 
 def test_a_command_is_told_apart_from_a_skill(fake: PluginHome) -> None:
@@ -68,7 +68,23 @@ def test_a_command_is_told_apart_from_a_skill(fake: PluginHome) -> None:
 
     rows = installed_plugins.summary(_one())["skills"]
 
-    assert {row["name"]: row["command"] for row in rows} == {"tidy": False, "ship": True}
+    assert {row["name"]: row["can_sync"] for row in rows} == {"tidy": True, "ship": False}
+
+
+def test_only_a_copy_that_is_on_can_sync(fake: PluginHome) -> None:
+    """The sync does not read a copy that is off, so its rows do not count, and it does not hide a web server."""
+    web = {"url": "https://a.example/mcp"}
+    old = fake.add_claude(servers={"both": {"command": "npx"}, "old": web})
+    write(old / "skills" / "gone" / "SKILL.md", "---\nname: gone\ndescription: Old.\n---\nOld.")
+    write(fake.claude / "settings.json", {"enabledPlugins": {"acme@tools": False}})
+    fake.add_codex(servers={"both": web})
+
+    plugin = _one()
+    row = installed_plugins.summary(plugin)
+
+    assert [copy.enabled for copy in plugin.copies] == [False, True]
+    assert {skill["name"]: skill["can_sync"] for skill in row["skills"]} == {"gone": False, "tidy": True}
+    assert {server["name"]: server["can_sync"] for server in row["servers"]} == {"both": True, "old": False}
 
 
 @pytest.mark.parametrize(
@@ -187,6 +203,14 @@ def test_an_id_that_looks_like_an_option_never_reaches_a_cli(fake: PluginHome) -
         with pytest.raises(PermissionError):
             change()
     assert fake.commands == []
+
+
+def test_a_codex_plugin_that_is_one_skill_has_the_name_of_the_plugin(fake: PluginHome) -> None:
+    """Its folder has the version as its name, which changes with each update."""
+    root = fake.add_codex(skills="./")
+    write(root / "SKILL.md", SKILL.format(name="acme"))
+
+    assert [skill.name for skill in _one().copies[0].skills] == ["acme", "tidy"]
 
 
 def test_a_codex_plugin_with_an_option_as_its_id_is_not_listed(fake: PluginHome) -> None:

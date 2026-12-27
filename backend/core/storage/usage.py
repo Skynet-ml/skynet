@@ -19,7 +19,7 @@ import logging
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import Engine, Text, cast, delete, exists, func, literal, select
+from sqlalchemy import Connection, Engine, Text, cast, delete, exists, func, literal, select
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.selectable import ScalarSelect
 
@@ -197,14 +197,14 @@ def _run_call_bytes(dialect_name: str):
 UNSENT_MEDIA_RETENTION = timedelta(days=1)
 
 
-def sweep_unsent_chat_media(engine: Engine, username: str) -> None:
+def sweep_unsent_chat_media(engine: Engine | Connection, username: str) -> None:
     """Delete the user's chat files that no chat sent within the retention time.
 
     Every storage measure runs this first, so a stale unsent file never
     counts in the meter or blocks an upload with the quota.
 
     Args:
-        engine: The shared SQLAlchemy engine.
+        engine: The shared SQLAlchemy engine, or a connection whose open transaction does the work.
         username: The owner, already normalized.
     """
     with Session(engine) as session:
@@ -218,11 +218,12 @@ def sweep_unsent_chat_media(engine: Engine, username: str) -> None:
         session.commit()
 
 
-def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None = None) -> StorageUsage:
+def compute_user_storage(engine: Engine | Connection, username: str, shards: ShardMap | None = None) -> StorageUsage:
     """Sum every byte the user owns across the database into one budget figure.
 
     Args:
-        engine: The shared SQLAlchemy engine all storage tables live on.
+        engine: The shared SQLAlchemy engine all storage tables live on, or a
+            connection of it whose open transaction does the reads.
         username: The owner whose footprint is measured; matched
             case-insensitively against the lowercased owner columns.
         shards: The step log shard map over ``engine``, whose shards hold
@@ -239,7 +240,7 @@ def compute_user_storage(engine: Engine, username: str, shards: ShardMap | None 
         # The main database alone would leave out the trees on the other shards.
         if settings.step_log_shards:
             raise ValueError("pass the step log shard map: STEP_LOG_SHARDS names shards")
-        shards = ShardMap(engine)
+        shards = ShardMap(engine.engine)
     normalized = (username or "").strip().lower()
     empty = StorageUsage(
         total=0,

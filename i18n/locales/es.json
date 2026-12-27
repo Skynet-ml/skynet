@@ -239,6 +239,7 @@
     "agent.environment.setup_empty": "Este entorno no tiene un script de configuración.",
     "agent.skill.not_found": "Esta habilidad no existe.",
     "agent.skill.changed": "Esta habilidad cambió al mismo tiempo. Inténtalo de nuevo.",
+    "agent.skill.busy": "Se está subiendo otra habilidad. Inténtalo de nuevo.",
     "agent.skill.sync_off": "La sincronización de habilidades está desactivada. No ha cambiado nada.",
     "agent.skill.folder_blocked": "Tu carpeta de habilidades en este ordenador tiene un elemento llamado «{name}» que la sincronización no puede reemplazar, por ejemplo un enlace. Muévelo primero e inténtalo de nuevo.",
     "agent.skill.too_large": "Esta habilidad es demasiado grande. Puede tener como máximo {limit} MB.",

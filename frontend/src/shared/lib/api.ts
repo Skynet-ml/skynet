@@ -1443,6 +1443,8 @@ export interface PluginServer {
   name: string;
   type: "http" | "stdio";
   address: string | null;
+  /** True for a web server of a copy that is on. The sync still leaves out one that needs a key. */
+  can_sync: boolean;
 }
 
 /** A plugin of one or more CLIs on this Mac; it is on when one of its copies is on. */
@@ -1454,8 +1456,8 @@ export interface InstalledPlugin {
   has_logo: boolean;
   enabled: boolean;
   copies: PluginCopy[];
-  /** A `command` is one file, so the sync does not send it. */
-  skills: Array<PluginSkill & { command: boolean }>;
+  /** The sync reads only the copies that are on, and it does not send a command. */
+  skills: Array<PluginSkill & { can_sync: boolean }>;
   servers: PluginServer[];
 }
 

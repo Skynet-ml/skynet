@@ -31,7 +31,7 @@ from pathlib import PurePosixPath
 from typing import IO, Any, cast
 from uuid import uuid4
 
-from sqlalchemy import CursorResult, delete, select, text, update
+from sqlalchemy import Connection, CursorResult, delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -322,12 +322,16 @@ def _lock_uploads(session: Session, username: str) -> None:
     Args:
         session: The open transaction.
         username: The account.
+
+    Raises:
+        DomainError: When another upload of the account runs.
     """
-    if session.get_bind().dialect.name == "postgresql":
-        # Two uploads at the same time must not both take the last free bytes.
-        session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"account-skills:{username}"}
-        )
+    # Two uploads at the same time must not both take the last free bytes. The second one gets an answer and does
+    # not wait here, because each waiting upload would keep a connection of the pool.
+    if session.get_bind().dialect.name == "postgresql" and not session.scalar(
+        text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"), {"key": f"account-skills:{username}"}
+    ):
+        raise DomainError("agent.skill.busy", status=409)
 
 
 def store_skill(
@@ -336,7 +340,7 @@ def store_skill(
     skill: UploadedSkill,
     *,
     written_by: str,
-    check_room: Callable[[int], None] | None = None,
+    check_room: Callable[[int, Connection], None] | None = None,
 ) -> str:
     """Add a skill to an account.
 
@@ -345,13 +349,13 @@ def store_skill(
         username: The account.
         skill: The checked skill.
         written_by: ``web`` for the web session, or the token that sent it.
-        check_room: Refuses the bytes to add when the account has no room for them.
+        check_room: Refuses the bytes to add when the account has no room for them. It reads on the given connection.
 
     Returns:
         The new skill's id.
 
     Raises:
-        DomainError: When the account has a skill of this name.
+        DomainError: When the account has a skill of this name, or another upload of the account runs.
     """
     row_id = str(uuid4())
     now = datetime.now(UTC)
@@ -359,7 +363,7 @@ def store_skill(
         with Session(engine) as session, session.begin():
             _lock_uploads(session, username)
             if check_room is not None:
-                check_room(skill.byte_size)
+                check_room(skill.byte_size, session.connection())
             session.add(
                 AccountSkillModel(
                     id=row_id,
@@ -414,7 +418,7 @@ def replace_skill(
     skill: UploadedSkill,
     *,
     written_by: str,
-    check_room: Callable[[int], None] | None = None,
+    check_room: Callable[[int, Connection], None] | None = None,
 ) -> None:
     """Give a skill new files. It keeps its id, its name and its on or off state.
 
@@ -425,8 +429,8 @@ def replace_skill(
         digest: The digest of the files that this version replaces.
         skill: The checked new version.
         written_by: ``web`` for the web session, or the token that sent it.
-        check_room: Refuses the bytes to add when the account has no room for them. A version that is not larger
-            always fits.
+        check_room: Refuses the bytes to add when the account has no room for them. It reads on the given connection.
+            A version that is not larger always fits.
 
     Raises:
         DomainError: When the skill is gone or changed.
@@ -436,7 +440,7 @@ def replace_skill(
         _check_version(session, username, skill_id, digest)
         held = session.scalar(select(AccountSkillModel.byte_size).where(AccountSkillModel.id == skill_id)) or 0
         if check_room is not None and skill.byte_size > held:
-            check_room(skill.byte_size - held)
+            check_room(skill.byte_size - held, session.connection())
         session.execute(
             update(AccountSkillModel)
             .where(AccountSkillModel.id == skill_id)

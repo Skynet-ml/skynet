@@ -92,6 +92,8 @@ _FIELDS = frozenset({"key", "account", "synced_at", "error", "waiting", "skipped
 _FULL_CODES = frozenset({"agent.skill.limit", "agent.skill.account_full", "user.storage.quota_exceeded"})
 # The hosted skill changed after this run read the list, so the next run compares again.
 _MOVED_CODES = frozenset({"agent.skill.changed", "agent.skill.not_found", "agent.skill.name_taken"})
+# Another upload of the account runs. The run tries again after these seconds, then leaves the skill to the next run.
+_BUSY_WAITS = (0.5, 1.0, 2.0)
 
 _SECRET_FILE = re.compile(
     r"(?i)^(?:\.env(?!\.(?:example|sample|template)$)(?:\..+)?|\.envrc|\.netrc|\.npmrc|\.pypirc|id_(?:rsa|dsa|ecdsa|ed25519)"
@@ -445,9 +447,7 @@ def _load(engine: Engine, username: str) -> dict[str, Any] | None:
             return None
         if not isinstance(choice["all"], bool) or not isinstance(choice["all_plugins"], bool):
             return None
-        if not isinstance(state.setdefault("from_plugins", {}), dict) or not isinstance(
-            state.setdefault("plugins", {}), dict
-        ):
+        if not all(isinstance(state.setdefault(name, {}), dict) for name in ("from_plugins", "plugins", "sending")):
             return None
         stamp = state["link"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
@@ -574,43 +574,46 @@ def _looks_secret(files: Sequence[tuple[str, bytes]]) -> bool:
     )
 
 
-def _local_skill(folder: Path) -> LocalSkill | None:
+def _local_skill(folder: Path, name: str | None = None) -> LocalSkill | None:
     """Read one entry of the skills folder, or one skill's folder in a plugin.
 
     Args:
         folder: The entry.
+        name: The skill's name, or ``None`` for the folder's name. A plugin that is itself one skill has its version
+            as the folder's name.
 
     Returns:
         The skill, or ``None`` when it is gone.
     """
+    name = name or folder.name
     try:
         if is_redirect(folder):
-            return LocalSkill(folder.name, refusal="link")
+            return LocalSkill(name, refusal="link")
         if not folder.is_dir():
-            return LocalSkill(folder.name, refusal="other")
+            return LocalSkill(name, refusal="other")
         files, touched = _walk(folder)
-        if not any(name == SKILL_FILE for name, _path, _info in files):
-            return LocalSkill(folder.name, refusal="other")
-        signature = (touched, *((n, i.st_size, i.st_mtime_ns, i.st_ctime_ns, i.st_ino) for n, _p, i in files))
+        if not any(path == SKILL_FILE for path, _path, _info in files):
+            return LocalSkill(name, refusal="other")
+        signature = (name, touched, *((n, i.st_size, i.st_mtime_ns, i.st_ctime_ns, i.st_ino) for n, _p, i in files))
         known = _seen_folders.get(str(folder))
         if known is not None and known[0] == signature:
             return known[1]
         content = _read(files)
         skill = LocalSkill(
-            folder.name,
-            digest=_checked(folder.name, content).digest,
+            name,
+            digest=_checked(name, content).digest,
             edited=max(info.st_mtime for _name, _path, info in files),
             touched=touched,
             secret=_looks_secret(content),
         )
     except FileNotFoundError:
-        return LocalSkill(folder.name, refusal="unreadable") if os.path.lexists(folder) else None
+        return LocalSkill(name, refusal="unreadable") if os.path.lexists(folder) else None
     except _RefusedError as exc:
-        return LocalSkill(folder.name, refusal=str(exc))
+        return LocalSkill(name, refusal=str(exc))
     except DomainError as exc:
-        return LocalSkill(folder.name, refusal="too_large" if exc.code == "agent.skill.too_large" else "refused")
+        return LocalSkill(name, refusal="too_large" if exc.code == "agent.skill.too_large" else "refused")
     except OSError:
-        return LocalSkill(folder.name, refusal="unreadable")
+        return LocalSkill(name, refusal="unreadable")
     _seen_folders[str(folder)] = (signature, skill)
     return skill
 
@@ -694,7 +697,7 @@ def _plugin_skills(choice: Mapping[str, Any]) -> list[tuple[str, str, dict[str, 
             if file.skill.path.name != SKILL_FILE:
                 continue
             folder = Path(file.skill.path.parent)
-            skill = _local_skill(folder)
+            skill = _local_skill(folder, file.name)
             if skill is None:
                 skill = LocalSkill(file.name, refusal="refused")
             key = _name_key(skill.name)
@@ -936,6 +939,8 @@ class _Run:
         self.agreed: dict[str, dict[str, str]] = state["agreed"]
         self.sent: dict[str, str] = state["sent"]
         self.from_plugins: dict[str, dict[str, Any]] = state["from_plugins"]
+        # The plugin skills whose upload started and got no answer.
+        self.sending: dict[str, dict[str, Any]] = state["sending"]
         self.plugins: dict[str, dict[str, Any]] = {}
         self.account = account
         self.root = skills_root()
@@ -1029,8 +1034,36 @@ class _Run:
             state["from_plugins"] = {**records, key: record}
             if "agreed" in state:
                 state["agreed"]["mac"].pop(key, None)
+                state.get("sending", {}).pop(key, None)
             _write_json(_base() / "state.json", state)
         self.from_plugins[key] = record
+
+    def claim_sent(self, own: Collection[str]) -> None:
+        """Record the plugin skills that reached the account in a run that got no answer.
+
+        Without the record such a skill is not the plugin's to change any more. Equal files alone are no proof,
+        because the user can put the same ones there. Each entry counts for one run only.
+
+        Args:
+            own: The name keys of the user's own skills, which a plugin never takes over.
+        """
+        if not self.sending:
+            return
+        with self.state() as state:
+            for key, sent in state["sending"].items():
+                hosted = self.account.skills.get(key)
+                if (
+                    hosted is not None
+                    and key not in own
+                    and hosted.writer == "this_mac"
+                    and hosted.digest == sent["digest"]
+                    and sent["id"] in {None, hosted.id}
+                ):
+                    record = {"id": hosted.id, "digest": hosted.digest, "plugin": sent["plugin"]}
+                    self.from_plugins[key] = state["from_plugins"][key] = record
+                    if state["agreed"]["mac"].get(key) == hosted.digest:
+                        del state["agreed"]["mac"][key]
+            state["sending"] = {}
 
     def forget(self, key: str) -> None:
         """Drop a pair, the record of what this Mac sent and the user's approvals of the skill.
@@ -1071,18 +1104,24 @@ class _Run:
             The answer.
 
         Raises:
-            _MovedError: When the hosted skill changed since the list.
+            _MovedError: When the hosted skill changed since the list, or the account stays busy with other uploads.
         """
-        with self.state():
-            pass
-        try:
-            return hosted_link.hosted_request(
-                self.engine, self.username, method, f"{SKILLS_PATH}{path}", keep_client_status=True, files=files
-            )
-        except DomainError as exc:
-            if exc.params.get("hosted_code") in _MOVED_CODES:
-                raise _MovedError from exc
-            raise
+        waits = iter(_BUSY_WAITS)
+        while True:
+            with self.state():
+                pass
+            try:
+                return hosted_link.hosted_request(
+                    self.engine, self.username, method, f"{SKILLS_PATH}{path}", keep_client_status=True, files=files
+                )
+            except DomainError as exc:
+                hosted_code = exc.params.get("hosted_code")
+                wait = next(waits, None) if hosted_code == "agent.skill.busy" else None
+                if wait is None:
+                    if hosted_code == "agent.skill.busy" or hosted_code in _MOVED_CODES:
+                        raise _MovedError from exc
+                    raise
+            time.sleep(wait)
 
     def download(self, hosted: HostedSkill) -> list[tuple[str, bytes]]:
         """Read the files of a hosted skill and check them as an upload.
@@ -1147,12 +1186,26 @@ class _Run:
         if _checked(local.name, files).digest != local.digest:
             raise _MovedError
         upload = [(f"{local.name}/{path}", data) for path, data in files]
-        if hosted is None:
-            answer = self.call("POST", f"?account={self.account.account}", upload)
-        else:
-            if pair is None or pair["digest"] != hosted.digest:
-                self.keep_hosted(key, hosted, pair)
-            answer = self.call("PUT", f"/{hosted.id}?digest={hosted.digest}", upload)
+        if hosted is not None and (pair is None or pair["digest"] != hosted.digest):
+            self.keep_hosted(key, hosted, pair)
+        if local.plugin:
+            with self.state() as state:
+                state["sending"][key] = {
+                    "digest": local.digest,
+                    "plugin": local.plugin,
+                    "id": hosted.id if hosted else None,
+                }
+        try:
+            if hosted is None:
+                answer = self.call("POST", f"?account={self.account.account}", upload)
+            else:
+                answer = self.call("PUT", f"/{hosted.id}?digest={hosted.digest}", upload)
+        except (_MovedError, DomainError) as exc:
+            # The server refused it, so nothing arrived that a later run could claim.
+            if local.plugin and (isinstance(exc, _MovedError) or exc.status_code < 500):
+                with self.state() as state:
+                    state["sending"].pop(key, None)
+            raise
         if local.plugin:
             self.came_from(key, str(answer["id"]), local)
         else:
@@ -1720,6 +1773,7 @@ def _sync(engine: Engine, username: str, state: Mapping[str, Any]) -> _Run | Non
     if (local is None and (pairs or os.path.lexists(run.root))) or _folder_id(run.root) != folder:
         raise _RefusedError("folder")
     local = local or {}
+    run.claim_sent({*local, *pairs})
     known = state.get("folder")
     lost = not _same_folder(known, folder) or _lost_all(pairs, local)
     if lost:
@@ -2016,6 +2070,7 @@ def switch(
                 "waiting": [],
                 "skipped": [],
                 "plugins": {},
+                "sending": {},
                 "choice": None,
             }
         current["choice"] = _chosen(current["choice"], kind, name, on=on)

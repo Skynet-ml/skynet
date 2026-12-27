@@ -1206,6 +1206,7 @@ export const I18N_KEY = {
   AGENT_SCHEDULE_SESSION_REQUIRED: "agent.schedule.session_required",
   AGENT_SCHEDULE_SHARED: "agent.schedule.shared",
   AGENT_SCHEDULE_TOO_MANY: "agent.schedule.too_many",
+  AGENT_SKILL_BUSY: "agent.skill.busy",
   AGENT_SKILL_CHANGED: "agent.skill.changed",
   AGENT_SKILL_FILE_REFUSED: "agent.skill.file_refused",
   AGENT_SKILL_FOLDER_BLOCKED: "agent.skill.folder_blocked",
