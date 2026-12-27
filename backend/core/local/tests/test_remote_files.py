@@ -356,6 +356,17 @@ def test_a_link_is_refused(computer: Computer, tmp_path: Path) -> None:
     assert computer.found("secret") == []
 
 
+def test_windows_does_not_look_at_the_name_of_an_open_file_again(
+    computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link that took the name could lead to a server, and Windows would send the user's login there."""
+    looked: list[Path] = []
+    monkeypatch.setattr(files_module, "IS_WINDOWS", True)
+    monkeypatch.setattr(files_module, "_check_opened", lambda path, _descriptor: looked.append(path))
+    assert computer.read_all("README.md")
+    assert set(looked) == {computer.root}
+
+
 def test_an_approved_folder_that_became_a_link_is_refused(computer: Computer, tmp_path: Path) -> None:
     """The computer approved the folder and not the target of a link, at any part of the path."""
     app = computer.root

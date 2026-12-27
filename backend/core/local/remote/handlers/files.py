@@ -219,7 +219,10 @@ class ProjectFiles:
             with os.fdopen(open_file(folder.descriptor, name), "rb") as file:
                 if not stat.S_ISREG(os.fstat(file.fileno()).st_mode):
                     raise FileRefusedError("not_found")
-                _check_opened(folder.path / name, file.fileno())
+                # On Windows, ``open_file`` compared the place of the open file. A second look at the name would follow
+                # a link that took it since then, and send the user's login to the server that the link names.
+                if not IS_WINDOWS:
+                    _check_opened(folder.path / name, file.fileno())
                 now = _version(file)
                 if (offset or version is not None) and version != now:
                     raise FileRefusedError("changed")
