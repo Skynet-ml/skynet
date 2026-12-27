@@ -283,6 +283,14 @@ public final class ChatModel {
         return id
     }
 
+    /// The server has the first message of this new chat already, so this page becomes that chat.
+    func openStored(_ page: ChatPage) {
+        guard !isStored, let open else { return }
+        source = open(page.id)
+        adopt(page)
+        poll()
+    }
+
     /// The server took the stop of the turn. A stopped turn sends no last event.
     func turnWasStopped(_ id: String) {
         guard state.turnID == id else { return }

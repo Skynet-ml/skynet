@@ -116,6 +116,8 @@ public struct ChatClient: Sendable {
         self.pause = pause
     }
 
+    var history: ChatHistoryClient { ChatHistoryClient(host: host, sender: sender) }
+
     /// Start a turn and follow it to its end, over as many connections as that takes.
     ///
     /// The end of the caller's task ends only the connection. The turn goes on; only `stop` ends it.

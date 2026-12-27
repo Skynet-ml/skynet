@@ -24,6 +24,8 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
     var beforeStream: @MainActor () async -> Void = {}
 
     var rows: [ChatJSON] = []
+    /// Chats that the person has beside `c-1`: the list row and the first message.
+    var otherChats: [(id: String, created: String, updated: String, text: String)] = []
     private(set) var turnID: String?
     private(set) var charges = 0
     private(set) var requests: [(path: String, body: [String: ChatJSON])] = []
@@ -155,6 +157,11 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
         guard isOnline else { throw Lost() }
         if let route = routes[path] { return try await route(body) }
         if request.httpMethod == "DELETE" { return (204, .null) }
+        if path == "/agent/conversations" { return (200, .array(list())) }
+        if let other = otherChats.first(where: { path == "/agent/conversations/\($0.id)" }) {
+            let message = FakeChatBackend.message(900, "user", other.text)
+            return (200, .object(["id": .string(other.id), "messages": .array([message])]))
+        }
         guard path == "/agent/conversations/c-1" else { return (404, .object(["code": .string("x")])) }
         return (
             200,
@@ -163,6 +170,15 @@ final class FakeTurnServer: ChatRequestSender, EventStreamConnection {
                 "messages": .array(rows), "has_more": .bool(false), "turn_id": turnID.map(ChatJSON.string) ?? .null,
             ])
         )
+    }
+}
+
+extension FakeTurnServer {
+    private func list() -> [ChatJSON] {
+        let own = rows.isEmpty ? [] : [("c-1", "2026-12-27T10:05:00Z", "2026-12-27T10:05:00Z")]
+        return (own + otherChats.map { ($0.id, $0.created, $0.updated) }).map { id, created, updated in
+            .object(["id": .string(id), "created_at": .string(created), "updated_at": .string(updated)])
+        }
     }
 }
 
