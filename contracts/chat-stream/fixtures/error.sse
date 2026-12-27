@@ -1,0 +1,28 @@
+id: 1
+event: conversation_meta
+data: {"conversation_id": "c-error", "title": "Fix the test", "updated_from": null, "updated_at": "2026-12-27T10:00:00+00:00", "user_message_id": 101}
+
+id: 2
+event: message_patch
+data: {"chunk": "I start."}
+
+id: 3
+event: todo_update
+data: {"explanation": "", "steps": [{"step": "Fix", "status": "in_progress"}], "status": "active"}
+
+id: 4
+event: tool_start
+data: {"id": "g1", "tool": "read_file", "reason": "", "arguments": {"path": "add.py"}}
+
+id: 5
+event: pending_approval
+data: {"id": "g1", "tool": "read_file", "arguments": {"path": "add.py"}, "chat_rule": false}
+
+id: 6
+event: error
+data: {"error": "The provider has no free capacity.", "code": "capacity"}
+
+id: 7
+event: message_patch
+data: {"chunk": "late text"}
+

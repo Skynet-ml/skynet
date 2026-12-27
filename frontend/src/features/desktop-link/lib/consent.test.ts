@@ -10,6 +10,7 @@ import {
   appSignInProviderOfPath,
   appSignInReturnPath,
   appSignInParams,
+  needsApproval,
   parseLinkRequest,
   providerSignInStart,
 } from "./consent.ts";
@@ -84,6 +85,16 @@ test("the full scope set from the Mac app parses", () => {
     "connectors",
     "web",
   ]);
+});
+
+test("only a request for phone control needs an approval", () => {
+  const remote = parseLinkRequest(macQuery({ scope: "identity sync remote" }));
+  assert.ok(remote.ok);
+  assert.deepEqual(remote.request.scopes, ["identity", "sync", "remote"]);
+  assert.equal(needsApproval(remote.request), true);
+  const plain = parseLinkRequest(macQuery());
+  assert.ok(plain.ok);
+  assert.equal(needsApproval(plain.request), false);
 });
 
 test("a foreign redirect is refused before any other check", () => {

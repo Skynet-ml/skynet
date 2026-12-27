@@ -1,0 +1,62 @@
+{
+  "user_message": "Fix the test",
+  "transcript": {
+    "state": "done",
+    "conversation": {
+      "id": "c-todos",
+      "title": "Fix the test"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "id": 101,
+        "text": "Fix the test"
+      },
+      {
+        "role": "assistant",
+        "text": "Done.",
+        "tools": [
+          {
+            "id": "d1",
+            "tool": "write_todos",
+            "status": "done",
+            "arguments": {
+              "todos": [
+                {
+                  "content": "Read",
+                  "status": "in_progress"
+                },
+                {
+                  "content": "Fix",
+                  "status": "pending"
+                }
+              ]
+            },
+            "result": "ok"
+          }
+        ],
+        "todos": {
+          "explanation": "Two steps",
+          "steps": [
+            {
+              "step": "Read",
+              "status": "completed"
+            },
+            {
+              "step": "Fix",
+              "status": "in_progress",
+              "active_form": "Fixing"
+            }
+          ]
+        },
+        "model": "acme/large",
+        "stats": {
+          "input_tokens": 1200,
+          "output_tokens": 80,
+          "cents": 0.4,
+          "duration_ms": 4200
+        }
+      }
+    ]
+  }
+}

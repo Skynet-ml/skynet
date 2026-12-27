@@ -1673,6 +1673,21 @@ class Settings(BaseSettings):
             "per rolling hour, enforced across replicas via Redis. 0 disables the cap."
         ),
     )
+    remote_control_max_computers: int = Field(
+        default=5, ge=1, description="Computers with phone control that one account can have at one time."
+    )
+    remote_control_max_phones: int = Field(
+        default=5, ge=1, description="Paired phones that one account can have at one time."
+    )
+    remote_control_commands_per_minute: int = Field(
+        default=60, ge=1, description="Commands that one phone can send to a computer in a minute."
+    )
+    remote_control_max_batch_bytes: int = Field(
+        default=256 * 1024, ge=1, description="Largest batch of encrypted phone control messages, in bytes."
+    )
+    remote_control_pairing_tries: int = Field(
+        default=5, ge=1, description="Pairing tries that one pairing secret allows."
+    )
     backend_auth_secret: SecretStr | None = Field(
         default=None,
         description="Shared HS256 secret used by the frontend to sign backend API tokens",
