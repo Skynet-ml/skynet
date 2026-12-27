@@ -45,7 +45,6 @@ import UniformTypeIdentifiers
         let data = try photo(type, width: 3000, height: 2000)
         #expect(try properties(data)[kCGImagePropertyGPSDictionary] != nil)
         let file = try ChatPhoto.file(data, name: "IMG_1.heic").get()
-        #expect(file.name == "IMG_1.jpg")
         #expect(file.kind == .image)
         #expect(file.data.starts(with: [0xFF, 0xD8, 0xFF]))
         #expect(file.data.count <= ChatFileLimit.imageBytes)

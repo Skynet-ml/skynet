@@ -955,6 +955,7 @@ public final class ChatComposer {
             state.notice = .tooManyFiles(limit: ChatFileLimit.filesPerMessage)
             return nil
         }
+        let name = ChatFileName.make(name, kind, beside: state.files.map(\.name))
         let file = ChatDraftFile(id: UUID(), name: name, kind: kind)
         state.files.append(file)
         return file.id
@@ -968,7 +969,11 @@ public final class ChatComposer {
         switch content {
         case let .failure(problem):
             state.files[index].status = .failed(problem)
-        case let .success(file):
+        case var .success(file):
+            // The bytes can be of another kind than the ending says.
+            let others = state.files.filter { $0.id != id }.map(\.name)
+            file.name = ChatFileName.make(state.files[index].name, file.kind, file.data, beside: others)
+            state.files[index].name = file.name
             state.files[index].byteCount = file.data.count
             let limit = ChatFileLimit.bytes(file.kind)
             if file.data.count > limit {
