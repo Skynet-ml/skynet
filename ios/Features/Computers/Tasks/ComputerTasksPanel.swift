@@ -15,6 +15,12 @@ struct ComputerTasksPanel: View {
                         .frame(minHeight: 44)
                 }
             }
+            if let task = tasks.unlistedTask, let failure = tasks.stopFailures[task.id] {
+                VStack(alignment: .leading) {
+                    ComputerTaskName(task: task).lineLimit(2)
+                    Text(failure.text).font(.footnote).foregroundStyle(.red)
+                }
+            }
             if let list = tasks.list {
                 Section {
                     if list.tasks.isEmpty {
@@ -101,7 +107,7 @@ private struct ComputerTaskRow: View {
                     Text(verbatim: ComputerText.name(task.lastLine))
                         .font(.footnote.monospaced()).lineLimit(1).truncationMode(.tail)
                 }
-                if let failure { Text(text(failure)).font(.footnote).foregroundStyle(.red) }
+                if let failure { Text(failure.text).font(.footnote).foregroundStyle(.red) }
             }
             Spacer()
             if isStopping {
@@ -123,9 +129,11 @@ private struct ComputerTaskRow: View {
         case .lost: "mobile.computer_tasks.state.lost"
         }
     }
+}
 
-    private func text(_ failure: ComputerTasks.StopFailure) -> LocalizedStringKey {
-        switch failure {
+extension ComputerTasks.StopFailure {
+    fileprivate var text: LocalizedStringKey {
+        switch self {
         case .cannotStop: "mobile.computer_tasks.error.cannot_stop"
         case .notConfirmed, .notKnown: "mobile.computer_tasks.error.not_known"
         case .notFound: "mobile.computer_tasks.error.not_found"

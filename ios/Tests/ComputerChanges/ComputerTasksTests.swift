@@ -8,6 +8,8 @@ private final class FakeComputer: ComputerTasksControlling {
     var tasks: [ComputerTask] = []
     var listError: ComputerTasksError?
     var stopError: ComputerTasksError?
+    /// The list after a failed stop.
+    var nextTasks: [ComputerTask]?
     var holdsStop = false
     private(set) var stopped: [String] = []
     private var waiting: CheckedContinuation<Void, Never>?
@@ -20,7 +22,10 @@ private final class FakeComputer: ComputerTasksControlling {
     func stop(_ id: String) async throws -> ComputerTask.State {
         stopped.append(id)
         if holdsStop { await withCheckedContinuation { waiting = $0 } }
-        if let stopError { throw stopError }
+        if let stopError {
+            nextTasks.map { tasks = $0 }
+            throw stopError
+        }
         end(id, .stopped)
         return .stopped
     }
@@ -131,6 +136,51 @@ private func task(
         computer.end("dev", .done)
         await tasks.load()
         #expect(tasks.stopFailures.isEmpty)
+    }
+
+    @Test func theReasonStaysWhenTheComputerSaysThatTheTaskCannotStop() async {
+        await tasks.load()
+        computer.stopError = .refused("cannot_stop")
+        computer.nextTasks = [task("dev", canStop: false)]
+        await tasks.stop(task("dev"))
+        #expect(tasks.list?.tasks == [task("dev", canStop: false)])
+        #expect(tasks.stopFailures == ["dev": .cannotStop])
+        await tasks.load()
+        #expect(tasks.stopFailures == ["dev": .cannotStop])
+
+        computer.end("dev", .done)
+        await tasks.load()
+        #expect(tasks.stopFailures.isEmpty)
+    }
+
+    @Test(arguments: [
+        (ComputerTasksError.refused("not_found"), ComputerTasks.StopFailure.notFound),
+        (.refused("not_confirmed"), .notConfirmed), (.connectionLost, .notKnown),
+    ])
+    func theReasonStaysWhenTheTaskLeavesTheList(
+        error: ComputerTasksError, failure: ComputerTasks.StopFailure
+    ) async {
+        await tasks.load()
+        computer.stopError = error
+        computer.nextTasks = [task("sub", .subagent)]
+        await tasks.stop(task("dev"))
+        #expect(tasks.stopFailures == ["dev": failure] && tasks.unlistedTask?.id == "dev")
+        await tasks.load()
+        #expect(tasks.unlistedTask?.id == "dev")
+
+        tasks.askToStop(task("sub"))
+        #expect(tasks.stopFailures.isEmpty && tasks.unlistedTask == nil)
+    }
+
+    @Test(arguments: ["not_found", "not_confirmed", "cannot_stop"])
+    func aTaskThatEndedMeanwhileShowsItsEnd(code: String) async {
+        await tasks.load()
+        computer.stopError = .refused(code)
+        computer.nextTasks = [task("dev", .command, .failed)]
+        await tasks.stop(task("dev"))
+
+        #expect(tasks.list?.tasks.map(\.state) == [.failed])
+        #expect(tasks.stopFailures.isEmpty && tasks.unlistedTask == nil)
     }
 
     @Test func offlineKeepsTheLastList() async {

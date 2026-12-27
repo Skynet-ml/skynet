@@ -32,6 +32,13 @@ final class ComputerTasks {
     private(set) var toConfirm: ComputerTask?
     private(set) var stopping: Set<String> = []
     private(set) var stopFailures: [String: StopFailure] = [:]
+    private var failedTask: ComputerTask?
+
+    /// The task of the last failed stop, when the computer no longer lists it. It has no row for the reason.
+    var unlistedTask: ComputerTask? {
+        guard let failedTask, stopFailures[failedTask.id] != nil, listed(failedTask.id) == nil else { return nil }
+        return failedTask
+    }
 
     /// The count on the panel button.
     var runningCount: Int { list?.tasks.count { $0.state == .running } ?? 0 }
@@ -59,11 +66,13 @@ final class ComputerTasks {
             return
         }
         if let id = toConfirm?.id, !canStop(id) { toConfirm = nil }
-        stopFailures = stopFailures.filter { canStop($0.key) }
+        // The row of an ended task shows its end. In each other case the person must still see the reason.
+        stopFailures = stopFailures.filter { listed($0.key).map { $0.state == .running } ?? true }
     }
 
     /// Shows the confirmation. It stops nothing.
     func askToStop(_ task: ComputerTask) {
+        stopFailures = stopFailures.filter { listed($0.key) != nil }
         if canStop(task.id) { toConfirm = task }
     }
 
@@ -85,12 +94,18 @@ final class ComputerTasks {
             }
         } catch {
             stopFailures[task.id] = StopFailure(error)
+            failedTask = task
         }
         stopping.remove(task.id)
         await load()
     }
 
+    private func listed(_ id: String) -> ComputerTask? {
+        list?.tasks.first { $0.id == id }
+    }
+
     private func canStop(_ id: String) -> Bool {
-        !stopping.contains(id) && list?.tasks.contains { $0.id == id && $0.state == .running && $0.canStop } == true
+        guard !stopping.contains(id), let task = listed(id) else { return false }
+        return task.state == .running && task.canStop
     }
 }
