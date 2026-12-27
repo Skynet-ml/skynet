@@ -321,6 +321,7 @@ def check(
     command: Command,
     *,
     mode: str | None = None,
+    queued_mode: str | None = None,
     folder: str | None = None,
 ) -> Limits:
     """Refuse a phone command that a limit does not allow.
@@ -331,6 +332,7 @@ def check(
     - A ``folder_id`` in the body must be an approved folder. A chat does not replace it.
     - A command that works in a chat needs a ``mode`` within the limit. A ``permission_mode`` in the body is
       checked too, for a new chat, a change of the mode and the work after a plan.
+    - A command that edits or starts a queued message also needs the ``queued_mode`` of that message within the limit.
 
     Args:
         engine: The local database.
@@ -338,6 +340,7 @@ def check(
         phone_id: The phone that signed the command.
         command: The command, whose signature, form and time are good.
         mode: The mode of the turn that runs now, also of a turn from the desk, or the mode of a chat that waits.
+        queued_mode: The mode that the queued message keeps. ``chats.edit_queued`` and ``chats.send_queued`` need it.
         folder: The path of a place that the body names in another way: the clone of the repository of a new chat,
             which needs it, or the start folder of a terminal that is open.
 
@@ -367,6 +370,8 @@ def check(
     if not all(path is not None and limits.allows_folder(path) for path in folders):
         raise LimitError("folder")
     if spec.work and "chat" in spec.ids and not limits.allows_mode(mode):
+        raise LimitError("mode")
+    if spec.work and "queued_message_id" in body and not limits.allows_mode(queued_mode):
         raise LimitError("mode")
     if "permission_mode" in body and not limits.allows_mode(body["permission_mode"]):
         raise LimitError("mode")

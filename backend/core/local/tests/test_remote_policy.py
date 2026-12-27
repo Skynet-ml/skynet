@@ -276,6 +276,7 @@ def _reason(
     *,
     phone_id: str = PHONE,
     mode: str | None = "supervised",
+    queued_mode: str | None = "supervised",
     folder: str | None = None,
     **changes: Any,
 ) -> str | None:
@@ -287,6 +288,7 @@ def _reason(
         chat: Its chat, see :func:`_command`.
         phone_id: The phone.
         mode: The mode of the chat.
+        queued_mode: The mode of the queued message.
         folder: The path of a place without a folder id.
         changes: Fields of the body.
 
@@ -294,7 +296,15 @@ def _reason(
         The reason of the refusal, or ``None`` when the command may run.
     """
     try:
-        policy.check(engine, USER, phone_id, _command(command, chat, **changes), mode=mode, folder=folder)
+        policy.check(
+            engine,
+            USER,
+            phone_id,
+            _command(command, chat, **changes),
+            mode=mode,
+            queued_mode=queued_mode,
+            folder=folder,
+        )
     except LimitError as refused:
         return refused.reason
     return None
@@ -589,6 +599,24 @@ def test_each_mode_and_each_old_name_follows_the_limit(ready: Engine, limit: int
             assert _reason(ready, "new_chat.start", mode=None, folder_id=folder, **asked) == wanted
             assert _reason(ready, "controls.permission_mode", mode=None, **asked) == wanted
             assert _reason(ready, "controls.answer_plan", **asked) == wanted
+
+
+@pytest.mark.parametrize("command", ["chats.edit_queued", "chats.send_queued"])
+@pytest.mark.parametrize("limit", [ChatMode.SUPERVISED, ChatMode.AUTO])
+def test_a_queued_message_with_a_wider_mode_is_refused(ready: Engine, command: str, limit: ChatMode) -> None:
+    """A message keeps its own mode. The phone cannot change or start one above the limit, also in a narrow chat."""
+    if limit is not ChatMode.SUPERVISED:
+        _agree(ready, policy.set_max_mode(ready, USER, limit))
+    for mode, width in MODE_NAMES.items():
+        wanted = None if width <= policy._MODES.index(limit) else "mode"
+        assert _reason(ready, command, queued_mode=mode) == wanted, mode
+        # A narrow message does not open a chat that runs in a wide mode.
+        assert _reason(ready, command, mode=mode) == wanted, mode
+    # The caller must name it, or the policy refuses.
+    assert _reason(ready, command, queued_mode=None) == "mode"
+    # To take a message back starts nothing.
+    assert _reason(ready, "chats.take_back", mode="full_access", queued_mode="full_access") is None
+    assert _reason(ready, "chats.take_back", queued_mode=None) is None
 
 
 @pytest.mark.parametrize("mode", [None, "", "AUTO", "unknown"])
@@ -1223,12 +1251,13 @@ def test_the_status_of_a_failure_has_its_reason(ready: Engine) -> None:
     log.finish(
         PHONE, command.command_id, Result(Code.FAILED, {}, "turn_running", "A turn runs."), message_is_fixed=True
     )
-    wanted = {"state": "refused", "code": "failed", "reason": "turn_running", "message": "A turn runs.", "ids": {}}
+    # The work began, so it is not "refused".
+    wanted = {"state": "done", "code": "failed", "reason": "turn_running", "message": "A turn runs.", "ids": {}}
     assert _status(ready, command) == wanted
     other = _command("chats.send", command_id="command-2")
     assert log.begin(PHONE, other)
     log.finish(PHONE, other.command_id, Result(Code.FAILED, {}, "turn_running", "SECRET"))
-    assert _status(ready, other) == {"state": "refused", "code": "failed", "reason": "turn_running", "ids": {}}
+    assert _status(ready, other) == {"state": "done", "code": "failed", "reason": "turn_running", "ids": {}}
 
 
 def test_a_late_command_is_not_in_the_log(ready: Engine) -> None:
