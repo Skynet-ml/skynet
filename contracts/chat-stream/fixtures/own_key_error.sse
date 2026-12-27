@@ -1,0 +1,12 @@
+id: 1
+event: conversation_meta
+data: {"conversation_id": "c-own-key", "title": "Fix the test", "updated_from": null, "updated_at": "2026-12-27T10:00:00+00:00", "user_message_id": 101}
+
+id: 2
+event: message_patch
+data: {"chunk": "I start."}
+
+id: 3
+event: error
+data: {"error": "Your openai key failed. No credit paid for the model. Check the key in Settings, or pick another model. Details: invalid key", "code": "agent.own_key.failed", "params": {"provider": "openai", "reason": "invalid key"}}
+

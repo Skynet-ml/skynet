@@ -356,7 +356,8 @@
    "tool_names": [
     "tool_names שלום"
    ],
-   "owned": true
+   "owned": true,
+   "own_key_model": "own_key_model שלום"
   },
   {
    "id": "id שלום",
@@ -371,7 +372,8 @@
    "extra_repositories": null,
    "pane_tabs": null,
    "tool_names": [],
-   "owned": false
+   "owned": false,
+   "own_key_model": null
   }
  ],
  "PATCH /agent/conversations/{conversation_id}": [
@@ -1819,7 +1821,8 @@
    "tool_names": [
     "tool_names שלום"
    ],
-   "owned": true
+   "owned": true,
+   "own_key_model": "own_key_model שלום"
   },
   {
    "id": "id שלום",
@@ -1834,7 +1837,8 @@
    "extra_repositories": null,
    "pane_tabs": null,
    "tool_names": [],
-   "owned": false
+   "owned": false,
+   "own_key_model": null
   }
  ],
  "GET /optimizations/{optimization_id}/logs": [
