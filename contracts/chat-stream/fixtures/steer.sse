@@ -20,7 +20,7 @@ data: {"chunk": "First part."}
 
 id: 6
 event: steer_applied
-data: {"ids": ["st-1"], "text": "Also fix the docs", "message_id": 102, "from_device": "My phone"}
+data: {"ids": ["st-1"], "text": "Also fix the docs", "message_id": 102}
 
 id: 7
 event: reasoning_patch

@@ -12,7 +12,7 @@ data: {"id": "e1", "tool": "submit_job", "arguments": {"budget": 12.0, "seed": 9
 
 id: 4
 event: approval_resolved
-data: {"id": "e1", "tool": "submit_job", "approved": true, "scope": "once", "answered_by": "My phone"}
+data: {"id": "e1", "tool": "submit_job", "approved": true, "scope": "once"}
 
 id: 5
 event: tool_end
