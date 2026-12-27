@@ -67,7 +67,7 @@ from ...remote_control.pairing import (
 )
 from ...remote_control.protocol import MAX_PARTS
 from ...remote_control.session import MAX_MESSAGE_WIRE_BYTES
-from .network_addresses import current_addresses
+from .network_addresses import current_addresses, is_private_caller
 
 logger = logging.getLogger(__name__)
 
@@ -104,8 +104,11 @@ class Timing:
 
     # TLS, the WebSocket request and the signed answer together.
     handshake: float = 5.0
-    # A phone that is silent gets a ping after this time, and loses the connection after the same time again.
-    ping: float = 20.0
+    # A phone that is silent gets a ping each time after this.
+    ping: float = 10.0
+    # A phone that is silent for this time is gone, also with no close frame. The contract has the same time for the
+    # phone.
+    silence: float = 30.0
     # How often the listener asks the host again if nobody calls ``refresh``.
     check: float = 0.5
     check_when_off: float = 5.0
@@ -421,19 +424,21 @@ class DirectConnection:
 
     phone: PairedPhone
 
-    def __init__(self, transport: asyncio.Transport, reader: asyncio.StreamReader, ping_seconds: float) -> None:
+    def __init__(self, transport: asyncio.Transport, reader: asyncio.StreamReader, timing: Timing) -> None:
         """Wrap a connection after the WebSocket request.
 
         Args:
             transport: The TLS transport.
             reader: Gets the bytes from the transport.
-            ping_seconds: How long the caller may be silent before a ping.
+            timing: How long the caller may be silent.
         """
         self.local_address: str = transport.get_extra_info("sockname")[0]
         self._loop = asyncio.get_running_loop()
         self._transport = transport
         self._reader = reader
-        self._ping_seconds = ping_seconds
+        self._timing = timing
+        # When the caller was last heard, on the monotonic clock and on the wall clock.
+        self._heard = time.monotonic(), time.time()
         self._is_allowed: Callable[[], bool] = lambda: True
         self._frames: deque[Frame] = deque()
         self._message = bytearray()
@@ -475,7 +480,6 @@ class DirectConnection:
             The text, or ``None`` when the connection is over. After a removal
             of the phone, a message that is already here is not returned.
         """
-        is_pinged = False
         while not self._is_closed:
             try:
                 text = self._next_message()
@@ -486,12 +490,11 @@ class DirectConnection:
                     break
                 return text
             try:
-                async with asyncio.timeout(self._ping_seconds):
+                async with asyncio.timeout(min(self._timing.ping, self._timing.silence - self._quiet_seconds())):
                     data = await self._reader.read(_READ_BYTES)
             except TimeoutError:
-                if is_pinged:
+                if self._quiet_seconds() >= self._timing.silence:
                     break
-                is_pinged = True
                 self._protocol.send_ping(b"")
                 self._flush()
                 continue
@@ -499,7 +502,7 @@ class DirectConnection:
                 break
             if not data:
                 break
-            is_pinged = False
+            self._heard = time.monotonic(), time.time()
             self._protocol.receive_data(data)
             if self._protocol.parser_exc is not None:
                 # The library wants to send a close frame with the reason. The caller gets nothing.
@@ -508,6 +511,15 @@ class DirectConnection:
             self._frames.extend(event for event in self._protocol.events_received() if isinstance(event, Frame))
         self.abort()
         return None
+
+    def _quiet_seconds(self) -> float:
+        """Return how long the caller was silent. The monotonic clock can stop while the computer sleeps.
+
+        Returns:
+            The seconds on the clock that shows more.
+        """
+        monotonic, wall = self._heard
+        return max(time.monotonic() - monotonic, time.time() - wall)
 
     def admit(self, phone: PairedPhone, is_allowed: Callable[[], bool]) -> None:
         """Give the connection to a phone that proved its key, with the larger limits.
@@ -602,6 +614,7 @@ class LocalListener:
         first_port: int = FIRST_PORT,
         timing: Timing = Timing(),
         clock: Callable[[], float] = time.monotonic,
+        is_caller_allowed: Callable[[str], bool] = is_private_caller,
     ) -> None:
         """Prepare the listener. No port opens before :meth:`start`.
 
@@ -611,11 +624,13 @@ class LocalListener:
             first_port: The port to try first.
             timing: The time limits.
             clock: The clock of the limit for tries.
+            is_caller_allowed: Tells if the address of a caller is private. Tests allow loopback here.
         """
         self._host = host
         self._addresses = addresses
         self._ports = range(first_port, first_port + PORT_COUNT)
         self._timing = timing
+        self._is_caller_allowed = is_caller_allowed
         self._tries = TryLimiter(clock)
         self._stopping = threading.Event()
         self._thread = threading.Thread(target=lambda: asyncio.run(self._run()), name="remote-direct", daemon=True)
@@ -808,7 +823,11 @@ class LocalListener:
                 # For example too many open files. A new try with no wait would use a full CPU.
                 await asyncio.sleep(0.1)
                 continue
-            if len(self._unauthenticated) >= MAX_UNAUTHENTICATED or not self._tries.take(peer[0]):
+            if (
+                not self._is_caller_allowed(peer[0])
+                or len(self._unauthenticated) >= MAX_UNAUTHENTICATED
+                or not self._tries.take(peer[0])
+            ):
                 caller.close()
                 continue
             task = asyncio.create_task(self._handle(caller, peer[0]))
@@ -873,7 +892,7 @@ class LocalListener:
             )
             head = await reader.readuntil(b"\r\n\r\n")
             transport.write(accept_upgrade(head, f"{address}:{port}"))
-            connection = DirectConnection(transport, reader, self._timing.ping)
+            connection = DirectConnection(transport, reader, self._timing)
             challenge = secrets.token_bytes(CHALLENGE_BYTES)
             connection.send(encode_wire("direct.challenge", {"challenge": to_base64(challenge)}))
             text = await connection.receive()

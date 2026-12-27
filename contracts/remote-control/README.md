@@ -211,14 +211,30 @@ route then.
 | Tries for each address | 5 a minute. A correct answer does not count. |
 | Message before the answer is correct | 4 KB |
 | Message after it | 256 KB (262,144 bytes) of text, which is a body of 190 KB |
-| Silent phone | a ping after 20 seconds, the end after 20 more |
+| Silence | a ping after each 10 seconds, the end after 30 seconds, on both sides |
 | Data that a caller does not read before its proof | 16 KB, then the end |
 | Messages that the phone does not read | 20 MB, then the end. The largest answer has 64 parts, which is 16 MB. |
 | Connections of one phone | 1. A new one ends the old one. |
 
+**Silence.** A phone can leave the network with no close frame. So both sides send WebSocket pings and close a
+connection on which nothing came for 30 seconds. Then a phone that is gone does not count as following a chat, and its
+push signals go out again.
+
+* **Computer.** After 10 seconds with nothing from the phone it sends a ping, and again after each 10 seconds. It
+  answers each ping of the phone. Each byte from the phone is a sign of life. After 30 seconds without one it ends the
+  connection with no close frame. The time in which the computer slept counts too.
+* **Phone.** It sends its own ping each 10 seconds while the connection is open, and also answers the pings of the
+  computer. A pong and each message are a sign of life. After 30 seconds without one it closes the connection and
+  connects again, or uses the server route.
+* `URLSessionWebSocketTask` answers a ping by itself, but it does not tell the app that a ping came. So the app cannot
+  use the pings of the computer as a sign of life. It must call `sendPing`, and count the pong that the handler gets.
+  An app in the background sends no ping, so the computer ends the connection after 30 seconds. When the app comes
+  back, it sends a ping at once and does not wait for the 30 seconds.
+
 **Address and port.** Only a private IPv4 address (RFC 1918) of a real Ethernet or Wi-Fi adapter, and an address in
 `100.64.0.0/10` of the Tailscale adapter. Never all addresses at one time. The first port is 28417. If it is taken on one
-address, all addresses use the next free port. When the addresses change, connections on the other addresses stay.
+address, all addresses use the next free port. The caller must have a private or Tailscale address too: a router can send
+callers from the internet to a private address. When the addresses change, connections on the other addresses stay.
 
 **List of removed phones.** The computer gets the full list from the server at each connection to it. If the last list
 is 24 hours old, or if none came since the app started, the computer runs no command on this route. Each one gets
@@ -240,7 +256,8 @@ fixed dates and serial number 1 on each computer.
 | A caller tries to use up the computer | The limits above | `test_slow_caller_is_closed`, `test_ten_unknown_callers_at_most`, `test_sixth_try_in_a_minute_is_dropped` |
 | Someone has a lost phone | A removal closes the connection in 1 second, and waiting messages are not read | `test_removal_closes_the_socket_within_a_second`, `test_message_that_waits_is_lost_after_a_removal` |
 | A phone that was removed on the web while the computer had no internet | After 24 hours the computer runs no command on this route | `test_old_list_of_removed_phones_stops_the_direct_route` |
-| The port is open in a wrong network | The choice of adapters is an allow list | `test_only_private_addresses_of_real_adapters` |
+| The port is open in a wrong network | The choice of adapters is an allow list. A caller with a public address is dropped before TLS. | `test_only_private_addresses_of_real_adapters`, `test_only_private_callers`, `test_caller_from_outside_is_dropped_before_tls` |
+| A phone is gone with no close frame | The silence limit on both sides | `test_silent_phone_gets_pings_then_the_end`, `test_phone_that_walked_away_does_not_follow` |
 
 What these controls do not stop:
 

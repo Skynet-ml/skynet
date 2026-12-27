@@ -94,7 +94,7 @@ MAC = [
     Adapter("en7", ("10.0.4.2",)),
     Adapter("en5", ("169.254.10.1",)),
     Adapter("en8", ("100.70.1.1",)),
-    Adapter("en9", ("203.0.113.9",)),
+    Adapter("en9", ("203.0.113.9", "198.18.0.1")),
     Adapter("awdl0", ("fe80::9%awdl0",)),
     Adapter("bridge100", ("192.168.64.1",)),
     Adapter("vmenet0", ()),
@@ -154,6 +154,27 @@ LINUX = [
 def test_only_private_addresses_of_real_adapters(platform: str, adapters: list[Adapter], expected: set[str]) -> None:
     """No loopback, link-local, public, container, VM, VPN or mobile address, and 100.64/10 only from Tailscale."""
     assert direct_addresses(adapters, platform) == expected
+
+
+@pytest.mark.parametrize(
+    ("address", "expected"),
+    [
+        ("192.168.1.9", True),
+        ("10.200.0.1", True),
+        ("172.31.255.255", True),
+        ("100.101.102.103", True),
+        ("172.32.0.1", False),
+        ("100.128.0.1", False),
+        ("203.0.113.5", False),
+        ("8.8.8.8", False),
+        ("169.254.1.1", False),
+        ("127.0.0.1", False),
+        ("nonsense", False),
+    ],
+)
+def test_only_private_callers(address: str, expected: bool) -> None:
+    """A router can send callers from the internet to a private address, so the caller must be private too."""
+    assert network_addresses.is_private_caller(address) is expected
 
 
 def test_adapters_of_this_computer() -> None:
@@ -457,6 +478,7 @@ def on_loopback(host: local_listener.DirectHost, **options: Any) -> LocalListene
         "first_port": random.randrange(20000, 28000),
         "timing": FAST,
         "clock": lambda: next(minutes) * 61.0,
+        "is_caller_allowed": lambda _address: True,
     }
     return LocalListener(host, **{**defaults, **options})
 
@@ -802,7 +824,10 @@ def test_slow_caller_is_closed(host: FakeHost, step: str) -> None:
     assert host.connections == []
 
 
-def test_flood_of_pings_before_the_proof_fills_no_memory(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("ping", [5.0, 0.0001])
+def test_flood_of_pings_before_the_proof_fills_no_memory(
+    host: FakeHost, monkeypatch: pytest.MonkeyPatch, ping: float
+) -> None:
     """A stranger sends pings and reads no answer. The computer keeps almost nothing for the caller."""
     waiting: list[int] = []
     flush = local_listener.DirectConnection._flush
@@ -819,7 +844,8 @@ def test_flood_of_pings_before_the_proof_fills_no_memory(host: FakeHost, monkeyp
     monkeypatch.setattr(local_listener.DirectConnection, "_flush", recorded)
     # A client masks its frames; this mask is zero.
     pings = (b"\x89\xfd" + bytes(4) + bytes(125)) * 500
-    with running(host) as listener:
+    timing = Timing(handshake=2.0, ping=ping, check=0.05, check_when_off=0.05, addresses=0.05)
+    with running(host, timing=timing) as listener:
         port = open_route(listener).port
         with client_tls().wrap_socket(socket.create_connection((LOOPBACK, port), timeout=5)) as caller:
             caller.sendall(request_for(listener))
@@ -847,6 +873,15 @@ def test_callers_that_wait_are_closed_when_it_goes_off(host: FakeHost) -> None:
             wait_for(lambda: listener.route is None)
             host.allowed = True
             assert open_route(listener).port == port
+
+
+def test_caller_from_outside_is_dropped_before_tls(host: FakeHost) -> None:
+    """The real check of the listener takes no caller that is not in a private network."""
+    with running(host, is_caller_allowed=network_addresses.is_private_caller) as listener:
+        port = open_route(listener).port
+        with socket.create_connection((LOOPBACK, port), timeout=1) as caller:
+            assert caller.recv(1) == b""
+        assert len(listener._tries) == 0
 
 
 def test_ten_unknown_callers_at_most(host: FakeHost) -> None:
@@ -920,19 +955,67 @@ def test_phone_that_does_not_read_is_closed(host: FakeHost, monkeypatch: pytest.
         run(phone())
 
 
-def test_silent_phone_gets_a_ping_then_the_end(host: FakeHost) -> None:
-    """A phone that answers pings stays. A phone that is gone does not."""
-    timing = Timing(handshake=2.0, ping=0.1, check=0.05, check_when_off=0.05, addresses=0.05)
+QUIET = Timing(handshake=2.0, ping=0.1, silence=0.5, check=0.05, check_when_off=0.05, addresses=0.05)
+
+
+def test_the_times_of_the_contract() -> None:
+    """Both sides send a ping each 10 seconds, and end a connection after 30 seconds of silence."""
+    assert (Timing().ping, Timing().silence) == (10.0, 30.0)
+
+
+def test_silent_phone_gets_pings_then_the_end(host: FakeHost) -> None:
+    """A phone that only answers pings stays. A phone that is gone with no close frame ends after the silence limit."""
+    with running(host, timing=QUIET) as listener:
+
+        async def phone() -> None:
+            """Answer pings, then disappear."""
+            async with dial(listener) as client:
+                await prove(client)
+                await asyncio.sleep(1.2)
+                assert host.ended == 0
+                client.transport.pause_reading()
+                start = time.monotonic()
+                await asyncio.to_thread(wait_for, lambda: host.ended == 1)
+                assert 0.3 < time.monotonic() - start < 1.5
+                client.transport.abort()
+
+        run(phone())
+
+
+def test_pings_of_the_phone_keep_the_connection(host: FakeHost) -> None:
+    """The computer answers each ping of the phone, and a ping is a sign of life."""
+    only_phone = Timing(handshake=2.0, ping=60.0, silence=0.5, check=0.05, check_when_off=0.05, addresses=0.05)
+    with running(host, timing=only_phone) as listener:
+
+        async def phone() -> None:
+            """Send pings, then nothing."""
+            async with dial(listener) as client:
+                await prove(client)
+                for _ in range(10):
+                    await asyncio.wait_for(await client.ping(), 1)
+                    await asyncio.sleep(0.1)
+                assert host.ended == 0
+                await asyncio.to_thread(wait_for, lambda: host.ended == 1, 1.5)
+
+        run(phone())
+
+
+def test_sleep_of_the_computer_counts_as_silence(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The monotonic clock can stop in a sleep. The wall clock then shows that the phone is long gone."""
+    jump = [0.0]
+    clocks = SimpleNamespace(monotonic=time.monotonic, time=lambda: time.time() + jump[0])
+    monkeypatch.setattr(local_listener, "time", clocks)
+    timing = Timing(handshake=2.0, ping=0.1, silence=30.0, check=0.05, check_when_off=0.05, addresses=0.05)
     with running(host, timing=timing) as listener:
 
         async def phone() -> None:
-            """Be silent, then stop reading."""
+            """Disappear while the computer sleeps."""
             async with dial(listener) as client:
                 await prove(client)
-                await asyncio.sleep(0.5)
-                assert host.ended == 0
+                await asyncio.to_thread(wait_for, lambda: host.connections)
                 client.transport.pause_reading()
-                await asyncio.to_thread(wait_for, lambda: host.ended == 1)
+                jump[0] = 3600.0
+                await asyncio.to_thread(wait_for, lambda: host.ended == 1, 2)
                 client.transport.abort()
 
         run(phone())
@@ -1522,3 +1605,27 @@ async def test_largest_message_reaches_the_phone(world: World) -> None:  # noqa:
     world.bridge._commands["changes.diff"] = lambda _context: Result(Code.OK, {"diff": "x" * size, "truncated": False})
     answer = await phone.ask("changes.diff", {"path": "a"}, chat=CHAT)
     assert (answer["code"], len(answer["body"].get("diff", ""))) == ("ok", size)
+
+
+@with_port
+async def test_phone_that_walked_away_does_not_follow(world: World) -> None:  # noqa: F811
+    """After the silence limit, a phone that sent no close frame gets push signals again and is not shown as connected."""
+    world.bridge._make_listener = partial(on_loopback, timing=QUIET)
+    phone = FakePhone(world.relay)
+    world.pair(phone)
+    await world.change(route=True)
+    direct = await DirectPhone(world.relay).dial(world.bridge)
+    opened = (await direct.ask("chats.open", chat=CHAT))["body"]
+    await direct.ask("chats.follow", {"log_id": opened["log_id"]}, chat=CHAT)
+    await asyncio.sleep(1)
+    await world.bridge.send_signal("needs_you", CHAT, "here")
+    assert world.relay.signals[-1]["skip_phone_ids"] == [phone.id]
+    assert [row["conversation_id"] for row in world.bridge.connected()] == [CHAT]
+    direct.client.transport.pause_reading()
+    await until(lambda: not world.bridge.connected(), 3)
+    await world.bridge.send_signal("needs_you", CHAT, "away")
+    assert world.relay.signals[-1] == {"type": "needs_you", "chat_id": CHAT, "event_id": "away"}
+    direct.sender.cancel()
+    direct.client.transport.abort()
+    back = await DirectPhone(world.relay).dial(world.bridge)
+    assert (await back.ask("chats.list"))["code"] == "ok"

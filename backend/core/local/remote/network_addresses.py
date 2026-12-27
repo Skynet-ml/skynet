@@ -85,6 +85,19 @@ def current_addresses() -> frozenset[str]:
     return direct_addresses(list_adapters(), sys.platform)
 
 
+def is_private_caller(text: str) -> bool:
+    """Tell if a caller is in a private network. A router can send callers from the internet to a private address.
+
+    Args:
+        text: The address of the caller.
+
+    Returns:
+        ``True`` for an address of a home or company network, or in the range of Tailscale.
+    """
+    address = _parse(text)
+    return address is not None and any(address in network for network in (*_LAN_NETWORKS, _TAILSCALE_NETWORK))
+
+
 def list_adapters() -> list[Adapter]:
     """Read the adapters from the system.
 
