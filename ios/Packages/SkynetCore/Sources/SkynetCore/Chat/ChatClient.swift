@@ -122,7 +122,7 @@ public struct ChatClient: Sendable {
         return id
     }
 
-    /// Answer an approval. False means that nothing waited for the answer any more.
+    /// Answer an approval. When nothing waits for the answer any more, the server refuses it with 404.
     public func approve(
         _ id: String, approved: Bool, forChat: Bool = false, note: String? = nil
     ) async throws -> Bool {
