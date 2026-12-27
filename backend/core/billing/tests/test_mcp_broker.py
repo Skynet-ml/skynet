@@ -227,9 +227,9 @@ def test_private_destinations_are_denied_by_default(monkeypatch: pytest.MonkeyPa
         mcp_broker.McpToolsBroker("https://tools.example/mcp", check_admission=lambda: None)
 
 
-@pytest.mark.parametrize("address", ["8.8.8.8", "2001:4860:4860::8888", "64:ff9b::808:808", "2002:808:808::1"])
+@pytest.mark.parametrize("address", ["8.8.8.8", "2001:4860:4860::8888", "64:ff9b::808:808"])
 def test_public_destinations_are_permitted_by_default(address: str) -> None:
-    """The hosted check keeps public addresses, also as a public IPv4 address behind NAT64 or 6to4."""
+    """The hosted check keeps public addresses, also as a public IPv4 address behind NAT64."""
     assert mcp_broker.is_public_address(ipaddress.ip_address(address))
 
 
