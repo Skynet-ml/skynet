@@ -89,6 +89,8 @@ MAX_UNSENT_BYTES = (MAX_PARTS + 16) * MAX_MESSAGE_WIRE_BYTES
 MAX_UNSENT_BEFORE_PROOF = 16 * 1024
 _READ_BYTES = 64 * 1024
 _GOODBYE_SECONDS = 1.0
+# The clock of Windows moves in steps of about 16 ms.
+_CLOCK_STEP_SECONDS = 0.02
 
 # One class for the whole value: with own groups for the spaces, a long line of spaces would stop the process for minutes.
 _HEADER = re.compile(r"([!#$%&'*+.^_`|~0-9A-Za-z-]+):([\x20-\x7e\t]*)")
@@ -493,7 +495,8 @@ class DirectConnection:
                 async with asyncio.timeout(min(self._timing.ping, self._timing.silence - self._quiet_seconds())):
                     data = await self._reader.read(_READ_BYTES)
             except TimeoutError:
-                if self._quiet_seconds() >= self._timing.silence:
+                # A timer can end a moment early, and then the next one would have no time left.
+                if self._quiet_seconds() >= self._timing.silence - _CLOCK_STEP_SECONDS:
                     break
                 self._protocol.send_ping(b"")
                 self._flush()
@@ -614,7 +617,7 @@ class LocalListener:
         first_port: int = FIRST_PORT,
         timing: Timing = Timing(),
         clock: Callable[[], float] = time.monotonic,
-        is_caller_allowed: Callable[[str], bool] = is_private_caller,
+        is_caller_allowed: Callable[[str, str], bool] = is_private_caller,
     ) -> None:
         """Prepare the listener. No port opens before :meth:`start`.
 
@@ -816,6 +819,7 @@ class LocalListener:
             listening: The socket.
         """
         loop = asyncio.get_running_loop()
+        reached = listening.getsockname()[0]
         while True:
             try:
                 caller, peer = await loop.sock_accept(listening)
@@ -824,7 +828,7 @@ class LocalListener:
                 await asyncio.sleep(0.1)
                 continue
             if (
-                not self._is_caller_allowed(peer[0])
+                not self._is_caller_allowed(peer[0], reached)
                 or len(self._unauthenticated) >= MAX_UNAUTHENTICATED
                 or not self._tries.take(peer[0])
             ):

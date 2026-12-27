@@ -157,24 +157,27 @@ def test_only_private_addresses_of_real_adapters(platform: str, adapters: list[A
 
 
 @pytest.mark.parametrize(
-    ("address", "expected"),
+    ("caller", "reached", "expected"),
     [
-        ("192.168.1.9", True),
-        ("10.200.0.1", True),
-        ("172.31.255.255", True),
-        ("100.101.102.103", True),
-        ("172.32.0.1", False),
-        ("100.128.0.1", False),
-        ("203.0.113.5", False),
-        ("8.8.8.8", False),
-        ("169.254.1.1", False),
-        ("127.0.0.1", False),
-        ("nonsense", False),
+        ("192.168.1.9", "192.168.1.23", True),
+        ("10.200.0.1", "10.0.4.2", True),
+        ("172.31.255.255", "192.168.1.23", True),
+        ("100.101.102.103", "100.101.102.105", True),
+        # A provider can give this range to its own customers, and a router can send them to the computer.
+        ("100.80.3.4", "192.168.1.23", False),
+        ("192.168.1.9", "100.101.102.105", False),
+        ("172.32.0.1", "192.168.1.23", False),
+        ("100.128.0.1", "100.101.102.105", False),
+        ("203.0.113.5", "192.168.1.23", False),
+        ("8.8.8.8", "100.101.102.105", False),
+        ("169.254.1.1", "192.168.1.23", False),
+        ("127.0.0.1", "192.168.1.23", False),
+        ("nonsense", "192.168.1.23", False),
     ],
 )
-def test_only_private_callers(address: str, expected: bool) -> None:
-    """A router can send callers from the internet to a private address, so the caller must be private too."""
-    assert network_addresses.is_private_caller(address) is expected
+def test_only_private_callers(caller: str, reached: str, expected: bool) -> None:
+    """A router can send callers from the internet to a private address, so both must be in one kind of network."""
+    assert network_addresses.is_private_caller(caller, reached) is expected
 
 
 def test_adapters_of_this_computer() -> None:
@@ -478,7 +481,7 @@ def on_loopback(host: local_listener.DirectHost, **options: Any) -> LocalListene
         "first_port": random.randrange(20000, 28000),
         "timing": FAST,
         "clock": lambda: next(minutes) * 61.0,
-        "is_caller_allowed": lambda _address: True,
+        "is_caller_allowed": lambda _caller, _reached: True,
     }
     return LocalListener(host, **{**defaults, **options})
 
@@ -978,6 +981,22 @@ def test_silent_phone_gets_pings_then_the_end(host: FakeHost) -> None:
                 await asyncio.to_thread(wait_for, lambda: host.ended == 1)
                 assert 0.3 < time.monotonic() - start < 1.5
                 client.transport.abort()
+
+        run(phone())
+
+
+def test_clock_with_steps_ends_the_connection_in_one_try(host: FakeHost, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A timer can end while the clock still shows a moment less than the limit. The computer does not wait again."""
+    with running(host, timing=QUIET) as listener:
+
+        async def phone() -> None:
+            """Prove the key, then stay silent while the clock does not move."""
+            async with dial(listener) as client:
+                await prove(client)
+                await asyncio.to_thread(wait_for, lambda: len(host.connections) == 1)
+                stuck = QUIET.silence - 0.01
+                monkeypatch.setattr(local_listener.DirectConnection, "_quiet_seconds", lambda _self: stuck)
+                await asyncio.to_thread(wait_for, lambda: host.ended == 1, 1.5)
 
         run(phone())
 

@@ -85,17 +85,25 @@ def current_addresses() -> frozenset[str]:
     return direct_addresses(list_adapters(), sys.platform)
 
 
-def is_private_caller(text: str) -> bool:
-    """Tell if a caller is in a private network. A router can send callers from the internet to a private address.
+def is_private_caller(caller: str, reached: str) -> bool:
+    """Tell if a caller is in the network of the address that it reached.
+
+    A router can send callers from the internet to a private address. A provider can use the range of Tailscale for its
+    own customers, so a caller from this range counts only on the address of Tailscale.
 
     Args:
-        text: The address of the caller.
+        caller: The address of the caller.
+        reached: The address of this computer that the caller reached.
 
     Returns:
-        ``True`` for an address of a home or company network, or in the range of Tailscale.
+        ``True`` when both are in Tailscale, or both in a home or company network.
     """
-    address = _parse(text)
-    return address is not None and any(address in network for network in (*_LAN_NETWORKS, _TAILSCALE_NETWORK))
+    source, target = _parse(caller), _parse(reached)
+    if source is None or target is None:
+        return False
+    if target in _TAILSCALE_NETWORK:
+        return source in _TAILSCALE_NETWORK
+    return all(any(address in network for network in _LAN_NETWORKS) for address in (source, target))
 
 
 def list_adapters() -> list[Adapter]:

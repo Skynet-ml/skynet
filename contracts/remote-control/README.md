@@ -233,8 +233,9 @@ push signals go out again.
 
 **Address and port.** Only a private IPv4 address (RFC 1918) of a real Ethernet or Wi-Fi adapter, and an address in
 `100.64.0.0/10` of the Tailscale adapter. Never all addresses at one time. The first port is 28417. If it is taken on one
-address, all addresses use the next free port. The caller must have a private or Tailscale address too: a router can send
-callers from the internet to a private address. When the addresses change, connections on the other addresses stay.
+address, all addresses use the next free port. The caller must have a private address too, and on the address of
+Tailscale an address of Tailscale: a router can send callers from the internet to a private address. When the addresses
+change, connections on the other addresses stay.
 
 **List of removed phones.** The computer gets the full list from the server at each connection to it. If the last list
 is 24 hours old, or if none came since the app started, the computer runs no command on this route. Each one gets
@@ -261,6 +262,8 @@ fixed dates and serial number 1 on each computer.
 
 What these controls do not stop:
 
+* A router that sends callers from the internet to the port and gives them its own private address. Such a caller still
+  needs the key of a paired phone.
 * A phone that was removed on the web can use the direct route until the computer gets the list, for 24 hours at most.
   A removal on the computer works at once.
 * The port is open on each private network that the computer joins, also in a hotel or a café.
