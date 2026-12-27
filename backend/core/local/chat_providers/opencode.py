@@ -74,6 +74,7 @@ from core.local.chat_providers.base import (
 from core.local.chat_providers.kept_clis import record_cli, stop_cli
 from core.local.chat_providers.opencode_v2 import EVENTS_PATH, OpenCodeV2
 from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
+from core.local.cli_accounts import listing_env
 from core.local.cli_commands import CliCommand, clean, command_word, is_path, resolve_command, split_command
 from core.local.cli_probe import cli_env
 from core.local.project_commands import read_project_commands
@@ -1251,17 +1252,20 @@ class OpenCodeSession:
             {"name": _COMPACT},
         )
 
-    async def list_commands(self, folder: Path) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
+    async def list_commands(
+        self, folder: Path, account_env: Mapping[str, str] | None = None
+    ) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
         """Read the commands of a folder from a throwaway server; no session opens.
 
         Args:
             folder: The folder.
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Yields:
             The commands so far, and whether the list is full.
         """
         try:
-            await self._start(folder, {})
+            await self._start(folder, dict(account_env or {}))
             async for rows, _, full in self._command_lists():
                 if self._commands:
                     yield clean(rows), full
@@ -1766,8 +1770,11 @@ class OpenCodeSession:
         await asyncio.gather(*self._tasks, return_exceptions=True)
         self._tasks = []
 
-    async def list_models(self) -> list[ProviderModel]:
+    async def list_models(self, account_env: Mapping[str, str] | None = None) -> list[ProviderModel]:
         """Read the connected providers' models (T3 ``flattenOpenCodeModels``).
+
+        Args:
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Returns:
             The models as ``providerID/modelID``, sorted by name, or ``[]`` when the CLI fails.
@@ -1775,7 +1782,7 @@ class OpenCodeSession:
         try:
             with tempfile.TemporaryDirectory(prefix="skynet-opencode-", ignore_cleanup_errors=True) as folder:
                 try:
-                    await self._start(Path(folder), {})
+                    await self._start(Path(folder), dict(account_env or {}))
                     if self._v2:
                         entries = await self._v2.models()
                         default = None
@@ -1844,24 +1851,36 @@ class _OpenCodeFactory:
         return bool(cli_settings.value_for(PROVIDER_ID, "serverUrl")) or find_cli(self.binary) is not None
 
     async def list_models(self) -> list[ProviderModel]:
-        """Return the connected providers' models.
+        """Return the models of the first account's connected providers.
 
         Returns:
             The models, or ``[]``.
         """
         return await OpenCodeSession().list_models()
 
+    async def list_account_models(self, account: str | None) -> list[ProviderModel]:
+        """Return the models that the sign-in of one account gives.
+
+        Args:
+            account: The account, or ``None`` for the default.
+
+        Returns:
+            The models, or ``[]``.
+        """
+        env = await asyncio.to_thread(listing_env, PROVIDER_ID, account)
+        return await OpenCodeSession().list_models(env)
+
     async def list_commands(self, env: Mapping[str, str]) -> AsyncGenerator[tuple[list[CliCommand], bool]]:
         """Read the CLI's slash commands in an empty folder so that no code of a project runs.
 
         Args:
-            env: Not used: OpenCode has one account.
+            env: The variables of the chat's account.
 
         Yields:
             The commands so far, and whether the list is full.
         """
         with tempfile.TemporaryDirectory(prefix="skynet-opencode-", ignore_cleanup_errors=True) as empty:
-            async with contextlib.aclosing(OpenCodeSession().list_commands(Path(empty))) as lists:
+            async with contextlib.aclosing(OpenCodeSession().list_commands(Path(empty), env)) as lists:
                 async for listed in lists:
                     yield listed
 

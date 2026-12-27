@@ -79,6 +79,7 @@ from core.local.chat_providers.base import (
 from core.local.chat_providers.context_split import Counter, Parts, count_parts, estimated_split, shown_path
 from core.local.chat_providers.kept_clis import record_cli, stop_cli
 from core.local.claude_code import cli_argv, find_cli, search_path, windows_env
+from core.local.cli_accounts import listing_env
 from core.local.cli_commands import CliCommand, clean, command_word, resolve_command, split_command
 from core.local.cli_probe import cli_env
 from core.platform_compat import IS_WINDOWS, kill_tree, new_group_kwargs
@@ -2656,11 +2657,14 @@ class PiChatSession:
         if folder is not None:
             shutil.rmtree(folder, ignore_errors=True)
 
-    async def list_models(self) -> list[ProviderModel]:
+    async def list_models(self, account_env: Mapping[str, str] | None = None) -> list[ProviderModel]:
         """Read Pi's models with ``get_available_models`` (T3 ``status.ts``).
 
         T3 runs this host ``--offline`` and ``--no-session``: a stop during Pi's
         catalog refresh would lose a renewed OAuth token.
+
+        Args:
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Returns:
             ``default`` first, then ``<provider>/<id>`` models, or ``[]`` when the CLI is missing or fails.
@@ -2671,7 +2675,8 @@ class PiChatSession:
             with tempfile.TemporaryDirectory(prefix="skynet-pi-", ignore_cleanup_errors=True) as folder:
                 try:
                     flags = cli_settings.launch_flags(PROVIDER_ID)
-                    await self._start([*flags, "--mode", "rpc", "--no-session", "--offline"], Path(folder), _env())
+                    argv = [*flags, "--mode", "rpc", "--no-session", "--offline"]
+                    await self._start(argv, Path(folder), {**_env(), **(account_env or {})})
                     data = await self._request({"type": "get_available_models"})
                     for row in data.get("models") or []:
                         slug = f"{row['provider']}/{row['id']}"
@@ -2687,17 +2692,18 @@ class PiChatSession:
         # Pi lists only models it has a sign-in or a key for (T3 ``ProviderRegistry.ts``).
         return models if seen else SignedOutModels(models)
 
-    async def list_commands(self, folder: Path) -> list[CliCommand]:
+    async def list_commands(self, folder: Path, account_env: Mapping[str, str] | None = None) -> list[CliCommand]:
         """Read Pi's commands for a folder on a host without a session file.
 
         Args:
             folder: The folder.
+            account_env: The variables of the account, or ``None`` for the first one.
 
         Returns:
             The commands.
         """
         try:
-            await self._start(["--mode", "rpc", "--no-session", "--offline"], folder, _env())
+            await self._start(["--mode", "rpc", "--no-session", "--offline"], folder, {**_env(), **(account_env or {})})
             await self._read_commands()
             return clean(self._command_rows())
         finally:
@@ -2733,24 +2739,36 @@ class _PiFactory:
         return find_cli("pi") is not None
 
     async def list_models(self) -> list[ProviderModel]:
-        """Return Pi's models from ``get_available_models``.
+        """Return the models of Pi's first account from ``get_available_models``.
 
         Returns:
             The models, or ``[]``.
         """
         return await PiChatSession().list_models()
 
+    async def list_account_models(self, account: str | None) -> list[ProviderModel]:
+        """Return the models that the sign-in of one account gives.
+
+        Args:
+            account: The account, or ``None`` for the default.
+
+        Returns:
+            The models, or ``[]``.
+        """
+        env = await asyncio.to_thread(listing_env, PROVIDER_ID, account)
+        return await PiChatSession().list_models(env)
+
     async def list_commands(self, env: Mapping[str, str]) -> list[CliCommand]:
         """Return the CLI's slash commands, read in an empty folder so that no code of a project runs.
 
         Args:
-            env: Not used: Pi has one account.
+            env: The variables of the chat's account.
 
         Returns:
             The commands.
         """
         with tempfile.TemporaryDirectory(prefix="skynet-pi-", ignore_cleanup_errors=True) as empty:
-            return await PiChatSession().list_commands(Path(empty))
+            return await PiChatSession().list_commands(Path(empty), env)
 
     def create(self) -> PiChatSession:
         """Return a new session.

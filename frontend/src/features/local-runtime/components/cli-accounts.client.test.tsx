@@ -95,7 +95,12 @@ let providersFail = false;
 let emails: Record<string, string> = {};
 
 /** Mount the section on a fake backend; `refuse` is the reason the next change gets. */
-async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null> = {}, refuse?: string) {
+async function mount(
+  rows: CliAccount[],
+  signedIn: Record<string, boolean | null> = {},
+  refuse?: string,
+  providerId = "claude-code",
+) {
   let accounts = rows;
   const sent: Sent[] = [];
   const checks: string[] = [];
@@ -106,7 +111,7 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
     const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
     if (path === "/local/host-cli/providers") {
       if (providersFail) return json({}, 500);
-      return json({ providers: [cli("claude-code", "Claude"), cli("codex-cli", "Codex", false)] });
+      return json({ providers: [cli(providerId, "Claude"), cli("codex-cli", "Codex", false)] });
     }
     if (path.endsWith("/status")) {
       await gate;
@@ -142,7 +147,7 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
       }
     }
     return json({
-      accounts: { "claude-code": accounts, "codex-cli": [first] },
+      accounts: { [providerId]: accounts, "codex-cli": [first] },
       chat: {},
     });
   };
@@ -152,7 +157,7 @@ async function mount(rows: CliAccount[], signedIn: Record<string, boolean | null
     act(async () => {
       for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
     });
-  await act(async () => root.render(<CliAccountsSection providerId="claude-code" />));
+  await act(async () => root.render(<CliAccountsSection providerId={providerId} />));
   await flush();
   const find = (selector: string, name: string) =>
     [...document.querySelectorAll<HTMLElement>(selector)].find(
@@ -246,6 +251,30 @@ void test("a move saves the whole order, and the numbers follow it", async () =>
     assert.equal(m.sent.length, 1);
   } finally {
     await m.unmount();
+  }
+});
+
+void test("OpenCode names the account of its runs and terminal tabs by its present number", async () => {
+  const line = "Runs and terminal tabs always use Account";
+  const m = await mount([first, work], {}, undefined, "opencode");
+  try {
+    assert.ok(m.host.textContent?.includes(`${line} 1.`));
+    await m.move("Account 2", "ArrowUp");
+    assert.deepEqual(m.order(), ["work", "first"]);
+    assert.ok(m.host.textContent?.includes(`${line} 2.`));
+  } finally {
+    await m.unmount();
+  }
+  for (const [rows, provider] of [
+    [[first], "opencode"],
+    [[first, work], "pi"],
+  ] as const) {
+    const other = await mount([...rows], {}, undefined, provider);
+    try {
+      assert.equal(other.host.textContent?.includes(line), false);
+    } finally {
+      await other.unmount();
+    }
   }
 });
 

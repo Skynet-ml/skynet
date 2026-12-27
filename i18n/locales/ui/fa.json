@@ -1864,6 +1864,7 @@
   "cli_accounts.title": "چند حساب",
   "cli_accounts.number": "حساب {n}",
   "cli_accounts.order_hint": "برای تعیین ترتیب بکشید. حساب بالایی اول استفاده می‌شود تا به سقف خود برسد.",
+  "cli_accounts.opencode_first": "اجراها و زبانه‌های ترمینال همیشه از {name} استفاده می‌کنند.",
   "cli_accounts.paused": "متوقف",
   "cli_accounts.add": "افزودن حساب",
   "cli_accounts.duplicate": "حساب دیگری در اینجا از قبل با {name} وارد شده است.",

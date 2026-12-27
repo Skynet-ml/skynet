@@ -10,12 +10,13 @@ import json
 import stat
 import subprocess
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
 from core.config import settings
-from core.local import cli_accounts, cli_turn_runner, host_login
-from core.local.chat_providers import kept_clis, registry
+from core.local import cli_accounts, cli_settings, cli_turn_runner, host_login, run_clis
+from core.local.chat_providers import fx, kept_clis, opencode, pi, registry
 from core.local.cli_accounts import FIRST, AccountError
 
 # ``old`` in the home folder makes each CLI a version without the status command.
@@ -38,6 +39,8 @@ read -r line
     "opencode": """#!/bin/sh
 folder="${XDG_DATA_HOME:-$HOME/first}"
 [ "${XDG_STATE_HOME:-$folder/state}" = "$folder/state" ] || folder="wrong state folder"
+usual="$folder/opencode/opencode.db"
+[ "${OPENCODE_DB:-$usual}" = "$usual" ] || folder=$(dirname "$OPENCODE_DB")
 """
     + _LOG
     + """mkdir -p "$folder/kept"
@@ -322,7 +325,133 @@ def test_a_shared_terminal_gets_no_opencode_folder(home: Path, tmp_path: Path) -
         **cli_accounts.folder_env("pi", picks["pi"]),
         **cli_accounts.folder_env("fx", picks["fx"]),
     }
-    assert set(cli_accounts.folder_env("opencode", picks["opencode"])) == {"XDG_DATA_HOME", "XDG_STATE_HOME"}
+    assert set(cli_accounts.folder_env("opencode", picks["opencode"])) == {
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "OPENCODE_DB",
+    }
+
+
+async def test_a_moved_opencode_database_stays_with_the_first_account(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user's ``OPENCODE_DB`` holds the first sign-in, so an added account must not read, change or empty it."""
+    shared = home / "shared"
+    _keep(shared, "openai")
+    monkeypatch.setattr(cli_settings, "user_env", lambda provider: {"OPENCODE_DB": str(shared / "mine.db")})
+    work = cli_accounts.add("opencode").id
+    folder = cli_accounts.folder("opencode", work)
+    turn = opencode.opencode_env("password", cli_accounts.folder_env("opencode", work))
+    assert Path(turn["OPENCODE_DB"]).is_relative_to(folder)
+    assert [cli_accounts.signed_in("opencode", account) for account in (FIRST, work)] == [True, False]
+    assert await _sign_in(f"opencode@{work}") == "done"
+    assert [_kept(shared), _kept(folder)] == [["openai"], ["anthropic"]]
+    await cli_accounts.sign_out("opencode", work)
+    assert [_kept(shared), _kept(folder)] == [["openai"], []]
+
+
+@pytest.fixture
+def asked(monkeypatch: pytest.MonkeyPatch) -> list[str | None]:
+    """Use the real providers, and note the account's folder of each CLI start in place of the start.
+
+    Args:
+        monkeypatch: The patcher.
+
+    Returns:
+        The folders, ``None`` for the first account.
+    """
+    folders: list[str | None] = []
+
+    async def pi_start(self: pi.PiChatSession, args: list[str], cwd: Path, env: dict[str, str]) -> None:
+        """Note Pi's folder.
+
+        Args:
+            self: The session.
+            args: The arguments.
+            cwd: The working folder.
+            env: The environment.
+
+        Raises:
+            OSError: Always.
+        """
+        folders.append(env.get("PI_CODING_AGENT_DIR"))
+        raise OSError
+
+    async def opencode_start(self: opencode.OpenCodeSession, cwd: Path, extra_env: dict[str, str]) -> None:
+        """Note OpenCode's folder.
+
+        Args:
+            self: The session.
+            cwd: The working folder.
+            extra_env: The account's variables.
+
+        Raises:
+            OSError: Always.
+        """
+        folders.append(extra_env.get("XDG_DATA_HOME"))
+        raise OSError
+
+    async def fx_probe(self: fx.FxChatSession, args: list[str], env: dict[str, str], cwd: str) -> dict[str, str]:
+        """Note fx's folder.
+
+        Args:
+            self: The session.
+            args: The arguments.
+            env: The environment.
+            cwd: The working folder.
+
+        Returns:
+            An answer with no sign-in.
+        """
+        folders.append(env.get("FX_HOME"))
+        return {"auth": "missing"}
+
+    monkeypatch.setattr(pi.PiChatSession, "_start", pi_start)
+    monkeypatch.setattr(opencode.OpenCodeSession, "_start", opencode_start)
+    monkeypatch.setattr(fx.FxChatSession, "_probe", fx_probe)
+    monkeypatch.setattr(registry, "_refresh", AsyncMock())
+    monkeypatch.setattr(registry, "PROVIDERS", {"pi": pi.PROVIDER, "opencode": opencode.PROVIDER, "fx": fx.PROVIDER})
+    for provider in registry.PROVIDERS.values():
+        monkeypatch.setattr(type(provider), "available", lambda self: True)
+    return folders
+
+
+@_EACH
+async def test_the_model_list_follows_the_account(home: Path, asked: list[str | None], provider: str) -> None:
+    """The menu lists what the sign-ins of the picked account give, or of the default with no pick."""
+    work = cli_accounts.add(provider).id
+    folder = str(cli_accounts.folder(provider, work))
+    _keep(Path(folder), "openai")
+    cli_accounts.reorder(provider, [work, FIRST])
+    for account, expected in ((work, folder), (FIRST, None), (None, folder)):
+        asked.clear()
+        await registry.host_cli_listing(provider_id=provider, accounts={provider: account})
+        assert set(asked) == {expected}
+
+
+@pytest.mark.parametrize("provider", ["pi", "opencode"])
+async def test_the_command_list_follows_the_account(home: Path, asked: list[str | None], provider: str) -> None:
+    """The composer's menu shows the commands of the chat's account."""
+    work = cli_accounts.add(provider).id
+    for account in (work, FIRST):
+        env = cli_accounts.folder_env(provider, account)
+        with pytest.raises(OSError):
+            if provider == "pi":
+                await pi.PROVIDER.list_commands(env)
+            else:
+                await anext(opencode.PROVIDER.list_commands(env))
+    assert asked == [str(cli_accounts.folder(provider, work)), None]
+
+
+@_EACH
+async def test_a_run_is_checked_on_the_account_that_it_uses(home: Path, asked: list[str | None], provider: str) -> None:
+    """The run setup asks the default account, but the first one for OpenCode, as the run does."""
+    work = cli_accounts.add(provider).id
+    folder = str(cli_accounts.folder(provider, work))
+    _keep(Path(folder), "openai")
+    cli_accounts.reorder(provider, [work, FIRST])
+    await run_clis.run_cli_list(provider)
+    assert set(asked) == {None if provider == "opencode" else folder}
 
 
 def test_a_run_uses_the_first_opencode_account(home: Path) -> None:

@@ -1123,6 +1123,7 @@
   "cli_accounts.title": "多個帳戶",
   "cli_accounts.number": "帳戶 {n}",
   "cli_accounts.order_hint": "拖曳嚟設定次序。會先用最頂嘅帳戶，直到用到上限。",
+  "cli_accounts.opencode_first": "執行同終端機分頁永遠會用{name}。",
   "cli_accounts.paused": "已暫停",
   "cli_accounts.add": "新增帳戶",
   "cli_accounts.duplicate": "呢度已經有另一個帳戶用 {name} 登入咗。",

@@ -48,6 +48,7 @@ from pathlib import Path
 from typing import Any, TypedDict, TypeGuard
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from . import cli_settings
 from . import cli_token_pricing as pricing
 from .cli_accounts import FIRST, VENDORS, AccountError, added_folders
 from .cli_accounts import accounts as cli_accounts
@@ -1728,6 +1729,8 @@ def _account_roots(provider: str, env: Mapping[str, str], home: Path, account: s
             added = [account_folder(provider_id, account)]
         except AccountError:
             added = []
+    # The user's ``PI_CODING_AGENT_SESSION_DIR`` holds the sessions of every Pi account. The first account's
+    # roots have that folder already, and an added account's own folder can still hold older sessions.
     for path in added:
         roots += _transcript_roots(provider, {VENDORS[provider_id].folder_variable: str(path)}, home)
     return roots
@@ -1783,13 +1786,15 @@ def _scan_claude_account(env: Mapping[str, str], home: Path, since_ms: int, acco
     return _scan_owned("claude", env, home, since_ms, account, signed_in)
 
 
-def _scan_codex_account(env: Mapping[str, str], home: Path, since_ms: int, account: str) -> _SourceScan:
-    """Scan the Codex use of one account, in whichever folder it happened.
+def _scan_listed_account(provider: str, env: Mapping[str, str], home: Path, since_ms: int, account: str) -> _SourceScan:
+    """Scan the use of one Codex, Pi or OpenCode account.
 
     A Codex session names the account that started it. Codex tells Skynet the id of an account when the app
-    checks its sign-in, and Skynet saves it with the account.
+    checks its sign-in, and Skynet saves it with the account. Pi and OpenCode files name no account, so the
+    folder decides, and a call that several folders hold counts for the first of their accounts in the list.
 
     Args:
+        provider: The provider id.
         env: The environment variables.
         home: The user's home folder.
         since_ms: The earliest file modification time to read.
@@ -1800,10 +1805,40 @@ def _scan_codex_account(env: Mapping[str, str], home: Path, since_ms: int, accou
     """
     signed_in = {FIRST: ""}
     try:
-        signed_in |= {row.id: row.vendor_id for row in cli_accounts("codex-cli")}
+        signed_in |= {row.id: row.vendor_id for row in cli_accounts(_ACCOUNT_PROVIDERS[provider])}
     except AccountError:
         logger.warning("CLI accounts could not be read for the usage panel")
-    return _scan_owned("codex", env, home, since_ms, account, signed_in)
+    return _scan_owned(provider, env, home, since_ms, account, signed_in)
+
+
+def _opencode_call(record: UsageRecord) -> tuple[Any, ...]:
+    """Name an OpenCode call by its content.
+
+    A fork copies the earlier messages with new ids but the same time, tokens and cost, and the user paid once.
+
+    Args:
+        record: The record.
+
+    Returns:
+        The key that all copies of the call share.
+    """
+    tokens = (record.uncached, record.cached, record.cache_creation, record.output)
+    return (record.timestamp_ms, record.model, *tokens, record.reported_cost_usd)
+
+
+def _opencode_calls(records: list[UsageRecord]) -> list[UsageRecord]:
+    """Keep the first copy of each OpenCode call.
+
+    Args:
+        records: The records.
+
+    Returns:
+        One record for each call.
+    """
+    calls: dict[tuple[Any, ...], UsageRecord] = {}
+    for record in records:
+        calls.setdefault(_opencode_call(record), record)
+    return list(calls.values())
 
 
 def _scan_owned(
@@ -1831,7 +1866,13 @@ def _scan_owned(
     for account_id, owner in signed_in.items():
         if owner:
             by_owner.setdefault(owner, account_id)
-    scans = {account_id: _scan_jsonl_provider(provider, env, home, since_ms, account_id) for account_id in signed_in}
+    is_opencode = provider == "opencode"
+    scans = {
+        account_id: _scan_opencode(env, home, since_ms, account_id)
+        if is_opencode
+        else _scan_jsonl_provider(provider, env, home, since_ms, account_id)
+        for account_id in signed_in
+    }
     sessions = {
         record.session_id: record.owner
         for scan in scans.values()
@@ -1839,11 +1880,11 @@ def _scan_owned(
         if record.owner and record.session_id
     }
     result = _SourceScan(provider)
-    placed: list[tuple[str, UsageRecord]] = []
+    placed: list[tuple[str, Any, UsageRecord]] = []
     # A copied transcript can be in two folders, and the total counts each call once: one account gets
     # every copy of a call, and a copy with an owner line decides before a copy without one.
-    named: dict[str, str] = {}
-    unnamed: dict[str, str] = {}
+    named: dict[Any, str] = {}
+    unnamed: dict[Any, str] = {}
     for account_id, scan in scans.items():
         result.found = result.found or scan.found
         result.files += scan.files
@@ -1856,11 +1897,15 @@ def _scan_owned(
             else:
                 # An unlisted owner counts for its folder only while that folder's own account is unknown.
                 used_by = by_owner.get(owner) or ("" if signed_in[account_id] else account_id)
-            placed.append((used_by, record))
-            if record.dedupe_key is not None:
-                (named if owner else unnamed).setdefault(record.dedupe_key, used_by)
+            key = _opencode_call(record) if is_opencode else record.dedupe_key
+            placed.append((used_by, key, record))
+            if key is not None:
+                (named if owner else unnamed).setdefault(key, used_by)
     claims = {**unnamed, **named}
-    result.records = [record for used_by, record in placed if claims.get(record.dedupe_key or "", used_by) == account]
+    result.records = [record for used_by, key, record in placed if claims.get(key, used_by) == account]
+    if is_opencode:
+        # The report merges copies by their id only, and a fork in another folder has another id.
+        result.records = _opencode_calls(result.records)
     # The same files give each account another report, so the report key must name the account.
     result.stamps.append((f"account:{account}", tuple(sorted(signed_in.items()))))
     return result
@@ -1913,6 +1958,21 @@ def _opencode_roots(env: Mapping[str, str], home: Path) -> list[Path]:
     return [_xdg_data(env, home) / "opencode"]
 
 
+def _opencode_moved_db(env: Mapping[str, str], home: Path) -> Path | None:
+    """Return the database that ``OPENCODE_DB`` names.
+
+    Args:
+        env: The environment variables.
+        home: The user's home folder.
+
+    Returns:
+        The file, or ``None`` when the variable names no file. OpenCode reads a relative path from its data folder.
+    """
+    value = env.get("OPENCODE_DB")
+    path = _xdg_data(env, home) / "opencode" / value if value else None
+    return path if path is not None and path.is_file() else None
+
+
 def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int, account: str | None = None) -> _SourceScan:
     """Scan OpenCode's databases and legacy JSON messages.
 
@@ -1929,19 +1989,23 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int, account: s
     # The 1-day window moves every request. An hour-aligned query start keeps the database scan
     # cached; aggregation drops the extra rows outside the window.
     db_since = since_ms - since_ms % _HOUR_MS
-    for root in _account_roots("opencode", env, home, account):
-        if not _is_dir(root):
+    moved = _opencode_moved_db(env, home) if account in (None, FIRST) else None
+    for index, root in enumerate(_account_roots("opencode", env, home, account)):
+        # The first root is the first account's, the only one that follows the user's ``OPENCODE_DB``.
+        databases = [moved] if moved and index == 0 else []
+        is_dir = _is_dir(root)
+        if not is_dir and not databases:
             continue
         source.found = True
         seen: set[str] = set()
         try:
-            children = [child.name for child in root.iterdir()]
+            children = [child.name for child in root.iterdir()] if is_dir else []
         except OSError:
             source.malformed += 1
-            continue
+            children = []
         names = sorted(filter(_OPENCODE_DB.match, children), key=lambda name: name != "opencode.db")
-        for name in names:
-            path = root / name
+        databases += [root / name for name in names if root / name != moved]
+        for path in databases:
             stamps = []
             for suffix in ("", "-wal"):
                 try:
@@ -1986,12 +2050,7 @@ def _scan_opencode(env: Mapping[str, str], home: Path, since_ms: int, account: s
             source.files += 1
             source.malformed += scan.malformed
             source.records.extend(scan.records)
-    # A fork copies the earlier messages with new ids but the same time, tokens and cost, and the user paid once.
-    calls: dict[tuple[Any, ...], UsageRecord] = {}
-    for record in source.records:
-        tokens = (record.uncached, record.cached, record.cache_creation, record.output)
-        calls.setdefault((record.timestamp_ms, record.model, *tokens, record.reported_cost_usd), record)
-    source.records = list(calls.values())
+    source.records = _opencode_calls(source.records)
     return source
 
 
@@ -2507,6 +2566,11 @@ def read_token_usage(
         raise ValueError(f"days must be one of {ALLOWED_DAYS}")
     now = int(time.time() * 1000) if now_ms is None else now_ms
     environ = {**os.environ, **cli_folder_env("CLAUDE_CONFIG_DIR", "CODEX_HOME")} if env is None else env
+    # Skynet starts each of these CLIs with the variables that the user saved for it, and only for it.
+    own_env = {
+        provider: {**environ, **cli_settings.user_env(provider)} if env is None else environ
+        for provider in ("pi", "opencode")
+    }
     user_home = Path.home() if home is None else home
     zone = _zone(time_zone)
     if span is None and days == 1:
@@ -2521,15 +2585,17 @@ def read_token_usage(
     with _cache_lock:
         _use_disk_cache(disk, now)
         scans = [
-            _scan_opencode(environ, user_home, since_ms, account[1] if account else None)
+            _scan_listed_account(provider, own_env.get(provider, environ), user_home, since_ms, account[1])
+            if account is not None and provider in ("codex", "pi", "opencode")
+            else _scan_opencode(own_env[provider], user_home, since_ms)
             if provider == "opencode"
             else _scan_antigravity(user_home, since_ms)
             if provider == "antigravity"
             else _scan_claude_account(environ, user_home, since_ms, account[1])
             if account is not None and provider == "claude"
-            else _scan_codex_account(environ, user_home, since_ms, account[1])
-            if account is not None and provider == "codex"
-            else _scan_jsonl_provider(provider, environ, user_home, since_ms, account[1] if account else None)
+            else _scan_jsonl_provider(
+                provider, own_env.get(provider, environ), user_home, since_ms, account[1] if account else None
+            )
             for provider in (PROVIDERS if account is None else (account[0],))
         ]
         _schedule_save(disk, now)

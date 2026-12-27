@@ -105,6 +105,14 @@ test("the model list follows the pick, then the chat, then the default", () => {
   assert.equal(listAccountsOf(both, {}), "codex_account=work");
   both.accounts["codex-cli"] = both.accounts["claude-code"];
   assert.equal(listAccountsOf(both, {}), "");
+  // The other CLIs with accounts list what the picked sign-in gives too.
+  for (const cli of ["pi", "opencode", "fx"]) {
+    const other = data({ [cli]: "work" });
+    assert.equal(listAccountsOf(other, {}), "");
+    other.accounts[cli] = other.accounts["claude-code"]!;
+    assert.equal(listAccountsOf(other, {}), `${cli}_account=work`);
+    assert.equal(listAccountsOf(other, { [cli]: "first" }), `${cli}_account=first`);
+  }
 });
 
 test("the skills menu asks for the account of the next message", () => {

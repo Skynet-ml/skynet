@@ -90,15 +90,15 @@ _WINDOWS_ENV = frozenset(
 
 @dataclass(frozen=True)
 class _Vendor:
-    """The folder variable and the account commands of a CLI whose terms allow several accounts."""
+    """The folder variables and the account commands of a CLI whose terms allow several accounts."""
 
     binary: str
     folder_variable: str
     login: tuple[str, ...]
     logout: tuple[str, ...]
     status: tuple[str, ...]
-    # A second variable that the account needs; it gets a subfolder of the account's folder.
-    state_variable: str = ""
+    # Each further variable that the account needs, and its path inside the account's folder.
+    paths: tuple[tuple[str, str], ...] = ()
     # For a CLI that keeps one sign-in per model provider: reads the answer of ``status``, and gives the
     # arguments that end each stored sign-in, or ``None`` when the answer does not tell.
     stored: Callable[[subprocess.CompletedProcess[str]], list[tuple[str, ...]] | None] | None = None
@@ -115,7 +115,7 @@ class _Vendor:
         Returns:
             The names.
         """
-        return (self.folder_variable, self.state_variable) if self.state_variable else (self.folder_variable,)
+        return (self.folder_variable, *(name for name, _ in self.paths))
 
 
 # No model provider has this name, so ``pi auth logout`` ends no sign-in and lists the stored ones instead.
@@ -222,7 +222,8 @@ VENDORS = {
         ("auth", "login"),
         ("auth", "logout", "--standalone"),
         ("auth", "list", "--standalone", "--format", "json"),
-        "XDG_STATE_HOME",
+        # ``OPENCODE_DB`` holds the sign-ins too, and an absolute path there would win over ``XDG_DATA_HOME``.
+        (("XDG_STATE_HOME", "state"), ("OPENCODE_DB", "opencode/opencode.db")),
         _opencode_stored,
     ),
     # Without the last variable fx keeps each sign-in in the login keychain, which all accounts share. fx then
@@ -799,7 +800,7 @@ def folder(provider_id: str, account_id: str) -> Path:
 
 
 def folder_env(provider_id: str, account_id: str) -> dict[str, str]:
-    """Return the variables that point a CLI at an account's folder.
+    """Return the variables that point a CLI at an account's folder, and what else an added account sets.
 
     Args:
         provider_id: The provider.
@@ -814,8 +815,8 @@ def folder_env(provider_id: str, account_id: str) -> dict[str, str]:
     if account_id == FIRST:
         return {}
     path, vendor = folder(provider_id, account_id), VENDORS[provider_id]
-    state = {vendor.state_variable: str(path / "state")} if vendor.state_variable else {}
-    return {vendor.folder_variable: str(path), **state, **dict(vendor.fixed)}
+    inside = {name: str(path / part) for name, part in vendor.paths}
+    return {vendor.folder_variable: str(path), **inside, **dict(vendor.fixed)}
 
 
 def _first_env(provider_id: str) -> dict[str, str]:
@@ -1458,7 +1459,7 @@ async def _stop_kept(provider_id: str, env: dict[str, str]) -> None:
 
     Args:
         provider_id: The provider.
-        env: The account's folder variable, which names the account.
+        env: The account's folder variables; the first of them names the account.
     """
     await kept_clis.stop_provider(provider_id, kept_clis.account_folder(provider_id, env))
 
@@ -1550,7 +1551,7 @@ def chat_env(chat_folder: Path | None, requested: Mapping[str, str | None] | Non
     env: dict[str, str] = {}
     for provider_id in VENDORS:
         # Every program in the terminal reads OpenCode's XDG variables, so each would lose its own data there.
-        if VENDORS[provider_id].state_variable:
+        if VENDORS[provider_id].paths:
             continue
         env |= account_env(provider_id, (requested or {}).get(provider_id), chat_folder)
     return env

@@ -1864,6 +1864,7 @@
   "cli_accounts.title": "Plusieurs comptes",
   "cli_accounts.number": "Compte {n}",
   "cli_accounts.order_hint": "Faites glisser pour définir l’ordre. Le compte du haut est utilisé en premier, jusqu’à sa limite.",
+  "cli_accounts.opencode_first": "Les exécutions et les onglets de terminal utilisent toujours {name}.",
   "cli_accounts.paused": "En pause",
   "cli_accounts.add": "Ajouter un compte",
   "cli_accounts.duplicate": "Un autre compte de cette liste est déjà connecté en tant que {name}.",

@@ -211,6 +211,15 @@ def test_a_settings_file_that_does_not_read_is_never_written_over(
     assert (path.read_bytes(), secrets) == (before, [])
 
 
+@pytest.mark.parametrize("name", ["OPENCODE_AUTH_CONTENT", "OPENAI_API_KEY"])
+def test_a_variable_that_holds_a_credential_is_refused(client: TestClient, name: str) -> None:
+    """A sign-in in the settings file would lie there in clear text, and would beat every account's own sign-in."""
+    with pytest.raises(cli_settings.CliSettingsError) as refused:
+        cli_settings.save_settings("opencode", {"env": {name: "{}"}})
+    assert refused.value.code == "env_credential"
+    assert cli_settings.user_env("opencode") == {}
+
+
 def test_a_removal_with_no_settings_file_works(client: TestClient) -> None:
     """A missing file means that nothing was saved, so the provider goes back to its default.
 

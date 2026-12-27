@@ -19,7 +19,7 @@ from typing import Any
 import pytest
 
 from core.config import settings
-from core.local import cli_accounts
+from core.local import cli_accounts, cli_settings
 from core.local import cli_token_pricing as pricing
 from core.local import cli_token_usage as usage
 
@@ -434,6 +434,115 @@ def test_a_missing_folder_of_one_account_does_not_hide_the_others(
             folder / "opencode" / "opencode.db", [("m", "s", created, {**message, "time": {"created": created}})]
         )
     assert [_output(tmp_path, account, provider) for account in (gone, work, None)] == [0, 7, 7]
+
+
+def _fill_kept_cli(folder: Path, provider: str, ids: str = "") -> None:
+    """Write one Pi or OpenCode call in each of the periods of 1, 7, 30 and 90 days.
+
+    Args:
+        folder: Pi's sessions folder, or OpenCode's data folder.
+        provider: ``pi`` or ``opencode``.
+        ids: A prefix for the ids of OpenCode's messages. A fork copies the messages with new ids.
+    """
+    rows = []
+    for index, hours in enumerate((2, 24 * 5, 24 * 20, 24 * 80)):
+        at, output = datetime.fromtimestamp(_NOW / 1000 - 3600 * hours, UTC), 10**index
+        name = f"{ids}s{output}"
+        if provider == "pi":
+            head = {"type": "session", "id": name, "timestamp": at.isoformat(), "cwd": "/w"}
+            _write_jsonl(folder / "w" / f"{name}.jsonl", [head, _pi_message(at, output)])
+            continue
+        created = int(at.timestamp() * 1000)
+        tokens = {"input": 1, "output": output, "reasoning": 0, "cache": {"read": 0, "write": 0}}
+        message = {"role": "assistant", "modelID": "x", "providerID": "acme", "cost": 0.1, "tokens": tokens}
+        rows.append((name, name, created, {**message, "time": {"created": created}}))
+    if rows:
+        _opencode_db(folder / "opencode" / "opencode.db", rows)
+
+
+def _outputs(home: Path, provider: str, accounts: tuple[str | None, ...], env: dict[str, str] | None) -> dict:
+    """Sum the output tokens of each account in each period.
+
+    Args:
+        home: The home folder.
+        provider: The CLI.
+        accounts: The accounts, with ``None`` for the CLI's total.
+        env: The environment, or ``None`` for the app's own.
+
+    Returns:
+        The sums by period.
+    """
+    found = {}
+    for days in (1, 7, 30, 90):
+        reports = [
+            usage.read_token_usage(
+                days,
+                "UTC",
+                state_dir="",
+                now_ms=_NOW,
+                env=env,
+                home=home,
+                account=None if account is None else (provider, account),
+            )
+            for account in accounts
+        ]
+        found[days] = [sum(row["totals"]["output_tokens"] for row in report["buckets"]) for report in reports]
+    return found
+
+
+@pytest.mark.parametrize("case", ["pi copy", "pi shared", "opencode copy", "opencode fork"])
+def test_a_call_in_two_account_folders_counts_for_one_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """A copied, shared or forked session counts for the first account of the list, so the accounts add up."""
+    provider, kind = case.split()
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    work = cli_accounts.add(provider).id
+    added = cli_accounts.folder(provider, work)
+    first = tmp_path / (".pi/agent" if provider == "pi" else ".local/share")
+    if kind == "shared":
+        for folder in (first, added):
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / "settings.json").write_text(json.dumps({"sessionDir": str(tmp_path / "shared")}), "utf-8")
+        _fill_kept_cli(tmp_path / "shared", provider)
+    else:
+        sessions = "sessions" if provider == "pi" else ""
+        _fill_kept_cli(first / sessions, provider)
+        _fill_kept_cli(added / sessions, provider, "fork-" if kind == "fork" else "")
+    assert _outputs(tmp_path, provider, (cli_accounts.FIRST, work, None), {}) == {
+        1: [1, 0, 1],
+        7: [11, 0, 11],
+        30: [111, 0, 111],
+        90: [1111, 0, 1111],
+    }
+
+
+@pytest.mark.parametrize(
+    ("provider", "name"),
+    [
+        ("pi", "PI_CODING_AGENT_SESSION_DIR"),
+        ("pi", "PI_CODING_AGENT_DIR"),
+        ("opencode", "OPENCODE_DB"),
+        ("opencode", "XDG_DATA_HOME"),
+    ],
+)
+def test_the_count_follows_the_folder_saved_in_the_cli_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, provider: str, name: str
+) -> None:
+    """Skynet starts the CLI with these variables, so the use is where they point, for this CLI only."""
+    monkeypatch.setattr(settings, "local_state_dir", str(tmp_path / "state"))
+    for variable in ("PI_CODING_AGENT_SESSION_DIR", "PI_CODING_AGENT_DIR", "OPENCODE_DB", "XDG_DATA_HOME"):
+        monkeypatch.delenv(variable, raising=False)
+    moved = tmp_path / "moved"
+    value = moved / "opencode" / "opencode.db" if name == "OPENCODE_DB" else moved
+    monkeypatch.setattr(cli_settings, "user_env", lambda cli: {name: str(value)} if cli == provider else {})
+    work = cli_accounts.add(provider).id
+    _fill_kept_cli(moved / ("sessions" if name == "PI_CODING_AGENT_DIR" else ""), provider)
+    _write_jsonl(
+        moved / "muse" / "sessions" / "w" / "s.jsonl", [{"type": "session", "id": "s", "timestamp": "2026-03-10"}]
+    )
+    found = _outputs(tmp_path, provider, (cli_accounts.FIRST, work, None), None)
+    assert found == {1: [1, 0, 1], 7: [11, 0, 11], 30: [111, 0, 111], 90: [1111, 0, 1111]}
 
 
 def test_muse_sessions_are_in_its_data_folder(tmp_path: Path) -> None:

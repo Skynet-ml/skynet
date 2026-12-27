@@ -87,7 +87,13 @@ const tellHostCliListeners = () => {
   for (const tell of hostCliListeners) tell();
 };
 
-const ACCOUNT_PARAMS = { "claude-code": "claude_account", "codex-cli": "codex_account" } as const;
+const ACCOUNT_PARAMS = {
+  "claude-code": "claude_account",
+  "codex-cli": "codex_account",
+  pi: "pi_account",
+  opencode: "opencode_account",
+  fx: "fx_account",
+} as const;
 
 /** The key of a CLI's record: the CLI and, for a CLI with accounts, the account that `accounts` names. */
 function recordKey(cli: string, accounts: string): string {

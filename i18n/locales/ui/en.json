@@ -305,6 +305,7 @@
   "cli_accounts.title": "Multiple accounts",
   "cli_accounts.number": "Account {n}",
   "cli_accounts.order_hint": "Drag to set the order. The top account is used first, until its limit.",
+  "cli_accounts.opencode_first": "Runs and terminal tabs always use {name}.",
   "cli_accounts.paused": "Paused",
   "cli_accounts.add": "Add account",
   "cli_accounts.duplicate": "Another account here is already signed in as {name}.",

@@ -1864,6 +1864,7 @@
   "cli_accounts.title": "एक से ज़्यादा खाते",
   "cli_accounts.number": "खाता {n}",
   "cli_accounts.order_hint": "क्रम तय करने के लिए खींचें। सबसे ऊपर वाला खाता अपनी सीमा तक पहले इस्तेमाल होता है।",
+  "cli_accounts.opencode_first": "रन और टर्मिनल टैब हमेशा {name} का उपयोग करते हैं।",
   "cli_accounts.paused": "रुका हुआ",
   "cli_accounts.add": "खाता जोड़ें",
   "cli_accounts.duplicate": "यहाँ एक और खाता पहले से {name} के रूप में साइन इन है।",

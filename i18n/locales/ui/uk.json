@@ -1864,6 +1864,7 @@
   "cli_accounts.title": "Кілька акаунтів",
   "cli_accounts.number": "Акаунт {n}",
   "cli_accounts.order_hint": "Перетягніть, щоб задати порядок. Спершу використовується верхній акаунт, доки не досягне ліміту.",
+  "cli_accounts.opencode_first": "Запуски та вкладки термінала завжди використовують {name}.",
   "cli_accounts.paused": "Призупинено",
   "cli_accounts.add": "Додати акаунт",
   "cli_accounts.duplicate": "Інший акаунт у цьому списку вже ввійшов як {name}.",

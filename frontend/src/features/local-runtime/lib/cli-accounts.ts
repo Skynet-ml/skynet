@@ -168,8 +168,15 @@ export function listAccountsOf(data: CliAccounts | null, picks: Readonly<Record<
   const query = new URLSearchParams();
   const codex = picks["codex-cli"] || data?.chat["codex-cli"];
   if (codex && (!data || (data.accounts["codex-cli"]?.length ?? 0) > 1)) query.set("codex_account", codex);
-  const claude = picks["claude-code"] || data?.chat["claude-code"];
-  if (claude && (data?.accounts["claude-code"]?.length ?? 0) > 1) query.set("claude_account", claude);
+  for (const [cli, param] of [
+    ["claude-code", "claude_account"],
+    ["pi", "pi_account"],
+    ["opencode", "opencode_account"],
+    ["fx", "fx_account"],
+  ] as const) {
+    const account = picks[cli] || data?.chat[cli];
+    if (account && (data?.accounts[cli]?.length ?? 0) > 1) query.set(param, account);
+  }
   return query.toString();
 }
 
